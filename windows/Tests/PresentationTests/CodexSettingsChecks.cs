@@ -93,7 +93,11 @@ internal static class CodexSettingsChecks
                 && row.Status == ui.Text("activity.compacting_context")) == true, "Hiding context keeps the compacting status");
             Toggle(context);
             await Until(() => context.IsEnabled && session.Current.ExpandedPanelOptions?.Contains("showContextLevel", StringComparison.Ordinal) == false
-                && engine.LatestSnapshot?.ExpandedPanel?.Options.ShowContextLevel == true, "Enabling the switch omits the default key");
+                && engine.LatestSnapshot?.ExpandedPanel?.Options.ShowContextLevel == true, "Enabling the switch omits the default key",
+                // A failed apply (an engine refusal or timeout) rolls the choice back and says so in the issue line.
+                () => $"enabled {context.IsEnabled}, checked {context.IsChecked}, options {session.Current.ExpandedPanelOptions ?? "null"}, "
+                    + $"core {engine.LatestSnapshot?.ExpandedPanel?.Options.ShowContextLevel}, issue \"{Descendants(window).OfType<TextBlock>().FirstOrDefault(text => AutomationProperties.GetAutomationId(text) == "settings.issue")?.Text}\" "
+                    + $"(apply failed reads \"{ui.Text("windows.settings.apply_failed")}\")");
             await PresentationWait.CommandSnapshotAsync(engine, "demoStage", new { demoStage = 0 });
             await window.NavigateAsync("codex"); await window.WaitForSourceInspectionAsync(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             module = Find<CheckBox>(window, "settings.codex.enabled");
@@ -287,8 +291,12 @@ internal static class CodexSettingsChecks
     private static void Enter(TextBox field) => field.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(field), Environment.TickCount, Key.Enter) { RoutedEvent = Keyboard.KeyDownEvent });
     private static void Toggle(CheckBox check) => ((IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)).Toggle();
     private static void Invoke(Button button) => ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)).Invoke();
-    private static async Task Until(Func<bool> condition, string message)
-    { var clock = Stopwatch.StartNew(); while (!condition() && clock.Elapsed < PresentationWait.Limit) await Task.Delay(25); Check(condition(), message); await Dispatcher.Yield(DispatcherPriority.ContextIdle); }
+    /// `detail` describes the state a timed-out wait ended in.
+    private static async Task Until(Func<bool> condition, string message, Func<string>? detail = null)
+    {
+        var clock = Stopwatch.StartNew(); while (!condition() && clock.Elapsed < PresentationWait.Limit) await Task.Delay(25);
+        Check(condition(), detail == null || condition() ? message : message + " (" + detail() + ")"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+    }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private sealed class Startup : IStartupRegistration
     { public StartupRegistrationState Read() => new(false, true); public bool Set(bool enabled) => true; }
