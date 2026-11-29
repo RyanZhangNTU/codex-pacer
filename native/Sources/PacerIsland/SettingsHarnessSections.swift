@@ -37,6 +37,11 @@ struct SettingsHarnessSections: View {
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))
                 }
+                if provider == .antigravity, model.showsAntigravityBackgroundGuide {
+                    ModuleStatusRow(title: L10n.text("antigravity.background.title"), state: L10n.text("antigravity.background.off"),
+                                    tone: .attention, info: L10n.text("antigravity.background.info"),
+                                    detail: L10n.text("antigravity.background.steps", "⌘,"))
+                }
             }
             if let connection = model.harnessAccount(provider) {
                 HarnessAccountRow(connection: connection)
