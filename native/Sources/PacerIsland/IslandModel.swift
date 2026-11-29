@@ -1539,8 +1539,27 @@ final class IslandModel: ObservableObject {
             var found: [AgentProvider: URL] = [:]
             for provider in providers { found[provider] = await resolve(provider) }
             guard let self, !Task.isCancelled, self.ownedWork.owns(workTicket) else { return }
-            guard found != self.desktopApplications else { return }
-            self.desktopApplications = found; self.onLayoutChange?()
+            if found != self.desktopApplications {
+                self.desktopApplications = found; self.onLayoutChange?()
+            }
+            self.refreshAntigravityBackgroundGuide()
+        }
+    }
+
+    private let antigravityAppSettings: MacAntigravityAppSettings
+    @Published private(set) var showsAntigravityBackgroundGuide = false
+
+    private func refreshAntigravityBackgroundGuide() {
+        let key = ApplicationWorkRegistry.Key(.maintenance, provider: .antigravity, identifier: "background-setting")
+        guard !demo, !sleeping, !stopped, isModuleEnabled(.antigravity), desktopApplications[.antigravity] != nil else {
+            cancelOwnedWork(key)
+            if showsAntigravityBackgroundGuide { showsAntigravityBackgroundGuide = false }
+            return
+        }
+        launchOwnedWork(key) { [weak self, antigravityAppSettings] ticket in
+            let off = await antigravityAppSettings.isExplicitlyOff()
+            guard let self, self.lifecycle.owns(ticket), self.showsAntigravityBackgroundGuide != off else { return }
+            self.showsAntigravityBackgroundGuide = off
         }
     }
     func openDesktopApplication(_ provider: AgentProvider) {
@@ -1667,6 +1686,7 @@ final class IslandModel: ObservableObject {
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
     private var localQuotaCoordinators: [AgentProvider: any LocalHarnessQuotaCoordinator] = [:]
     private var localQuotaOwners: [AgentProvider: UUID] = [:]
+    private var showingRetainedQuota: Set<AgentProvider> = []
     @Published private var localQuota: [AgentProvider: LocalHarnessQuotaState] = [:]
     private let claudeHistoryStore: QuotaHistoryStore
     private let claudeMonitor: ClaudeActivityMonitor
@@ -2104,6 +2124,7 @@ final class IslandModel: ObservableObject {
     init(demo: Bool = false, initiallyExpanded: Bool = false, demoClock: @escaping () -> Date = { Date() },
          demoArguments: [String]? = CommandLine.arguments,
          defaults: UserDefaults = .standard, installation: ProviderInstallationDetection? = nil,
+         historyDirectory: URL? = nil, antigravityAppSettings: MacAntigravityAppSettings = .init(),
          claudeQuotaReads: ClaudeQuotaReadDependencies? = nil,
          completionDismissalStore: CompletionDismissalStore? = nil,
          claudeMonitor: ClaudeActivityMonitor = ClaudeActivityMonitor(),
@@ -2111,6 +2132,7 @@ final class IslandModel: ObservableObject {
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
          durableMonitor: MacDurableMonitor = MacDurableMonitor()) {
         self.defaults = defaults
+        self.antigravityAppSettings = antigravityAppSettings
         sshMonitoring = SSHHostMonitoring(defaults: defaults)
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
         self.durableMonitor = durableMonitor
@@ -2130,7 +2152,7 @@ final class IslandModel: ObservableObject {
         self.demo = demo
         self.demoClock = demoClock
         self.demoArguments = demoArguments
-        let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = historyDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexPacerIsland/CurrentCycle", isDirectory: true)
         historyStore = QuotaHistoryStore(directory: directory)
         localHistoryStores = Dictionary(uniqueKeysWithValues: HarnessRegistry.localHarnesses.compactMap { definition in
@@ -2385,21 +2407,37 @@ final class IslandModel: ObservableObject {
         refreshClaudeQuota()
         refreshDeepSeekBalance()
     }
-    private func detachLocalQuota(_ provider: AgentProvider) {
+    private func detachLocalQuota(_ provider: AgentProvider, keepingReading: Bool = false) {
         localQuotaCoordinators.removeValue(forKey: provider)?.invalidateSource()
         localQuotaOwners[provider] = nil
         cancelOwnedWork(.init(.quota, provider: provider))
-        localQuota[provider] = nil
+        if keepingReading, let last = localQuota[provider], let snapshot = last.snapshot {
+            retainLocalQuota(provider, snapshot: snapshot, history: last.history)
+        } else {
+            showingRetainedQuota.remove(provider)
+            localQuota[provider] = nil
+        }
     }
 
-    private func bindLocalQuota(_ provider: AgentProvider, factory: LocalQuotaFactory?, home: URL, version: UInt64) async {
-        guard lifecycle.version(provider) == version, !sleeping, !stopped, isModuleEnabled(provider) else { return }
+    /// Keep the original capture time and history, dropping the retired server's
+    /// errors, backoff and refresh indicator.
+    private func retainLocalQuota(_ provider: AgentProvider, snapshot: QuotaSnapshot, history: QuotaCycleHistory) {
+        var kept = LocalHarnessQuotaState()
+        kept.snapshot = snapshot; kept.history = history
+        showingRetainedQuota.insert(provider)
+        localQuota[provider] = kept
+        onLayoutChange?(); onStatusChange?()
+    }
+
+    func bindLocalQuota(_ provider: AgentProvider, factory: LocalQuotaFactory?, home: URL, version: UInt64) async {
+        guard lifecycle.version(provider) == version, !sleeping, !stopped, isModuleEnabled(provider),
+              let store = localHistoryStores[provider] else { return }
         let previous = localQuotaCoordinators[provider]
-        detachLocalQuota(provider)
+        detachLocalQuota(provider, keepingReading: true)
         let owner = UUID()
         localQuotaOwners[provider] = owner
         await previous?.flush()
-        guard let factory, let store = localHistoryStores[provider], localQuotaOwners[provider] == owner, !sleeping, !stopped else { return }
+        guard let factory, localQuotaOwners[provider] == owner, !sleeping, !stopped else { return }
         localQuotaCoordinators[provider] = factory(home, DeepSeekHistoryCredential(defaults: defaults), store) { [weak self] state, notices in
             await self?.receiveLocalQuota(provider, state, notices: notices, owner: owner)
         }
@@ -2408,7 +2446,17 @@ final class IslandModel: ObservableObject {
 
     private func receiveLocalQuota(_ provider: AgentProvider, _ state: LocalHarnessQuotaState, notices: [IslandNotice], owner: UUID) {
         guard owner == localQuotaOwners[provider], !sleeping, !stopped, isModuleEnabled(provider) else { return }
-        localQuota[provider] = state; now = Date()
+        var shown = state
+        if showingRetainedQuota.contains(provider) {
+            if state.snapshot == nil, state.error == nil, state.refreshing || state.lastAttempt != nil {
+                shown.snapshot = localQuota[provider]?.snapshot
+                shown.history = localQuota[provider]?.history ?? .init()
+            } else {
+                // A completed empty read with its attempt reset is a live account change.
+                showingRetainedQuota.remove(provider)
+            }
+        }
+        localQuota[provider] = shown; now = Date()
         present(notices); onLayoutChange?(); onStatusChange?()
     }
 
@@ -2971,6 +3019,13 @@ final class IslandModel: ObservableObject {
                     await self?.bindLocalQuota(provider, factory: factory, home: home, version: version)
                 }
                 guard self.lifecycle.owns(ticket) else { return }
+                if self.localQuota[provider] == nil, let store = self.localHistoryStores[provider] {
+                    let saved = await store.restoreLatest(home: home)
+                    guard self.lifecycle.owns(ticket) else { return }
+                    if self.localQuota[provider] == nil, let saved {
+                        self.retainLocalQuota(provider, snapshot: saved.0, history: saved.1)
+                    }
+                }
             }
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in
                 await self?.receiveLocalHarness(provider, snapshot: snapshot, home: home, version: version)
@@ -3240,6 +3295,7 @@ final class IslandModel: ObservableObject {
     private func harnessMaintenance() {
         guard !demo, !sleeping, !stopped, now.timeIntervalSince(harnessMaintenanceAt) >= 60 else { return }
         harnessMaintenanceAt = now
+        refreshAntigravityBackgroundGuide()
         if !harnessCredits.isEmpty {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
                                                     low: compactLayout.shownWarnings.contains(.lowCredits), now: Date()))
