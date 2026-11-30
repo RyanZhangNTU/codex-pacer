@@ -57,7 +57,7 @@ public partial class IslandWindow : Window
     internal void SetUpdateInputSuspended(bool value)
     {
         updateInputSuspended = value;
-        if (value) { CancelMove(); collapse.Stop(); MoreButton.ContextMenu.IsOpen = false; SetPinned(false); SetExpanded(false); }
+        if (value) { CloseEndingPreview(); CancelMove(); collapse.Stop(); MoreButton.ContextMenu.IsOpen = false; SetPinned(false); SetExpanded(false); }
         IsHitTestVisible = !value;
         SyncNotchInput();
     }
@@ -133,6 +133,7 @@ public partial class IslandWindow : Window
         AutomationProperties.SetName(ExpandedScroll, ui.Text("activity.task_list"));
         RefreshMenu.Header = ui.Text("common.refresh"); QuitMenu.Header = ui.Text("common.quit"); SettingsMenu.Header = ui.Text("common.settings");
         InitializeMove();
+        InitializeEndingPreview();
         SetButtonName(MinimalAction, ui.Text("island.expand"), tooltip: false);
         notchHover.Tick += SampleNotchPointer;
         // Hover and connection errors can expand the HWND before the first
@@ -140,7 +141,7 @@ public partial class IslandWindow : Window
         InitializeCompactBar(); PaceBadges();
         TasksCount.Text = "0"; MarkReadButton.IsEnabled = false;
         // Closing under the pointer can still raise a leave that starts the timer.
-        collapse.Tick += (_, _) => { collapse.Stop(); if (!presentationStopped && !pinned) SetExpanded(false); };
+        collapse.Tick += (_, _) => { collapse.Stop(); if (!presentationStopped && !pinned && previewEnding == null) SetExpanded(false); };
         // The open menu holds the pointer, so leaving the island meanwhile raised no leave event.
         MoreButton.ContextMenu.Closed += (_, _) => Dispatcher.BeginInvoke(() =>
         { if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start(); }, DispatcherPriority.Input);
@@ -162,7 +163,7 @@ public partial class IslandWindow : Window
             if (!IsVisible) MoreButton.ContextMenu.IsOpen = false;
             if (presentationStopped) return;
             SyncNotchInput();
-            if (!IsVisible) { CancelMove(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
+            if (!IsVisible) { CloseEndingPreview(); CancelMove(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
             else { UpdateCompactBar(); StartRendering(); if (lastFrame.Window.Width > 0) UpdateDecoration(lastFrame); }
             RefreshRowMotion();
             SyncBackdrop();
@@ -324,6 +325,7 @@ public partial class IslandWindow : Window
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
         compactPreferences = preferences;
+        if (!preferences.ExpandOnTaskEnd) CloseEndingPreview();
         if (expandModeChanged) { foregroundBeforeBarClick = null; UpdateMainAction(); }
         RememberDisplayPlace(preferences);
         // Light Liquid Glass turns the whole island light before its surface changes.
@@ -409,6 +411,7 @@ public partial class IslandWindow : Window
     private void OnMouseEnter(object sender, MouseEventArgs e)
     {
         if (move != null || IsMinimalNotch) return;
+        if (previewEnding != null && PointerPixels() != pointerBeforePreview) ReleaseEndingPreview();
         RecordInteraction("hover-in"); collapse.Stop();
         if (compactPreferences.IslandExpandMode == "hover") SetExpanded(true);
     }
@@ -444,6 +447,7 @@ public partial class IslandWindow : Window
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(IntPtr hwnd);
     private void SetPinned(bool value)
     {
+        ReleaseEndingPreview();
         value = value && !updateInputSuspended;
         pinned = value;
         foregroundBeforeBarClick = null;
@@ -506,9 +510,10 @@ public partial class IslandWindow : Window
     private void SetExpanded(bool value, bool snap = false)
     {
         if (value && (updateInputSuspended || move?.Active == true)) return;
+        if (!value) ReleaseEndingPreview();
         collapse.Stop();
         if (value == expanded) return;
-        if (!value) Keyboard.ClearFocus();
+        if (!value && IsKeyboardFocusWithin) Keyboard.ClearFocus();
         expanded = value;
         if (compactPreferences.IslandExpandMode == "click") UpdateMainAction();
         // A collapsed island skipped the panel's snapshots; it is built once, before it is measured.
@@ -761,6 +766,7 @@ public partial class IslandWindow : Window
         Expanded.Visibility = expanded || frame.Content > 0 ? Visibility.Visible : Visibility.Collapsed;
         visualsMilliseconds += (Clock() - started) * 1000; started = Clock();
         ((FrameworkElement)Content).UpdateLayout();
+        if (frame.Finished) ScrollToPreviewEnding();
         UIElementAutomationPeer.FromElement(this)?.InvalidatePeer();
         layoutMilliseconds += (Clock() - started) * 1000;
         SyncBackdrop();
@@ -788,6 +794,7 @@ public partial class IslandWindow : Window
         if (harnessAccounts != null) harnessAccounts.Changed -= UpdateHarnessAccount;
         if (presentationStopped) return;
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
+        ReleaseEndingPreview();
         foregroundBeforeBarClick = null;
         presentationStopped = true; notchHover.Stop(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
         if (decoration != null) { decoration.Close(); decoration = null; }
@@ -800,7 +807,12 @@ public partial class IslandWindow : Window
         try { await engine.SendAsync(method, parameters); }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException) { }
     }
-    internal void ReceiveSnapshot(EngineSnapshot snapshot) => Render(snapshot);
+    internal void ReceiveSnapshot(EngineSnapshot snapshot)
+    {
+        CaptureEndings(snapshot);
+        Render(snapshot);
+        PresentEndingPreview(snapshot);
+    }
     private EngineSnapshot? queuedSnapshot;
     /// Snapshots rendered, the expanded panel's builds and measures; read by the presentation checks.
     internal int SnapshotRenders { get; private set; }
@@ -810,13 +822,16 @@ public partial class IslandWindow : Window
     internal ulong RenderedSequence => latest?.Sequence ?? 0;
     /// A burst of snapshots renders once, with the newest. The engine still
     /// hands every snapshot to its other subscribers, so notices are unaffected.
-    private void QueueSnapshot(EngineSnapshot value)
+    internal void QueueSnapshot(EngineSnapshot value)
     {
+        if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(() => QueueSnapshot(value)); return; }
+        if (presentationStopped) return;
+        CaptureEndings(value);
         if (Interlocked.Exchange(ref queuedSnapshot, value) == null) Dispatcher.InvokeAsync(RenderQueuedSnapshot);
     }
     private void RenderQueuedSnapshot()
     {
-        if (Interlocked.Exchange(ref queuedSnapshot, null) is { } value) Render(value);
+        if (Interlocked.Exchange(ref queuedSnapshot, null) is { } value) { Render(value); PresentEndingPreview(value); }
     }
     /// Whether the panel follows each snapshot: while it is open or still
     /// fading, and until it has been measured once.

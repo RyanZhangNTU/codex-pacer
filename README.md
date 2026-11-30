@@ -60,6 +60,8 @@ Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much 
 
 A task that waits for your approval or reply turns the island amber and moves to the top. A finished task stays until you've seen it. Click any task to open its conversation in the app that runs it.
 
+On Windows, the island opens for five seconds when a main task ends. You can keep typing in your current app or move the pointer into the island to read the task.
+
 <img src="docs/assets/readme-attention.png" width="100%" alt="The expanded island with a task waiting for approval at the top, in amber, above two running tasks">
 
 <a id="supported-agents"></a>

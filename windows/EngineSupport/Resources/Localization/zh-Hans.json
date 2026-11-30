@@ -46,6 +46,8 @@
   "windows.appearance.fullscreen": "在全屏应用上方显示",
   "windows.appearance.collapsed_behavior": "灵动岛收起时",
   "windows.appearance.minimal_notch": "极简刘海",
+  "windows.panel.expand_on_task_end": "任务结束时自动展开",
+  "windows.panel.expand_on_task_end_info": "展示刚结束的任务 5 秒。把鼠标移入面板即可继续查看。",
   "windows.appearance.minimal_notch_info": "收起时显示细条，展开后查看完整面板。",
   "windows.appearance.auto_avoid": "自动避让窗口",
   "windows.appearance.auto_avoid_info": "当前应用的窗口与灵动岛重叠时，灵动岛会缩成细条。可在下方选择要避让的应用。",

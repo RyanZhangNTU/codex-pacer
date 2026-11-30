@@ -31,7 +31,7 @@ public partial class IslandWindow
     {
         if (presentationStopped) return;
         SyncNotchInput();
-        if (!presence.Present) FinishPageTransition();
+        if (!presence.Present) { CloseEndingPreview(); FinishPageTransition(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }

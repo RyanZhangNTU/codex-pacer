@@ -14,10 +14,9 @@ internal static class PreferencesAcknowledgement
     private sealed record Reply(string Digest, string LayoutJSON, string[] Warnings);
     internal static async Task<DesktopPreferences> ValidateAsync(EngineClient engine, DesktopPreferences value, TimeSpan? timeout = null)
     {
-        // The engine validates the compact projection. Window avoidance is applied entirely
-        // by the desktop, so keep its choices (including executable paths) on this side.
+        // The desktop handles these window behaviors, including the paths of apps to avoid.
         var preferences = JsonSerializer.SerializeToNode(value, PreferencesCodec.Json)!.AsObject();
-        foreach (string key in new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths" }) preferences.Remove(key);
+        foreach (string key in new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths", "expandOnTaskEnd" }) preferences.Remove(key);
         string json = preferences.ToJsonString(PreferencesCodec.Json);
         var reply = await engine.QueryAsync<Reply>("validatePreferences", new { shell = new
         {

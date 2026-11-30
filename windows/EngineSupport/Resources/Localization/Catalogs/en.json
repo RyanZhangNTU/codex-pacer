@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "b2427d2f9b04e3839f276478dfbd76638bb0a04b3642f25e4b8b0299f8af3efb",
-    "windows/EngineSupport/Resources/Localization/en.json": "c238daee274552a6a508913a0fd37c7597e85c151698eaba7fd197b3a2a8c7b3"
+    "windows/EngineSupport/Resources/Localization/en.json": "9a1146d97420d646ac5c29a708e9e53cdf4d50588f4fc17e6c98ef8795cc8ece"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -1956,6 +1956,8 @@
     "windows.open.deepseek": "Open DeepSeek Harness",
     "windows.pages.copy_failed": "Windows couldn't copy the link. Try again.",
     "windows.pages.open_failed": "Windows couldn't open the link. Try again in your browser.",
+    "windows.panel.expand_on_task_end": "Expand when a task ends",
+    "windows.panel.expand_on_task_end_info": "Show the task for 5 seconds. Move the pointer into the panel to keep reading.",
     "windows.platform.unsupported": "Codex Pacer requires Windows 10 build 19041 or later.",
     "windows.provider.detected": "Detected on this PC",
     "windows.provider.local": "This PC",

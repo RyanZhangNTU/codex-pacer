@@ -4,6 +4,17 @@ import XCTest
 @testable import PacerCore
 
 final class EngineReminderTests: XCTestCase {
+    func testOnlyTerminalNoticesCarryTheirRowAcrossThePipe() throws {
+        for kind in [IslandNotice.Kind.completed, .interrupted, .waitingForInput, .lowQuota] {
+            let notice = IslandNotice(id: "opaque", kind: kind, title: "State", detail: "Project", taskActivityID: "root")
+            let encoded = try JSONEncoder().encode(EngineNotice(notice, hideProjects: true))
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+            XCTAssertEqual(fields["taskRowId"] as? String, [.completed, .interrupted].contains(kind) ? "root" : nil)
+        }
+        let old = Data(#"{"id":"terminal","kind":"completed","title":"Finished","detail":"Local task"}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(EngineNotice.self, from: old).taskRowId)
+    }
+
     func testNoticeBodiesRedactBeforeIPCAndPreserveNonProjectQuotaDetails() throws {
         for kind in [IslandNotice.Kind.waitingForInput, .completed, .interrupted] {
             let value = IslandNotice(id: "synthetic-notice", kind: kind, title: "Codex", detail: "Private synthetic project")

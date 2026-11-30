@@ -20,6 +20,7 @@ python scripts/windows/build-shell-resources.py --check
 - Groups outside `all` run only when named: `collaboration` (Settings → Collaboration and Codex for Claude's island rows, also part of `settings` and `island`), `deepseek`, `displaySettings`, `persistence`, `position`, `progress`, `quotaIdle` and `ssh`. `position` moves the real pointer and restores it afterwards.
 - Screen tests use offline engines and synthetic data, never real accounts. Close other screen tests first; captures go to the ignored `output/windows` and are not committed.
 - Use `-Group minimalLayout` to check the thin line's size, placement and task attention states. On an unlocked desktop, `-Group minimal` also moves the pointer and clicks a separate test window to check pass-through, dwell, foreground overlap and restoration.
+- On an unlocked desktop, `-Group taskEnd` checks task-end expansion, typing in the foreground editor, and restoration of the bar or thin line. It uses a separate Edge profile when Edge is installed.
 - `package-preview.ps1` writes the unsigned ZIP and its SHA-256 under `output/windows` and, unless `-BuildOnly`, checks the extracted app with a restricted environment, Unicode paths, a demo capture and single-instance activation. The portable ZIP is for development only; keep the whole folder (Engine, Maintenance, resources and runtimes) together.
 - Which CI jobs run on a pull request is described in [continuous integration](development.md#continuous-integration); packaging and publishing a release in [the release workflow](releasing.md). ARM64 is compiled and packaged in CI but never run.
 
@@ -98,6 +99,8 @@ The tile body opens the module page. Its accessible name is the Settings name an
 Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the page in English and Simplified Chinese in both themes. The checks use synthetic engine snapshots and a fake website launcher. They also run in the `settings` group.
 
 ## Island
+
+`expandOnTaskEnd` defaults to true, including when an older preferences file has no such key. The desktop uses live main-task ending notices independently of the system notification switch. A passive reveal selects the ended row's page for five seconds and keeps keyboard focus in the foreground app. When it collapses, the current overlap, attention and minimal-notch settings determine the bar's appearance.
 
 - The island keeps one transparent HWND canvas across transitions, so its window can stay large after the panel closes. Its root UIA `ExpandCollapse` pattern reports the logical state; input tests should read that, not infer it from the window size. Hover exit keeps the Mac's 0.4-second grace period.
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.

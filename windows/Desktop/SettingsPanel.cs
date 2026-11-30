@@ -104,7 +104,13 @@ internal sealed partial class SettingsWindow
 
         var expandMode = PanelSegmentChoices("expand", "main.panel.expand",
             [("hover", "main.panel.expand.hover"), ("click", "main.panel.expand.click")], value => Change(p => p with { IslandExpandMode = value }));
-        form.Children.Add(Card(InfoRow(ui.Text("main.panel.expand"), expandMode)));
+        var expansion = new StackPanel();
+        expansion.Children.Add(InfoRow(ui.Text("main.panel.expand"), expandMode));
+        expansion.Children.Add(Hairline(14));
+        string onEndTitle = ui.Text("windows.panel.expand_on_task_end");
+        var onEnd = PanelSwitch("expandOnTaskEnd", onEndTitle, value => Change(p => p with { ExpandOnTaskEnd = value }));
+        expansion.Children.Add(InfoRow(onEndTitle, onEnd, ui.Text("windows.panel.expand_on_task_end_info"), id: "panel.taskEnd"));
+        form.Children.Add(Card(expansion));
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
         columns.ColumnDefinitions.Add(new ColumnDefinition());
@@ -462,6 +468,7 @@ internal sealed partial class SettingsWindow
         void Pick(string id, string value) { if (panelSegments.TryGetValue(id, out var group)) foreach (var (key, choice) in group) choice.IsChecked = key == value; }
         void Flip(string id, bool value) { if (panelSwitches.TryGetValue(id, out var check)) check.IsChecked = value; }
         Pick("expand", preferences.IslandExpandMode);
+        Flip("expandOnTaskEnd", preferences.ExpandOnTaskEnd);
         Pick("pageSize", options.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture)); Pick("rowStyle", options.RowStyle);
         foreach (var (field, chip) in panelChips)
         {

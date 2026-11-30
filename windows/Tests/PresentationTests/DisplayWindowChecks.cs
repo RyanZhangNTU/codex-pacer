@@ -274,6 +274,11 @@ internal static class DisplayWindowChecks
             await process.StandardInput.WriteLineAsync("{\"command\":\"clicks\"}");
             using var reply = await Read(); return reply.RootElement.GetProperty("clicks").GetInt32();
         }
+        internal async Task<bool> EditorMatches(string expected)
+        {
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(new { command = "checkEditor", expected }));
+            using var reply = await Read(); return reply.RootElement.GetProperty("matches").GetBoolean();
+        }
         internal async Task Bounds(ScreenRectangle value) => await Command(new { command = "bounds", left = value.Left, top = value.Top, right = value.Right, bottom = value.Bottom });
         private async Task Command(object command)
         { await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command)); using var reply = await Read(); Check(reply.RootElement.GetProperty("type").GetString() == "ack", "Fullscreen fixture must acknowledge commands"); }

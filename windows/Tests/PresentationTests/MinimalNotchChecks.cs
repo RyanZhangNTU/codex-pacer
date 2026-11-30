@@ -127,7 +127,21 @@ internal static class MinimalNotchChecks
         await PresentationWait.UntilAsync(() => !island.IsMinimalNotch, "Removing a selected app clears avoidance while it is still foreground");
         island.ApplyPreferences(preferences with { IslandExpandMode = "hover" }); await island.WaitForPresentationAsync();
 
+        await CheckHoverLineInput(island, fixture, away);
+        island.ApplyPreferences(preferences); await island.WaitForPresentationAsync();
         center = Center(island);
+        Move(center); await Task.Delay(650);
+        Check(!island.IsExpandedForAutomation, "Click mode ignores dwell");
+        int before = await fixture.Clicks();
+        Click(center, hwnd);
+        await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "In click mode the visible notch opens the island");
+        Check(await fixture.Clicks() == before, "The underlying fixture never receives the island's own click");
+        Move(away);
+    }
+
+    internal static async Task CheckHoverLineInput(IslandWindow island, DisplayWindowChecks.Fixture fixture, Pixel away)
+    {
+        var center = Center(island);
         int before = await fixture.Clicks();
         Click(center, fixture.Handle);
         Move(away);
@@ -137,16 +151,11 @@ internal static class MinimalNotchChecks
         Check(!island.IsExpandedForAutomation, "Brief hover leaves the notch collapsed");
         Move(center); await Task.Delay(150); Check(!island.IsExpandedForAutomation, "Leaving resets the continuous dwell");
         await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "Continuous dwell opens the island");
+        await island.WaitForPresentationAsync();
+        // Enter the actual expanded body; the old line's centre can be outside it when it opens upward.
+        Move(Center(island));
+        await PresentationWait.UntilAsync(() => island.IsMouseOver, "The expanded body must receive the pointer before it leaves");
         Move(away); await PresentationWait.UntilAsync(() => island.IsMinimalNotch, "Leaving the expanded panel restores the line");
-        island.ApplyPreferences(preferences); await island.WaitForPresentationAsync();
-        center = Center(island);
-        Move(center); await Task.Delay(650);
-        Check(!island.IsExpandedForAutomation, "Click mode ignores dwell");
-        before = await fixture.Clicks();
-        Click(center, hwnd);
-        await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "In click mode the visible notch opens the island");
-        Check(await fixture.Clicks() == before, "The underlying fixture never receives the island's own click");
-        Move(away);
     }
 
     private static async Task CheckPinnedAndFullscreen(IslandWindow island, DesktopPreferences preferences)
@@ -201,7 +210,7 @@ internal static class MinimalNotchChecks
         return new((int)(frame.X + frame.Width / 2), (int)(frame.Y + frame.Height / 2));
     }
     private static void Move(Pixel point) => System.Windows.Forms.Cursor.Position = point;
-    private static void Click(Pixel point, IntPtr target)
+    internal static void Click(Pixel point, IntPtr target)
     {
         Move(point);
         IntPtr hit = WindowFromPoint(point);

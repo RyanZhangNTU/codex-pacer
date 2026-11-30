@@ -51,6 +51,7 @@ internal sealed record DesktopPreferences
     }
     public string IslandAppearance { get; init; } = "liquidGlass";
     public string IslandExpandMode { get; init; } = "hover";
+    public bool ExpandOnTaskEnd { get; init; } = true;
     public string ExpandedQuotaStyle { get; init; } = "split";
     public string? CompactLayout { get; init; }
     // Core's CompactComponentOptions as JSON; null keeps every default.

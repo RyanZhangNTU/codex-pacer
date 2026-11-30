@@ -100,6 +100,16 @@ internal static class Program
                     Console.WriteLine("All progress ring presentation checks passed."); result = 0; return;
                 }
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
+                // Real foreground, mouse and keyboard input requires a local interactive desktop.
+                if (Has("taskEnd"))
+                {
+                    await Attempt(nameof(TaskEndExpansionChecks), () => TaskEndExpansionChecks.Run(output));
+                    if (groups is ["taskEnd"])
+                    {
+                        Check(Errors.Count == 0, "Task ending WPF errors: " + string.Join("\n", Errors));
+                        result = 0; return;
+                    }
+                }
                 if (Has("minimal") || Has("minimalLayout") || All("display"))
                 {
                     await Attempt(nameof(MinimalNotchChecks), () => MinimalNotchChecks.Run(output, interactive: Has("minimal")));

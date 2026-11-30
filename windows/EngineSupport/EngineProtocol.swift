@@ -401,6 +401,8 @@ struct EngineNotice: Codable, Equatable {
     let kind: String
     let title: String
     let detail: String
+    /// The task row for a confirmed ending. Earlier protocol-1 engines omit it.
+    let taskRowId: String?
     let category: String?
     let body: String?
     let privateBody: String?
@@ -408,6 +410,7 @@ struct EngineNotice: Codable, Equatable {
     var defaultAction: Action? = nil
     init(_ value: IslandNotice, hideProjects: Bool) {
         id = value.id; kind = value.kind.rawValue; title = value.title
+        taskRowId = [.completed, .interrupted].contains(value.kind) ? value.taskActivityID : nil
         detail = hideProjects && value.kind != .lowQuota ? L10n.text("activity.local_task") : value.detail
         category = value.category
         let hidden = value.kind != .lowQuota ? L10n.text("activity.hidden_local_name") : value.detail

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -214,7 +215,33 @@ internal sealed record QuotaWindow(string Id, string Label, double? RemainingPer
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,
     string? Verdict = null, string? VerdictText = null, bool Pressing = false, string ValueText = "—");
 internal sealed record EngineNotice(string Id, string Kind, string Title, string Detail, string? Category = null, string? Body = null,
-    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null);
+    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null, string? TaskRowId = null)
+{
+    internal string? EndedRowId(EngineSnapshot snapshot)
+    {
+        if (Kind is not ("completed" or "interrupted") || snapshot.Presentation is not { } panel) return null;
+        string? legacyTransition = null;
+        if (TaskRowId is null)
+        {
+            // Protocol 1 originally sent only AttentionPolicy's activity:turn:kind:timestamp ID.
+            int separator = Id.LastIndexOf(':');
+            if (separator < 0 || !double.TryParse(Id.AsSpan(separator + 1),
+                NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign | NumberStyles.AllowExponent,
+                CultureInfo.InvariantCulture, out var time) || !double.IsFinite(time)) return null;
+            legacyTransition = Id[..separator];
+        }
+        string? root = null;
+        foreach (var task in snapshot.Tasks)
+        {
+            if (task.ParentThreadId is not null || task.Phase != Kind) continue;
+            bool matches = TaskRowId is not null ? TaskRowId == task.Id : legacyTransition == $"{task.Id}:{task.TurnId}:{Kind}";
+            if (!matches) continue;
+            if (root is not null) return null;
+            root = task.Id;
+        }
+        return root is not null && panel.Rows.Any(row => row.Id == root && row.Phase == Kind) ? root : null;
+    }
+}
 internal sealed record EngineNoticeAction(string Kind, string Title, string? Reference = null);
 internal sealed record EngineNotificationActivation(string Kind, EngineActivityLink? Link);
 

@@ -51,6 +51,11 @@ internal static class ExpandedPanelChecks
             Check(Descendants(Find<Button>(window, "panel.editor.tasks")).OfType<TextBlock>().Any(text => text.Text == AutomationProperties.GetName(Find<Button>(window, "panel.block.tasks"))),
                 "An outline block draws its name, not its content's type");
             window.CapturePreview(Path.Combine(output, "settings-panel-" + name + "-automatic.png"));
+            var onEnd = Find<CheckBox>(window, "panel.option.expandOnTaskEnd");
+            Check(onEnd.IsChecked == true && AutomationProperties.GetName(onEnd) == ui.Text("windows.panel.expand_on_task_end"),
+                "Task-end expansion starts enabled and has a localized accessible label");
+            Toggle(onEnd);
+            await Until(() => !session.Current.ExpandOnTaskEnd && onEnd.IsEnabled);
             var hover = Find<RadioButton>(window, "panel.option.expand.hover");
             var click = Find<RadioButton>(window, "panel.option.expand.click");
             Check(hover.IsChecked == true && Equals(hover.Content, ui.Text("main.panel.expand.hover")) && Equals(click.Content, ui.Text("main.panel.expand.click")),

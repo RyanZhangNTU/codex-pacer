@@ -32,6 +32,7 @@ internal static class FullscreenFixture
                     Content = new TextBlock { Text = "Pacer display QA", Foreground = Brushes.White, FontSize = 28,
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
                 int clicks = 0;
+                TextBox? editor = null;
                 window.PreviewMouseLeftButtonUp += (_, _) => clicks++;
                 WindowRendering.Prepare(window); window.Show();
                 IntPtr hwnd = new WindowInteropHelper(window).Handle;
@@ -56,6 +57,18 @@ internal static class FullscreenFixture
                     else if (command == "minimize") window.WindowState = WindowState.Minimized;
                     else if (ordinary && command == "activate") { window.Topmost = true; window.Activate(); }
                     else if (ordinary && command == "ordinary") window.Topmost = false;
+                    else if (ordinary && command == "editor")
+                    {
+                        editor = new TextBox { FontSize = 24, Margin = new Thickness(6) };
+                        window.Content = editor;
+                    }
+                    else if (editor != null && command == "checkEditor")
+                    {
+                        // Only return whether the fixed test marker was received.
+                        bool matches = editor.IsKeyboardFocused && editor.Text == data.RootElement.GetProperty("expected").GetString();
+                        Console.WriteLine(JsonSerializer.Serialize(new { type = "ack", matches }));
+                        continue;
+                    }
                     else if (ordinary && command == "clicks")
                     {
                         Console.WriteLine(JsonSerializer.Serialize(new { type = "ack", clicks }));

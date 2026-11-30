@@ -60,6 +60,8 @@ Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 会报告你�
 
 任务等你批准或回复时，灵动岛变成琥珀色，这个任务排到最前。做完的任务会一直留着，直到你看过。点一下任务，就回到它所在应用里的对话。
 
+Windows 版默认在主任务结束时展开 5 秒。你可以继续在当前窗口打字，也可以把鼠标移入灵动岛查看任务。
+
 <img src="docs/assets/readme-attention.zh-CN.png" width="100%" alt="展开的灵动岛：最上面是等待审批的任务，显示为琥珀色，下面是两个正在运行的任务">
 
 <a id="supported-agents"></a>
