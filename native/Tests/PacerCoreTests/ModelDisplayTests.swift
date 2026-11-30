@@ -145,7 +145,7 @@ final class ModelDisplayTests: XCTestCase {
             'last_token_usage':{'total_tokens':76000,'output_tokens':22,'unknown':'fixture'}}}})
         end=sanitize({'type':'compacted','payload':{'message':'fixture'}})
         item=sanitize({'type':'event_msg','payload':{'type':'item_completed','thread_id':'thread','turn_id':'turn',
-            'item':{'type':'ContextCompaction','summary':'fixture'}}})
+            'started_at_ms':1800000000000,'item':{'type':'ContextCompaction','summary':'fixture'}}})
         import io
         start={'type':'event_msg','timestamp':'2027-01-15T08:00:00Z','payload':{'type':'task_started','turn_id':'turn'}}
         item['timestamp']='2027-01-15T08:00:01Z'
@@ -160,6 +160,7 @@ final class ModelDisplayTests: XCTestCase {
         XCTAssertEqual(info["last_token_usage"] as? [String: Int], ["total_tokens": 76_000, "output_tokens": 22])
         XCTAssertEqual(payloads[1].count, 0)
         XCTAssertEqual(payloads[2]["item"] as? [String: String], ["type": "ContextCompaction"])
+        XCTAssertEqual(payloads[2]["started_at_ms"] as? Int, 1_800_000_000_000)
         XCTAssertFalse(output.contains("fixture"))
     }
 

@@ -107,8 +107,10 @@ enum SessionLogProbe {
             if isinstance(item,dict) and item.get('type') == 'ContextCompaction':
                 turn=progress_id(p.get('turn_id'));thread=progress_id(p.get('thread_id'))
                 if not turn or not thread:return None
-                return {'timestamp':str(o.get('timestamp',''))[:80], 'type':outer,
-                        'payload':{'type':kind,'thread_id':thread,'turn_id':turn,'item':{'type':'ContextCompaction'}}}
+                q={'type':kind,'thread_id':thread,'turn_id':turn,'item':{'type':'ContextCompaction'}}
+                start=p.get('started_at_ms')
+                if type(start) is int and 0<start<=2**63-1:q['started_at_ms']=start
+                return {'timestamp':str(o.get('timestamp',''))[:80], 'type':outer,'payload':q}
             if progress_item(item):
                 percent=progress_item_value(item);tid=progress_id(p.get('thread_id'));turn=progress_id(p.get('turn_id'))
                 if percent is None or not tid or not turn:return None
