@@ -92,6 +92,35 @@ final class TaskContextLevelTests: XCTestCase {
         XCTAssertEqual(state.activities.first?.contextLevel?.capacityTokens, 1_000_000)
     }
 
+    func testClaudeManualCompactBetweenTurnsShowsOnTheEndedTask() throws {
+        var state = ClaudeActivityState()
+        func hook(_ kind: String, _ seconds: Int, turn: String, extra: [String: Any] = [:]) {
+            var row: [String: Any] = ["kind": kind, "origin": "hook", "sessionId": session, "itemId": "attention",
+                "promptId": turn, "at": epoch.addingTimeInterval(Double(seconds)).timeIntervalSince1970]
+            row.merge(extra) { $1 }
+            state.consume(ClaudeActivityRecord.encode(row)!, now: epoch.addingTimeInterval(Double(seconds)))
+        }
+        func compacting(at seconds: Int) -> Date? {
+            state.activities.first?.compactingSince(at: epoch.addingTimeInterval(Double(seconds)))
+        }
+        hook("prompt", 5, turn: "first")
+        hook("preCompact", 3, turn: "earlier")
+        XCTAssertNil(compacting(at: 6), "An earlier request's late row does not compact this one")
+        hook("stopRequested", 10, turn: "first", extra: ["agents": 0])
+        hook("waiting", 10, turn: "first")
+        // /compact typed after the reply runs under a prompt id of its own.
+        hook("preCompact", 300, turn: "compact")
+        XCTAssertEqual(compacting(at: 301), epoch.addingTimeInterval(300))
+        let row = ActivityTaskRowPresentation(activity: try XCTUnwrap(state.activities.first), unread: false,
+                                              at: epoch.addingTimeInterval(301))
+        XCTAssertEqual(row.status, L10n.text("activity.compacting_context"))
+        hook("postCompact", 380, turn: "compact")
+        XCTAssertNil(compacting(at: 381))
+        hook("preCompact", 400, turn: "compact")
+        hook("prompt", 401, turn: "next")
+        XCTAssertNil(compacting(at: 402), "The next request ends a compaction whose PostCompact was lost")
+    }
+
     func testRowRetainsEndedLevelAndHidesItForAttentionAndChildren() throws {
         var root = SessionActivity(id: session, sessionID: session)
         root.consume(["type": "event_msg", "timestamp": "2027-01-15T08:00:00Z",

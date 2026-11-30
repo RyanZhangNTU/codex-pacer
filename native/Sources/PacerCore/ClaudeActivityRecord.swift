@@ -584,10 +584,14 @@ struct ClaudeActivityState: Sendable {
                 }
             } else {
                 guard origin == "hook", sessions[key] != nil else { return }
-                let turn = ClaudeActivityRecord.identifier(record["promptId"] as? String)
-                if let turn, let current = value.turnID, turn != current { return }
-                if kind == "preCompact" { value.context.preCompact(turn: turn ?? value.turnID, at: date) }
-                if kind == "postCompact" { value.context.postCompact(turn: turn ?? value.turnID, at: date) }
+                // Auto-compaction runs inside a request and carries its prompt. /compact
+                // runs after one under a prompt of its own and compacts the same context.
+                let incoming = ClaudeActivityRecord.identifier(record["promptId"] as? String)
+                if let incoming, let current = value.turnID, incoming != current,
+                   date < (value.turnStartedAt ?? .distantFuture) { return }
+                let turn = value.turnID ?? incoming
+                if kind == "preCompact" { value.context.preCompact(turn: turn, at: date) }
+                if kind == "postCompact" { value.context.postCompact(turn: turn, at: date) }
             }
             sessions[key] = value
             return
