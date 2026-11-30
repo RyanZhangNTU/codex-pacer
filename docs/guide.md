@@ -45,6 +45,10 @@ Codex quota needs nothing extra.
 
 **Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. In **Settings → Expanded Panel**, choose **On click** to open the island with one click and close it with another.
 
+On Windows, open **Settings → Appearance** and enable **Minimal notch** to turn the collapsed bar into a thin line. To show the line only when another window overlaps the bar, enable **Automatically avoid windows** on its own. The browser option includes common browsers. Add a running app to have Pacer avoid it too. Both options work at the screen edges and in Free Move.
+
+In hover mode, a quick click on the line reaches the window underneath. Rest the pointer on the line for 0.4 seconds to open Pacer. In click mode, click the line to open it. When any task needs your approval or reply, the full collapsed bar returns until the last request is handled.
+
 Choose what the bar shows in **Collapsed Bar**: drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring can show the services that are running, the average progress, or one segment per task.
 
 To move the island, choose **Free Move** in **Appearance**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header: in **Expanded Panel**, select **Buttons** and turn on **Return to Top Center**. With several displays, each one remembers its own place.

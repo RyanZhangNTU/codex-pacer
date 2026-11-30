@@ -59,6 +59,7 @@ public partial class IslandWindow : Window
         updateInputSuspended = value;
         if (value) { CancelMove(); collapse.Stop(); MoreButton.ContextMenu.IsOpen = false; SetPinned(false); SetExpanded(false); }
         IsHitTestVisible = !value;
+        SyncNotchInput();
     }
     private bool renderCallback;
     private int motionRevision;
@@ -132,6 +133,8 @@ public partial class IslandWindow : Window
         AutomationProperties.SetName(ExpandedScroll, ui.Text("activity.task_list"));
         RefreshMenu.Header = ui.Text("common.refresh"); QuitMenu.Header = ui.Text("common.quit"); SettingsMenu.Header = ui.Text("common.settings");
         InitializeMove();
+        SetButtonName(MinimalAction, ui.Text("island.expand"), tooltip: false);
+        notchHover.Tick += SampleNotchPointer;
         // Hover and connection errors can expand the HWND before the first
         // engine snapshot. Give every measured lane a real initial value.
         InitializeCompactBar(); PaceBadges();
@@ -158,6 +161,7 @@ public partial class IslandWindow : Window
             MoreButton.ContextMenu.IsEnabled = IsVisible;
             if (!IsVisible) MoreButton.ContextMenu.IsOpen = false;
             if (presentationStopped) return;
+            SyncNotchInput();
             if (!IsVisible) { CancelMove(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
             else { UpdateCompactBar(); StartRendering(); if (lastFrame.Window.Width > 0) UpdateDecoration(lastFrame); }
             RefreshRowMotion();
@@ -404,7 +408,7 @@ public partial class IslandWindow : Window
     }
     private void OnMouseEnter(object sender, MouseEventArgs e)
     {
-        if (move != null) return;
+        if (move != null || IsMinimalNotch) return;
         RecordInteraction("hover-in"); collapse.Stop();
         if (compactPreferences.IslandExpandMode == "hover") SetExpanded(true);
     }
@@ -577,12 +581,25 @@ public partial class IslandWindow : Window
         }
         int previousAnchor = layout.MotionAnchor;
         layout = MeasureLayout(contentWidth, contentHeight, measuredHeader, expanded, snap ? null : expansionAnchor);
+        if (!expanded) RememberCollapsedBounds(layout.Target);
+        else if (compactPreferences.AutoAvoidApps)
+            RememberCollapsedBounds(MeasureLayout(contentWidth, contentHeight, measuredHeader, false).Target);
+        bool wasMinimal = IsMinimalNotch;
+        IsMinimalNotch = ShouldShowMinimalNotch;
+        if (IsMinimalNotch)
+        {
+            layout = layout with { Target = MinimalNotchFrame(layout) };
+            // Release the rest of the bar's input surface immediately when avoiding a window.
+            snap |= !wasMinimal || layout.Target != destination;
+        }
+        if (wasMinimal != IsMinimalNotch) UpdateCompactBar();
+        SyncNotchInput();
         // If the panel had to move to fit, hold that edge until it closes.
         if (expanded)
             expansionAnchor = (layout.OpensUp, layout.Target.Y + (layout.OpensUp ? layout.Target.Height : 0));
         snap |= previousAnchor != layout.MotionAnchor;
         ApplyPresentationLayout();
-        bool blackHeader = layout.Attached && islandAppearance == "liquidGlass";
+        bool blackHeader = !IsMinimalNotch && layout.Attached && islandAppearance == "liquidGlass";
         if (snap)
         {
             StopRendering(); motion.Dispose();
@@ -665,8 +682,10 @@ public partial class IslandWindow : Window
         bool side = effective != 0, left = effective is 1 or 2;
         Header.Height = layout.HeaderHeight;
         Header.VerticalAlignment = HeaderBand.VerticalAlignment = layout.OpensUp ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        Header.Visibility = side ? Visibility.Collapsed : Visibility.Visible;
-        Strip.Visibility = side ? Visibility.Visible : Visibility.Collapsed;
+        Header.Visibility = side || IsMinimalNotch ? Visibility.Collapsed : Visibility.Visible;
+        Strip.Visibility = side && !IsMinimalNotch ? Visibility.Visible : Visibility.Collapsed;
+        HeaderBand.Visibility = IsMinimalNotch ? Visibility.Collapsed : Visibility.Visible;
+        SetMinimalLineVisibility();
         Strip.HorizontalAlignment = left ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         Strip.Width = layout.StripWidth;
         Expanded.Width = Math.Max(1, layout.CanvasWidth - 12 - (side ? layout.StripWidth : 0));
@@ -716,6 +735,9 @@ public partial class IslandWindow : Window
     }
     private void ApplyMotion(MotionFrame frame)
     {
+        // Shared motion rounds ordinary bar frames to whole DIPs. Keep the requested
+        // half-DIP thickness of the line inside the pixel-rounded native surface.
+        if (IsMinimalNotch && frame.Finished) frame = frame with { Window = destination };
         lastFrame = frame;
         if (frame.Finished && !expanded) expansionAnchor = null;
         double started = Clock();
@@ -724,7 +746,7 @@ public partial class IslandWindow : Window
         // The collapsed corners grow to the expanded panel's 27 as it opens.
         double collapsed = CollapsedRadius(), radius = collapsed + (27 - collapsed) * frame.Expansion;
         int effective = layout.Position;
-        Shell.CornerRadius = effective is 1 or 2 ? new(0, radius, radius, 0) : effective is 3 or 4 ? new(radius, 0, 0, radius)
+        Shell.CornerRadius = IsMinimalNotch ? new(2.25) : effective is 1 or 2 ? new(0, radius, radius, 0) : effective is 3 or 4 ? new(radius, 0, 0, radius)
             : layout.Attached || layout.Dock == IslandEdge.Top ? new(0, 0, radius, radius)
             : layout.Dock == IslandEdge.Bottom ? new(radius, radius, 0, 0) : new(radius);
         Shell.Clip = ClipShape(frame.Window.Width, frame.Window.Height, Shell.CornerRadius);
@@ -767,7 +789,7 @@ public partial class IslandWindow : Window
         if (presentationStopped) return;
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
         foregroundBeforeBarClick = null;
-        presentationStopped = true; CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
+        presentationStopped = true; notchHover.Stop(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
         if (decoration != null) { decoration.Close(); decoration = null; }
         foreach (var clock in pageClocks) clock.Dispose(); pageClocks.Clear();
         DisposeAppearance(); DisposePresence();
@@ -876,7 +898,7 @@ public partial class IslandWindow : Window
         }
         // Only a new size relays the island; values redraw within their footprint.
         var size = MeasureCompactBar();
-        if (panelChanged || laidOutCompactSize != size) Relayout(compactSize: size);
+        if (panelChanged || laidOutCompactSize != size || ShouldShowMinimalNotch != IsMinimalNotch) Relayout(compactSize: size);
     }
     /// Builds a panel that skipped snapshots while collapsed, from the latest one.
     private void RefreshDirtyPanel()

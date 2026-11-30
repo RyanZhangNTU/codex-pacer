@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -18,6 +20,11 @@ internal sealed partial class SettingsWindow
     private FrameworkElement? transparencyRow;
     private ComboBox? displayChoice;
     private CheckBox? fullscreenChoice, perDisplayChoice;
+    private CheckBox? minimalNotchChoice, autoAvoidChoice, avoidBrowsersChoice;
+    private StackPanel? avoidRules, avoidAppRows;
+    private Button? addAvoidApp;
+    private string[]? shownAvoidPaths;
+    internal Func<IReadOnlyList<AvoidanceApp>> ListAvoidanceApps { get; set; } = ForegroundAppWindows.ListApplications;
     private TextBlock? positionDisplayName;
     private TextBlock? displayStatus;
     private IReadOnlyList<DisplayMonitor>? displayItemsSource;
@@ -25,7 +32,8 @@ internal sealed partial class SettingsWindow
 
     private void ClearAppearance()
     { ClearAppearanceTheme(); notchChoice = freeChoice = null; positionRow = null; surfaceChoices.Clear(); barSizeChoices.Clear(); surfaceStatus = transparencyMode = null;
-        displayChoice = null; fullscreenChoice = perDisplayChoice = null; positionDisplayName = null; displayStatus = null; displayItemsSource = null; transparencyRow = null; }
+        displayChoice = null; fullscreenChoice = perDisplayChoice = null; positionDisplayName = null; displayStatus = null; displayItemsSource = null; transparencyRow = null;
+        minimalNotchChoice = autoAvoidChoice = avoidBrowsersChoice = null; avoidRules = avoidAppRows = null; addAvoidApp = null; shownAvoidPaths = null; }
     private TextBlock SectionHeader(string key) => SectionTitle(ui.Text(key));
     /// A picture choice, as on the Mac: the art (64 tall, or its own height when NaN), then its name 7 below.
     private RadioButton ArtChoice(string id, string name, string group, UIElement art, bool enabled = true, double artHeight = 64)
@@ -124,10 +132,62 @@ internal sealed partial class SettingsWindow
         perDisplayChoice = perDisplaySwitch; BindToggle(perDisplaySwitch, (p, value) => p with { IslandPositionPerDisplay = value }); editors.Add(perDisplaySwitch);
         var positionCard = Card(Pair(notchChoice, freeChoice), positionRow, Row(displayCaption, displayChoice), perDisplay, fullscreen);
         form.Children.Add(positionCard);
+        var minimal = Toggle("windows.appearance.minimal_notch", "windows.appearance.minimal_notch_info", "appearance.minimal_notch", out var minimalSwitch);
+        minimalNotchChoice = minimalSwitch; BindToggle(minimalSwitch, (p, on) => p with { MinimalNotch = on }); editors.Add(minimalSwitch);
+        var automatic = Toggle("windows.appearance.auto_avoid", "windows.appearance.auto_avoid_info", "appearance.auto_avoid", out var autoSwitch);
+        autoAvoidChoice = autoSwitch; BindToggle(autoSwitch, (p, on) => p with { AutoAvoidApps = on }); editors.Add(autoSwitch);
+        var browsers = Toggle("windows.appearance.avoid_browsers", null, "appearance.avoid_browsers", out var browserSwitch);
+        avoidBrowsersChoice = browserSwitch; BindToggle(browserSwitch, (p, on) => p with { AvoidBrowsers = on }); editors.Add(browserSwitch);
+        addAvoidApp = new Button { Content = ui.Text("windows.appearance.add_app") };
+        Identify(addAvoidApp, "appearance.avoid_apps.add", ui.Text("windows.appearance.add_app"));
+        addAvoidApp.Click += async (sender, _) => await PickAvoidApp((Button)sender);
+        avoidRules = new StackPanel(); editors.Add(avoidRules); avoidRules.Children.Add(browsers);
+        avoidRules.Children.Add(InfoRow(ui.Text("windows.appearance.custom_apps"), addAvoidApp));
+        avoidAppRows = new StackPanel(); avoidRules.Children.Add(avoidAppRows);
+        form.Children.Add(SectionHeader("windows.appearance.collapsed_behavior")); form.Children.Add(Card(minimal, automatic, avoidRules));
+    }
+    private async Task PickAvoidApp(Button trigger)
+    {
+        var menu = new ContextMenu { PlacementTarget = trigger, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        trigger.ContextMenu = menu;
+        menu.Closed += (_, _) => { if (ReferenceEquals(trigger.ContextMenu, menu)) trigger.ContextMenu = null; };
+        menu.Items.Add(new MenuItem { Header = ui.Text("windows.appearance.loading_apps"), IsEnabled = false });
+        menu.IsOpen = true;
+        var apps = await Task.Run(ListAvoidanceApps);
+        if (!menu.IsOpen || !trigger.IsVisible || !ReferenceEquals(trigger, addAvoidApp)) return;
+        menu.Items.Clear();
+        int index = 0;
+        foreach (var app in apps)
+        {
+            if (!DesktopPreferences.ValidAvoidAppPath(app.Path) || session.Current.AvoidAppPaths.Contains(app.Path, StringComparer.OrdinalIgnoreCase)) continue;
+            var item = new MenuItem { Header = app.Name, ToolTip = app.Path };
+            Identify(item, "appearance.avoid_apps.pick." + index++, app.Name);
+            item.Click += async (_, _) => await Change(p => p.SetAvoidApp(app.Path, true));
+            menu.Items.Add(item);
+        }
+        if (menu.Items.Count == 0) menu.Items.Add(new MenuItem { Header = ui.Text("windows.appearance.no_apps"), IsEnabled = false });
+    }
+    private void RefreshAvoidance()
+    {
+        if (minimalNotchChoice == null || autoAvoidChoice == null || avoidBrowsersChoice == null || avoidRules == null || avoidAppRows == null || addAvoidApp == null) return;
+        var p = session.Current;
+        minimalNotchChoice.IsChecked = p.MinimalNotch; autoAvoidChoice.IsChecked = p.AutoAvoidApps; avoidBrowsersChoice.IsChecked = p.AvoidBrowsers;
+        avoidRules.Visibility = p.AutoAvoidApps ? Visibility.Visible : Visibility.Collapsed;
+        if (shownAvoidPaths != null && shownAvoidPaths.SequenceEqual(p.AvoidAppPaths, StringComparer.OrdinalIgnoreCase)) return;
+        shownAvoidPaths = p.AvoidAppPaths; avoidAppRows.Children.Clear();
+        foreach (var path in p.AvoidAppPaths)
+        {
+            string name = Path.GetFileNameWithoutExtension(path);
+            var remove = new Button { Content = ui.Text("windows.appearance.remove_app"), ToolTip = path };
+            Identify(remove, "appearance.avoid_apps.remove." + avoidAppRows.Children.Count, ui.Text("windows.appearance.remove_app") + " " + name);
+            remove.Click += async (_, _) => await Change(current => current.SetAvoidApp(path, false));
+            var row = InfoRow(name, remove); row.ToolTip = path; avoidAppRows.Children.Add(row);
+        }
     }
     private void RefreshAppearance()
     {
         RefreshAppearanceTheme();
+        RefreshAvoidance();
         RefreshDisplayChoices();
         if (fullscreenChoice != null) fullscreenChoice.IsChecked = session.Current.ShowInFullscreen;
         if (perDisplayChoice != null) perDisplayChoice.IsChecked = session.Current.IslandPositionPerDisplay;

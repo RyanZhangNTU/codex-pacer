@@ -130,6 +130,8 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
 
+On Windows, the collapsed bar can show as a thin line all the time or just when a browser or an app you choose overlaps it. The full bar returns when a task needs your approval or reply.
+
 <img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
 
 <a id="install"></a>

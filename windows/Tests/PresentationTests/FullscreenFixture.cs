@@ -13,7 +13,7 @@ using CodexPacer.Windows;
 // An independent opaque app window, with no task data or keyboard logging.
 internal static class FullscreenFixture
 {
-    internal static int Run()
+    internal static int Run(bool ordinary = false)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         int result = 1;
@@ -24,25 +24,29 @@ internal static class FullscreenFixture
             try
             {
                 var display = topology.Current.FirstOrDefault(value => value.Primary) ?? throw new InvalidOperationException("No QA display");
-                var bounds = display.Bounds;
-                window = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Topmost = true,
-                    ShowActivated = false, ShowInTaskbar = true, Title = "Pacer display QA", Background = new SolidColorBrush(Color.FromRgb(34, 42, 54)),
+                var screen = display.Work;
+                int w = (screen.Right - screen.Left) / 2, h = (screen.Bottom - screen.Top) / 2;
+                var bounds = ordinary ? new ScreenRectangle(screen.Left + w / 2, screen.Top + h / 2, screen.Left + w * 3 / 2, screen.Top + h * 3 / 2) : display.Bounds;
+                window = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Topmost = !ordinary,
+                    ShowActivated = ordinary, ShowInTaskbar = true, Title = "Pacer display QA", Background = new SolidColorBrush(Color.FromRgb(34, 42, 54)),
                     Content = new TextBlock { Text = "Pacer display QA", Foreground = Brushes.White, FontSize = 28,
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
+                int clicks = 0;
+                window.PreviewMouseLeftButtonUp += (_, _) => clicks++;
                 WindowRendering.Prepare(window); window.Show();
                 IntPtr hwnd = new WindowInteropHelper(window).Handle;
                 long style = GetWindowLongPtr(hwnd, -20).ToInt64();
-                SetWindowLongPtr(hwnd, -20, new IntPtr((style | 0x08000000L | 0x40000L) & ~0x80L));
+                if (!ordinary) SetWindowLongPtr(hwnd, -20, new IntPtr((style | 0x08000000L | 0x40000L) & ~0x80L));
                 void Place()
                 {
-                    double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;
-                    NativeWindowBounds.Apply(window, new(bounds.Left / scale, bounds.Top / scale,
-                        (bounds.Right - bounds.Left) / scale, (bounds.Bottom - bounds.Top) / scale));
-                    _ = NativeWindowBounds.RaiseWithoutActivation(window);
+                    NativeWindowBounds.ApplyPixels(window, new(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top));
+                    if (!ordinary) _ = NativeWindowBounds.RaiseWithoutActivation(window);
                 }
                 Place(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Console.WriteLine(JsonSerializer.Serialize(new { type = "ready", handle = hwnd.ToInt64() }));
-                while (await Console.In.ReadLineAsync() is string line)
+                // Console.In can do a synchronous pipe read even from ReadLineAsync.
+                // The owned window must keep dispatching native mouse and activation messages between commands.
+                while (await Task.Run(Console.ReadLine) is string line)
                 {
                     if (line.Length > 2048) throw new InvalidOperationException("Oversized QA command");
                     using var data = JsonDocument.Parse(line);
@@ -50,6 +54,13 @@ internal static class FullscreenFixture
                     if (command == "quit") break;
                     if (command == "hide") window.Hide();
                     else if (command == "minimize") window.WindowState = WindowState.Minimized;
+                    else if (ordinary && command == "activate") { window.Topmost = true; window.Activate(); }
+                    else if (ordinary && command == "ordinary") window.Topmost = false;
+                    else if (ordinary && command == "clicks")
+                    {
+                        Console.WriteLine(JsonSerializer.Serialize(new { type = "ack", clicks }));
+                        continue;
+                    }
                     else if (command is "show" or "bounds")
                     {
                         if (command == "bounds")

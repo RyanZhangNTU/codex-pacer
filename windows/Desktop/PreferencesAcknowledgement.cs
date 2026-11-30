@@ -14,7 +14,11 @@ internal static class PreferencesAcknowledgement
     private sealed record Reply(string Digest, string LayoutJSON, string[] Warnings);
     internal static async Task<DesktopPreferences> ValidateAsync(EngineClient engine, DesktopPreferences value, TimeSpan? timeout = null)
     {
-        string json = JsonSerializer.Serialize(value, PreferencesCodec.Json);
+        // The engine validates the compact projection. Window avoidance is applied entirely
+        // by the desktop, so keep its choices (including executable paths) on this side.
+        var preferences = JsonSerializer.SerializeToNode(value, PreferencesCodec.Json)!.AsObject();
+        foreach (string key in new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths" }) preferences.Remove(key);
+        string json = preferences.ToJsonString(PreferencesCodec.Json);
         var reply = await engine.QueryAsync<Reply>("validatePreferences", new { shell = new
         {
             preferences = json,

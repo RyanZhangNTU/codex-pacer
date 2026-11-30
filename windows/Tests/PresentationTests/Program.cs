@@ -28,6 +28,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args is ["--fullscreen-fixture"]) return FullscreenFixture.Run();
+        if (args is ["--ordinary-fixture"]) return FullscreenFixture.Run(ordinary: true);
         int fixture = Array.IndexOf(args, "--language");
         if (fixture >= 0) return SlowEngineChecks.Fixture(args[fixture + 1]);
         if (args is ["--unit-only"])
@@ -99,6 +100,15 @@ internal static class Program
                     Console.WriteLine("All progress ring presentation checks passed."); result = 0; return;
                 }
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
+                if (Has("minimal") || Has("minimalLayout") || All("display"))
+                {
+                    await Attempt(nameof(MinimalNotchChecks), () => MinimalNotchChecks.Run(output, interactive: Has("minimal")));
+                    if (groups is ["minimal"] or ["minimalLayout"])
+                    {
+                        Check(Errors.Count == 0, "The minimal notch must not report WPF runtime errors");
+                        result = 0; return;
+                    }
+                }
                 await projections.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
                 ShellProjection.Client = projections;
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());

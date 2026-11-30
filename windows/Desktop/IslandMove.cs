@@ -32,7 +32,7 @@ public partial class IslandWindow
 
     private void InitializeMove()
     {
-        foreach (var bar in new[] { Header, Strip })
+        foreach (var bar in new[] { Header, Strip, MinimalLine })
         {
             bar.PreviewMouseLeftButtonDown += OnMovePointerDown;
             bar.PreviewMouseLeftButtonUp += OnMovePointerUp;
@@ -110,9 +110,9 @@ public partial class IslandWindow
     private void StartMove(MoveGesture gesture)
     {
         collapse.Stop();
+        gesture.Active = true;
         if (expanded) SetExpanded(false, snap: true); else Relayout(snap: true);
         gesture.Size = new(destination.Width, destination.Height);
-        gesture.Active = true;
         // The shoulders and shadow belong to a settled edge; they return when the island lands.
         decoration?.Conceal();
     }
@@ -171,6 +171,7 @@ public partial class IslandWindow
     {
         move = null;
         if (gesture.Capture.IsMouseCaptured) gesture.Capture.ReleaseMouseCapture();
+        SetMinimalLineVisibility();
         snapPreview?.Close(); snapPreview = null;
     }
 

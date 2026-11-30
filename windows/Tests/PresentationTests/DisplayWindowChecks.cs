@@ -239,21 +239,22 @@ internal static class DisplayWindowChecks
     private static async Task Until(Func<bool> ready, string message)
     { var clock = Stopwatch.StartNew(); while (!ready() && clock.Elapsed.TotalSeconds < PresentationWait.Limit.TotalSeconds) await Task.Delay(20); Check(ready(), message); }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
-    private sealed class Fixture : IAsyncDisposable
+    internal sealed class Fixture : IAsyncDisposable
     {
         private readonly OwnedJob job = new();
         private readonly Process process = new();
         private Task? drain;
         internal IntPtr Handle;
-        internal static async Task<Fixture> Start()
+        internal static async Task<Fixture> Start(bool ordinary = false)
         {
             var value = new Fixture();
             try
             {
                 value.process.StartInfo = new(Path.Combine(AppContext.BaseDirectory, "Pacer.PresentationTests.exe"))
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                value.process.StartInfo.ArgumentList.Add("--fullscreen-fixture");
+                value.process.StartInfo.ArgumentList.Add(ordinary ? "--ordinary-fixture" : "--fullscreen-fixture");
                 value.process.Start(); value.job.Attach(value.process);
+                if (ordinary) _ = AllowSetForegroundWindow((uint)value.process.Id);
                 value.drain = value.process.StandardError.BaseStream.CopyToAsync(Stream.Null);
                 using var data = await value.Read();
                 Check(data.RootElement.GetProperty("type").GetString() == "ready", "Fullscreen fixture must initialize");
@@ -268,6 +269,11 @@ internal static class DisplayWindowChecks
             return JsonDocument.Parse(line);
         }
         internal async Task Send(string command) => await Command(new { command });
+        internal async Task<int> Clicks()
+        {
+            await process.StandardInput.WriteLineAsync("{\"command\":\"clicks\"}");
+            using var reply = await Read(); return reply.RootElement.GetProperty("clicks").GetInt32();
+        }
         internal async Task Bounds(ScreenRectangle value) => await Command(new { command = "bounds", left = value.Left, top = value.Top, right = value.Right, bottom = value.Bottom });
         private async Task Command(object command)
         { await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command)); using var reply = await Read(); Check(reply.RootElement.GetProperty("type").GetString() == "ack", "Fullscreen fixture must acknowledge commands"); }
@@ -289,5 +295,6 @@ internal static class DisplayWindowChecks
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr hwnd, out ScreenRectangle rectangle);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(uint process);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
 }

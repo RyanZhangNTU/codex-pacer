@@ -30,7 +30,7 @@ public partial class IslandWindow
     private (double Width, double Height, CornerRadius Corners, string Sides, Color? Ink, double Thickness, Color? Highlight, bool Glass)? rimDrawn;
     private void UpdateRim(double width, double height, CornerRadius corners)
     {
-        if (appearance.Current.HighContrast || width <= 2 || height <= 2) { Rim.Data = RimHighlight.Data = null; RimSides = ""; rimDrawn = null; return; }
+        if (IsMinimalNotch || appearance.Current.HighContrast || width <= 2 || height <= 2) { Rim.Data = RimHighlight.Data = null; RimSides = ""; rimDrawn = null; return; }
         var (ink, thickness, highlight) = RimStyle();
         string sides = FreeSides(); RimSides = sides;
         // The same frame keeps its geometry, so a settled island draws nothing new.
@@ -88,7 +88,7 @@ public partial class IslandWindow
     /// under a floating one, drawn in a window that never takes a click.
     private void UpdateDecoration(MotionFrame frame)
     {
-        bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
+        bool still = !presentationStopped && IsVisible && !IsMinimalNotch && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
         string sides = FreeSides();
         string screen = sides.Length == 4 ? "" : "tblr".First(side => !sides.Contains(side)).ToString();
         double radius = compactSizes.Shoulder;

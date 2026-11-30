@@ -14,6 +14,15 @@ internal static class PreferencesChecks
             var missing = store.Load();
             Check(!missing.Unavailable && missing.Value.IsValid && !Directory.Exists(root), "Missing settings must use defaults without creating files");
             Check(missing.Value.IslandAppearance == "liquidGlass", "The appearance default matches the Mac preference");
+            const string editor = @"C:\Program Files\Editor\editor.exe";
+            Check(!missing.Value.MinimalNotch && !missing.Value.AutoAvoidApps && missing.Value.AvoidBrowsers && missing.Value.AvoidAppPaths.Length == 0,
+                "Existing profiles keep their regular collapsed bar until either feature is enabled");
+            var damagedRules = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 2, avoidAppPaths = new object[] { false, editor, editor.ToUpperInvariant(), "editor.exe" },
+                autoAvoidApps = true, hideProjects = true });
+            var recoveredRules = PreferencesCodec.Decode(damagedRules);
+            Check(recoveredRules.AutoAvoidApps && recoveredRules.HideProjects && recoveredRules.AvoidAppPaths.SequenceEqual([editor])
+                && recoveredRules.SetAvoidApp(editor.ToUpperInvariant(), false).AvoidAppPaths.Length == 0,
+                "Recover only invalid or duplicate executable paths, matching Windows paths independently of case");
             Check(missing.Value.ShowEmbeddedCodexSessions && missing.Value.ShowEmbeddedClaudeSessions, "Both independent embedding preferences default to visible");
             const string alias = "remote-ssh-discovered:lab", managed = "remote-ssh-codex-managed:019a0000-0000-7000-8000-000000000001";
             var off = missing.Value.SetSSHHost(alias, false).SetSSHHost(managed, false);

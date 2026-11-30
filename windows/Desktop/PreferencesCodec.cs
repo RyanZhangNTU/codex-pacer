@@ -48,6 +48,13 @@ internal static class PreferencesCodec
         var root = JsonNode.Parse(bytes, documentOptions: new() { MaxDepth = 32 }) as JsonObject ?? throw new JsonException();
         int version = root["schemaVersion"]?.GetValue<int>() ?? throw new JsonException();
         if (version is not (1 or Version)) throw new JsonException();
+        if (root.ContainsKey("avoidAppPaths"))
+        {
+            var paths = (root["avoidAppPaths"] as JsonArray ?? new JsonArray()).OfType<JsonValue>()
+                .Select(item => item.TryGetValue<string>(out var path) ? path : null).Where(DesktopPreferences.ValidAvoidAppPath)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
+            root["avoidAppPaths"] = JsonSerializer.SerializeToNode(paths);
+        }
         if (root.ContainsKey("sshHostsOff"))
         {
             var ids = (root["sshHostsOff"] as JsonArray ?? new JsonArray()).OfType<JsonValue>()

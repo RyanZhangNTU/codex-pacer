@@ -54,6 +54,24 @@ internal static class DisplaySettingsChecks
             Check(picker.SelectedItem is ComboBoxItem { IsEnabled: true } && picker.SelectedIndex == 2
                 && Find<TextBlock>(window, "appearance.display.status").Visibility == Visibility.Collapsed, "Reconnect restores the saved choice without writing preferences");
             picker.SelectedIndex = 0; await Until(() => session.Current.DisplaySelection == "primary" && picker.IsEnabled);
+            var minimal = Find<CheckBox>(window, "appearance.minimal_notch");
+            var auto = Find<CheckBox>(window, "appearance.auto_avoid");
+            var browser = Find<CheckBox>(window, "appearance.avoid_browsers");
+            void Flip(CheckBox option) => ((IToggleProvider)new CheckBoxAutomationPeer(option).GetPattern(PatternInterface.Toggle)).Toggle();
+            Check(!minimal.IsChecked.GetValueOrDefault() && !auto.IsChecked.GetValueOrDefault() && !browser.IsVisible, "Avoidance rules appear only when avoidance is on");
+            Flip(minimal); await Until(() => session.Current.MinimalNotch && auto.IsEnabled);
+            Flip(auto); await Until(() => session.Current.AutoAvoidApps && browser.IsVisible && browser.IsEnabled);
+            Flip(browser); await Until(() => !session.Current.AvoidBrowsers && browser.IsEnabled);
+            const string app = @"C:\Pacer fixtures\Editor.exe";
+            window.ListAvoidanceApps = () => [new(app, "QA Editor")];
+            var add = Find<Button>(window, "appearance.avoid_apps.add");
+            add.BringIntoView(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            add.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Until(() => add.ContextMenu?.Items.OfType<MenuItem>().Any(item => item.Header as string == "QA Editor") == true);
+            var menu = add.ContextMenu!;
+            var entry = menu.Items.OfType<MenuItem>().Single();
+            entry.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); menu.IsOpen = false;
+            await Until(() => session.Current.AvoidAppPaths.SequenceEqual([app]) && minimal.IsEnabled);
             Check(configurations == 0, "Selection, fullscreen, disconnect and reconnect never reconfigure collectors");
             window.AllowClose = true; window.Close();
             foreach (string alias in new[] { "primary", "automatic" })
@@ -67,10 +85,20 @@ internal static class DisplaySettingsChecks
                     var reopenedPicker = Find<ComboBox>(reopened, "appearance.display");
                     Check(reopenedPicker.SelectedIndex == 0 && Find<CheckBox>(reopened, "appearance.fullscreen").IsChecked == true,
                         "Reopening restores both independent choices");
+                    Check(Find<CheckBox>(reopened, "appearance.minimal_notch").IsChecked == true
+                        && Find<CheckBox>(reopened, "appearance.auto_avoid").IsChecked == true
+                        && Find<CheckBox>(reopened, "appearance.avoid_browsers").IsChecked == false,
+                        "Both collapsed behaviors and the browser choice survive reopening the page");
                     topology.Set(main, left); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     Check(reopenedPicker.Items.Count == 3 && reopenedPicker.SelectedIndex == 0 && saves == savedBeforeOpen
                         && JsonSerializer.Serialize(session.Current) == storedBeforeOpen && configurations == 0,
                         "Opening and refreshing topology preserve either stored alias without saving or configuring collectors");
+                    if (alias == "automatic")
+                    {
+                        Find<Button>(reopened, "appearance.avoid_apps.remove.0").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        await Until(() => session.Current.AvoidAppPaths.Length == 0 && reopenedPicker.IsEnabled);
+                        Check(session.Current.AutoAvoidApps && session.Current.MinimalNotch && configurations == 0, "Removing the app preserves the other live choices");
+                    }
                 }
                 finally { reopened.AllowClose = true; reopened.Close(); }
             }

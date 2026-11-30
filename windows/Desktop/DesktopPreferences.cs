@@ -37,6 +37,18 @@ internal sealed record DesktopPreferences
     public bool IslandPositionPerDisplay { get; init; } = true;
     public string? IslandDisplayPlaces { get; init; }
     public bool ShowInFullscreen { get; init; }
+    public bool MinimalNotch { get; init; }
+    public bool AutoAvoidApps { get; init; }
+    public bool AvoidBrowsers { get; init; } = true;
+    public string[] AvoidAppPaths { get; init; } = [];
+    internal static bool ValidAvoidAppPath(string? path) => !string.IsNullOrEmpty(path) && ValidPath(path)
+        && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+    internal DesktopPreferences SetAvoidApp(string path, bool enabled)
+    {
+        if (!ValidAvoidAppPath(path) || AvoidAppPaths.Contains(path, StringComparer.OrdinalIgnoreCase) == enabled) return this;
+        return this with { AvoidAppPaths = enabled ? [.. AvoidAppPaths, path]
+            : AvoidAppPaths.Where(item => !StringComparer.OrdinalIgnoreCase.Equals(item, path)).ToArray() };
+    }
     public string IslandAppearance { get; init; } = "liquidGlass";
     public string IslandExpandMode { get; init; } = "hover";
     public string ExpandedQuotaStyle { get; init; } = "split";
@@ -225,6 +237,8 @@ internal sealed record DesktopPreferences
         && Language is "system" or "en" or "zh-Hans"
         && Position is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight"
         && (IslandPlacement == null || IslandPlacement.IsValid)
+        && AvoidAppPaths != null && AvoidAppPaths.All(ValidAvoidAppPath)
+        && AvoidAppPaths.Distinct(StringComparer.OrdinalIgnoreCase).Count() == AvoidAppPaths.Length
         && DisplayMode is "automatic" or "notch" or "floating"
         && DisplaySelection is "automatic" or "primary" or "specified"
         && ValidWindow(DisplayID) && ValidWindow(DisplayName)

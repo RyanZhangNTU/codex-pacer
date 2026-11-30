@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "b2427d2f9b04e3839f276478dfbd76638bb0a04b3642f25e4b8b0299f8af3efb",
-    "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
+    "windows/EngineSupport/Resources/Localization/en.json": "c238daee274552a6a508913a0fd37c7597e85c151698eaba7fd197b3a2a8c7b3"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -1884,11 +1884,22 @@
     "windows.accessibility.scroll.pageUp": "Page Up",
     "windows.accessibility.scroll.position": "Scroll Position",
     "windows.app.open_failed": "Windows could not open the desktop app. Check that it is still installed.",
+    "windows.appearance.add_app": "Add a running app\u2026",
+    "windows.appearance.auto_avoid": "Automatically avoid windows",
+    "windows.appearance.auto_avoid_info": "Shrink the island when it overlaps a selected app\u2019s active window.",
+    "windows.appearance.avoid_browsers": "Avoid web browsers",
+    "windows.appearance.collapsed_behavior": "Collapsed island",
+    "windows.appearance.custom_apps": "Other apps to avoid",
     "windows.appearance.display_disconnected": "Disconnected",
     "windows.appearance.display_fallback": "The selected display is disconnected. Using Main Display until it reconnects.",
     "windows.appearance.display_unavailable": "Windows could not read the displays. The island stays on the current screen.",
     "windows.appearance.fullscreen": "Show above fullscreen apps",
+    "windows.appearance.loading_apps": "Finding running apps\u2026",
+    "windows.appearance.minimal_notch": "Minimal notch",
+    "windows.appearance.minimal_notch_info": "Show a slim bar when the island is collapsed. Open it to see the full panel.",
+    "windows.appearance.no_apps": "No other running apps to add",
     "windows.appearance.position_per_display_info": "Each display keeps its own Island or Free Move place. A display used for the first time starts where the island is now.",
+    "windows.appearance.remove_app": "Remove",
     "windows.appearance.surface_available": "Glass follows Windows transparency effects. Black when collapsed in Notch mode.",
     "windows.appearance.surface_classic": "Solid Black surface.",
     "windows.appearance.surface_device_lost": "The graphics device was lost. Using Black. Your glass choice is saved; try again after the display recovers.",
