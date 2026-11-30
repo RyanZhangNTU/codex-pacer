@@ -9,7 +9,7 @@ import XCTest
 
 @MainActor
 final class AntigravityBackgroundQuotaTests: XCTestCase {
-    private func model(demo: Bool = false, enabled: Bool = true) throws -> (IslandModel, URL) {
+    private func model(demo: Bool = false, demoArguments: [String]? = nil, enabled: Bool = true) throws -> (IslandModel, URL) {
         let name = testDefaultsName("background-quota")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         let root = URL(fileURLWithPath: name).deletingLastPathComponent()
@@ -18,7 +18,7 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         var modules = ProviderModules()
         modules.setMode(enabled ? .enabled : .disabled, for: .antigravity)
         modules.save(to: defaults)
-        let model = IslandModel(demo: demo, demoArguments: nil, defaults: defaults, installation: .init(installed: []),
+        let model = IslandModel(demo: demo, demoArguments: demoArguments, defaults: defaults, installation: .init(installed: []),
                                 historyDirectory: root, antigravityAppSettings: .init(directory: root))
         addTeardownBlock {
             await model.shutdown()
@@ -151,7 +151,24 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         XCTAssertFalse(model.showsAntigravityBackgroundGuide)
     }
 
-    private func checkGuideRow(_ model: IslandModel) async throws {
+    func testUsageRowReplacesPercentageAtWeeklyReset() async throws {
+        let (model, _) = try model(demo: true, demoArguments: ["--demo-antigravity"])
+        let week = try XCTUnwrap(model.providerWindow(.antigravity, period: .weekly))
+        let reset = try XCTUnwrap(week.resetsAt)
+        let remaining = L10n.text("harness.weekly_remaining", Int(try XCTUnwrap(week.remainingPercent).rounded()))
+        model.redrawClock(reset.addingTimeInterval(-1))
+        let window = try settingsWindow(model)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        let visible = try await TestWait.until { element(remaining, in: host) != nil }
+        XCTAssertTrue(visible)
+        model.redrawClock(reset)
+        let expired = try await TestWait.until { element(L10n.text("quota.expired"), in: host) != nil }
+        XCTAssertTrue(expired)
+        XCTAssertNil(element(remaining, in: host))
+    }
+
+    private func settingsWindow(_ model: IslandModel) throws -> NSWindow {
         let descriptor = try XCTUnwrap(model.localHarnessDescriptors.first { $0.id == .antigravity })
         let sections = SettingsHarnessSections(model: model, descriptor: descriptor, showsProgress: .constant(false),
                                               showsTurnCredits: .constant(false), dataFolder: .constant(""), commitDataFolder: {})
@@ -162,18 +179,25 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderBack(nil)
-        defer { window.close() }
-        func element(_ text: String, in node: AnyObject) -> AnyObject? {
-            if node.accessibilityLabel?() == text { return node }
-            if node.accessibilityRole?() == .staticText {
-                let value: String? = node.accessibilityValue?()
-                if value == text { return node }
-            }
-            for child in node.accessibilityChildren?() ?? [] {
-                if let match = element(text, in: child as AnyObject) { return match }
-            }
-            return nil
+        return window
+    }
+
+    private func element(_ text: String, in node: AnyObject) -> AnyObject? {
+        if node.accessibilityLabel?() == text { return node }
+        if node.accessibilityRole?() == .staticText {
+            let value: String? = node.accessibilityValue?()
+            if value == text { return node }
         }
+        for child in node.accessibilityChildren?() ?? [] {
+            if let match = element(text, in: child as AnyObject) { return match }
+        }
+        return nil
+    }
+
+    private func checkGuideRow(_ model: IslandModel) async throws {
+        let window = try settingsWindow(model)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
         let title = L10n.text("antigravity.background.title")
         let info = L10n.text("antigravity.background.info")
         let steps = L10n.text("antigravity.background.steps", "⌘,")

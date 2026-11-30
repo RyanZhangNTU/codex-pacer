@@ -111,6 +111,7 @@ public actor QuotaHistoryStore {
         let home: URL
         let snapshot: QuotaSnapshot
         let history: QuotaCycleHistory
+        var requiresAccount = false
     }
     private var pending: Pending?
     private var lastWritten: Pending?
@@ -125,7 +126,20 @@ public actor QuotaHistoryStore {
     /// The newest saved reading for a source that cannot name its account
     /// right now, such as a local app that is not running.
     public func restoreLatest(home: URL, now: Date = Date()) -> (QuotaSnapshot, QuotaCycleHistory)? {
-        cache.loadLatest(home: home, now: now)
+        if pending?.home.standardizedFileURL == home.standardizedFileURL, pending?.requiresAccount == true { return nil }
+        return cache.loadLatest(home: home, now: now)
+    }
+    /// Commit the latest curve on sign-out. Only an identified account may restore it afterwards.
+    func requireAccountForRestore(home: URL, now: Date) -> Bool {
+        if pending?.home.standardizedFileURL == home.standardizedFileURL {
+            pending?.requiresAccount = true
+            return flush(at: now)
+        }
+        do {
+            try cache.requireAccountForRestore(home: home)
+            if lastWritten?.home.standardizedFileURL == home.standardizedFileURL { lastWritten = nil }
+            return true
+        } catch { return false }
     }
     public func save(home: URL, snapshot: QuotaSnapshot, history: QuotaCycleHistory,
                      now: Date = Date()) -> Bool {
@@ -154,8 +168,8 @@ public actor QuotaHistoryStore {
         scheduledFlush?.cancel(); scheduledFlush = nil
         guard let value = pending else { return true }
         do {
-            try cache.save(home: value.home, snapshot: value.snapshot, history: value.history)
-            lastWritten = value; lastWriteAt = now; pending = nil
+            try cache.save(home: value.home, snapshot: value.snapshot, history: value.history, requiresAccount: value.requiresAccount)
+            lastWritten = value.requiresAccount ? nil : value; lastWriteAt = now; pending = nil
             return true
         } catch { return false }
     }
@@ -176,21 +190,22 @@ public struct QuotaCycleCache: Sendable {
         let version: Int
         let snapshot: QuotaSnapshot
         let history: QuotaCycleHistory
+        var requiresAccount: Bool?
     }
     public init(directory: URL, files: (any PlatformFileSystem)? = nil) { self.directory = directory; self.files = files }
 
     public func load(home: URL, accountScope: String, now: Date = Date()) -> (QuotaSnapshot, QuotaCycleHistory)? {
-        load(home: home, now: now) { $0 == accountScope }
+        load(home: home, now: now) { $0.snapshot.accountScope == accountScope }
     }
     /// The saved reading whatever its account, as long as it names one.
     public func loadLatest(home: URL, now: Date = Date()) -> (QuotaSnapshot, QuotaCycleHistory)? {
-        load(home: home, now: now) { $0 != nil }
+        load(home: home, now: now) { $0.snapshot.accountScope != nil && $0.requiresAccount != true }
     }
-    private func load(home: URL, now: Date, accepts: (String?) -> Bool) -> (QuotaSnapshot, QuotaCycleHistory)? {
+    private func load(home: URL, now: Date, accepts: (Envelope) -> Bool) -> (QuotaSnapshot, QuotaCycleHistory)? {
         let file = location(home)
         guard let data = read(file), let value = try? JSONDecoder().decode(Envelope.self, from: data),
               files == nil || recognized(value),
-              value.version == 1, accepts(value.snapshot.accountScope),
+              value.version == 1, accepts(value),
               value.history.accountScope == value.snapshot.accountScope,
               now.timeIntervalSince(value.snapshot.capturedAt) >= -60,
               now.timeIntervalSince(value.snapshot.capturedAt) <= 7 * 86400 else { return nil }
@@ -200,24 +215,38 @@ public struct QuotaCycleCache: Sendable {
         return (value.snapshot, history)
     }
 
-    public func save(home: URL, snapshot: QuotaSnapshot, history: QuotaCycleHistory) throws {
+    fileprivate func requireAccountForRestore(home: URL) throws {
+        let file = location(home)
+        guard exists(file) else { return }
+        var envelope = try existingEnvelope(file)
+        guard envelope.requiresAccount != true else { return }
+        envelope.requiresAccount = true
+        try write(envelope, to: file)
+    }
+
+    public func save(home: URL, snapshot: QuotaSnapshot, history: QuotaCycleHistory, requiresAccount: Bool = false) throws {
         guard snapshot.accountScope != nil else { return }
+        let file = location(home)
+        if files != nil, exists(file) { _ = try existingEnvelope(file) }
+        try write(Envelope(version: 1, snapshot: snapshot, history: history, requiresAccount: requiresAccount ? true : nil), to: file)
+    }
+    private func exists(_ file: URL) -> Bool {
+        files?.metadata(file) != nil || FileManager.default.fileExists(atPath: file.path)
+    }
+    private func existingEnvelope(_ file: URL) throws -> Envelope {
+        guard let data = read(file), let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+              recognized(envelope) else { throw CacheError.unavailable }
+        return envelope
+    }
+    private func write(_ envelope: Envelope, to file: URL) throws {
+        let data = try JSONEncoder().encode(envelope)
+        guard data.count <= 3 * 1024 * 1024 else { throw CacheError.oversized }
         if let files {
-            let file = location(home)
-            if files.metadata(file) != nil || FileManager.default.fileExists(atPath: file.path) {
-                guard let data = read(file), let existing = try? JSONDecoder().decode(Envelope.self, from: data),
-                      recognized(existing) else { throw CacheError.unavailable }
-            }
-            let data = try JSONEncoder().encode(Envelope(version: 1, snapshot: snapshot, history: history))
-            guard data.count <= 3 * 1024 * 1024 else { throw CacheError.oversized }
             guard files.replace(file, with: data) else { throw CacheError.unavailable }
             return
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder().encode(Envelope(version: 1, snapshot: snapshot, history: history))
-        guard data.count <= 3 * 1024 * 1024 else { throw CacheError.oversized }
-        let file = location(home)
         try data.write(to: file, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
     }

@@ -859,9 +859,15 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
                let last = info["last_token_usage"] as? [String: Any], let at = Self.parseDate(timestamp) {
                 context.measure(TaskContextLevel(used: TaskContextLevel.count(last["total_tokens"]),
                     capacity: TaskContextLevel.count(info["model_context_window"]), at: at, codex: true))
-            } else if outer == "compacted" || (outer == "event_msg" && event == "item_completed"
-                && payload["thread_id"] as? String == threadID && (payload["item"] as? [String: Any])?["type"] as? String == "ContextCompaction") {
+            } else if outer == "compacted" {
                 if let at = Self.parseDate(timestamp) { context.boundary = max(at, context.boundary ?? .distantPast) }
+                return
+            } else if outer == "event_msg", event == "item_completed", payload["thread_id"] as? String == threadID,
+                      (payload["item"] as? [String: Any])?["type"] as? String == "ContextCompaction" {
+                guard let at = Self.parseDate(timestamp) else { return }
+                // Codex writes the new window's token_count before the completion record.
+                let start = TaskContextLevel.count(payload["started_at_ms"]).map { Date(timeIntervalSince1970: Double($0) / 1000) }
+                context.boundary = max(start ?? at, context.boundary ?? .distantPast)
                 return
             }
         }

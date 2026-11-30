@@ -32,7 +32,7 @@ struct SettingsHarnessSections: View {
                 }
                 CardRow(title: L10n.text("provider.usage")) {
                     let window = model.providerWindow(provider, period: .weekly)
-                    Text(window?.remainingPercent.map { L10n.text("harness.weekly_remaining", Int($0.rounded())) } ?? "—")
+                    Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now))
                         .foregroundStyle(.secondary)
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))

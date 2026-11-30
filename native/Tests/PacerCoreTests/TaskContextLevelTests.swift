@@ -5,6 +5,44 @@ final class TaskContextLevelTests: XCTestCase {
     private let session = "00000000-0000-4000-8000-000000000015"
     private let epoch = Date(timeIntervalSince1970: 1_800_000_000)
 
+    func testCodexRecomputedCountSurvivesCompactionCompletionAndTurnEnding() {
+        var task = SessionActivity(id: session, sessionID: session)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func consume(_ type: String, _ payload: [String: Any], atMS offset: Int) {
+            let timestamp = formatter.string(from: epoch.addingTimeInterval(Double(offset) / 1000))
+            task.consume(["type": type, "timestamp": timestamp, "payload": payload])
+        }
+        func tokenCount(_ used: Int, atMS offset: Int) {
+            consume("event_msg", ["type": "token_count", "info": ["last_token_usage": ["total_tokens": used],
+                "total_token_usage": ["total_tokens": 200_000], "model_context_window": 112_000]], atMS: offset)
+        }
+
+        consume("event_msg", ["type": "task_started", "turn_id": "turn"], atMS: -202_000)
+        tokenCount(76_000, atMS: -201_215)
+        XCTAssertEqual(task.contextLevel?.usedTokens, 76_000)
+        consume("token_usage_record", ["response_id": "response", "thread_id": session, "turn_id": "turn",
+            "usage": ["output_tokens": 24]], atMS: -4)
+        consume("compacted", [:], atMS: 0)
+        XCTAssertNil(task.contextLevel)
+        consume("world_state", [:], atMS: 0)
+        consume("turn_context", ["turn_id": "turn"], atMS: 0)
+        consume("event_msg", ["type": "thread_settings_applied", "thread_id": session, "turn_id": "turn"], atMS: 0)
+        tokenCount(32_000, atMS: 2)
+        let recomputed = task.contextLevel
+        XCTAssertEqual(recomputed?.fraction, 0.20)
+        let epochMS = Int(epoch.timeIntervalSince1970) * 1000
+        consume("event_msg", ["type": "item_completed", "thread_id": session, "turn_id": "turn",
+            "item": ["id": "item", "type": "ContextCompaction"], "started_at_ms": epochMS - 201_212,
+            "completed_at_ms": epochMS + 2], atMS: 3)
+        XCTAssertEqual(task.phase, .running)
+        XCTAssertEqual(task.contextLevel, recomputed)
+        consume("response_item", ["type": "custom_tool_call"], atMS: 9_794)
+        consume("event_msg", ["type": "task_complete", "turn_id": "turn"], atMS: 9_795)
+        XCTAssertEqual(task.phase, .completed)
+        XCTAssertEqual(task.contextLevel, recomputed)
+    }
+
     func testWindowValidationAndCodexComplementOfRoundedRemaining() {
         func fraction(_ used: Int, _ capacity: Int) -> Double? {
             TaskContextLevel(used: used, capacity: capacity, at: epoch, codex: true)?.fraction

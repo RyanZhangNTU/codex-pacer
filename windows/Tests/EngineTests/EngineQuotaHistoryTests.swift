@@ -37,6 +37,18 @@ final class EngineQuotaHistoryTests: XCTestCase {
         let rebound = state.presentation(provider: .codex, snapshot: nil, weekly: reading(nil, now), error: nil, refreshing: false, now: now)
         XCTAssertNil(rebound.account); XCTAssertNil(rebound.chart)
     }
+    func testGroupWeeksPublishesExpiredUsageAtResetForOnlyThatGroup() throws {
+        var history = EngineQuotaHistory()
+        let snapshot = try XCTUnwrap(DemoScenario.antigravityQuota(at: now).snapshot)
+        let reset = try XCTUnwrap(snapshot.buckets.first?.windows.first { $0.durationMinutes == 10080 }?.resetsAt)
+        func usage(_ date: Date) -> [String] {
+            history.groupWeeks(provider: .antigravity, snapshot: snapshot, at: date).map(\.remaining)
+        }
+        let undated = L10n.text("harness.weekly_remaining", 100)
+        XCTAssertEqual(usage(reset.addingTimeInterval(-1)), [L10n.text("harness.weekly_remaining", 66), undated])
+        XCTAssertEqual(usage(reset), [L10n.text("quota.expired"), undated])
+    }
+
     func testDemoRuntimePublishesNativeHistoryWithoutPrivateIdentity() async throws {
         let capture = HistoryCapture(), now = now
         let runtime = EngineRuntime(demo: true, now: { now }, output: { capture.append($0) })

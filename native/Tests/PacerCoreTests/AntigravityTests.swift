@@ -1253,6 +1253,8 @@ extension AntigravityTests {
         let scopeB = try XCTUnwrap(state.snapshot?.accountScope)
         XCTAssertNotEqual(scopeB, scopeA); XCTAssertEqual(state.history.accountScope, scopeB)
         XCTAssertTrue(state.history.cycles.allSatisfy { $0.points.count == 1 })
+        let latestB = await QuotaHistoryStore(directory: directory).restoreLatest(home: f.home, now: epoch)
+        XCTAssertTrue(latestB?.0.accountScope == scopeB, "An offline launch restores the switched account")
         f.host.respond("GetUserStatus", with: Data(#"{"userStatus":{"name":"forbidden-sentinel"}}"#.utf8))
         state = try await read(0.01)
         XCTAssertNotNil(state.snapshot); XCTAssertNil(state.snapshot?.accountScope); XCTAssertTrue(state.history.cycles.isEmpty)
@@ -1275,6 +1277,86 @@ extension AntigravityTests {
 }
 
 extension AntigravityTests {
+    func testConfirmedSignOutBlocksOfflineRestoreAndPreservesPendingHistoryForSignIn() async throws {
+        let f = try Fixture(), clock = WatchClock(), output = QuotaUpdates()
+        let client = AntigravityLocalClient(home: f.home, io: f.io)
+        let generation = await client.discover()
+        let directory = f.home.appendingPathComponent("history")
+        let store = QuotaHistoryStore(directory: directory)
+        let coordinator = AntigravityQuotaCoordinator(client: client, session: try XCTUnwrap(generation), home: f.home,
+            credential: DeepSeekHistoryCredential(loadSalt: { Data(repeating: 1, count: 32) }, saveSalt: { _ in }),
+            history: store, now: { clock.now }) { await output.receive($0, $1) }
+        let signedIn = syntheticAccount("a")
+        func refresh(_ seconds: Double) async {
+            clock.setTime(seconds)
+            await coordinator.refresh(expanded: true, force: true)
+        }
+        func canRestoreOffline() async -> Bool {
+            await QuotaHistoryStore(directory: directory).restoreLatest(home: f.home, now: clock.now) != nil
+        }
+        f.host.respond("GetUserStatus", with: signedIn)
+        f.host.respond("RetrieveUserQuotaSummary", with: try quotaData(gemini: 0.5, third: 0.3))
+        await refresh(0)
+        let first = await output.state
+        let scope = try XCTUnwrap(first.snapshot?.accountScope)
+        // An unsuccessful status request, even with a live hub, cannot confirm sign-out.
+        f.host.reject(503)
+        await refresh(30)
+        f.host.reject(nil)
+        f.host.respond("GetUserStatus", with: Data("{".utf8))
+        await refresh(60)
+        let afterFailure = await canRestoreOffline()
+        XCTAssertTrue(afterFailure)
+        f.host.respond("GetUserStatus", with: signedIn)
+        await refresh(90)
+        let beforeSignOut = await output.state
+        XCTAssertEqual(beforeSignOut.history.cycles.first?.points.count, 2)
+
+        f.host.respond("GetUserStatus", with: Data(#"{"userStatus":{}}"#.utf8))
+        await refresh(120)
+        let signedOut = await output.state
+        XCTAssertNil(signedOut.snapshot?.accountScope)
+        let immediately = await canRestoreOffline()
+        XCTAssertFalse(immediately, "Sign-out must reach disk before shutdown")
+        await coordinator.flush()
+        let afterFlush = await canRestoreOffline()
+        XCTAssertFalse(afterFlush, "Flushing a queued sample must not revive the account")
+        let scoped = await QuotaHistoryStore(directory: directory).restore(home: f.home, accountScope: scope, now: clock.now)
+        XCTAssertTrue(scoped?.1 == beforeSignOut.history)
+
+        f.host.respond("GetUserStatus", with: signedIn)
+        await refresh(150)
+        let returned = await output.state
+        XCTAssertEqual(returned.history.cycles.first?.points.first?.timestamp, first.snapshot?.capturedAt)
+        let offline = await QuotaHistoryStore(directory: directory).restoreLatest(home: f.home, now: clock.now)
+        XCTAssertEqual(offline?.0.capturedAt, clock.now, "Signing back in makes the new reading immediately restorable")
+    }
+
+    func testSignedOutOnFirstPollBlocksSavedQuotaEvenWhenQuotaIsUnavailable() async throws {
+        let f = try Fixture(), client = AntigravityLocalClient(home: f.home, io: f.io)
+        let session = await client.discover()
+        let directory = f.home.appendingPathComponent("history")
+        let saved = DemoScenario.antigravityQuota(at: epoch)
+        let snapshot = try XCTUnwrap(saved.snapshot)
+        let cache = QuotaCycleCache(directory: directory, files: f.io.files)
+        try cache.save(home: f.home, snapshot: snapshot, history: saved.history)
+        let coordinator = AntigravityQuotaCoordinator(client: client, session: try XCTUnwrap(session), home: f.home,
+            credential: DeepSeekHistoryCredential(loadSalt: { nil }, saveSalt: { _ in }),
+            history: QuotaHistoryStore(directory: directory, files: f.io.files), now: { epoch }) { _, _ in }
+        f.host.respond("RetrieveUserQuotaSummary", with: Data("{}".utf8))
+        f.host.respond("GetUserStatus", with: syntheticAccount("a"))
+        await coordinator.refresh(expanded: true, force: true)
+        XCTAssertNotNil(cache.loadLatest(home: f.home, now: epoch)?.0.capturedAt, "An unavailable installation salt is not sign-out")
+        f.host.respond("GetUserStatus", with: Data(#"{"error":{}}"#.utf8))
+        await coordinator.refresh(expanded: true, force: true)
+        XCTAssertNotNil(cache.loadLatest(home: f.home, now: epoch)?.0.capturedAt)
+        f.host.respond("GetUserStatus", with: Data("{}".utf8))
+        await coordinator.refresh(expanded: true, force: true)
+        XCTAssertNil(cache.loadLatest(home: f.home, now: epoch)?.0.capturedAt)
+        let scoped = cache.load(home: f.home, accountScope: try XCTUnwrap(snapshot.accountScope), now: epoch)
+        XCTAssertTrue(scoped?.1 == saved.history)
+    }
+
     func testConcurrentQuotaRefreshCoalescesAndRetiredSourceCannotSave() async throws {
         let f = try Fixture(), client = AntigravityLocalClient(home: f.home, io: f.io)
         let generation = await client.discover(), output = QuotaUpdates()
@@ -1542,6 +1624,8 @@ extension AntigravityTests {
         let gone = await output.state
         XCTAssertEqual(gone.snapshot, read.snapshot); XCTAssertEqual(gone.history, read.history)
         XCTAssertNil(gone.error); XCTAssertFalse(gone.refreshing)
+        let offline = await QuotaHistoryStore(directory: f.home.appendingPathComponent("history")).restoreLatest(home: f.home, now: clock.now)
+        XCTAssertEqual(offline?.0.capturedAt, read.snapshot?.capturedAt)
     }
 
     /// "Keep in menu bar" as Antigravity reads `app_storage.json`.
