@@ -294,8 +294,12 @@ public struct ActivityApplicationState: Sendable {
         let shown = hidden.isEmpty ? observed : observed.filter { !hidden.contains($0.id) }
         observeFirstOutputs(shown, at: now)
         let activeRoots = Set(ActivityTaskGroup.make(shown).filter(\.isRunning).map { $0.primary.id })
+        let retained = Set(inbox.activities.map(\.id))
         let combined = shown.filter {
-            !$0.isInternalReview && (activeRoots.contains($0.id) || ![.completed, .interrupted].contains($0.phase)) &&
+            guard !$0.isInternalReview else { return false }
+            // /compact can run on a task whose ending was read or aged out; it is listed while it compacts.
+            if !retained.contains($0.id), $0.compactingSince(at: now) != nil { return true }
+            return (activeRoots.contains($0.id) || ![.completed, .interrupted].contains($0.phase)) &&
                 (activeRoots.contains($0.id) || [.running, .waitingForInput].contains($0.phase) || now < ($0.unconfirmedDisplayDeadline ?? .distantPast))
         } + inbox.activities.filter { !activeRoots.contains($0.id) && !hidden.contains($0.id) }.map { ending in
             // A retained ending carries the run's current ledger status.

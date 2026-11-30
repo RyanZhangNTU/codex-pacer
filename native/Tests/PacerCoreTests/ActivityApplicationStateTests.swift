@@ -42,6 +42,32 @@ final class ActivityApplicationStateTests: XCTestCase {
         XCTAssertEqual(state.requests.map(\.provider), [.claude])
     }
 
+    func testEndedTaskIsListedAgainOnlyWhileItCompacts() throws {
+        var state = ActivityApplicationState()
+        var ended = task(ended: true)
+        state.localActivities = [ended]
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(state.markAllRead(at: now))
+        state.reconcile(at: now.addingTimeInterval(1), retention: 300, visibility: visible)
+        XCTAssertTrue(state.activities.isEmpty, "A read ending leaves the list")
+        ended.context.preCompact(turn: "first", at: now.addingTimeInterval(10))
+        state.localActivities = [ended]
+        state.reconcile(at: now.addingTimeInterval(11), retention: 300, visibility: visible)
+        let row = try XCTUnwrap(state.presentation(at: now.addingTimeInterval(11)).rows.first)
+        XCTAssertEqual(row.status, L10n.text("activity.compacting_context"))
+        XCTAssertTrue(state.inbox.unreadActivities.isEmpty, "Compaction is not a new ending")
+        ended.context.postCompact(turn: "first", at: now.addingTimeInterval(60))
+        state.localActivities = [ended]
+        state.reconcile(at: now.addingTimeInterval(61), retention: 300, visibility: visible)
+        XCTAssertTrue(state.activities.isEmpty)
+        ended.context.preCompact(turn: "first", at: now.addingTimeInterval(900))
+        state.localActivities = [ended]
+        state.reconcile(at: now.addingTimeInterval(901), retention: 300, visibility: visible)
+        XCTAssertEqual(state.activities.map(\.id), [ended.id], "An ending past retention is listed while it compacts")
+        state.reconcile(at: now.addingTimeInterval(900 + TaskContextState.timeout), retention: 300, visibility: visible)
+        XCTAssertTrue(state.activities.isEmpty, "A lost PostCompact ends it at the display deadline")
+    }
+
     func testHiddenEmbeddedFamilyRetainsUnreadEndingAndReturnsWithoutAcknowledgment() {
         var state = ActivityApplicationState()
         let root = task(embedded: true), child = task(2, parent: 1)
