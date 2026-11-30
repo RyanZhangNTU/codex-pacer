@@ -194,6 +194,29 @@ internal sealed class GuideContent : StackPanel
         bar.Children.Add(new Border { Width = 2, Height = 10, CornerRadius = new CornerRadius(1), Background = PacerPalette.Tick, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(21, 0, 0, 0) });
         return bar;
     }
+    private readonly double sampleCompactingStart = (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
+    private Grid ContextRow(ISystemAppearanceSource appearance)
+    {
+        EngineContextLevel Level(int percent) => new(percent, 100, percent / 100.0, sampleCompactingStart);
+        var working = new EngineTaskRow("help.context.working", "claude", "", "", null, null, null, "running", "sparkle", null,
+            "", null, null, false, null, null, 0, false, false, false, null, false, ContextLevel: Level(35));
+        TaskStatusIcon Sample(EngineTaskRow row)
+        {
+            var icon = new TaskStatusIcon { LayoutTransform = new ScaleTransform(20.0 / 28, 20.0 / 28) };
+            icon.Show(row, ((SolidColorBrush)PacerPalette.Provider(row.Provider)).Color, appearance.Current.Animations);
+            return icon;
+        }
+        TaskStatusIcon[] samples = [
+            Sample(working),
+            Sample(working with { Id = "help.context.ended", Provider = "codex", Phase = "completed", Symbol = "checkmark.circle", Unread = true, ContextLevel = Level(70) }),
+            Sample(working with { Id = "help.context.compacting", ContextLevel = Level(85), CompactingSince = sampleCompactingStart })
+        ];
+        var row = HelpRow("help.context", samples);
+        void SetMotion() { foreach (var icon in samples) icon.SetMotion(appearance.Current.Animations); }
+        row.Loaded += (_, _) => { appearance.Changed += SetMotion; SetMotion(); };
+        row.Unloaded += (_, _) => appearance.Changed -= SetMotion;
+        return row;
+    }
     private static CompactQuotaGlyph Rings(params (string Provider, double Remaining)[] values)
     {
         var rings = new CompactQuotaGlyph { Width = 20, Height = 20 };
@@ -829,7 +852,7 @@ internal sealed class GuideContent : StackPanel
     }
     /// Help, as on the Mac: three ways in (the welcome guide, the user guide,
     /// an issue), then what each mark means, one topic at a time.
-    internal void Help()
+    internal void Help(ISystemAppearanceSource appearance)
     {
         // Every registered module has a topic, in registry order, as on the Mac.
         Reset();
@@ -864,14 +887,14 @@ internal sealed class GuideContent : StackPanel
             var text = new TextBlock { Text = name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
             text.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(Control.Foreground)) { Source = chip }); label.Children.Add(text);
             chip.Content = label; Identify(chip, module ? "help.module." + id : "help.topic." + id, name);
-            chip.Checked += (_, _) => { HelpTopic(topic, id, providers); footer.Visibility = module ? Visibility.Visible : Visibility.Collapsed; };
+            chip.Checked += (_, _) => { HelpTopic(topic, id, providers, appearance); footer.Visibility = module ? Visibility.Visible : Visibility.Collapsed; };
             chips.Children.Add(chip);
         }
         Children.Add(chips); Children.Add(topic); Children.Add(footer);
         ((RadioButton)chips.Children[0]).IsChecked = true;
     }
     /// The chosen topic's marks, each beside what it means, in one card.
-    private void HelpTopic(Panel target, string id, string[] providers)
+    private void HelpTopic(Panel target, string id, string[] providers, ISystemAppearanceSource appearance)
     {
         foreach (UIElement child in target.Children) PageAccessibility.Retire(child);
         target.Children.Clear();
@@ -891,7 +914,7 @@ internal sealed class GuideContent : StackPanel
                 HelpRow("help.hover", Mark("cursorarrow.rays")), HelpRow("help.open", Mark("arrow.up.forward.app")),
                 // Three icons stand for all, as on the Mac, so the swatch stays roomy as modules are added.
                 HelpRow("help.app_buttons", providers.Take(3).Select(provider => (UIElement)ProviderIcon.CreateLaunch(provider, 14)).ToArray()),
-                HelpRow("help.read", Mark("checkmark.rectangle.stack")), HelpRow("help.pace", PaceSample())));
+                HelpRow("help.read", Mark("checkmark.rectangle.stack")), HelpRow("help.pace", PaceSample()), ContextRow(appearance)));
         else if (id == "collaboration") target.Children.Add(CollaborationHelp());
         else
         {

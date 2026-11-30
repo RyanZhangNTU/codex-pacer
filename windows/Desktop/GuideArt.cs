@@ -31,7 +31,7 @@ internal static class GuideArt
     {
         "flame" => "flame.fill", "network" => "point.3.connected.trianglepath.dotted", "cpu" => "speedometer", "hand.wave" => "hand.raised",
         "macwindow" => "rectangle.topthird.inset.filled", "sidebar.left" or "list.bullet.rectangle" => "text.alignleft",
-        "circle.dashed" => "circle.circle", "circle.bottomhalf.filled" => "smallcircle.filled.circle",
+        "circle.dashed" => "circle.circle",
         _ => "sparkle"
     };
 
