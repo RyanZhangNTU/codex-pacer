@@ -351,7 +351,8 @@ public struct ActivityApplicationState: Sendable {
         inbox.prune(at: now, retention: retention)
         let retained = Set(inbox.activities.map(\.id)).union(taskGroups().filter(\.isRunning).map { $0.primary.id })
         replaceActivities(activities.filter {
-            !$0.codexGoalExpired(at: now) && (![.completed, .interrupted].contains($0.phase) || retained.contains($0.id))
+            !$0.codexGoalExpired(at: now) && (![.completed, .interrupted].contains($0.phase) ||
+                retained.contains($0.id) || $0.compactingSince(at: now) != nil)
         }, at: now)
     }
     /// Display-only wake-ups never request collection or reset a notice baseline.

@@ -64,8 +64,62 @@ final class ActivityApplicationStateTests: XCTestCase {
         state.localActivities = [ended]
         state.reconcile(at: now.addingTimeInterval(901), retention: 300, visibility: visible)
         XCTAssertEqual(state.activities.map(\.id), [ended.id], "An ending past retention is listed while it compacts")
-        state.reconcile(at: now.addingTimeInterval(900 + TaskContextState.timeout), retention: 300, visibility: visible)
+        let deadline = now.addingTimeInterval(900 + TaskContextState.timeout)
+        XCTAssertEqual(state.nextDisplayDeadline(at: now.addingTimeInterval(901), retention: 300), deadline)
+        state.prune(at: deadline.addingTimeInterval(-0.001), retention: 300)
+        XCTAssertEqual(state.presentation(at: deadline.addingTimeInterval(-0.001)).rows.first?.compactingSince, now.addingTimeInterval(900))
+        state.prune(at: deadline, retention: 300)
         XCTAssertTrue(state.activities.isEmpty, "A lost PostCompact ends it at the display deadline")
+        state.reconcile(at: deadline, retention: 300, visibility: visible)
+        XCTAssertTrue(state.activities.isEmpty, "Replaying the same source after timeout keeps the ending off the list")
+    }
+
+    func testManualCompactSurvivesDisplayPruningAfterClaudeResumes() throws {
+        for host in [nil, "remote-ssh-discovered:fixture"] {
+            // The local ending ages out during compaction. The remote ending aged out days earlier.
+            let start = now.addingTimeInterval(host == nil ? 240 : 4 * 86400)
+            var claude = ClaudeActivityState(sourceID: host), state = ActivityApplicationState()
+            func record(_ kind: String, at date: Date, turn: String = "request", origin: String = "hook", extra: [String: Any] = [:]) throws {
+                let row: [String: Any] = ["kind": kind, "origin": origin, "sessionId": "session", "promptId": turn, "at": date.timeIntervalSince1970]
+                claude.consume(try XCTUnwrap(ClaudeActivityRecord.encode(row.merging(extra) { _, value in value })), now: date)
+            }
+            func publish(at date: Date) -> ActivityApplicationUpdate {
+                state.replaceHarness(.claude, with: .init(activities: claude.activities, requests: claude.attention))
+                return state.reconcile(at: date, retention: 300, visibility: visible)
+            }
+
+            try record("prompt", at: now)
+            try record("metadata", at: now.addingTimeInterval(1), origin: "transcript", extra: ["contextUsed": 80])
+            try record("stopRequested", at: now.addingTimeInterval(1))
+            try record("stopVerified", at: now.addingTimeInterval(2), origin: "transcript")
+            try record("unavailable", at: now.addingTimeInterval(3))
+            try record("metadata", at: now.addingTimeInterval(60), extra: ["sessionLaunch": true])
+            XCTAssertEqual(claude.activities.first?.phase, .completed)
+
+            _ = publish(at: start.addingTimeInterval(-1))
+            XCTAssertEqual(state.inbox.unreadActivities.count, host == nil ? 1 : 0)
+            try record("metadata", at: start, turn: "compact")
+            try record("preCompact", at: start, turn: "compact")
+            XCTAssertTrue(publish(at: start).notices.isEmpty)
+            XCTAssertEqual(state.presentation(at: start).rows.first?.compactingSince, start)
+
+            let tick = start.addingTimeInterval(2)
+            state.prune(at: tick, retention: 300)
+            XCTAssertEqual(state.presentation(at: tick).rows.first?.compactingSince, start)
+            XCTAssertEqual(state.inbox.unreadActivities.count, host == nil ? 1 : 0)
+            XCTAssertTrue(state.reconcile(at: tick, retention: 300, visibility: visible).notices.isEmpty)
+            XCTAssertEqual(state.presentation(at: tick).rows.first?.compactingSince, start)
+            let lastTick = start.addingTimeInterval(134)
+            state.prune(at: lastTick, retention: 300)
+            XCTAssertEqual(state.presentation(at: lastTick).rows.first?.compactingSince, start)
+            XCTAssertTrue(state.inbox.activities.isEmpty)
+
+            let end = start.addingTimeInterval(135)
+            try record("postCompact", at: end, turn: "compact")
+            XCTAssertTrue(publish(at: end).notices.isEmpty)
+            XCTAssertTrue(state.presentation(at: end).rows.isEmpty)
+            XCTAssertTrue(state.inbox.unreadActivities.isEmpty)
+        }
     }
 
     func testHiddenEmbeddedFamilyRetainsUnreadEndingAndReturnsWithoutAcknowledgment() {
