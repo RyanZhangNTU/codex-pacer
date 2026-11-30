@@ -564,6 +564,8 @@
 "help.quota.detail" = "显示周额度还剩多少，外圈和内圈各对应一个模块。";
 "help.pace.title" = "配速";
 "help.pace.detail" = "白色刻度是参考配速，帮你判断用得太快还是太慢。";
+"help.context.title" = "上下文用量";
+"help.context.detail" = "任务图标里的圆越满，对话用掉的上下文越多；压缩上下文时，会显示压缩动画。";
 "help.link.guide" = "使用说明";
 "help.link.issues" = "反馈问题";
 "help.show_welcome" = "重新查看入门引导";
@@ -1901,6 +1903,8 @@
 "antigravity.quota.low" = "%@ 的短期额度快用完了。";
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
+"whats_new.context_usage" = "看到每个对话用了多少上下文";
+"whats_new.context_usage_detail" = "任务图标里的圆会随着对话用掉的上下文越填越满，压缩上下文时会显示单独的动画。不需要的话，可以在“展开面板”里关掉。";
 "whats_new.antigravity" = "支持 Antigravity";
 "whats_new.antigravity_detail" = "查看每个 Antigravity 任务在做什么、何时需要你、它的子代理、速度和两组额度。开启进度圆环时有简短引导。";
 "whats_new.subagent_lines" = "看清每个子代理";

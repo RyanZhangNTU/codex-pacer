@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "990bf81c49b35ee78be663fcf0b03798a268ec9a1f567a7f2b4873041dc66edd",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "b2427d2f9b04e3839f276478dfbd76638bb0a04b3642f25e4b8b0299f8af3efb",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -868,6 +868,8 @@
     "help.codex.remote.title": "Remote tasks",
     "help.codex.windows.detail": "An outlined 5h appears below 20% of the 5-hour quota and turns solid when it runs out.",
     "help.codex.windows.title": "5h warning",
+    "help.context.detail": "The fuller the circle in a task\u2019s icon, the more context its conversation has used. While the context is being compacted, it shows a compacting animation.",
+    "help.context.title": "Context usage",
     "help.customize.detail": "Choose what shows, in what order and which module each ring shows in Settings \u2192 Collapsed Bar; choose the warnings in Settings \u2192 Reminders.",
     "help.customize.title": "Customize",
     "help.deepseek.alerts.detail": "\u00a5 means a low balance, a flame means the last 10 minutes cost too much, and D/W means a budget is nearly used or exceeded.",
@@ -1817,6 +1819,8 @@
     "whats_new.codex_setup.update_hint_windows": "Codex shows an update in its lower-left corner when one is ready. To check yourself, open the Microsoft Store, go to Library and click Get updates. This step checks itself off after Codex updates.",
     "whats_new.codex_setup.update_needed": "This Codex is too old for what Pacer needs.",
     "whats_new.codex_setup.update_ready": "Your Codex is ready",
+    "whats_new.context_usage": "See how much context each conversation uses",
+    "whats_new.context_usage_detail": "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Expanded Panel.",
     "whats_new.day_dial": "A day dial for the DeepSeek balance",
     "whats_new.day_dial_detail": "Today's spend by hour, the doubled-price hours and the balance in one ring. Sign in on the web or paste an API key, matching how Harness signs in.",
     "whats_new.deepseek": "DeepSeek Harness tasks",

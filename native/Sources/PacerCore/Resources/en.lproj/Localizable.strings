@@ -564,6 +564,8 @@
 "help.quota.detail" = "Show how much weekly quota is left, one module on the outer ring and one on the inner.";
 "help.pace.title" = "Pace";
 "help.pace.detail" = "The white tick is a reference pace that shows whether you are using quota too fast or too slowly.";
+"help.context.title" = "Context usage";
+"help.context.detail" = "The fuller the circle in a task’s icon, the more context its conversation has used. While the context is being compacted, it shows a compacting animation.";
 "help.link.guide" = "User Guide";
 "help.link.issues" = "Report an Issue";
 "help.show_welcome" = "View the Welcome Guide Again";
@@ -1901,6 +1903,8 @@
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
+"whats_new.context_usage" = "See how much context each conversation uses";
+"whats_new.context_usage_detail" = "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Expanded Panel.";
 "whats_new.antigravity" = "Pacer supports Antigravity";
 "whats_new.antigravity_detail" = "See what each Antigravity task is doing, when it needs you, its subagents, its speed and both quota pools. A short guide helps you turn on its progress ring.";
 "whats_new.subagent_lines" = "See every subagent";
