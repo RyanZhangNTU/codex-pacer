@@ -98,16 +98,19 @@ internal static class ContextLevelChecks
         string compact = ui.Text("activity.compacting_context");
         var measured = working with { ContextLevel = Level(0.635) };
         const string childProgress = "35%";
-        var child = new EngineSubagentLine(measured with { Id = "child", ProgressText = childProgress }, "running", null, false, "", "Child");
+        string childReadings = childProgress + ", " + (ui.Language == "en" ? "Context 50% used" : "上下文已用 50%");
+        var child = new EngineSubagentLine(working with { Id = "child", ProgressFraction = 0.35, ProgressText = childProgress }, "running", null, false, "", "Child");
         var parent = measured with { Delegations = [compacting with { Id = "run" }], SubagentLines = [child] };
         row.Update(parent, null);
         await Dispatcher.Yield(DispatcherPriority.ContextIdle);
         var peer = UIElementAutomationPeer.CreatePeerForElement(row)!;
         Check(peer.GetName().Contains(measured.Status + ", " + usage), "The row reads context after its status");
         var children = peer.GetChildren()!.Select(item => item.GetName()).ToArray();
-        Check(children.Any(name => name.Contains(childProgress + ", " + usage)) && children.Any(name => name.Contains(compact)), "The child reads its progress and context together");
+        Check(children.Any(name => name.Contains(childReadings)) && children.Any(name => name.Contains(compact)), "The child reads its progress and context together");
         var childGrid = row.Subagents.Children.OfType<Grid>().Single();
-        Check(Equals(childGrid.ToolTip, childProgress + ", " + usage), "Hover shows the child's own readings");
+        Check(Equals(childGrid.ToolTip, childReadings), "Hover shows the child's own readings");
+        Check(!row.IsEnabled && !childGrid.IsEnabled && ToolTipService.GetShowOnDisabled(childGrid),
+            "Subagent readings stay available on hover when the parent has no conversation link");
         var childIcon = childGrid.Children.OfType<TaskStatusIcon>().Single();
         var runIcon = row.Delegations.Children.OfType<Grid>().Single().Children.OfType<TaskStatusIcon>().Single();
         Check(childIcon.ShowsLevel && runIcon.Face == "compacting", "Both child icons use their own measurement");

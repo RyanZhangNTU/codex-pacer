@@ -306,7 +306,7 @@ public partial class TaskRow : Button
     /// layout as the Codex runs: its type and name as tags, its title, then its
     /// speed while it writes, its state, time and model. Running and waiting ones
     /// first, then the most recently ended; the rest fold into one quiet line under
-    /// them. Clicking a line opens the task; no Stop, no hover card.
+    /// them. Hovering shows the child's readings even when the parent task cannot be opened.
     private void BuildSubagents(EngineTaskRow value, PanelOptions? options)
     {
         int index = 0;
@@ -321,6 +321,7 @@ public partial class TaskRow : Button
                 subagent.RateText, subagent.RateIsFresh, subagent.StatusText, SubagentStatusInk(subagent), subagent.Time, subagent.Model);
             var readings = string.Join(", ", new[] { subagent.Row.ProgressText, state.ContextAccessibilityValue }.Where(text => !string.IsNullOrEmpty(text)));
             line.ToolTip = readings.Length == 0 ? null : readings;
+            ToolTipService.SetShowOnDisabled(line, true);
             AutomationProperties.SetName(line, readings.Length == 0 ? subagent.AccessibilityText : subagent.AccessibilityText + ", " + readings);
             PlaceLine(Subagents, index++, line);
         }
