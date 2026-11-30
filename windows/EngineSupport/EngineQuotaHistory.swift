@@ -27,7 +27,7 @@ struct EngineQuotaHistory {
                 }
             } else { groupCharts[bucket.id] = nil }
             return GroupWeek(id: bucket.id, title: groups.name(bucket.id),
-                remaining: week?.remainingPercent.map { L10n.text("harness.weekly_remaining", Int($0.rounded())) } ?? "—",
+                remaining: QuotaDashboardPresentation.weeklyUsage(week, at: now),
                 chart: groupCharts[bucket.id]?.2)
         }
     }
