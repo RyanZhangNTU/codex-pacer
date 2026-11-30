@@ -10,6 +10,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
@@ -262,6 +263,24 @@ internal static class GuidePageChecks
             Capture(antigravityWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.8-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { antigravityWindow.Close(); }
+        var context = await Query("4.8.0", current: "4.9.0"); var contextBody = Body(context);
+        var contextWindow = new GuideWindow(ui, contextBody, context, dark) { ShowActivated = false, IsHitTestVisible = false };
+        try
+        {
+            contextWindow.Show(); await Pump();
+            string title = ui.Text("whats_new.context_usage");
+            Check(context.Releases is [{ Version: "4.9.0", Items: [var item] }] && item.Title == title
+                && item.Detail == ui.Text("whats_new.context_usage_detail") && item.Symbol == "circle.bottomhalf.filled" && item.Control == "openExpandedPanel"
+                && SelfAndDescendants(contextBody).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == title),
+                "The 4.9 note shows one localized context usage highlight");
+            Check(IconGlyph.Has("circle.bottomhalf.filled") && SelfAndDescendants(contextBody).OfType<IconGlyph>()
+                .Any(glyph => glyph.IsVisible && glyph.ActualWidth > 0 && glyph.Symbol == "circle.bottomhalf.filled"), "The context highlight draws the half-filled circle");
+            int before = settingsActions.Count;
+            Invoke(Find<Button>(contextWindow, "guide.control.openExpandedPanel")); await Pump();
+            Check(settingsActions.Skip(before).SequenceEqual(["expandedPanel"]), "The context highlight opens Expanded Panel");
+            Capture(contextWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.9-" + language + (dark ? "-dark" : "-light") + ".png"));
+        }
+        finally { contextWindow.Close(); }
         string? copied = null;
         using var appearance = new AppearanceFixture();
         var settings = new SettingsWindow(ui, session, startup, true, dark, engine, notifications: notifications, guideLinkLauncher: uri => { links.Add(uri); return true; }, guideCopyLink: value => copied = value, appearanceSource: appearance) { ShowActivated = false, IsHitTestVisible = false };
@@ -309,6 +328,7 @@ internal static class GuidePageChecks
             CheckHelpProviderText(settings, ((SolidColorBrush)settings.Resources["SettingsPrimary"]).Color);
             Select(Find<RadioButton>(settings, "help.topic.expanded")); await Pump();
             Check(Has(settings, "help.hover") && !Has(settings, "help.move"), "The expanded topic replaces the collapsed marks");
+            await CheckContextHelp(settings, ui, appearance, Path.Combine(output, "pages-help-expanded-" + language + (dark ? "-dark" : "-light") + ".png"));
             foreach (string provider in new[] { "claude", "deepseek", "codex" })
             {
                 Select(Find<RadioButton>(settings, "help.module." + provider)); await Pump();
@@ -376,6 +396,34 @@ internal static class GuidePageChecks
         }
         finally { settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");
+    }
+    private static async Task CheckContextHelp(SettingsWindow settings, UiText ui, AppearanceFixture appearance, string capture)
+    {
+        var pace = Find<Grid>(settings, "help.pace"); var row = Find<Grid>(settings, "help.context");
+        Check(((Panel)pace.Parent).Children.OfType<Grid>().TakeLast(2).SequenceEqual([pace, row]), "Context usage follows pace at the end of Expanded Panel help");
+        row.BringIntoView(); await Pump(); settings.UpdateLayout();
+        var labels = SelfAndDescendants(row).OfType<TextBlock>().ToArray();
+        Check(labels.Select(label => label.Text).SequenceEqual([ui.Text("help.context.title"), ui.Text("help.context.detail")]), "The context row shows its localized title and detail");
+        var rowBounds = new Rect(row.RenderSize); rowBounds.Inflate(1, 1);
+        foreach (var label in labels)
+        {
+            var bounds = new Rect(label.RenderSize); bounds.Inflate(1, 1);
+            var end = label.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
+            Check(label.IsVisible && label.TextWrapping == TextWrapping.Wrap && label.TextTrimming == TextTrimming.None && end.Height > 0 && bounds.Contains(end)
+                && rowBounds.Contains(label.TransformToAncestor(row).TransformBounds(new Rect(label.RenderSize))),
+                "The full context label fits its row: " + label.Text);
+        }
+        var icons = SelfAndDescendants(row).OfType<TaskStatusIcon>().ToArray();
+        Check(icons.Select(icon => icon.Face).SequenceEqual(["working:sparkle", "solid:checkmark.circle", "compacting"])
+            && icons.All(icon => icon.IsVisible && icon.ShowsLevel && !icon.Ring.IsVisible
+                && icon.LayoutTransform.TransformBounds(new Rect(icon.RenderSize)).Size == new Size(20, 20)),
+            "The context samples show levels on the working orb, unread disc and compacting orb at task line size");
+        Check(icons[2].Pressing, "The compacting sample presses while animations are on");
+        appearance.Set(appearance.Current with { Animations = false }); await Pump();
+        Check(!icons[2].Pressing && icons.Select(icon => icon.LevelHeightShown).SequenceEqual(new[] { 0.35, 0.7, 0.85 }.Select(TaskStatusIcon.LevelHeight)),
+            "With animations off, the samples hold their context levels and the compacting symbol stays still");
+        settings.CapturePreview(capture);
+        appearance.Set(appearance.Current with { Animations = true }); await Pump();
     }
     /// Help → Collaboration: the guide's card from Settings, as a plain list beside the same demo,
     /// with a way to the settings; nothing ticks, and nothing closes it.

@@ -57,7 +57,7 @@ internal sealed partial class SettingsWindow
                 form.Children.Remove(pending);
                 guideContent = new(ui, session, startup, catalog, value => _ = NavigateAsync(value), () => WelcomeRequested?.Invoke(), client, notifications, guideLinkLauncher, copyLink: guideCopyLink);
                 form.Children.Add(guideContent);
-                if (kind == "help") guideContent.Help(); else if (kind == "support") guideContent.Support(); else guideContent.SettingsReleases(catalog.History);
+                if (kind == "help") guideContent.Help(appearance); else if (kind == "support") guideContent.Support(); else guideContent.SettingsReleases(catalog.History);
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or EngineCommandException or TimeoutException)
             { if (!sourceClosed && revision == guideRevision) pending.Text = ui.Text("windows.settings.apply_failed"); }

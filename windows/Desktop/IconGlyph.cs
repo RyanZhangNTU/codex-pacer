@@ -29,7 +29,7 @@ public sealed class IconGlyph : FrameworkElement
         drawing.PushTransform(new ScaleTransform(width / 24, height / 24));
         var pen = new Pen(ink, 1.55) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
         if (symbol.EndsWith(".circle", StringComparison.Ordinal)) drawing.DrawEllipse(null, pen, new Point(12, 12), 9.3, 9.3);
-        bool filled = symbol is "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "star.fill";
+        bool filled = symbol is "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
         if (Paths.TryGetValue(symbol, out Geometry? path)) drawing.DrawGeometry(filled ? ink : null, filled ? null : pen, path);
         // A filled circle with the mark cut out, as the system's clear button.
         if (symbol == "xmark.circle.fill")
@@ -64,6 +64,7 @@ public sealed class IconGlyph : FrameworkElement
             ["ellipsis.bubble"] = "M5,3.5 H19 Q21,3.5 21,5.5 V15 Q21,17 19,17 H10 L5,21 V17 Q3,17 3,15 V5.5 Q3,3.5 5,3.5 Z",
             ["hourglass"] = "M6,2.5 H18 M6,21.5 H18 M7,2.5 V6 Q7,9 11,12 Q7,15 7,18 V21.5 M17,2.5 V6 Q17,9 13,12 Q17,15 17,18 V21.5 M9.5,6 H14.5 M9.5,18 H14.5",
             ["smallcircle.filled.circle"] = "M16.3,12 A4.3,4.3 0 1 1 7.7,12 A4.3,4.3 0 1 1 16.3,12 Z",
+            ["circle.bottomhalf.filled"] = "M22,12 A10,10 0 1 1 2,12 A10,10 0 1 1 22,12 Z M3.6,12 A8.4,8.4 0 0 1 20.4,12 Z",
             ["circle.circle"] = "M16.7,12 A4.7,4.7 0 1 1 7.3,12 A4.7,4.7 0 1 1 16.7,12 Z",
             ["text.alignleft"] = "M3,5 H21 M3,9.7 H15.5 M3,14.3 H21 M3,19 H13",
             ["speedometer"] = "M5,19 A9,9 0 1 1 19,19 M4,12 H6 M7,5.8 L8.2,7.6 M12,3 V5 M17,5.8 L15.8,7.6 M20,12 H18 M12,14 L16,9 M13.2,14 A1.2,1.2 0 1 1 10.8,14 A1.2,1.2 0 1 1 13.2,14 Z",
