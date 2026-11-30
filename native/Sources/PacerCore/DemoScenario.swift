@@ -266,11 +266,16 @@ public enum DemoScenario {
     /// Bounded synthetic graph for native grouping/retained-rate UI acceptance.
     public static func subagentTasks(stage: DemoTaskStage, at now: Date) -> [SessionActivity] {
         let parent = "019a0000-0000-7000-8000-000000000101"
-        var result = [task(id: parent, name: L10n.text("demo.optimize"), stage: stage, at: now)]
+        var root = task(id: parent, name: L10n.text("demo.optimize"), stage: stage, at: now)
+        root.reportProgress(60, at: now, turnID: "demo-turn")
+        var result = [root]
         for index in 1...3 {
             var child = task(id: String(format: "019a0000-0000-7000-8000-%012d", 101 + index),
                 name: "Demo subagent", stage: stage, at: now)
-            child.updateParent(parent); result.append(child)
+            child.updateParent(parent)
+            child.context.measure(TaskContextLevel(used: 12_000 + index * 25_000, capacity: 112_000, at: now, codex: true))
+            child.reportProgress(index * 25 - 10, at: now, turnID: "demo-turn")
+            result.append(child)
         }
         return result
     }

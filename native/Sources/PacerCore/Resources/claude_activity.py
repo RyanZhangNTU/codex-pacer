@@ -126,7 +126,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
     rows = [meta]; starts = []; ends = []; model_kinds = set()
     content = message.get('content')
     kind = value.get('type')
-    if not parent and value.get('isSidechain') is not True:
+    if (agent is not None if parent else value.get('isSidechain') is not True):
         usage=message.get('usage')
         if kind=='assistant' and 'model' in meta and isinstance(usage,dict) and 'input_tokens' in usage and 'output_tokens' in usage:
             counts=[usage.get(key,0) for key in ('input_tokens','cache_creation_input_tokens','cache_read_input_tokens','output_tokens')]

@@ -159,7 +159,42 @@ final class TaskContextLevelTests: XCTestCase {
         XCTAssertNil(compacting(at: 402), "The next request ends a compaction whose PostCompact was lost")
     }
 
-    func testRowRetainsEndedLevelAndHidesItForAttentionAndChildren() throws {
+    func testClaudeChildUsesItsOwnModelUsageAndCompactionBoundary() throws {
+        var state = ClaudeActivityState()
+        let child = "child"
+        func consume(_ row: [String: Any], at offset: Double) throws {
+            var record = row
+            record["at"] = epoch.addingTimeInterval(offset).timeIntervalSince1970
+            state.consume(try XCTUnwrap(ClaudeActivityRecord.encode(record)), now: epoch.addingTimeInterval(15))
+        }
+        func transcript(agent: String?, used: Int, at offset: Double) throws {
+            var raw: [String: Any] = ["type": "assistant", "sessionId": session, "isSidechain": true,
+                "timestamp": ISO8601DateFormatter().string(from: epoch.addingTimeInterval(offset)),
+                "message": ["model": "claude-sonnet-4-6", "usage": ["input_tokens": used, "output_tokens": 4]]]
+            raw["agentId"] = agent
+            for data in ClaudeActivityRecord.transcript(try XCTUnwrap(ClaudeActivityRecord.encode(raw)), sessionID: child, parentID: session) {
+                state.consume(data, now: epoch.addingTimeInterval(15))
+            }
+        }
+        let routing: [String: Any] = ["origin": "hook", "parentId": session, "sessionId": child, "promptId": "turn"]
+        try consume(["kind": "metadata", "origin": "hook", "sessionId": session, "model": "sonnet[1m]"], at: 0)
+        try consume(routing.merging(["kind": "subagentStart"]) { _, new in new }, at: 1)
+        try transcript(agent: "agent-child", used: 90_000, at: 2)
+        try transcript(agent: nil, used: 120_000, at: 3)
+        try transcript(agent: "sibling", used: 140_000, at: 4)
+        func childActivity() throws -> SessionActivity { try XCTUnwrap(state.activities.first { $0.threadID == child }) }
+        XCTAssertEqual(try childActivity().contextLevel?.usedTokens, 90_004)
+        XCTAssertEqual(try childActivity().contextLevel?.capacityTokens, 200_000)
+        try consume(routing.merging(["kind": "preCompact"]) { _, new in new }, at: 5)
+        XCTAssertNotNil(try childActivity().compactingSince(at: epoch.addingTimeInterval(6)))
+        try consume(routing.merging(["kind": "postCompact"]) { _, new in new }, at: 7)
+        XCTAssertNil(try childActivity().contextLevel)
+        try transcript(agent: child, used: 12_000, at: 8)
+        XCTAssertEqual(try childActivity().contextLevel?.usedTokens, 12_004)
+        XCTAssertNil(state.activities.first { $0.threadID == session }?.contextLevel)
+    }
+
+    func testRowRetainsItsOwnEndedLevelAndHidesItForAttention() throws {
         var root = SessionActivity(id: session, sessionID: session)
         root.consume(["type": "event_msg", "timestamp": "2027-01-15T08:00:00Z",
                       "payload": ["type": "task_started", "turn_id": "turn"]])
@@ -176,7 +211,7 @@ final class TaskContextLevelTests: XCTestCase {
         XCTAssertEqual(row.phase, .completed)
         XCTAssertEqual(row.contextLevel, value)
         root.updateParent("00000000-0000-4000-8000-000000000099")
-        XCTAssertNil(root.contextLevel)
+        XCTAssertEqual(root.contextLevel, value)
         var options = ExpandedPanelOptions.decode("{}")
         XCTAssertTrue(options.showContextLevel)
         options.showContextLevel = false

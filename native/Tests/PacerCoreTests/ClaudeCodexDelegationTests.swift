@@ -140,7 +140,8 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         for value in [entry("session_meta", spawnedMeta), entry("event_msg", ["type": "task_started", "turn_id": "t1"]),
                       entry("event_msg", report(4, 60))] { spawned.consume(value) }
         XCTAssertEqual(spawned.phase, .running)
-        XCTAssertNil(spawned.currentProgress)
+        XCTAssertEqual(spawned.currentProgress?.percent, 60)
+        XCTAssertEqual(rows[0].delegations.first?.progressRing?.percent, 40)
         // Stop names the row it shows, the review sub-thread, before the ledger lists that sub-thread.
         let shown = try XCTUnwrap(rows[0].delegations.first?.activity.id)
         XCTAssertNil(state.codexDelegations[shown])

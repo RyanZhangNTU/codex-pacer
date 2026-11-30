@@ -160,11 +160,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     var continuedRequestStart: Date?
     private(set) var endedBySubagentHook = false
     var context = TaskContextState()
-    public var contextLevel: TaskContextLevel? { parentThreadID == nil ? context.level : nil }
+    public var contextLevel: TaskContextLevel? { context.level }
 
     /// Evaluated on the host's existing presentation clock, including while a hook is missing.
     public func compactingSince(at now: Date) -> Date? {
-        guard parentThreadID == nil else { return nil }
         guard phase == .running || ([.completed, .interrupted].contains(phase)
             && (context.start?.at ?? .distantPast) > (phaseChangedAt ?? .distantFuture)) else { return nil }
         return context.compactingSince(turn: turnID, beganAt: turnStartedAt, now: now)
@@ -191,9 +190,6 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
-    /// A task's own thread fills its ring, and so does a review run's sub-thread,
-    /// which is the run's line. Other sub-threads' estimates stay their own.
-    private var reportsOwnProgress: Bool { parentThreadID == nil || isCodexReviewRun }
     private var autoReviewedTurnID: String?
     /// Whether the current turn's context names Codex as its default reviewer.
     public var codexReviewsApprovals: Bool { turnID != nil && turnID == autoReviewedTurnID }
@@ -356,6 +352,9 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public private(set) var firstTokenReportedAt: Date?
     private var logTurnStart: Date?
     private var ignoringInheritedHistory = false
+    // token_count and legacy tool results can omit identity. A child rollout can
+    // contain copied ancestor turns, including when the reader attaches mid-file.
+    private var ownsRolloutSegment = false
     mutating func updateParent(_ value: String?) {
         guard let value, let id = provider.validatedSessionID(value), id != threadID else { return }
         parentThreadID = id
@@ -768,7 +767,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
 
     private mutating func acceptCodexProgress(_ raw: Any?, turn: String, at date: Date) {
-        guard acceptsLogAttention, reportsOwnProgress, turnID == turn, phase != .unknown,
+        guard acceptsLogAttention, turnID == turn, phase != .unknown,
               date >= (turnStartedAt ?? .distantPast),
               codexHeldEnding.map({ date <= $0 }) ?? true,
               ![.completed, .interrupted].contains(phase) || date <= (phaseChangedAt ?? date),
@@ -788,10 +787,12 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         let item = outer == "event_msg" && kind == "item_completed" ? payload["item"] as? [String: Any] : nil
         let reportItem = item.map(CodexProgressEvidence.isReportItem) == true
         guard call || output || reportItem || ["pacer_progress", "pacer_progress_call", "pacer_progress_result"].contains(kind ?? "") else { return false }
-        guard acceptsLogAttention, reportsOwnProgress, let turnID, phase != .unknown,
+        guard acceptsLogAttention, let turnID, phase != .unknown,
               let text = timestamp as? String, let stamp = Self.parseDate(text), stamp >= (turnStartedAt ?? .distantPast) else { return true }
         let explicitTurn = payload["turn_id"] ?? (payload["internal_chat_message_metadata_passthrough"] as? [String: Any])?["turn_id"]
         if let explicitTurn, CodexProgressEvidence.identifier(explicitTurn) != turnID { return true }
+        if let thread = payload["thread_id"] as? String, thread.lowercased() != threadID { return true }
+        if parentThreadID != nil, !isCodexReviewRun, !reportItem, kind != "pacer_progress", !ownsRolloutSegment { return true }
         if reportItem || kind == "pacer_progress" {
             guard payload["turn_id"] as? String == turnID, (payload["thread_id"] as? String)?.lowercased() == threadID else { return true }
             let percent = item.flatMap(CodexProgressEvidence.itemPercent) ?? (kind == "pacer_progress" ? CodexProgressEvidence.integer(payload["percent"]) : nil)
@@ -817,10 +818,13 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
                     // Forked logs embed ancestor headers/history before their
                     // own first turn. They cannot rename or meter this cursor.
                     ignoringInheritedHistory = true
+                    ownsRolloutSegment = false
+                    codexSteps.reports.removeAll()
                     return
                 }
                 threadID = identity
                 ignoringInheritedHistory = false
+                ownsRolloutSegment = true
                 if let stamp { noteHostLaunch(at: stamp) }
             }
             if let title = payload["title"] as? String { updateTitle(title) }
@@ -844,25 +848,31 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             return
         }
         guard !isIgnoredCodexSession else { return }
+        if parentThreadID != nil, let source = payload["thread_id"] as? String, source.lowercased() != threadID { return }
         if ignoringInheritedHistory {
             // The first owned settings/item/accounting event proves that the
             // copied prefix has ended. Its body is otherwise ignored normally.
-            guard payload["thread_id"] as? String == threadID else { return }
+            guard (payload["thread_id"] as? String)?.lowercased() == threadID else { return }
             ignoringInheritedHistory = false
         }
         let outer = value["type"] as? String
-        if parentThreadID == nil, let timestamp = value["timestamp"] as? String,
+        let kind = payload["type"] as? String
+        if parentThreadID != nil, let thread = payload["thread_id"] as? String, thread.lowercased() == threadID,
+           outer == "token_usage_record" || outer == "turn_context" || outer == "event_msg" {
+            ownsRolloutSegment = true
+        }
+        if !isInternalReview, parentThreadID == nil || (turnID != nil && ownsRolloutSegment),
+           let timestamp = value["timestamp"] as? String,
            (payload["turn_id"] as? String).map({ $0 == turnID }) ?? true,
            (payload["thread_id"] as? String).map({ $0.lowercased() == threadID }) ?? true {
-            let event = payload["type"] as? String
-            if outer == "event_msg", event == "token_count", let info = payload["info"] as? [String: Any],
+            if outer == "event_msg", kind == "token_count", let info = payload["info"] as? [String: Any],
                let last = info["last_token_usage"] as? [String: Any], let at = Self.parseDate(timestamp) {
                 context.measure(TaskContextLevel(used: TaskContextLevel.count(last["total_tokens"]),
                     capacity: TaskContextLevel.count(info["model_context_window"]), at: at, codex: true))
             } else if outer == "compacted" {
                 if let at = Self.parseDate(timestamp) { context.boundary = max(at, context.boundary ?? .distantPast) }
                 return
-            } else if outer == "event_msg", event == "item_completed", payload["thread_id"] as? String == threadID,
+            } else if outer == "event_msg", kind == "item_completed", payload["thread_id"] as? String == threadID,
                       (payload["item"] as? [String: Any])?["type"] as? String == "ContextCompaction" {
                 guard let at = Self.parseDate(timestamp) else { return }
                 // Codex writes the new window's token_count before the completion record.
@@ -933,7 +943,6 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
               let timestamp = value["timestamp"] as? String,
               let date = Self.parseDate(timestamp),
               date >= (lastObserved ?? .distantPast) else { return }
-        let kind = payload["type"] as? String
         let eventTurn = payload["turn_id"] as? String
         if ["task_complete", "turn_aborted"].contains(kind ?? ""), value["type"] as? String == "event_msg" {
             // Without an observed start/context there is no current turn to end.
@@ -1065,6 +1074,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// Retain provenance while rejecting lifecycle/rate assumptions across a gap.
     mutating func markDiscontinuity() {
+        ownsRolloutSegment = false
         logTurnStart = nil
         phase = .unknown
         turnFailed = false; waitingForApproval = false
@@ -1128,6 +1138,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
 
     mutating func markPartialRate() {
+        ownsRolloutSegment = false
+        if parentThreadID != nil { codexSteps.reports.removeAll() }
         guard phaseAwareRate else { return }
         logTurnStart = nil
         let date = lastObserved ?? Date()

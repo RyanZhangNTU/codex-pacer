@@ -398,10 +398,8 @@ struct AntigravityProjection {
         }
         task.applyObservedTurn(state, id: turn, started: started, at: at, live: observed, model: model?.name, effort: model?.effort)
         if let previous { task.mergePerformance(from: previous) }
-        if row.parent == nil, row.depth == 0 {
-            task.context.measure(previous?.contextLevel)
-            task.context.measure(live.responses.last?.call.contextLevel)
-        }
+        task.context.measure(previous?.contextLevel)
+        task.context.measure(live.responses.last?.call.contextLevel)
         task.observeToolStart(toolSince)
         if let background { task.waitForBackground(kinds: [background], wakeups: 0, at: at) }
         let sample = live.responses.reversed().lazy.compactMap {

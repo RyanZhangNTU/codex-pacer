@@ -319,7 +319,9 @@ public partial class TaskRow : Button
             var state = new TaskRowState(subagent.Row, options, ui);
             var line = ChildLine(Subagents, index, state, subagent, subagent.TypeTag, subagent.NameTag, subagent.Title ?? subagent.Row.Title, subagent.IsActive,
                 subagent.RateText, subagent.RateIsFresh, subagent.StatusText, SubagentStatusInk(subagent), subagent.Time, subagent.Model);
-            AutomationProperties.SetName(line, state.ContextAccessibilityValue is { } context ? subagent.AccessibilityText + ", " + context : subagent.AccessibilityText);
+            var readings = string.Join(", ", new[] { subagent.Row.ProgressText, state.ContextAccessibilityValue }.Where(text => !string.IsNullOrEmpty(text)));
+            line.ToolTip = readings.Length == 0 ? null : readings;
+            AutomationProperties.SetName(line, readings.Length == 0 ? subagent.AccessibilityText : subagent.AccessibilityText + ", " + readings);
             PlaceLine(Subagents, index++, line);
         }
         if (folded != null) PlaceLine(Subagents, index++, FoldedLine(folded));

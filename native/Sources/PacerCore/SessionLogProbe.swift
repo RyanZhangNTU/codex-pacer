@@ -95,7 +95,10 @@ enum SessionLogProbe {
                         if leaf and re.fullmatch(r'[a-z0-9_]{1,64}',leaf):display['agent_path']=leaf
                         q['source']={'subagent':{'thread_spawn':display}}
         elif outer == 'compacted':
-            pass  # Never forward the summary or replacement history.
+            if 'turn_id' in p:
+                turn=progress_id(p['turn_id'])
+                if not turn:return None
+                q['turn_id']=turn
         elif outer == 'turn_context':
             for k in ('turn_id','model'):
                 if isinstance(p.get(k),str): q[k] = p[k][:256]
@@ -136,9 +139,7 @@ enum SessionLogProbe {
                 attribution=p.get('turn_attribution');root=progress_id(p.get('root_turn_id'))
                 if not root and isinstance(attribution,dict):root=progress_id(attribution.get('root_turn_id'))
                 if root:q['root_turn_id']=root
-            if kind == 'thread_settings_applied':
-                try:q['thread_id']=str(uuid.UUID(p.get('thread_id')))
-                except (ValueError,TypeError,AttributeError):return None
+            if kind == 'thread_settings_applied' and 'thread_id' not in p:return None
             if kind == 'task_complete':
                 error=p.get('error')
                 if isinstance(error,dict) and isinstance(error.get('message'),str):q['hasTerminalError']=True
@@ -192,6 +193,9 @@ enum SessionLogProbe {
                     if not progress_id(turn):return None
                     q['turn_id']=turn
         else: return None
+        if 'thread_id' in p and (outer in ('turn_context','compacted','event_msg') or q.get('type') in ('pacer_progress_call','pacer_progress_result')):
+            try:q['thread_id']=str(uuid.UUID(p['thread_id']))
+            except (ValueError,TypeError,AttributeError):return None
         return {'timestamp':str(o.get('timestamp',''))[:80], 'type':outer, 'payload':q}
     def parse(line):
         try: return sanitize(json.loads(line))
