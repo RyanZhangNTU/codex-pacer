@@ -1,5 +1,13 @@
 # Changelog
 
+## 4.9.0
+
+- Mac and Windows: Context usage. The circle in each task's icon fills as its conversation uses up its context, for Claude Code, Codex, DeepSeek, WorkBuddy and Antigravity, and ended tasks keep their last level. Turn it off in **Settings → Expanded Panel → Task List → Context usage**.
+- Mac and Windows: While a conversation compacts its context, its icon shows its own animation and the row says "Compacting context", also when you run `/compact` after a task has ended.
+- Mac and Windows: Codex: to see when it compacts, click **Update** where Settings offers it, then allow Pacer's hooks in Codex again. New setups get this directly.
+- Mac and Windows: Antigravity's quota stays after Antigravity quits, and Pacer shows the last reading when it starts while Antigravity is closed. If Antigravity is set to quit when its window closes, its page in Settings shows how to keep it running.
+- Mac and Windows: DeepSeek no longer shows as signed out after you sign in on the web ([#308](https://github.com/RyanZhangNTU/codex-pacer/issues/308)).
+
 ## 4.8.0
 
 - Mac and Windows: Google Antigravity. Pacer follows Antigravity's tasks: what each one is doing, when it waits for your approval or answer, its subagents, the model and speed, and both quota pools (Gemini, and Claude and GPT). Choose which pool the island shows on Antigravity's page.

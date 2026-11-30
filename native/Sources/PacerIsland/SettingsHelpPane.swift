@@ -15,6 +15,7 @@ struct SettingsHelpPane: View {
     var openPane: ((SettingsPane) -> Void)?
     @State private var topic = HelpTopic.collapsed
     @State private var showsServiceColors: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(onShowWelcome: (() -> Void)? = nil, openPane: ((SettingsPane) -> Void)? = nil, showsServiceColors: Bool = false) {
         self.onShowWelcome = onShowWelcome
@@ -97,6 +98,25 @@ struct SettingsHelpPane: View {
             PaceTickSample()
             QuotaVerdictChip(verdict: .spare)
         }
+        row("help.context") {
+            contextSample("working", face: .working(.thinking), fraction: 0.35, tint: AgentProvider.claude.tint)
+            contextSample("ended", face: .solid(.completed, read: false), fraction: 0.7, tint: AgentProvider.codex.tint)
+            contextSample("compacting", face: .working(.thinking), fraction: 0.85, tint: AgentProvider.claude.tint,
+                          compactingSince: Self.sampleCompactingStart)
+        }
+    }
+
+    /// A fixed start keeps the sample's compacting loop from restarting on each redraw.
+    private static let sampleCompactingStart = Date()
+
+    /// The task icon itself, at the task line's size, filled to `fraction` of its context.
+    private func contextSample(_ id: String, face: TaskStatusIconNSView.Face, fraction: Double, tint: Color,
+                               compactingSince: Date? = nil) -> some View {
+        TaskStatusIconView(id: "help.context." + id, ring: nil, face: face, contextFraction: fraction,
+                           compactingSince: compactingSince, color: tint, animates: !reduceMotion)
+            .frame(width: TaskStatusIconNSView.diameter, height: TaskStatusIconNSView.diameter)
+            .scaleEffect(20 / TaskStatusIconNSView.diameter)
+            .frame(width: 20, height: 20)
     }
 
     /// A module's own marks. One without its own topic gets the rows every

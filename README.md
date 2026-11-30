@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.8: Pacer now supports Google Antigravity.** [See what each agent shows](#supported-agents).
+> **New in 4.9: Context usage.** The circle in each task icon fills as its conversation uses up its context, with its own animation while the context is compacted. [See how tasks show](#features).
 
 ## Why Pacer
 
@@ -52,7 +52,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 
 ## Stop watching the terminal
 
-Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much of your request is done. Each task shows it as a ring around its icon, and the collapsed bar can show the average.
+Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much of your request is done. Each task shows it as a ring around its icon, and the collapsed bar can show the average. The circle inside fills as the conversation uses up its context.
 
 <img src="docs/assets/readme-rings.png" width="100%" alt="The five task states: a comet when a task has just started, an arc while it works, a moon while it waits for background work, an amber hand when it needs you, and a check when it's done">
 

@@ -55,13 +55,20 @@ public enum QuotaDashboardPresentation {
     public static func isWeeklyOnly(provider: AgentProvider, snapshot: QuotaSnapshot?) -> Bool {
         window(provider: provider, snapshot: snapshot, period: .weekly) != nil && window(provider: provider, snapshot: snapshot, period: .fiveHour) == nil
     }
+    private static func isExpired(_ window: QuotaWindow?, at now: Date) -> Bool {
+        window?.remainingSeconds(at: now) == 0
+    }
+    package static func weeklyUsage(_ window: QuotaWindow?, at now: Date) -> String {
+        if isExpired(window, at: now) { return L10n.text("quota.expired") }
+        return window?.remainingPercent.map { L10n.text("harness.weekly_remaining", Int($0.rounded())) } ?? "—"
+    }
     public static func isStale(snapshot: QuotaSnapshot?, window: QuotaWindow?, now: Date) -> Bool {
         guard let snapshot else { return false }
-        return snapshot.isStale(at: now) || window?.resetsAt.map { $0 <= now } == true
+        return snapshot.isStale(at: now) || isExpired(window, at: now)
     }
     public static func freshness(snapshot: QuotaSnapshot?, window: QuotaWindow?, failed: Bool = false, refreshing: Bool = false, now: Date) -> String {
         guard let snapshot else { return L10n.text(refreshing ? "quota.reading" : "quota.not_read") }
-        if window?.resetsAt.map({ $0 <= now }) == true { return L10n.text("quota.expired") }
+        if isExpired(window, at: now) { return L10n.text("quota.expired") }
         let elapsed = max(0, Int(now.timeIntervalSince(snapshot.capturedAt)))
         if isStale(snapshot: snapshot, window: window, now: now) || failed { return L10n.text("quota.age", max(1, elapsed / 60)) }
         return elapsed < 10 ? L10n.text("quota.just_updated") : elapsed < 60 ? L10n.text("quota.seconds_ago", elapsed) : L10n.text("quota.minutes_ago", elapsed / 60)
@@ -167,7 +174,7 @@ public enum QuotaDashboardPresentation {
                     refreshing: Bool = false, sourceText: String? = nil, extraHelp: String? = nil, now: Date) {
             let bucket = QuotaDashboardPresentation.bucket(provider: provider, snapshot: snapshot)
             let window = bucket?.windows.first { $0.durationMinutes == period.minutes }
-            let expired = window?.resetsAt.map { $0 <= now } == true
+            let expired = QuotaDashboardPresentation.isExpired(window, at: now)
             let stale = snapshot?.isStale(at: now) == true || expired || failed
             let availability: Availability
             if snapshot == nil || bucket == nil { availability = .unavailable }

@@ -26,6 +26,7 @@ package actor AntigravityQuotaCoordinator: LocalHarnessQuotaCoordinator {
     private let revision: UInt64
     private var state = LocalHarnessQuotaState()
     private var scope: String?
+    private var recordedSignOut = false
     // Covers a normal collapsed poll (120s) with scheduling slack. Each read
     // still ends with a fresh identity check, even on the same live server.
     private var scopeCheckedAt: Date?
@@ -64,12 +65,28 @@ package actor AntigravityQuotaCoordinator: LocalHarnessQuotaCoordinator {
     }
 
     private func accountScope() async -> String? {
-        guard let data = try? await client.call(.userStatus, generation: session),
-              let email = try? JSONFieldView.document(data).fields(["userStatus"])["userStatus"]?
-                .fields(["email"])["email"]?.string(limit: 321),
-              !email.isEmpty, email.utf8.count <= 320, email.contains("@"),
+        let field: JSONFieldView?
+        do {
+            let data = try await client.call(.userStatus, generation: session)
+            let reply = try JSONFieldView.document(data)
+            if let status = try reply.fields(["userStatus"])["userStatus"] {
+                field = status.isNull ? nil : try status.fields(["email"])["email"]
+            } else {
+                // An empty protobuf message can omit userStatus. An unrecognized reply cannot confirm sign-out.
+                _ = try reply.fields(maximumCount: 0)
+                field = nil
+            }
+        } catch { return nil }
+        if field == nil || field?.isNull == true || field?.matchesStringLiteral("") == true {
+            if !recordedSignOut, await client.isCurrent(session, checkDirectory: true), current {
+                recordedSignOut = await store.requireAccountForRestore(home: home, now: now())
+            }
+            return nil
+        }
+        guard let email = field?.string(limit: 321), email.utf8.count <= 320, email.contains("@"),
               !email.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.union(.controlCharacters).contains($0) })
         else { return nil }
+        recordedSignOut = false
         return credential.antigravityScope(email: email)
     }
 
@@ -112,6 +129,13 @@ package actor AntigravityQuotaCoordinator: LocalHarnessQuotaCoordinator {
 
     private func read(scopeBefore before: String?, cached: Bool) async -> [IslandNotice] {
         guard current else { return [] }
+        // A server that went away says nothing about the account. The last
+        // reading stays until the source retires this coordinator.
+        if before == nil, state.snapshot != nil {
+            let bound = await client.isCurrent(session, checkDirectory: true)
+            guard current else { return [] }
+            if !bound { state.failures = 0; state.lastAttempt = now(); return [] }
+        }
         if before != scope || before == nil {
             clearReading(); scope = before
             await output(state, [])
@@ -135,12 +159,16 @@ package actor AntigravityQuotaCoordinator: LocalHarnessQuotaCoordinator {
         let bound = await client.isCurrent(session, checkDirectory: true)
         guard current else { return [] }
         scopeCheckedAt = bound && before == after && after != nil ? now() : nil
-        if !bound || before != after {
+        if !bound {
+            // The server went away during this read: its answers are dropped
+            // and the last reading stays, as above.
+            state.failures = 0; state.lastAttempt = now()
+        } else if before != after {
             clearReading()
-            state.failures = 0; state.lastAttempt = bound ? nil : now()
+            state.failures = 0; state.lastAttempt = nil
             // The scope may already have disappeared before this poll. Discard
             // the raced reading and get a fresh, anonymous sample for display.
-            if cached && bound && after == nil {
+            if cached && after == nil {
                 state.lastAttempt = now()
                 return await read(scopeBefore: nil, cached: false)
             }

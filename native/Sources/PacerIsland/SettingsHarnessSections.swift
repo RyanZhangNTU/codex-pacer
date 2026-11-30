@@ -32,10 +32,15 @@ struct SettingsHarnessSections: View {
                 }
                 CardRow(title: L10n.text("provider.usage")) {
                     let window = model.providerWindow(provider, period: .weekly)
-                    Text(window?.remainingPercent.map { L10n.text("harness.weekly_remaining", Int($0.rounded())) } ?? "—")
+                    Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now))
                         .foregroundStyle(.secondary)
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))
+                }
+                if provider == .antigravity, model.showsAntigravityBackgroundGuide {
+                    ModuleStatusRow(title: L10n.text("antigravity.background.title"), state: L10n.text("antigravity.background.off"),
+                                    tone: .attention, info: L10n.text("antigravity.background.info"),
+                                    detail: L10n.text("antigravity.background.steps", "⌘,"))
                 }
             }
             if let connection = model.harnessAccount(provider) {
