@@ -310,11 +310,11 @@
 "layout.subtitle" = "折叠栏和展开面板里显示什么、怎么排。";
 "show_expand.collapse_expand" = "收起与展开";
 "show_expand.hide" = "收起后隐藏";
-"show_expand.hide_info" = "隐藏时，屏幕顶部只留一条细线；有刘海的屏幕上会藏进刘海。鼠标停在上面就会展开。空闲时：没有任务在跑、也没有没看过的结果时隐藏。始终：一直隐藏。需要你处理时总会出现。";
+"show_expand.hide_info" = "隐藏时，灵动岛贴着的屏幕边上只留一条细线；在刘海处会藏进刘海。鼠标停在上面就会展开。空闲时：没有任务在跑、也没有没看过的结果时隐藏。始终：一直隐藏。需要你处理时总会出现。";
 "show_expand.never" = "从不";
 "show_expand.idle" = "空闲时";
 "show_expand.always" = "始终";
-"show_expand.island_only" = "只在灵动岛位置可用";
+"show_expand.island_only" = "只在顶部中央或贴着屏幕边时可用";
 "show_expand.popups" = "弹出提醒";
 "show_expand.popups_info" = "任务结束，或有任务等你批准、回复时，灵动岛会短暂弹出一条提醒，约 5 秒后收回。鼠标移上去会停住，再停一下就展开完整面板；点一下打开那个对话。系统通知在「通知」里另外设置。";
 "main.search.position" = "屏幕 全屏 显示器 屏幕记忆 刘海 位置";

@@ -266,7 +266,9 @@ final class PanelController: NSObject {
             screen: screen.frame, visible: screen.visibleFrame)
         let frame: CGRect
         switch rest {
-        case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
+        case .hidden, .hiddenHover:
+            frame = IslandHiddenGeometry.frame(bar: bar, edge: layout.attached ? nil : edge ?? .free,
+                camera: layout.attached ? camera : nil, feedback: rest == .hiddenHover) ?? bar
         case .alert: frame = alertPlacement.frame
         case .bar: frame = bar
         case .panel: frame = expandedFrame

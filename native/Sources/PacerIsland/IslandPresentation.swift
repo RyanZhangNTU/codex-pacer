@@ -18,17 +18,3 @@ final class IslandPresentation: ObservableObject {
     var blackOpacity: Double { sample.blackOpacity }
 }
 
-/// AppKit screen coordinates. Keep the drawing's half-point thickness even
-/// when its borderless host window needs a whole-point enclosing rectangle.
-enum HiddenIsland {
-    static func frame(bar: CGRect, camera: CGRect, feedback: Bool) -> CGRect {
-        let bounds = camera.isEmpty ? bar : camera
-        let size: CGSize
-        if camera.isEmpty {
-            size = feedback ? CGSize(width: 52, height: 6) : CGSize(width: 44, height: 4.5)
-        } else {
-            size = feedback ? CGSize(width: 198, height: 37) : camera.size
-        }
-        return CGRect(x: bounds.midX - size.width / 2, y: bounds.maxY - size.height, width: size.width, height: size.height)
-    }
-}
