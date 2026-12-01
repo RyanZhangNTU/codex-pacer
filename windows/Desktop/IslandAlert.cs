@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -12,7 +13,11 @@ namespace CodexPacer.Windows;
 
 public partial class IslandWindow
 {
-    private TaskAlert? alert;
+    private EngineTaskAlert? alert;
+    private EngineTaskRow? alertRow;
+    private string? alertNoticeId;
+    private EngineAlertPalette? alertPalette;
+    private IReadOnlyList<EngineAlertGroup> alertSummary = [];
     private TaskAlertView? alertView;
     private readonly DispatcherTimer alertDeadline = new();
     private AnimationLease? oldAlertFade, newAlertFade;
@@ -29,18 +34,37 @@ public partial class IslandWindow
 
     private void PresentTaskAlerts(EngineSnapshot snapshot)
     {
-        if (!CanPresentAlert || snapshot.Notices.Count == 0) return;
-        var arrivals = snapshot.Notices.Select(n => TaskAlertItem.Resolve(n, snapshot, ui)).OfType<TaskAlertItem>().ToArray();
-        if (arrivals.Length == 0) return;
+        if (!CanPresentAlert) return;
+        var lead = snapshot.Notices.FirstOrDefault(n => n.Alert?.InitialSummary != null);
+        if (lead?.Alert is not { InitialSummary: { } groups, AlertAnnouncement: { } announcement } next ||
+            snapshot.AlertPalette is not { } palette || (compactPreferences.HideProjects && !next.ProjectsHidden))
+        {
+            if (alert != null && snapshot.AlertTaskId == alert.TaskId && snapshot.AlertNoticeId == alertNoticeId &&
+                snapshot.AlertSummary is { } live && snapshot.AlertAnnouncement is { } full)
+            {
+                AutomationProperties.SetName(AlertAction, full);
+                if (!alertSummary.SequenceEqual(live))
+                {
+                    bool resize = (live.Count == 0) != (alertSummary.Count == 0);
+                    alertSummary = live;
+                    UpdateAlertSummary();
+                    if (resize) Relayout();
+                }
+            }
+            return;
+        }
         bool replacing = alert != null;
-        alert = new(alert, arrivals, ui);
+        alert = next; alertNoticeId = lead.Id; alertPalette = palette; alertSummary = groups;
+        alertRow = snapshot.Presentation?.Rows.FirstOrDefault(row => row.Id == next.TaskId);
+        _ = Send("setAlertTask", new { id = next.TaskId });
         collapse.Stop(); CancelHiddenHover();
-        ShowAlertContent(alert, replacing);
+        ShowAlertContent(next, replacing);
+        RefreshSurface();
         AlertAction.IsEnabled = true; AlertAction.Visibility = Visibility.Visible;
-        AutomationProperties.SetName(AlertAction, alert.Announcement);
+        AutomationProperties.SetName(AlertAction, announcement);
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
         var peer = UIElementAutomationPeer.CreatePeerForElement(AlertAction);
-        peer.RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, alert.Announcement, "island.alert");
+        peer.RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, announcement, "island.alert");
         if (!replacing)
         {
             alertInside = false;
@@ -51,11 +75,24 @@ public partial class IslandWindow
         if (demo) firstDemoAlert.TrySetResult();
     }
 
-    private void ShowAlertContent(TaskAlert content, bool replacing)
+    private double AlertHeight => alertSummary.Count > 0 ? motion.AlertSummaryHeight : motion.AlertHeight;
+    private MotionBounds AlertTargetFrame()
+    {
+        var screen = screenGeometry?.Invoke().Screen ?? IslandScreen.Read(this, SelectedDisplay.Display).Screen;
+        return new(screen.X + (screen.Width - motion.AlertWidth) / 2, screen.Y, motion.AlertWidth, AlertHeight);
+    }
+
+    private void UpdateAlertSummary()
+    {
+        alertView?.SetSummary(alertSummary, ui.Text("island_alert.summary.also"), AlertHeight);
+        alertView?.Apply(lastFrame.Alert);
+    }
+
+    private void ShowAlertContent(EngineTaskAlert content, bool replacing)
     {
         var previous = alertView;
         ClearAlertViews();
-        var next = new TaskAlertView(content, islandAppearance == "liquidGlassLight");
+        var next = new TaskAlertView(content, alertPalette!, islandAppearance == "liquidGlassLight", motion.AlertWidth);
         alertView = next;
         if (replacing && previous != null)
         {
@@ -64,7 +101,7 @@ public partial class IslandWindow
             newAlertFade = Fade(next, 0, 1, null);
         }
         AlertLayers.Children.Add(next);
-        next.Apply(lastFrame.Alert);
+        UpdateAlertSummary();
         PositionAlertLayers(lastFrame.Drawing);
 
         static AnimationLease Fade(TaskAlertView view, double from, double to, Action? done) =>
@@ -80,8 +117,8 @@ public partial class IslandWindow
     {
         foreach (TaskAlertView view in AlertLayers.Children)
         {
-            Canvas.SetLeft(view, (bounds.Width - TaskAlertView.ShellWidth) / 2);
-            Canvas.SetTop(view, bounds.Height - TaskAlertView.ShellHeight);
+            Canvas.SetLeft(view, (bounds.Width - view.Width) / 2);
+            Canvas.SetTop(view, 0);
         }
     }
     private void ApplyAlertFrame(MotionFrame frame)
@@ -116,7 +153,7 @@ public partial class IslandWindow
         alertDeadline.Stop();
         if (alert == null) return;
         if (!alertInside || !CanPresentAlert) { DismissAlert(); return; }
-        alertPanelTask = scrollToAlertTask = alert.Latest.Row.Id;
+        alertPanelTask = scrollToAlertTask = alert.TaskId;
         pageBeforeAlert = page; scrollBeforeAlert = ExpandedScroll.VerticalOffset;
         int index = rows.ToList().FindIndex(row => row.Id == alertPanelTask);
         if (index >= 0) { page = index / PageSize; panelDirty = true; }
@@ -126,16 +163,18 @@ public partial class IslandWindow
     {
         if (alert == null) return;
         alertDeadline.Stop(); alertLanded = alertInside = false;
-        alert = null; AlertAction.IsEnabled = false; AlertAction.Visibility = Visibility.Collapsed;
+        _ = Send("setAlertTask", new { id = (string?)null });
+        alert = null; alertRow = null; alertNoticeId = null; alertSummary = [];
+        AlertAction.IsEnabled = false; AlertAction.Visibility = Visibility.Collapsed;
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
         if (layoutNow) Relayout();
     }
     private async void OnAlertAction(object sender, RoutedEventArgs args)
     {
         if (alert == null || !CanPresentAlert) return;
-        var row = alert.Latest.Row;
+        var row = alertRow;
         DismissAlert();
-        await OpenFromWindowAsync(row);
+        if (row != null) await OpenFromWindowAsync(row);
     }
     private void ScrollToAlertRow()
     {

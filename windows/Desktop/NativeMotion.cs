@@ -8,12 +8,19 @@ namespace CodexPacer.Windows;
 
 internal readonly record struct MotionBounds(double X, double Y, double Width, double Height);
 internal enum MotionRest { Hidden, HiddenHover, Bar, Alert, Panel }
-internal readonly record struct AlertParts(double Icon, double Title, double Detail, double Trailing);
+internal readonly record struct AlertParts(double First, double Second, double Third, double Fourth, double Fifth, double Sixth, double Seventh)
+{
+    internal double this[int index] => index switch
+    {
+        0 => First, 1 => Second, 2 => Third, 3 => Fourth, 4 => Fifth, 5 => Sixth, 6 => Seventh,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+}
 internal readonly record struct AlertFace(bool HasAlert, double Shape, double SurfaceOpacity, double HeaderBlur, bool DidLand,
     bool Reduced, AlertParts Reveal, AlertParts Offset, AlertParts Blur, AlertParts Scale,
     double Badge, double Mark, double HaloScale, double HaloOpacity, double Wave, double Depth, double Glow);
 
-// ABI 2, 50 doubles. 0..3 bounds, 4..7 expansion/content/black opacity/finished, 8..12 velocities
+// ABI 2, 50 doubles plus 12 optional fields for reveal indices 4..6. 0..3 bounds, 4..7 expansion/content/black opacity/finished, 8..12 velocities
 // (width, height, anchor X/Y, expansion), 13..16 integral window, 17..20 hidden/feedback/header/handle opacity.
 // 21..26 alert presence/shape/surface opacity/header blur/landing/reduced; 27..42 reveal/unit offset/blur/scale
 // in icon/title/detail/trailing order; 43..49 badge/mark/halo scale/halo opacity/wave/depth/glow. No alert zeros 21..49.
@@ -35,12 +42,22 @@ internal sealed class NativeMotion : IDisposable
     private readonly Retarget retarget;
     private readonly Sample sample;
     private readonly Canvas canvas;
-    private readonly double[] buffer = new double[50];
+    private readonly double[] buffer = new double[62];
+    internal readonly double AlertWidth, AlertHeight, AlertSummaryHeight;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate double Width();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate double Height(int summary);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate double Radius(double height);
+    internal readonly Radius AlertRadius;
 
     internal NativeMotion(string directory, MotionBounds initial, MotionRest rest = MotionRest.Bar, bool blackHeader = false, int position = 0)
     {
         library = GetLibrary(directory);
         if (Export<Version>("pacer_motion_abi_version")() != 2) throw new InvalidDataException("Animation ABI mismatch.");
+        AlertWidth = Export<Width>("pacer_alert_width")();
+        var height = Export<Height>("pacer_alert_height");
+        AlertHeight = height(0);
+        AlertSummaryHeight = height(1);
+        AlertRadius = Export<Radius>("pacer_alert_radius");
         var create = Export<Create>("pacer_motion_create");
         var destroy = Export<Destroy>("pacer_motion_destroy");
         retarget = Export<Retarget>("pacer_motion_retarget");
@@ -94,11 +111,12 @@ internal sealed class NativeMotion : IDisposable
             if (sample(handle.DangerousGetHandle(), time, buffer, buffer.Length) != 1) throw new ArgumentOutOfRangeException(nameof(time));
         }
         finally { if (reference) handle.DangerousRelease(); }
-        AlertParts Parts(int i) => new(buffer[i], buffer[i + 1], buffer[i + 2], buffer[i + 3]);
+        AlertParts Parts(int i, int extra) => new(buffer[i], buffer[i + 1], buffer[i + 2], buffer[i + 3],
+            buffer[extra], buffer[extra + 1], buffer[extra + 2]);
         return new(new(buffer[0], buffer[1], buffer[2], buffer[3]), new(buffer[13], buffer[14], buffer[15], buffer[16]),
             buffer[4], buffer[5], buffer[6], buffer[7] != 0, buffer[8], buffer[9], buffer[10], buffer[11], buffer[12],
             buffer[17], buffer[18], buffer[19], buffer[20], new(buffer[21] != 0, buffer[22], buffer[23], buffer[24],
-                buffer[25] != 0, buffer[26] != 0, Parts(27), Parts(31), Parts(35), Parts(39),
+                buffer[25] != 0, buffer[26] != 0, Parts(27, 50), Parts(31, 53), Parts(35, 56), Parts(39, 59),
                 buffer[43], buffer[44], buffer[45], buffer[46], buffer[47], buffer[48], buffer[49]));
     }
     internal MotionFrame SettledAt(double time)

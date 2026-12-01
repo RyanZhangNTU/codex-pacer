@@ -325,6 +325,12 @@ public partial class IslandWindow : Window
         if (screenChanged || placementChanged) CancelMove();
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
+        if (preferences.HideProjects && !compactPreferences.HideProjects)
+        {
+            DismissAlert(layoutNow: false);
+            ClearAlertViews();
+            AutomationProperties.SetName(AlertAction, "");
+        }
         compactPreferences = preferences;
         if (!preferences.IslandAlertPopups) DismissAlert(layoutNow: false);
         if (expandModeChanged || placementChanged || screenChanged) CancelHiddenHover();
@@ -620,11 +626,7 @@ public partial class IslandWindow : Window
         int motionAnchor = rest == MotionRest.Alert ? 0 : layout.MotionAnchor;
         bool hidden = rest is MotionRest.Hidden or MotionRest.HiddenHover;
         var target = hidden ? HiddenBounds(layout.Target, hiddenHoverFeedback) : layout.Target;
-        if (ShowingAlert)
-        {
-            var screen = screenGeometry?.Invoke().Screen ?? IslandScreen.Read(this, SelectedDisplay.Display).Screen;
-            target = new(screen.X + (screen.Width - TaskAlertView.ShellWidth) / 2, screen.Y, TaskAlertView.ShellWidth, TaskAlertView.ShellHeight);
-        }
+        if (ShowingAlert) target = AlertTargetFrame();
         if (!layout.Attached) CancelHiddenHover();
         ApplyPresentationLayout();
         var buttonVisibility = hidden ? Visibility.Visible : Visibility.Collapsed;
@@ -797,10 +799,10 @@ public partial class IslandWindow : Window
         }
         if (frame.Alert.HasAlert)
         {
-            double shape = frame.Alert.Shape;
+            double shape = frame.Alert.Shape, alertRadius = motion.AlertRadius(frame.Bounds.Height);
             var c = Shell.CornerRadius;
             Shell.CornerRadius = new(c.TopLeft * (1 - shape), c.TopRight * (1 - shape),
-                c.BottomRight + (30 - c.BottomRight) * shape, c.BottomLeft + (30 - c.BottomLeft) * shape);
+                c.BottomRight + (alertRadius - c.BottomRight) * shape, c.BottomLeft + (alertRadius - c.BottomLeft) * shape);
         }
         Shell.Clip = ClipShape(drawing.Width, drawing.Height, Shell.CornerRadius);
         UpdateRim(drawing.Width, drawing.Height, Shell.CornerRadius);
@@ -873,7 +875,7 @@ public partial class IslandWindow : Window
     {
         if (Interlocked.Exchange(ref queuedSnapshot, value) == null) Dispatcher.InvokeAsync(RenderQueuedSnapshot);
         // A quiet snapshot may replace this one before the panel draws. Keep the notice and its own rows together.
-        if (value.Notices.Count > 0) Dispatcher.InvokeAsync(() => PresentTaskAlerts(value));
+        if (value.Notices.Count > 0 || value.AlertTaskId != null) Dispatcher.InvokeAsync(() => PresentTaskAlerts(value));
     }
     private void RenderQueuedSnapshot()
     {

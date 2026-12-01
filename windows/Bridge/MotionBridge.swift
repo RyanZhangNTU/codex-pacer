@@ -70,7 +70,8 @@ public func pacerMotionRetarget(_ handle: UnsafeMutableRawPointer?, _ x: Double,
 // 8..12 width/height/anchor-x/anchor-y/expansion velocities, 13..16 integral window x/y/w/h,
 // 17..20 hidden/feedback/header/handle opacity. 21..26 hasAlert/shape/surface opacity/header blur/didLand/reduced,
 // 27..42 four values each for reveal, unit-distance offset, blur and scale (icon/title/detail/trailing).
-// 43..49 badge/mark/halo scale/halo opacity/wave/depth/glow. Absent alerts zero all of 21..49.
+// 43..49 badge/mark/halo scale/halo opacity/wave/depth/glow. With capacity 62,
+// 50..61 carry reveal/unit offset/blur/scale for indices 4..6. Absent alerts zero their fields.
 @_cdecl("pacer_motion_sample")
 public func pacerMotionSample(_ handle: UnsafeMutableRawPointer?, _ time: Double,
                               _ output: UnsafeMutablePointer<Double>?, _ capacity: Int32) -> Int32 {
@@ -98,14 +99,32 @@ public func pacerMotionSample(_ handle: UnsafeMutableRawPointer?, _ time: Double
             output[35 + index] = face.blur(index)
             output[39 + index] = face.scale(index)
         }
+        if capacity >= 62 {
+            for index in 4...6 {
+                let i = index - 4
+                output[50 + i] = face.reveal(index)
+                output[53 + i] = face.offset(index, distance: 1)
+                output[56 + i] = face.blur(index)
+                output[59 + i] = face.scale(index)
+            }
+        }
         let halo = face.halo
         let detail = [face.badge, face.mark, halo.scale, halo.opacity, face.wave, face.depth, face.glow]
         for index in detail.indices { output[43 + index] = detail[index] }
     } else {
-        for index in 21..<50 { output[index] = 0 }
+        for index in 21..<(capacity >= 62 ? 62 : 50) { output[index] = 0 }
     }
     return 1
 }
+
+@_cdecl("pacer_alert_width")
+public func pacerAlertWidth() -> Double { IslandAlertMotion.size().width }
+
+@_cdecl("pacer_alert_height")
+public func pacerAlertHeight(_ summary: Int32) -> Double { IslandAlertMotion.size(summary: summary != 0).height }
+
+@_cdecl("pacer_alert_radius")
+public func pacerAlertRadius(_ height: Double) -> Double { IslandAlertMotion.radius(height: height) }
 
 /// A read-only allocation bound for the Windows transparent drawing surface.
 /// Geometry is evaluated on copies of the original transition. Neither the

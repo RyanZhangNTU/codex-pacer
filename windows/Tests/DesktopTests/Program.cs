@@ -347,15 +347,19 @@ internal static class Program
             var feedback = motion.At(5.06);
             Check(Math.Abs(feedback.Feedback - 0.875) < 1e-9 && feedback.Hidden == 1 && feedback.WidthVelocity > 0,
                 "Halfway through pointer feedback the Core ease-out has covered seven eighths of the distance");
-            var alertBounds = new MotionBounds(514, 20, 372, 72);
+            var alertBounds = new MotionBounds(410, 20, motion.AlertWidth, motion.AlertHeight);
             motion.RetargetTo(alertBounds, MotionRest.Alert, 6);
             var canvas = motion.CanvasAt(6);
             var face = motion.At(6.20).Alert;
             Check(face is { HasAlert: true, Shape: > 0 and < 1, SurfaceOpacity: 1, HeaderBlur: 3, DidLand: false, Reduced: false }
-                && face.Reveal.Icon > face.Reveal.Title && face.Reveal.Title > face.Reveal.Detail && face.Reveal.Detail > face.Reveal.Trailing
-                && Math.Abs(face.Offset.Title + face.Reveal.Title - 1) < 1e-9 && Math.Abs(face.Blur.Detail - 6 * face.Offset.Detail) < 1e-9
-                && Math.Abs(face.Scale.Icon - (0.92 + 0.08 * face.Reveal.Icon)) < 1e-9 && face.Badge > 0 && face.Mark == 0,
+                && face.Reveal[0] > face.Reveal[1] && face.Reveal[1] > face.Reveal[2] && face.Reveal[2] > face.Reveal[3]
+                && Math.Abs(face.Offset[1] + face.Reveal[1] - 1) < 1e-9 && Math.Abs(face.Blur[2] - 6 * face.Offset[2]) < 1e-9
+                && Math.Abs(face.Scale[0] - (0.92 + 0.08 * face.Reveal[0])) < 1e-9 && face.Badge > 0 && face.Mark == 0,
                 "The bridge preserves the alert face and the four staggered parts in wire order");
+            var later = motion.At(6.36).Alert;
+            Check(later.Reveal[3] > later.Reveal[4] && later.Reveal[4] > later.Reveal[5] && later.Reveal[5] > later.Reveal[6]
+                && later.Offset[6] > later.Offset[5] && later.Blur[6] > later.Blur[5] && later.Scale[6] < later.Scale[5],
+                "The final columns and summary use their own Core samples");
             var landed = motion.At(6.60);
             Check(landed.Alert is { DidLand: true, Mark: 1, HaloScale: > 1, HaloOpacity: > 0, Glow: > 0, Depth: 1, Wave: not 0 }
                 && landed.Bounds == alertBounds && canvas.Width >= alertBounds.Width && canvas.Height >= alertBounds.Height,

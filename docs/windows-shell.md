@@ -110,13 +110,15 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 
 ### Task alerts
 
-A completed or interrupted turn, or a request for input, can open a 372 × 72 alert at the top center of the island's display. The shell matches the notice to a top-level panel row in the same snapshot. Each notice reaches the alert even when the panel combines several snapshots into one redraw. Turning off alert pop-ups dismisses the current alert. Windows notifications have their own switch.
+The engine builds each eligible notice's `alert` from Core's task rows and pending requests. Core selects the newest arrival and supplies its initial summary and announcement. WPF handles that notice even if it combines several panel snapshots into one redraw.
 
-The newest task supplies the icon, status and click target. When several tasks report together, the title gives the count and the subtitle lists their names, newest first. A single completed turn shows its duration beside the model. The motion bridge drives the shell, text and status mark. The input-transparent decoration window clips the shadow and landing glow to the area outside the island.
+Windows passes a notch width of zero to Core. The resulting centered header places the app icon and module beside the task name. WPF draws the projected columns in order. The motion bridge supplies the 580 × 86 frame, the 580 × 112 frame with a summary, the corner radius and the animation samples. The engine sends Core's light and dark palettes in the first snapshot. The decoration window draws the shadow and landing glow outside the island.
 
-Landing starts a five-second timer. Moving the pointer onto the alert pauses dismissal and opens the task's page after 400 ms. Leaving before then gives the alert another 1.5 seconds. Clicking or invoking the alert opens the conversation. An alert and the panel opened from it use the top center even in Free Move. Closing returns the island to its saved place.
+The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` for the alert checks. The group saves entrance and landed PNGs in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
+Landing starts a five-second dismissal timer. Hovering for 400 ms opens the task's panel page. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. The alert and the panel opened from it use the display's top center, including in Free Move. Closing restores the saved position.
+
+Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display for the interaction checks and 56 PNG captures. The suite saves entering and landed frames in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
