@@ -56,7 +56,8 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         ingest(tid, parent: nil, percent: 15, review: false); ingest(reviewer, parent: tid, percent: 47, review: true)
         ingest(worker, parent: tid, percent: 98, review: false)
         let snapshot = try XCTUnwrap(a.snapshot(host)), others = try XCTUnwrap(b.snapshot(other))
-        XCTAssertNil(snapshot.activities.first { $0.threadID == worker }?.currentProgress)
+        // A worker keeps its own estimate for its own row; only the reviewer's fills the run's line below.
+        XCTAssertEqual(snapshot.activities.first { $0.threadID == worker }?.currentProgress?.percent, 98)
         let links = ClaudeCodexDelegation.links([local] + snapshot.runs + others.runs, activities: snapshot.activities)
         for source in [nil, host.id, other.id] {
             XCTAssertEqual(links[AgentProvider.codex.activityID(sessionID: tid, sourceHostID: source)]?.parentID,
