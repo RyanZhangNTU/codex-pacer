@@ -47,9 +47,7 @@ Codex quota needs nothing extra.
 
 With the island attached at the top center, **Collapse & Expand → Hide when collapsed** lets it tuck into a Mac’s notch or shrink to a thin line on other displays. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. In either mode, the full bar returns when a task needs your approval or reply and stays until you handle the last request. Rest the pointer on the line or notch for a moment to open the panel, or click it if you use **On click**.
 
-Turn on **Collapse & Expand → Pop-up alerts** for a brief alert when a task ends or needs your approval, reply or decision. On a Mac with a camera notch, the newest task appears to the left of the camera and its app to the right. The row below shows the status, model, thinking level, average speed and time when available. If the task needs you, the status tells you what it’s waiting for. A line below counts other tasks still waiting or unread.
-
-On displays without a notch, an alert for a single task shows Done, Interrupted or Failed on the right. For a waiting task, the same spot shows whether it needs approval, a reply or a decision. The second line shows the model and, for a completed task, how long it took. If several tasks update in a row, the alert shows a count.
+Turn on **Collapse & Expand → Pop-up alerts** for a brief alert when a task ends or needs your approval, reply or decision. It names the task and its app: beside a camera notch, the task appears to the left of the camera and its app to the right; on other displays, one line shows the app and then the task. The row below shows the status, model, thinking level, average speed and time when available. If the task needs you, the status tells you what it’s waiting for. A line below counts other tasks still waiting or unread.
 
 Alerts stay for about five seconds. Point at one to pause it, rest a moment to see the task in the panel, or click to open its conversation. System notifications are set separately in **Notifications**.
 
