@@ -9,9 +9,9 @@ namespace CodexPacer.Windows;
 
 public partial class IslandWindow
 {
-    private bool hidesWhenAttached, hiddenHoverFeedback;
+    private bool hideCollapsed, canHideCollapsed, hiddenHoverFeedback;
     private readonly DispatcherTimer hiddenDwell = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    internal bool ShowsHiddenIsland => !ShowingAlert && layout.Attached && hidesWhenAttached && !expanded && !pinned && move?.Active != true;
+    internal bool ShowsHiddenIsland => canHideCollapsed && hideCollapsed && !expanded && !pinned && !ShowingAlert && move?.Active != true;
 
     // Core counts running groups and marks the panel's top-level unread endings. Its expiry
     // snapshot removes an ending even if there has been no other activity.
@@ -27,17 +27,11 @@ public partial class IslandWindow
         if (hide && latest is { } snapshot && (snapshot.Requests.Count > 0 || snapshot.WaitingCount > 0
             || snapshot.Tasks.Any(task => task.Phase == "waitingForInput")))
             hide = false;
-        if (hidesWhenAttached == hide) return false;
-        hidesWhenAttached = hide;
+        if (hideCollapsed == hide) return false;
+        hideCollapsed = hide;
         // If a request reveals the bar under the pointer, its opening deadline still stands.
         hiddenHoverFeedback = false;
         return true;
-    }
-
-    private static MotionBounds HiddenBounds(MotionBounds bar, bool feedback)
-    {
-        double width = feedback ? 52 : 44;
-        return new(bar.X + (bar.Width - width) / 2, bar.Y, width, feedback ? 6 : 4.5);
     }
 
     private bool CancelHiddenHover()

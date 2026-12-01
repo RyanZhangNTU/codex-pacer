@@ -345,7 +345,7 @@ public partial class IslandWindow : Window
         // A new accent repaints the services' colors in the quota views and rows.
         PacerPalette.ApplyAccent(preferences.AccentColor);
         bool accentChanged = paintedAccent != PacerPalette.Accent; paintedAccent = PacerPalette.Accent;
-        position = Array.IndexOf(new[] { "center", "topLeft", "bottomLeft", "topRight", "bottomRight" }, preferences.Position);
+        position = preferences.PositionIndex;
         displayMode = Array.IndexOf(new[] { "automatic", "notch", "floating" }, preferences.DisplayMode);
         showAppButtons = preferences.ShowAppButtons;
         if (accentChanged || toneChanged) InvalidatePanel(rebuildRows: true);
@@ -623,12 +623,14 @@ public partial class IslandWindow : Window
         // If the panel had to move to fit, hold that edge until it closes.
         if (expanded)
             expansionAnchor = (layout.OpensUp, layout.Target.Y + (layout.OpensUp ? layout.Target.Height : 0));
-        snap |= previousAnchor != layout.MotionAnchor && !lastFrame.Alert.HasAlert && !ShowingAlert;
+        canHideCollapsed = geometry.CanHide(layout.HiddenEdge);
+        if (!canHideCollapsed) CancelHiddenHover();
         MotionRest rest = expanded ? MotionRest.Panel : ShowingAlert ? MotionRest.Alert : ShowsHiddenIsland
             ? hiddenHoverFeedback ? MotionRest.HiddenHover : MotionRest.Hidden : MotionRest.Bar;
         int motionAnchor = layout.MotionAnchor;
         bool hidden = rest is MotionRest.Hidden or MotionRest.HiddenHover;
-        var target = hidden ? HiddenBounds(layout.Target, hiddenHoverFeedback) : layout.Target;
+        snap |= previousAnchor != layout.MotionAnchor && !lastFrame.Alert.HasAlert && !ShowingAlert && !hidden && lastFrame.Hidden == 0;
+        var target = hidden ? geometry.HiddenFrame(layout.Target, layout.HiddenEdge, hiddenHoverFeedback) ?? layout.Target : layout.Target;
         if (rest == MotionRest.Alert)
         {
             alertWorkArea = bounds.Work;
@@ -637,11 +639,10 @@ public partial class IslandWindow : Window
             target = alertPlacement.Frame;
             motionAnchor = alertPlacement.Anchor;
         }
-        if (!layout.Attached) CancelHiddenHover();
         ApplyPresentationLayout();
         var buttonVisibility = hidden ? Visibility.Visible : Visibility.Collapsed;
         Header.IsHitTestVisible = Header.IsEnabled = !hidden && !ShowingAlert;
-        Strip.IsHitTestVisible = Strip.IsEnabled = !ShowingAlert;
+        Strip.IsHitTestVisible = Strip.IsEnabled = !hidden && !ShowingAlert;
         if (HiddenAction.Visibility != buttonVisibility)
         {
             HiddenAction.Visibility = buttonVisibility;
@@ -809,13 +810,8 @@ public partial class IslandWindow : Window
         Shell.CornerRadius = effective is 1 or 2 ? new(0, radius, radius, 0) : effective is 3 or 4 ? new(radius, 0, 0, radius)
             : layout.Attached || layout.Dock == IslandEdge.Top ? new(0, 0, radius, radius)
             : layout.Dock == IslandEdge.Bottom ? new(radius, radius, 0, 0) : new(radius);
-        if (layout.Attached && (frame.Hidden > 0 || frame.Feedback > 0))
-        {
-            double hidden = Math.Clamp(frame.Hidden, 0, 1), feedback = Math.Clamp(frame.Feedback, 0, 1);
-            double top = 2.25 * hidden + 0.75 * feedback;
-            double bottom = Math.Max(0, radius + (2.25 - collapsed) * hidden + 0.75 * feedback);
-            Shell.CornerRadius = new(top, top, bottom, bottom);
-        }
+        if (frame.Hidden > 0 || frame.Feedback > 0)
+            Shell.CornerRadius = HiddenCorners(Shell.CornerRadius, collapsed, frame);
         if (frame.Alert.HasAlert)
         {
             double shape = frame.Alert.Shape, alertRadius = motion.AlertRadius(frame.Bounds.Height);
@@ -830,7 +826,8 @@ public partial class IslandWindow : Window
         UpdateDecoration(frame);
         PaintHandle(frame);
         Header.Opacity = Strip.Opacity = frame.Header;
-        Strip.MaxHeight = frame.Alert.HasAlert ? drawing.Height : double.PositiveInfinity;
+        Strip.MaxHeight = frame.Alert.HasAlert || frame.Hidden > 0 ? drawing.Height : double.PositiveInfinity;
+        Strip.MaxWidth = frame.Hidden > 0 ? drawing.Width : double.PositiveInfinity;
         Header.Effect = Strip.Effect = frame.Alert.HeaderBlur > 0 ? new System.Windows.Media.Effects.BlurEffect { Radius = frame.Alert.HeaderBlur } : null;
         ApplyAlertFrame(frame);
         Header.Visibility = effective == 0 && (frame.Header > 0 || !ShowsHiddenIsland) ? Visibility.Visible : Visibility.Collapsed;

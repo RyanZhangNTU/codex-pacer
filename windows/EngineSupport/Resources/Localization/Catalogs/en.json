@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "55669bf118fa7a3c632f29e4eceb618eeaf94914e54dde1aa8b836ceeb4f26c4",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "97b912a8810f50f5ae47b2c69897e26ee45229355662bd73ccef5b524e3f251d",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -1661,9 +1661,9 @@
     "show_expand.always": "Always",
     "show_expand.collapse_expand": "Collapse & Expand",
     "show_expand.hide": "Hide when collapsed",
-    "show_expand.hide_info": "When hidden, only a thin line stays at the top of the screen; on a screen with a camera notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
+    "show_expand.hide_info": "When hidden, only a thin line stays on the screen edge the island rests against; at a camera notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
     "show_expand.idle": "When idle",
-    "show_expand.island_only": "Only in the Island position",
+    "show_expand.island_only": "Only at the top center or against a screen edge",
     "show_expand.never": "Never",
     "show_expand.popups": "Pop-up alerts",
     "show_expand.popups_info": "When a task ends, or one needs your approval or reply, the island briefly pops up an alert and tucks away after about 5 seconds. Point at it to keep it; rest a moment longer to open the full panel; click to open that conversation. System notifications are set in Notifications.",

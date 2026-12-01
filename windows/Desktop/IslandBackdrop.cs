@@ -58,7 +58,7 @@ public partial class IslandWindow
         if ((lastFrame.HandleOpacity > 0 || surface < 1) && !glass)
         {
             fill = fill.Clone();
-            fill.Opacity = (1 - lastFrame.HandleOpacity) * surface; fill.Freeze();
+            fill.Opacity = MaterialOpacity(lastFrame); fill.Freeze();
         }
         Shell.Background = fill;
         if (lastFrame.Window.Width > 0)
@@ -73,6 +73,8 @@ public partial class IslandWindow
         if (announcedSurface != decision || announcedGlass != GlassVisible)
         { announcedSurface = decision; announcedGlass = GlassVisible; SurfaceChanged?.Invoke(); }
     }
+    private static double MaterialOpacity(MotionFrame frame) =>
+        (1 - frame.HandleOpacity) * (frame.Alert.HasAlert ? frame.Alert.SurfaceOpacity : 1);
     private void SyncBackdrop(bool force = false)
     {
         if (backdrop == null || presentationStopped) return;
@@ -80,8 +82,7 @@ public partial class IslandWindow
         if (!Shell.IsLoaded || Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
         var clip = Shell.Clip ?? ClipShape(Shell.ActualWidth, Shell.ActualHeight, Shell.CornerRadius);
         var face = lastFrame.Alert;
-        double opacity = (1 - lastFrame.HandleOpacity) * (face.HasAlert ? face.SurfaceOpacity : 1);
-        var frame = NativeCompositionBackdrop.Frame(this, Shell, clip, opacity);
+        var frame = NativeCompositionBackdrop.Frame(this, Shell, clip, MaterialOpacity(lastFrame));
         backdrop.Apply(frame with { AlertShape = face.HasAlert ? face.Shape : null }, force); RefreshSurface();
     }
     private IntPtr BackdropMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)

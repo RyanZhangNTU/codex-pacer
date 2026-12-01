@@ -43,13 +43,21 @@ internal static partial class SettingsPresentationChecks
         var rows = ((StackPanel)card.Child).Children.OfType<Grid>().ToArray();
         Check(rows.Length == controls.Length && rows.Zip(controls).All(pair => pair.First.IsAncestorOf(pair.Second)),
             "One card contains the four controls in Mac row order");
-        Check(!controls[0].IsEnabled && Descendants(window).OfType<TextBlock>().Any(label => label.IsVisible && label.Text == ui.Text("show_expand.island_only")),
-            "Free Move disables hiding and explains the Island requirement");
+        bool DetailVisible() => Descendants(window).OfType<TextBlock>().Any(label => label.IsVisible && label.Text == ui.Text("show_expand.island_only"));
+        Check(!controls[0].IsEnabled && DetailVisible(), "The floating center shows where hiding is available");
         // A display switch or a drag can change the place while this page stays open.
         await session.ChangeAsync(p => p with { DisplayMode = "notch" });
-        Check(controls[0].IsEnabled, "The open hide row follows a switch to an attached display");
-        await session.ChangeAsync(p => p with { DisplayMode = "floating" });
-        Check(!controls[0].IsEnabled, "The same row disables as soon as the island moves away");
+        Check(controls[0].IsEnabled && !DetailVisible(), "The open hide row follows a switch to Island mode");
+        foreach (var edge in new[] { IslandEdge.Top, IslandEdge.Bottom, IslandEdge.Left, IslandEdge.Right })
+        {
+            await session.ChangeAsync(p => p with { DisplayMode = "floating", IslandPlacement = new(edge, .5, .5) });
+            Check(controls[0].IsEnabled && !DetailVisible(), $"Docking at {edge} enables the open hide row");
+            await session.ChangeAsync(p => p with { IslandPlacement = new(IslandEdge.Free, .5, .5) });
+            Check(!controls[0].IsEnabled && DetailVisible(), $"Leaving {edge} disables the same row");
+        }
+        await session.ChangeAsync(p => p with { IslandPlacement = null, Position = "bottomRight" });
+        Check(controls[0].IsEnabled && !DetailVisible(), "A saved corner enables hiding for its strip");
+        await session.ChangeAsync(p => p with { Position = "center" });
         await window.NavigateAsync("position"); Select(Find<RadioButton>(window, "settings.position.island"));
         await Until(() => session.Current.DisplayMode == "notch", "Island is attached");
         await window.NavigateAsync("collapseExpand");

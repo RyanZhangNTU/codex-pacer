@@ -1411,7 +1411,9 @@ final class IslandModel: ObservableObject {
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
     private(set) var hiddenHoverFeedback = false
-    var showsHiddenIsland: Bool { alert == nil && hidesWhenAttached && isAttached && !expanded && !pinned && !islandMoving }
+    /// The top centre or an edge dock can hide; a free bar never does.
+    var canHideCollapsed: Bool { IslandHiddenGeometry.canHide(attached: isAttached, edge: dockedEdge) }
+    var showsHiddenIsland: Bool { alert == nil && hidesWhenAttached && canHideCollapsed && !expanded && !pinned && !islandMoving }
 
     /// Read the same task families and retained endings as the task list.
     /// Its existing retention deadline also delivers an update on expiry.
@@ -1424,7 +1426,7 @@ final class IslandModel: ObservableObject {
         }
         guard hidden != hidesWhenAttached else { return }
         hidesWhenAttached = hidden
-        if isAttached && !expanded && !pinned {
+        if canHideCollapsed && !expanded && !pinned {
             // A task can reveal the bar under a resting pointer. Keep its
             // pending open deadline, even though the handle no longer glows.
             hiddenHoverFeedback = false

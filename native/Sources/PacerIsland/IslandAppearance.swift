@@ -128,6 +128,12 @@ struct IslandSurface: ViewModifier {
             let top = camera ? 0 : handle * hidden + 0.75 * feedback
             let bottom = max(0, corners.bottomLeft + (handle - collapsedRadius) * hidden + (camera ? 13 : 0.75) * feedback)
             corners = IslandCorners(topLeft: top, topRight: top, bottomRight: bottom, bottomLeft: bottom)
+        } else if let geometry = motion?.geometry, geometry.hidden > 0 || geometry.feedback > 0 {
+            // A bar or strip against another edge folds into a rounded line.
+            let hidden = min(1, max(0, geometry.hidden)), feedback = min(1, max(0, geometry.feedback))
+            func line(_ corner: CGFloat) -> CGFloat { corner + (2.25 - corner) * hidden + 0.75 * feedback }
+            corners = IslandCorners(topLeft: line(corners.topLeft), topRight: line(corners.topRight),
+                                    bottomRight: line(corners.bottomRight), bottomLeft: line(corners.bottomLeft))
         }
         if let motion, let alert = motion.alert {
             let p = alert.shape, radius = IslandAlertMotion.radius(height: motion.frame.height), flat = alertFlat
