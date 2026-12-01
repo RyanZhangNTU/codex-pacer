@@ -5,27 +5,23 @@ import SwiftUI
 /// The sidebar searches the same sections and rows that the pane renders.
 enum ShowExpandSection: String, CaseIterable {
     case position = "appearance.position"
-    case visibility = "show_expand.visibility"
-    case opening = "show_expand.opening"
-    case alerts = "show_expand.alerts"
+    case collapseExpand = "show_expand.collapse_expand"
 
     enum Row: String {
         case position = "settings.notch"
         case reset = "appearance.position_reset"
         case display = "settings.display_picker"
         case memory = "appearance.position_per_display"
-        case hide = "show_expand.hide"
         case fullscreen = "settings.fullscreen"
+        case hide = "show_expand.hide"
         case expand = "main.panel.expand"
         case popups = "show_expand.popups"
         case retention = "reminders.retention"
     }
     var rows: [Row] {
         switch self {
-        case .position: [.position, .reset, .display, .memory]
-        case .visibility: [.hide, .fullscreen]
-        case .opening: [.expand]
-        case .alerts: [.popups, .retention]
+        case .position: [.position, .reset, .display, .memory, .fullscreen]
+        case .collapseExpand: [.hide, .expand, .popups, .retention]
         }
     }
     static var searchTerms: String {
@@ -96,6 +92,8 @@ struct SettingsShowExpandPane: View {
         case .memory:
             CardToggle(title: title, info: L10n.text("appearance.position_per_display_info"),
                        isOn: $positionPerDisplay)
+        case .fullscreen:
+            CardToggle(title: title, isOn: $fullscreen)
         case .hide:
             CardRow(title: title, detail: attachesHere ? nil : L10n.text("show_expand.island_only"),
                     info: L10n.text("show_expand.hide_info")) {
@@ -103,8 +101,6 @@ struct SettingsShowExpandPane: View {
                               selection: $model.islandHideMode, label: title)
                     .disabled(!attachesHere)
             }
-        case .fullscreen:
-            CardToggle(title: title, isOn: $fullscreen)
         case .expand:
             CardRow(title: title) {
                 MainSegmented(options: IslandExpandMode.allCases.map { ($0, L10n.text("main.panel.expand." + $0.rawValue)) },

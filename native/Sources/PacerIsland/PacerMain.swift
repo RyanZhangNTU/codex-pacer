@@ -521,7 +521,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func showSettings() {
         model.close()
         if settingsWindow == nil {
-            let window = SettingsWindow(contentRect: NSRect(x: 0, y: 0, width: 980, height: 660),
+            let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: SettingsWindow.defaultContentSize),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
             window.title = L10n.text("menu.settings_title")

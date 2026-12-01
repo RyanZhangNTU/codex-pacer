@@ -254,9 +254,9 @@ final class ExpandedPanelDisplayTests: XCTestCase {
     }
 
     func testShowExpandPaneSectionsAndSidebarOrder() {
-        XCTAssertEqual(ShowExpandSection.allCases, [.position, .visibility, .opening, .alerts])
+        XCTAssertEqual(ShowExpandSection.allCases, [.position, .collapseExpand])
         XCTAssertEqual(ShowExpandSection.allCases.map(\.rows), [
-            [.position, .reset, .display, .memory], [.hide, .fullscreen], [.expand], [.popups, .retention]
+            [.position, .reset, .display, .memory, .fullscreen], [.hide, .expand, .popups, .retention]
         ])
         XCTAssertEqual(SettingsPane.groups(services: [])[2], [.appearance, .showExpand, .collapsedBar, .expandedPanel, .notifications, .general])
         XCTAssertEqual(SettingsPane(stored: "expandedPanel"), .expandedPanel)
@@ -264,7 +264,7 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         XCTAssertEqual(SettingsPane(stored: "showExpand"), .showExpand)
         for key in ["appearance.position", "settings.notch", "appearance.free_move", "appearance.position_reset",
                     "settings.display_picker", "appearance.position_per_display", "settings.fullscreen", "main.panel.expand",
-                    "main.panel.expand.click", "show_expand.hide", "show_expand.popups", "reminders.retention"] {
+                    "show_expand.collapse_expand", "main.panel.expand.click", "show_expand.hide", "show_expand.popups", "reminders.retention"] {
             XCTAssertTrue(SettingsPane.showExpand.searchTerms.contains(L10n.text(key)), key)
         }
     }

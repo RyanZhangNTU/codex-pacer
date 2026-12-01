@@ -127,7 +127,7 @@ struct IslandSurface: ViewModifier {
         }
         return corners
     }
-    private var shape: UnevenRoundedRectangle {
+    var shape: UnevenRoundedRectangle {
         let corners = radii
         return UnevenRoundedRectangle(topLeadingRadius: corners.topLeft, bottomLeadingRadius: corners.bottomLeft,
             bottomTrailingRadius: corners.bottomRight, topTrailingRadius: corners.topRight)
@@ -184,6 +184,15 @@ struct IslandSurface: ViewModifier {
     /// dark ink stays readable.
     private var solid: some View {
         shape.fill(appearance == .graphite ? IslandAppearance.graphiteFace : appearance.isLight ? IslandAppearance.lightFace : Color.black)
+    }
+}
+
+extension IslandSurface {
+    @MainActor init(model: IslandModel, presentation: IslandPresentation) {
+        self.init(appearance: model.appearance, attached: model.isAttached, flatEdge: model.dockedEdge,
+                  expanded: model.expanded, progress: presentation.expansion, collapsedRadius: model.collapsedCornerRadius,
+                  notchBlack: presentation.blackOpacity, motion: presentation.sample,
+                  camera: model.screenNotchSize.height > 0 && (model.atHardwareNotch || presentation.sample.alert != nil))
     }
 }
 

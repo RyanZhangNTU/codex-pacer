@@ -1,9 +1,51 @@
 import AppKit
+import PacerCore
+import SwiftUI
 import XCTest
 @testable import PacerIsland
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+    func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
+        _ = NSApplication.shared
+        let services: [AgentProvider] = [.codex, .claude, .deepseek]
+        let sidebar = MainWindowSidebar(selection: .constant(.overview), services: services, searchable: services,
+                                        isDisabled: { _ in false }, needsAttention: { _ in false })
+        let host = NSHostingView(rootView: sidebar.frame(maxWidth: .infinity, alignment: .leading)
+            .ignoresSafeArea(.container, edges: .top)
+            .environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
+        let size = SettingsWindow.defaultContentSize
+        let window = SettingsWindow(contentRect: NSRect(origin: CGPoint(x: -2000, y: 0), size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        let scroll = try XCTUnwrap(scrollView(in: host))
+        let pages = try XCTUnwrap(scroll.documentView)
+        let list = window.convertToScreen(pages.convert(pages.bounds, to: nil))
+        let clip = scroll.contentView
+        let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
+        XCTAssertEqual(host.bounds.size, size)
+        XCTAssertTrue(viewport.contains(list), "All sidebar pages must fit above the footer without scrolling")
+
+        // AppKit screen coordinates increase upwards. Hit just inside the bottom of the list.
+        let bottom = CGPoint(x: list.midX, y: list.minY + 1)
+        let lastRow = try XCTUnwrap(host.accessibilityHitTest(bottom)) as AnyObject
+        XCTAssertEqual(lastRow.accessibilityRole?(), .button)
+        XCTAssertEqual(lastRow.accessibilityLabel?(), SettingsPane.general.title)
+        let frame = try XCTUnwrap(lastRow.accessibilityFrame?())
+        XCTAssertTrue(viewport.contains(frame))
+    }
+
     private final class ConsumingContentView: NSView {
         var received = 0
         override func performKeyEquivalent(with event: NSEvent) -> Bool { received += 1; return true }

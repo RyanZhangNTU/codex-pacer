@@ -106,7 +106,8 @@ struct SettingsView: View {
             detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 860, idealWidth: 980, minHeight: 560, idealHeight: 660)
+        .frame(minWidth: 860, idealWidth: SettingsWindow.defaultContentSize.width,
+               minHeight: 560, idealHeight: SettingsWindow.defaultContentSize.height)
         .environment(\.locale, L10n.locale)
         .pacerAccent(accent)
         .onAppear {

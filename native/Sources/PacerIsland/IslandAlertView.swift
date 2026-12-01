@@ -66,6 +66,7 @@ struct IslandAlertView: View {
                                 .offset(x: (proxy.size.width + 84) * sweep - 84)
                         }
                 }
+                .opacity(face.reveal(0))
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
         }
@@ -149,7 +150,7 @@ struct IslandAlertView: View {
 final class IslandAlertDepthPanel: NSPanel {
     private let depthView = DepthView()
 
-    init() {
+    init(above island: NSWindow) {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         isOpaque = false
         backgroundColor = .clear
@@ -159,15 +160,19 @@ final class IslandAlertDepthPanel: NSPanel {
         isReleasedWhenClosed = false
         contentView = depthView
         depthView.setAccessibilityElement(false)
+        // Glass refracts nearby pixels in windows behind it, including pixels outside its outline.
+        island.addChildWindow(self, ordered: .above)
     }
 
     override var canBecomeKey: Bool { false }
 
-    func show(shell: CGRect, radius: CGFloat, depth: Double, glow: Double, tint: NSColor) {
-        let frame = shell.insetBy(dx: -68, dy: -68)
+    func show(shell: CGRect, shape: UnevenRoundedRectangle, depth: Double, glow: Double, tint: NSColor) {
+        let padding: CGFloat = 68
+        let frame = CGRect(x: shell.minX - padding, y: shell.minY - padding,
+                           width: shell.width + 2 * padding, height: shell.height + padding)
         if self.frame != frame { setFrame(frame, display: false) }
-        depthView.shell = shell.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        depthView.radius = radius
+        depthView.shell = convertFromScreen(shell)
+        depthView.shape = shape
         depthView.depth = depth
         depthView.glow = glow
         depthView.tint = tint
@@ -177,13 +182,16 @@ final class IslandAlertDepthPanel: NSPanel {
 
     private final class DepthView: NSView {
         var shell = CGRect.zero
-        var radius: CGFloat = 0
+        var shape = UnevenRoundedRectangle()
         var depth = 0.0, glow = 0.0
         var tint = NSColor.clear
 
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
-            let outline = CGPath(roundedRect: shell, cornerWidth: radius, cornerHeight: radius, transform: nil)
+            context.clear(dirtyRect)
+            // Map the actual SwiftUI outline (Y down) into the panel (Y up).
+            let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: shell.minX, ty: shell.maxY)
+            let outline = shape.path(in: CGRect(origin: .zero, size: shell.size)).applying(flip).cgPath
             context.addRect(bounds)
             context.addPath(outline)
             context.clip(using: .evenOdd)
@@ -193,6 +201,7 @@ final class IslandAlertDepthPanel: NSPanel {
             context.addPath(outline)
             context.fillPath()
             // Cast only the softened ellipse into view, keeping its solid core offscreen.
+            context.clip(to: CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: shell.minY - bounds.minY))
             let offset: CGFloat = bounds.height + 64
             context.setShadow(offset: CGSize(width: 0, height: -offset), blur: 16,
                               color: tint.withAlphaComponent(glow).cgColor)

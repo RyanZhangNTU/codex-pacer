@@ -366,15 +366,13 @@ final class PanelController: NSObject {
             alertDepth?.orderOut(nil)
             return
         }
-        let depth = alertDepth ?? IslandAlertDepthPanel()
-        if alertDepth == nil {
-            alertDepth = depth
-            panel.addChildWindow(depth, ordered: .below)
-        }
+        let depth = alertDepth ?? IslandAlertDepthPanel(above: panel)
+        alertDepth = depth
         let camera = model.screenNotchSize.height > 0
         let material = model.appearance.alertMaterial(camera: camera)
         depth.collectionBehavior = panel.collectionBehavior.union(.ignoresCycle)
-        depth.show(shell: frame, radius: camera ? 33 : 30, depth: face.depth, glow: face.glow,
+        let surface = IslandSurface(model: model, presentation: presentation)
+        depth.show(shell: frame, shape: surface.shape, depth: face.depth, glow: face.glow,
                    tint: NSColor(alert.latest.kind.tint(light: material.isLight)))
     }
 

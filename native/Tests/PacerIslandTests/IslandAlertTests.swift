@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import PacerCore
 @testable import PacerIsland
@@ -189,6 +190,79 @@ final class IslandAlertTests: XCTestCase {
             XCTAssertEqual(material.alertMaterial(camera: false), material)
             XCTAssertEqual(material.alertMaterial(camera: true), .classic)
             XCTAssertEqual(material.alertMaterial(camera: false).isLight, material == .liquidGlassLight)
+        }
+    }
+
+    func testBottomEdgeSweepTravelsRightThenRendersFullyTransparent() async throws {
+        defer { removeTestDefaults(defaultsName) }
+        let model = model()
+        model.close()
+        model.observeAttentionRequests([request(1)])
+        let alert = try XCTUnwrap(model.alert)
+        let size = IslandAlertMotion.size(camera: false)
+        var motion = IslandTransition(from: .resting(at: CGRect(x: 36, y: 34, width: 300, height: 38),
+                                                      rest: .bar, hasBlackHeader: false),
+                                      to: CGRect(origin: .zero, size: size), rest: .alert, hasBlackHeader: false, start: 0)
+        func litColumns(at time: Double) throws -> [Int] {
+            let face = try XCTUnwrap(motion.sample(at: time).alert)
+            let view = IslandAlertView(alert: alert, face: face, camera: false, light: false, open: {})
+                .frame(width: size.width, height: size.height)
+            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
+            let edge = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: image.height - 2, width: image.width, height: 2)))
+            let pixels = NSBitmapImageRep(cgImage: edge)
+            return (0..<pixels.pixelsWide).filter { x in
+                (0..<2).contains { (pixels.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0 }
+            }
+        }
+        XCTAssertTrue(try litColumns(at: 0.70).isEmpty)
+        let left = try XCTUnwrap(litColumns(at: 0.84).last)
+        let right = try XCTUnwrap(litColumns(at: 0.98).first)
+        XCTAssertLessThan(left, right)
+        XCTAssertTrue(try litColumns(at: 1.12).isEmpty)
+        XCTAssertTrue(try litColumns(at: 6).isEmpty)
+        await model.shutdown()
+    }
+
+    func testDepthCompositesAboveGlassAndPaintsAmberOnlyBelowShell() throws {
+        final class Shell: NSPanel {
+            var depthOrder: NSWindow.OrderingMode?
+            override func addChildWindow(_ childWin: NSWindow, ordered place: NSWindow.OrderingMode) {
+                depthOrder = place
+                super.addChildWindow(childWin, ordered: place)
+            }
+        }
+        _ = NSApplication.shared
+        let shell = Shell(contentRect: NSRect(x: -2000, y: 100, width: 372, height: 72),
+                          styleMask: .borderless, backing: .buffered, defer: false)
+        let panel = IslandAlertDepthPanel(above: shell)
+        defer { shell.removeChildWindow(panel); panel.close() }
+        XCTAssertEqual(shell.depthOrder, .above)
+        XCTAssertTrue(panel.ignoresMouseEvents)
+        let shape = UnevenRoundedRectangle(bottomLeadingRadius: 30, bottomTrailingRadius: 30)
+        for light in [false, true] {
+            let tint = NSColor(IslandAlert.Kind.waiting.tint(light: light))
+            panel.show(shell: shell.frame, shape: shape, depth: 1, glow: 0.4, tint: tint)
+            let view = try XCTUnwrap(panel.contentView)
+            let width = Int(view.bounds.width), height = Int(view.bounds.height)
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+            view.draw(view.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            let bottom = Int(view.bounds.maxY - panel.convertFromScreen(shell.frame).minY)
+            // The bitmap starts at the top. A neutral shadow can occupy the
+            // space beside the shell, but every pixel of tint must be below it.
+            XCTAssertFalse(stride(from: 0, to: bottom * width * 4, by: 4).contains { bytes[$0] > 0 })
+            let amber = light ? (r: 181.0, g: 105.0, b: 15.0) : (r: 240.0, g: 178.0, b: 96.0)
+            for x in [width / 2 - 110, width / 2, width / 2 + 110] {
+                let i = ((bottom + 4) * width + x) * 4
+                XCTAssertGreaterThan(bytes[i], 0)
+                XCTAssertEqual(Double(bytes[i + 1]) / Double(bytes[i]), amber.g / amber.r, accuracy: 0.03)
+                XCTAssertEqual(Double(bytes[i + 2]) / Double(bytes[i]), amber.b / amber.r, accuracy: 0.03)
+            }
         }
     }
 

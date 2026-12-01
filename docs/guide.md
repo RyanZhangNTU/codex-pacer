@@ -43,7 +43,7 @@ Codex quota needs nothing extra.
 | **Quota** | Quota left for Codex, Claude and Antigravity, your DeepSeek balance or budget, or your WorkBuddy credits. |
 | **Warnings** | Appear only when something needs attention, such as low quota, low credits or a disconnected SSH host. |
 
-**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. Choose **On click** to open the island with one click and close it with another. On Mac, this setting is in **Show & Expand → Opening**. On Windows, it’s in **Expanded Panel**.
+**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. Choose **On click** to open the island with one click and close it with another. On Mac, this setting is in **Show & Expand → Collapse & Expand**. On Windows, it’s in **Expanded Panel**.
 
 On Mac, **Show & Expand → Hide when collapsed** can tuck the island into the notch or leave a thin line on a display without one. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. A request for approval or a reply brings the bar back in either mode. Rest the pointer on the line or notch for a moment to open it, or click if you use **On click**.
 
@@ -66,7 +66,7 @@ To move the island, choose **Free Move** in **Show & Expand** on Mac or **Appear
 All your tasks share one list. Tasks that need you come first, then running tasks, then finished ones. Each row shows the task's title and current step, where it runs if not on this computer, its output speed, how long the turn has taken, and the model.
 
 - **Click a task** to open its conversation in the app that runs it.
-- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Show & Expand → Alerts** on Mac or **Expanded Panel → Task List** on Windows. **Mark All as Read** clears every finished card at once.
+- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Show & Expand → Collapse & Expand** on Mac or **Expanded Panel → Task List** on Windows. **Mark All as Read** clears every finished card at once.
 - **A task whose status is unconfirmed** (Pacer lost track of it, for example because the app running it quit or crashed) clears the same way: open it, or use **Mark All as Read**. It comes back if the task starts working again.
 - **Each subagent has a dot.** The provider’s color means running, the attention color means it’s waiting for you, red means it failed, and grey means it ended. A one-line task shows up to five dots and a two-line task shows eight. While the task works, the two-line view lists up to three subagents, showing active ones first and then the most recently ended. The rest share a summary line. Only working subagents contribute to the task’s speed.
 - Claude subagents show their description, with a tag for a specialized agent’s type. Codex subagents show their task name as a tag, as Codex lists them, followed by what they are doing now; a role other than the default adds a second tag. Each line shows live speed, time, and the model with its reasoning level when available. Once it ends, the outcome replaces the speed. Codex for Claude runs carry a task, review or resume tag. On Mac, the panel widens first. If space is still tight, the title shortens, then the model and time drop away in that order. The speed stays visible.

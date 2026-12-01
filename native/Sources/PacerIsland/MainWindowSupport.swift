@@ -104,7 +104,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: "server.rack"
         case .modules: "square.on.square"
         case .collaboration: "arrow.triangle.branch"
-        case .showExpand: "arrow.up.left.and.arrow.down.right"
+        case .showExpand: "menubar.arrow.down.rectangle"
         case .appearance: "circle.lefthalf.filled"
         case .collapsedBar: "rectangle.topthird.inset.filled"
         case .expandedPanel: "text.alignleft"
@@ -306,7 +306,7 @@ struct MainWindowSidebar: View {
                         .accessibilityLabel(attentionHelp(pane) ?? L10n.text("main.needs_attention"))
                 }
             }
-            .padding(.horizontal, 8).frame(height: 30)
+            .padding(.horizontal, 8).frame(height: 28)
             .background(selected ? Color.primary.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
         }

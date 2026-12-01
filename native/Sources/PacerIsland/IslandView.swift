@@ -4,7 +4,6 @@ import PacerCore
 struct IslandView: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var presentation: IslandPresentation
-    private var attached: Bool { model.isAttached }
 
     var body: some View {
         let sample = presentation.sample
@@ -52,10 +51,7 @@ struct IslandView: View {
                     .accessibilityHidden(model.alert == nil)
             }
         }
-        .modifier(IslandSurface(appearance: model.appearance, attached: attached, flatEdge: model.dockedEdge,
-            expanded: model.expanded, progress: presentation.expansion, collapsedRadius: model.collapsedCornerRadius,
-            notchBlack: presentation.blackOpacity,
-            motion: presentation.sample, camera: camera && (model.atHardwareNotch || sample.alert != nil)))
+        .modifier(IslandSurface(model: model, presentation: presentation))
     }
 
     /// The bar holds the window's top edge, or its bottom edge when the island
