@@ -27,6 +27,7 @@ private func motionRest(_ value: Int32) -> IslandMotion.Rest? {
 
 private let motionAnchors = [IslandPosition.center, .topLeft, .bottomLeft, .topRight, .bottomRight].map(\.anchor)
     + [IslandGeometry.Anchor(horizontal: .center, vertical: .bottom)]
+private let placementEdges: [IslandPlacement.Edge] = [.free, .top, .bottom, .left, .right]
 
 private func anchor(_ position: Int32) -> IslandGeometry.Anchor? {
     motionAnchors.indices.contains(Int(position)) ? motionAnchors[Int(position)] : nil
@@ -127,6 +128,30 @@ public func pacerAlertHeight(_ summary: Int32) -> Double { IslandAlertMotion.siz
 @_cdecl("pacer_alert_radius")
 public func pacerAlertRadius(_ height: Double) -> Double { IslandAlertMotion.radius(height: height) }
 
+// Hidden placement uses -1 for Island mode (nil edge) and the alert edge indices otherwise.
+@_cdecl("pacer_hidden_can_hide")
+public func pacerHiddenCanHide(_ place: Int32) -> Int32 {
+    guard place == -1 || placementEdges.indices.contains(Int(place)) else { return 0 }
+    let edge = place == -1 ? nil : placementEdges[Int(place)]
+    return IslandHiddenGeometry.canHide(attached: place == -1, edge: edge) ? 1 : 0
+}
+
+// Input: the collapsed Windows frame (x/y/width/height), placement and feedback (0/1).
+// Return 1 with the Windows line frame, 0 for a free island, or -1 for invalid input.
+@_cdecl("pacer_hidden_frame")
+public func pacerHiddenFrame(_ input: UnsafePointer<Double>?, _ count: Int32,
+                             _ output: UnsafeMutablePointer<Double>?, _ capacity: Int32) -> Int32 {
+    guard let input, count == 6, let output, capacity >= 4,
+          let bar = frame(input[0], input[1], input[2], input[3]),
+          let place = Int(exactly: input[4]), place == -1 || placementEdges.indices.contains(place),
+          input[5] == 0 || input[5] == 1 else { return -1 }
+    let edge = place == -1 ? nil : placementEdges[place]
+    guard let line = IslandHiddenGeometry.frame(bar: bar, edge: edge, camera: nil, feedback: input[5] == 1) else { return 0 }
+    output[0] = line.minX; output[1] = -line.maxY
+    output[2] = line.width; output[3] = line.height
+    return 1
+}
+
 // ABI 2. Input (17 doubles) uses Windows logical x/y/width/height for the screen
 // [0..3], work area [4..7] and collapsed island [8..11]. [12] is the origin
 // (0 top center, 1 island), [13] the edge (0 free, 1 top, 2 bottom, 3 left,
@@ -145,11 +170,10 @@ public func pacerAlertPlace(_ input: UnsafePointer<Double>?, _ count: Int32,
           let bar = frame(values[8], values[9], values[10], values[11]),
           let size = frame(0, 0, values[15], values[16])?.size,
           values[12] == 0 || values[12] == 1,
-          let edgeIndex = Int(exactly: values[13]), (0...4).contains(edgeIndex),
+          let edgeIndex = Int(exactly: values[13]), placementEdges.indices.contains(edgeIndex),
           let position = Int32(exactly: values[14]), let barAnchor = anchor(position) else { return 0 }
-    let edges: [IslandPlacement.Edge] = [.free, .top, .bottom, .left, .right]
     let origin: IslandAlertPlacement.Origin = values[12] == 0 ? .topCenter(notch: nil)
-        : .island(bar, edge: edges[edgeIndex], anchor: barAnchor)
+        : .island(bar, edge: placementEdges[edgeIndex], anchor: barAnchor)
     let placed = IslandAlertPlacement.place(origin, size: size, screen: screen, visible: visible)
     // A Windows taskbar can reserve the top edge even in attached mode.
     let bounds = IslandGeometry.clamp(placed.frame, to: visible)

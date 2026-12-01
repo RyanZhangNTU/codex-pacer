@@ -14,6 +14,17 @@ public partial class IslandWindow
     /// The free edges the rim draws now: t, b, l and r; read by the presentation checks.
     internal string RimSides { get; private set; } = "";
     private static readonly Brush SurfaceLight = PacerPalette.Ink(236, 236, 240);
+    private CornerRadius HiddenCorners(CornerRadius corners, double collapsed, MotionFrame frame)
+    {
+        double hidden = Math.Clamp(frame.Hidden, 0, 1), feedback = Math.Clamp(frame.Feedback, 0, 1);
+        double Line(double corner)
+        {
+            // Island mode adds panel growth to the collapsed bar's lower corners.
+            double start = layout.Attached && corner > 0 ? collapsed : corner;
+            return Math.Max(0, corner + (2.25 - start) * hidden + 0.75 * feedback);
+        }
+        return new(Line(corners.TopLeft), Line(corners.TopRight), Line(corners.BottomRight), Line(corners.BottomLeft));
+    }
     // Light glass without the system material keeps a light face, so its dark ink stays readable.
     private Brush MaterialFill() => islandAppearance switch { "graphite" => SurfaceGraphite, "liquidGlassLight" => SurfaceLight, _ => SurfaceBlack };
     private (Brush Ink, double Width, Brush? Highlight) RimStyle()
@@ -97,7 +108,7 @@ public partial class IslandWindow
     /// under a floating one, drawn in a window that never takes a click.
     private void UpdateDecoration(MotionFrame frame)
     {
-        bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
+        bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0 && frame.Hidden < 1;
         if (still && frame.Alert.HasAlert && alertView != null)
         {
             const double padding = 68;

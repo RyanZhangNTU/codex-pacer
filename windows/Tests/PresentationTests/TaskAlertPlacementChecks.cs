@@ -145,6 +145,28 @@ internal static class TaskAlertPlacementChecks
                     await island.WaitForPresentationAsync();
                     Check(island.LogicalTarget == bar && Near(island.SurfaceBounds, bar) && shell.ActualHeight == bar.Height &&
                         (!example.Place.Vertical || island.Strip.ActualHeight == bar.Height), "retraction must restore the original bar or strip");
+                    if (material == "liquidGlass" && example.Place.Edge != IslandEdge.Free)
+                    {
+                        var hidden = prefs with { IslandHideMode = "always" };
+                        var line = HiddenIslandChecks.ExpectedLine(bar, example.Place.Edge, false);
+                        island.ApplyPreferences(hidden); await island.WaitForPresentationAsync();
+                        Check(sample.Drawing == line, "the dock must settle into its line before the alert arrives");
+                        clock.Stop();
+                        island.ReceiveSnapshot(many);
+                        Check(island.LogicalTarget == placed.Frame && island.DestinationAnchor == placed.Anchor,
+                            "an alert from the line must use the full bar or strip as its origin");
+                        advance += 2; await island.WaitForPresentationAsync();
+                        using var retract = new NativeMotion(library, placed.Frame, MotionRest.Alert, position: placed.Anchor);
+                        retract.RetargetTo(line, MotionRest.Hidden, 0, position: islandAnchor);
+                        island.ApplyPreferences(hidden with { IslandAlertPopups = false });
+                        advance += .11;
+                        await PresentationWait.UntilAsync(() => sample.Alert.Shape is > 0 and < 1, "Expected the alert to fold into the line");
+                        Check(island.DestinationAnchor == islandAnchor && Near(sample.Bounds, IslandPlacementGeometry.Clamp(work, retract.At(.11).Bounds)),
+                            "the alert and line must share the island's retraction spring");
+                        advance += 2; clock.Start(); await island.WaitForPresentationAsync();
+                        Check(island.ShowsHiddenIsland && sample.Drawing == line && shell.CornerRadius == new CornerRadius(2.25)
+                            && !ScreenNative.IsWindowVisible(island.DecorationWindowHandle), "the outgoing alert must leave only the line");
+                    }
                 }
             }
         }
