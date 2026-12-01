@@ -289,6 +289,9 @@ public struct ActivityTaskRowPresentation: Sendable {
             }
         }
         public var isActive: Bool { [.running, .approval, .input].contains(state) }
+        public var readingsText: String {
+            [row.progressRing?.accessibilityText, row.contextAccessibilityValue].compactMap { $0 }.joined(separator: ", ")
+        }
         public var accessibilityText: String {
             [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model].compactMap { $0 }.joined(separator: ", ")
         }

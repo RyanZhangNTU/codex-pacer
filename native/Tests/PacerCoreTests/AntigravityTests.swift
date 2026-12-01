@@ -801,12 +801,14 @@ final class AntigravityTests: XCTestCase {
         let child = try XCTUnwrap(group.members.first { $0.threadID == childID })
         XCTAssertEqual(child.subagentDisplay?.title, "Review tests"); XCTAssertNil(child.subagentDisplay?.typeTag)
         XCTAssertNotEqual(group.primary.turnID, child.turnID)
-        try f.write([system, Step("PLANNER_RESPONSE", "DONE", 3)], state: "IDLE", at: 7, id: childID, parent: rootID)
+        try f.write([system, Step("VIEW_FILE", "DONE", 2), Step("PLANNER_RESPONSE", "DONE", 3)], state: "IDLE", at: 7, id: childID, parent: rootID)
         try f.write([input, planner], state: "IDLE", at: 7, hold: true)
         await m.refresh(); snapshot = await updates.last
         group = try XCTUnwrap(ActivityTaskGroup.make(snapshot.activities).first)
         XCTAssertEqual(group.primary.currentBackgroundWait?.kinds, ["background"])
         XCTAssertEqual(group.members.first { $0.threadID == childID }?.phase, .completed)
+        XCTAssertEqual(group.members.first { $0.threadID == childID }?.contextLevel?.usedTokens, 2000)
+        XCTAssertNotEqual(group.contextLevel?.usedTokens, 2000)
         try f.write([input, planner], state: "IDLE", at: 10)
         await m.refresh(); snapshot = await updates.last
         group = try XCTUnwrap(ActivityTaskGroup.make(snapshot.activities).first)

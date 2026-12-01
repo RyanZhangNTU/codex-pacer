@@ -363,6 +363,33 @@ final class ClaudeHookInstallerTests: XCTestCase {
         return result
     }
 
+    func testOnlyRegisteredChildReportsItsOwnSuccessfulProgress() throws {
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try ClaudeHookInstaller.install(home: fixture.home)
+        XCTAssertTrue(ClaudeProgressRingSwitch.apply(enabled: true, home: fixture.home))
+        _ = try ClaudeHookInstaller.install(home: fixture.home)
+        func run(_ fields: [String: Any]) throws -> String {
+            let input = ["session_id": "root", "prompt_id": "turn"] as [String: Any]
+            let output = try runScript(home: fixture.home, mode: "hook", input: input.merging(fields) { _, new in new })
+            return String(decoding: output.stdout, as: UTF8.self)
+        }
+        _ = try run(["hook_event_name": "SessionStart", "source": "startup"])
+        XCTAssertTrue(try run(["hook_event_name": "SubagentStart", "agent_id": "child"]).contains("your assigned subtask"))
+        let report: [String: Any] = ["hook_event_name": "PostToolUse", "agent_id": "child", "tool_name": ClaudeHookInstaller.progressTool,
+            "tool_use_id": "tool", "tool_input": ["percent": 35], "tool_response": ["isError": false]]
+        _ = try run(report)
+        _ = try run(report.merging(["agent_id": "unknown"]) { _, new in new })
+        _ = try run(report.merging(["session_id": "another-root"]) { _, new in new })
+        _ = try run(report.merging(["tool_response": ["isError": true]]) { _, new in new })
+        _ = try run(report.merging(["hook_event_name": "PostToolUseFailure"]) { _, new in new })
+        let rows = try Data(contentsOf: fixture.home.appendingPathComponent("pacer/events.jsonl")).split(separator: 10)
+            .compactMap { try JSONSerialization.jsonObject(with: Data($0)) as? [String: Any] }
+            .filter { $0["kind"] as? String == "progress" }
+        XCTAssertEqual(rows.compactMap { $0["progress"] as? Int }, [35])
+        XCTAssertEqual(rows.first?["sessionId"] as? String, "child")
+        XCTAssertEqual(rows.first?["parentId"] as? String, "root")
+    }
+
     func testCodexStopConfirmsItsOwnTurnAndThrottlesSweepsFromOtherSessions() async throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         _ = try ClaudeHookInstaller.install(home: fixture.home)

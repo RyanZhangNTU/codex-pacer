@@ -56,7 +56,8 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         ingest(tid, parent: nil, percent: 15, review: false); ingest(reviewer, parent: tid, percent: 47, review: true)
         ingest(worker, parent: tid, percent: 98, review: false)
         let snapshot = try XCTUnwrap(a.snapshot(host)), others = try XCTUnwrap(b.snapshot(other))
-        XCTAssertNil(snapshot.activities.first { $0.threadID == worker }?.currentProgress)
+        // A worker keeps its own estimate for its own row; only the reviewer's fills the run's line below.
+        XCTAssertEqual(snapshot.activities.first { $0.threadID == worker }?.currentProgress?.percent, 98)
         let links = ClaudeCodexDelegation.links([local] + snapshot.runs + others.runs, activities: snapshot.activities)
         for source in [nil, host.id, other.id] {
             XCTAssertEqual(links[AgentProvider.codex.activityID(sessionID: tid, sourceHostID: source)]?.parentID,
@@ -217,7 +218,8 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         for value in [entry("session_meta", spawnedMeta), entry("event_msg", ["type": "task_started", "turn_id": "t1"]),
                       entry("event_msg", report(4, 60))] { spawned.consume(value) }
         XCTAssertEqual(spawned.phase, .running)
-        XCTAssertNil(spawned.currentProgress)
+        XCTAssertEqual(spawned.currentProgress?.percent, 60)
+        XCTAssertEqual(rows[0].delegations.first?.progressRing?.percent, 40)
         // Stop names the row it shows, the review sub-thread, before the ledger lists that sub-thread.
         let shown = try XCTUnwrap(rows[0].delegations.first?.activity.id)
         XCTAssertNil(state.codexDelegations[shown])

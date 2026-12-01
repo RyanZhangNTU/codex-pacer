@@ -110,16 +110,22 @@ def progress_context(home,value):
     # A typed prompt starts a request; compaction can drop the earlier line.
     # Only a session that has Pacer's plugin is asked to use its tool.
     event=value.get('hook_event_name');session=ident(value.get('session_id'))
-    if value.get('agent_id') is not None or not session or not ring_on(home):return
+    if event not in ('SessionStart','UserPromptSubmit','SubagentStart') or not session or not ring_on(home):return
+    child=ident(value.get('agent_id'))
+    if value.get('agent_id') is not None and (event!='SubagentStart' or not child or child==session):return
+    if event=='SubagentStart' and not child:return
     if event=='SessionStart' and value.get('source')!='compact':
         ready=plugin_enabled(home);spool(home,[],session,lambda state:state.update(ready=ready));return
     typed=event=='UserPromptSubmit' and not machine_prompt(value)
-    if not typed and not (event=='SessionStart' and value.get('source')=='compact'):return
+    if not typed and not child and not (event=='SessionStart' and value.get('source')=='compact'):return
     live=plugin_live(home)
     def begin(state):
         if live:state['ready']=True
         return state.get('ready') is True
-    if spool(home,[],session,begin):sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':event,'additionalContext':progress_prompt()}},separators=(',',':')));sys.stdout.flush()
+    if spool(home,[],session,begin):
+        prompt=progress_prompt()
+        if child:prompt=prompt.replace('their current request','your assigned subtask')+' Skip reporting if this tool is unavailable to you.'
+        sys.stdout.write(json.dumps({'hookSpecificOutput':{'hookEventName':event,'additionalContext':prompt}},separators=(',',':')));sys.stdout.flush()
 def progress_display(home,value):
     # The estimate is read from the tool's input as Claude calls it; only the number is kept.
     event=value.get('hook_event_name');session=ident(value.get('session_id'))
@@ -266,8 +272,9 @@ def hook(home,value):
         if display and state.get('promptId')!=ident(value.get('prompt_id')):return
         # Prompt suggestions and other internal agents emit tool/stop hooks
         # without SubagentStart. They are not user task children.
-        if agent and event!='SubagentStart' and state.get('spawned') is not True:return
-        if event=='SubagentStart':state['spawned']=True
+        if agent and (agent==session or (event!='SubagentStart' and state.get('spawned') is not True)):return
+        if event=='SubagentStart':state['spawned']=True;state['parentId']=session
+        if agent and state.get('parentId',session)!=session:return
         prompt=ident(value.get('prompt_id')) or state.get('promptId')
         if display and not prompt:return
         if event=='UserPromptSubmit':prompt=ident(value.get('prompt_id')) or new_id()
@@ -336,7 +343,6 @@ def hook(home,value):
         row['itemId']=item
         mapping={'PreCompact':'preCompact','PostCompact':'postCompact','UserPromptSubmit':'prompt','PreToolUse':'toolStart','PostToolUse':'toolEnd','PostToolUseFailure':'toolEnd','PermissionDenied':'toolEnd','PermissionRequest':'approval','Stop':'stopRequested','StopFailure':'failure','SubagentStart':'subagentStart','SubagentStop':'stopRequested','SessionEnd':'unavailable','Elicitation':'input','ElicitationResult':'attentionCleared'}
         kind=mapping.get(event)
-        if event in ('PreCompact','PostCompact') and agent:kind=None
         if event=='PermissionRequest':kind=permission
         if display:
             kind='responseDelta';row.update(itemId=display[0],displayTurnId=display[1],partial=True,index=0,hasText=True,promptOwned=True)
@@ -356,6 +362,14 @@ def hook(home,value):
             if event=='Stop' and not agent and isinstance(value.get('background_tasks'),list):row['agents']=background_agents(value['background_tasks'])
             rows.append(row)
         response=value.get('tool_response')
+        # A child's tool completion belongs to the run admitted by SubagentStart.
+        # Keep the parent's existing PreToolUse path and never write its progress here.
+        if agent and prompt and event=='PostToolUse' and value.get('tool_name') in TOOLS and ring_on(home):
+            arguments=value.get('tool_input')
+            percent=arguments.get('percent') if isinstance(arguments,dict) else None
+            failed=isinstance(response,dict) and (response.get('isError') is True or response.get('is_error') is True)
+            if type(percent) is int and 0<=percent<=100 and not failed:
+                rows.append(dict(row,kind='progress',progress=percent))
         # A forked Skill such as /code-review runs in a sub-agent and reports
         # 'forked'; 'background' marks a launch whose outcome arrives later.
         status=response.get('status') if isinstance(response,dict) else None
