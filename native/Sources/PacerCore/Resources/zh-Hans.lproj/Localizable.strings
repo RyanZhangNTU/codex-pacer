@@ -324,10 +324,6 @@
 "help.customize.layout" = "在“设置 → 布局 → 折叠栏”选择组件、排列顺序和每个圆环显示的模块。在“通知”里选择要显示的警告。";
 "welcome.mode.position_subtitle" = "之后可以在“设置 → 位置”里更改灵动岛的位置。";
 "help.move.position" = "按住状态栏拖动，靠近屏幕边缘松手就会吸附。想放回原处，可在“设置 → 位置”中点“回到顶部中央”。";
-"whats_new.free_move_mac" = "在“设置 → 位置”中选择“自由拖动”，再按住状态栏拖动。靠近屏幕边缘松手会吸附。";
-"whats_new.screen_position_mac" = "在“设置 → 位置”中选择“自由拖动”，可以把灵动岛放在菜单栏下方，或停靠在屏幕边缘。";
-"whats_new.context_usage_mac" = "任务图标里的圆会随着对话用掉的上下文越填越满，压缩上下文时会显示单独的动画。不需要的话，可以在“布局 → 展开面板”里关掉。";
-"whats_new.click_to_open_mac" = "更喜欢点击而不是悬停？在“收起与展开”里把展开方式改为“点击后展开”。";
 "appearance.position" = "位置";
 "appearance.theme" = "主题";
 "appearance.theme.auto" = "自动";
@@ -730,7 +726,7 @@
 "whats_new.third_party_claude" = "识别第三方应用中的 Claude 和 Codex 任务";
 "whats_new.third_party_claude_detail" = "已支持识别第三方应用（如 Zotero 插件）启动的 Claude 和 Codex 任务，点击任务即可自动跳转到对应应用。";
 "whats_new.screen_position" = "岛可以放在任意位置";
-"whats_new.screen_position_detail" = "在“设置 > 外观”中选择“自定义”，可以放在菜单栏下方，或作为细竖条停靠在屏幕任一角落，适合没有刘海的 Mac。";
+"whats_new.screen_position_detail" = "在“设置 → 位置”中选择“自由拖动”，可以把灵动岛放在菜单栏下方，或停靠在屏幕边缘。";
 "whats_new.claude_next_step" = "识别 Claude 的下一步提示";
 "whats_new.claude_next_step_detail" = "Claude Desktop 以“选择下一步”结束一轮时，任务会显示为已结束，Pacer 会提醒你回复。";
 
@@ -1039,7 +1035,7 @@
 "whats_new.progress_ring" = "任务进度圆环";
 "whats_new.progress_ring_detail" = "Codex、Claude 和 DeepSeek 的任务图标外圈会显示请求完成了多少。后台工作运行时圆环保持等待，请求完成时填满。不需要时可在各服务的设置中关闭。";
 "whats_new.free_move" = "自由移动灵动岛";
-"whats_new.free_move_detail" = "按住状态栏，把灵动岛拖到顺手的位置，靠近屏幕边缘松手会吸附。外观设置里的固定位置改为“自由拖动”。";
+"whats_new.free_move_detail" = "在“设置 → 位置”中选择“自由拖动”，再按住状态栏拖动。靠近屏幕边缘松手会吸附。";
 "whats_new.subagent_endings" = "后台子代理按时结束";
 "whats_new.subagent_endings_detail" = "对话正忙时结束的 Claude Code 后台子代理不再一直显示为运行中；只有子代理在工作时，速度也会继续更新。";
 
@@ -1927,17 +1923,17 @@
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
 "whats_new.context_usage" = "看到每个对话用了多少上下文";
-"whats_new.context_usage_detail" = "任务图标里的圆会随着对话用掉的上下文越填越满，压缩上下文时会显示单独的动画。不需要的话，可以在“展开面板”里关掉。";
+"whats_new.context_usage_detail" = "任务图标里的圆会随着对话用掉的上下文越填越满，压缩上下文时会显示单独的动画。不需要的话，可以在“布局 → 展开面板”里关掉。";
 "whats_new.antigravity" = "支持 Antigravity";
 "whats_new.antigravity_detail" = "查看每个 Antigravity 任务在做什么、何时需要你、它的子代理、速度和两组额度。开启进度圆环时有简短引导。";
 "whats_new.subagent_lines" = "看清每个子代理";
 "whats_new.subagent_lines_detail" = "每个子代理显示在所属任务下方，带状态、模型和速度。";
 "whats_new.click_to_open" = "点击展开灵动岛";
-"whats_new.click_to_open_detail" = "不想悬停就展开？在“展开面板”里把“展开方式”改为“点击后展开”。";
+"whats_new.click_to_open_detail" = "更喜欢点击而不是悬停？在“收起与展开”里把展开方式改为“点击后展开”。";
 
 "island_alert.completed" = "完成";
 "island_alert.interrupted" = "已中断";
-"island_alert.waiting" = "去处理";
+"island_alert.waiting" = "待处理";
 "island_alert.duration" = "用时 %@";
 "island_alert.count.completed" = "%ld 个任务已完成";
 "island_alert.count.interrupted" = "%ld 个任务已中断";

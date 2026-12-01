@@ -324,10 +324,6 @@
 "help.customize.layout" = "In Settings → Layout → Collapsed Bar, choose the components, their order and which module each ring shows. Choose warnings in Notifications.";
 "welcome.mode.position_subtitle" = "You can change where the island sits later in Settings → Position.";
 "help.move.position" = "Drag the status bar and release near an edge to snap. To start over, use Settings → Position → Return to Top Center.";
-"whats_new.free_move_mac" = "Choose Free Move in Settings → Position, then drag the status bar. Release near a screen edge to snap.";
-"whats_new.screen_position_mac" = "Choose Free Move in Settings → Position to place the island below the menu bar or dock it at a screen edge.";
-"whats_new.context_usage_mac" = "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Layout → Expanded Panel.";
-"whats_new.click_to_open_mac" = "Prefer clicking to hovering? Choose On click for Expand in Collapse & Expand.";
 "appearance.position" = "Position";
 "appearance.theme" = "Theme";
 "appearance.theme.auto" = "Auto";
@@ -730,7 +726,7 @@
 "whats_new.third_party_claude" = "Claude and Codex tasks from third-party apps";
 "whats_new.third_party_claude_detail" = "Pacer now recognizes Claude and Codex tasks started by third-party apps, such as a Zotero plugin. Click one to jump straight to its app.";
 "whats_new.screen_position" = "Place the island anywhere";
-"whats_new.screen_position_detail" = "Choose Custom in Settings > Appearance to keep it below the menu bar or dock it as a slim strip in any corner of the screen, handy on Macs without a notch.";
+"whats_new.screen_position_detail" = "Choose Free Move in Settings → Position to place the island below the menu bar or dock it at a screen edge.";
 "whats_new.claude_next_step" = "Claude’s next-step prompt";
 "whats_new.claude_next_step_detail" = "When Claude Desktop ends a turn by asking you to choose the next step, the task shows as finished and Pacer reminds you to reply.";
 
@@ -1039,7 +1035,7 @@
 "whats_new.progress_ring" = "Task progress rings";
 "whats_new.progress_ring_detail" = "Codex, Claude and DeepSeek show how much of your request is done as a ring around the task icon. The ring waits while background work runs and fills when the request is done. Turn it off for any service in its settings.";
 "whats_new.free_move" = "Move the island anywhere";
-"whats_new.free_move_detail" = "Drag the status bar to place the island where you want it. Release near a screen edge to snap. Free Move replaces the fixed positions in Appearance.";
+"whats_new.free_move_detail" = "Choose Free Move in Settings → Position, then drag the status bar. Release near a screen edge to snap.";
 "whats_new.subagent_endings" = "Background subagents end on time";
 "whats_new.subagent_endings_detail" = "A Claude Code subagent that finishes while its chat is busy no longer stays running, and the speed keeps updating while only subagents work.";
 
@@ -1927,17 +1923,17 @@
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
 "whats_new.context_usage" = "See how much context each conversation uses";
-"whats_new.context_usage_detail" = "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Expanded Panel.";
+"whats_new.context_usage_detail" = "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Layout → Expanded Panel.";
 "whats_new.antigravity" = "Pacer supports Antigravity";
 "whats_new.antigravity_detail" = "See what each Antigravity task is doing, when it needs you, its subagents, its speed and both quota pools. A short guide helps you turn on its progress ring.";
 "whats_new.subagent_lines" = "See every subagent";
 "whats_new.subagent_lines_detail" = "Each subagent shows under its task with its state, model and speed.";
 "whats_new.click_to_open" = "Open the island with a click";
-"whats_new.click_to_open_detail" = "Prefer clicking to hovering? Choose On click for Expand in Expanded Panel.";
+"whats_new.click_to_open_detail" = "Prefer clicking to hovering? Choose On click for Expand in Collapse & Expand.";
 
 "island_alert.completed" = "Done";
 "island_alert.interrupted" = "Interrupted";
-"island_alert.waiting" = "Review";
+"island_alert.waiting" = "Waiting";
 "island_alert.duration" = "Took %@";
 "island_alert.count.completed" = "%ld tasks completed";
 "island_alert.count.interrupted" = "%ld tasks interrupted";

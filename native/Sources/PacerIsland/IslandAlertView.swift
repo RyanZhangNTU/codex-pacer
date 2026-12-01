@@ -215,14 +215,8 @@ struct IslandAlertView: View {
         return alert.subtitle.isEmpty ? model : model + Text(" · ").foregroundColor(.secondary) + detail
     }
 
-    @ViewBuilder private var trailing: some View {
-        if alert.latest.kind == .waiting {
-            Text(alert.trailing).font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 12).frame(height: 30)
-                .foregroundStyle(tint).background(tint.opacity(0.18), in: Capsule())
-        } else {
-            Text(alert.trailing).font(.system(size: 17, weight: .bold)).foregroundStyle(tint)
-        }
+    private var trailing: some View {
+        Text(alert.trailing).font(.system(size: 17, weight: .bold)).foregroundStyle(tint)
     }
 
     /// The disc pops in, then the mark draws itself and one ring leaves it.

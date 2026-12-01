@@ -75,7 +75,8 @@ final class IslandAlertTests: XCTestCase {
         task.applyObservedTurn(.waiting(.approval), id: "turn", started: now, at: now, live: true)
         model.receiveLocalUpdate([task], requests: [])
         XCTAssertEqual(model.alert?.latest.kind, .waiting)
-        XCTAssertEqual(model.alert?.subtitle, PendingAttentionRequest.Kind.approval.label)
+        XCTAssertEqual(model.alert?.trailing, PendingAttentionRequest.Kind.approval.label, "The status replaces the old button")
+        XCTAssertEqual(model.alert?.subtitle, "", "and isn't repeated under the name")
         var other = request(2).activity
         other.applyObservedTurn(.finished, id: "other", started: now, at: now, live: true)
         model.receiveLocalUpdate([task, other], requests: [])
@@ -125,6 +126,7 @@ final class IslandAlertTests: XCTestCase {
         XCTAssertEqual(alert.latest.activity.id, requests[2].activity.id)
         XCTAssertEqual(alert.title, L10n.text("island_alert.count.waiting", 3))
         XCTAssertEqual(alert.subtitle, alert.items.reversed().map(\.name).joined(separator: " · "))
+        XCTAssertEqual(alert.trailing, L10n.text("island_alert.waiting"))
         var opened: String?
         model.onOpenActivity = { activity in opened = activity.id; return .openedConversation }
         model.clickAlert()

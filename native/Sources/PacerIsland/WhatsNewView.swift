@@ -168,7 +168,7 @@ struct WhatsNewItemRow: View {
                         if detailInInfo { InfoButton(title: title, isOn: $showsInfo) }
                     }
                     if showsDetail {
-                        Text(warning ?? L10n.text(item.settingsDetailKey)).font(.system(size: large ? 12.5 : 11.5)).lineSpacing(large ? 1.5 : 0)
+                        Text(warning ?? L10n.text(item.detailKey)).font(.system(size: large ? 12.5 : 11.5)).lineSpacing(large ? 1.5 : 0)
                             .foregroundStyle(warning == nil ? Color.secondary : MainPalette.attention)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -178,7 +178,7 @@ struct WhatsNewItemRow: View {
                 control.padding(.top, large && showsDetail ? 9 : 0)
             }
             if detailInInfo, showsInfo {
-                InfoBox(text: L10n.text(item.settingsDetailKey)).padding(.leading, symbolSize + spacing)
+                InfoBox(text: L10n.text(item.detailKey)).padding(.leading, symbolSize + spacing)
             }
         }
     }
@@ -224,14 +224,6 @@ extension WhatsNew.Item {
         case "whats_new.click_to_open": .page(.collapseExpand)
         case "whats_new.free_move", "whats_new.screen_position": .page(.position)
         default: control?.settingsDestination
-        }
-    }
-
-    var settingsDetailKey: String {
-        switch titleKey {
-        case "whats_new.click_to_open": "whats_new.click_to_open_mac"
-        case "whats_new.free_move", "whats_new.screen_position", "whats_new.context_usage": titleKey + "_mac"
-        default: detailKey
         }
     }
 }

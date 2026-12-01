@@ -125,8 +125,13 @@ struct IslandAlert: Identifiable {
         let kind = items.allSatisfy { $0.kind == latest.kind } ? latest.kind.rawValue : "mixed"
         return L10n.text("island_alert.count." + kind, items.count)
     }
-    var subtitle: String { items.count > 1 ? items.reversed().map(\.name).joined(separator: " · ") : latest.detail }
-    var trailing: String { L10n.text("island_alert." + latest.kind.rawValue) }
+    /// One task's status sits on the trailing side, as it does beside the
+    /// camera, so its line keeps only what the status doesn't say.
+    var subtitle: String {
+        guard items.count == 1 else { return items.reversed().map(\.name).joined(separator: " · ") }
+        return latest.kind == .completed ? latest.detail : ""
+    }
+    var trailing: String { items.count == 1 ? latest.status : L10n.text("island_alert." + latest.kind.rawValue) }
     var announcement: String {
         var parts = [title, items.count == 1 ? latest.model : "", subtitle].filter { !$0.isEmpty }
         if parts.last != trailing { parts.append(trailing) }
