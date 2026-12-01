@@ -224,6 +224,21 @@ internal static class SettingsPresentationChecks
             var hostSwitch = Find<CheckBox>(window, hostToggle);
             Check(hostSwitch.IsChecked == true && AutomationProperties.GetName(hostSwitch).Contains("SSH"),
                 "The host switch defaults on and is named for the host");
+            var original = latest!;
+            var page = original.Connections!;
+            var host = page.Hosts.Single(value => value.Id == demoHost);
+            var problem = ui.Text("connections.host.codex_signed_out");
+            var modules = host.Modules.Select(module => module with { RetrySetup = module.Provider == "claude" }).ToList();
+            if (!modules.Any(module => module.RetrySetup))
+                modules.Add(new("claude:" + demoHost, demoHost, "claude", "connected", "connected", "success", "", 0, true, false));
+            var blockedHost = host with { DelegationProblem = problem, Modules = modules };
+            window.RefreshConnections(original with { Connections = page with { Hosts = [blockedHost] },
+                ClaudeRemoteSetups = [new(demoHost, "test", true, false, true, null, null)] });
+            Check(Descendants(window).OfType<TextBlock>().Count(label => label.Text == problem) == 1 &&
+                Find<Button>(window, "settings.connections.setup." + demoHost).IsEnabled, "One host note uses the existing setup Retry");
+            window.RefreshConnections(original);
+            Check(!Descendants(window).OfType<TextBlock>().Any(label => label.Text == problem), "A healthy host clears the note");
+            hostSwitch = Find<CheckBox>(window, hostToggle);
             Toggle(hostSwitch);
             await Until(() => session.Current.SshHostsOff.Contains(demoHost) && Find<CheckBox>(window, hostToggle) is { IsChecked: false, IsEnabled: true }
                 && Descendants(window).OfType<TextBlock>().Any(label => label.Text == ui.Text("connections.host.not_monitored")),

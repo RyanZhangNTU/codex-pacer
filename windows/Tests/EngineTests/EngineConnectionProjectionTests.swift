@@ -71,6 +71,24 @@ final class EngineConnectionProjectionTests: XCTestCase {
         XCTAssertTrue(brokenTransport.hosts.allSatisfy { $0.modules.last?.state == "retrying" && $0.modules.last?.retrySetup == false },
             "Both transports report the broken collector before a cached hook-setup failure")
     }
+    func testOnlyTheEnabledPairShowsTheConnectedHostsBlockerAndSetupRetry() throws {
+        var setup = EngineClaudeRemoteSetup(sourceID: ssh.id, context: "fixture", configured: true, inFlight: false,
+            canRetry: true, message: nil, retryAt: nil, delegation: .signedOut)
+        func host(pair: Bool = true, connected: Bool = true) throws -> ConnectionPagePresentation.Host {
+            let page = EngineConnectionProjection.make(enabled: [.codex, .claude], statuses: [.claude: [ssh.id: connected ? status() : RuntimeStreamStatus()]],
+                targets: [ssh], setups: [setup], canRetrySetup: true, delegationEnabled: pair)
+            return try XCTUnwrap(page.hosts.first)
+        }
+        let blocked = try host()
+        XCTAssertEqual(blocked.delegationProblem, L10n.text("connections.host.codex_signed_out"))
+        XCTAssertEqual(blocked.modules.first?.state, "connected"); XCTAssertEqual(blocked.modules.first?.retrySetup, true)
+        XCTAssertNil(try host(pair: false).delegationProblem); XCTAssertEqual(try host(pair: false).modules.first?.retrySetup, false)
+        XCTAssertNil(try host(connected: false).delegationProblem)
+        setup = .init(sourceID: ssh.id, context: "fixture", configured: false, inFlight: false, canRetry: true,
+                      message: "setup failed", retryAt: nil, delegation: .signedOut)
+        XCTAssertNil(try host().delegationProblem); XCTAssertEqual(try host().modules.first?.state, "setupFailed")
+    }
+
     func testOnlyAFailedReachableSSHStreamRaisesTheSSHReminder() {
         var failed = RuntimeStreamStatus(); failed.sourceAvailable = true
         var waiting = failed; waiting.waitingForSession = true

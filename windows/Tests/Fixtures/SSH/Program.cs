@@ -39,9 +39,22 @@ if (File.Exists(replay))
     await input.CopyToAsync(Stream.Null); return 0;
 }
 var match = Regex.Match(command, "\\Apython3 -u -c 'import base64;exec\\(base64\\.b64decode\\(\"([A-Za-z0-9+/=]+)\"\\)(?:\\.decode\\([^)]*\\))?\\)'(?: (.*))?\\z");
-if (!match.Success) return 2;
-string code = Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value));
-string[] tail = match.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+string code;
+string[] tail;
+if (match.Success)
+{
+    code = Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value));
+    tail = match.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
+else
+{
+    // The larger Claude SSH reader quotes its source directly for the remote shell.
+    const string prefix = "python3 -u -c '";
+    int end = command.LastIndexOf("' ", StringComparison.Ordinal);
+    if (!command.StartsWith(prefix + "CODEX_OFFICIAL_CLIENTS =", StringComparison.Ordinal) || end < prefix.Length) return 2;
+    code = command[prefix.Length..end].Replace("'\\''", "'");
+    tail = command[(end + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
 if (tail.Length == 0 || tail.Any(value => !Regex.IsMatch(value, @"\A[A-Za-z0-9+/=._-]+\z"))) return 2;
 string remoteHome = Encoding.UTF8.GetString(Convert.FromBase64String(tail[0]));
 bool setup = remoteHome.StartsWith('{');

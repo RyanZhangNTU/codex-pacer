@@ -19,6 +19,10 @@ public struct ActivityApplicationUpdate: Sendable {
 /// retention, visibility, acknowledgment, per-provider notices and display caches.
 public struct ActivityApplicationState: Sendable {
     private var codex = CodexActivityInput()
+    public var delegatedRollouts: [SessionActivity] {
+        get { codex.delegatedRollouts }
+        set { codex.delegatedRollouts = newValue }
+    }
     public var localActivities: [SessionActivity] {
         get { codex.logged }
         set { codex.logged = newValue }

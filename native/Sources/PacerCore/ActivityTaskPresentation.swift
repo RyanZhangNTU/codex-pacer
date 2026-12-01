@@ -359,7 +359,10 @@ public struct ActivityTaskRowPresentation: Sendable {
         return runs.filter { running.contains($0.id) || recent.contains($0.id) }
     }
     /// A run the user can stop from its row.
-    public var canStopDelegation: Bool { delegation?.status == .running && phase == .running }
+    public var canStopDelegation: Bool {
+        guard let delegation else { return false }
+        return delegation.status == .running && phase == .running
+    }
     /// What a run's hover card lists: mode and access, model, start and time,
     /// Codex's own estimate, and once it ended, how and with how much work.
     /// The run's row itself shows only its label, speed, time and model.
@@ -565,7 +568,7 @@ public struct ActivityTaskPresentation: Sendable {
     public let rows: [ActivityTaskRowPresentation]
     public let pagination: TaskPagination
     public let pendingCompletions: [SessionActivity]
-    /// What Mark All Read clears: unread endings, then unconfirmed tasks on the list.
+    /// What Mark All Read clears: retained endings, read or unread, then unconfirmed tasks on the list.
     public let readableCompletions: [SessionActivity]
     public let requests: [PendingAttentionRequest]
     public var taskCountText: String { String(rows.count) }
@@ -605,7 +608,8 @@ public struct ActivityTaskPresentation: Sendable {
         let readable = Set(readableGroups.flatMap { $0.members.map(\.id) }), shown = Set(displayed.map(\.id))
         // Unconfirmed tasks on the list clear with the endings.
         let unconfirmed = readableGroups.filter { shown.contains($0.primary.id) }.flatMap(\.members).filter(inbox.isClearableUnconfirmed)
-        readableCompletions = inbox.unreadActivities.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
+        // A read ending (replayed after a relaunch) is still a card, so it clears too; only unread ones light the header.
+        readableCompletions = inbox.endings.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
     }
     public func attentionKind(for activity: SessionActivity) -> PendingAttentionRequest.Kind? { Self.attentionKind(activity, groups: groups, requests: requests) }
     public static func attentionKind(_ activity: SessionActivity, groups: [ActivityTaskGroup], requests: [PendingAttentionRequest]) -> PendingAttentionRequest.Kind? {

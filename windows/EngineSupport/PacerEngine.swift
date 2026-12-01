@@ -244,7 +244,12 @@ actor EngineRuntime {
     /// Pacer's Codex progress tool on SSH and WSL hosts, with Claude's schedule.
     private let codexRemoteProgressServices: EngineClaudeRemoteServices?
     private lazy var codexRemoteProgress = codexRemoteProgressServices.map { WindowsClaudeRemoteCoordinator(services: $0, now: now, maximumTargets: 16) }
-    private var codexRemoteProgressInput: String?
+    private struct RemoteProgressInput: Equatable {
+        let enabled: Bool, ring: Bool, version: UInt64
+        let targets: [RemoteActivityTarget]
+        let connected, disabled: Set<String>
+    }
+    private var codexRemoteProgressInput: RemoteProgressInput?
     private var codexRemoteTargets: [RemoteActivityTarget] = [], claudeRemoteTargets: [RemoteActivityTarget] = []
     private var claudeRemoteStatuses: [String: RuntimeStreamStatus] = [:]
     private var localStreamStatuses: [AgentProvider: RuntimeStreamStatus] = [:]
@@ -257,7 +262,8 @@ actor EngineRuntime {
     /// Codex for Claude; off until the desktop turns it on.
     private var codexDelegationSettings = EngineCodexDelegationSettings()
     private var codexDelegationHome: URL?
-    private var codexDelegationLedger: (at: Date, links: [String: CodexDelegationLink])?
+    private var claudePublicationRevision: UInt64 = 0
+    private var codexDelegationLedger = ClaudeCodexDelegation.Ledger()
     private var codexDelegationRuns: [ClaudeCodexDelegation.Run] = []
     /// The quota left last written for the runner's quota floor.
     private var codexDelegationQuotaWritten: (left: Double?, at: Date?)?
@@ -631,15 +637,19 @@ actor EngineRuntime {
         ownedWork.attach(task, to: owner)
     }
 
-    /// A slow host resolver must not hold the input loop ahead of sleep,
-    /// source replacement or shutdown. The actor and registry still serialize
-    /// ownership; only the platform lookup can remain suspended.
+    /// Host lookups and SSH Stop can wait on another machine. Keep the input
+    /// loop available for source replacement, sleep and shutdown.
     func enqueue(_ data: Data) async -> Bool {
-        guard let command = try? EngineCommand.decode(data), ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
-        let key = ApplicationWorkRegistry.Key(.navigation, identifier: command.id)
+        guard let command = try? EngineCommand.decode(data) else { return await receive(data) }
+        let stopBinding: CodexDelegationLink?
+        if command.method == "stopDelegation", let id = command.params?.activityID {
+            stopBinding = activityState.codexDelegation(forActivityID: id)
+        } else { stopBinding = nil }
+        guard stopBinding?.sshTarget != nil || ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
+        let key = ApplicationWorkRegistry.Key(.navigation, provider: stopBinding == nil ? nil : .claude, identifier: command.id)
         let owner = ownedWork.begin(key, version: generation)
         let task = Task { [weak self] in
-            _ = await self?.receive(data)
+            _ = await self?.receive(data, stopBinding: stopBinding)
             await self?.finishOwnedWork(owner)
         }
         ownedWork.attach(task, to: owner)
@@ -647,7 +657,7 @@ actor EngineRuntime {
     }
     private func finishOwnedWork(_ owner: ApplicationWorkRegistry.Ticket) { ownedWork.finish(owner) }
 
-    func receive(_ data: Data) async -> Bool {
+    func receive(_ data: Data, stopBinding: CodexDelegationLink? = nil) async -> Bool {
         let command: EngineCommand
         do { command = try EngineCommand.decode(data) }
         catch { failure(id: EngineCommand.correlationID(data), code: "invalidCommand"); return true }
@@ -1147,8 +1157,7 @@ actor EngineRuntime {
         case "stopDelegation":
             // The runner stops Codex and tells Claude the user stopped it in Pacer. A review run's row is
             // its review sub-thread, which the ledger names only once the run ends.
-            guard let id = command.params?.activityID, let link = activityState.codexDelegation(forActivityID: id), link.status == .running,
-                  ClaudeCodexDelegation.requestStop(directory: link.directory) else {
+            guard let id = command.params?.activityID, await stopDelegation(activityID: id, bound: stopBinding, context: command.params?.context) else {
                 failure(id: command.id, code: "notRunning"); return true
             }
         case "demoStage":
@@ -1431,6 +1440,7 @@ actor EngineRuntime {
     }
 
     private func resetClaudeLocalSource() {
+        codexDelegationLedger = .init(); activityState.delegatedRollouts = []; codexDelegationRuns = []
         harnessActivities.remove(.claude)
         localStreamStatuses[.claude] = nil
     }
@@ -1483,8 +1493,8 @@ actor EngineRuntime {
         lastClaudeDiscovery = now()
         if enabled.contains(.claude) {
             await claudeActivityMonitor.start(home: claudeHome, remoteTargets: monitoredRemoteTargets(.claude),
-                refreshPolicy: expanded ? .expanded : .collapsed, retryingRemoteSources: retryingWSL) { [weak self] rows, statuses, attention, performance in
-                await self?.receiveClaudeLocal(rows, statuses: statuses, attention: attention, performance: performance, context: context)
+                refreshPolicy: expanded ? .expanded : .collapsed, retryingRemoteSources: retryingWSL) { [weak self] rows, statuses, attention, performance, delegation, revision in
+                await self?.receiveClaudeLocal(rows, statuses: statuses, attention: attention, performance: performance, delegation: delegation, revision: revision, context: context)
             }
         } else { await activityAdapters[.claude]?.stop(ShutdownDeadline(), .reset, nil); resetClaudeLocalSource() }
         await bindClaudeRemoteSetup()
@@ -2179,11 +2189,20 @@ actor EngineRuntime {
     /// The ledger, read at most once a second: a run's rollout changes as it
     /// starts, runs and is deleted, so each change brings a reconcile anyway.
     private func codexDelegationLinks(at date: Date) -> [String: CodexDelegationLink] {
-        guard !demo, enabled.contains(.claude), enabled.contains(.codex) else { codexDelegationRuns = []; return [:] }
-        if let cached = codexDelegationLedger, abs(date.timeIntervalSince(cached.at)) < 1 { return cached.links }
-        codexDelegationRuns = ClaudeCodexDelegation.runs(home: claudeHome, runnerExited: WindowsProcessOwnership.hasExited)
-        let links = ClaudeCodexDelegation.links(codexDelegationRuns)
-        codexDelegationLedger = (date, links); return links
+        guard !demo, enabled.contains(.claude), enabled.contains(.codex) else {
+            activityState.delegatedRollouts = []; codexDelegationRuns = []; return [:]
+        }
+        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
+        return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
+    }
+    private func stopDelegation(activityID: String, bound: CodexDelegationLink?, context: String?) async -> Bool {
+        guard !Task.isCancelled, let link = activityState.codexDelegation(forActivityID: activityID), link.status == .running else { return false }
+        if let bound, bound.sshTarget != link.sshTarget || bound.reference != link.reference { return false }
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard active, monitorSSH, let setup = claudeRemoteSetup,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return await setup.stopDelegation(target: target, reference: link.reference, context: context)
     }
     private func codexDelegationStatus(at date: Date, presentation: ActivityTaskPresentation,
                                        codexQuota: QuotaSnapshot?) -> EngineCodexDelegationStatus? {
@@ -2305,16 +2324,20 @@ actor EngineRuntime {
         return result
     }
     private func receiveClaudeLocal(_ rows: [SessionActivity], statuses: [String: RuntimeStreamStatus],
-        attention: [PendingAttentionRequest], performance: [SessionPerformanceUpdate], context: UInt64) async {
-        guard active, lifecycle.version(.claude) == context, enabled.contains(.claude) else { return }
+        attention: [PendingAttentionRequest], performance: [SessionPerformanceUpdate], delegation: [ClaudeCodexDelegation.RemoteSnapshot],
+        revision: UInt64, context: UInt64) async {
+        guard active, lifecycle.version(.claude) == context, enabled.contains(.claude), revision > claudePublicationRevision else { return }
+        claudePublicationRevision = revision
         let exclusions = await claudeActivityMonitor.excludedLocalActivityIDs()
-        guard active, lifecycle.version(.claude) == context else { return }
+        guard active, lifecycle.version(.claude) == context, revision == claudePublicationRevision else { return }
         inbox.remove(activityIDs: exclusions)
         let status = statuses["local"]
         localStreamStatuses[.claude] = status
         claudeRemoteStatuses = statuses.filter { $0.key != "local" && allowsRemoteSource($0.key, provider: .claude) }
         await bindClaudeRemoteSetup()
-        guard active, lifecycle.version(.claude) == context else { return }
+        await bindCodexRemoteProgress()
+        guard active, lifecycle.version(.claude) == context, revision == claudePublicationRevision else { return }
+        codexDelegationLedger.remote = delegation.filter { monitorSSH && claudeRemoteTargets.contains($0.target) }
         harnessActivities.replace(.claude, with: .init(
             activities: Self.measured(rows, performance).filter { allowsRemoteSource($0.sourceHostID, provider: .claude) },
             requests: attention.filter { allowsRemoteSource($0.sourceHostID, provider: .claude) },
@@ -3013,6 +3036,7 @@ actor EngineRuntime {
             }
             pendingDesktopEndings = pendingDesktopEndings.filter { !removedCodex.contains($0.value.sourceHostID ?? "") }
         }
+        codexDelegationLedger.remote.removeAll { !claudeRemoteTargets.contains($0.target) }
         let removedClaude = Set(previousClaude.map(\.id)).subtracting(claudeRemoteTargets.map(\.id))
         if !removedClaude.isEmpty {
             claudeRemoteStatuses = claudeRemoteStatuses.filter { !removedClaude.contains($0.key) }
@@ -3033,25 +3057,42 @@ actor EngineRuntime {
     /// this PC set up are visited, to take it away again. Unchanged inputs are
     /// skipped: desktop updates arrive far more often than hosts connect.
     private func bindCodexRemoteProgress() async {
-        guard let setup = codexRemoteProgress, let services = codexRemoteProgressServices else { return }
+        guard let setup = codexRemoteProgress else { return }
+        let configured = await setup.configuredDigests()
         let ring = codexProgressRing && enabled.contains(.codex)
-        let on = active && managesCodexProgress && (monitorSSH || monitorWSL) && enabled.contains(.codex)
-        let configured = on && !ring ? services.loadDigests() : [:]
-        let targets = on ? monitoredRemoteTargets(.codex).filter { ring || configured[$0.alias] != nil } : []
-        let statuses = (desktopState?.statuses ?? [:]).filter { id, _ in targets.contains { $0.id == id } }
-        let input = [String(on), String(ring), String(lifecycle.version(.codex))] + targets.map { target in
-            target.id + "=" + target.alias + "@" + target.home + ":" + String(statuses[target.id].map { $0.connected && $0.sourceAvailable != false } ?? false)
-        }
-        guard input.joined(separator: "\n") != codexRemoteProgressInput else { return }
-        codexRemoteProgressInput = input.joined(separator: "\n")
+        let on = active && managesCodexProgress && (monitorSSH || monitorWSL)
+        let schedule = CodexRemoteProgressSetup.Schedule(codex: monitoredRemoteTargets(.codex), statuses: desktopState?.statuses ?? [:],
+            claude: monitoredRemoteTargets(.claude), claudeStatuses: claudeRemoteStatuses,
+            delegation: Dictionary(uniqueKeysWithValues: claudeRemoteSetups.compactMap { row in row.delegation.map { (row.sourceID, $0) } }),
+            configured: configured)
+        let targets = on ? schedule.targets.filter { target in
+            (enabled.contains(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil) &&
+                ((ring && !schedule.disabled.contains(target.id)) || configured[target.alias] != nil)
+        } : []
+        let statuses = schedule.statuses
+        let connected = Set(targets.compactMap { target in
+            statuses[target.id].map { $0.connected && $0.sourceAvailable != false } == true ? target.id : nil
+        })
+        let input = RemoteProgressInput(enabled: on, ring: ring, version: lifecycle.version(.codex), targets: targets,
+            connected: connected, disabled: schedule.disabled)
+        guard input != codexRemoteProgressInput else { return }
+        codexRemoteProgressInput = input
         await setup.configure(targets: targets, statuses: statuses, enabled: on, progressRing: ring,
-            version: lifecycle.version(.codex), update: { _, _ in })
+            disabledRings: schedule.disabled, version: lifecycle.version(.codex), update: { _, _ in })
     }
 
     private func bindClaudeRemoteSetup() async {
         guard let setup = claudeRemoteSetup else { return }
+        var desired: [String: ClaudeRemoteSetup.Delegation] = [:]
+        if monitorSSH, enabled.contains(.claude), enabled.contains(.codex), codexDelegationSettings.enabled == true {
+            let settings = codexDelegationSettings.settings(codex: nil)
+            for target in claudeRemoteTargets {
+                let remote = codexRemoteTargets.first { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }
+                desired[target.id] = .init(settings: settings, remoteCodexHome: remote?.home)
+            }
+        }
         await setup.configure(targets: monitoredRemoteTargets(.claude), statuses: claudeRemoteStatuses,
-            enabled: active && (monitorSSH || monitorWSL) && enabled.contains(.claude), progressRing: claudeProgressRing,
+            enabled: active && (monitorSSH || monitorWSL) && enabled.contains(.claude), progressRing: claudeProgressRing, delegations: desired,
             version: lifecycle.version(.claude),
             update: { [weak self] rows, version in await self?.receiveClaudeRemoteSetups(rows, version: version) },
             didConfigure: { [weak self] source, version in await self?.refreshConfiguredClaudeRemote(source, version: version) })
@@ -3162,12 +3203,14 @@ actor EngineRuntime {
             codexTargets: monitorSSH ? codexTargets : [], monitoring: sshMonitoring, unavailableSSH: desktopState?.unavailable.filter {
                 ConnectionSource.isSSHSourceID($0) && allowsRemoteSource($0, provider: .codex)
             } ?? [],
-            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil)
+            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil,
+            delegationEnabled: codexDelegationSettings.enabled == true)
     }
-    private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) {
+    private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) async {
         guard active, lifecycle.version(.claude) == version, rows != claudeRemoteSetups else { return }
         claudeRemoteSetups = rows
         if projectionReady { publish(notices: []) }
+        await bindCodexRemoteProgress()
     }
     private func refreshConfiguredClaudeRemote(_ source: String, version: UInt64) async {
         guard active, lifecycle.version(.claude) == version,

@@ -62,6 +62,12 @@ public struct RemoteActivityTarget: Equatable, Sendable {
     /// Other Desktop entries that reach the same account on the same machine.
     /// One helper reads that machine for all of them.
     public var sameMachineIDs: [String] = []
+    /// For reporter setup on a Claude-only SSH route, home is the Claude root
+    /// whose installation record names the Codex home verified at setup.
+    public var usesDelegationCodexHome = false
+    /// On a shared route without a Desktop home hint, the runner may use a
+    /// different CODEX_HOME. Reconcile both homes in the same reporter setup.
+    public var additionalDelegationReporter: Bool?
 
     public init(id: String, name: String, alias: String, home: String,
                 sshDestination: String? = nil, sshPort: Int? = nil, sshIdentityFile: String? = nil) {

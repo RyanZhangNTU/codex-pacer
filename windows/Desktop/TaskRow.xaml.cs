@@ -419,7 +419,11 @@ public partial class TaskRow : Button
             Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand, Visibility = Visibility.Hidden,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, FocusVisualStyle = null };
         button.Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) };
-        button.Click += (_, args) => { args.Handled = true; if (run.CanStop == true) stop?.Invoke(run.Id); };
+        button.Click += (_, args) =>
+        {
+            args.Handled = true;
+            if (run.CanStop == true && button.Parent is Grid line && Delegations.Children.Contains(line)) stop?.Invoke(run.Id);
+        };
         return button;
     }
     internal void ApplyAppearance() => UpdateHover();
