@@ -54,7 +54,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 
 Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much of your request is done. Each task shows it as a ring around its icon, and the collapsed bar can show the average. The circle inside fills as the conversation uses up its context.
 
-Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list. Hover over a subagent to read its percentages as they become available.
+Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list.
 
 <img src="docs/assets/readme-rings.png" width="100%" alt="The five task states: a comet when a task has just started, an arc while it works, a moon while it waits for background work, an amber hand when it needs you, and a check when it's done">
 

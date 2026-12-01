@@ -77,7 +77,7 @@ Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity each report how 
 
 The more of its context a conversation uses, the fuller the circle inside the task's ring; an ended task keeps its last reading. While the agent compacts the conversation, the task shows “Compacting context”. You can turn off **Context usage** under **Settings → Expanded Panel → Task List**.
 
-Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list. Hover over a subagent to read its percentages as they become available.
+Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list.
 
 | You see | It means |
 | --- | --- |

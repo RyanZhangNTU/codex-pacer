@@ -77,7 +77,7 @@ Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 都会报告�
 
 对话用掉的上下文越多，任务进度环里的圆就填得越满；任务结束后，圆里仍显示最后的用量。代理压缩对话时，任务会显示“正在压缩上下文”。你可以在“设置 → 展开面板 → 任务列表”中关闭“上下文用量”。
 
-在展开面板的双行任务列表里，Codex、Claude Code 和 Antigravity 子代理各自显示进度环和上下文水位。将指针停在子代理上，即可查看已有的百分比。
+在展开面板的双行任务列表里，Codex、Claude Code 和 Antigravity 子代理各自显示进度环和上下文水位。
 
 | 看到的样子 | 含义 |
 | --- | --- |

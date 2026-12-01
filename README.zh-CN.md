@@ -54,7 +54,7 @@ Pacer 替你盯着每个任务的进度，你不再分心，效率自然更高�
 
 Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 会报告你的请求完成了多少，显示为任务图标外的一圈圆环；折叠栏还能显示平均进度。图标里的圆会随着对话用掉的上下文越填越满。
 
-在展开面板的双行任务列表里，Codex、Claude Code 和 Antigravity 子代理各自显示进度环和上下文水位。将指针停在子代理上，即可查看已有的百分比。
+在展开面板的双行任务列表里，Codex、Claude Code 和 Antigravity 子代理各自显示进度环和上下文水位。
 
 <img src="docs/assets/readme-rings.zh-CN.png" width="100%" alt="任务的五种状态：刚开始时是绕圈的彗星，进行中是一段圆弧，等后台时是月亮，需要你时是琥珀色的手，做完了是对勾">
 

@@ -108,9 +108,7 @@ internal static class ContextLevelChecks
         var children = peer.GetChildren()!.Select(item => item.GetName()).ToArray();
         Check(children.Any(name => name.Contains(childReadings)) && children.Any(name => name.Contains(compact)), "The child reads its progress and context together");
         var childGrid = row.Subagents.Children.OfType<Grid>().Single();
-        Check(Equals(childGrid.ToolTip, childReadings), "Hover shows the child's own readings");
-        Check(!row.IsEnabled && !childGrid.IsEnabled && ToolTipService.GetShowOnDisabled(childGrid),
-            "Subagent readings stay available on hover when the parent has no conversation link");
+        Check(childGrid.ToolTip == null, "The child's readings are on the line, with no hover card");
         var childIcon = childGrid.Children.OfType<TaskStatusIcon>().Single();
         var runIcon = row.Delegations.Children.OfType<Grid>().Single().Children.OfType<TaskStatusIcon>().Single();
         Check(childIcon.ShowsLevel && runIcon.Face == "compacting", "Both child icons use their own measurement");
