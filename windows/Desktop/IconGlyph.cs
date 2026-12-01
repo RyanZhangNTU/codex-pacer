@@ -29,7 +29,7 @@ public sealed class IconGlyph : FrameworkElement
         drawing.PushTransform(new ScaleTransform(width / 24, height / 24));
         var pen = new Pen(ink, 1.55) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
         if (symbol.EndsWith(".circle", StringComparison.Ordinal)) drawing.DrawEllipse(null, pen, new Point(12, 12), 9.3, 9.3);
-        bool filled = symbol is "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
+        bool filled = symbol is "hand.raised.fill" or "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
         if (Paths.TryGetValue(symbol, out Geometry? path)) drawing.DrawGeometry(filled ? ink : null, filled ? null : pen, path);
         // A filled circle with the mark cut out, as the system's clear button.
         if (symbol == "xmark.circle.fill")
@@ -53,6 +53,7 @@ public sealed class IconGlyph : FrameworkElement
     {
         var paths = new Dictionary<string, string>
         {
+            ["hand.raised.fill"] = "M5.6,12.4 L7.1,14.1 L6.4,5.9 C6.2,4 8.6,3.7 8.9,5.7 L9.6,10.6 L9.4,3.7 C9.4,1.7 12,1.5 12.1,3.6 L12.4,10 L12.9,2.8 C13.1,1 15.5,1.3 15.4,3.1 L15.1,10.6 L16.3,4.8 C16.7,3.1 18.9,3.7 18.6,5.4 L17.8,12.5 L19.1,8.7 C19.7,7.2 21.8,8 21.2,9.8 L19.2,17.3 C18.4,21 16.6,22.7 13,22.7 C10.4,22.7 8.4,21.4 6.9,19.2 L3.4,14.1 C2.2,12.2 4.2,10.8 5.6,12.4 Z",
             ["sparkle"] = "M12,2 C13.1,8.8 15.2,10.9 22,12 C15.2,13.1 13.1,15.2 12,22 C10.9,15.2 8.8,13.1 2,12 C8.8,10.9 10.9,8.8 12,2 Z",
             ["star.fill"] = "M12,2.5 L14.9,8.6 L21.5,9.4 L16.6,13.9 L17.9,20.5 L12,17.2 L6.1,20.5 L7.4,13.9 L2.5,9.4 L9.1,8.6 Z",
             ["square.and.arrow.up"] = "M12,2.5 V14.5 M8,6.5 L12,2.5 L16,6.5 M8.5,10 H6 Q4.5,10 4.5,11.5 V19.5 Q4.5,21 6,21 H18 Q19.5,21 19.5,19.5 V11.5 Q19.5,10 18,10 H15.5",

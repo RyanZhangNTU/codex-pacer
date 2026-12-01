@@ -170,6 +170,9 @@
      </StackPanel>
     </ScrollViewer>
    </local:RevealHost>
+   <local:RevealHost Panel.ZIndex="4" IsHitTestVisible="False"><Canvas x:Name="AlertLayers"/></local:RevealHost>
+   <Button x:Name="AlertAction" Visibility="Collapsed" Panel.ZIndex="7" Style="{StaticResource IslandMainAction}"
+    AutomationProperties.AutomationId="island.alert" Cursor="Hand" Click="OnAlertAction"/>
    <Button x:Name="HiddenAction" Visibility="Collapsed" Panel.ZIndex="6" Style="{StaticResource IslandMainAction}"
     AutomationProperties.AutomationId="island.hidden" Click="OnHiddenAction"
     PreviewMouseDown="OnHiddenPointerButton" PreviewMouseUp="OnHiddenPointerButton"/>

@@ -215,7 +215,8 @@ internal sealed record QuotaWindow(string Id, string Label, double? RemainingPer
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,
     string? Verdict = null, string? VerdictText = null, bool Pressing = false, string ValueText = "—");
 internal sealed record EngineNotice(string Id, string Kind, string Title, string Detail, string? Category = null, string? Body = null,
-    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null, string? TaskRowId = null)
+    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null, string? TaskRowId = null,
+    string? TurnTime = null, string? RequestID = null, double? AlertDate = null)
 {
     internal string? EndedRowId(EngineSnapshot snapshot)
     {

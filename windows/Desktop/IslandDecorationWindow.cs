@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Media.Effects;
 
 namespace CodexPacer.Windows;
 
@@ -17,11 +20,28 @@ internal sealed class IslandDecorationWindow : Window
     private readonly ShadowPaint shadow = new();
     private readonly Path shoulders = new() { IsHitTestVisible = false };
     private readonly Path shoulderRim = new() { IsHitTestVisible = false, StrokeLineJoin = PenLineJoin.Round };
+    private readonly Canvas alertDepth = new() { Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+    private readonly DropShadowEffect alertShadow = new() { Direction = 270, ShadowDepth = 14, BlurRadius = 34, Color = Colors.Black };
+    private readonly Path alertShape = new() { Fill = Brushes.Black };
+    private readonly Ellipse glow = new() { Height = 18, Effect = new BlurEffect { Radius = 18 } };
+    private readonly Canvas glowArea = new();
+    private Rect alertRegion;
+    private (Rect Shell, CornerRadius Corners, Size Canvas, double Depth, double Glow, Color Tint)? depthFrame;
     private MotionBounds? placed;
     private (Rect Shell, CornerRadius Corners, string Side, Color? Fill, Color? Rim, double Width, double Radius, bool Shadow)? drawn;
     /// The screen side the shoulders meet, or empty; read by the presentation checks.
     internal string ShoulderSide { get; private set; } = "";
     internal bool ShowsShadow => shadow.Visibility == Visibility.Visible;
+    protected override AutomationPeer OnCreateAutomationPeer() => new DecorationPeer(this);
+
+    // Windows includes owned HWNDs in the island's automation tree. Only the island has controls.
+    private sealed class DecorationPeer(IslandDecorationWindow owner) : WindowAutomationPeer(owner)
+    {
+        protected override bool IsControlElementCore() => false;
+        protected override bool IsContentElementCore() => false;
+        protected override List<AutomationPeer>? GetChildrenCore() => null;
+    }
+
     internal IslandDecorationWindow(Window owner)
     {
         AllowsTransparency = true; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
@@ -30,12 +50,22 @@ internal sealed class IslandDecorationWindow : Window
         SourceInitialized += (_, _) => NativeWindowBounds.MakeInputTransparent(this);
         // Crossing a DPI boundary makes WPF apply its own size; place the window again.
         DpiChanged += (_, _) => { placed = null; };
+        alertShape.Effect = alertShadow;
+        alertDepth.Children.Add(alertShape); glowArea.Children.Add(glow); alertDepth.Children.Add(glowArea);
+        canvas.Children.Add(alertDepth);
         canvas.Children.Add(shadow); canvas.Children.Add(shoulders); canvas.Children.Add(shoulderRim);
     }
     /// `bounds` is this window in screen points and `shell` the island inside it;
     /// `side` names the screen edge for shoulders, empty for none.
     internal void Present(MotionBounds bounds, Rect shell, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
         double radius, bool castShadow)
+    {
+        Place(bounds);
+        alertDepth.Visibility = Visibility.Collapsed; depthFrame = null;
+        var local = new Rect(shell.X - bounds.X, shell.Y - bounds.Y, shell.Width, shell.Height);
+        PaintDecoration(local, corners, side, fill, rim, rimWidth, radius, castShadow, bounds);
+    }
+    private void Place(MotionBounds bounds)
     {
         if (!IsVisible)
         {
@@ -44,7 +74,31 @@ internal sealed class IslandDecorationWindow : Window
         }
         if (placed != bounds) { NativeWindowBounds.Apply(this, bounds); placed = bounds; drawn = null; }
         canvas.Width = bounds.Width; canvas.Height = bounds.Height;
+    }
+    internal void PresentAlert(MotionBounds bounds, MotionBounds shell, Geometry outline, CornerRadius corners, AlertFace face, Color tint)
+    {
+        Place(bounds);
+        drawn = null; ShoulderSide = "";
+        shoulders.Visibility = shoulderRim.Visibility = shadow.Visibility = Visibility.Collapsed;
+        alertDepth.Visibility = Visibility.Visible;
         var local = new Rect(shell.X - bounds.X, shell.Y - bounds.Y, shell.Width, shell.Height);
+        var size = new Size(bounds.Width, bounds.Height);
+        var key = (local, corners, size, face.Depth, face.Glow, tint);
+        if (depthFrame == key) return;
+        depthFrame = key;
+        var shape = outline.Clone(); shape.Transform = new TranslateTransform(local.X, local.Y); shape.Freeze();
+        alertShape.Data = shape; alertShadow.Opacity = .32 * face.Depth;
+        alertDepth.Width = bounds.Width; alertDepth.Height = bounds.Height;
+        alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(size)), shape);
+        glowArea.Width = bounds.Width; glowArea.Height = bounds.Height;
+        glowArea.Clip = new RectangleGeometry(new Rect(0, local.Bottom, bounds.Width, Math.Max(0, bounds.Height - local.Bottom)));
+        glow.Width = .62 * local.Width; Canvas.SetLeft(glow, local.Left + .19 * local.Width); Canvas.SetTop(glow, local.Bottom - 6);
+        glow.Opacity = face.Glow; glow.Fill = DesktopAppearance.Ink(tint);
+        alertRegion = local; alertRegion.Inflate(68, 68);
+    }
+    private void PaintDecoration(Rect local, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
+        double radius, bool castShadow, MotionBounds bounds)
+    {
         // An unchanged frame keeps its geometry, so a settled island draws nothing new.
         var next = (local, corners, side, (fill as SolidColorBrush)?.Color, (rim as SolidColorBrush)?.Color, rimWidth, radius, castShadow);
         if (drawn == next) return;
@@ -68,8 +122,10 @@ internal sealed class IslandDecorationWindow : Window
     {
         get
         {
-            if (!IsVisible || placed is not { } at || drawn is not { } frame) return (Rect.Empty, Rect.Empty);
+            if (!IsVisible || placed is not { } at) return (Rect.Empty, Rect.Empty);
             Rect Screen(Rect local) => local.IsEmpty ? local : new(local.X + at.X, local.Y + at.Y, local.Width, local.Height);
+            if (alertDepth.Visibility == Visibility.Visible) return (Rect.Empty, Screen(alertRegion));
+            if (drawn is not { } frame) return (Rect.Empty, Rect.Empty);
             var fills = shoulders.Visibility == Visibility.Visible && shoulders.Data != null ? shoulders.Data.Bounds : Rect.Empty;
             return (Screen(fills), Screen(ShowsShadow ? ShadowPaint.Extent(frame.Shell) : Rect.Empty));
         }

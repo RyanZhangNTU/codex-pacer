@@ -38,6 +38,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - Repeat with `--language zh-Hans` and `--theme dark` (a demo-only override). Check hover expansion, click to pin, Esc and opening Settings.
 - Add `--demo-antigravity` to an isolated demo to show Antigravity as installed, with a parent task, a subagent, a pending approval, a completed task and both quota groups.
 - Use `--demo-antigravity-guide` to try setup. Both Antigravity flags start demo mode on their own. With the island focused, press Ctrl+1 for adding, Ctrl+2 for a new conversation, Ctrl+3 for the permission card and its float, or Ctrl+4 for ready. Ctrl+5 shows a conversation that missed the progress tool and opens its float once. For screenshots, `--stage 0` through `--stage 4` select those five stages at launch. The ordinary Antigravity demo keeps the float closed until you open it.
+- With `--demo`, use `--demo-alert completed|interrupted|approval|many` to start collapsed and see a task alert after 1.5 seconds. Add `--demo-alert-hold` to keep it on screen for a capture. The sample tasks go through the engine's usual notice and row projection.
 - In the ordinary demo, Ctrl+5 or `--stage 4` shows a compacting Codex task and an ended task with a context reading.
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
@@ -106,6 +107,16 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.
 - Task icons use `TaskProgressRing` and `TaskGlyphArt`. Their loops use leased WPF clocks so a rebuilt row stays in step and a removed row releases its clocks. `TaskStatusIcon` fills the working orb or ended disc by area using the engine's context fraction. An ended disc fills inward before its waterline settles. Rows and child lines include the rounded percentage in their accessible names.
 - During compaction, `TaskProgressRing` holds the first estimate for that start time. The two chevrons and the water share a 2.4-second press cycle anchored to `compactingSince`, capped at 30 fps. Hiding the island or turning off motion stops the press. After compaction, the water eases from its last visible height to the next reading.
+
+### Task alerts
+
+A completed or interrupted turn, or a request for input, can open a 372 × 72 alert at the top center of the island's display. The shell matches the notice to a top-level panel row in the same snapshot. Each notice reaches the alert even when the panel combines several snapshots into one redraw. Turning off alert pop-ups dismisses the current alert. Windows notifications have their own switch.
+
+The newest task supplies the icon, status and click target. When several tasks report together, the title gives the count and the subtitle lists their names, newest first. A single completed turn shows its duration beside the model. The motion bridge drives the shell, text and status mark. The input-transparent decoration window clips the shadow and landing glow to the area outside the island.
+
+Landing starts a five-second timer. Moving the pointer onto the alert pauses dismissal and opens the task's page after 400 ms. Leaving before then gives the alert another 1.5 seconds. Clicking or invoking the alert opens the conversation. An alert and the panel opened from it use the top center even in Free Move. Closing returns the island to its saved place.
+
+Run `./scripts/windows/test-presentation.ps1 -Group alert` for the alert checks. The group saves entrance and landed PNGs in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 

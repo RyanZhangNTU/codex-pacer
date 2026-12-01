@@ -25,8 +25,12 @@ internal static class HiddenIslandChecks
         var clock = Stopwatch.StartNew();
         double advance = 0;
         var work = SystemParameters.WorkArea;
+        // Keep the synthetic underlay directly behind the island while sampling the desktop.
         var scene = new Window { Left = work.Left + 40, Top = work.Top + 80, Width = 520, Height = 130,
-            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false };
+            WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
+        // A competing topmost window exposes an underlay that slipped down the Z order.
+        var cover = new Window { Left = scene.Left, Top = scene.Top, Width = scene.Width, Height = scene.Height,
+            WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
         var screen = new MotionBounds(scene.Left, scene.Top + 30, scene.Width, 600);
         BackdropPresentationChecks.Surface? glass = null;
         var window = new IslandWindow(engine, true, false, screenGeometry: () => (screen, screen), appearanceSource: appearance,
@@ -67,7 +71,7 @@ internal static class HiddenIslandChecks
 
         try
         {
-            scene.Show(); Prefer(prefs); window.Show(); Snapshot();
+            cover.Show(); scene.Show(); window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
             await Rest(false);
             var bar = window.LogicalTarget;
             double barRadius = shell.CornerRadius.BottomLeft;
@@ -106,8 +110,13 @@ internal static class HiddenIslandChecks
                 Check(Capture(window, shell, prefix + "line.png") == gray, "The line paints its system gray at full opacity");
 
                 var center = shell.PointToScreen(new Point(22, 2));
-                Check(At(center) == new WindowInteropHelper(window).Handle && At(shell.PointToScreen(new Point(-6, 2))) == new WindowInteropHelper(scene).Handle,
-                    "The line takes the click and the adjacent desktop belongs to the window underneath");
+                var lineHit = At(center);
+                var besideHit = At(shell.PointToScreen(new Point(-6, 2)));
+                var islandHandle = new WindowInteropHelper(window).Handle;
+                var sceneHandle = new WindowInteropHelper(scene).Handle;
+                Check(!ScreenNative.IsWindowVisible(window.DecorationWindowHandle), "The resting line hides its decoration window");
+                Check(lineHit == islandHandle && besideHit == sceneHandle,
+                    $"The line takes the click and the adjacent desktop belongs to the window underneath (line={lineHit:X}, beside={besideHit:X}, island={islandHandle:X}, scene={sceneHandle:X}, decoration={window.DecorationWindowHandle:X}, cover={new WindowInteropHelper(cover).Handle:X})");
                 Prefer(prefs with { IslandExpandMode = "hover" });
                 Hover(true);
                 Check(Pointer(Mouse.PreviewMouseDownEvent) && Pointer(Mouse.PreviewMouseUpEvent) && !window.IsExpandedForAutomation,
@@ -175,7 +184,7 @@ internal static class HiddenIslandChecks
             advance += .076; clock.Start(); await window.WaitForPresentationAsync();
             Check(frame.Header == 1 && frame.Content == 1, "The 150 ms fade finishes at full opacity");
         }
-        finally { window.Close(); scene.Close(); }
+        finally { window.Close(); scene.Close(); cover.Close(); }
     }
 
     private static Color Capture(IslandWindow window, Border shell, string path)

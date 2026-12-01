@@ -12,9 +12,11 @@ internal sealed class IslandWindowAutomationPeer(IslandWindow owner) : WindowAut
     protected override List<AutomationPeer>? GetChildrenCore()
     {
         if (!owner.IsVisible) return [];
+        if (owner.ShowingAlert) return [UIElementAutomationPeer.CreatePeerForElement(owner.AlertAction)];
         if (owner.ShowsHiddenIsland) return [UIElementAutomationPeer.CreatePeerForElement(owner.HiddenAction)];
         var children = base.GetChildrenCore();
         if (UIElementAutomationPeer.FromElement(owner.HiddenAction) is { } hidden) children?.Remove(hidden);
+        if (UIElementAutomationPeer.FromElement(owner.AlertAction) is { } alert) children?.Remove(alert);
         return children;
     }
     public override object? GetPattern(PatternInterface patternInterface)

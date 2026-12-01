@@ -23,12 +23,19 @@ internal static class Program
     // The groups "all" runs. CI splits them across parallel jobs, and the
     // platform contract checks that each one is in exactly one of them.
     internal static readonly string[] AllGroups = ["recovery", "responsive", "quota", "web", "host", "idle", "display", "accessibility",
-        "island", "conversation", "harness", "antigravity", "pages", "updates", "settings", "collapsed", "panel", "connection"];
+        "island", "alert", "conversation", "harness", "antigravity", "pages", "updates", "settings", "collapsed", "panel", "connection"];
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args is ["scene", var sceneOutput])
+        {
+            var sceneApp = new Application();
+            sceneApp.Startup += (_, _) => SyntheticScene.Show(sceneOutput);
+            return sceneApp.Run();
+        }
         if (args is ["--fullscreen-fixture"]) return FullscreenFixture.Run();
         int fixture = Array.IndexOf(args, "--language");
+        if (fixture >= 0 && args[fixture + 1] == "alert") return Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult();
         if (fixture >= 0) return SlowEngineChecks.Fixture(args[fixture + 1]);
         if (args is ["--unit-only"])
         {
@@ -101,6 +108,11 @@ internal static class Program
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                 await projections.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
                 ShellProjection.Client = projections;
+                if (All("alert"))
+                {
+                    await Attempt(nameof(TaskAlertChecks), () => TaskAlertChecks.Run(output));
+                    if (groups is ["alert"]) { Check(Errors.Count == 0, string.Join("\n", Errors)); result = 0; return; }
+                }
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());
                 SystemAppearanceUnitChecks.Run(); await Attempt(nameof(QuotaCycleCompletionChecks), () => QuotaCycleCompletionChecks.Run()); SettingsPageUnitChecks.Run(); TypographyChecks.Run(); PopupThemeChecks.Run(); TimingBindingChecks.Run(); await ProgressRingMotionChecks.Run(); await Attempt(nameof(QuotaChartBridgeChecks), () => QuotaChartBridgeChecks.Run());
                 if (All("responsive")) { await Attempt(nameof(SlowEngineChecks), () => SlowEngineChecks.Run()); await Attempt(nameof(PreferencesResponsivenessChecks), () => PreferencesResponsivenessChecks.Run()); }

@@ -226,11 +226,20 @@ struct Surface {
         backdrop.Brush(compositor.CreateColorBrush(light ? winrt::Windows::UI::Color{255, 236, 236, 240} : winrt::Windows::UI::Color{255, 11, 12, 14}));
         brightness.Opacity(0); tint.Opacity(0); noise.Opacity(0);
     }
+    float alertShape = -1;
+    float TintAlpha() const {
+        if (alertShape < 0) return light ? LightTintOpacity : TintOpacity;
+        return light ? .62f + .18f * alertShape : .55f + .17f * alertShape;
+    }
+    void AlertShape(float shape) {
+        alertShape = shape;
+        if (!solid && tint) tint.Opacity(TintAlpha());
+    }
     void Tone(bool value) {
         if (orbitMode || !compositor || !tint) return;
         light = value;
         tint.Brush(compositor.CreateColorBrush(light ? winrt::Windows::UI::Color{255, 246, 246, 248} : winrt::Windows::UI::Color{255, 11, 12, 14}));
-        if (solid) Solid(); else { tint.Opacity(light ? LightTintOpacity : TintOpacity); brightness.Opacity(light ? 0 : .025f); }
+        if (solid) Solid(); else { tint.Opacity(TintAlpha()); brightness.Opacity(light ? 0 : .025f); }
     }
     void HideOrbit() {
         if (backdrop) backdrop.StopAnimation(L"RotationAngleInDegrees");
@@ -320,7 +329,7 @@ struct Surface {
             auto parameter = CompositionEffectSourceParameter(L"Backdrop");
             auto effect = compositor.CreateEffectFactory(make<Blur>(parameter, 18 * dpiScale)).CreateBrush();
             effect.SetSourceParameter(L"Backdrop", compositor.CreateHostBackdropBrush()); backdrop.Brush(effect); scale = dpiScale;
-            brightness.Opacity(light ? 0 : .025f); tint.Opacity(light ? LightTintOpacity : TintOpacity); noise.Opacity(1); solid = false;
+            brightness.Opacity(light ? 0 : .025f); tint.Opacity(TintAlpha()); noise.Opacity(1); solid = false;
         }
         winrt::Windows::Foundation::Numerics::float2 size{static_cast<float>(width), static_cast<float>(height)};
         root.Size(size); backdrop.Size(size); brightness.Size(size); tint.Size(size); noise.Size(size); Grain();
@@ -406,6 +415,10 @@ extern "C" __declspec(dllexport) void __cdecl pacer_surface_hide(void* value) no
 extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_opacity(void* value, double opacity) noexcept {
     if (!value || !std::isfinite(opacity) || opacity < 0 || opacity > 1) return E_INVALIDARG;
     try { static_cast<Surface*>(value)->root.Opacity(static_cast<float>(opacity)); return S_OK; } catch (...) { return to_hresult(); }
+}
+extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_alert_shape(void* value, double shape) noexcept {
+    if (!value || !std::isfinite(shape) || (shape != -1 && (shape < 0 || shape > 1))) return E_INVALIDARG;
+    try { static_cast<Surface*>(value)->AlertShape(static_cast<float>(shape)); return S_OK; } catch (...) { return to_hresult(); }
 }
 extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_black(void* value) noexcept {
     if (!value) return E_INVALIDARG;

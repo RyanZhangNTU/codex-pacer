@@ -52,10 +52,11 @@ public partial class IslandWindow
     private void RefreshSurface()
     {
         var fill = appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window) : GlassVisible ? SurfaceInput : MaterialFill();
-        if (lastFrame.HandleOpacity > 0 && !GlassVisible)
+        double surface = lastFrame.Alert.HasAlert ? lastFrame.Alert.SurfaceOpacity : 1;
+        if ((lastFrame.HandleOpacity > 0 || surface < 1) && !GlassVisible)
         {
             fill = fill.Clone();
-            fill.Opacity = 1 - lastFrame.HandleOpacity; fill.Freeze();
+            fill.Opacity = (1 - lastFrame.HandleOpacity) * surface; fill.Freeze();
         }
         Shell.Background = fill;
         if (lastFrame.Window.Width > 0)
@@ -64,6 +65,7 @@ public partial class IslandWindow
             UpdateRim(lastFrame.Drawing.Width, lastFrame.Drawing.Height, Shell.CornerRadius); UpdateDecoration(lastFrame);
         }
         double black = GlassVisible && layout.Attached ? Math.Clamp(lastFrame.BlackOpacity, 0, 1) : 0;
+        HeaderBand.Opacity = surface;
         HeaderBand.Background = black > 0 ? PacerPalette.Ink(0, 0, 0, (byte)Math.Round(255 * black)) : Brushes.Transparent;
         var decision = SurfaceDecision;
         if (announcedSurface != decision || announcedGlass != GlassVisible)
@@ -75,7 +77,10 @@ public partial class IslandWindow
         if (!IsVisible) { backdrop.Hide(); return; }
         if (!Shell.IsLoaded || Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
         var clip = Shell.Clip ?? ClipShape(Shell.ActualWidth, Shell.ActualHeight, Shell.CornerRadius);
-        backdrop.Apply(NativeCompositionBackdrop.Frame(this, Shell, clip, 1 - lastFrame.HandleOpacity), force); RefreshSurface();
+        var face = lastFrame.Alert;
+        double opacity = (1 - lastFrame.HandleOpacity) * (face.HasAlert ? face.SurfaceOpacity : 1);
+        var frame = NativeCompositionBackdrop.Frame(this, Shell, clip, opacity);
+        backdrop.Apply(frame with { AlertShape = face.HasAlert ? face.Shape : null }, force); RefreshSurface();
     }
     private IntPtr BackdropMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {

@@ -25,7 +25,7 @@ public partial class IslandWindow
     }
     /// The screen side has no edge to draw: an attached or top-docked bar
     /// keeps its top, a bottom dock its bottom and a strip its outer side.
-    private string FreeSides() => layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
+    private string FreeSides() => lastFrame.Alert.Shape >= 1 ? "blr" : layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
         : layout.Attached || layout.Dock == IslandEdge.Top ? "blr" : layout.Dock == IslandEdge.Bottom ? "tlr" : "tblr";
     private (double Width, double Height, CornerRadius Corners, string Sides, Color? Ink, double Thickness, Color? Highlight, bool Glass)? rimDrawn;
     private void UpdateRim(double width, double height, CornerRadius corners)
@@ -89,6 +89,15 @@ public partial class IslandWindow
     private void UpdateDecoration(MotionFrame frame)
     {
         bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
+        if (still && frame.Alert.HasAlert && alertView != null)
+        {
+            const double padding = 68;
+            var area = new MotionBounds(surfaceBounds.X - padding, surfaceBounds.Y - padding,
+                surfaceBounds.Width + 2 * padding, surfaceBounds.Height + 2 * padding);
+            decoration ??= new IslandDecorationWindow(this);
+            decoration.PresentAlert(area, frame.Drawing, Shell.Clip, Shell.CornerRadius, frame.Alert, alertView.Tint);
+            return;
+        }
         string sides = FreeSides();
         string screen = sides.Length == 4 ? "" : "tblr".First(side => !sides.Contains(side)).ToString();
         double radius = compactSizes.Shoulder * Math.Clamp(1 - frame.Hidden, 0, 1);

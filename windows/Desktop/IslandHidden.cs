@@ -11,7 +11,7 @@ public partial class IslandWindow
 {
     private bool hidesWhenAttached, hiddenHoverFeedback;
     private readonly DispatcherTimer hiddenDwell = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    internal bool ShowsHiddenIsland => layout.Attached && hidesWhenAttached && !expanded && !pinned && move?.Active != true;
+    internal bool ShowsHiddenIsland => !ShowingAlert && layout.Attached && hidesWhenAttached && !expanded && !pinned && move?.Active != true;
 
     // Core counts running groups and marks the panel's top-level unread endings. Its expiry
     // snapshot removes an ending even if there has been no other activity.
@@ -82,8 +82,9 @@ public partial class IslandWindow
 
     private void PaintHandle(MotionFrame frame)
     {
-        HandleFill.Opacity = frame.HandleOpacity;
-        Rim.Opacity = RimHighlight.Opacity = 1 - frame.HandleOpacity;
+        double surface = frame.Alert.HasAlert ? frame.Alert.SurfaceOpacity : 1;
+        HandleFill.Opacity = frame.HandleOpacity * surface;
+        Rim.Opacity = RimHighlight.Opacity = (1 - frame.HandleOpacity) * surface;
         if (frame.HandleOpacity == 0) return;
         var system = appearance.Current;
         Color color = system.HighContrast ? system.Colors.Text : (system.Dark ? DarkHandle : LightHandle).Value;

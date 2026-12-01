@@ -14,6 +14,8 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
     private static readonly Dictionary<string, IntPtr> Libraries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Update update;
     private readonly SetOpacity setOpacity;
+    private readonly SetOpacity? setAlertShape;
+    private double? alertShape;
     private double opacity = 1;
     private readonly NativeHide hide;
     private readonly Black black;
@@ -32,6 +34,8 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
         if (Export<Version>("pacer_surface_abi_version")() != 1) throw new InvalidDataException("Composition surface ABI mismatch.");
         update = Export<Update>("pacer_surface_update"); hide = Export<NativeHide>("pacer_surface_hide");
         setOpacity = Export<SetOpacity>("pacer_surface_opacity");
+        if (NativeLibrary.TryGetExport(library, "pacer_surface_alert_shape", out var shape))
+            setAlertShape = Marshal.GetDelegateForFunctionPointer<SetOpacity>(shape);
         destroy = Export<Destroy>("pacer_surface_destroy"); testLoss = Export<TestLoss>("pacer_surface_test_loss");
         black = Export<Black>("pacer_surface_black");
         var hwnd = new WindowInteropHelper(content).Handle;
@@ -82,6 +86,8 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
     public void Apply(BackdropFrame frame)
     {
         content.Dispatcher.VerifyAccess(); ObjectDisposedException.ThrowIf(handle == IntPtr.Zero, this);
+        if (alertShape != frame.AlertShape && setAlertShape != null)
+        { CheckResult(setAlertShape(handle, frame.AlertShape ?? -1)); alertShape = frame.AlertShape; }
         if (opacity != frame.Opacity) { CheckResult(setOpacity(handle, frame.Opacity)); opacity = frame.Opacity; }
         CheckResult(update(handle, frame.X, frame.Y, frame.Width, frame.Height,
             frame.Polygon, frame.Polygon.Length / 2, frame.Scale, frame.Visible && opacity > 0 ? 1 : 0));
