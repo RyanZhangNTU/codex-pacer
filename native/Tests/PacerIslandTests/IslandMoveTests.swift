@@ -16,6 +16,7 @@ final class IslandMoveTests: XCTestCase {
         defaults.set(directory.path, forKey: "claudeHome")
         let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false),
+            historyDirectory: directory,
             completionDismissalStore: CompletionDismissalStore(fileURL: directory.appendingPathComponent("dismissals.json")))
         return (model, defaults, name, directory)
     }
@@ -118,6 +119,49 @@ final class IslandMoveTests: XCTestCase {
         XCTAssertNil(model.alert)
         XCTAssertEqual(panel.frame.height, model.topHeight)
         XCTAssertFalse(model.showsHiddenIsland)
+        await model.shutdown()
+    }
+
+    func testCameraAlertStaysCenteredOnOffCenterHousingAsSummaryChanges() async throws {
+        let (model, _, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        let screen = TestScreen()
+        var time = 0.0
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { time },
+                                         makeDisplayLink: { _, _, _ in nil },
+                                         hardwareCameraFrame: { _ in CGRect(x: 507, y: 768, width: 186, height: 32) })
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        let newest = PendingAttentionRequest(id: "latest", threadID: "019a0000-0000-7000-8000-000000000001",
+            sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: model.now)
+        let other = PendingAttentionRequest(id: "other", threadID: "019a0000-0000-7000-8000-000000000002",
+            sourceHostID: nil, sourceName: nil, kind: .input, detectedAt: model.now.addingTimeInterval(-1), suppressesNotice: true)
+        model.scheduleAlertWork = { _, _ in }
+        model.observeAttentionRequests([newest])
+        time = 1
+        controller.advanceMotion(to: time)
+        let base = CGRect(x: 310, y: 714, width: 580, height: 86)
+        XCTAssertEqual(panel.frame, base)
+        let deadline = try XCTUnwrap(model.alertDeadline)
+        model.observeAttentionRequests([newest, other])
+        XCTAssertEqual(panel.frame, base)
+        time = 1.12
+        controller.advanceMotion(to: time)
+        XCTAssertEqual(panel.frame.midX, 600)
+        XCTAssertEqual(panel.frame.maxY, 800)
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            XCTAssertGreaterThan(panel.frame.height, 86)
+            XCTAssertLessThan(panel.frame.height, 112)
+        }
+        time = 2
+        controller.advanceMotion(to: time)
+        XCTAssertEqual(panel.frame, CGRect(x: 310, y: 688, width: 580, height: 112))
+        model.observeAttentionRequests([newest])
+        time = 3
+        controller.advanceMotion(to: time)
+        XCTAssertEqual(panel.frame, base)
+        XCTAssertTrue(model.alertDeadline === deadline)
         await model.shutdown()
     }
 

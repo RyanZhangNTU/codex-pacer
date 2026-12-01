@@ -1943,5 +1943,15 @@
 "island_alert.count.interrupted" = "%ld tasks interrupted";
 "island_alert.count.waiting" = "%ld tasks need you";
 "island_alert.count.mixed" = "%ld task updates";
+"island_alert.time.seconds" = "%lds";
+"island_alert.time.minutes" = "%ldm";
+"island_alert.time.minutes_seconds" = "%ldm %lds";
+"island_alert.time.hours_minutes" = "%ldh %ldm";
+"island_alert.time.days_hours" = "%ldd %ldh";
+"island_alert.summary.also" = "Also";
+"island_alert.summary.waiting" = "%ld waiting for you";
+"island_alert.summary.failed" = "%ld failed";
+"island_alert.summary.interrupted" = "%ld interrupted";
+"island_alert.summary.completed" = "%ld finished";
 "duration.seconds" = "%ld sec";
 "duration.minutes_seconds" = "%ld min %ld sec";

@@ -6,8 +6,13 @@ import Foundation
 /// draws once. Retracting overlaps the outgoing and incoming content, so the
 /// shell is never shown empty.
 package struct IslandAlertMotion {
-    package static func size(camera: Bool) -> CGSize {
-        camera ? CGSize(width: 400, height: 104) : CGSize(width: 372, height: 72)
+    package static func size(camera: Bool, summary: Bool = false) -> CGSize {
+        camera ? CGSize(width: 580, height: summary ? 112 : 86) : CGSize(width: 372, height: 72)
+    }
+
+    package static func cameraRadius(height: CGFloat) -> CGFloat {
+        let base = size(camera: true).height, extended = size(camera: true, summary: true).height
+        return 26 + 2 * unit((height - base) / (extended - base))
     }
 
     /// The shell is in place and the dismissal deadline may start.
@@ -31,6 +36,7 @@ package struct IslandAlertMotion {
             reduced ? 1 : easeOut(unit((elapsed - 0.10 - Double(index) * 0.035) / 0.24))
         }
         package func reveal(_ index: Int) -> Double { entrance(index) * opacity }
+        package func offset(_ index: Int, distance: Double) -> Double { distance * (1 - entrance(index)) }
         package func blur(_ index: Int) -> Double { reduced ? 0 : 6 * (1 - entrance(index)) + 4 * (1 - opacity) }
         package func scale(_ index: Int) -> Double { reduced ? 1 : (0.92 + 0.08 * entrance(index)) * (0.96 + 0.04 * opacity) }
         /// The status disc pops in on its own small spring.
@@ -61,12 +67,14 @@ package struct IslandAlertMotion {
     let target: IslandTransition.Sample
     let rest: IslandMotion.Rest
     let reduceMotion: Bool
+    private let continuingFace: Face?
 
     init(from: IslandTransition.Sample, target: IslandTransition.Sample, rest: IslandMotion.Rest, camera: Bool, reduceMotion: Bool) {
         self.from = from
         self.target = target
         self.rest = rest
         self.reduceMotion = reduceMotion
+        continuingFace = camera && rest == .alert ? from.alert : nil
     }
 
     /// Height is softer than width, so the shell drops in as it widens and
@@ -92,12 +100,16 @@ package struct IslandAlertMotion {
             face.opacity = rest == .alert ? mix(from.alert?.opacity ?? 0, 1, p) : face.opacity * (1 - p)
             face.surfaceOpacity = rest == .panel ? 1 : face.opacity
             face.didLand = false
-            return .init(geometry: rest == .alert || rest == .panel ? target.geometry : from.geometry,
+            // Keep room for the outgoing summary's fade before the shell snaps shorter.
+            let fadingSummary = continuingFace != nil && target.frame.height < from.frame.height
+            let resize = (rest == .alert || rest == .panel) && !fadingSummary
+            return .init(geometry: resize ? target.geometry : from.geometry,
                          blackOpacity: mix(from.blackOpacity, target.blackOpacity, p), finished: false,
                          content: mix(from.content, target.content, p), header: mix(from.header, target.header, p), alert: face)
         }
         if rest == .alert {
-            guard t < Self.settled else { return target }
+            let elapsed = (continuingFace?.elapsed ?? 0) + t
+            guard t < Self.landing || elapsed < Self.settled else { return target }
             let landed = t >= Self.landing
             let frame = landed ? target.frame : enteringFrame(t)
             var velocity = IslandMotion.Velocity.zero
@@ -114,7 +126,8 @@ package struct IslandAlertMotion {
             let handoff = ramp(t, 0, 0.14), leave = ramp(t, 0, 0.10)
             let geometry = IslandMotion.Sample(frame: frame, expansion: 0, hidden: from.geometry.hidden * (1 - handoff),
                                               feedback: from.geometry.feedback * (1 - handoff), velocity: velocity, finished: landed)
-            let face = Face(elapsed: t, shape: mix(from.alert?.shape ?? 0, 1, ramp(t, 0, 0.30)), headerBlur: 3 * leave, didLand: landed)
+            let face = Face(elapsed: elapsed, shape: mix(from.alert?.shape ?? 0, 1, ramp(t, 0, 0.30)),
+                            headerBlur: 3 * leave, didLand: landed || continuingFace?.didLand == true)
             return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, ramp(t, 0, 0.12)),
                          finished: false, header: from.header * (1 - leave), alert: face)
         }

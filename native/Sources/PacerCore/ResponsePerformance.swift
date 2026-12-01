@@ -50,6 +50,7 @@ public struct ResponsePerformance: Equatable, Sendable {
 struct ResponsePerformanceMeter: Equatable, Sendable {
     private struct Window: Equatable, Sendable { let start: Date; let end: Date }
     private(set) var latest: ResponsePerformance?
+    private(set) var settledResponses: [ResponsePerformance] = []
     private(set) var firstTokenLatency: TimeInterval?
     private var turnID: String?
     private var turnStart: Date?
@@ -114,7 +115,10 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
         if cached {
             if previous != nil, previous != total {
                 responseStart = nil; generatedEnd = nil; pendingWindow = nil; ambiguousWindow = false
-                if latest?.source == .runtimeUsage { latest = nil }
+                if let latest, latest.source == .runtimeUsage {
+                    settledResponses.removeAll { $0 == latest }
+                    self.latest = nil
+                }
             }
             return
         }
@@ -131,6 +135,7 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
         if let sample = ResponsePerformance(responseID: nil, turnID: turnID, outputTokens: last, reasoningTokens: reasoning,
             startedAt: window.start, completedAt: window.end, source: .runtimeUsage) {
             latest = sample
+            record(sample)
         }
         consumeWindow(at: date)
     }
@@ -141,7 +146,7 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
            date.timeIntervalSince(old.completedAt) <= 30,
            let exact = ResponsePerformance(responseID: id, turnID: turn, outputTokens: output, reasoningTokens: reasoning,
                startedAt: old.startedAt, completedAt: old.completedAt, source: .requestUsage) {
-            latest = exact; seenResponses.append(id)
+            latest = exact; record(exact); seenResponses.append(id)
             return
         }
         guard let window = window, date >= window.end, date.timeIntervalSince(window.end) <= 30 else { return }
@@ -149,6 +154,7 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
         if let sample = ResponsePerformance(responseID: id, turnID: turn, outputTokens: output, reasoningTokens: reasoning,
             startedAt: window.start, completedAt: window.end, source: .requestUsage) {
             latest = sample
+            record(sample)
         }
         consumeWindow(at: date)
     }
@@ -163,13 +169,28 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
     }
     mutating func merge(from other: Self) {
         guard turnID == other.turnID else { return }
-        apply(sample: other.latest, latency: other.firstTokenLatency)
+        apply(sample: other.latest, latency: other.firstTokenLatency, responses: other.settledResponses)
     }
-    mutating func apply(sample: ResponsePerformance?, latency: TimeInterval?) {
+    mutating func apply(sample: ResponsePerformance?, latency: TimeInterval?, responses: [ResponsePerformance] = []) {
         if firstTokenLatency == nil, let latency, latency.isFinite, latency >= 0 { firstTokenLatency = latency }
+        for response in responses where response.turnID == turnID { record(response) }
         guard let sample, sample.turnID == turnID else { return }
+        record(sample)
         if latest == nil || sample.supersedes(latest!) {
             latest = sample
+        }
+    }
+
+    private mutating func record(_ sample: ResponsePerformance) {
+        // Usage can replay, or a precise request measurement can replace a
+        // previously settled estimate for that response.
+        if let index = settledResponses.firstIndex(where: { old in
+            if let id = sample.responseID, let oldID = old.responseID { return id == oldID }
+            return sample.startedAt == old.startedAt && sample.completedAt == old.completedAt
+        }) {
+            if sample.supersedes(settledResponses[index]) { settledResponses[index] = sample }
+        } else {
+            settledResponses.append(sample)
         }
     }
 }

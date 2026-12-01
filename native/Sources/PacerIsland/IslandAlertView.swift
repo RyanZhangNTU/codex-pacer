@@ -9,14 +9,20 @@ extension IslandAlert.Kind {
         case .interrupted: light ? 0xC2453A : 0xFF8A7A
         case .waiting: light ? 0xB5690F : 0xF0B260
         }
-        return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+        return alertColor(rgb)
     }
+}
+
+private func alertColor(_ rgb: Int) -> Color {
+    Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
 }
 
 struct IslandAlertView: View {
     let alert: IslandAlert
     let face: IslandAlertMotion.Face
     let camera: Bool
+    var notch: CGSize = .zero
+    var cameraOffset: CGFloat = 0
     let light: Bool
     let open: () -> Void
 
@@ -25,34 +31,181 @@ struct IslandAlertView: View {
 
     var body: some View {
         Button(action: open) {
-            ZStack(alignment: .bottom) {
-                Color.clear
-                HStack(spacing: 12) {
-                    statusIcon.opacity(face.reveal(0))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(alert.title).font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(light ? Color.black : .white)
-                            .modifier(Reveal(face: face, index: 1))
-                        subtitle.font(.system(size: 12))
-                            .modifier(Reveal(face: face, index: 2))
-                    }
-                    .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    trailing.fixedSize().modifier(Reveal(face: face, index: 3))
-                }
-                .padding(.horizontal, 20)
-                .frame(width: size.width, height: 72)
-                .id(alert.id)
-                .transition(.opacity)
+            Group {
+                if camera { cameraContent } else { legacyContent }
             }
-            .animation(.easeInOut(duration: 0.15), value: alert.id)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text(verbatim: alert.announcement))
+        .accessibilityLabel(Text(verbatim: alert.announcement(camera: camera)))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
+    }
+
+    private var legacyContent: some View {
+        ZStack(alignment: .bottom) {
+            Color.clear
+            HStack(spacing: 12) {
+                statusIcon.opacity(face.reveal(0))
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(alert.title).font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(light ? Color.black : .white)
+                        .modifier(Reveal(face: face, index: 1))
+                    subtitle.font(.system(size: 12))
+                        .modifier(Reveal(face: face, index: 2))
+                }
+                .lineLimit(1).truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                trailing.fixedSize().modifier(Reveal(face: face, index: 3))
+            }
+            .padding(.horizontal, 20)
+            .frame(width: size.width, height: 72)
+            .id(alert.id)
+            .transition(.opacity)
+        }
+        .animation(.easeInOut(duration: 0.15), value: alert.id)
+    }
+
+    private var cameraContent: some View {
+        Color.clear.overlay(alignment: .top) {
+            VStack(spacing: 4) {
+                wings
+                detailRow
+            }
+            .frame(width: size.width)
+            .id(alert.id)
+            .transition(.opacity)
+        }
+        .overlay(alignment: .top) {
+            if !alert.summary.isEmpty {
+                summaryRow
+                    .modifier(Reveal(face: face, index: 2 + alert.latest.columns.count, rise: -6))
+                    .offset(y: 84)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.15), value: alert.id)
+        .animation(.easeInOut(duration: 0.15), value: alert.summary.isEmpty)
+    }
+
+    /// The task leads, as the thing to read first; its app sits on the
+    /// trailing wing.
+    private var wings: some View {
+        let provider = alert.latest.activity.provider
+        let wingWidth = (size.width - notch.width) / 2 - 16 - 8
+        return HStack(spacing: 0) {
+            Text(verbatim: alert.latest.name)
+                .font(.system(size: 13.5, weight: .semibold)).foregroundStyle(alertColor(0xF5F5F7))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .modifier(Reveal(face: face, index: 0, slide: 16))
+                .frame(width: max(0, wingWidth + cameraOffset), alignment: .leading)
+                .clipped()
+            Spacer(minLength: 0)
+            HStack(spacing: 8) {
+                ProviderAppIcon(provider: provider, size: 20)
+                Text(provider.displayName).font(.system(size: 13.5, weight: .medium)).foregroundStyle(alertColor(0xE9E9EE))
+            }
+            .modifier(Reveal(face: face, index: 1, slide: -16))
+            .frame(width: max(0, wingWidth - cameraOffset), alignment: .trailing)
+            .clipped()
+        }
+        .lineLimit(1).truncationMode(.tail)
+        .frame(width: size.width - 32, height: notch.height)
+    }
+
+    private var detailRow: some View {
+        let columns = alert.latest.columns
+        let unit = (size.width - 24) / CGFloat(max(1, columns.count))
+        return HStack(spacing: 0) {
+            ForEach(columns.indices, id: \.self) { index in
+                let column = columns[index]
+                columnBody(column)
+                    .padding(.horizontal, 6)
+                    .frame(width: unit, height: 42)
+                    .overlay(alignment: .leading) {
+                        if index > 0 { Color.white.opacity(0.12).frame(width: 1) }
+                    }
+                    .modifier(Reveal(face: face, index: 2 + index, rise: -6))
+            }
+        }
+        .lineLimit(1)
+    }
+
+    @ViewBuilder private func columnBody(_ column: IslandAlert.Item.Column) -> some View {
+        switch column {
+        case .status:
+            Group {
+                HStack(spacing: 7) {
+                    cameraStatusIcon
+                    Text(alert.latest.status).font(.system(size: 16, weight: .semibold))
+                }
+                .foregroundStyle(tint)
+            }
+        case .model(let name, let effort):
+            Group {
+                HStack(spacing: 6) {
+                    Text(name).fontWeight(.semibold)
+                    if let effort { Text(effort).opacity(0.62).fixedSize() }
+                }
+                .font(.system(size: 16))
+                .foregroundStyle(alert.latest.activity.provider.shade(light: false))
+            }
+        case .speed(let value):
+            Group {
+                HStack(alignment: .firstTextBaseline, spacing: 0) {
+                    Text(value).font(.system(size: 22, weight: .semibold).monospacedDigit()).foregroundStyle(alertColor(0xF5F5F7))
+                    Text(" t/s").font(.system(size: 13)).foregroundStyle(alertColor(0x8E8E93))
+                }
+            }
+        case .time(let value):
+            Group {
+                numberText(value, font: .system(size: 22, weight: .semibold).monospacedDigit(), color: alertColor(0xF5F5F7))
+                    .font(.system(size: 13)).foregroundStyle(alertColor(0x8E8E93))
+            }
+        }
+    }
+
+    private var cameraStatusIcon: some View {
+        let halo = face.halo
+        return ZStack {
+            Circle().strokeBorder(tint, lineWidth: 1.2).scaleEffect(halo.scale).opacity(halo.opacity)
+            Circle().fill(tint.opacity(0.18))
+            CameraStatusMark(kind: alert.latest.kind)
+                .trim(from: 0, to: face.mark)
+                .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: 10, height: 10)
+        }
+        .frame(width: 18, height: 18)
+    }
+
+    private var summaryRow: some View {
+        HStack(spacing: 12) {
+            Text(L10n.text("island_alert.summary.also"))
+            ForEach(alert.summary, id: \.kind) { group in
+                let tint = group.kind.tint(light: false)
+                HStack(spacing: 5) {
+                    Circle().fill(tint).frame(width: 6, height: 6)
+                    numberText(group.text, font: .system(size: 12, weight: .semibold), color: tint)
+                }
+            }
+        }
+        .font(.system(size: 12)).foregroundStyle(alertColor(0xA1A1A6))
+        .lineLimit(1)
+        .padding(.top, 2)
+        .frame(width: size.width - 32, height: 24)
+        .overlay(alignment: .top) { Color.white.opacity(0.09).frame(height: 1) }
+    }
+
+    /// Style the digits without imposing an order or spacing on localized units.
+    private func numberText(_ text: String, font: Font, color: Color) -> Text {
+        var styled = AttributedString(text)
+        for range in text.ranges(of: #/[0-9]+/#) {
+            guard let range = Range(range, in: styled) else { continue }
+            styled[range].font = font
+            styled[range].foregroundColor = color
+        }
+        return Text(styled)
     }
 
     private var subtitle: Text {
@@ -99,10 +252,40 @@ struct IslandAlertView: View {
     private struct Reveal: ViewModifier {
         let face: IslandAlertMotion.Face
         let index: Int
+        var slide: Double = 0
+        var rise: Double = 0
         func body(content: Content) -> some View {
             content.opacity(face.reveal(index))
                 .blur(radius: face.blur(index))
                 .scaleEffect(face.scale(index))
+                .offset(x: face.offset(index, distance: slide), y: face.offset(index, distance: rise))
+        }
+    }
+
+    private struct CameraStatusMark: Shape {
+        let kind: IslandAlert.Kind
+        func path(in rect: CGRect) -> Path {
+            Path { path in
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: rect.minX + x * rect.width / 10, y: rect.minY + y * rect.height / 10)
+                }
+                switch kind {
+                case .completed:
+                    path.move(to: point(2.4, 5.3))
+                    path.addLine(to: point(4.3, 7.1))
+                    path.addLine(to: point(7.8, 3.2))
+                case .interrupted:
+                    path.move(to: point(3, 3))
+                    path.addLine(to: point(7, 7))
+                    path.move(to: point(7, 3))
+                    path.addLine(to: point(3, 7))
+                case .waiting:
+                    path.move(to: point(5, 2.6))
+                    path.addLine(to: point(5, 5.6))
+                    path.move(to: point(5, 7.4))
+                    path.addLine(to: point(5, 7.5))
+                }
+            }
         }
     }
 

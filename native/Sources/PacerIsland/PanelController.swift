@@ -15,6 +15,7 @@ final class PanelController: NSObject {
     private let presentation: IslandPresentation
     private let hosting: NSHostingView<IslandView>
     private let screens: () -> [NSScreen]
+    private let hardwareCameraFrame: (NSScreen) -> CGRect
     private let mediaTime: () -> TimeInterval
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
     private var monitors: [Any] = []
@@ -46,9 +47,11 @@ final class PanelController: NSObject {
 
     init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
          mediaTime: @escaping () -> TimeInterval = CACurrentMediaTime,
-         makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) }) {
+         makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) },
+         hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil) {
         self.model = model
         self.screens = screens
+        self.hardwareCameraFrame = hardwareCameraFrame ?? Self.cameraFrame(on:)
         self.mediaTime = mediaTime
         self.makeDisplayLink = makeDisplayLink
         let presentation = IslandPresentation()
@@ -170,26 +173,28 @@ final class PanelController: NSObject {
 
     private static var buttonHeld: Bool { NSEvent.pressedMouseButtons & 1 != 0 }
 
+    private static func cameraFrame(on screen: NSScreen) -> CGRect {
+        let height = screen.safeAreaInsets.top
+        if height > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            return CGRect(x: left.maxX, y: screen.frame.maxY - height,
+                          width: max(0, right.minX - left.maxX), height: height)
+        }
+        return CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
+    }
+
     private func layout(animated: Bool = true) {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
         if !model.expanded { panel.resignKey() }
         guard let screen = selectedScreen else { return }
-        let demoNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
+        let hardware = hardwareCameraFrame(screen)
+        let demoNotch = model.isDemo && hardware.height == 0 && CommandLine.arguments.contains("--demo-notch")
+        let camera = demoNotch
+            ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
         syncDisplayChoice(screen)
         // Each display can keep its own place; reaching one applies it first.
         let key = DisplayIdentity.key(screen)
-        _ = model.arrive(onDisplay: key, name: screen.localizedName,
-            hasNotch: demoNotch || screen.safeAreaInsets.top > 0)
-        let height = screen.safeAreaInsets.top
-        let camera: CGRect
-        if demoNotch {
-            camera = CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36)
-        } else if height > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            camera = CGRect(x: left.maxX, y: screen.frame.maxY - height, width: max(0, right.minX - left.maxX), height: height)
-        } else {
-            camera = CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
-        }
+        _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
         // A panel opened by dwelling grows under the pointer, even when the
@@ -255,11 +260,12 @@ final class PanelController: NSObject {
         let bar = islandFrame(false), expandedFrame = islandFrame(true)
         let rest: IslandMotion.Rest = model.alert != nil ? .alert : model.showsHiddenIsland ? (model.hiddenHoverFeedback ? .hiddenHover : .hidden)
             : (model.expanded ? .panel : .bar)
+        let isCamera = screenNotchSize.height > 0
         let frame: CGRect
         switch rest {
         case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
         case .alert:
-            let size = IslandAlertMotion.size(camera: screenNotchSize.height > 0)
+            let size = IslandAlertMotion.size(camera: isCamera, summary: model.alert?.summary.isEmpty == false)
             let center = camera.isEmpty ? screen.frame.midX : camera.midX
             frame = CGRect(x: center - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
         case .bar: frame = bar
@@ -267,10 +273,12 @@ final class PanelController: NSObject {
         }
         // Keep native controls and glass in the chosen material's appearance.
         // At rest the line tracks the app's changing system label colors.
-        if let alert = model.alert, presentation.alert?.id != alert.id {
+        if let alert = model.alert, presentation.alert?.id != alert.id || presentation.alert?.summary != alert.summary {
             presentation.alert = alert
         }
-        let material = rest == .alert ? model.appearance.alertMaterial(camera: screenNotchSize.height > 0) : model.appearance
+        let cameraCenter = camera.isEmpty ? screen.frame.midX : camera.midX
+        if presentation.alertCameraCenter != cameraCenter { presentation.alertCameraCenter = cameraCenter }
+        let material = rest == .alert ? model.appearance.alertMaterial(camera: isCamera) : model.appearance
         let appearance = rest.isHidden ? nil : NSAppearance(named: material.isLight ? .aqua : .darkAqua)
         if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
         if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }

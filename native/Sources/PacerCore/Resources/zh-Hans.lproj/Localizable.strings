@@ -1943,5 +1943,15 @@
 "island_alert.count.interrupted" = "%ld 个任务已中断";
 "island_alert.count.waiting" = "%ld 个任务等你处理";
 "island_alert.count.mixed" = "%ld 个任务有更新";
+"island_alert.time.seconds" = "%ld 秒";
+"island_alert.time.minutes" = "%ld 分";
+"island_alert.time.minutes_seconds" = "%ld 分 %ld 秒";
+"island_alert.time.hours_minutes" = "%ld 时 %ld 分";
+"island_alert.time.days_hours" = "%ld 天 %ld 时";
+"island_alert.summary.also" = "另有";
+"island_alert.summary.waiting" = "%ld 个任务等你处理";
+"island_alert.summary.failed" = "%ld 个任务失败";
+"island_alert.summary.interrupted" = "%ld 个任务已中断";
+"island_alert.summary.completed" = "%ld 个任务已完成";
 "duration.seconds" = "%ld 秒";
 "duration.minutes_seconds" = "%ld 分 %ld 秒";

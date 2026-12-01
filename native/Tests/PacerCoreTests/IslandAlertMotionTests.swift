@@ -6,13 +6,24 @@ final class IslandAlertMotionTests: XCTestCase {
         CGRect(x: 500 - width / 2, y: 800 - height, width: width, height: height)
     }
 
+    func testAlertSizesAndCameraCornersFollowTheSummary() {
+        XCTAssertEqual(IslandAlertMotion.size(camera: false), CGSize(width: 372, height: 72))
+        XCTAssertEqual(IslandAlertMotion.size(camera: false, summary: true), CGSize(width: 372, height: 72))
+        XCTAssertEqual(IslandAlertMotion.size(camera: true), CGSize(width: 580, height: 86))
+        XCTAssertEqual(IslandAlertMotion.size(camera: true, summary: true), CGSize(width: 580, height: 112))
+        XCTAssertEqual(IslandAlertMotion.cameraRadius(height: 86), 26)
+        XCTAssertEqual(IslandAlertMotion.cameraRadius(height: 112), 28)
+    }
+
     func testEachOriginGrowsOnOneSpringWithASmallBounceThenLands() throws {
         for (rest, camera, origin) in [
             (IslandMotion.Rest.hidden, false, frame(44, 4.5)),
             (.bar, false, frame(300, 38)),
-            (.hidden, true, frame(180, 32))
+            (.hidden, true, frame(180, 32)),
+            (.bar, true, frame(376, 32))
         ] {
-            let destination = camera ? frame(400, 104) : frame(372, 72)
+            let size = IslandAlertMotion.size(camera: camera, summary: camera && rest == .bar)
+            let destination = frame(size.width, size.height)
             var motion = IslandTransition(from: .resting(at: origin, rest: rest, hasBlackHeader: camera),
                 to: destination, rest: .alert, hasBlackHeader: camera, start: 0)
             XCTAssertEqual(motion.sample(at: 0).frame, origin)
@@ -101,7 +112,7 @@ final class IslandAlertMotionTests: XCTestCase {
 
     func testDwellRetargetsFromDisplayedFrameAndVelocityEvenAtCamera() {
         var grow = IslandTransition(from: .resting(at: frame(180, 32), rest: .hidden, hasBlackHeader: true),
-            to: frame(400, 104), rest: .alert, hasBlackHeader: true, start: 0)
+            to: frame(580, 86), rest: .alert, hasBlackHeader: true, start: 0)
         let moving = grow.sample(at: 0.40)
         let panel = frame(460, 500)
         var expand = IslandTransition(from: moving, to: panel, rest: .panel, hasBlackHeader: true, start: 0.4)
@@ -110,6 +121,29 @@ final class IslandAlertMotionTests: XCTestCase {
         XCTAssertEqual(handoff.geometry.velocity.height, moving.geometry.velocity.height)
         XCTAssertGreaterThan(expand.sample(at: 0.41).frame.height, handoff.frame.height)
         XCTAssertEqual(expand.sample(at: 2).frame, panel)
+    }
+
+    func testCameraSummaryRetargetsWithoutReplayingTheStatusMarkOrMovingTheTopEdge() throws {
+        let base = frame(580, 86), extended = frame(580, 112)
+        var enter = IslandTransition(from: .resting(at: frame(186, 32), rest: .hidden, hasBlackHeader: true),
+            to: base, rest: .alert, hasBlackHeader: true, start: 0)
+        let early = try XCTUnwrap(enter.sample(at: 0.14).alert)
+        XCTAssertGreaterThan(early.offset(0, distance: 16), 0)
+        XCTAssertLessThan(early.offset(1, distance: -16), 0)
+        XCTAssertEqual(early.offset(2, distance: -6), -6)
+        let moving = enter.sample(at: 0.35)
+        var grow = IslandTransition(from: moving, to: extended, rest: .alert, hasBlackHeader: true, start: 0.35)
+        let handoff = grow.sample(at: 0.35)
+        XCTAssertEqual(handoff.frame, moving.frame)
+        XCTAssertEqual(handoff.alert?.mark, moving.alert?.mark)
+        XCTAssertEqual(handoff.alert?.reveal(0), moving.alert?.reveal(0))
+        let growing = grow.sample(at: 0.5)
+        XCTAssertEqual(growing.frame.maxY, base.maxY)
+        XCTAssertEqual(growing.alert?.mark, 1)
+        var shrink = IslandTransition(from: growing, to: base, rest: .alert, hasBlackHeader: true, start: 0.5)
+        XCTAssertEqual(shrink.sample(at: 0.5).frame, growing.frame)
+        XCTAssertEqual(shrink.sample(at: 0.6).alert?.mark, 1)
+        XCTAssertEqual(shrink.sample(at: 1.1).frame, base)
     }
 
     func testReduceMotionUsesOnly150MillisecondFades() throws {
@@ -127,11 +161,19 @@ final class IslandAlertMotionTests: XCTestCase {
         XCTAssertEqual(face.halo.opacity, 0)
         XCTAssertEqual(face.wave, 0)
         XCTAssertEqual(face.blur(1), 0)
+        XCTAssertEqual(face.offset(1, distance: 16), 0)
         XCTAssertEqual(sample.header, 0.5)
         let settled = grow.sample(at: 0.15)
         XCTAssertTrue(settled.finished)
         var close = IslandTransition(from: settled, to: bar, rest: .bar, hasBlackHeader: false, start: 0, reduceMotion: true)
         XCTAssertEqual(close.sample(at: 0.075).alert?.reveal(2), 0.5)
         XCTAssertEqual(close.sample(at: 0.15).frame, bar)
+
+        let camera = frame(580, 86), summary = frame(580, 112)
+        var removeSummary = IslandTransition(from: .resting(at: summary, rest: .alert, hasBlackHeader: true, reduceMotion: true),
+            to: camera, rest: .alert, hasBlackHeader: true, start: 0, reduceMotion: true)
+        XCTAssertEqual(removeSummary.sample(at: 0.075).frame, summary)
+        XCTAssertEqual(removeSummary.sample(at: 0.075).alert?.reveal(0), 1)
+        XCTAssertEqual(removeSummary.sample(at: 0.15).frame, camera)
     }
 }

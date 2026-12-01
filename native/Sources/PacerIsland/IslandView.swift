@@ -46,6 +46,7 @@ struct IslandView: View {
         .overlay {
             if let alert = presentation.alert, let face = sample.alert {
                 IslandAlertView(alert: alert, face: face, camera: camera,
+                    notch: model.screenNotchSize, cameraOffset: presentation.alertCameraCenter - sample.frame.midX,
                     light: model.appearance.alertMaterial(camera: camera).isLight, open: model.clickAlert)
                     .allowsHitTesting(model.alert != nil)
                     .accessibilityHidden(model.alert == nil)

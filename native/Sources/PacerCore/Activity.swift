@@ -483,6 +483,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var generationRate = GenerationRate()
     private var performanceMeter = ResponsePerformanceMeter()
     public var responsePerformance: ResponsePerformance? { performanceMeter.latest }
+    package var settledResponses: [ResponsePerformance] { performanceMeter.settledResponses }
     /// A released turn can receive numeric accounting without new activity.
     mutating func enrichCompletedUsage(_ event: [String: Any]) {
         guard [.completed, .interrupted].contains(phase), event["threadId"] as? String == threadID,
@@ -529,7 +530,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
     mutating func applyPerformance(_ update: SessionPerformanceUpdate) {
         guard canonicalized().id == update.id, turnID == update.turnID else { return }
-        performanceMeter.apply(sample: update.response, latency: update.firstTokenLatency)
+        performanceMeter.apply(sample: update.response, latency: update.firstTokenLatency, responses: update.settledResponses)
         if firstTokenReportedAt == nil { firstTokenReportedAt = update.firstTokenReportedAt }
         rememberRate()
     }

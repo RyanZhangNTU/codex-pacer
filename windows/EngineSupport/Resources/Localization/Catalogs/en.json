@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "88f11a46e81678e88d025067a7ffb9964c91e5e3a403183dcb645f849dd3fec1",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "de35f28ef9ec34bdc5d982aa66c0edfcf2097b86d437a3a723beaa430750ec05",
     "windows/EngineSupport/Resources/Localization/en.json": "9a1146d97420d646ac5c29a708e9e53cdf4d50588f4fc17e6c98ef8795cc8ece"
   },
   "strings": {
@@ -955,6 +955,16 @@
     "island_alert.count.waiting": "%ld tasks need you",
     "island_alert.duration": "Took %@",
     "island_alert.interrupted": "Interrupted",
+    "island_alert.summary.also": "Also",
+    "island_alert.summary.completed": "%ld finished",
+    "island_alert.summary.failed": "%ld failed",
+    "island_alert.summary.interrupted": "%ld interrupted",
+    "island_alert.summary.waiting": "%ld waiting for you",
+    "island_alert.time.days_hours": "%ldd %ldh",
+    "island_alert.time.hours_minutes": "%ldh %ldm",
+    "island_alert.time.minutes": "%ldm",
+    "island_alert.time.minutes_seconds": "%ldm %lds",
+    "island_alert.time.seconds": "%lds",
     "island_alert.waiting": "Review",
     "language.label": "App Language",
     "language.missing_helper": "The relaunch helper is missing.",

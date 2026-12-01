@@ -17,9 +17,9 @@ final class IslandAlertTests: XCTestCase {
                            installation: .init(codexInstalled: true, claudeInstalled: true), historyDirectory: folder)
     }
 
-    private func request(_ number: Int, kind: PendingAttentionRequest.Kind = .approval) -> PendingAttentionRequest {
+    private func request(_ number: Int, kind: PendingAttentionRequest.Kind = .approval, detectedAt: Date = Date()) -> PendingAttentionRequest {
         .init(id: "call-\(number)", threadID: String(format: "019a0000-0000-7000-8000-%012d", number),
-              sourceHostID: nil, sourceName: "Sample \(number)", kind: kind, detectedAt: Date())
+              sourceHostID: nil, sourceName: "Sample \(number)", kind: kind, detectedAt: detectedAt)
     }
 
     func testConfirmedMainTaskEndingsOnlyAndAnnouncementOnce() async throws {
@@ -193,6 +193,135 @@ final class IslandAlertTests: XCTestCase {
         }
     }
 
+    func testCameraColumnsOmitMissingValuesAndWaitingShowsTheTurnSoFar() throws {
+        let now = Date()
+        let request = request(1, kind: .decision)
+        var task = request.activity
+        func item(kind: IslandNotice.Kind = .interrupted) throws -> IslandAlert.Item {
+            let notice = IslandNotice(id: "test", kind: kind, title: "", detail: "", taskActivityID: task.id,
+                taskRequestID: kind == .waitingForInput ? request.id : nil)
+            let row = ActivityTaskRowPresentation(activity: task, unread: false, at: now)
+            return try XCTUnwrap(IslandAlert.Item(notice: notice, rows: [row], requests: [request]))
+        }
+        let missing = try item()
+        XCTAssertEqual(missing.model, task.provider.displayName, "The non-notch model fallback is preserved")
+        XCTAssertEqual(missing.columns, [.status])
+        task.applyObservedTurn(.interrupted(failed: true), id: "turn", started: now.addingTimeInterval(-3900),
+            at: now, live: true, model: "gpt-6.1-sol")
+        let modelWithoutEffort = try item()
+        let modelName = ModelDisplay.name("gpt-6.1-sol", provider: .codex)
+        XCTAssertEqual(modelWithoutEffort.status, L10n.text("activity.failed"))
+        XCTAssertEqual(modelWithoutEffort.columns, [.status, .model(modelName, effort: nil),
+            .time(L10n.text("island_alert.time.hours_minutes", 1, 5))])
+        let waiting = try item(kind: .waitingForInput)
+        XCTAssertEqual(waiting.status, request.kind.label)
+        XCTAssertEqual(waiting.columns, [.status, .model(modelName, effort: nil),
+            .time(L10n.text("island_alert.time.hours_minutes", 1, 5))], "A waiting task shows its turn so far, with no button")
+    }
+
+    func testCameraSnapshotsWeightedSettledSpeedAcrossInboxUpdates() throws {
+        let now = Date(), start = now.addingTimeInterval(-192)
+        var task = request(1).activity
+        task.applyObservedTurn(.finished, id: "turn", started: start, at: now, live: true,
+            model: "gpt-6.1-sol", effort: "high")
+        var inbox = CompletionInbox()
+        inbox.observe([task], at: now, retention: 60)
+        func update(_ id: String, _ tokens: Int, _ begin: Double, _ end: Double, _ source: ResponsePerformance.Source) throws -> SessionPerformanceUpdate {
+            let response = try XCTUnwrap(ResponsePerformance(responseID: id, turnID: "turn", outputTokens: tokens,
+                startedAt: start.addingTimeInterval(begin), completedAt: start.addingTimeInterval(end), source: source))
+            return try XCTUnwrap(SessionPerformanceUpdate(id: task.id, turnID: "turn", response: response,
+                firstTokenLatency: nil, firstTokenReportedAt: nil))
+        }
+        let estimated = try update("first", 500, 0, 10, .observedRequest)
+        let exact = try update("first", 600, 0, 10, .requestUsage)
+        let last = try update("second", 200, 20, 25, .requestUsage)
+        for update in [estimated, last, exact, last] { update.apply(to: &task) }
+        inbox.updatePerformance([try XCTUnwrap(SessionPerformanceUpdate(task))])
+        let notice = IslandNotice(id: "done", kind: .completed, title: "", detail: "", taskActivityID: task.id)
+        func item() throws -> IslandAlert.Item {
+            let rows = inbox.activities.map { ActivityTaskRowPresentation(activity: $0, unread: true, at: now) }
+            return try XCTUnwrap(IslandAlert.Item(notice: notice, rows: rows, requests: []))
+        }
+        let snapshot = try item()
+        let modelName = ModelDisplay.name("gpt-6.1-sol", provider: .codex)
+        XCTAssertEqual(snapshot.columns, [.status, .model(modelName, effort: ModelDisplay.effortLabel("high")),
+            .speed("53.3"), .time(L10n.text("island_alert.time.minutes_seconds", 3, 12))])
+        XCTAssertEqual(snapshot.activity.responsePerformance?.tokensPerSecond, 40)
+        inbox.updatePerformance([try update("third", 800, 30, 35, .requestUsage)])
+        XCTAssertTrue(try item().columns.contains(.speed("80.0")))
+        XCTAssertTrue(snapshot.columns.contains(.speed("53.3")))
+    }
+
+    func testCameraFallsBackToTheTaskRowSpeedWhenTheTurnHasNoSettledResponses() throws {
+        let now = Date(), start = now.addingTimeInterval(-60)
+        var task = request(1).activity
+        task.applyObservedTurn(.finished, id: "old", started: start, at: now, live: true)
+        let response = ResponsePerformance(responseID: "old-response", turnID: "old", outputTokens: 100,
+            startedAt: start, completedAt: start.addingTimeInterval(5), source: .requestUsage)
+        SessionPerformanceUpdate(id: task.id, turnID: "old", response: response,
+            firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &task)
+        task.applyObservedTurn(.finished, id: "new", started: start.addingTimeInterval(12), at: now, live: true)
+        let notice = IslandNotice(id: "done", kind: .completed, title: "", detail: "", taskActivityID: task.id)
+        let row = ActivityTaskRowPresentation(activity: task, unread: true, at: now)
+        XCTAssertEqual(row.rateText, "20.0")
+        XCTAssertEqual(task.settledResponses, [])
+        let item = try XCTUnwrap(IslandAlert.Item(notice: notice, rows: [row], requests: []))
+        XCTAssertEqual(item.columns, [.status, .speed("20.0"), .time(L10n.text("island_alert.time.seconds", 48))])
+    }
+
+    func testCameraSummaryOrdersGroupsAndExcludesOwnReadAndChildTasks() throws {
+        let now = Date()
+        func row(_ number: Int, _ state: SessionActivity.ObservedTurnState, unread: Bool = true,
+                 parent: String? = nil, attention: PendingAttentionRequest.Kind? = nil) -> ActivityTaskRowPresentation {
+            var task = request(number).activity
+            task.updateParent(parent)
+            task.applyObservedTurn(state, id: "turn", started: now.addingTimeInterval(-10), at: now, live: unread)
+            return ActivityTaskRowPresentation(activity: task, attention: attention, unread: unread, at: now)
+        }
+        let own = row(1, .finished)
+        let waiting = row(2, .waiting(.approval))
+        let failed = row(3, .interrupted(failed: true))
+        let interrupted = row(4, .interrupted(failed: false))
+        let finished = row(5, .finished)
+        let read = row(6, .finished, unread: false)
+        let child = row(7, .finished, parent: request(5).threadID)
+        let pending = row(8, .working(.tool))
+        let runningParent = row(9, .working(.tool), attention: .approval)
+        let waitingChild = row(10, .waiting(.approval), parent: request(9).threadID)
+        let handled = row(11, .working(.tool))
+        let rows = [finished, child, read, own, failed, interrupted, waiting, pending, runningParent, waitingChild, handled]
+        let groups = IslandAlert.summary(rows: rows, requests: [request(2), request(8), request(10), request(12)], excluding: own.activity.id)
+        XCTAssertEqual(groups, [.init(kind: .waiting, count: 2), .init(kind: .interrupted, count: 2), .init(kind: .completed, count: 1)])
+        XCTAssertEqual(groups[1].text, L10n.text("island_alert.summary.interrupted", 2))
+        XCTAssertEqual(IslandAlert.summary(rows: [failed], requests: [], excluding: own.activity.id).first?.text,
+                       L10n.text("island_alert.summary.failed", 1))
+    }
+
+    func testCameraShowsNewestArrivalAndUpdatesSummaryWithoutAnnouncingAgain() async throws {
+        defer { removeTestDefaults(defaultsName) }
+        let model = model()
+        model.close()
+        model.screenNotchSize = CGSize(width: 186, height: 32)
+        var announcements: [String] = []
+        model.onAlertAnnouncement = { announcements.append($0) }
+        let older = request(1, kind: .input, detectedAt: model.now.addingTimeInterval(-1))
+        let newest = request(2, kind: .decision, detectedAt: model.now)
+        model.observeAttentionRequests([newest, older])
+        let alert = try XCTUnwrap(model.alert)
+        XCTAssertEqual(alert.latest.activity.id, newest.activity.id)
+        XCTAssertEqual(alert.summary, [.init(kind: .waiting, count: 1)])
+        XCTAssertEqual(announcements, [alert.announcement(camera: true)])
+        XCTAssertTrue(announcements[0].contains(alert.latest.name))
+        XCTAssertTrue(announcements[0].contains(AgentProvider.codex.displayName))
+        XCTAssertTrue(announcements[0].contains(alert.summary[0].text))
+        XCTAssertFalse(announcements[0].contains(older.sourceName!))
+        model.observeAttentionRequests([newest])
+        XCTAssertEqual(model.alert?.id, alert.id)
+        XCTAssertEqual(model.alert?.summary, [])
+        XCTAssertEqual(announcements.count, 1)
+        await model.shutdown()
+    }
+
     func testStatusMarkDrawsItselfOnceAndStays() async throws {
         defer { removeTestDefaults(defaultsName) }
         let model = model()
@@ -284,6 +413,10 @@ final class IslandAlertTests: XCTestCase {
             let alert = try XCTUnwrap(model.alert)
             XCTAssertEqual(alert.items.count, 1)
             XCTAssertEqual(alert.latest.kind, kind)
+            XCTAssertNotNil(alert.latest.activity.modelName)
+            XCTAssertNotNil(alert.latest.activity.reasoningEffort)
+            XCTAssertNotNil(alert.latest.activity.turnStartedAt)
+            XCTAssertEqual(alert.latest.activity.settledResponses.count, 2)
             XCTAssertTrue(model.visibleActivities.contains { $0.id == alert.latest.activity.id })
             model.dismissAlert()
             XCTAssertEqual(model.showsHiddenIsland, kind != .waiting)
@@ -296,6 +429,7 @@ final class IslandAlertTests: XCTestCase {
         XCTAssertNil(DemoAlert(arguments: ["--demo-alert"]))
         XCTAssertNil(DemoAlert(arguments: ["--demo-alert", "unexpected"]))
         let model = model(arguments: ["--demo", "--demo-alert", "many", "--demo-alert-hold"])
+        model.screenNotchSize = CGSize(width: 186, height: 32)
         XCTAssertFalse(model.expanded)
         model.start()
         try await TestWait.until { model.alert != nil }
@@ -303,6 +437,9 @@ final class IslandAlertTests: XCTestCase {
         XCTAssertEqual(alert.items.count, 3)
         XCTAssertTrue(alert.items.allSatisfy { $0.kind == .completed && $0.activity.phase == .completed })
         XCTAssertEqual(alert.title, L10n.text("island_alert.count.completed", 3))
+        XCTAssertEqual(alert.latest.name, L10n.text("demo.review_notes"))
+        XCTAssertEqual(alert.summary, [.init(kind: .waiting, count: 1), .init(kind: .completed, count: 2)])
+        XCTAssertTrue(alert.latest.columns.contains(.speed("76.8")))
         model.alertLanded()
         XCTAssertNil(model.alertDeadline)
         model.hover(true)

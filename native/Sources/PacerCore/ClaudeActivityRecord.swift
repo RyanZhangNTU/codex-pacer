@@ -695,7 +695,11 @@ struct ClaudeActivityState: Sendable {
             let ttft = (record["ttftMs"] as? Double).flatMap { $0.isFinite && $0 >= 0 && $0 / 1000 <= sample.duration ? $0 / 1000 : nil }
             let update = SessionPerformanceUpdate(id: key, turnID: turn, response: sample, firstTokenLatency: ttft,
                 firstTokenReportedAt: ttft.map { Date(timeIntervalSince1970: spanStart).addingTimeInterval($0) })
-            if let update { update.apply(to: &value); sessions[key] = value; metrics[key] = update; lastExactSample = now; status.exactRequestSpans = true }
+            if let update {
+                update.apply(to: &value); sessions[key] = value
+                metrics[key] = SessionPerformanceUpdate(value)
+                lastExactSample = now; status.exactRequestSpans = true
+            }
             if observedMeters[key]?.turnID == turn { observedMeters[key]?.authoritative(responseID) }
             return
         }

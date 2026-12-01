@@ -1463,7 +1463,7 @@ final class IslandModel: ObservableObject {
         if moving { cancelHover() } else {
             moveEndedAt = Date()
             if let alert {
-                onAlertAnnouncement?(alert.announcement)
+                onAlertAnnouncement?(alert.announcement(camera: screenNotchSize.height > 0))
                 if islandPointerInside { trackAlertPointer(true) }
             }
         }
@@ -2405,6 +2405,7 @@ final class IslandModel: ObservableObject {
                 scope: self.navigationScope(for: activity), now: self.navigationClock(), errorDuration: self.navigationErrorDuration, requests: self.pendingInputRequests), result.accepted else { return }
             self.completionInbox = inbox
             if !result.removed.isEmpty { self.activities = values }
+            self.refreshAlertSummary()
             if result.failure != nil { self.publishNavigationFailure() }
             self.onLayoutChange?(); self.onStatusChange?()
         }
@@ -3021,6 +3022,7 @@ final class IslandModel: ObservableObject {
         else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
         if popups { presentTaskAlerts(update.notices) }
+        refreshAlertSummary()
     }
     func observeAttentionRequests(_ requests: [PendingAttentionRequest]) {
         let notices = activityState.observeAttentionRequests(requests, visibility: activityVisibility)
@@ -3516,7 +3518,7 @@ final class IslandModel: ObservableObject {
         var notices: [IslandNotice] = []
         var ended: [SessionActivity] = []
         let affected = sample == .many ? tasks : Array(tasks.prefix(1))
-        for var task in affected {
+        for (index, var task) in affected.enumerated() {
             guard let thread = task.threadID, let turn = task.turnID else { continue }
             if sample == .approval {
                 let request = PendingAttentionRequest(id: "demo-alert", threadID: thread, sourceHostID: task.sourceHostID,
@@ -3525,11 +3527,17 @@ final class IslandModel: ObservableObject {
                 notices += policy.requestNotices([request])
             } else {
                 task.applyRuntime(["method": "turn/completed", "threadId": thread, "turnId": turn,
-                    "status": sample == .interrupted ? "interrupted" : "completed", "at": now.timeIntervalSince1970])
+                    "status": sample == .interrupted ? "interrupted" : "completed",
+                    "at": now.addingTimeInterval(Double(index + 1 - affected.count)).timeIntervalSince1970])
                 ended.append(task)
             }
             demoActivities.removeAll { $0.id == task.id }
             demoActivities.append(task)
+        }
+        if sample == .many, screenNotchSize.height > 0 {
+            let waiting = PendingAttentionRequest(id: "demo-alert-other", threadID: "00000000-0000-4000-8000-000000000010",
+                sourceHostID: nil, sourceName: L10n.text("attention.approval"), kind: .approval, detectedAt: now)
+            demoRequests.append(waiting)
         }
         completionInbox.observe(demoActivities, at: now, retention: completedRetention)
         applyDemoSnapshot()

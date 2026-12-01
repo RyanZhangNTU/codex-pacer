@@ -8,6 +8,7 @@ final class IslandPresentation: ObservableObject {
     @Published var sample = IslandTransition.Sample.resting(at: .zero, expanded: false, hasBlackHeader: false)
     /// Keep the outgoing content through the last retract frame.
     @Published var alert: IslandAlert?
+    @Published var alertCameraCenter: CGFloat = 0
     @Published var canvas = CGSize(width: IslandWidth.expandedRange.lowerBound, height: 510)
 
     var expansion: Double { min(1, max(0, sample.expansion)) }

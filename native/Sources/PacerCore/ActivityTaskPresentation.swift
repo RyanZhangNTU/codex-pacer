@@ -370,7 +370,8 @@ public struct ActivityTaskRowPresentation: Sendable {
         public let label: String
         public let value: String
     }
-    public var rateText: String? { rate.map { String(format: "%.1f", $0.value) } }
+    public var rateText: String? { rate.map { Self.rateText($0.value) } }
+    package static func rateText(_ rate: Double) -> String { String(format: "%.1f", rate) }
     public var subagentText: String { String(subagents) }
     public init(activity: SessionActivity, group: ActivityTaskGroup? = nil, attention: PendingAttentionRequest.Kind? = nil,
                 unread: Bool, options: TaskPresentationOptions = .init(), at now: Date) {
