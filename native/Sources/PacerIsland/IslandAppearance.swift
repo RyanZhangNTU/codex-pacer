@@ -119,7 +119,7 @@ struct IslandSurface: ViewModifier {
             corners = IslandCorners(topLeft: top, topRight: top, bottomRight: bottom, bottomLeft: bottom)
         }
         if let motion, let alert = motion.alert {
-            let p = alert.shape, radius = camera ? IslandAlertMotion.cameraRadius(height: motion.frame.height) : 30
+            let p = alert.shape, radius = IslandAlertMotion.radius(height: motion.frame.height)
             corners.topLeft *= 1 - p
             corners.topRight *= 1 - p
             corners.bottomLeft += (radius - corners.bottomLeft) * p

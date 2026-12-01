@@ -6,12 +6,13 @@ import Foundation
 /// draws once. Retracting overlaps the outgoing and incoming content, so the
 /// shell is never shown empty.
 package struct IslandAlertMotion {
-    package static func size(camera: Bool, summary: Bool = false) -> CGSize {
-        camera ? CGSize(width: 580, height: summary ? 112 : 86) : CGSize(width: 372, height: 72)
+    /// One layout on every screen; the summary line adds a row below.
+    package static func size(summary: Bool = false) -> CGSize {
+        CGSize(width: 580, height: summary ? 112 : 86)
     }
 
-    package static func cameraRadius(height: CGFloat) -> CGFloat {
-        let base = size(camera: true).height, extended = size(camera: true, summary: true).height
+    package static func radius(height: CGFloat) -> CGFloat {
+        let base = size().height, extended = size(summary: true).height
         return 26 + 2 * unit((height - base) / (extended - base))
     }
 
@@ -69,12 +70,13 @@ package struct IslandAlertMotion {
     let reduceMotion: Bool
     private let continuingFace: Face?
 
-    init(from: IslandTransition.Sample, target: IslandTransition.Sample, rest: IslandMotion.Rest, camera: Bool, reduceMotion: Bool) {
+    init(from: IslandTransition.Sample, target: IslandTransition.Sample, rest: IslandMotion.Rest, reduceMotion: Bool) {
         self.from = from
         self.target = target
         self.rest = rest
         self.reduceMotion = reduceMotion
-        continuingFace = camera && rest == .alert ? from.alert : nil
+        // A replacement or a summary resize continues the face already shown.
+        continuingFace = rest == .alert ? from.alert : nil
     }
 
     /// Height is softer than width, so the shell drops in as it widens and

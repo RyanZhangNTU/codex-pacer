@@ -265,7 +265,7 @@ final class PanelController: NSObject {
         switch rest {
         case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
         case .alert:
-            let size = IslandAlertMotion.size(camera: isCamera, summary: model.alert?.summary.isEmpty == false)
+            let size = IslandAlertMotion.size(summary: model.alert?.summary.isEmpty == false)
             let center = camera.isEmpty ? screen.frame.midX : camera.midX
             frame = CGRect(x: center - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
         case .bar: frame = bar

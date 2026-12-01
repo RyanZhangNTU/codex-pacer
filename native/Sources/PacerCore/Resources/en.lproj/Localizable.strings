@@ -1937,12 +1937,7 @@
 
 "island_alert.completed" = "Done";
 "island_alert.interrupted" = "Interrupted";
-"island_alert.waiting" = "Waiting";
 "island_alert.duration" = "Took %@";
-"island_alert.count.completed" = "%ld tasks completed";
-"island_alert.count.interrupted" = "%ld tasks interrupted";
-"island_alert.count.waiting" = "%ld tasks need you";
-"island_alert.count.mixed" = "%ld task updates";
 "island_alert.time.seconds" = "%lds";
 "island_alert.time.minutes" = "%ldm";
 "island_alert.time.minutes_seconds" = "%ldm %lds";

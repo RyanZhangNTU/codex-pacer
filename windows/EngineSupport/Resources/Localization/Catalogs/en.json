@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "deda5ae55a81e7c8182aa0bde1b9755004eb7bf6d9ce3c0163566eab4c3aab3e",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "55669bf118fa7a3c632f29e4eceb618eeaf94914e54dde1aa8b836ceeb4f26c4",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -953,10 +953,6 @@
     "island.collapse": "Collapse island",
     "island.expand": "Expand island",
     "island_alert.completed": "Done",
-    "island_alert.count.completed": "%ld tasks completed",
-    "island_alert.count.interrupted": "%ld tasks interrupted",
-    "island_alert.count.mixed": "%ld task updates",
-    "island_alert.count.waiting": "%ld tasks need you",
     "island_alert.duration": "Took %@",
     "island_alert.interrupted": "Interrupted",
     "island_alert.summary.also": "Also",
@@ -969,7 +965,6 @@
     "island_alert.time.minutes": "%ldm",
     "island_alert.time.minutes_seconds": "%ldm %lds",
     "island_alert.time.seconds": "%lds",
-    "island_alert.waiting": "Waiting",
     "language.label": "App Language",
     "language.missing_helper": "The relaunch helper is missing.",
     "language.restart_failed": "Codex Pacer couldn\u2019t restart automatically. Quit and open it again.\n%1$@",
