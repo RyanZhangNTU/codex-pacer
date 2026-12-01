@@ -20,13 +20,185 @@ final class IslandMoveTests: XCTestCase {
         return (model, defaults, name, directory)
     }
 
-    /// The panel reads the display mode from the standard defaults; float it
-    /// for one test without writing a preference.
-    private func floatTheStandardIsland() -> () -> Void {
-        let registered = UserDefaults.standard.volatileDomain(forName: UserDefaults.registrationDomain)
-        UserDefaults.standard.setVolatileDomain(registered.merging(["islandDisplayMode": "floating"]) { $1 },
-                                                forName: UserDefaults.registrationDomain)
-        return { UserDefaults.standard.setVolatileDomain(registered, forName: UserDefaults.registrationDomain) }
+    /// AppKit can run the panel and its drag handlers in a headless test session.
+    private final class TestScreen: NSScreen {
+        override var frame: NSRect { NSRect(x: 0, y: 0, width: 1280, height: 800) }
+        override var visibleFrame: NSRect { frame }
+        override var localizedName: String { "Test display" }
+        override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
+        override var maximumFramesPerSecond: Int { 0 }
+        override var deviceDescription: [NSDeviceDescriptionKey: Any] { [:] }
+        override func isEqual(_ object: Any?) -> Bool { self === object as AnyObject? }
+        override var hash: Int { ObjectIdentifier(self).hashValue }
+    }
+
+    func testHiddenFramesAndFeedbackKeepTheTopEdgeAndCameraCenter() {
+        let bar = CGRect(x: -825, y: 240, width: 250, height: 32)
+        let camera = CGRect(x: -790, y: 245, width: 181, height: 27)
+        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: .zero, feedback: false), CGRect(x: -722, y: 267.5, width: 44, height: 4.5))
+        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: .zero, feedback: true), CGRect(x: -726, y: 266, width: 52, height: 6))
+        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: camera, feedback: false), camera)
+        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: camera, feedback: true),
+                       CGRect(x: camera.midX - 99, y: camera.maxY - 37, width: 198, height: 37))
+    }
+
+    func testPanelWindowMorphsFromHiddenToAttentionBarAndDirectlyToOpen() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        model.expandMode = .click
+        model.islandHideMode = .always
+        IslandDisplayMode.notch.save(to: defaults)
+        let screen = TestScreen()
+        let controller = PanelController(model: model, screens: { [screen] }, makeDisplayLink: { _, _, _ in nil })
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        let hidden = panel.frame
+        XCTAssertEqual(hidden.width, 44)
+        let approval = PendingAttentionRequest(id: "approval", threadID: "019a0000-0000-7000-8000-000000000001",
+                                              sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: model.now)
+        for opening in [false, true] {
+            if opening { model.barClicked() } else { model.observeAttentionRequests([approval]) }
+            controller.advanceMotion(to: CACurrentMediaTime() + 0.03)
+            let early = panel.frame
+            controller.advanceMotion(to: CACurrentMediaTime() + 2)
+            XCTAssertGreaterThan(early.width, hidden.width)
+            XCTAssertGreaterThan(early.height, hidden.height)
+            XCTAssertEqual(early.maxY, hidden.maxY)
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                XCTAssertLessThan(early.width, panel.frame.width)
+                XCTAssertLessThan(early.height, panel.frame.height)
+            }
+            if opening { model.close() } else { model.observeAttentionRequests([]) }
+            controller.advanceMotion(to: CACurrentMediaTime() + 2)
+            XCTAssertEqual(panel.frame, hidden)
+        }
+        await model.shutdown()
+    }
+
+    func testHidePreferencesAndAttentionChangeTheBarLive() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        model.isAttached = true
+        XCTAssertEqual(model.islandHideMode, .never)
+        XCTAssertFalse(model.showsHiddenIsland)
+        XCTAssertTrue(model.islandAlertPopups)
+        var layouts: [Bool] = []
+        model.onLayoutChange = { layouts.append(model.showsHiddenIsland) }
+        model.islandHideMode = .always
+        model.islandAlertPopups = false
+        XCTAssertEqual(defaults.string(forKey: "islandHideMode"), "always")
+        let reopened = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        XCTAssertEqual(reopened.islandHideMode, .always)
+        XCTAssertFalse(reopened.islandAlertPopups)
+        await reopened.shutdown()
+        XCTAssertEqual(layouts, [true])
+        let reply = PendingAttentionRequest(id: "reply", threadID: "019a0000-0000-7000-8000-000000000001", sourceHostID: nil, sourceName: nil,
+                                            kind: .input, detectedAt: model.now)
+        let approval = PendingAttentionRequest(id: "approval", threadID: "019a0000-0000-7000-8000-000000000002", sourceHostID: nil, sourceName: nil,
+                                               kind: .approval, detectedAt: model.now)
+        model.observeAttentionRequests([reply, approval])
+        for mode in IslandHideMode.allCases {
+            model.islandHideMode = mode
+            XCTAssertFalse(model.showsHiddenIsland, "Attention wins in \(mode) mode")
+        }
+        model.observeAttentionRequests([approval])
+        XCTAssertFalse(model.showsHiddenIsland)
+        model.observeAttentionRequests([])
+        XCTAssertEqual(layouts, [true, false, true])
+        // A provider can report a waiting phase without a separate request.
+        var waiting = reply.activity
+        waiting.applyObservedTurn(.waiting(.input), id: "turn", started: model.now, at: model.now, live: true)
+        model.applyActivityUpdate(.init(activities: [waiting], requests: [], notices: [], latestFirstOutputLatency: nil))
+        XCTAssertFalse(model.showsHiddenIsland)
+        let beforeSwap = layouts.count
+        model.applyActivityUpdate(.init(activities: [], requests: [approval], notices: [], latestFirstOutputLatency: nil))
+        XCTAssertEqual(layouts.count, beforeSwap, "Swapping attention sources keeps the full bar in place")
+        model.applyActivityUpdate(.init(activities: [], requests: [], notices: [], latestFirstOutputLatency: nil))
+        XCTAssertTrue(model.showsHiddenIsland)
+        model.islandHideMode = .never
+        XCTAssertEqual(layouts.last, false)
+        XCTAssertEqual(defaults.string(forKey: "islandHideMode"), "never")
+        defaults.set("future", forKey: "islandHideMode")
+        XCTAssertEqual(IslandHideMode.load(from: defaults), .never)
+        model.onLayoutChange = nil
+        await model.shutdown()
+    }
+
+    func testIdleKeepsRunningTasksAndUnreadResultsUntilReadOrExpired() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        model.isAttached = true
+        model.islandHideMode = .idle
+        XCTAssertTrue(model.showsHiddenIsland)
+        model.activities = [DemoScenario.claudeTask(stage: .thinking, at: model.now)]
+        XCTAssertFalse(model.showsHiddenIsland)
+        model.islandHideMode = .always
+        XCTAssertTrue(model.showsHiddenIsland)
+        model.isAttached = false
+        XCTAssertFalse(model.showsHiddenIsland)
+        model.islandHideMode = .idle
+        model.activities = []
+        XCTAssertFalse(model.showsHiddenIsland)
+        model.isAttached = true
+        let ended = DemoScenario.claudeTask(stage: .completed, at: model.now)
+        model.completionInbox.observe([ended], at: model.now, retention: model.completedRetention)
+        model.activities = [ended]
+        XCTAssertTrue(model.isUnreadCompletion(ended))
+        XCTAssertFalse(model.showsHiddenIsland)
+        model.markAllRead()
+        XCTAssertTrue(model.showsHiddenIsland)
+
+        defaults.set(5, forKey: "completedRetentionMinutes")
+        let expiring = DemoScenario.tasks(stage: .completed, at: Date().addingTimeInterval(-299)).first!
+        model.completionInbox.observe([expiring], at: model.now, retention: model.completedRetention)
+        model.activities = [expiring]
+        XCTAssertFalse(model.showsHiddenIsland)
+        let hidAtExpiry = try await TestWait.until { model.showsHiddenIsland }
+        XCTAssertTrue(hidAtExpiry)
+        XCTAssertFalse(model.isUnreadCompletion(expiring))
+        await model.shutdown()
+    }
+
+    func testHiddenHoverFeedbackCancelsOnExitAndClickModePins() async throws {
+        let (model, _, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.close()
+        model.isAttached = true
+        model.islandHideMode = .always
+        model.hover(true)
+        XCTAssertFalse(model.expanded)
+        XCTAssertTrue(model.hiddenHoverFeedback)
+        model.hover(false)
+        XCTAssertFalse(model.hiddenHoverFeedback)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(model.showsHiddenIsland, "A quick pass never opens the panel")
+        model.hover(true)
+        model.expandMode = .click
+        XCTAssertFalse(model.hiddenHoverFeedback)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(model.expanded)
+        model.expandMode = .hover
+        let entered = ContinuousClock.now
+        model.hover(true)
+        try await TestWait.until { model.expanded }
+        XCTAssertGreaterThanOrEqual(entered.duration(to: .now), .milliseconds(400))
+        XCTAssertTrue(model.expanded)
+        XCTAssertFalse(model.showsHiddenIsland)
+        XCTAssertFalse(model.pinned)
+        XCTAssertFalse(model.hiddenHoverFeedback)
+        model.close()
+        model.expandMode = .click
+        model.hover(true)
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertTrue(model.showsHiddenIsland)
+        model.barClicked()
+        XCTAssertTrue(model.pinned && model.expanded)
+        model.barClicked()
+        XCTAssertTrue(model.showsHiddenIsland)
+        await model.shutdown()
     }
 
     func testAMoveHoldsHoverAndTheClickThatEndsItDoesNotPin() async throws {
@@ -163,9 +335,9 @@ final class IslandMoveTests: XCTestCase {
     func testADragIsCancelledOnlyWhenItsMouseUpStaysLost() async throws {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
-        let restore = floatTheStandardIsland()
-        defer { restore() }
-        let controller = PanelController(model: model)
+        IslandDisplayMode.floating.save(to: defaults)
+        let screens = NSScreen.screens.isEmpty ? [TestScreen()] : NSScreen.screens
+        let controller = PanelController(model: model, screens: { screens }, makeDisplayLink: { _, _, _ in nil })
         defer { controller.stop() }
         // No button is held here, as just after a release whose mouse-up is still queued.
         model.onBeginMove?(CGPoint(x: 0.5, y: 0.5))
@@ -175,6 +347,17 @@ final class IslandMoveTests: XCTestCase {
         try await TestWait.until { !model.islandMoving }
         XCTAssertFalse(model.islandMoving, "A mouse-up that never arrives ends the move")
         XCTAssertNil(IslandPlacement.load(from: defaults), "and nothing is saved")
+        // A saved hide preference leaves the draggable bar at full size.
+        model.close()
+        model.islandHideMode = .always
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        XCTAssertGreaterThan(panel.frame.height, 6)
+        model.onBeginMove?(CGPoint(x: 0.75, y: 0.5))
+        XCTAssertTrue(model.islandMoving)
+        model.onEndMoveGesture?()
+        XCTAssertFalse(model.islandMoving)
+        XCTAssertNotNil(IslandPlacement.load(from: defaults))
+        XCTAssertFalse(model.showsHiddenIsland)
         await model.shutdown()
     }
 }

@@ -211,9 +211,9 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         var saved: ExpandedPanelLayout?
         var selection: ExpandedPanelSelection?
         func pane(_ providers: [AgentProvider], options: ExpandedPanelOptions = .init()) -> SettingsExpandedPanelPane {
-            SettingsExpandedPanelPane(expandMode: .constant(.hover), savedLayout: Binding(get: { saved }, set: { saved = $0 }), options: .constant(options),
+            SettingsExpandedPanelPane(savedLayout: Binding(get: { saved }, set: { saved = $0 }), options: .constant(options),
                 selection: Binding(get: { selection }, set: { selection = $0 }), quotaStyle: .constant(.split),
-                retention: .constant(30), showsAppButtons: .constant(true), providers: providers, deepseekDetailed: true,
+                showsAppButtons: .constant(true), providers: providers, deepseekDetailed: true,
                 openGeneral: {}, openDeepSeek: {})
         }
         let none = pane([])
@@ -253,9 +253,19 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         XCTAssertEqual(pane([.codex]).selected, .actions)
     }
 
-    func testExpandedPanelPageSitsAfterTheCollapsedBar() {
-        XCTAssertEqual(SettingsPane.groups(services: [])[2], [.appearance, .collapsedBar, .expandedPanel, .notifications, .general])
+    func testShowExpandPaneSectionsAndSidebarOrder() {
+        XCTAssertEqual(ShowExpandSection.allCases, [.position, .visibility, .opening, .alerts])
+        XCTAssertEqual(ShowExpandSection.allCases.map(\.rows), [
+            [.position, .reset, .display, .memory], [.hide, .fullscreen], [.expand], [.popups, .retention]
+        ])
+        XCTAssertEqual(SettingsPane.groups(services: [])[2], [.appearance, .showExpand, .collapsedBar, .expandedPanel, .notifications, .general])
         XCTAssertEqual(SettingsPane(stored: "expandedPanel"), .expandedPanel)
-        XCTAssertFalse(SettingsPane.expandedPanel.searchTerms.isEmpty)
+        XCTAssertEqual(SettingsPane(stored: "appearance"), .appearance)
+        XCTAssertEqual(SettingsPane(stored: "showExpand"), .showExpand)
+        for key in ["appearance.position", "settings.notch", "appearance.free_move", "appearance.position_reset",
+                    "settings.display_picker", "appearance.position_per_display", "settings.fullscreen", "main.panel.expand",
+                    "main.panel.expand.click", "show_expand.hide", "show_expand.popups", "reminders.retention"] {
+            XCTAssertTrue(SettingsPane.showExpand.searchTerms.contains(L10n.text(key)), key)
+        }
     }
 }

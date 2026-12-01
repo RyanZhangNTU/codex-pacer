@@ -191,6 +191,7 @@ struct SettingsView: View {
             providerHeader(provider)
         } else {
             switch pane {
+            case .showExpand: PageHeader(title: pane.title, subtitle: L10n.text("show_expand.subtitle"))
             case .remote: PageHeader(title: pane.title, subtitle: SettingsConnectionsPane.summaryText(model))
             case .notifications: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.notifications"))
             case .collaboration: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.collaboration"))
@@ -324,16 +325,18 @@ struct SettingsView: View {
                 CardToggle(title: L10n.text("settings.hide_projects"), info: L10n.text("settings.hide_projects_help"), isOn: $hideProjects)
             }
         case .appearance:
-            SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: $displayMode, position: $position,
-                displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay)
+            SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: displayMode)
+        case .showExpand:
+            SettingsShowExpandPane(model: model, displayMode: $displayMode, position: $position,
+                displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay, retention: $completedRetention)
         case .collapsedBar:
             SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection, singleTask: $singleTask,
                 metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID, quotaRings: $quotaRings,
                 options: $componentOptions, deepseekBudgets: $deepseekBudgets,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
         case .expandedPanel:
-            SettingsExpandedPanelPane(expandMode: $model.expandMode, savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
-                quotaStyle: $quotaStyle, retention: $completedRetention, showsAppButtons: $showsAppButtons,
+            SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
+                quotaStyle: $quotaStyle, showsAppButtons: $showsAppButtons,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) },
                 deepseekDetailed: DeepSeekPanelStyle.load() == .detailed,
                 openGeneral: { pane = .general }, openDeepSeek: { pane = .deepseek },
@@ -342,7 +345,7 @@ struct SettingsView: View {
             SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: $compactLayout,
                 lowBalance: $deepseekLowBalance, spikeLimit: $deepseekSpikeLimit,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openDeepSeek: { pane = .deepseek },
-                credits: creditBinding, openTaskList: { panelSelection = .block(.tasks); pane = .expandedPanel })
+                credits: creditBinding, openShowExpand: { pane = .showExpand })
         case .codex, .claude, .deepseek:
             if let provider = pane.provider { providerPane(provider) }
         case .remote:

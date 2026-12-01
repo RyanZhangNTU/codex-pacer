@@ -168,7 +168,7 @@ struct WhatsNewItemRow: View {
                         if detailInInfo { InfoButton(title: title, isOn: $showsInfo) }
                     }
                     if showsDetail {
-                        Text(warning ?? L10n.text(item.detailKey)).font(.system(size: large ? 12.5 : 11.5)).lineSpacing(large ? 1.5 : 0)
+                        Text(warning ?? L10n.text(item.settingsDetailKey)).font(.system(size: large ? 12.5 : 11.5)).lineSpacing(large ? 1.5 : 0)
                             .foregroundStyle(warning == nil ? Color.secondary : MainPalette.attention)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -178,7 +178,7 @@ struct WhatsNewItemRow: View {
                 control.padding(.top, large && showsDetail ? 9 : 0)
             }
             if detailInInfo, showsInfo {
-                InfoBox(text: L10n.text(item.detailKey)).padding(.leading, symbolSize + spacing)
+                InfoBox(text: L10n.text(item.settingsDetailKey)).padding(.leading, symbolSize + spacing)
             }
         }
     }
@@ -194,7 +194,7 @@ struct WhatsNewItemRow: View {
         case .showAppButtons:
             Toggle(L10n.text(item.titleKey), isOn: $showsAppButtons).labelsHidden().toggleStyle(.switch)
         case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration:
-            item.control?.settingsPane.map(pageLink)
+            item.settingsPane.map(pageLink)
         case .codexHooksSetup, nil:
             EmptyView()
         }
@@ -215,6 +215,16 @@ struct WhatsNewItemRow: View {
             .fixedSize()
             .accessibilityLabel(L10n.text("whats_new.open_settings_label", L10n.text(item.titleKey)))
         }
+    }
+}
+
+extension WhatsNew.Item {
+    var settingsPane: SettingsPane? {
+        titleKey == "whats_new.click_to_open" ? .showExpand : control?.settingsPane
+    }
+
+    var settingsDetailKey: String {
+        titleKey == "whats_new.click_to_open" ? "whats_new.click_to_open_show_expand" : detailKey
     }
 }
 

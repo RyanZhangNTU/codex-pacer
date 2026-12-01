@@ -80,11 +80,11 @@ struct SettingsHelpPane: View {
             Image(systemName: StatusSymbols.freshness).font(.system(size: 11, weight: .semibold))
         }
         row("help.customize", symbol: "slider.horizontal.3")
-        row("help.move") { MoveSample() }
+        row("help.move", detail: "help.move.show_expand") { MoveSample() }
     }
 
     @ViewBuilder private var expandedRows: some View {
-        row("help.hover", symbol: "cursorarrow.rays")
+        row("help.hover", detail: "help.hover.show_expand", symbol: "cursorarrow.rays")
         row("help.open", symbol: "arrow.up.forward.app")
         row("help.app_buttons") {
             // Three stand for all, so the swatch never crowds as modules are added.
@@ -258,8 +258,8 @@ struct SettingsHelpPane: View {
         }
     }
 
-    private func row(_ key: String, symbol: String, tint: Color = PacerPalette.primary) -> some View {
-        row(key) { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint) }
+    private func row(_ key: String, detail: String? = nil, symbol: String, tint: Color = PacerPalette.primary) -> some View {
+        row(key, detail: detail) { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint) }
     }
 
     /// `detail` replaces the entry's own explanation when one applies.

@@ -44,12 +44,12 @@ final class MainWindowPreferenceTests: XCTestCase {
     }
 
     func testHighlightLinksOpenThePageTheyIntroduce() {
-        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.control?.settingsPane.map { (item.titleKey, $0) } }
+        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsPane.map { (item.titleKey, $0) } }
         XCTAssertEqual(links.map(\.0), ["whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
                                         "whats_new.return_top_center", "whats_new.module_library",
                                         "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look"])
-        XCTAssertEqual(links.map(\.1), [.expandedPanel, .modules, .expandedPanel, .collaboration, .expandedPanel, .modules, .expandedPanel, .collapsedBar, .appearance],
-                       "4.9.0 opens Expanded Panel for context usage; 4.8.0 opens the Module Library for Antigravity and Expanded Panel for click to open; 4.7.0 opens Collaboration, where its guide waits")
+        XCTAssertEqual(links.map(\.1), [.expandedPanel, .modules, .showExpand, .collaboration, .expandedPanel, .modules, .expandedPanel, .collapsedBar, .appearance],
+                       "4.9.0 opens Expanded Panel for context usage; 4.8.0 opens the Module Library for Antigravity and Show & Expand for click to open; 4.7.0 opens Collaboration, where its guide waits")
         for control: WhatsNew.Item.Control in [.openAtLogin, .showEmbeddedSessions, .showAppButtons] {
             XCTAssertNil(control.settingsPane, "A switch stays in place")
         }

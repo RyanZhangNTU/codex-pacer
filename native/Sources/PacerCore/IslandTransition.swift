@@ -13,18 +13,40 @@ public struct IslandTransition {
 
         public var frame: CGRect { geometry.frame }
         public var expansion: Double { geometry.expansion }
-        public var content: Double { geometry.content }
+        // Reduce Motion fades the content independently of the instantaneous resize.
+        private var fadedContent: Double?
+        private var fadedHeader: Double?
+        public var content: Double { fadedContent ?? geometry.content }
+        public var header: Double { fadedHeader ?? min(1, max(0, 1 - geometry.hidden)) }
+        public var handleOpacity: Double { min(1, max(0, 1 - (1 - geometry.hidden) / 0.30)) }
+
+        fileprivate init(geometry: IslandMotion.Sample, blackOpacity: Double, finished: Bool,
+                         content: Double? = nil, header: Double? = nil) {
+            self.geometry = geometry
+            self.blackOpacity = blackOpacity
+            self.finished = finished
+            fadedContent = content
+            fadedHeader = header
+        }
 
         public static func resting(at frame: CGRect, expanded: Bool, hasBlackHeader: Bool) -> Self {
-            Self(geometry: .resting(at: frame, expanded: expanded),
-                 blackOpacity: hasBlackHeader && !expanded ? 1 : 0, finished: true)
+            resting(at: frame, rest: expanded ? .panel : .bar, hasBlackHeader: hasBlackHeader)
+        }
+
+        public static func resting(at frame: CGRect, rest: IslandMotion.Rest, hasBlackHeader: Bool) -> Self {
+            Self(geometry: .resting(at: frame, rest: rest),
+                 blackOpacity: hasBlackHeader && rest != .panel ? 1 : 0, finished: true)
         }
     }
 
     public let target: Sample
     public let hasBlackHeader: Bool
     public var anchor: IslandGeometry.Anchor { shell.anchor }
-    private let opening: Bool
+    public let rest: IslandMotion.Rest
+    public let reduceMotion: Bool
+    private let start: TimeInterval
+    private let handleTransition: Bool
+    private let backingFade: Fade?
     private let initial: Sample
     private let shell: IslandMotion
     private let fadeOut: Fade?
@@ -32,14 +54,25 @@ public struct IslandTransition {
 
     public init(from sample: Sample, to frame: CGRect, opening: Bool, hasBlackHeader: Bool,
                 anchor: IslandGeometry.Anchor = .topCenter, start: TimeInterval) {
+        self.init(from: sample, to: frame, rest: opening ? .panel : .bar, hasBlackHeader: hasBlackHeader, anchor: anchor, start: start)
+    }
+
+    public init(from sample: Sample, to frame: CGRect, rest: IslandMotion.Rest, hasBlackHeader: Bool,
+                anchor: IslandGeometry.Anchor = .topCenter, start: TimeInterval, reduceMotion: Bool = false) {
         initial = sample
-        self.opening = opening
+        self.rest = rest
+        self.start = start
+        self.reduceMotion = reduceMotion
+        let opening = rest == .panel
         self.hasBlackHeader = hasBlackHeader
-        target = .resting(at: frame, expanded: opening, hasBlackHeader: hasBlackHeader)
-        let fadeOut = hasBlackHeader && opening && sample.blackOpacity > 0
+        target = .resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader)
+        handleTransition = rest.isHidden || sample.geometry.hidden > 0
+        backingFade = handleTransition && hasBlackHeader
+            ? Fade(from: sample.blackOpacity, to: target.blackOpacity, start: start, duration: 0.13) : nil
+        let fadeOut = !handleTransition && hasBlackHeader && opening && sample.blackOpacity > 0
             ? Fade(from: sample.blackOpacity, to: 0, start: start, duration: 0.10) : nil
         self.fadeOut = fadeOut
-        shell = IslandMotion(from: sample.geometry, to: frame, opening: opening, anchor: anchor, start: fadeOut?.end ?? start)
+        shell = IslandMotion(from: sample.geometry, to: frame, rest: rest, anchor: anchor, start: fadeOut?.end ?? start)
         // Reversing during the opening fade never moved the shell, so the
         // backing can fade straight back in from its current opacity.
         if hasBlackHeader && !opening && Self.isVisuallyClosed(sample.geometry, at: frame, anchor: anchor) {
@@ -48,11 +81,22 @@ public struct IslandTransition {
     }
 
     public mutating func sample(at time: TimeInterval) -> Sample {
+        if reduceMotion {
+            let t = min(1, max(0, (time - start) / 0.15))
+            guard t < 1, initial.header != target.header || initial.content != target.content else { return target }
+            return Sample(geometry: target.geometry, blackOpacity: target.blackOpacity, finished: false,
+                          content: initial.content + (target.content - initial.content) * t,
+                          header: initial.header + (target.header - initial.header) * t)
+        }
         if let fadeOut, time < fadeOut.end {
             return Sample(geometry: initial.geometry, blackOpacity: fadeOut.value(at: time), finished: false)
         }
         let geometry = shell.sample(at: time)
-        guard hasBlackHeader && !opening else {
+        if handleTransition {
+            return Sample(geometry: geometry, blackOpacity: backingFade?.value(at: time) ?? 0,
+                          finished: geometry.finished && time >= (backingFade?.end ?? start))
+        }
+        guard hasBlackHeader && rest != .panel else {
             return Sample(geometry: geometry, blackOpacity: 0, finished: geometry.finished)
         }
         if fadeIn == nil, Self.isVisuallyClosed(geometry, at: target.frame, anchor: anchor) {

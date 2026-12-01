@@ -14,11 +14,14 @@ final class PanelController: NSObject {
     private let panel: IslandPanel
     private let presentation: IslandPresentation
     private let hosting: NSHostingView<IslandView>
+    private let screens: () -> [NSScreen]
+    private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var displayLink: CADisplayLink?
     private var motion: IslandTransition?
     private var motionRevision = 0
+    private var displayKey: String?
     /// The point the current frame keeps fixed; set before each frame is applied.
     private var anchor = IslandGeometry.Anchor.topCenter
     /// The collapsed bar's two shapes from the last layout, for Free Move.
@@ -38,8 +41,11 @@ final class PanelController: NSObject {
     private var decoration: IslandDecorationPanel?
     private var lostMouseUpCheck: DispatchWorkItem?
 
-    init(model: IslandModel) {
+    init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
+         makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) }) {
         self.model = model
+        self.screens = screens
+        self.makeDisplayLink = makeDisplayLink
         let presentation = IslandPresentation()
         self.presentation = presentation
         hosting = NSHostingView(rootView: IslandView(model: model, presentation: presentation))
@@ -48,7 +54,6 @@ final class PanelController: NSObject {
         panel.title = "Codex Pacer"
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.appearance = NSAppearance(named: .darkAqua)
         panel.hasShadow = true
         panel.level = .statusBar
         panel.hidesOnDeactivate = false
@@ -132,7 +137,7 @@ final class PanelController: NSObject {
     /// The chosen display, found by its UUID, or the main one when none is
     /// chosen or it is gone. A choice saved before the UUID uses its number.
     private var selectedScreen: NSScreen? {
-        let screens = NSScreen.screens
+        let screens = self.screens()
         if model.displayID != 0, let saved = model.defaults.string(forKey: DisplayIdentity.defaultsKey) {
             return screens.first { DisplayIdentity.uuid($0) == saved } ?? screens.first
         }
@@ -162,14 +167,19 @@ final class PanelController: NSObject {
         let demoNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
         syncDisplayChoice(screen)
         // Each display can keep its own place; reaching one applies it first.
-        _ = model.arrive(onDisplay: DisplayIdentity.key(screen), name: screen.localizedName,
+        let key = DisplayIdentity.key(screen)
+        _ = model.arrive(onDisplay: key, name: screen.localizedName,
             hasNotch: demoNotch || screen.safeAreaInsets.top > 0)
-        let hardwareNotchWidth: CGFloat
-        if let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
-            hardwareNotchWidth = max(0, right.minX - left.maxX)
-        } else { hardwareNotchWidth = 0 }
-        let screenNotchSize = CGSize(width: demoNotch ? 180 : hardwareNotchWidth,
-            height: demoNotch ? 36 : screen.safeAreaInsets.top)
+        let height = screen.safeAreaInsets.top
+        let camera: CGRect
+        if demoNotch {
+            camera = CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36)
+        } else if height > 0, let left = screen.auxiliaryTopLeftArea, let right = screen.auxiliaryTopRightArea {
+            camera = CGRect(x: left.maxX, y: screen.frame.maxY - height, width: max(0, right.minX - left.maxX), height: height)
+        } else {
+            camera = CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
+        }
+        let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
         let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
@@ -177,9 +187,6 @@ final class PanelController: NSObject {
         if model.isAttached != layout.attached { model.isAttached = layout.attached }
         if model.atHardwareNotch != layout.atHardwareNotch { model.atHardwareNotch = layout.atHardwareNotch }
         if model.stripWidth != layout.stripWidth { model.stripWidth = layout.stripWidth }
-        // Light glass forces the light appearance on its system material.
-        let appearance = NSAppearance(named: model.appearance.isLight ? .aqua : .darkAqua)
-        if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
         if model.notchWidth != layout.notchWidth { model.notchWidth = layout.notchWidth }
         if model.baseHeaderHeight != layout.topHeight { model.baseHeaderHeight = layout.topHeight }
         let headerHeight = layout.topHeight
@@ -230,7 +237,19 @@ final class PanelController: NSObject {
         if model.sideDock != dock { model.sideDock = dock }
         if model.opensUp != opensUp { model.opensUp = opensUp }
         if model.dockedEdge != edge { model.dockedEdge = edge }
-        let frame = islandFrame(model.expanded), expandedFrame = islandFrame(true)
+        let bar = islandFrame(false), expandedFrame = islandFrame(true)
+        let rest: IslandMotion.Rest = model.showsHiddenIsland ? (model.hiddenHoverFeedback ? .hiddenHover : .hidden)
+            : (model.expanded ? .panel : .bar)
+        let frame: CGRect
+        switch rest {
+        case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
+        case .bar: frame = bar
+        case .panel: frame = expandedFrame
+        }
+        // Keep native controls and glass in the chosen material's appearance.
+        // At rest the line tracks the app's changing system label colors.
+        let appearance = rest.isHidden ? nil : NSAppearance(named: model.appearance.isLight ? .aqua : .darkAqua)
+        if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
         if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }
         panel.collectionBehavior = model.showInFullscreen ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.canJoinAllSpaces]
         let current = presentation.sample
@@ -240,28 +259,33 @@ final class PanelController: NSObject {
         // Only a free capsule casts a shadow; an island against an edge flares into it.
         let floating = !layout.attached && dock == nil && edge == nil
         if panel.hasShadow != floating { panel.hasShadow = floating }
-        let target = IslandTransition.Sample.resting(at: frame, expanded: model.expanded, hasBlackHeader: hasBlackHeader)
+        let target = IslandTransition.Sample.resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader)
         let from = anchor.point(in: current.frame), to = anchor.point(in: frame)
         // A tall panel that slides inward to fit moves its anchor between the
         // bar and the open panel; that still springs like any open or close.
-        let resting = [islandFrame(false), expandedFrame].map { anchor.point(in: $0).y }
+        let resting = [bar, expandedFrame].map { anchor.point(in: $0).y }
         let onTrack = { (y: CGFloat) in y >= resting.min()! - 1 && y <= resting.max()! + 1 }
         let sameAnchor = anchor == self.anchor && abs(from.x - to.x) < 1
             && (abs(from.y - to.y) < 1 || (onTrack(from.y) && onTrack(to.y)))
+        // A camera housing can be off center. Its anchor travels with the spring
+        // on this display, just as the shell dimensions do.
+        let followsHandle = displayKey == key && anchor == self.anchor && (rest.isHidden || current.geometry.hidden > 0)
+        displayKey = key
         self.anchor = anchor
-        if animated && sameAnchor && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if animated && (sameAnchor || followsHandle) && !model.islandMoving {
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             // Quota/settings updates must not restart an unchanged destination.
-            if let motion, motion.target.frame == frame, motion.target.expansion == target.expansion,
+            if let motion, motion.target.frame == frame, motion.rest == rest, motion.reduceMotion == reduceMotion,
                motion.hasBlackHeader == hasBlackHeader { return }
             if current.finished, current.frame == frame, current.expansion == target.expansion,
+               current.geometry.hidden == target.geometry.hidden, current.geometry.feedback == target.geometry.feedback,
                current.blackOpacity == target.blackOpacity {
                 stopMotion(); return
             }
-            motion = IslandTransition(from: current, to: frame, opening: model.expanded,
-                                      hasBlackHeader: hasBlackHeader, anchor: anchor, start: CACurrentMediaTime())
+            motion = IslandTransition(from: current, to: frame, rest: rest,
+                                      hasBlackHeader: hasBlackHeader, anchor: anchor, start: CACurrentMediaTime(), reduceMotion: reduceMotion)
             motionRevision += 1
-            if displayLink == nil {
-                let link = screen.displayLink(target: self, selector: #selector(step(_:)))
+            if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
                 let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
                 link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
                                                                 maximum: refreshRate, preferred: refreshRate)
@@ -274,15 +298,16 @@ final class PanelController: NSObject {
         }
     }
 
-    @objc private func step(_ link: CADisplayLink) {
+    @objc private func step(_ link: CADisplayLink) { advanceMotion(to: link.targetTimestamp) }
+
+    func advanceMotion(to time: TimeInterval) {
         guard var motion else { stopMotion(); return }
         let revision = motionRevision
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            apply(motion.target)
-            if revision == motionRevision { stopMotion() }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion != motion.reduceMotion {
+            layout()
             return
         }
-        let sample = motion.sample(at: link.targetTimestamp)
+        let sample = motion.sample(at: time)
         self.motion = motion
         apply(sample)
         if sample.finished, revision == motionRevision { stopMotion() }
@@ -296,7 +321,7 @@ final class PanelController: NSObject {
         withTransaction(transaction) {
             presentation.sample = sample
             model.coverTone(model.atHardwareNotch && sample.blackOpacity >= 0.5)
-            let frame = IslandGeometry.windowFrame(sample.frame, anchor: anchor)
+            let frame = sample.geometry.hidden > 0 ? sample.frame.integral : IslandGeometry.windowFrame(sample.frame, anchor: anchor)
             if panel.frame != frame { panel.setFrame(frame, display: false) }
             // Resolve SwiftUI geometry in the same frame without forcing a
             // second synchronous window redraw or implicit glass animation.
@@ -318,7 +343,7 @@ final class PanelController: NSObject {
         let screenSide = IslandFreeSides.all.subtracting(sides)
         let appearance = model.appearance
         let glass = appearance.isGlass && IslandAppearance.supportsLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let radius = CGFloat(model.barMetrics.shoulder)
+        let radius = CGFloat(model.barMetrics.shoulder) * min(1, max(0, 1 - sample.geometry.hidden))
         guard move == nil, panel.isVisible, !model.atHardwareNotch, !glass, !screenSide.isEmpty, radius > 0,
               frame.width > 1, frame.height > 1 else {
             decoration?.orderOut(nil); return
@@ -357,7 +382,7 @@ final class PanelController: NSObject {
     private func updateMove(cursor: CGPoint) {
         guard var move else { return }
         guard model.canMoveIsland else { cancelMove(); return }
-        let screen = NSScreen.screens.first { $0.frame.contains(cursor) } ?? move.screen
+        let screen = screens().first { $0.frame.contains(cursor) } ?? move.screen
         if screen != move.screen { move.screen = screen; move.edge = .free }
         let visible = screen.visibleFrame
         let raw = CGRect(x: cursor.x - move.grab.x * move.size.width, y: cursor.y - (1 - move.grab.y) * move.size.height,

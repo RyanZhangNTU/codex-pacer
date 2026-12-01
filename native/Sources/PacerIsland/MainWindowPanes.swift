@@ -423,7 +423,7 @@ struct SettingsNotificationsPane: View {
     /// Each credits module's reminder choices.
     var credits: (AgentProvider) -> Binding<HarnessCreditsSettings> = { _ in .constant(.default) }
     /// Keep Ended Tasks moved to the task list's settings.
-    let openTaskList: () -> Void
+    let openShowExpand: () -> Void
     private static let column: CGFloat = 76
 
     private enum Cell {
@@ -497,8 +497,8 @@ struct SettingsNotificationsPane: View {
             }
         }
         MainCard {
-            CardRow(title: L10n.text("main.notifications.retention_moved")) {
-                Button(L10n.text("main.panel.open"), action: openTaskList).buttonStyle(.main)
+            CardRow(title: L10n.text("reminders.retention")) {
+                Button(SettingsPane.showExpand.title, action: openShowExpand).buttonStyle(.main)
             }
         }
     }

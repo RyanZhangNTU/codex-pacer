@@ -7,6 +7,29 @@ struct IslandView: View {
     private var attached: Bool { model.isAttached }
 
     var body: some View {
+        let sample = presentation.sample
+        let precise = sample.geometry.hidden > 0
+        fullIsland
+            .overlay {
+                if model.showsHiddenIsland {
+                    Color.clear.contentShape(Rectangle())
+                        .onTapGesture { if model.expandMode == .click { model.barClicked() } }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(L10n.text("layout.collapsed"))
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { model.barClicked() }
+                }
+            }
+            .offset(x: precise ? sample.frame.midX - sample.frame.integral.midX : 0,
+                    y: precise ? sample.frame.integral.maxY - sample.frame.maxY : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .contentShape(Rectangle())
+            .onHover { model.hover($0) }
+            .onExitCommand { model.close() }
+            .environment(\.locale, L10n.locale)
+    }
+
+    private var fullIsland: some View {
         Group {
             if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
         }
@@ -15,14 +38,12 @@ struct IslandView: View {
         .id(model.lightTone)
         .environment(\.colorScheme, model.lightTone ? .light : .dark)
         .foregroundStyle(PacerPalette.primary)
+        .frame(width: presentation.sample.geometry.hidden > 0 ? presentation.sample.frame.width : nil,
+               height: presentation.sample.geometry.hidden > 0 ? presentation.sample.frame.height : nil)
         .modifier(IslandSurface(appearance: model.appearance, attached: attached, flatEdge: model.dockedEdge,
             expanded: model.expanded, progress: presentation.expansion, collapsedRadius: model.collapsedCornerRadius,
-            notchBlack: model.atHardwareNotch ? presentation.blackOpacity : 0))
-        .onHover { model.hover($0) }
-        .onExitCommand { model.close() }
-        // Light glass turns the island's system material light.
-        .preferredColorScheme(model.appearance.isLight ? .light : .dark)
-        .environment(\.locale, L10n.locale)
+            notchBlack: model.atHardwareNotch ? presentation.blackOpacity : 0,
+            motion: presentation.sample, camera: model.atHardwareNotch && model.screenNotchSize.width > 0))
     }
 
     /// The bar holds the window's top edge, or its bottom edge when the island
@@ -30,9 +51,13 @@ struct IslandView: View {
     private var centered: some View {
         let edge: Alignment = model.opensUp ? .bottom : .top, away: CGFloat = model.opensUp ? -1 : 1
         return VStack(spacing: 0) {
-            CompactIslandHeader(model: model,
-                baseHeight: model.baseHeaderHeight, notchWidth: model.notchWidth)
-                .modifier(IslandMoveGesture(model: model))
+            if !model.showsHiddenIsland || presentation.sample.header > 0 {
+                CompactIslandHeader(model: model, baseHeight: model.baseHeaderHeight, notchWidth: model.notchWidth)
+                    .opacity(presentation.sample.header)
+                    .accessibilityHidden(model.showsHiddenIsland)
+                    .allowsHitTesting(!model.showsHiddenIsland)
+                    .modifier(IslandMoveGesture(model: model))
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: edge)
         .overlay(alignment: edge) {

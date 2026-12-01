@@ -97,6 +97,8 @@ struct IslandSurface: ViewModifier {
     /// material, with no rim, so it reads as one with the camera housing. It
     /// fades as the bar opens.
     var notchBlack: Double = 0
+    var motion: IslandTransition.Sample?
+    var camera = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -107,7 +109,15 @@ struct IslandSurface: ViewModifier {
         return IslandCorners(topLeft: top * left, topRight: top * right, bottomRight: lower * right, bottomLeft: lower * left)
     }
     private var radii: IslandCorners {
-        Self.corners(collapsedRadius: collapsedRadius, fraction: progress ?? (expanded ? 1 : 0), attached: attached, flatEdge: flatEdge)
+        var corners = Self.corners(collapsedRadius: collapsedRadius, fraction: progress ?? (expanded ? 1 : 0), attached: attached, flatEdge: flatEdge)
+        if let geometry = motion?.geometry, attached {
+            let hidden = min(1, max(0, geometry.hidden)), feedback = min(1, max(0, geometry.feedback))
+            let handle = camera ? 0 : 2.25
+            let top = camera ? 0 : handle * hidden + 0.75 * feedback
+            let bottom = max(0, corners.bottomLeft + (handle - collapsedRadius) * hidden + (camera ? 13 : 0.75) * feedback)
+            corners = IslandCorners(topLeft: top, topRight: top, bottomRight: bottom, bottomLeft: bottom)
+        }
+        return corners
     }
     private var shape: UnevenRoundedRectangle {
         let corners = radii
@@ -119,10 +129,19 @@ struct IslandSurface: ViewModifier {
     func body(content: Content) -> some View {
         let rim = appearance.rim(glassVisible: glassVisible), sides = IslandFreeSides(attached: attached, flatEdge: flatEdge)
         let black = min(1, max(0, notchBlack))
+        let handle = motion?.handleOpacity ?? 0
         content.background {
             ZStack {
                 material
+                    .environment(\.colorScheme, appearance.isLight ? .light : .dark)
+                    .opacity(1 - handle)
                 shape.fill(Color.black.opacity(black))
+                if handle > 0 {
+                    shape.fill(camera ? .black : Color(nsColor: contrast == .increased ? .labelColor : .secondaryLabelColor))
+                        .environment(\.colorScheme, NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light)
+                        .brightness(camera ? 0 : 0.15 * (motion?.geometry.feedback ?? 0))
+                        .opacity(handle)
+                }
             }
         }
             .overlay {
@@ -132,7 +151,7 @@ struct IslandSurface: ViewModifier {
                         IslandTopHighlight(corners: radii, inset: rim.width + 0.5).stroke(highlight, lineWidth: 1)
                     }
                 }
-                .opacity(1 - black)
+                .opacity((1 - black) * (1 - handle))
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
             .clipShape(shape)

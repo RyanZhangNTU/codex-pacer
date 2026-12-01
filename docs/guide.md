@@ -43,7 +43,9 @@ Codex quota needs nothing extra.
 | **Quota** | Quota left for Codex, Claude and Antigravity, your DeepSeek balance or budget, or your WorkBuddy credits. |
 | **Warnings** | Appear only when something needs attention, such as low quota, low credits or a disconnected SSH host. |
 
-**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. In **Settings → Expanded Panel**, choose **On click** to open the island with one click and close it with another.
+**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. Choose **On click** to open the island with one click and close it with another. On Mac, this setting is in **Show & Expand → Opening**. On Windows, it’s in **Expanded Panel**.
+
+On Mac, **Show & Expand → Hide when collapsed** can tuck the island into the notch or leave a thin line on a display without one. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. A request for approval or a reply brings the bar back in either mode. Rest the pointer on the line or notch for a moment to open it, or click if you use **On click**.
 
 On Windows, when a main task finishes, fails or is interrupted, the island opens to its page for five seconds. You can keep typing in the foreground app. Move the pointer into the panel to keep reading or pin it to keep it open. If you're already browsing the panel, your page stays in place. To turn this off, go to **Settings → Expanded Panel → Expand when a task ends**.
 
@@ -53,7 +55,7 @@ In hover mode, a quick click on the line reaches the window underneath. Rest the
 
 Choose what the bar shows in **Collapsed Bar**: drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring can show the services that are running, the average progress, or one segment per task.
 
-To move the island, choose **Free Move** in **Appearance**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header: in **Expanded Panel**, select **Buttons** and turn on **Return to Top Center**. With several displays, each one remembers its own place.
+To move the island, choose **Free Move** in **Show & Expand** on Mac or **Appearance** on Windows, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header: in **Expanded Panel**, select **Buttons** and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
 ## The expanded island
 
@@ -62,7 +64,7 @@ To move the island, choose **Free Move** in **Appearance**, then drag the bar by
 All your tasks share one list. Tasks that need you come first, then running tasks, then finished ones. Each row shows the task's title and current step, where it runs if not on this computer, its output speed, how long the turn has taken, and the model.
 
 - **Click a task** to open its conversation in the app that runs it.
-- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default, set on the task list in **Expanded Panel**). **Mark All as Read** clears every finished card at once.
+- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Show & Expand → Alerts** on Mac or **Expanded Panel → Task List** on Windows. **Mark All as Read** clears every finished card at once.
 - **A task whose status is unconfirmed** (Pacer lost track of it, for example because the app running it quit or crashed) clears the same way: open it, or use **Mark All as Read**. It comes back if the task starts working again.
 - **Each subagent has a dot.** The provider’s color means running, the attention color means it’s waiting for you, red means it failed, and grey means it ended. A one-line task shows up to five dots and a two-line task shows eight. While the task works, the two-line view lists up to three subagents, showing active ones first and then the most recently ended. The rest share a summary line. Only working subagents contribute to the task’s speed.
 - Claude subagents show their description, with a tag for a specialized agent’s type. Codex subagents show their task name as a tag, as Codex lists them, followed by what they are doing now; a role other than the default adds a second tag. Each line shows live speed, time, and the model with its reasoning level when available. Once it ends, the outcome replaces the speed. Codex for Claude runs carry a task, review or resume tag. On Mac, the panel widens first. If space is still tight, the title shortens, then the model and time drop away in that order. The speed stays visible.
@@ -165,9 +167,10 @@ Click the gear in the expanded island to open the main window.
 | **Module Library** | Browse services found on this computer and those you can add. Click ⓘ to see what a service shows in Pacer (and, for one that isn't installed, a link to get it), or use the round button to turn it on or off. |
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
 | **Remote** | Tasks on other machines: SSH hosts and, on Windows, WSL. |
-| **Appearance** | Theme, accent color, the island's material and size, Island or Free Move, and which display it uses. |
+| **Appearance** | Theme, accent color, and the island’s material and size. On Windows, also its position and display. |
+| **Show & Expand** (Mac) | Position and display, when the island hides, how it opens, and how long to keep ended tasks. |
 | **Collapsed Bar** | What the bar shows and each item's options. |
-| **Expanded Panel** | The panel's blocks, their order and each block's options, including how long finished tasks stay. |
+| **Expanded Panel** | The panel's blocks, their order and each block's options. On Windows, also how the island opens and how long finished tasks stay. |
 | **Notifications** | Which events show on the bar or as system notifications, DeepSeek alerts, and for WorkBuddy the credits that count as low how many days before credits expire you're reminded, and how many days before a Codex banked reset expires. |
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |

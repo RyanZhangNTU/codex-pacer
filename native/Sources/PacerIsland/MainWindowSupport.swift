@@ -16,6 +16,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
 
     static let overview = Self("overview"), history = Self("history"), codex = Self("codex"), claude = Self("claude"), deepseek = Self("deepseek")
     static let remote = Self("remote"), appearance = Self("appearance"), collapsedBar = Self("collapsedBar"), expandedPanel = Self("expandedPanel")
+    static let showExpand = Self("showExpand")
     static let notifications = Self("notifications"), general = Self("general"), about = Self("about"), support = Self("support")
     static let modules = Self("modules"), collaboration = Self("collaboration")
     static let defaultsKey = "settingsPane"
@@ -24,7 +25,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     /// the module library holds the rest.
     static func groups(services: [AgentProvider]) -> [[Self]] {
         [[.overview, .history], services.map(Self.init(provider:)) + [.modules, .collaboration, .remote],
-         [.appearance, .collapsedBar, .expandedPanel, .notifications, .general]]
+         [.appearance, .showExpand, .collapsedBar, .expandedPanel, .notifications, .general]]
     }
     static func pages(services: [AgentProvider]) -> [Self] { groups(services: services).flatMap { $0 } + [.about, .support] }
     var id: String { rawValue }
@@ -80,6 +81,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: L10n.text("main.pane.remote")
         case .modules: L10n.text("main.pane.modules")
         case .collaboration: L10n.text("main.pane.collaboration")
+        case .showExpand: L10n.text("show_expand.title")
         case .appearance: L10n.text("settings.pane.appearance")
         case .collapsedBar: L10n.text("settings.pane.collapsed")
         case .expandedPanel: L10n.text("settings.pane.expanded_panel")
@@ -102,6 +104,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: "server.rack"
         case .modules: "square.on.square"
         case .collaboration: "arrow.triangle.branch"
+        case .showExpand: "arrow.up.left.and.arrow.down.right"
         case .appearance: "circle.lefthalf.filled"
         case .collapsedBar: "rectangle.topthird.inset.filled"
         case .expandedPanel: "text.alignleft"
@@ -114,7 +117,11 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     }
 
     /// Words beyond the title that find this page from the sidebar search.
-    var searchTerms: String { L10n.text(harness == nil ? "main.search." + rawValue : "main.search.local_harness") }
+    var searchTerms: String {
+        if self == .appearance { return L10n.text("main.search.appearance_look") }
+        if self == .showExpand { return ShowExpandSection.searchTerms }
+        return L10n.text(harness == nil ? "main.search." + rawValue : "main.search.local_harness")
+    }
 
     /// The welcome guide links to pages with System Settings style tiles.
     var tileSymbol: String {
