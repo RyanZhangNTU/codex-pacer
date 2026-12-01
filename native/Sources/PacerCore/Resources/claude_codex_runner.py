@@ -1554,8 +1554,13 @@ def main():
             pass
     settings = config()
     bin_dir = settings.get('codexBinDirectory')
-    if bin_dir and bin_dir == os.path.dirname(settings.get('codex') or '') and os.path.isabs(bin_dir):
-        os.environ['PATH'] = bin_dir + os.pathsep + os.environ.get('PATH', '')
+    codex = settings.get('codex')
+    if isinstance(bin_dir, str) and isinstance(codex, str) and bin_dir == os.path.dirname(codex) and os.path.isabs(bin_dir):
+        prefix = [bin_dir]
+        node_bin = settings.get('codexNodeBinDirectory')
+        if isinstance(node_bin, str) and os.path.isabs(node_bin) and node_bin.isprintable() and os.pathsep not in node_bin:
+            prefix.append(node_bin)
+        os.environ['PATH'] = os.pathsep.join(prefix + [os.environ.get('PATH', '')])
     home = settings.get('codexHome')
     if home:
         os.environ['CODEX_HOME'] = home

@@ -34,13 +34,15 @@ final class RequestLogProbeTests: XCTestCase {
     parent='019a0000-0000-7000-8000-000000000001'
     review='019a0000-0000-7000-8000-000000000002'
     worker='019a0000-0000-7000-8000-000000000003'
+    escaped='019a0000-0000-7000-8000-000000000004'
     with tempfile.TemporaryDirectory(dir='/private/tmp') as directory:
         claude=pathlib.Path(directory)/'claude';codex=pathlib.Path(directory)/'custom codex'
         root=claude/'pacer/codex';name='20261201-130000-review-123'
         folder=root/'runs'/'fixture'/name;folder.mkdir(parents=True)
         day=codex/'sessions'/time.strftime('%Y/%m/%d');day.mkdir(parents=True)
+        link=codex.with_name('.codex');link.symlink_to(codex, target_is_directory=True)
         stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
-        (root/'config.json').write_text(json.dumps({'codexHome':str(codex),'instructions':seed}))
+        config=root/'config.json';config.write_text(json.dumps({'codexHome':str(link),'instructions':seed}))
         meta=dict(session='fixture',mode='review',created=time.time()-10,status='running',runner={'pid':os.getpid()},
                   label=seed,cwd=seed,worktree=seed)
         def save():
@@ -66,7 +68,9 @@ final class RequestLogProbeTests: XCTestCase {
             assert frames[0]['kind']=='delegationLedger' and 'thread' not in frames[0]['runs'][0]
             assert not d.threads
             path=write_thread(parent,15);write_thread(review,47,'review');write_thread(worker,98,{'other':seed})
-            meta['thread']=parent;save()
+            unsafe=write_thread(escaped,99);outside=codex.with_name(unsafe.name)
+            unsafe.rename(outside);unsafe.symlink_to(outside)
+            meta.update(thread=parent,childThreads=[escaped]);save()
             d.tick(2.1,.1,{'fixture'});d.tick(2.3,.1,{'fixture'})
             assert d.threads=={parent,review,worker},d.threads
             batches=[f for f in frames if f['kind']=='delegationActivity']
@@ -80,7 +84,7 @@ final class RequestLogProbeTests: XCTestCase {
             db=sqlite3.connect(str(codex/'state_5.sqlite'))
             with db:
                 db.execute('CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT)')
-                db.execute('INSERT INTO threads VALUES(?,?)',(parent,str(archive)))
+                db.execute('INSERT INTO threads VALUES(?,?)',(parent,str(link/archive.relative_to(codex))))
             db.close()
             # An unrelated busy directory cannot consume unbounded header reads.
             for i in range(40):
@@ -90,6 +94,17 @@ final class RequestLogProbeTests: XCTestCase {
                 d.locate(3,.1);assert header.call_count<=16
             assert d.tail.entries[parent]['path']==archive
             assert d.threads.issubset({parent,review,worker})
+            # Turning off the switch leaves the home receipt for a running ledger.
+            (root.parent/'installation.json').write_text(json.dumps({'delegationCodexHome':str(link),'sshDelegationOwned':False}))
+            config.unlink();d.locate(4,.1)
+            assert d.tail.entries[parent]['path']==archive and escaped not in d.threads
+            resumed=[];reader=DelegationActivity(claude,resumed.append)
+            try:
+                reader.tick(0,.1,{'fixture'});reader.tick(.2,.1,{'fixture'})
+                assert any(row['status']=='running' for f in resumed if f['kind']=='delegationLedger' for row in f['runs'])
+                assert any(r['payload'].get('percent')==15 for f in resumed if f.get('thread')==parent for r in f['records'])
+                assert escaped not in reader.threads
+            finally:reader.close()
             assert seed not in json.dumps(frames)
             for text in ('runner','cwd','instructions','last.md','events.jsonl',str(claude),str(codex)):
                 assert text not in json.dumps(frames)

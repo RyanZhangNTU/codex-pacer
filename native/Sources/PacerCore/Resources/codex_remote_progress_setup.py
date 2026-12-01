@@ -199,7 +199,11 @@ def install(payload):
     if isinstance(additional, bool):
         # The normal SSH source still owns its default home. Claude may run Codex
         # under a different CODEX_HOME even though it reaches the same machine.
-        extra = apply_delegation(pathlib.Path('~/.claude').expanduser(), enabled and additional, reporter_bytes, home)
+        try:
+            extra = apply_delegation(pathlib.Path('~/.claude').expanduser(), enabled and additional, reporter_bytes, home)
+        except (Failure, OSError, ValueError, RuntimeError):
+            # Report the alternate failure without skipping the ordinary home.
+            extra = {'configured': False, 'conflict': True}
         if not home.is_dir() and (not additional or extra['configured'] or extra['conflict']):
             return extra
         primary = apply_home(home, enabled, reporter_bytes)

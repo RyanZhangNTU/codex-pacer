@@ -250,13 +250,17 @@ class DelegationActivity:
     def locate(self, now, interval):
         rows = sorted((v[1] for v in self.cache.values() if v[1].get('thread')),
                       key=lambda r:(r['status'] == 'running',r['created']), reverse=True)
-        selected = None
+        configured = selected = None
         if rows and owned_directory(self.root.parent) and owned_directory(self.root):
             try:
-                raw = private_json(self.claude,self.root/'config.json').get('codexHome')
+                try:
+                    raw = private_json(self.claude,self.root/'config.json').get('codexHome')
+                except FileNotFoundError:
+                    raw = private_json(self.claude,self.root.parent/'installation.json').get('delegationCodexHome')
                 if isinstance(raw,str) and len(raw)<=4096 and raw.startswith('/'):
-                    path = pathlib.Path(raw)
-                    if path.resolve()==path and owned_directory(path): selected=path
+                    configured = pathlib.Path(raw)
+                    resolved = configured.resolve()
+                    if owned_directory(resolved): selected=resolved
             except (ValueError, OSError, RuntimeError): pass
         self.set_home(selected)
         if not self.tail: return
@@ -312,6 +316,9 @@ class DelegationActivity:
         ordered=sorted(candidates,key=lambda p:rollout_thread(p.stem) not in wanted)
         for path in ordered[:256]:
             try:
+                # The SQLite index can name the same rollout via the configured home link.
+                if configured != selected and configured in path.parents:
+                    path = selected / path.relative_to(configured)
                 path.relative_to(sessions)
                 if path.resolve()!=path or path.suffix!='.jsonl':continue
                 tid=delegation_uuid(rollout_thread(path.stem));attrs=path.lstat()

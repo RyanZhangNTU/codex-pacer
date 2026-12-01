@@ -16,7 +16,7 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
         throw XCTSkip("This compatibility check uses the Mac's /usr/bin/python3.")
         #else
         let names = ["claude_codex_runner", "claude_remote_setup", "claude_delegation_activity",
-                     "claude_delegation_ledger", "claude_delegation_stop"]
+                     "claude_delegation_ledger", "claude_delegation_stop", "codex_remote_progress_setup"]
         let paths = try names.map { try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: $0, withExtension: "py")).path }
         let checks = #"""
         import ast, sys

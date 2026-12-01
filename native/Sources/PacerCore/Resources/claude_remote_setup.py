@@ -480,10 +480,11 @@ def remove_file(path):
         pass
 
 
-def disable_delegation(directory):
+def disable_delegation(directory, manifest):
     remove_file(directory / 'codex/config.json')
     remove_file(directory / 'plugin/pacer/skills/codex/SKILL.md')
     remove_file(directory / 'codex/quota.json')
+    manifest['sshDelegationOwned'] = False
 
 
 def snapshot_path(home):
@@ -541,12 +542,12 @@ def snapshot_path(home):
     return []
 
 
-def codex_paths(home, system_bins):
+def codex_paths(shell_path, system_bins):
     override = os.environ.get('CODEX_BIN')
     if override:
         path = shutil.which(override)
         if path: yield path
-    for folder in itertools.chain(snapshot_path(home), os.get_exec_path()):
+    for folder in itertools.chain(shell_path, os.get_exec_path()):
         yield os.path.join(folder, 'codex')
     user_home = pathlib.Path.home()
     for part in ('.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'):
@@ -568,9 +569,9 @@ def codex_paths(home, system_bins):
             break
 
 
-def codex_candidates(home, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
+def codex_candidates(shell_path, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
     seen = set()
-    for path in codex_paths(home, system_bins):
+    for path in codex_paths(shell_path, system_bins):
         if not os.path.isfile(path) or not os.access(path, os.X_OK): continue
         real = os.path.realpath(path)
         if real in seen: continue
@@ -581,24 +582,28 @@ def codex_candidates(home, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
 
 def signed_in_codex(home, codex_home):
     status = 'codexMissing'
+    shell_path = snapshot_path(home)
+    ssh_path = os.get_exec_path()
     # All probes share one budget well inside the app's 15-second setup deadline.
     deadline = time.monotonic() + 8
-    for codex in codex_candidates(home):
+    for codex in codex_candidates(shell_path):
         remaining = deadline - time.monotonic()
         if remaining < 0.5:
             if status == 'codexMissing': status = 'probeFailed'
             break
-        path = os.path.dirname(codex) + os.pathsep + os.environ.get('PATH', '')
+        path = os.pathsep.join(dict.fromkeys([os.path.dirname(codex)] + shell_path + ssh_path))
         env = dict(os.environ, CODEX_HOME=str(codex_home), PATH=path)
         try:
             login = subprocess.run([codex, 'login', 'status'], env=env, timeout=min(4, remaining),
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if login.returncode == 0: return 'ready', codex
+            if login.returncode == 0:
+                node = shutil.which('node', path=path)
+                return 'ready', codex, os.path.dirname(node) if node else None
             if login.returncode == 1: status = 'signedOut'
         except (OSError, subprocess.TimeoutExpired):
             pass
         if status == 'codexMissing': status = 'probeFailed'
-    return status, None
+    return status, None, None
 
 
 def delegation_files(request, home):
@@ -607,7 +612,7 @@ def delegation_files(request, home):
     if not isinstance(request, dict) or not isinstance(request.get('settings'), dict):
         raise Failure('invalidPayload')
     settings = dict(request['settings'])
-    for key in ('command', 'codex', 'quotaFloor'):
+    for key in ('command', 'codex', 'codexNodeBinDirectory', 'quotaFloor'):
         settings.pop(key, None)
     hint = settings.get('codexHome') or os.environ.get('CODEX_HOME') or '~/.codex'
     if not isinstance(hint, str) or len(hint) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in hint):
@@ -618,7 +623,7 @@ def delegation_files(request, home):
         return 'probeFailed', None
     if not codex_home.is_absolute() or '..' in codex_home.parts:
         return 'probeFailed', None
-    status, codex = signed_in_codex(home, codex_home)
+    status, codex, node_bin = signed_in_codex(home, codex_home)
     if codex is None: return status, None
     try:
         runner = base64.b64decode(request['runner'], validate=True)
@@ -627,6 +632,8 @@ def delegation_files(request, home):
         raise Failure('invalidPayload')
     command = shlex.quote(sys.executable) + ' -S ' + shlex.quote(str(home / 'pacer/codex/runner.py'))
     settings.update(command=command, codex=codex, codexBinDirectory=os.path.dirname(codex), codexHome=str(codex_home))
+    if node_bin and os.path.isabs(node_bin) and node_bin != settings['codexBinDirectory']:
+        settings['codexNodeBinDirectory'] = node_bin
     invocation = 'disable-model-invocation: true\n' if settings.get('trigger') == 'command' else ''
     skill = template.replace('{{INVOCATION}}', invocation).replace('{{RUN}}', command).encode('utf-8')
     return 'ready', (settings, runner, skill)
@@ -693,15 +700,20 @@ def install(payload):
     script_path = directory / 'hook.py'
     safe(directory, directory=True)
     safe(script_path)
-    manage_delegation = 'delegation' in payload
-    delegation_status, delegation = delegation_files(payload.get('delegation'), home)
-    if manage_delegation and delegation is None:
-        # A cached skill must stop admitting work even if the ring or hooks cannot be repaired.
-        disable_delegation(directory)
-    original_settings = read_bytes(settings_path)
-    value = object_bytes(original_settings)
     original_manifest = read_bytes(manifest_path)
     manifest = object_bytes(original_manifest)
+    manage_delegation = 'delegation' in payload
+    config_path = directory / 'codex/config.json'
+    # A retained home from a disabled install is for the reader only. Older
+    # SSH installs recorded the home without an explicit ownership key.
+    owns_delegation = manifest.get('sshDelegationOwned', bool(manifest.get('delegationCodexHome'))) is True
+    foreign_delegation = not owns_delegation and os.path.lexists(str(config_path))
+    delegation_status, delegation = ('off', None) if foreign_delegation else delegation_files(payload.get('delegation'), home)
+    if manage_delegation and owns_delegation and delegation is None:
+        # A cached skill must stop admitting work even if the ring or hooks cannot be repaired.
+        disable_delegation(directory, manifest)
+    original_settings = read_bytes(settings_path)
+    value = object_bytes(original_settings)
     hooks = value.get('hooks', {})
     env = value.get('env', {})
     if not isinstance(hooks, dict) or not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
@@ -748,19 +760,22 @@ def install(payload):
         hooks.pop(DISPLAY_EVENT, None)
     value['hooks'] = hooks
     try:
-        set_plugin(value, manifest, progress_ring or delegation is not None, directory / 'plugin', progress_ring)
+        set_plugin(value, manifest, progress_ring or delegation is not None or foreign_delegation, directory / 'plugin', progress_ring)
     except Failure:
-        if payload.get('delegation') is None:
+        if payload.get('delegation') is None and not foreign_delegation:
             raise
         # A requested skill and ring share this namespace. A collision blocks
         # both plugin features, but leaves the independent Claude hooks usable.
         if delegation is not None:
             delegation_status = 'pluginConflict'
+            if owns_delegation:
+                disable_delegation(directory, manifest)
         progress_ring, delegation = False, None
-        disable_delegation(directory)
-        set_plugin(value, manifest, False, directory / 'plugin', False)
+        if not foreign_delegation:
+            set_plugin(value, manifest, False, directory / 'plugin', False)
     if delegation is not None:
-        # The separate SSH reporter setup can use this exact home, including on disable.
+        # The activity helper and reporter setup can use this exact home.
+        manifest['sshDelegationOwned'] = True
         manifest['delegationCodexHome'] = delegation[0]['codexHome']
     previous_line = value.get('statusLine')
     if 'statusLine' in value and (not isinstance(previous_line, dict) or previous_line.get('type') != 'command' or not isinstance(previous_line.get('command'), str)):
@@ -804,7 +819,7 @@ def install(payload):
                 atomic_bytes(manifest_path, original_manifest)
         raise
     if delegation is not None:
-        write_changed(directory / 'codex/config.json', encoded(delegation[0]))
+        write_changed(config_path, encoded(delegation[0]))
     result = {'hooksConfigured': True,
               'telemetryConfigured': configured(env) and conflict == 'none',
               'statusLineConfigured': True, 'telemetryConflict': conflict != 'none', 'telemetryConflictReason': conflict}

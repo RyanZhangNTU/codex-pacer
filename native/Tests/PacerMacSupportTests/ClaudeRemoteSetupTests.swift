@@ -171,9 +171,10 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         return file
     }
 
-    private func checkCodexDiscovery(_ checks: String) throws {
+    private func checkRemoteInstaller(_ checks: String, runner: Data? = nil) throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let file = fixture.root.appendingPathComponent("probe.py")
+        try runner?.write(to: fixture.root.appendingPathComponent("runner-source.py"))
         let setup = #"""
         import unittest.mock
         home = pathlib.Path(sys.argv[1])
@@ -181,12 +182,12 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         claude.mkdir()
         os.environ.update(HOME=str(home), PATH=str(home/'empty'), CODEX_BIN='', CODEX_HOME=str(home/'codex-home'))
         candidates = codex_candidates
+        codex_candidates = lambda path: candidates(path, system_bins=())
         def find():
-            return list(candidates(claude, system_bins=()))
+            return list(codex_candidates(snapshot_path(claude)))
         def probe():
             request = {'settings':{}, 'runner':'eA==', 'skill':'eA=='}
-            with unittest.mock.patch.dict(globals(), codex_candidates=lambda root:candidates(root, system_bins=())):
-                return delegation_files(request, claude)
+            return delegation_files(request, claude)
         def program(part, code=0, executable=True):
             path = home/part
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -212,7 +213,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
     }
 
     func testNoninteractiveCodexDiscoveryUsesOnlyExecutablesAndNewestNodeVersion() throws {
-        try checkCodexDiscovery(#"""
+        try checkRemoteInstaller(#"""
         assert probe() == ('codexMissing', None)
         old = program('.nvm/versions/node/v9.0.0/bin/codex')
         newest = program('.nvm/versions/node/v22.1.0/bin/codex')
@@ -231,7 +232,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
     }
 
     func testClaudeShellSnapshotAndDistinctLoginProbesChooseTheSignedInCodex() throws {
-        try checkCodexDiscovery(#"""
+        try checkRemoteInstaller(#"""
         login = program('login/codex', 1); shell = program('snapshot-bin/codex')
         os.environ['PATH'] = str(login.parent)
         folder = claude/'shell-snapshots'; folder.mkdir()
@@ -258,7 +259,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         timeout = subprocess.TimeoutExpired('codex', 4)
         with unittest.mock.patch.object(subprocess, 'run', side_effect=timeout) as run:
             assert probe() == ('probeFailed', None)
-            assert run.call_args.kwargs['timeout'] == 4
+            assert run.call_args[1]['timeout'] == 4
         os.environ['PATH'] += ':'+str(shell.parent)
         with unittest.mock.patch.object(subprocess, 'run', side_effect=[timeout, subprocess.CompletedProcess([], 0)]):
             assert probe()[1][0]['codex'] == str(shell)
@@ -266,7 +267,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
     }
 
     func testClaudeShellSnapshotReadsOnlyCompleteLiteralPathEntriesInItsBoundedPrefix() throws {
-        try checkCodexDiscovery(#"""
+        try checkRemoteInstaller(#"""
         login = program('login/codex'); shell = program('bin with spaces/codex')
         os.environ['PATH'] = str(login.parent)
         folder = claude/'shell-snapshots'; folder.mkdir(); snapshot = folder/'snapshot-test.sh'
@@ -294,6 +295,64 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         fstat = os.fstat
         with unittest.mock.patch.object(os, 'fstat', side_effect=lambda fd: os.stat_result(attrs) if stat.S_ISREG(fstat(fd).st_mode) else fstat(fd)):
             assert find() == [str(login)]
+        """#)
+    }
+
+    func testSnapshotPathSuppliesNodeForTheLoginProbeAndRunner() throws {
+        try checkRemoteInstaller(#"""
+        npm = program('npm/bin/codex'); npm.write_text('#!/usr/bin/env node\n')
+        node = program('nvm/bin/node')
+        node.write_text('#!/bin/sh\n'
+                        '[ "$PATH" = "$HOME/npm/bin:$HOME/nvm/bin:$HOME/empty" ] || exit 42\n'
+                        '[ "$CODEX_HOME" = "$HOME/codex-home" ] || exit 42\n'
+                        '[ "$2 $3" = "login status" ]\n')
+        folder = claude/'shell-snapshots'; folder.mkdir()
+        (folder/'snapshot-test.sh').write_text('export PATH='+':'.join(map(str, (npm.parent, node.parent, npm.parent)))+'\n')
+        runner = base64.b64encode((home/'runner-source.py').read_bytes()).decode()
+        request = {'home':str(claude), 'hook':'eA==', 'delegation':{'settings':{}, 'runner':runner, 'skill':'eA=='}}
+        assert install(request)['delegation'] == 'ready'
+        root = claude/'pacer/codex'
+        settings = json.loads((root/'config.json').read_text())
+        assert settings['codex'] == str(npm) and settings['codexNodeBinDirectory'] == str(node.parent)
+        reply = subprocess.check_output([sys.executable, '-S', str(root/'runner.py'), 'doctor'])
+        assert json.loads(reply.decode())['login'] == 'ok'
+        """#, runner: try XCTUnwrap(ClaudeCodexDelegation.runnerScript()))
+    }
+
+    func testSSHSetupPreservesHostPairingsAndRemovesItsOwn() throws {
+        try checkRemoteInstaller(#"""
+        root = claude/'pacer'; pairing = root/'codex'; plugin = root/'plugin'
+        config = pairing/'config.json'; quota = pairing/'quota.json'; runner = pairing/'runner.py'
+        skill = plugin/'pacer/skills/codex/SKILL.md'; manifest = root/'installation.json'
+        pairing.mkdir(parents=True); skill.parent.mkdir(parents=True)
+        settings = claude/'settings.json'
+        settings.write_bytes(encoded({'enabledPlugins':{'pacer@pacer':True},
+                                       'extraKnownMarketplaces':{'pacer':{'source':{'source':'directory','path':str(plugin)}}}}))
+        request = {'home':str(claude), 'hook':'eA=='}
+        pair = {'settings':{}, 'runner':'eA==', 'skill':'eA=='}
+        codex_home = os.environ['CODEX_HOME']
+        files = {config: b'{"model":"host"}', quota: b'{"remaining":80}', skill: b'host skill', runner: b'host runner'}
+        for path, data in files.items(): path.write_bytes(data)
+        for receipt in ({}, {'delegationCodexHome':codex_home, 'sshDelegationOwned':False}):
+            manifest.write_bytes(encoded(receipt))
+            with unittest.mock.patch.dict(globals(), signed_in_codex=unittest.mock.Mock(side_effect=AssertionError('foreign pairing'))):
+                for desired in (None, pair):
+                    assert install(dict(request, delegation=desired))['delegation'] == 'off'
+                    assert all(path.read_bytes() == data for path, data in files.items())
+                    assert json.loads(settings.read_text())['enabledPlugins']['pacer@pacer'] is True
+        for path in files: path.unlink()
+        program('.local/bin/codex')
+        for legacy in (False, True):
+            assert install(dict(request, delegation=pair))['delegation'] == 'ready'
+            record = json.loads(manifest.read_text())
+            assert record['sshDelegationOwned'] is True and record['delegationCodexHome'] == codex_home
+            if legacy:
+                del record['sshDelegationOwned']; manifest.write_bytes(encoded(record))
+            quota.write_bytes(b'{}')
+            assert install(dict(request, delegation=None))['delegation'] == 'off'
+            assert not any(path.exists() for path in (config, skill, quota)) and runner.is_file()
+            record = json.loads(manifest.read_text())
+            assert record['sshDelegationOwned'] is False and record['delegationCodexHome'] == codex_home
         """#)
     }
 
