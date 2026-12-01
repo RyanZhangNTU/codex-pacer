@@ -98,7 +98,8 @@ struct IslandView: View {
             .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
             .opacity(presentation.sample.header)
             .modifier(IslandMoveGesture(model: model))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
+            // An alert shorter than the strip must not stretch the view past its window.
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: corner)
             .overlay(alignment: corner) {
                 if model.expanded || presentation.contentVisibility > 0 {
                     revealed(IslandExpandedContent(model: model, topInset: 10)

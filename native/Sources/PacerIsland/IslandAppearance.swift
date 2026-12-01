@@ -64,6 +64,15 @@ struct IslandFreeSides: OptionSet, Hashable {
     static let all: Self = [.top, .bottom, .left, .right]
 
     init(rawValue: Int) { self.rawValue = rawValue }
+    /// An alert's rim follows the sides away from the screen edge.
+    init(away flat: IslandAlertPlacement.Sides) {
+        var sides = Self.all
+        if flat.contains(.top) { sides.remove(.top) }
+        if flat.contains(.bottom) { sides.remove(.bottom) }
+        if flat.contains(.left) { sides.remove(.left) }
+        if flat.contains(.right) { sides.remove(.right) }
+        self = sides
+    }
     /// An attached or top-docked bar keeps its top against the screen, a
     /// bottom dock its bottom and a side strip its outer side.
     init(attached: Bool, flatEdge: IslandPlacement.Edge?) {
@@ -139,7 +148,8 @@ struct IslandSurface: ViewModifier {
     private var glassVisible: Bool { appearance.isGlass && !reduceTransparency && IslandAppearance.supportsLiquidGlass }
 
     func body(content: Content) -> some View {
-        let rim = appearance.rim(glassVisible: glassVisible), sides = IslandFreeSides(attached: attached || motion?.alert?.shape == 1, flatEdge: flatEdge)
+        let rim = appearance.rim(glassVisible: glassVisible)
+        let sides = motion?.alert?.shape == 1 ? IslandFreeSides(away: alertFlat) : IslandFreeSides(attached: attached, flatEdge: flatEdge)
         let black = min(1, max(0, notchBlack))
         let handle = motion?.handleOpacity ?? 0
         content.background {
