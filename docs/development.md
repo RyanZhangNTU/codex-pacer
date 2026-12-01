@@ -17,6 +17,7 @@ This is the developer reference for the Mac app and the shared Swift Core. It re
 | `--demo-completion`, `--demo-collapsed` | With `--demo`: start on the completion stage; start collapsed. |
 | `--demo-subagents`, `--demo-claude`, `--demo-deepseek`, `--demo-cloud` | With `--demo`: one parent with three agents; a Claude task that follows the demo stage; a DeepSeek task with a turn cost; a Claude cloud Project coordinator and threads. |
 | `--demo-antigravity` | Synthetic local parent and subagent, pending approval, ended task with its final rate, and both quota pools. Also starts demo mode on its own. Add `--demo-antigravity-guide` to step through adding, a new conversation, approval (with its float) and ready using Command+1 through Command+4. Command+5 shows a conversation that missed the tool and opens its float. |
+| `--demo-alert completed\|interrupted\|approval\|many`, `--demo-alert-hold` | With `--demo`, start collapsed and show the selected sample after 1.5 seconds. `many` finishes three sample conversations. Add `--demo-alert-hold` to keep the alert on screen for capture. |
 | `--demo-notch` | With `--demo`: hardware-notch geometry, for screenshots on virtual displays. |
 | `--expanded`, `--settings` | Start expanded; open Settings at launch (used by the language relaunch). |
 | `--welcome`, `--whats-new` | Force the welcome guide or the What's New window. |
@@ -583,6 +584,12 @@ Both renderers share these values; keep them in step (`TaskStatusIconView.swift`
 - `compactBarSize` (`small`, `standard`, `large`, `extraLarge`) scales every length through `CompactBarMetrics`.
 - `islandAppearance` is black, dark or light Liquid Glass, or graphite. Liquid Glass has no app-level settings and follows the system look; Reduce Transparency shows the solid surface. An island at a hardware notch draws its collapsed bar pure black whatever the material.
 - Layout and visibility choices never change collection, timing or freshness.
+
+### Mac alert pop-ups
+
+- After each activity reconciliation, the island resolves task notices against the same top-level rows as the panel. Explicit requests use their request identity. The notice policy owns startup suppression and deduplication. System delivery checks its own switch separately. With `islandAlertPopups` enabled and the panel closed, one alert groups distinct tasks and keeps the newest conversation as its target.
+- `IslandTransition` samples `IslandAlertMotion` on the shell’s display link. The line, bar and camera entrances share a damped drop and staggered content reveal. Replacement cross-fades the row on the existing timeline. The display link stops after the light sweep. Hover expansion starts from the displayed geometry and velocity. Retraction folds height before width to the current collapsed destination. The shell reuses the bar material, with a black face on a camera display. A mouse-transparent child window draws the shadow and glow outside the tracking area.
+- Landing arms a five-second deadline. Pointer entry replaces it with a 400 ms dwell, and leaving arms a 1.5-second dismissal. Dwell selects the task’s page and scrolls it into view. Clicking or activating the accessible button uses the row’s conversation action. Each new presentation posts one accessibility announcement. Reduce Motion uses a 150 ms fade.
 
 ### Main window
 

@@ -24,6 +24,7 @@ enum IslandAppearance: String, CaseIterable {
     }
 
     /// The whole island draws its light tone, collapsed and expanded.
+    func alertMaterial(camera: Bool) -> Self { camera ? .classic : self }
     var isLight: Bool { self == .liquidGlassLight }
     var isGlass: Bool { self == .liquidGlass || self == .liquidGlassLight }
     var label: String {
@@ -117,6 +118,13 @@ struct IslandSurface: ViewModifier {
             let bottom = max(0, corners.bottomLeft + (handle - collapsedRadius) * hidden + (camera ? 13 : 0.75) * feedback)
             corners = IslandCorners(topLeft: top, topRight: top, bottomRight: bottom, bottomLeft: bottom)
         }
+        if let alert = motion?.alert {
+            let p = alert.shape, radius: CGFloat = camera ? 33 : 30
+            corners.topLeft *= 1 - p
+            corners.topRight *= 1 - p
+            corners.bottomLeft += (radius - corners.bottomLeft) * p
+            corners.bottomRight += (radius - corners.bottomRight) * p
+        }
         return corners
     }
     private var shape: UnevenRoundedRectangle {
@@ -127,7 +135,7 @@ struct IslandSurface: ViewModifier {
     private var glassVisible: Bool { appearance.isGlass && !reduceTransparency && IslandAppearance.supportsLiquidGlass }
 
     func body(content: Content) -> some View {
-        let rim = appearance.rim(glassVisible: glassVisible), sides = IslandFreeSides(attached: attached, flatEdge: flatEdge)
+        let rim = appearance.rim(glassVisible: glassVisible), sides = IslandFreeSides(attached: attached || motion?.alert?.shape == 1, flatEdge: flatEdge)
         let black = min(1, max(0, notchBlack))
         let handle = motion?.handleOpacity ?? 0
         content.background {
@@ -143,6 +151,7 @@ struct IslandSurface: ViewModifier {
                         .opacity(handle)
                 }
             }
+            .opacity(motion?.alert?.surfaceOpacity ?? 1)
         }
             .overlay {
                 ZStack {
@@ -151,7 +160,7 @@ struct IslandSurface: ViewModifier {
                         IslandTopHighlight(corners: radii, inset: rim.width + 0.5).stroke(highlight, lineWidth: 1)
                     }
                 }
-                .opacity((1 - black) * (1 - handle))
+                .opacity((1 - black) * (1 - handle) * (motion?.alert?.surfaceOpacity ?? 1))
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
             .clipShape(shape)

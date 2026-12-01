@@ -20,8 +20,11 @@ public struct IslandTransition {
         public var header: Double { fadedHeader ?? min(1, max(0, 1 - geometry.hidden)) }
         public var handleOpacity: Double { min(1, max(0, 1 - (1 - geometry.hidden) / 0.30)) }
 
-        fileprivate init(geometry: IslandMotion.Sample, blackOpacity: Double, finished: Bool,
-                         content: Double? = nil, header: Double? = nil) {
+        package let alert: IslandAlertMotion.Face?
+
+        init(geometry: IslandMotion.Sample, blackOpacity: Double, finished: Bool,
+             content: Double? = nil, header: Double? = nil, alert: IslandAlertMotion.Face? = nil) {
+            self.alert = alert
             self.geometry = geometry
             self.blackOpacity = blackOpacity
             self.finished = finished
@@ -33,9 +36,12 @@ public struct IslandTransition {
             resting(at: frame, rest: expanded ? .panel : .bar, hasBlackHeader: hasBlackHeader)
         }
 
-        public static func resting(at frame: CGRect, rest: IslandMotion.Rest, hasBlackHeader: Bool) -> Self {
-            Self(geometry: .resting(at: frame, rest: rest),
-                 blackOpacity: hasBlackHeader && rest != .panel ? 1 : 0, finished: true)
+        public static func resting(at frame: CGRect, rest: IslandMotion.Rest, hasBlackHeader: Bool, reduceMotion: Bool = false) -> Self {
+            var face: IslandAlertMotion.Face? = rest == .alert ? .landed : nil
+            face?.reduced = reduceMotion
+            return Self(geometry: .resting(at: frame, rest: rest),
+                 blackOpacity: hasBlackHeader && rest != .panel ? 1 : 0, finished: true,
+                 header: rest == .alert ? 0 : nil, alert: face)
         }
     }
 
@@ -48,6 +54,7 @@ public struct IslandTransition {
     private let handleTransition: Bool
     private let backingFade: Fade?
     private let initial: Sample
+    private let alertMotion: IslandAlertMotion?
     private let shell: IslandMotion
     private let fadeOut: Fade?
     private var fadeIn: Fade?
@@ -65,11 +72,13 @@ public struct IslandTransition {
         self.reduceMotion = reduceMotion
         let opening = rest == .panel
         self.hasBlackHeader = hasBlackHeader
-        target = .resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader)
+        target = .resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader, reduceMotion: reduceMotion)
+        alertMotion = rest == .alert || sample.alert != nil
+            ? IslandAlertMotion(from: sample, target: target, rest: rest, camera: hasBlackHeader, reduceMotion: reduceMotion) : nil
         handleTransition = rest.isHidden || sample.geometry.hidden > 0
         backingFade = handleTransition && hasBlackHeader
             ? Fade(from: sample.blackOpacity, to: target.blackOpacity, start: start, duration: 0.13) : nil
-        let fadeOut = !handleTransition && hasBlackHeader && opening && sample.blackOpacity > 0
+        let fadeOut = alertMotion == nil && !handleTransition && hasBlackHeader && opening && sample.blackOpacity > 0
             ? Fade(from: sample.blackOpacity, to: 0, start: start, duration: 0.10) : nil
         self.fadeOut = fadeOut
         shell = IslandMotion(from: sample.geometry, to: frame, rest: rest, anchor: anchor, start: fadeOut?.end ?? start)
@@ -81,6 +90,9 @@ public struct IslandTransition {
     }
 
     public mutating func sample(at time: TimeInterval) -> Sample {
+        if let alertMotion {
+            return alertMotion.sample(elapsed: max(0, time - start), shell: shell, at: time)
+        }
         if reduceMotion {
             let t = min(1, max(0, (time - start) / 0.15))
             guard t < 1, initial.header != target.header || initial.content != target.content else { return target }

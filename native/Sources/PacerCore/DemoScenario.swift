@@ -59,6 +59,12 @@ public enum DemoScenario {
               sourceID: "remote-ssh-discovered:demo", sourceName: "SSH")]
     }
 
+    /// Three runnable sample conversations for the Mac alert capture.
+    package static func alertTasks(at now: Date) -> [SessionActivity] {
+        tasks(stage: .tool, at: now) + [task(id: "00000000-0000-4000-8000-000000000009",
+            name: L10n.text("demo.review_notes"), stage: .tool, at: now)]
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.

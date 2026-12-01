@@ -15,6 +15,7 @@ final class PanelController: NSObject {
     private let presentation: IslandPresentation
     private let hosting: NSHostingView<IslandView>
     private let screens: () -> [NSScreen]
+    private let mediaTime: () -> TimeInterval
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
@@ -22,6 +23,7 @@ final class PanelController: NSObject {
     private var motion: IslandTransition?
     private var motionRevision = 0
     private var displayKey: String?
+    private var showingAlertTask = false
     /// The point the current frame keeps fixed; set before each frame is applied.
     private var anchor = IslandGeometry.Anchor.topCenter
     /// The collapsed bar's two shapes from the last layout, for Free Move.
@@ -39,12 +41,15 @@ final class PanelController: NSObject {
     private var move: Move?
     private var snapPreview: SnapPreviewPanel?
     private var decoration: IslandDecorationPanel?
+    private var alertDepth: IslandAlertDepthPanel?
     private var lostMouseUpCheck: DispatchWorkItem?
 
     init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
+         mediaTime: @escaping () -> TimeInterval = CACurrentMediaTime,
          makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) }) {
         self.model = model
         self.screens = screens
+        self.mediaTime = mediaTime
         self.makeDisplayLink = makeDisplayLink
         let presentation = IslandPresentation()
         self.presentation = presentation
@@ -64,6 +69,12 @@ final class PanelController: NSObject {
         hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
         model.onLayoutChange = { [weak self] in self?.layout() }
+        model.onAlertAnnouncement = { [weak panel] message in
+            guard let panel else { return }
+            NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
+                .announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue
+            ])
+        }
         model.onFocusRequested = { [weak self] in
             guard let self, !self.model.interactionSuspended else { return }
             self.panel.makeKey()
@@ -181,7 +192,11 @@ final class PanelController: NSObject {
         }
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
-        let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
+        // A panel opened by dwelling grows under the pointer, even when the
+        // saved bar is docked elsewhere. Closing restores that saved position.
+        let followsAlertTask = showingAlertTask
+        showingAlertTask = model.expanded && model.alertTaskID != nil
+        let mode: IslandDisplayMode = demoNotch || showingAlertTask ? .notch : model.displayMode
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
             size: CompactBarSize.load(from: model.defaults))
         if model.isAttached != layout.attached { model.isAttached = layout.attached }
@@ -238,26 +253,34 @@ final class PanelController: NSObject {
         if model.opensUp != opensUp { model.opensUp = opensUp }
         if model.dockedEdge != edge { model.dockedEdge = edge }
         let bar = islandFrame(false), expandedFrame = islandFrame(true)
-        let rest: IslandMotion.Rest = model.showsHiddenIsland ? (model.hiddenHoverFeedback ? .hiddenHover : .hidden)
+        let rest: IslandMotion.Rest = model.alert != nil ? .alert : model.showsHiddenIsland ? (model.hiddenHoverFeedback ? .hiddenHover : .hidden)
             : (model.expanded ? .panel : .bar)
         let frame: CGRect
         switch rest {
         case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
+        case .alert:
+            let size = IslandAlertMotion.size(camera: screenNotchSize.height > 0)
+            let center = camera.isEmpty ? screen.frame.midX : camera.midX
+            frame = CGRect(x: center - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
         case .bar: frame = bar
         case .panel: frame = expandedFrame
         }
         // Keep native controls and glass in the chosen material's appearance.
         // At rest the line tracks the app's changing system label colors.
-        let appearance = rest.isHidden ? nil : NSAppearance(named: model.appearance.isLight ? .aqua : .darkAqua)
+        if let alert = model.alert, presentation.alert?.id != alert.id {
+            presentation.alert = alert
+        }
+        let material = rest == .alert ? model.appearance.alertMaterial(camera: screenNotchSize.height > 0) : model.appearance
+        let appearance = rest.isHidden ? nil : NSAppearance(named: material.isLight ? .aqua : .darkAqua)
         if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
         if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }
         panel.collectionBehavior = model.showInFullscreen ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.canJoinAllSpaces]
         let current = presentation.sample
         // At a hardware notch the collapsed bar is black whatever the material;
         // attached to a screen without one, it keeps its material.
-        let hasBlackHeader = layout.atHardwareNotch
+        let hasBlackHeader = rest == .alert ? screenNotchSize.height > 0 : layout.atHardwareNotch
         // Only a free capsule casts a shadow; an island against an edge flares into it.
-        let floating = !layout.attached && dock == nil && edge == nil
+        let floating = rest != .alert && !layout.attached && dock == nil && edge == nil
         if panel.hasShadow != floating { panel.hasShadow = floating }
         let target = IslandTransition.Sample.resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader)
         let from = anchor.point(in: current.frame), to = anchor.point(in: frame)
@@ -270,20 +293,21 @@ final class PanelController: NSObject {
         // A camera housing can be off center. Its anchor travels with the spring
         // on this display, just as the shell dimensions do.
         let followsHandle = displayKey == key && anchor == self.anchor && (rest.isHidden || current.geometry.hidden > 0)
+        let followsAlert = displayKey == key && (rest == .alert || current.alert != nil || followsAlertTask)
         displayKey = key
         self.anchor = anchor
-        if animated && (sameAnchor || followsHandle) && !model.islandMoving {
+        if animated && (sameAnchor || followsHandle || followsAlert) && !model.islandMoving {
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             // Quota/settings updates must not restart an unchanged destination.
             if let motion, motion.target.frame == frame, motion.rest == rest, motion.reduceMotion == reduceMotion,
                motion.hasBlackHeader == hasBlackHeader { return }
-            if current.finished, current.frame == frame, current.expansion == target.expansion,
+            if current.finished, (current.alert != nil) == (rest == .alert), current.frame == frame, current.expansion == target.expansion,
                current.geometry.hidden == target.geometry.hidden, current.geometry.feedback == target.geometry.feedback,
                current.blackOpacity == target.blackOpacity {
                 stopMotion(); return
             }
             motion = IslandTransition(from: current, to: frame, rest: rest,
-                                      hasBlackHeader: hasBlackHeader, anchor: anchor, start: CACurrentMediaTime(), reduceMotion: reduceMotion)
+                                      hasBlackHeader: hasBlackHeader, anchor: anchor, start: mediaTime(), reduceMotion: reduceMotion)
             motionRevision += 1
             if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
                 let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
@@ -320,7 +344,8 @@ final class PanelController: NSObject {
         CATransaction.setDisableActions(true)
         withTransaction(transaction) {
             presentation.sample = sample
-            model.coverTone(model.atHardwareNotch && sample.blackOpacity >= 0.5)
+            if sample.alert == nil && model.alert == nil && presentation.alert != nil { presentation.alert = nil }
+            model.coverTone(sample.blackOpacity >= 0.5)
             let frame = sample.geometry.hidden > 0 ? sample.frame.integral : IslandGeometry.windowFrame(sample.frame, anchor: anchor)
             if panel.frame != frame { panel.setFrame(frame, display: false) }
             // Resolve SwiftUI geometry in the same frame without forcing a
@@ -330,8 +355,27 @@ final class PanelController: NSObject {
             // shell, not just at rest, which makes the floating shadow pop.
             if panel.hasShadow { panel.invalidateShadow() }
             updateDecoration(frame, sample: sample)
+            updateAlertDepth(frame, sample: sample)
         }
         CATransaction.commit()
+        if sample.alert?.didLand == true { model.alertLanded() }
+    }
+
+    private func updateAlertDepth(_ frame: CGRect, sample: IslandTransition.Sample) {
+        guard let face = sample.alert, face.depth > 0, let alert = presentation.alert else {
+            alertDepth?.orderOut(nil)
+            return
+        }
+        let depth = alertDepth ?? IslandAlertDepthPanel()
+        if alertDepth == nil {
+            alertDepth = depth
+            panel.addChildWindow(depth, ordered: .below)
+        }
+        let camera = model.screenNotchSize.height > 0
+        let material = model.appearance.alertMaterial(camera: camera)
+        depth.collectionBehavior = panel.collectionBehavior.union(.ignoresCycle)
+        depth.show(shell: frame, radius: camera ? 33 : 30, depth: face.depth, glow: face.glow,
+                   tint: NSColor(alert.latest.kind.tint(light: material.isLight)))
     }
 
     /// Shoulders where a bar against a screen edge meets it, drawn in a child
@@ -343,7 +387,7 @@ final class PanelController: NSObject {
         let screenSide = IslandFreeSides.all.subtracting(sides)
         let appearance = model.appearance
         let glass = appearance.isGlass && IslandAppearance.supportsLiquidGlass && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        let radius = CGFloat(model.barMetrics.shoulder) * min(1, max(0, 1 - sample.geometry.hidden))
+        let radius = CGFloat(model.barMetrics.shoulder) * (1 - (sample.alert?.shape ?? 0)) * min(1, max(0, 1 - sample.geometry.hidden))
         guard move == nil, panel.isVisible, !model.atHardwareNotch, !glass, !screenSide.isEmpty, radius > 0,
               frame.width > 1, frame.height > 1 else {
             decoration?.orderOut(nil); return
@@ -416,14 +460,14 @@ final class PanelController: NSObject {
         model.placeMoved(toDisplay: DisplayIdentity.key(move.screen), name: move.screen.localizedName)
         model.islandPlacementSaved()
         if model.pinned { model.setExpanded(true) }
-        layout(animated: false)
+        layout(animated: model.alert != nil)
     }
 
     private func cancelMove() {
         guard move != nil else { return }
         endMove()
         if model.pinned { model.setExpanded(true) }
-        layout(animated: false)
+        layout(animated: model.alert != nil)
     }
 
     /// A drag whose mouse-up never arrived would hold layout forever. The
@@ -452,6 +496,8 @@ final class PanelController: NSObject {
         snapPreview?.close(); snapPreview = nil
         if let decoration { panel.removeChildWindow(decoration); decoration.close() }
         decoration = nil
+        if let alertDepth { panel.removeChildWindow(alertDepth); alertDepth.close() }
+        alertDepth = nil
         stopMotion()
         monitors.forEach { NSEvent.removeMonitor($0) }
         observers.forEach { NotificationCenter.default.removeObserver($0) }

@@ -47,6 +47,8 @@ Codex quota needs nothing extra.
 
 On Mac, **Show & Expand → Hide when collapsed** can tuck the island into the notch or leave a thin line on a display without one. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. A request for approval or a reply brings the bar back in either mode. Rest the pointer on the line or notch for a moment to open it, or click if you use **On click**.
 
+On Mac, **Show & Expand → Pop-up alerts** lets the island show a task that ends or needs your approval or reply. The alert stays for about five seconds. Point at it to pause, rest a moment to see that task in the panel, or click to open its conversation. If several tasks change, the alert shows how many. Clicking it opens the newest conversation. You can set system notifications separately in **Notifications**.
+
 On Windows, when a main task finishes, fails or is interrupted, the island opens to its page for five seconds. You can keep typing in the foreground app. Move the pointer into the panel to keep reading or pin it to keep it open. If you're already browsing the panel, your page stays in place. To turn this off, go to **Settings → Expanded Panel → Expand when a task ends**.
 
 On Windows, open **Settings → Appearance** and enable **Minimal notch** to turn the collapsed bar into a thin line. To show the line only when another window overlaps the bar, enable **Automatically avoid windows** on its own. The browser option includes common browsers. Add a running app to have Pacer avoid it too. Both options work at the screen edges and in Free Move.
@@ -168,7 +170,7 @@ Click the gear in the expanded island to open the main window.
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
 | **Remote** | Tasks on other machines: SSH hosts and, on Windows, WSL. |
 | **Appearance** | Theme, accent color, and the island’s material and size. On Windows, also its position and display. |
-| **Show & Expand** (Mac) | Position and display, when the island hides, how it opens, and how long to keep ended tasks. |
+| **Show & Expand** (Mac) | Position and display, when the island hides, how it opens, pop-up alerts, and how long to keep ended tasks. |
 | **Collapsed Bar** | What the bar shows and each item's options. |
 | **Expanded Panel** | The panel's blocks, their order and each block's options. On Windows, also how the island opens and how long finished tasks stay. |
 | **Notifications** | Which events show on the bar or as system notifications, DeepSeek alerts, and for WorkBuddy the credits that count as low how many days before credits expire you're reminded, and how many days before a Codex banked reset expires. |

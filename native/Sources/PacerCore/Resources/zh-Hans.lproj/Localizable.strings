@@ -1929,3 +1929,14 @@
 "whats_new.subagent_lines_detail" = "每个子代理显示在所属任务下方，带状态、模型和速度。";
 "whats_new.click_to_open" = "点击展开灵动岛";
 "whats_new.click_to_open_detail" = "不想悬停就展开？在“展开面板”里把“展开方式”改为“点击后展开”。";
+
+"island_alert.completed" = "完成";
+"island_alert.interrupted" = "已中断";
+"island_alert.waiting" = "去处理";
+"island_alert.duration" = "用时 %@";
+"island_alert.count.completed" = "%ld 个任务已完成";
+"island_alert.count.interrupted" = "%ld 个任务已中断";
+"island_alert.count.waiting" = "%ld 个任务等你处理";
+"island_alert.count.mixed" = "%ld 个任务有更新";
+"duration.seconds" = "%ld 秒";
+"duration.minutes_seconds" = "%ld 分 %ld 秒";

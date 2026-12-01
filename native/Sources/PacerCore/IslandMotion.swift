@@ -8,7 +8,7 @@ import CoreGraphics
 /// The anchor point springs too, so an unchanged anchor stays exactly fixed.
 public struct IslandMotion {
     public enum Rest {
-        case hidden, hiddenHover, bar, panel
+        case hidden, hiddenHover, bar, alert, panel
         public var isHidden: Bool { self == .hidden || self == .hiddenHover }
     }
 

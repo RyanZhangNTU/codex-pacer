@@ -11,8 +11,11 @@ public struct IslandNotice: Equatable, Sendable, Identifiable {
     package let taskProvider: AgentProvider?
     /// The task an ending notice is about, so a click can clear its card like a row click does.
     package let taskActivityID: String?
+    /// The explicit request that produced a waiting notice, including requests with no live task row yet.
+    package let taskRequestID: String?
     public init(id: String, kind: Kind, title: String, detail: String, category: String? = nil, taskProvider: AgentProvider? = nil,
-                taskActivityID: String? = nil) {
+                taskActivityID: String? = nil, taskRequestID: String? = nil) {
+        self.taskRequestID = taskRequestID
         self.taskProvider = taskProvider; self.taskActivityID = taskActivityID
         self.id = id; self.kind = kind; self.title = title; self.detail = detail; self.category = category
     }
@@ -49,7 +52,7 @@ public struct AttentionPolicy: Sendable {
         }.map { request in
             IslandNotice(id: "request:" + request.id, kind: .waitingForInput,
                 title: request.kind.label,
-                detail: request.sourceName ?? L10n.text("activity.local_task"), taskProvider: request.provider)
+                detail: request.sourceName ?? L10n.text("activity.local_task"), taskProvider: request.provider, taskRequestID: request.id)
         }
     }
 

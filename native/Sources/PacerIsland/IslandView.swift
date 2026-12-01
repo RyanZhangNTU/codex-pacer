@@ -11,7 +11,7 @@ struct IslandView: View {
         let precise = sample.geometry.hidden > 0
         fullIsland
             .overlay {
-                if model.showsHiddenIsland {
+                if model.showsHiddenIsland && sample.alert == nil {
                     Color.clear.contentShape(Rectangle())
                         .onTapGesture { if model.expandMode == .click { model.barClicked() } }
                         .accessibilityElement(children: .ignore)
@@ -30,7 +30,9 @@ struct IslandView: View {
     }
 
     private var fullIsland: some View {
-        Group {
+        let sample = presentation.sample
+        let camera = model.screenNotchSize.height > 0
+        return Group {
             if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
         }
         // The black bar at a hardware notch draws the dark tone even under light glass. The
@@ -40,10 +42,20 @@ struct IslandView: View {
         .foregroundStyle(PacerPalette.primary)
         .frame(width: presentation.sample.geometry.hidden > 0 ? presentation.sample.frame.width : nil,
                height: presentation.sample.geometry.hidden > 0 ? presentation.sample.frame.height : nil)
+        .allowsHitTesting(model.alert == nil || model.islandMoving)
+        .accessibilityHidden(model.alert != nil)
+        .overlay {
+            if let alert = presentation.alert, let face = sample.alert {
+                IslandAlertView(alert: alert, face: face, camera: camera,
+                    light: model.appearance.alertMaterial(camera: camera).isLight, open: model.clickAlert)
+                    .allowsHitTesting(model.alert != nil)
+                    .accessibilityHidden(model.alert == nil)
+            }
+        }
         .modifier(IslandSurface(appearance: model.appearance, attached: attached, flatEdge: model.dockedEdge,
             expanded: model.expanded, progress: presentation.expansion, collapsedRadius: model.collapsedCornerRadius,
-            notchBlack: model.atHardwareNotch ? presentation.blackOpacity : 0,
-            motion: presentation.sample, camera: model.atHardwareNotch && model.screenNotchSize.width > 0))
+            notchBlack: presentation.blackOpacity,
+            motion: presentation.sample, camera: camera && (model.atHardwareNotch || sample.alert != nil)))
     }
 
     /// The bar holds the window's top edge, or its bottom edge when the island
@@ -53,6 +65,7 @@ struct IslandView: View {
         return VStack(spacing: 0) {
             if !model.showsHiddenIsland || presentation.sample.header > 0 {
                 CompactIslandHeader(model: model, baseHeight: model.baseHeaderHeight, notchWidth: model.notchWidth)
+                    .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
                     .opacity(presentation.sample.header)
                     .accessibilityHidden(model.showsHiddenIsland)
                     .allowsHitTesting(!model.showsHiddenIsland)
@@ -85,6 +98,8 @@ struct IslandView: View {
         }
         let strip = model.stripWidth, inward: CGFloat = side == .left ? 1 : -1
         return CompactIslandStrip(model: model)
+            .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
+            .opacity(presentation.sample.header)
             .modifier(IslandMoveGesture(model: model))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
             .overlay(alignment: corner) {
@@ -118,10 +133,15 @@ private struct IslandExpandedContent: View {
     var body: some View {
         ViewThatFits(in: .vertical) {
             content
-            ScrollView(.vertical) {
-                content.background(CompactScrollbarStyle())
+            ScrollViewReader { reader in
+                ScrollView(.vertical) {
+                    content.background(CompactScrollbarStyle())
+                }
+                .scrollIndicators(.visible)
+                .onChange(of: model.alertTaskID, initial: true) { _, id in
+                    if let id { reader.scrollTo(id, anchor: .center) }
+                }
             }
-            .scrollIndicators(.visible)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(ExpandedContentHeight.self) { height in

@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "09ea69022bad33296fa6b0a2c90d254117ea7ab71f9275517202aadc4ea02d60",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "a1dd62307462dac97334dd863ad87bf22616c8f3897f42dd0ddbd63cdfc9531a",
     "windows/EngineSupport/Resources/Localization/en.json": "9a1146d97420d646ac5c29a708e9e53cdf4d50588f4fc17e6c98ef8795cc8ece"
   },
   "strings": {
@@ -761,6 +761,8 @@
     "diagnostic.quota": "Read account quota",
     "diagnostic.system_error": "%1$@ (%2$@ %3$@)",
     "diagnostic.truncated": "%@\n(The remaining error details were omitted because the message is too long)",
+    "duration.minutes_seconds": "%ld min %ld sec",
+    "duration.seconds": "%ld sec",
     "harness.account.available_label": "Credits available",
     "harness.account.connect": "Connect account",
     "harness.account.connection": "Account",
@@ -944,6 +946,14 @@
     "help.workbuddy.progress.title": "Progress",
     "island.collapse": "Collapse island",
     "island.expand": "Expand island",
+    "island_alert.completed": "Done",
+    "island_alert.count.completed": "%ld tasks completed",
+    "island_alert.count.interrupted": "%ld tasks interrupted",
+    "island_alert.count.mixed": "%ld task updates",
+    "island_alert.count.waiting": "%ld tasks need you",
+    "island_alert.duration": "Took %@",
+    "island_alert.interrupted": "Interrupted",
+    "island_alert.waiting": "Review",
     "language.label": "App Language",
     "language.missing_helper": "The relaunch helper is missing.",
     "language.restart_failed": "Codex Pacer couldn\u2019t restart automatically. Quit and open it again.\n%1$@",

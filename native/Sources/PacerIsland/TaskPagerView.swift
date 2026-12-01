@@ -8,14 +8,14 @@ struct TaskPagerView: View {
     /// The task list opens the panel and carries its buttons after the page controls.
     var actions = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var page = 0
+    @State private var page: Int?
     @State private var direction: CGFloat = 1
     private var rowHeight: CGFloat { TaskRowView.height(model.panelOptions.rowStyle) }
     private let rowSpacing: CGFloat = 2
 
     private var tasks: [SessionActivity] { model.taskPresentation.visibleActivities }
     private var pagination: TaskPagination { model.taskPresentation.pagination }
-    private var currentPage: Int { pagination.clampedPage(page) }
+    private var currentPage: Int { pagination.clampedPage(page ?? model.alertTaskPage ?? 0) }
     private var pageRows: [ActivityTaskRowPresentation] { Array(model.taskPresentation.rows[pagination.range(on: currentPage)]) }
     /// Every page keeps a full page's height; a page whose Claude tasks list
     /// Codex for Claude runs grows by their lines.
@@ -82,6 +82,7 @@ struct TaskPagerView: View {
                             }
                         }
                         .frame(height: height(row), alignment: .top)
+                        .id(activity.id)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -102,8 +103,11 @@ struct TaskPagerView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel(pagination.isPaginated ? L10n.text("activity.page_region") : L10n.text("activity.task_list"))
         }
+        .onChange(of: model.alertTaskID) { _, target in
+            if target != nil { page = nil }
+        }
         .onChange(of: tasks.map(\.id)) { _, _ in
-            page = pagination.clampedPage(page)
+            if let page { self.page = pagination.clampedPage(page) }
         }
     }
 

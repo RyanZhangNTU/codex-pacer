@@ -1929,3 +1929,14 @@
 "whats_new.subagent_lines_detail" = "Each subagent shows under its task with its state, model and speed.";
 "whats_new.click_to_open" = "Open the island with a click";
 "whats_new.click_to_open_detail" = "Prefer clicking to hovering? Choose On click for Expand in Expanded Panel.";
+
+"island_alert.completed" = "Done";
+"island_alert.interrupted" = "Interrupted";
+"island_alert.waiting" = "Review";
+"island_alert.duration" = "Took %@";
+"island_alert.count.completed" = "%ld tasks completed";
+"island_alert.count.interrupted" = "%ld tasks interrupted";
+"island_alert.count.waiting" = "%ld tasks need you";
+"island_alert.count.mixed" = "%ld task updates";
+"duration.seconds" = "%ld sec";
+"duration.minutes_seconds" = "%ld min %ld sec";

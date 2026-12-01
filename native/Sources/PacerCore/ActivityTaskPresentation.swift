@@ -115,7 +115,12 @@ public struct HeaderActivity: Equatable, Sendable {
 
 /// The shipping Mac wording is used by elapsed turns and countdowns.
 public enum CompactDuration {
-    public static func text(_ seconds: TimeInterval) -> String {
+    public static func text(_ seconds: TimeInterval, includingSeconds: Bool = false) -> String {
+        if includingSeconds, seconds >= 0, seconds < 3600 {
+            let whole = Int(seconds)
+            if whole < 60 { return L10n.text("duration.seconds", whole) }
+            if whole % 60 != 0 { return L10n.text("duration.minutes_seconds", whole / 60, whole % 60) }
+        }
         guard seconds >= 60 else { return L10n.text("dashboard.countdown_soon") }
         let days = Int(seconds) / 86400, hours = Int(seconds) % 86400 / 3600, minutes = Int(seconds) % 3600 / 60
         if days > 0 { return L10n.text("dashboard.countdown_days", days, hours) }
@@ -537,12 +542,12 @@ public struct ActivityTaskRowPresentation: Sendable {
         }
         return activity.sourceHost
     }
-    public static func turnTimeText(_ activity: SessionActivity, phase: ActivityPhase, now: Date) -> String? {
+    public static func turnTimeText(_ activity: SessionActivity, phase: ActivityPhase, now: Date, includingSeconds: Bool = false) -> String? {
         guard let start = activity.turnStartedAt else { return nil }
-        if phase == .running { return start <= now ? CompactDuration.text(now.timeIntervalSince(start)) : nil }
+        if phase == .running { return start <= now ? CompactDuration.text(now.timeIntervalSince(start), includingSeconds: includingSeconds) : nil }
         guard [.completed, .interrupted].contains(phase), [.completed, .interrupted].contains(activity.phase),
               let end = activity.phaseChangedAt, end >= start else { return nil }
-        return CompactDuration.text(end.timeIntervalSince(start))
+        return CompactDuration.text(end.timeIntervalSince(start), includingSeconds: includingSeconds)
     }
     public static func isDimmed(phase: ActivityPhase, unread: Bool, attention: Bool, failed: Bool) -> Bool {
         !unread && !attention && !failed && [.completed, .interrupted].contains(phase)
