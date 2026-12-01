@@ -3,6 +3,10 @@ using System.Runtime.InteropServices;
 
 namespace CodexPacer.Windows;
 
+[Flags]
+internal enum FlatSides { None = 0, Top = 1, Bottom = 2, Left = 4, Right = 8 }
+internal readonly record struct AlertPlacement(MotionBounds Frame, int Anchor, FlatSides Flat, bool AtNotch);
+
 internal readonly record struct IslandLayout(MotionBounds Target, double CanvasWidth, double CanvasHeight,
     double HeaderHeight, bool Attached, int Position, double NotchWidth)
 {
@@ -10,6 +14,11 @@ internal readonly record struct IslandLayout(MotionBounds Target, double CanvasW
     internal bool OpensUp { get; init; }
     internal int? Anchor { get; init; }
     internal int MotionAnchor => Anchor ?? Position;
+    // Saved positions from before Free Move have no arrangement anchor.
+    internal IslandEdge AlertEdge => Anchor.HasValue ? Dock : Position switch
+    {
+        1 or 2 => IslandEdge.Left, 3 or 4 => IslandEdge.Right, _ => IslandEdge.Top
+    };
     private readonly double stripWidth;
     /// Width of the docked strip for the measured bar size.
     internal double StripWidth { get => stripWidth > 0 ? stripWidth : 32; init => stripWidth = value; }
@@ -18,10 +27,21 @@ internal readonly record struct IslandLayout(MotionBounds Target, double CanvasW
 internal sealed class NativeLayout
 {
     private readonly Layout layout;
+    private readonly Layout placeAlert;
     private readonly double[] output = new double[11];
     internal NativeLayout(string directory)
     {
         layout = NativeMotion.SharedExport<Layout>(directory, "pacer_layout_frame");
+        placeAlert = NativeMotion.SharedExport<Layout>(directory, "pacer_alert_place");
+    }
+    internal AlertPlacement PlaceAlert(MotionBounds screen, MotionBounds work, bool attached, MotionBounds bar,
+        IslandEdge edge, int anchor, double width, double height)
+    {
+        double[] input = [screen.X, screen.Y, screen.Width, screen.Height, work.X, work.Y, work.Width, work.Height,
+            bar.X, bar.Y, bar.Width, bar.Height, attached ? 0 : 1, (int)edge, anchor, width, height];
+        double[] placed = new double[7];
+        if (placeAlert(input, input.Length, placed, placed.Length) != 1) throw new ArgumentOutOfRangeException(nameof(bar));
+        return new(new(placed[0], placed[1], placed[2], placed[3]), (int)placed[4], (FlatSides)(int)placed[5], placed[6] != 0);
     }
     /// `size` indexes Core's CompactBarSize cases: small, standard, large, extra large.
     internal IslandLayout Measure(MotionBounds screen, MotionBounds workArea, int displayMode, double safeTop,

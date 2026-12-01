@@ -28,7 +28,8 @@ internal readonly record struct MotionFrame(MotionBounds Bounds, MotionBounds Wi
     double Content, double BlackOpacity, bool Finished, double WidthVelocity, double HeightVelocity, double AnchorXVelocity,
     double AnchorYVelocity, double ExpansionVelocity, double Hidden, double Feedback, double Header, double HandleOpacity, AlertFace Alert)
 {
-    internal MotionBounds Drawing => Hidden > 0 ? Bounds : Window;
+    // A centered alert can start at a half point. Keep its exact width and height inside the integral HWND.
+    internal MotionBounds Drawing => Hidden > 0 || Alert.HasAlert ? Bounds : Window;
 }
 
 /// <summary>Calls the original macOS Swift spring, without a second C# curve.</summary>

@@ -25,10 +25,11 @@ private func motionRest(_ value: Int32) -> IslandMotion.Rest? {
     }
 }
 
+private let motionAnchors = [IslandPosition.center, .topLeft, .bottomLeft, .topRight, .bottomRight].map(\.anchor)
+    + [IslandGeometry.Anchor(horizontal: .center, vertical: .bottom)]
+
 private func anchor(_ position: Int32) -> IslandGeometry.Anchor? {
-    if position == 5 { return .init(horizontal: .center, vertical: .bottom) }
-    guard (0...4).contains(position) else { return nil }
-    return [IslandPosition.center, .topLeft, .bottomLeft, .topRight, .bottomRight][Int(position)].anchor
+    motionAnchors.indices.contains(Int(position)) ? motionAnchors[Int(position)] : nil
 }
 
 private func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CGRect? {
@@ -125,6 +126,39 @@ public func pacerAlertHeight(_ summary: Int32) -> Double { IslandAlertMotion.siz
 
 @_cdecl("pacer_alert_radius")
 public func pacerAlertRadius(_ height: Double) -> Double { IslandAlertMotion.radius(height: height) }
+
+// ABI 2. Input (17 doubles) uses Windows logical x/y/width/height for the screen
+// [0..3], work area [4..7] and collapsed island [8..11]. [12] is the origin
+// (0 top center, 1 island), [13] the edge (0 free, 1 top, 2 bottom, 3 left,
+// 4 right), [14] the motion position, and [15..16] the requested width/height.
+// Output [0..3] is the placed Windows frame. [4] is the motion position
+// (0 top center, 1 top left, 2 bottom left, 3 top right, 4 bottom right,
+// 5 bottom center), [5] the flat mask (top 1, bottom 2, left 4, right 8),
+// and [6] atNotch (0 on Windows). Return 1 on success or 0 for invalid input.
+@_cdecl("pacer_alert_place")
+public func pacerAlertPlace(_ input: UnsafePointer<Double>?, _ count: Int32,
+                            _ output: UnsafeMutablePointer<Double>?, _ capacity: Int32) -> Int32 {
+    guard let input, count == 17, let output, capacity >= 7 else { return 0 }
+    let values = UnsafeBufferPointer(start: input, count: Int(count))
+    guard let screen = frame(values[0], values[1], values[2], values[3]),
+          let visible = frame(values[4], values[5], values[6], values[7]),
+          let bar = frame(values[8], values[9], values[10], values[11]),
+          let size = frame(0, 0, values[15], values[16])?.size,
+          values[12] == 0 || values[12] == 1,
+          let edgeIndex = Int(exactly: values[13]), (0...4).contains(edgeIndex),
+          let position = Int32(exactly: values[14]), let barAnchor = anchor(position) else { return 0 }
+    let edges: [IslandPlacement.Edge] = [.free, .top, .bottom, .left, .right]
+    let origin: IslandAlertPlacement.Origin = values[12] == 0 ? .topCenter(notch: nil)
+        : .island(bar, edge: edges[edgeIndex], anchor: barAnchor)
+    let placed = IslandAlertPlacement.place(origin, size: size, screen: screen, visible: visible)
+    // A Windows taskbar can reserve the top edge even in attached mode.
+    let bounds = IslandGeometry.clamp(placed.frame, to: visible)
+    guard let moving = motionAnchors.firstIndex(of: placed.anchor) else { return 0 }
+    let result: [Double] = [bounds.minX, -bounds.maxY, bounds.width, bounds.height, Double(moving),
+                            Double(placed.flat.rawValue), placed.atNotch ? 1 : 0]
+    for index in result.indices { output[index] = result[index] }
+    return 1
+}
 
 /// A read-only allocation bound for the Windows transparent drawing surface.
 /// Geometry is evaluated on copies of the original transition. Neither the

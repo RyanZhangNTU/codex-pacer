@@ -44,6 +44,7 @@ internal static class TaskAlertChecks
                     await CheckWindow(engine, scene, directory, samples, chinese, light, captureSamples: true);
             }
             Check(Directory.GetFiles(directory, "*.png").Length == 56, "Seven samples each have an entering and landed capture in both languages and materials");
+            await TaskAlertPlacementChecks.Run(engine, scene, directory, english["many"]);
         }
         finally { System.Windows.Forms.Cursor.Position = pointer; }
     }
@@ -85,10 +86,8 @@ internal static class TaskAlertChecks
         using var appearance = new AppearanceFixture();
         using var presence = new DisplayPresence(observe: false);
         var clock = Stopwatch.StartNew(); double advance = 0;
-        var bounds = scene.Bounds;
-        double scale = GetDpiForWindow(scene.Handle) / 96.0;
-        var screen = new MotionBounds(bounds.Left / scale, bounds.Top / scale + 50,
-            bounds.Width / scale, bounds.Height / scale - 100);
+        var bounds = SceneFrame(scene);
+        var screen = bounds with { Y = bounds.Y + 50, Height = bounds.Height - 100 };
         string? opened = null;
         var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => (screen, screen),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance, openConversation: (plan, row) =>
@@ -177,7 +176,7 @@ internal static class TaskAlertChecks
                     var landing = target with { Height = groups.Count == 0 ? 86 : 112 };
                     clock.Stop();
                     Snapshot(source.Presentation.Rows, notices, requests);
-                    Check(island.ShowingAlert && island.LogicalTarget == landing, "Every entrance targets the display's top center");
+                    Check(island.ShowingAlert && island.LogicalTarget == landing, "An attached alert targets the display's top center");
                     advance += .32;
                     await PresentationWait.UntilAsync(() => frame.Alert.HasAlert && frame.Alert.Reveal[2] is > 0 and < 1, "Expected a mid-entrance sample");
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
@@ -250,16 +249,13 @@ internal static class TaskAlertChecks
             presence.ApplyDisplayState(1);
             Snapshot([Row], [new("child", "completed", "", ""), new("quota", "lowQuota", "", "")]);
             Check(!island.ShowingAlert, "Notices without an eligible Core alert stay quiet");
-            prefs = prefs with { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Left, 0, .5) };
-            await Reset(); var dock = island.LogicalTarget;
-            Snapshot([Row], [Notice("completed")]); await island.WaitForPresentationAsync();
-            Check(island.LogicalTarget == target && dock.Height > dock.Width, "The docked strip alerts at the top center");
-            await Reset(); Check(island.LogicalTarget == dock, "The strip returns to its dock");
-            prefs = prefs with { IslandPlacement = new(IslandEdge.Free, .25, .55) };
-            await Reset(); var home = island.LogicalTarget;
+            prefs = prefs with { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Free, .30, .16) };
+            await Reset(); Snapshot([Row], []); await island.WaitForPresentationAsync();
+            var home = island.LogicalTarget;
+            target = IslandPlacementGeometry.Clamp(screen, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
             Snapshot([Row], [Notice("completed")]);
             await island.WaitForPresentationAsync();
-            Check(island.LogicalTarget == target && home != target, "Free Move also alerts at the top center");
+            Check(island.LogicalTarget == target, "The floating alert grows around its bar");
 
             // Time the initial deadline from the first landed frame, including the tail of the icon animation.
             await PresentationWait.UntilAsync(() => !island.ShowingAlert, "A landed alert must expire without more snapshots");
@@ -297,6 +293,17 @@ internal static class TaskAlertChecks
             Check(island.LogicalTarget == home, "Retraction returns to the saved free placement");
 
             var rows = Enumerable.Range(0, 8).Select(i => Row with { Id = i.ToString(), Title = "Conversation " + i }).ToArray();
+            Snapshot(rows, []);
+            island.Reveal(); await island.WaitForPresentationAsync();
+            island.NextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            island.NextPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await island.WaitForPresentationAsync();
+            var ordinaryPanel = island.LogicalTarget;
+            island.PreviousPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            island.PreviousPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            island.CollapseForAutomation(); await island.WaitForPresentationAsync();
+            home = island.LogicalTarget;
+            target = IslandPlacementGeometry.Clamp(screen, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
             Snapshot(rows, [Notice("completed", "7")]); await island.WaitForPresentationAsync();
             Hover(true); await Task.Delay(150); Hover(false); elapsed.Restart();
             await PresentationWait.UntilAsync(() => !island.ShowingAlert, "Leaving cancels the dwell");
@@ -310,9 +317,8 @@ internal static class TaskAlertChecks
             await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "Dwell opens the panel");
             Check(elapsed.Elapsed.TotalSeconds >= .38, "Hover waits for the 400 ms dwell");
             await island.WaitForPresentationAsync();
-            Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget.Y == target.Y &&
-                Math.Abs(island.LogicalTarget.X + island.LogicalTarget.Width / 2 - (target.X + target.Width / 2)) < 1,
-                "Dwell opens the task's page at the attached top center");
+            Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget == ordinaryPanel,
+                "Dwell opens the task's page at the same frame as an ordinary Free Move expansion");
             var taskRow = Descendants<TaskRow>(island.TaskPages).Single(row => ((TaskRowState)row.DataContext).Value.Id == "7");
             var top = taskRow.TranslatePoint(new Point(), island.ExpandedScroll).Y;
             Check(top >= -.5 && top + taskRow.ActualHeight <= island.ExpandedScroll.ActualHeight + .5, "The selected row is in view");
@@ -438,6 +444,12 @@ internal static class TaskAlertChecks
             if (child is T match) yield return match;
             foreach (var value in Descendants<T>(child)) yield return value;
         }
+    }
+    internal static MotionBounds SceneFrame(ProtectedScene scene)
+    {
+        var bounds = scene.Bounds;
+        double scale = GetDpiForWindow(scene.Handle) / 96.0;
+        return new(bounds.Left / scale, bounds.Top / scale, bounds.Width / scale, bounds.Height / scale);
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();

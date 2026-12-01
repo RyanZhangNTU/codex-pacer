@@ -26,7 +26,7 @@ internal sealed class IslandDecorationWindow : Window
     private readonly Ellipse glow = new() { Height = 18, Effect = new BlurEffect { Radius = 18 } };
     private readonly Canvas glowArea = new();
     private Rect alertRegion;
-    private (Rect Shell, CornerRadius Corners, Size Canvas, double Depth, double Glow, Color Tint)? depthFrame;
+    private (Rect Shell, CornerRadius Corners, Rect Clip, FlatSides Flat, double Depth, double Glow, Color Tint)? depthFrame;
     private MotionBounds? placed;
     private (Rect Shell, CornerRadius Corners, string Side, Color? Fill, Color? Rim, double Width, double Radius, bool Shadow)? drawn;
     /// The screen side the shoulders meet, or empty; read by the presentation checks.
@@ -75,26 +75,37 @@ internal sealed class IslandDecorationWindow : Window
         if (placed != bounds) { NativeWindowBounds.Apply(this, bounds); placed = bounds; drawn = null; }
         canvas.Width = bounds.Width; canvas.Height = bounds.Height;
     }
-    internal void PresentAlert(MotionBounds bounds, MotionBounds shell, Geometry outline, CornerRadius corners, AlertFace face, Color tint)
+    internal void PresentAlert(MotionBounds bounds, MotionBounds shell, Geometry outline, CornerRadius corners, AlertFace face,
+        Color tint, FlatSides flat, MotionBounds work)
     {
         Place(bounds);
         drawn = null; ShoulderSide = "";
         shoulders.Visibility = shoulderRim.Visibility = shadow.Visibility = Visibility.Collapsed;
         alertDepth.Visibility = Visibility.Visible;
         var local = new Rect(shell.X - bounds.X, shell.Y - bounds.Y, shell.Width, shell.Height);
-        var size = new Size(bounds.Width, bounds.Height);
-        var key = (local, corners, size, face.Depth, face.Glow, tint);
+        var left = (flat & FlatSides.Left) != 0 ? local.Left : 0;
+        var right = (flat & FlatSides.Right) != 0 ? local.Right : bounds.Width;
+        var top = (flat & FlatSides.Top) != 0 ? local.Top : 0;
+        bool bottomDock = (flat & FlatSides.Bottom) != 0;
+        var bottom = bottomDock ? local.Bottom : bounds.Height;
+        var clip = Rect.Intersect(new Rect(new Point(left, top), new Point(right, bottom)),
+            new Rect(work.X - bounds.X, work.Y - bounds.Y, work.Width, work.Height));
+        var key = (local, corners, clip, flat, face.Depth, face.Glow, tint);
         if (depthFrame == key) return;
         depthFrame = key;
         var shape = outline.Clone(); shape.Transform = new TranslateTransform(local.X, local.Y); shape.Freeze();
         alertShape.Data = shape; alertShadow.Opacity = .32 * face.Depth;
+        alertShadow.Direction = bottomDock ? 90 : 270;
         alertDepth.Width = bounds.Width; alertDepth.Height = bounds.Height;
-        alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(new Rect(size)), shape);
+        alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip), shape);
         glowArea.Width = bounds.Width; glowArea.Height = bounds.Height;
-        glowArea.Clip = new RectangleGeometry(new Rect(0, local.Bottom, bounds.Width, Math.Max(0, bounds.Height - local.Bottom)));
-        glow.Width = .62 * local.Width; Canvas.SetLeft(glow, local.Left + .19 * local.Width); Canvas.SetTop(glow, local.Bottom - 6);
+        glowArea.Clip = new RectangleGeometry(bottomDock ? new Rect(0, 0, bounds.Width, Math.Max(0, local.Top))
+            : new Rect(0, local.Bottom, bounds.Width, Math.Max(0, bounds.Height - local.Bottom)));
+        glow.Width = .62 * local.Width; Canvas.SetLeft(glow, local.Left + .19 * local.Width);
+        Canvas.SetTop(glow, bottomDock ? local.Top + 6 - glow.Height : local.Bottom - 6);
         glow.Opacity = face.Glow; glow.Fill = DesktopAppearance.Ink(tint);
         alertRegion = local; alertRegion.Inflate(68, 68);
+        alertRegion.Intersect(clip);
     }
     private void PaintDecoration(Rect local, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
         double radius, bool castShadow, MotionBounds bounds)

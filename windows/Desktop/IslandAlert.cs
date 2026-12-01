@@ -22,9 +22,12 @@ public partial class IslandWindow
     private readonly DispatcherTimer alertDeadline = new();
     private AnimationLease? oldAlertFade, newAlertFade;
     private bool alertInside, alertLanded;
-    private string? alertPanelTask, scrollToAlertTask;
-    private int pageBeforeAlert;
+    private string? scrollToAlertTask;
+    private int? pageBeforeAlert;
     private double scrollBeforeAlert;
+    // Keep the placement through the outgoing face's last frame.
+    private AlertPlacement alertPlacement;
+    private MotionBounds alertWorkArea;
     internal bool HoldsDemoAlert { get; init; }
     internal bool ShowingAlert => alert != null;
     private bool CanPresentAlert => compactPreferences.IslandAlertPopups && !expanded && !pinned && !updateInputSuspended &&
@@ -76,11 +79,6 @@ public partial class IslandWindow
     }
 
     private double AlertHeight => alertSummary.Count > 0 ? motion.AlertSummaryHeight : motion.AlertHeight;
-    private MotionBounds AlertTargetFrame()
-    {
-        var screen = screenGeometry?.Invoke().Screen ?? IslandScreen.Read(this, SelectedDisplay.Display).Screen;
-        return new(screen.X + (screen.Width - motion.AlertWidth) / 2, screen.Y, motion.AlertWidth, AlertHeight);
-    }
 
     private void UpdateAlertSummary()
     {
@@ -117,6 +115,7 @@ public partial class IslandWindow
     {
         foreach (TaskAlertView view in AlertLayers.Children)
         {
+            if (alertPlacement.Frame.Width > 0) view.Width = alertPlacement.Frame.Width;
             Canvas.SetLeft(view, (bounds.Width - view.Width) / 2);
             Canvas.SetTop(view, 0);
         }
@@ -153,9 +152,9 @@ public partial class IslandWindow
         alertDeadline.Stop();
         if (alert == null) return;
         if (!alertInside || !CanPresentAlert) { DismissAlert(); return; }
-        alertPanelTask = scrollToAlertTask = alert.TaskId;
+        scrollToAlertTask = alert.TaskId;
         pageBeforeAlert = page; scrollBeforeAlert = ExpandedScroll.VerticalOffset;
-        int index = rows.ToList().FindIndex(row => row.Id == alertPanelTask);
+        int index = rows.ToList().FindIndex(row => row.Id == scrollToAlertTask);
         if (index >= 0) { page = index / PageSize; panelDirty = true; }
         SetExpanded(true);
     }

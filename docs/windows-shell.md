@@ -110,15 +110,19 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 
 ### Task alerts
 
-The engine builds each eligible notice's `alert` from Core's task rows and pending requests. Core selects the newest arrival and supplies its initial summary and announcement. WPF handles that notice even if it combines several panel snapshots into one redraw.
+The engine builds each eligible notice's `alert` from Core's task rows and pending requests. Core selects the newest arrival and supplies the initial summary and announcement. WPF handles the notice even when it combines several panel snapshots into one redraw.
 
-Windows passes a notch width of zero to Core. The resulting centered header places the app icon and module beside the task name. WPF draws the projected columns in order. The motion bridge supplies the 580 × 86 frame, the 580 × 112 frame with a summary, the corner radius and the animation samples. The engine sends Core's light and dark palettes in the first snapshot. The decoration window draws the shadow and landing glow outside the island.
+Windows passes a notch width of zero to Core. The centered header shows the app icon, module and task name above the projected columns. The first engine snapshot supplies Core's light and dark palettes. The motion bridge supplies the alert size in logical points, 580 × 86 or 580 × 112 with a summary.
+
+`pacer_alert_place` calls Core's `IslandAlertPlacement.place`. An attached island uses the screen's top center. Free Move passes the collapsed frame, dock edge and panel anchor. A top or bottom bar keeps its edge and centers the alert on the bar. A side strip keeps its top or bottom outer corner as the alert grows inward. A floating bar centers the alert on itself. The bridge fits the frame inside the monitor's work area, including when a taskbar occupies the top edge.
+
+WPF passes the returned anchor to the entrance spring and the island's own anchor to the retraction. The shell and alert canvas follow the sampled size, even when a strip is taller than the alert. The flat-side mask squares the corners along the dock. The other corners use Core's radius for the current height. The rim, shadow and landing glow stay on the free sides.
 
 The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
 
-Landing starts a five-second dismissal timer. Hovering for 400 ms opens the task's panel page. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. The alert and the panel opened from it use the display's top center, including in Free Move. Closing restores the saved position.
+Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display for the interaction checks and 56 PNG captures. The suite saves entering and landed frames in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
+Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
