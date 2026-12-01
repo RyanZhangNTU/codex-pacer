@@ -490,6 +490,8 @@ def disable_delegation(directory, manifest):
 def snapshot_path(home):
     """Literal PATH directories from the newest snapshot of this Claude home."""
     folder = home / 'shell-snapshots'
+    if not os.path.isdir(str(folder)):
+        return []
     try:
         safe(folder, directory=True)
         directory = os.open(str(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -523,7 +525,8 @@ def snapshot_path(home):
                 raw = handle.read(SNAPSHOT_LIMIT)
         finally:
             os.close(directory)
-    except (Failure, OSError):
+    except (Failure, OSError, AttributeError, NotImplementedError):
+        # A platform without these POSIX calls has no snapshot to read.
         return []
     # A later byte might close a quote or continue the last directory name.
     if len(raw) == SNAPSHOT_LIMIT and attrs.st_size > SNAPSHOT_LIMIT:
