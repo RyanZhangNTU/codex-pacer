@@ -16,9 +16,11 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import uuid
 
 LIMIT = 2 * 1024 * 1024
+SNAPSHOT_LIMIT = 256 * 1024
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PreCompact', 'PostCompact', 'PreToolUse', 'PostToolUse',
           'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied', 'Stop',
           'StopFailure', 'SessionEnd', 'Notification', 'SubagentStart',
@@ -483,35 +485,110 @@ def disable_delegation(directory):
     remove_file(directory / 'codex/quota.json')
 
 
-def resolve_codex(user_home, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
-    def executable(path):
+def snapshot_path(home):
+    """Literal PATH directories from the newest snapshot of this Claude home."""
+    folder = home / 'shell-snapshots'
+    try:
+        safe(folder, directory=True)
+        directory = os.open(str(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
         try:
-            return stat.S_ISREG(os.stat(path).st_mode) and os.access(path, os.X_OK)
-        except OSError:
-            return False
+            if os.fstat(directory).st_uid != os.getuid(): return []
+            newest = None
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith('snapshot-') and entry.name.endswith('.sh')): continue
+                    try:
+                        stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                    except FileNotFoundError:
+                        continue
+                    if newest is None or (stamp, entry.name) > newest:
+                        newest = (stamp, entry.name)
+            if newest is None: return []
+            safe(folder / newest[1])
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            with os.fdopen(os.open(newest[1], flags, dir_fd=directory), 'rb') as handle:
+                attrs = os.fstat(handle.fileno())
+                if attrs.st_uid != os.getuid() or not stat.S_ISREG(attrs.st_mode): return []
+                raw = handle.read(SNAPSHOT_LIMIT)
+        finally:
+            os.close(directory)
+    except (Failure, OSError):
+        return []
+    # A later byte might close a quote or continue the last directory name.
+    if len(raw) == SNAPSHOT_LIMIT and attrs.st_size > SNAPSHOT_LIMIT:
+        raw = raw.rpartition(b'\n')[0]
+    for line in reversed(raw.split(b'\n')):
+        match = re.fullmatch(rb'''[ \t]*export[ \t]+PATH=(?:'([^']*)'|"([^"\\]*)"|([^ '"\\\t;&|<>()]*))[ ]*''', line)
+        if match:
+            value = next(part for part in match.groups() if part is not None)
+            if match.group(1) is None:
+                # An expansion may itself contain colons. Discard it as a unit;
+                # skip assignments that would need shell parsing to find its end.
+                value = re.sub(rb"""\$\([^()'"`\\]*\)|\$\{[^{}'"`\\]*\}|`[^`\\]*`""", b'$', value)
+                if any(op in value for op in (b'$(', b'${', b'`')): continue
+            return [part for part in os.fsdecode(value).split(':') if part.startswith('/') and part.isprintable()
+                    and '$' not in part and '`' not in part]
+    return []
 
-    for name in (os.environ.get('CODEX_BIN'), 'codex'):
-        path = shutil.which(name) if name else None
-        if path and executable(path):
-            return os.path.abspath(path)
-    bins = [user_home / part for part in ('.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin')]
-    bins.extend(pathlib.Path(path) for path in system_bins)
-    for folder in bins:
-        path = folder / 'codex'
-        if executable(path): return str(path)
+
+def codex_paths(home, system_bins):
+    override = os.environ.get('CODEX_BIN')
+    if override:
+        path = shutil.which(override)
+        if path: yield path
+    for folder in itertools.chain(snapshot_path(home), os.get_exec_path()):
+        yield os.path.join(folder, 'codex')
+    user_home = pathlib.Path.home()
+    for part in ('.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'):
+        yield user_home / part / 'codex'
+    for folder in system_bins:
+        yield pathlib.Path(folder) / 'codex'
     versions = []
     try:
         with os.scandir(str(user_home / '.nvm/versions/node')) as entries:
             for entry in itertools.islice(entries, 256):
                 match = re.fullmatch(r'v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})', entry.name)
                 if match:
-                    versions.append((tuple(map(int, match.groups())), pathlib.Path(entry.path) / 'bin'))
+                    versions.append((tuple(map(int, match.groups())), pathlib.Path(entry.path) / 'bin/codex'))
     except OSError:
         pass
-    for _, folder in sorted(versions, reverse=True):
-        path = folder / 'codex'
-        if executable(path): return str(path)
-    return None
+    for _, path in sorted(versions, reverse=True):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            yield path
+            break
+
+
+def codex_candidates(home, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
+    seen = set()
+    for path in codex_paths(home, system_bins):
+        if not os.path.isfile(path) or not os.access(path, os.X_OK): continue
+        real = os.path.realpath(path)
+        if real in seen: continue
+        seen.add(real)
+        yield os.path.abspath(path)  # Keep the launcher's bin directory, including for npm symlinks.
+        if len(seen) == 4: return
+
+
+def signed_in_codex(home, codex_home):
+    status = 'codexMissing'
+    # All probes share one budget well inside the app's 15-second setup deadline.
+    deadline = time.monotonic() + 8
+    for codex in codex_candidates(home):
+        remaining = deadline - time.monotonic()
+        if remaining < 0.5:
+            if status == 'codexMissing': status = 'probeFailed'
+            break
+        path = os.path.dirname(codex) + os.pathsep + os.environ.get('PATH', '')
+        env = dict(os.environ, CODEX_HOME=str(codex_home), PATH=path)
+        try:
+            login = subprocess.run([codex, 'login', 'status'], env=env, timeout=min(4, remaining),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if login.returncode == 0: return 'ready', codex
+            if login.returncode == 1: status = 'signedOut'
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if status == 'codexMissing': status = 'probeFailed'
+    return status, None
 
 
 def delegation_files(request, home):
@@ -533,29 +610,15 @@ def delegation_files(request, home):
         return 'probeFailed', None
     if not codex_home.is_absolute() or '..' in codex_home.parts:
         return 'probeFailed', None
-    codex = resolve_codex(pathlib.Path.home())
-    if not codex:
-        return 'codexMissing', None
-    # npm launchers use /usr/bin/env node, including when only nvm knows its directory.
-    bin_dir = os.path.dirname(codex)
-    env = dict(os.environ, CODEX_HOME=str(codex_home))
-    if bin_dir not in env.get('PATH', '').split(os.pathsep):
-        env['PATH'] = bin_dir + os.pathsep + env.get('PATH', '')
-        settings['codexBinDirectory'] = bin_dir
-    try:
-        login = subprocess.run([codex, 'login', 'status'], env=env,
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
-    except (OSError, subprocess.TimeoutExpired):
-        return 'probeFailed', None
-    if login.returncode != 0:
-        return ('signedOut' if login.returncode == 1 else 'probeFailed'), None
+    status, codex = signed_in_codex(home, codex_home)
+    if codex is None: return status, None
     try:
         runner = base64.b64decode(request['runner'], validate=True)
         template = base64.b64decode(request['skill'], validate=True).decode('utf-8').replace('\r\n', '\n')
     except (KeyError, ValueError, TypeError):
         raise Failure('invalidPayload')
     command = shlex.quote(sys.executable) + ' -S ' + shlex.quote(str(home / 'pacer/codex/runner.py'))
-    settings.update(command=command, codex=codex, codexHome=str(codex_home))
+    settings.update(command=command, codex=codex, codexBinDirectory=os.path.dirname(codex), codexHome=str(codex_home))
     invocation = 'disable-model-invocation: true\n' if settings.get('trigger') == 'command' else ''
     skill = template.replace('{{INVOCATION}}', invocation).replace('{{RUN}}', command).encode('utf-8')
     return 'ready', (settings, runner, skill)

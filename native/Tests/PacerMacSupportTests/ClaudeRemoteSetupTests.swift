@@ -171,42 +171,126 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         return file
     }
 
-    func testNoninteractiveCodexDiscoveryUsesOnlyExecutablesAndNewestNodeVersion() throws {
+    private func checkCodexDiscovery(_ checks: String) throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let file = fixture.root.appendingPathComponent("probe.py")
-        let checks = #"""
-        import pathlib, unittest.mock
-        home=pathlib.Path(sys.argv[1]); os.environ.update(HOME=str(home),PATH=str(home/'empty'),CODEX_BIN='')
-        resolve=resolve_codex
-        find=lambda:resolve(home,system_bins=())
-        request={'settings':{},'runner':'eA==','skill':'eA=='}
+        let setup = #"""
+        import unittest.mock
+        home = pathlib.Path(sys.argv[1])
+        claude = home/'custom-claude'
+        claude.mkdir()
+        os.environ.update(HOME=str(home), PATH=str(home/'empty'), CODEX_BIN='', CODEX_HOME=str(home/'codex-home'))
+        candidates = codex_candidates
+        def find():
+            return list(candidates(claude, system_bins=()))
         def probe():
-            with unittest.mock.patch.dict(globals(),resolve_codex=lambda _:find()):
-                return delegation_files(request,home)
-        assert probe()==('codexMissing',None)
-        def program(part,executable=True):
-            p=home/part;p.parent.mkdir(parents=True,exist_ok=True)
-            p.write_text('#!/bin/sh\nexit 0\n');p.chmod(0o700 if executable else 0o600);return p
-        old=program('.nvm/versions/node/v9.0.0/bin/codex')
-        newest=program('.nvm/versions/node/v22.1.0/bin/codex')
-        program('.nvm/versions/node/v23.0.0/bin/codex',False)
-        (home/'.local/bin/codex').mkdir(parents=True)
-        assert find()==str(newest)
-        newest.write_text('#!/usr/bin/env node\n')
-        program('.nvm/versions/node/v22.1.0/bin/node')
-        settings=probe()[1][0]
-        assert settings['codex']==str(newest) and settings['codexBinDirectory']==str(newest.parent)
-        for directory in ('.npm-global/bin','.volta/bin','.bun/bin'):
-            fixed=program(directory+'/codex');assert find()==str(fixed);fixed.unlink()
-        chosen=program('manual/codex');os.environ['PATH']=str(chosen.parent);assert find()==str(chosen)
-        os.environ['CODEX_BIN']=str(old);assert find()==str(old)
+            request = {'settings':{}, 'runner':'eA==', 'skill':'eA=='}
+            with unittest.mock.patch.dict(globals(), codex_candidates=lambda root:candidates(root, system_bins=())):
+                return delegation_files(request, claude)
+        def program(part, code=0, executable=True):
+            path = home/part
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('#!/bin/sh\n[ "$1 $2" = "login status" ] || exit 42\n'
+                            '[ "$CODEX_HOME" = "$HOME/codex-home" ] || exit 42\n'
+                            '[ "${PATH%%:*}" = "${0%/*}" ] || exit 42\n'
+                            'printf "%s\\n" "$0" >> "$HOME/probes"\necho PRIVATE-login >&2\n'
+                            f'exit {code}\n')
+            path.chmod(0o700 if executable else 0o600)
+            return path
+        def calls():
+            path = home/'probes'; lines = path.read_text().splitlines(); path.unlink()
+            return lines
         """#
-        try (Data("__name__='fixture'\n".utf8) + ClaudeRemoteSetup.resources().installer + Data(("\n" + checks).utf8)).write(to: file)
+        let script = Data("__name__='fixture'\n".utf8) + (try ClaudeRemoteSetup.resources().installer) + Data(("\n" + setup + "\n" + checks).utf8)
+        try script.write(to: file)
         let process = Process(), output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); process.arguments = ["-S", file.path, fixture.root.path]
         process.standardError = output; process.standardOutput = output
         try process.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
-        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+        let log = String(decoding: data, as: UTF8.self)
+        XCTAssertEqual(process.terminationStatus, 0, log); XCTAssertFalse(log.contains("PRIVATE-login"))
+    }
+
+    func testNoninteractiveCodexDiscoveryUsesOnlyExecutablesAndNewestNodeVersion() throws {
+        try checkCodexDiscovery(#"""
+        assert probe() == ('codexMissing', None)
+        old = program('.nvm/versions/node/v9.0.0/bin/codex')
+        newest = program('.nvm/versions/node/v22.1.0/bin/codex')
+        program('.nvm/versions/node/v23.0.0/bin/codex', executable=False)
+        (home/'.local/bin/codex').mkdir(parents=True)
+        assert find() == [str(newest)]
+        newest.write_text('#!/usr/bin/env node\n')
+        node = program('.nvm/versions/node/v22.1.0/bin/node'); node.write_text('#!/bin/sh\nexit 0\n')
+        settings = probe()[1][0]
+        assert settings['codex'] == str(newest) and settings['codexBinDirectory'] == str(newest.parent)
+        for directory in ('.npm-global/bin','.volta/bin','.bun/bin'):
+            fixed = program(directory+'/codex'); assert find()[0] == str(fixed); fixed.unlink()
+        chosen = program('manual/codex'); os.environ['PATH'] = str(chosen.parent); assert find()[0] == str(chosen)
+        os.environ['CODEX_BIN'] = str(old); assert find()[0] == str(old)
+        """#)
+    }
+
+    func testClaudeShellSnapshotAndDistinctLoginProbesChooseTheSignedInCodex() throws {
+        try checkCodexDiscovery(#"""
+        login = program('login/codex', 1); shell = program('snapshot-bin/codex')
+        os.environ['PATH'] = str(login.parent)
+        folder = claude/'shell-snapshots'; folder.mkdir()
+        older = folder/'snapshot-z.sh'; older.write_text('export PATH='+str(login.parent)+'\n'); os.utime(older, (1,1))
+        snapshot = folder/'snapshot-a.sh'
+        for quote in ('', '"', "'"):
+            snapshot.write_text('export PATH='+quote+str(shell.parent)+':'+str(login.parent)+quote+'\n')
+            state, files = probe()
+            assert state == 'ready' and files[0]['codex'] == str(shell) and calls() == [str(shell)]
+        override = program('override/codex'); os.environ['CODEX_BIN'] = str(override)
+        assert probe()[1][0]['codex'] == str(override) and calls() == [str(override)]
+        os.environ['CODEX_BIN'] = str(login)
+        assert probe()[1][0]['codex'] == str(shell) and calls() == [str(login), str(shell)]
+        # Distinct launchers later on the ordinary PATH also get their turn.
+        snapshot.unlink(); older.unlink(); os.environ['CODEX_BIN'] = ''
+        alias = home/'alias/codex'; alias.parent.mkdir(); alias.symlink_to(login)
+        bins = [login, alias, program('second/codex', 2), program('third/codex', 2), program('fourth/codex', 2), shell]
+        os.environ['PATH'] = ':'.join(str(p.parent) for p in bins)
+        assert probe() == ('signedOut', None) and calls() == [str(p) for p in (login, *bins[2:5])]
+        os.environ['PATH'] = ':'.join(str(p.parent) for p in (bins[2], alias, shell))
+        assert probe()[1][0]['codex'] == str(shell) and calls() == [str(bins[2]), str(alias), str(shell)]
+        os.environ['PATH'] = str(bins[2].parent)
+        assert probe() == ('probeFailed', None) and calls() == [str(bins[2])]
+        timeout = subprocess.TimeoutExpired('codex', 4)
+        with unittest.mock.patch.object(subprocess, 'run', side_effect=timeout) as run:
+            assert probe() == ('probeFailed', None)
+            assert run.call_args.kwargs['timeout'] == 4
+        os.environ['PATH'] += ':'+str(shell.parent)
+        with unittest.mock.patch.object(subprocess, 'run', side_effect=[timeout, subprocess.CompletedProcess([], 0)]):
+            assert probe()[1][0]['codex'] == str(shell)
+        """#)
+    }
+
+    func testClaudeShellSnapshotReadsOnlyCompleteLiteralPathEntriesInItsBoundedPrefix() throws {
+        try checkCodexDiscovery(#"""
+        login = program('login/codex'); shell = program('bin with spaces/codex')
+        os.environ['PATH'] = str(login.parent)
+        folder = claude/'shell-snapshots'; folder.mkdir(); snapshot = folder/'snapshot-test.sh'
+        bad = [program(part+'/codex').parent for part in ('$name', '`cmd`', 'bad\tentry', 'bad\x1bentry')]
+        marker = home/'sourced'
+        snapshot.write_text('touch '+str(marker)+'\nexport PATH="'+':'.join(map(str, bad+[shell.parent]))+':$PATH"\n')
+        assert find() == [str(shell), str(login)] and not marker.exists()
+        literal = 'export PATH="'+str(shell.parent)+'"'
+        older = folder/'snapshot-old.sh'; older.write_text(literal+'\n'); os.utime(older, (1,1))
+        for invalid in (literal+'; touch '+str(marker), 'echo '+literal, "export PATH='"+str(shell.parent),
+                        'export PATH="$(echo :'+str(shell.parent)+':)"'):
+            snapshot.write_text(invalid+'\n'); assert find() == [str(login)] and not marker.exists()
+        snapshot.write_bytes(literal.encode()+b'\n'+b'x'*SNAPSHOT_LIMIT)
+        assert find()[0] == str(shell)
+        prefix = b'export PATH='+str(program('literal/codex').parent).encode()
+        snapshot.write_bytes(b'#'*(SNAPSHOT_LIMIT-len(prefix)-1)+b'\n'+prefix+b'X'*100+b'\n'+literal.encode()+b'\n')
+        assert find() == [str(login)]
+        snapshot.unlink(); external = home/'external.sh'; external.write_text(literal+'\n'); snapshot.symlink_to(external)
+        assert find() == [str(login)]
+        snapshot.unlink(); snapshot.write_text(literal+'\n'); attrs = list(snapshot.stat()); attrs[4] += 1
+        fstat = os.fstat
+        with unittest.mock.patch.object(os, 'fstat', side_effect=lambda fd: os.stat_result(attrs) if stat.S_ISREG(fstat(fd).st_mode) else fstat(fd)):
+            assert find() == [str(login)]
+        """#)
     }
 
     func testSSHSkillAndRingUseIndependentSwitchesAndTheHostsCodex() async throws {
@@ -218,7 +302,8 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         let program = try executable(in: fixture.root, code: """
         import os, pathlib, sys
         root=pathlib.Path(__file__).resolve().parent
-        os.environ.update(HOME=str(root),PATH='/usr/bin:/bin',CODEX_BIN=str(root/'codex'),CODEX_HOME=str(root/'env-home'))
+        bins=[str(root/str(i)) for i in range(3)]
+        os.environ.update(HOME=str(root),PATH=':'.join(bins+['/usr/bin','/bin']),CODEX_BIN=str(root/'codex'),CODEX_HOME=str(root/'env-home'))
         command=sys.argv[-1]
         assert 'PRIVATE' not in command
         if (root/'old-python').exists():
@@ -247,6 +332,12 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         exit "$(cat "$HOME/login-code")"
         """.utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        // Failed probes may try four launchers. Keep all four inside the fixture.
+        for i in 0..<3 {
+            let bin = fixture.root.appendingPathComponent(String(i))
+            try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: false)
+            try FileManager.default.copyItem(at: cli, to: bin.appendingPathComponent("codex"))
+        }
         for (exit, expected) in [("1", ClaudeRemoteSetup.DelegationStatus.signedOut), ("2", .probeFailed)] {
             try Data(exit.utf8).write(to: code)
             result = try await apply(false); XCTAssertEqual(result, expected)
