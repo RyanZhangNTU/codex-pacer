@@ -400,7 +400,7 @@ final class WindowsClaudeRemoteTests: XCTestCase {
 
     func testSSHSettingsChangedDuringSetupAreInstalledAfterTheFirstJobFinishes() async throws {
         let capture = RemoteSetupCapture(), digests = RingCapture()
-        await capture.setFailure(nil); await capture.setHold(true)
+        await capture.setFailure(nil); await capture.setHold()
         let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in "adapter" },
             install: { _, _, _, _ in try await capture.install() }, shutdown: {},
             loadDigests: { [:] }, saveDigests: { digests.save($0) }))
