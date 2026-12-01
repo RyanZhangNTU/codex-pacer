@@ -24,13 +24,15 @@ internal static class HiddenIslandChecks
         using var appearance = new AppearanceFixture();
         var clock = Stopwatch.StartNew();
         double advance = 0;
+        var display = PresentationTestDisplay.Current;
         var scene = new Window { Width = 520, Height = 130,
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
         // A competing topmost window exposes an underlay that slipped down the Z order.
         var cover = new Window { Width = scene.Width, Height = scene.Height,
             WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
         BackdropPresentationChecks.Surface? glass = null;
-        var window = new IslandWindow(engine, true, false, appearanceSource: appearance,
+        var window = new IslandWindow(engine, true, false, screenGeometry: display == null ? null : () => display.Geometry,
+            appearanceSource: appearance,
             backdropFactory: _ => glass = new(),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance) { AllowClose = true };
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = "classic", IslandExpandMode = "click" };
@@ -41,7 +43,7 @@ internal static class HiddenIslandChecks
         var button = (Button)window.FindName("HiddenAction");
         MotionFrame frame = default;
         window.FrameApplied += value => frame = value;
-        var originalPointer = System.Windows.Forms.Cursor.Position;
+        System.Drawing.Point? originalPointer = display == null ? System.Windows.Forms.Cursor.Position : null;
 
         void Prefer(DesktopPreferences next) { prefs = next; window.ApplyPreferences(next); }
         void Hover(bool inside) => window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
@@ -56,6 +58,11 @@ internal static class HiddenIslandChecks
         {
             var area = window.VisibleScreenBounds;
             area.Inflate(20, 20);
+            if (display != null)
+            {
+                var bounds = display.Monitor.Bounds;
+                area.Intersect(new Rect(new Point(bounds.Left, bounds.Top), new Point(bounds.Right, bounds.Bottom)));
+            }
             var pixels = new MotionBounds(area.X, area.Y, area.Width, area.Height);
             NativeWindowBounds.ApplyPixels(cover, pixels);
             NativeWindowBounds.ApplyPixels(scene, pixels);
@@ -64,6 +71,7 @@ internal static class HiddenIslandChecks
         {
             await window.WaitForPresentationAsync();
             Check(window.ShowsHiddenIsland == hidden && frame.Hidden == (hidden ? 1 : 0), "Expected a settled " + (hidden ? "line" : "bar"));
+            if (display != null) TaskAlertChecks.CheckDisplayFrame(window, window.LogicalTarget, display);
         }
         var task = new EngineTask("task", "codex", null, null, null, "Synthetic task", "local", null, "running", "working", "",
             null, null, null, null, false, false, null, null, false, false, null, null);
@@ -77,12 +85,17 @@ internal static class HiddenIslandChecks
 
         try
         {
-            cover.Show(); scene.Show(); window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
+            PresentationTestDisplay.ShowAtTopCenter(cover);
+            PresentationTestDisplay.ShowAtTopCenter(scene);
+            window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
             await Rest(false);
             var bar = window.LogicalTarget;
-            var monitor = IslandScreen.Read(window, window.SelectedDisplay.Display);
-            System.Windows.Forms.Cursor.Position = new((int)((monitor.Work.X + .84 * monitor.Work.Width) * monitor.Scale),
-                (int)((monitor.Work.Y + .5 * monitor.Work.Height) * monitor.Scale));
+            if (originalPointer.HasValue)
+            {
+                var monitor = IslandScreen.Read(window, window.SelectedDisplay.Display);
+                System.Windows.Forms.Cursor.Position = new((int)((monitor.Work.X + .84 * monitor.Work.Width) * monitor.Scale),
+                    (int)((monitor.Work.Y + .5 * monitor.Work.Height) * monitor.Scale));
+            }
             PlaceUnderlay();
             double barRadius = shell.CornerRadius.BottomLeft;
             Prefer(prefs with { IslandHideMode = "idle" }); await Rest(true);
@@ -206,13 +219,17 @@ internal static class HiddenIslandChecks
             advance += .076; clock.Start(); await window.WaitForPresentationAsync();
             Check(frame.Header == 1 && frame.Content == 1, "The 150 ms fade finishes at full opacity");
         }
-        finally { window.Close(); scene.Close(); cover.Close(); System.Windows.Forms.Cursor.Position = originalPointer; }
+        finally
+        {
+            window.Close(); scene.Close(); cover.Close();
+            if (originalPointer is { } original) System.Windows.Forms.Cursor.Position = original;
+        }
 
         async Task CheckDock(IslandPlacement place)
         {
             Prefer(prefs with { DisplayMode = "floating", IslandPlacement = place, IslandHideMode = "never", IslandExpandMode = "click" });
             await Rest(false);
-            var work = IslandScreen.Read(window, window.SelectedDisplay.Display).Work;
+            var work = display?.Geometry.WorkArea ?? IslandScreen.Read(window, window.SelectedDisplay.Display).Work;
             var dock = window.LogicalTarget;
             var line = ExpectedLine(dock, place.Edge, false);
             var dockCorners = shell.CornerRadius;
@@ -279,6 +296,10 @@ internal static class HiddenIslandChecks
             Check(dwell.Elapsed.TotalSeconds >= .4 || !window.IsExpandedForAutomation, $"{place} opened before the dwell deadline");
             await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, $"Dwell must open {place}");
             Check(dwell.Elapsed.TotalSeconds >= .4, $"{place} must wait for the 400 ms dwell");
+            window.CollapseForAutomation(); await Rest(true);
+
+            ((IInvokeProvider)action.GetPattern(PatternInterface.Invoke)).Invoke();
+            await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, $"UIA Invoke must open the line at {place}");
             window.CollapseForAutomation(); await Rest(true);
 
             Prefer(prefs with { IslandExpandMode = "click" });

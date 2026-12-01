@@ -31,9 +31,14 @@ internal sealed class SyntheticScene : FrameworkElement
     internal static void Show(string output)
     {
         var canvas = new SyntheticScene();
+        var display = PresentationTestDisplay.Current;
+        var screen = display?.Geometry.Screen ??
+            new MotionBounds(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+        // A wide alert and its shadow can span a narrow test display.
+        double width = Math.Min(1000, display == null ? screen.Width - 40 : screen.Width);
         var window = new Window { Title = "Pacer synthetic surface scene", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
-            Width = Math.Min(1000, SystemParameters.PrimaryScreenWidth - 40), Height = Math.Min(800, SystemParameters.PrimaryScreenHeight - 40),
-            Left = Math.Max(0, (SystemParameters.PrimaryScreenWidth - Math.Min(1000, SystemParameters.PrimaryScreenWidth - 40)) / 2), Top = 0,
+            Width = width, Height = Math.Min(800, screen.Height - 40),
+            Left = screen.X + (screen.Width - width) / 2, Top = screen.Y,
             ShowActivated = false, ShowInTaskbar = false, Topmost = true, Content = canvas, Background = Brushes.White };
         WindowRendering.Prepare(window);
         int clicks = 0;
@@ -50,7 +55,8 @@ internal sealed class SyntheticScene : FrameworkElement
             });
         };
         window.ContentRendered += (_, _) => File.WriteAllText(Path.Combine(output, "scene.json"), JsonSerializer.Serialize(new { pid = Environment.ProcessId, hwnd = new WindowInteropHelper(window).Handle.ToInt64() }));
-        window.Closed += (_, _) => Application.Current.Shutdown(); window.Show();
+        window.Closed += (_, _) => Application.Current.Shutdown();
+        PresentationTestDisplay.ShowAtTopCenter(window);
     }
 }
 
@@ -65,6 +71,7 @@ internal sealed class ProtectedScene : IAsyncDisposable
     {
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
         start.ArgumentList.Add("scene"); start.ArgumentList.Add(output);
+        PresentationTestDisplay.ConfigureChild(start);
         var job = new OwnedJob();
         Process process;
         try { process = Process.Start(start) ?? throw new InvalidOperationException("The synthetic scene did not start."); }
@@ -75,6 +82,7 @@ internal sealed class ProtectedScene : IAsyncDisposable
             string ready = Path.Combine(output, "scene.json");
             var clock = Stopwatch.StartNew();
             while (!File.Exists(ready) && !process.HasExited && clock.Elapsed < TimeSpan.FromSeconds(10)) await Task.Delay(40);
+            if (process.HasExited) throw new InvalidOperationException($"The synthetic scene exited with code {process.ExitCode} before it was ready.");
             using var data = JsonDocument.Parse(File.ReadAllBytes(ready));
             int pid = data.RootElement.GetProperty("pid").GetInt32(); var hwnd = new IntPtr(data.RootElement.GetProperty("hwnd").GetInt64());
             ScreenNative.GetWindowThreadProcessId(hwnd, out uint actual);
@@ -108,6 +116,8 @@ internal sealed class ProtectedScene : IAsyncDisposable
     private void Guard(ScreenNative.Bounds capture, IntPtr[] allowed)
     {
         var scene = Bounds;
+        if (PresentationTestDisplay.Current is { } display && !display.Monitor.Bounds.Contains(scene.Rectangle))
+            throw new InvalidOperationException($"The synthetic scene {scene.Rectangle} escaped {display.Monitor.DeviceName} {display.Monitor.Bounds}.");
         if (capture.Left < scene.Left || capture.Top < scene.Top || capture.Right > scene.Right || capture.Bottom > scene.Bottom)
             throw new InvalidOperationException("The capture must fit inside the synthetic scene.");
         bool sceneSeen = false, foreign = false; string intruder = "";
@@ -132,10 +142,15 @@ internal sealed class ProtectedScene : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        if (!process.HasExited) ScreenNative.PostMessage(Handle, 0x0010, IntPtr.Zero, IntPtr.Zero);
-        try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
-        catch (TimeoutException) { if (!process.HasExited) process.Kill(); }
-        job.Dispose(); process.Dispose();
+        try
+        {
+            if (!process.HasExited) ScreenNative.PostMessage(Handle, 0x0010, IntPtr.Zero, IntPtr.Zero);
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) when (PresentationTestDisplay.Current == null) { if (!process.HasExited) process.Kill(); }
+            if (PresentationTestDisplay.Current is { } display && process.ExitCode != 0)
+                throw new InvalidOperationException($"The synthetic scene on {display.Monitor.DeviceName} exited with code {process.ExitCode}.");
+        }
+        finally { job.Dispose(); process.Dispose(); }
     }
 }
 
@@ -146,6 +161,7 @@ internal static class ScreenNative
         internal int Left, Top, Right, Bottom;
         internal int Width => Right - Left;
         internal int Height => Bottom - Top;
+        internal ScreenRectangle Rectangle => new(Left, Top, Right, Bottom);
         internal bool Intersects(Bounds other) => Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
     }
     internal static Bounds Read(IntPtr hwnd) { if (!GetWindowRect(hwnd, out var bounds)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()); return bounds; }

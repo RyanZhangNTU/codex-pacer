@@ -338,7 +338,7 @@ internal static class AntigravityPresentationChecks
         var conversation = ConversationGuide(ui, guide, "newConversation");
         var session = new PreferencesSession(new DesktopPreferences(), _ => Task.CompletedTask, _ => true);
         var settings = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark) { ShowActivated = false };
-        var area = new System.Drawing.Rectangle(0, 0, 1280, 900);
+        var area = PresentationWait.FloatWorkArea(new(0, 0, 1280, 900));
         var pending = new PendingGuideFloat("Restarting the app", "Start a new conversation");
         var floating = new HarnessGuideFloat(Provider, ui, HarnessGuideFloat.StandaloneResources(dark, null, null), !dark, area, pending);
         try

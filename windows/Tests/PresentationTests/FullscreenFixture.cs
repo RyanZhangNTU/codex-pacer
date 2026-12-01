@@ -23,7 +23,7 @@ internal static class FullscreenFixture
             using var topology = new WindowsDisplayTopology(action => app.Dispatcher.BeginInvoke(action));
             try
             {
-                var display = topology.Current.FirstOrDefault(value => value.Primary) ?? throw new InvalidOperationException("No QA display");
+                var display = PresentationTestDisplay.Current?.Monitor ?? topology.Current.FirstOrDefault(value => value.Primary) ?? throw new InvalidOperationException("No QA display");
                 var bounds = display.Bounds;
                 window = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Topmost = true,
                     ShowActivated = false, ShowInTaskbar = true, Title = "Pacer display QA", Background = new SolidColorBrush(Color.FromRgb(34, 42, 54)),
@@ -32,7 +32,8 @@ internal static class FullscreenFixture
                 WindowRendering.Prepare(window); window.Show();
                 IntPtr hwnd = new WindowInteropHelper(window).Handle;
                 long style = GetWindowLongPtr(hwnd, -20).ToInt64();
-                SetWindowLongPtr(hwnd, -20, new IntPtr((style | 0x08000000L | 0x40000L) & ~0x80L));
+                long appWindow = PresentationTestDisplay.Current == null ? 0x40000L : 0;
+                SetWindowLongPtr(hwnd, -20, new IntPtr((style | 0x08000000L | appWindow) & ~0x80L));
                 void Place()
                 {
                     double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;

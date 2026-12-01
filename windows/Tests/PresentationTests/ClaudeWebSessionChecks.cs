@@ -34,7 +34,7 @@ internal static class ClaudeWebSessionChecks
             Check(await session.ReadAsync(CancellationToken.None) == null, "An empty private profile cannot appear signed in");
             var signingIn = session.SignInAsync(); await Until(() => { if (signingIn.IsFaulted) signingIn.GetAwaiter().GetResult(); return Application.Current.Windows.OfType<ClaudeLoginWindow>().Any() && site.Ready; });
             var window = Application.Current.Windows.OfType<ClaudeLoginWindow>().Single(); window.IsHitTestVisible = false;
-            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, SystemParameters.WorkArea.Width - 80))) < 1,
+            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, PresentationTestDisplay.WorkArea.Width - 80))) < 1,
                 "Claude must retain the original login content width");
             var english = UiText.For(false);
             Check(window.Title == english.Text("claude.login.title") + " · claude.ai" && Find<TextBlock>(window, "claude.login.heading").Text == english.Text("claude.login.prompt")

@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using CodexPacer.Windows;
+using static TaskAlertChecks;
 
 internal static class TaskAlertPlacementChecks
 {
@@ -34,8 +35,9 @@ internal static class TaskAlertPlacementChecks
         using var presence = new DisplayPresence(observe: false);
         var clock = Stopwatch.StartNew();
         double advance = 0;
-        var screen = TaskAlertChecks.SceneFrame(scene);
-        var work = screen;
+        var display = PresentationTestDisplay.Current;
+        var sceneFrame = SceneFrame(scene);
+        var (screen, work) = display?.Geometry ?? (sceneFrame, sceneFrame);
         var island = new IslandWindow(engine, true, false, appearanceSource: appearance, presence: presence,
             screenGeometry: () => (screen, work), presentationClock: () => clock.Elapsed.TotalSeconds + advance)
             { AllowClose = true, HoldsDemoAlert = true };
@@ -45,12 +47,16 @@ internal static class TaskAlertPlacementChecks
         var bridge = new NativeLayout(library);
         try
         {
+            if (display != null) island.Shell.IsHitTestVisible = false;
             island.Show();
-            var monitor = IslandScreen.Read(island, island.SelectedDisplay.Display);
-            screen = monitor.Screen;
+            if (display == null)
+            {
+                var monitor = IslandScreen.Read(island, island.SelectedDisplay.Display);
+                (screen, work) = (monitor.Screen, monitor.Work);
+            }
             // Reserve a taskbar margin on the island's display and keep each capture inside the synthetic scene.
             var sceneBounds = scene.Bounds;
-            var safe = Rect.Intersect(AsRect(monitor.Work), AsRect(TaskAlertChecks.SceneFrame(scene)));
+            var safe = Rect.Intersect(AsRect(work), AsRect(sceneFrame));
             safe.Inflate(-48, -56);
             work = new(Math.Ceiling(safe.Left), Math.Ceiling(safe.Top), Math.Floor(safe.Right) - Math.Ceiling(safe.Left),
                 Math.Floor(safe.Bottom) - Math.Ceiling(safe.Top));
@@ -98,6 +104,7 @@ internal static class TaskAlertPlacementChecks
                     Check(Near(sample.Drawing, expected) && Near(island.SurfaceBounds, expected) && shell.ActualWidth == expected.Width &&
                         shell.ActualHeight == expected.Height && island.AlertLayers.RenderSize == shell.RenderSize,
                         "the shell, container and alert canvas must fit the landed alert");
+                    if (display != null) CheckDisplayFrame(island, expected, display);
                     if (example.Place.Vertical)
                     {
                         var header = island.AlertLayers.Children.OfType<TaskAlertView>().Single().Children.OfType<Grid>().Single(g => g.Name == "AlertHeader");
@@ -128,10 +135,11 @@ internal static class TaskAlertPlacementChecks
                         Check(island.GlassVisible, $"the {material} capture needs a visible glass underlay");
                         ScreenNative.DwmFlush();
                         var actual = island.VisibleScreenBounds;
-                        var crop = new ScreenNative.Bounds { Left = Math.Max(sceneBounds.Left, (int)Math.Floor(actual.Left) - 40),
-                            Top = Math.Max(sceneBounds.Top, (int)Math.Floor(actual.Top) - 40),
-                            Right = Math.Min(sceneBounds.Right, (int)Math.Ceiling(actual.Right) + 40),
-                            Bottom = Math.Min(sceneBounds.Bottom, (int)Math.Ceiling(actual.Bottom) + 48) };
+                        double scale = display?.Scale ?? 1;
+                        var crop = new ScreenNative.Bounds { Left = Math.Max(sceneBounds.Left, (int)Math.Floor(actual.Left - 40 * scale)),
+                            Top = Math.Max(sceneBounds.Top, (int)Math.Floor(actual.Top - 40 * scale)),
+                            Right = Math.Min(sceneBounds.Right, (int)Math.Ceiling(actual.Right + 40 * scale)),
+                            Bottom = Math.Min(sceneBounds.Bottom, (int)Math.Ceiling(actual.Bottom + 48 * scale)) };
                         scene.Capture(Path.Combine(directory, $"{material}-{example.Capture}.png"), crop, ProtectedScene.Surfaces(island));
                     }
                     reference.At(2);
@@ -145,17 +153,20 @@ internal static class TaskAlertPlacementChecks
                     await island.WaitForPresentationAsync();
                     Check(island.LogicalTarget == bar && Near(island.SurfaceBounds, bar) && shell.ActualHeight == bar.Height &&
                         (!example.Place.Vertical || island.Strip.ActualHeight == bar.Height), "retraction must restore the original bar or strip");
+                    if (display != null) CheckDisplayFrame(island, bar, display);
                     if (material == "liquidGlass" && example.Place.Edge != IslandEdge.Free)
                     {
                         var hidden = prefs with { IslandHideMode = "always" };
                         var line = HiddenIslandChecks.ExpectedLine(bar, example.Place.Edge, false);
                         island.ApplyPreferences(hidden); await island.WaitForPresentationAsync();
                         Check(sample.Drawing == line, "the dock must settle into its line before the alert arrives");
+                        if (display != null) CheckDisplayFrame(island, line, display);
                         clock.Stop();
                         island.ReceiveSnapshot(many);
                         Check(island.LogicalTarget == placed.Frame && island.DestinationAnchor == placed.Anchor,
                             "an alert from the line must use the full bar or strip as its origin");
                         advance += 2; await island.WaitForPresentationAsync();
+                        if (display != null) CheckDisplayFrame(island, placed.Frame, display);
                         using var retract = new NativeMotion(library, placed.Frame, MotionRest.Alert, position: placed.Anchor);
                         retract.RetargetTo(line, MotionRest.Hidden, 0, position: islandAnchor);
                         island.ApplyPreferences(hidden with { IslandAlertPopups = false });
@@ -166,6 +177,7 @@ internal static class TaskAlertPlacementChecks
                         advance += 2; clock.Start(); await island.WaitForPresentationAsync();
                         Check(island.ShowsHiddenIsland && sample.Drawing == line && shell.CornerRadius == new CornerRadius(2.25)
                             && !ScreenNative.IsWindowVisible(island.DecorationWindowHandle), "the outgoing alert must leave only the line");
+                        if (display != null) CheckDisplayFrame(island, line, display);
                     }
                 }
             }
@@ -175,6 +187,8 @@ internal static class TaskAlertPlacementChecks
 
     private static MotionBounds ExpectedFrame(MotionBounds bar, MotionBounds work, Example example, double width, double height)
     {
+        width = Math.Min(width, work.Width);
+        height = Math.Min(height, work.Height);
         double x = example.Place.Edge switch
         {
             IslandEdge.Left => bar.X, IslandEdge.Right => bar.X + bar.Width - width, _ => bar.X + (bar.Width - width) / 2
@@ -185,6 +199,4 @@ internal static class TaskAlertPlacementChecks
     }
 
     private static Rect AsRect(MotionBounds bounds) => new(bounds.X, bounds.Y, bounds.Width, bounds.Height);
-    private static bool Near(MotionBounds a, MotionBounds b) => Math.Abs(a.X - b.X) < .001 && Math.Abs(a.Y - b.Y) < .001 &&
-        Math.Abs(a.Width - b.Width) < .001 && Math.Abs(a.Height - b.Height) < .001;
 }

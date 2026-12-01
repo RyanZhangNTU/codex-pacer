@@ -29,11 +29,15 @@ internal static class TaskAlertChecks
         await using var engine = new EngineClient();
         await engine.StartAsync(Environment.ProcessPath!, true, "alert");
         await using var scene = await ProtectedScene.Start(directory);
-        var pointer = System.Windows.Forms.Cursor.Position;
+        System.Drawing.Point? pointer = PresentationInput.Background ? null : System.Windows.Forms.Cursor.Position;
+        bool wasLight = PacerPalette.Light;
         try
         {
-            var bounds = scene.Bounds;
-            System.Windows.Forms.Cursor.Position = new(bounds.Left + 2, bounds.Bottom - 2);
+            if (pointer.HasValue)
+            {
+                var bounds = scene.Bounds;
+                System.Windows.Forms.Cursor.Position = new(bounds.Left + 2, bounds.Bottom - 2);
+            }
             var english = await CheckDemoFlags("en");
             await CheckWindow(engine, scene, directory, english, chinese: false, light: false, captureSamples: false);
             Console.WriteLine("PASS task alert interactions: deadlines, placement, notifications and conversation opening");
@@ -46,7 +50,11 @@ internal static class TaskAlertChecks
             Check(Directory.GetFiles(directory, "*.png").Length == 56, "Seven samples each have an entering and landed capture in both languages and materials");
             await TaskAlertPlacementChecks.Run(engine, scene, directory, english["many"]);
         }
-        finally { System.Windows.Forms.Cursor.Position = pointer; }
+        finally
+        {
+            PacerPalette.ApplyTone(wasLight);
+            if (pointer is { } original) System.Windows.Forms.Cursor.Position = original;
+        }
     }
 
     private static async Task<Dictionary<string, EngineSnapshot>> CheckDemoFlags(string language)
@@ -87,12 +95,15 @@ internal static class TaskAlertChecks
         using var presence = new DisplayPresence(observe: false);
         var clock = Stopwatch.StartNew(); double advance = 0;
         var bounds = SceneFrame(scene);
-        var screen = bounds with { Y = bounds.Y + 50, Height = bounds.Height - 100 };
+        var sceneScreen = bounds with { Y = bounds.Y + 50, Height = bounds.Height - 100 };
+        var display = PresentationTestDisplay.Current;
+        var (screen, work) = display?.Geometry ?? (sceneScreen, sceneScreen);
         string? opened = null;
-        var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => (screen, screen),
+        var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => (screen, work),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance, openConversation: (plan, row) =>
             { opened = row.Id; return Task.FromResult(plan.Context == "link-" + row.Id); }) { AllowClose = true, HoldsDemoAlert = chinese && light };
         var shell = island.Shell; var ui = UiText.For(chinese);
+        if (display != null) shell.IsHitTestVisible = false; // Hover and click are routed explicitly below.
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = light ? "liquidGlassLight" : "graphite",
             IslandHideMode = "always", IslandExpandMode = "click" };
         var target = new MotionBounds(screen.X + (screen.Width - 580) / 2, screen.Y, 580, 86);
@@ -134,8 +145,19 @@ internal static class TaskAlertChecks
         void Capture(string name)
         {
             var actual = island.VisibleScreenBounds;
-            var crop = new ScreenNative.Bounds { Left = (int)Math.Floor(actual.Left) - 40, Top = (int)Math.Floor(actual.Top) - 4,
-                Right = (int)Math.Ceiling(actual.Right) + 40, Bottom = (int)Math.Ceiling(actual.Bottom) + 52 };
+            double paddingScale = display?.Scale ?? 1;
+            var crop = new ScreenNative.Bounds { Left = (int)Math.Floor(actual.Left - 40 * paddingScale), Top = (int)Math.Floor(actual.Top - 4 * paddingScale),
+                Right = (int)Math.Ceiling(actual.Right + 40 * paddingScale), Bottom = (int)Math.Ceiling(actual.Bottom + 52 * paddingScale) };
+            if (display != null)
+            {
+                // Core clips the alert's shadow and glow at the work-area edges.
+                var area = display.Monitor.Work;
+                crop.Left = Math.Max(crop.Left, area.Left); crop.Right = Math.Min(crop.Right, area.Right);
+                crop.Top = Math.Max(crop.Top, area.Top); crop.Bottom = Math.Min(crop.Bottom, area.Bottom);
+                var depth = ScreenNative.Read(island.DecorationWindowHandle);
+                Check(ScreenNative.IsWindowVisible(island.DecorationWindowHandle) && depth.Rectangle.Contains(crop.Rectangle),
+                    $"Alert decoration {depth.Rectangle} must cover the exterior shadow and glow in {crop.Rectangle}");
+            }
             scene.Capture(Path.Combine(directory, prefix + name + ".png"), crop, ProtectedScene.Surfaces(island));
         }
         TaskAlertView View() => island.AlertLayers.Children.OfType<TaskAlertView>().Last();
@@ -173,10 +195,10 @@ internal static class TaskAlertChecks
                         if (waiting) requests = [source.Requests.Single() with { Kind = sample, Label = status }];
                     }
                     var groups = data.InitialSummary!;
-                    var landing = target with { Height = groups.Count == 0 ? 86 : 112 };
+                    var landing = IslandPlacementGeometry.Clamp(work, target with { Height = groups.Count == 0 ? 86 : 112 });
                     clock.Stop();
                     Snapshot(source.Presentation.Rows, notices, requests);
-                    Check(island.ShowingAlert && island.LogicalTarget == landing, "An attached alert targets the display's top center");
+                    Check(island.ShowingAlert && Near(island.LogicalTarget, landing), "An attached alert targets the display's top center within the work area");
                     advance += .32;
                     await PresentationWait.UntilAsync(() => frame.Alert.HasAlert && frame.Alert.Reveal[2] is > 0 and < 1, "Expected a mid-entrance sample");
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
@@ -184,8 +206,9 @@ internal static class TaskAlertChecks
                         "The landing glow and shadow use the bridge's depth sample");
                     DwmFlush(); Capture(sample + "-entering");
                     clock.Start(); await island.WaitForPresentationAsync();
-                    Check(frame.Alert.DidLand && shell.ActualWidth == 580 && shell.ActualHeight == landing.Height,
+                    Check(frame.Alert.DidLand && shell.ActualWidth == landing.Width && shell.ActualHeight == landing.Height,
                         "The landed frame includes the summary only when other tasks qualify");
+                    if (display != null) CheckDisplayFrame(island, landing, display);
                     double radius = groups.Count == 0 ? 26 : 28;
                     Check(frame.Alert.Glow == 0 && frame.Alert.Depth == 1 && shell.CornerRadius == new CornerRadius(0, 0, radius, radius),
                         "The landed corners follow the Core height");
@@ -252,10 +275,10 @@ internal static class TaskAlertChecks
             prefs = prefs with { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Free, .30, .16) };
             await Reset(); Snapshot([Row], []); await island.WaitForPresentationAsync();
             var home = island.LogicalTarget;
-            target = IslandPlacementGeometry.Clamp(screen, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
+            target = IslandPlacementGeometry.Clamp(work, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
             Snapshot([Row], [Notice("completed")]);
             await island.WaitForPresentationAsync();
-            Check(island.LogicalTarget == target, "The floating alert grows around its bar");
+            Check(Near(island.LogicalTarget, target), "The floating alert grows around its bar");
 
             // Time the initial deadline from the first landed frame, including the tail of the icon animation.
             await PresentationWait.UntilAsync(() => !island.ShowingAlert, "A landed alert must expire without more snapshots");
@@ -303,7 +326,7 @@ internal static class TaskAlertChecks
             island.PreviousPage.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             island.CollapseForAutomation(); await island.WaitForPresentationAsync();
             home = island.LogicalTarget;
-            target = IslandPlacementGeometry.Clamp(screen, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
+            target = IslandPlacementGeometry.Clamp(work, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
             Snapshot(rows, [Notice("completed", "7")]); await island.WaitForPresentationAsync();
             Hover(true); await Task.Delay(150); Hover(false); elapsed.Restart();
             await PresentationWait.UntilAsync(() => !island.ShowingAlert, "Leaving cancels the dwell");
@@ -319,6 +342,7 @@ internal static class TaskAlertChecks
             await island.WaitForPresentationAsync();
             Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget == ordinaryPanel,
                 "Dwell opens the task's page at the same frame as an ordinary Free Move expansion");
+            if (display != null) CheckDisplayFrame(island, ordinaryPanel, display);
             var taskRow = Descendants<TaskRow>(island.TaskPages).Single(row => ((TaskRowState)row.DataContext).Value.Id == "7");
             var top = taskRow.TranslatePoint(new Point(), island.ExpandedScroll).Y;
             Check(top >= -.5 && top + taskRow.ActualHeight <= island.ExpandedScroll.ActualHeight + .5, "The selected row is in view");
@@ -328,11 +352,13 @@ internal static class TaskAlertChecks
             appearance.Set(appearance.Current with { Animations = false });
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var hwnd = new WindowInteropHelper(island).Handle;
-            await engine.SendAsync("listenForAlertNotifications", new { window = hwnd.ToInt64() });
+            var subscription = await engine.QueryAsync<AlertSubscription>("listenForAlertNotifications", new { window = hwnd.ToInt64() });
+            if (display != null) Check(subscription == new AlertSubscription(display.Monitor.DeviceName, display.Monitor.DeviceName),
+                $"The UIA listener and its island must use {display.Monitor.DeviceName}. Observed {subscription}.");
             var firstNotice = Notice("completed", "7");
             clock.Stop(); Snapshot(rows, [firstNotice]); advance += .075;
             await PresentationWait.UntilAsync(() => frame.Alert.Reduced && frame.Alert.Reveal[2] is > .45 and < .55, "Reduced motion fades for 150 ms");
-            Check(frame.Bounds == target && frame.Alert.Glow == 0 && frame.Alert.HaloOpacity == 0 && frame.Alert.Wave == 0 && frame.Alert.Blur == default,
+            Check(Near(frame.Bounds, target) && frame.Alert.Glow == 0 && frame.Alert.HaloOpacity == 0 && frame.Alert.Wave == 0 && frame.Alert.Blur == default,
                 "Reduced motion jumps to the final geometry without blur or decoration motion");
             advance += .076; clock.Start(); await island.WaitForPresentationAsync();
             var first = await engine.QueryAsync<AlertNotification>("nextAlertNotification", timeout: PresentationWait.Limit);
@@ -445,10 +471,23 @@ internal static class TaskAlertChecks
             foreach (var value in Descendants<T>(child)) yield return value;
         }
     }
+    internal static void CheckDisplayFrame(IslandWindow island, MotionBounds expected, PresentationTestDisplay display)
+    {
+        var actual = island.VisibleScreenBounds;
+        double scale = display.Scale;
+        var pixels = new Rect(expected.X * scale, expected.Y * scale, expected.Width * scale, expected.Height * scale);
+        Check(Math.Abs(actual.Left - pixels.Left) <= scale && Math.Abs(actual.Top - pixels.Top) <= scale &&
+            Math.Abs(actual.Right - pixels.Right) <= scale && Math.Abs(actual.Bottom - pixels.Bottom) <= scale,
+            $"Expected the island at {pixels} on {display.Monitor.DeviceName}, found {actual}.");
+    }
+
+    internal static bool Near(MotionBounds a, MotionBounds b) => Math.Abs(a.X - b.X) < .001 && Math.Abs(a.Y - b.Y) < .001 &&
+        Math.Abs(a.Width - b.Width) < .001 && Math.Abs(a.Height - b.Height) < .001;
+
     internal static MotionBounds SceneFrame(ProtectedScene scene)
     {
         var bounds = scene.Bounds;
-        double scale = GetDpiForWindow(scene.Handle) / 96.0;
+        double scale = PresentationTestDisplay.Current?.Scale ?? GetDpiForWindow(scene.Handle) / 96.0;
         return new(bounds.Left / scale, bounds.Top / scale, bounds.Width / scale, bounds.Height / scale);
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);

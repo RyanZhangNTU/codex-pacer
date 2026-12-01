@@ -242,7 +242,7 @@ internal static class ProviderHomeSettingsChecks
     {
         static HarnessProgressGuide Guide(string stage, string? title, string? next, string? picture) =>
             new(stage, stage + " chip", "attention", [], null, null, null, true, "summary", true, "Why and how", FloatPicture: picture, FloatTitle: title, FloatNext: next);
-        var area = new System.Drawing.Rectangle(100, 80, 1600, 1000);
+        var area = PresentationWait.FloatWorkArea(new(100, 80, 1600, 1000));
         var shown = new HarnessGuideFloat("workbuddy", ui, settings.Resources, light, area);
         TextBlock Text(string id) => Descendants(shown).OfType<TextBlock>().First(value => AutomationProperties.GetAutomationId(value) == id);
         bool closed = false; shown.Closed += (_, _) => closed = true;
@@ -305,7 +305,7 @@ internal static class ProviderHomeSettingsChecks
     /// a done line once the engine sees the hooks allowed.
     private static async Task CheckCodexHooksGuideFloat(SettingsWindow settings, UiText ui)
     {
-        var area = new System.Drawing.Rectangle(100, 80, 1600, 1000);
+        var area = PresentationWait.FloatWorkArea(new(100, 80, 1600, 1000));
         CodexHooks? hooks = new("needsApproval", 3, true, HookCount: 7);
         var shown = new CodexHooksGuideFloat(() => hooks, () => false, ui, settings.Resources, area);
         T Part<T>(string id) where T : FrameworkElement => Descendants(shown).OfType<T>().First(value => AutomationProperties.GetAutomationId(value) == id);

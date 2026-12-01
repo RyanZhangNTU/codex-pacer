@@ -100,6 +100,11 @@ public partial class IslandWindow : Window
         DisplayPresence? presence = null, HarnessAccounts? harnessAccounts = null, Func<double>? presentationClock = null)
     {
         InitializeComponent();
+        if (PresentationTestDisplay.Current != null)
+        {
+            MoreButton.ContextMenu.PlacementTarget = MoreButton;
+            MoreButton.ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        }
         Icon = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"), UriKind.Absolute));
         this.engine = engine; this.chinese = chinese; this.demo = demo; this.position = position;
         if (displayMode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(displayMode));
@@ -297,6 +302,7 @@ public partial class IslandWindow : Window
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await ShellProjection.WhenIdleAsync();
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            PresentationTestDisplay.Current?.ThrowIfFailed();
             if (Volatile.Read(ref queuedSnapshot) == null && !displayRefreshPending && !rendering && !renderCallback &&
                 lastFrame.Finished && VisibleSizeMatches(destination.Width, destination.Height)) return;
             await Task.Delay(25);
@@ -448,7 +454,7 @@ public partial class IslandWindow : Window
             SetPinned(true); SetExpanded(true);
             // Activation lets Esc and a click elsewhere close the panel. Focus goes to the window, not the
             // bar, so a pointer click draws no focus ring; a keyboard press keeps the focus it already has.
-            if (pinned)
+            if (pinned && PresentationTestDisplay.Current == null)
             {
                 foregroundBeforeBarClick = GetForegroundWindow();
                 Activate(); if (!IsKeyboardFocusWithin) Focus();
@@ -693,6 +699,7 @@ public partial class IslandWindow : Window
         var union = Rect.Union(new Rect(surfaceBounds.X, surfaceBounds.Y, surfaceBounds.Width, surfaceBounds.Height),
             new Rect(canvas.X, canvas.Y, canvas.Width, canvas.Height));
         surfaceBounds = new(union.X, union.Y, union.Width, union.Height);
+        if (PresentationTestDisplay.Current is { } display) surfaceBounds = display.ClipCanvas(surfaceBounds);
         NativeWindowBounds.Apply(this, surfaceBounds);
         PlaceShell(lastFrame.Window.Width > 0 ? lastFrame.Drawing : layout.Target);
     }
@@ -717,6 +724,7 @@ public partial class IslandWindow : Window
         // A bottom-corner strip can extend above its shorter alert. Trim the
         // spring canvas at both ends when the alert lands or finishes folding.
         var fitted = alertView != null ? settled : FittedSurface(surfaceBounds, settled);
+        if (PresentationTestDisplay.Current is { } display) fitted = display.ClipCanvas(fitted);
         if (fitted == surfaceBounds) return;
         surfaceBounds = fitted;
         NativeWindowBounds.Apply(this, surfaceBounds);

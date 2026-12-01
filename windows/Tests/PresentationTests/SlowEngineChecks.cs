@@ -40,8 +40,8 @@ internal static class SlowEngineChecks
             string method = json.RootElement.GetProperty("method").GetString()!;
             if (alertNotifications != null && method == "listenForAlertNotifications")
             {
-                alertNotifications.Subscribe(new IntPtr(json.RootElement.GetProperty("params").GetProperty("window").GetInt64()));
-                ReplyCounts(id);
+                var subscription = alertNotifications.Subscribe(new IntPtr(json.RootElement.GetProperty("params").GetProperty("window").GetInt64()));
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = subscription });
             }
             else if (alertNotifications != null && method == "nextAlertNotification")
                 Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = alertNotifications.Next() });

@@ -62,10 +62,18 @@ internal static class ExpandedPanelChecks
                 "Changing how the bar opens keeps the automatic block layout and has nothing to restore");
             island.CollapseForAutomation(); await island.WaitForPresentationAsync();
             Invoke((Button)island.FindName("HeaderAction"));
-            await Until(() => island.IsExpandedForAutomation && island.IsActive);
-            Check(!((Button)island.FindName("HeaderAction")).IsKeyboardFocused, "A click-opened panel takes focus without drawing a focus ring on the bar");
-            window.Activate();
-            await Until(() => !island.IsExpandedForAutomation, "Returning to Settings dismisses the click-opened panel");
+            if (PresentationInput.SkipForeground("ExpandedPanelChecks.ForegroundDismissal"))
+            {
+                await Until(() => island.IsExpandedForAutomation);
+                Invoke((Button)island.FindName("HeaderAction"));
+            }
+            else
+            {
+                await Until(() => island.IsExpandedForAutomation && island.IsActive);
+                Check(!((Button)island.FindName("HeaderAction")).IsKeyboardFocused, "A click-opened panel takes focus without drawing a focus ring on the bar");
+                window.Activate();
+            }
+            await Until(() => !island.IsExpandedForAutomation, "The click-opened panel dismisses");
             Select(hover);
             await Until(() => session.Current.IslandExpandMode == "hover" && hover.IsChecked == true);
             island.Reveal(); await island.WaitForPresentationAsync();

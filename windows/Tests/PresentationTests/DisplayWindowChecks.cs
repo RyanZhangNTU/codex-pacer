@@ -17,7 +17,7 @@ internal static class DisplayWindowChecks
     internal static async Task Run(string output)
     {
         using var native = new WindowsDisplayTopology(action => Application.Current.Dispatcher.BeginInvoke(action));
-        var main = native.Current.First(value => value.Primary);
+        var main = PresentationTestDisplay.Current?.Monitor ?? native.Current.First(value => value.Primary);
         var measured = new List<object>();
         foreach (string appearance in new[] { "classic", "liquidGlass" })
         {
@@ -64,13 +64,15 @@ internal static class DisplayWindowChecks
         await CheckPlacesPerDisplay(main);
         await CheckExpansionAnchor();
         File.WriteAllText(Path.Combine(output, "display-acceptance.json"), JsonSerializer.Serialize(new
-        { syntheticOnly = true, physicalMonitorCount = native.Current.Count, fullscreen = "borderless", styles = measured, injectedTopology = true, windowsClosed = true }, new JsonSerializerOptions { WriteIndented = true }));
+        { syntheticOnly = true, physicalMonitorCount = PresentationTestDisplay.Current == null ? native.Current.Count : System.Windows.Forms.Screen.AllScreens.Length,
+            fullscreen = "borderless", styles = measured, injectedTopology = true, windowsClosed = true }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS display windows: target topology, disconnect/reconnect, fullscreen off/on, all-surface order, nonactivation, outside hit and restoration");
     }
 
     internal static async Task CheckExpansionAnchor()
     {
-        var work = new MotionBounds(0, 0, 960, 700);
+        var origin = PresentationWait.ReferenceScreen().WorkArea;
+        var work = new MotionBounds(origin.X, origin.Y, 960, 700);
         foreach (var edge in new[] { IslandEdge.Free, IslandEdge.Left, IslandEdge.Right })
         {
             await using var engine = new EngineClient();
@@ -110,7 +112,7 @@ internal static class DisplayWindowChecks
                 window.ReceiveSnapshot(Snapshot(3, 3));
                 await window.WaitForPresentationAsync();
                 var grown = window.LogicalTarget;
-                Check(Math.Abs(grown.Height - tall.Height) <= 1 && grown.Y + grown.Height <= work.Height
+                Check(Math.Abs(grown.Height - tall.Height) <= 1 && grown.Y + grown.Height <= work.Y + work.Height
                     && grown.Y <= top + 1 && frames.All(frame => frame.Y <= top + 1)
                     && ((ScrollViewer)window.FindName("ExpandedScroll")).ScrollableHeight <= 1,
                     $"The {edge} island must fit every row when more tasks arrive during a downward expansion");
@@ -243,7 +245,7 @@ internal static class DisplayWindowChecks
     {
         private readonly OwnedJob job = new();
         private readonly Process process = new();
-        private Task? drain;
+        private Task<string>? errors;
         internal IntPtr Handle;
         internal static async Task<Fixture> Start()
         {
@@ -253,8 +255,9 @@ internal static class DisplayWindowChecks
                 value.process.StartInfo = new(Path.Combine(AppContext.BaseDirectory, "Pacer.PresentationTests.exe"))
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
                 value.process.StartInfo.ArgumentList.Add("--fullscreen-fixture");
+                PresentationTestDisplay.ConfigureChild(value.process.StartInfo);
                 value.process.Start(); value.job.Attach(value.process);
-                value.drain = value.process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                value.errors = value.process.StandardError.ReadToEndAsync();
                 using var data = await value.Read();
                 Check(data.RootElement.GetProperty("type").GetString() == "ready", "Fullscreen fixture must initialize");
                 value.Handle = new(data.RootElement.GetProperty("handle").GetInt64()); return value;
@@ -276,11 +279,13 @@ internal static class DisplayWindowChecks
             try
             {
                 if (!process.HasExited) { await process.StandardInput.WriteLineAsync("{\"command\":\"quit\"}"); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+                if (PresentationTestDisplay.Current != null && process.ExitCode != 0 && errors != null)
+                    throw new InvalidDataException("Fullscreen fixture failed: " + await errors);
             }
-            catch (Exception error) when (error is InvalidOperationException or IOException or TimeoutException) { }
+            catch (Exception error) when ((PresentationTestDisplay.Current == null || errors == null) && error is InvalidOperationException or IOException or TimeoutException) { }
             finally { job.Dispose(); process.Dispose(); }
-            if (drain != null)
-                try { await drain; } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
+            if (errors != null)
+                try { await errors; } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         }
     }
     [StructLayout(LayoutKind.Sequential)] private readonly record struct Point(int X, int Y);
