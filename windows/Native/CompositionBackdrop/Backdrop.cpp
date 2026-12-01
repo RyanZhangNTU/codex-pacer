@@ -403,6 +403,10 @@ extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_update(void* valu
     catch (...) { return to_hresult(); }
 }
 extern "C" __declspec(dllexport) void __cdecl pacer_surface_hide(void* value) noexcept { if (value) ShowWindow(static_cast<Surface*>(value)->window, SW_HIDE); }
+extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_opacity(void* value, double opacity) noexcept {
+    if (!value || !std::isfinite(opacity) || opacity < 0 || opacity > 1) return E_INVALIDARG;
+    try { static_cast<Surface*>(value)->root.Opacity(static_cast<float>(opacity)); return S_OK; } catch (...) { return to_hresult(); }
+}
 extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_black(void* value) noexcept {
     if (!value) return E_INVALIDARG;
     try { static_cast<Surface*>(value)->Solid(); return S_OK; } catch (...) { return to_hresult(); }

@@ -22,10 +22,10 @@ internal static class BackdropPolicy
         return new(preferred, true, BackdropReason.Available);
     }
 }
-internal sealed record BackdropFrame(int X, int Y, int Width, int Height, double Scale, double[] Polygon, bool Visible)
+internal sealed record BackdropFrame(int X, int Y, int Width, int Height, double Scale, double[] Polygon, bool Visible, double Opacity = 1)
 {
     internal bool SameGeometry(BackdropFrame other) => X == other.X && Y == other.Y && Width == other.Width && Height == other.Height
-        && Scale == other.Scale && Visible == other.Visible && Polygon.AsSpan().SequenceEqual(other.Polygon);
+        && Scale == other.Scale && Visible == other.Visible && Opacity == other.Opacity && Polygon.AsSpan().SequenceEqual(other.Polygon);
 }
 internal interface IBackdropSystemSource : IDisposable
 {

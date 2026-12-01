@@ -91,7 +91,7 @@ public partial class IslandWindow
         bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
         string sides = FreeSides();
         string screen = sides.Length == 4 ? "" : "tblr".First(side => !sides.Contains(side)).ToString();
-        double radius = compactSizes.Shoulder;
+        double radius = compactSizes.Shoulder * Math.Clamp(1 - frame.Hidden, 0, 1);
         // Glass cannot be painted outside its window; an attached glass header is black, so its shoulders match that.
         double black = GlassVisible ? layout.Attached ? Math.Clamp(frame.BlackOpacity, 0, 1) : 0 : 1;
         bool shoulders = screen.Length > 0 && radius > 0 && black > 0.01;
@@ -102,7 +102,8 @@ public partial class IslandWindow
         var bounds = new MotionBounds(surfaceBounds.X - margin, surfaceBounds.Y - margin, surfaceBounds.Width + 2 * margin, surfaceBounds.Height + 2 * margin);
         var (rim, width, _) = RimStyle();
         Brush fill = GlassVisible ? PacerPalette.Ink(0, 0, 0, (byte)Math.Round(255 * black)) : MaterialFill();
-        decoration.Present(bounds, new Rect(frame.Window.X, frame.Window.Y, frame.Window.Width, frame.Window.Height), Shell.CornerRadius,
+        var shell = frame.Drawing;
+        decoration.Present(bounds, new Rect(shell.X, shell.Y, shell.Width, shell.Height), Shell.CornerRadius,
             shoulders ? screen : "", fill, GlassVisible ? null : rim, width, radius, shadow);
     }
     private static Geometry TopEdge(double width, CornerRadius corners, double y)

@@ -327,17 +327,41 @@ internal static class Program
         await Test("managed renderer uses the shared Swift motion and preserves reversal velocity", () =>
         {
             using var motion = new NativeMotion(Path.GetDirectoryName(engine)!, new(550, 20, 300, 32));
-            motion.RetargetTo(new(480, 20, 440, 560), true, 0);
+            motion.RetargetTo(new(480, 20, 440, 560), MotionRest.Panel, 0);
             var first = motion.At(1.0 / 60);
             Check(first.Bounds.Width > 300 && first.Bounds.Height > 32 && first.Content == 0, "Native first-frame reveal");
             Check(Math.Abs(first.Bounds.Y - 20) < 1e-9, "Fixed top anchor");
             var shown = motion.At(0.1);
-            motion.RetargetTo(new(550, 20, 300, 32), false, 0.11);
+            motion.RetargetTo(new(550, 20, 300, 32), MotionRest.Bar, 0.11);
             var reversal = motion.At(0.11);
             Check(reversal.Bounds == shown.Bounds && reversal.WidthVelocity == shown.WidthVelocity && reversal.HeightVelocity == shown.HeightVelocity,
                 "Retarget from the last displayed position and velocity");
             var finished = motion.At(2);
             Check(finished.Finished && finished.Window == new MotionBounds(550, 20, 300, 32) && finished.Content == 0, "Exact folded geometry");
+            var line = new MotionBounds(678, 20, 44, 4.5);
+            motion.RetargetTo(line, MotionRest.Hidden, 3);
+            var hidden = motion.At(5);
+            Check(hidden.Drawing == line && hidden.Window.Height == 5 && hidden is { Hidden: 1, Feedback: 0, HandleOpacity: 1, Header: 0 }
+                && hidden.Alert == default, "ABI 2 keeps fractional drawing bounds and clears the alert fields");
+            motion.RetargetTo(new(674, 20, 52, 6), MotionRest.HiddenHover, 5);
+            var feedback = motion.At(5.06);
+            Check(Math.Abs(feedback.Feedback - 0.875) < 1e-9 && feedback.Hidden == 1 && feedback.WidthVelocity > 0,
+                "Halfway through pointer feedback the Core ease-out has covered seven eighths of the distance");
+            var alertBounds = new MotionBounds(514, 20, 372, 72);
+            motion.RetargetTo(alertBounds, MotionRest.Alert, 6);
+            var canvas = motion.CanvasAt(6);
+            var face = motion.At(6.20).Alert;
+            Check(face is { HasAlert: true, Shape: > 0 and < 1, SurfaceOpacity: 1, HeaderBlur: 3, DidLand: false, Reduced: false }
+                && face.Reveal.Icon > face.Reveal.Title && face.Reveal.Title > face.Reveal.Detail && face.Reveal.Detail > face.Reveal.Trailing
+                && Math.Abs(face.Offset.Title + face.Reveal.Title - 1) < 1e-9 && Math.Abs(face.Blur.Detail - 6 * face.Offset.Detail) < 1e-9
+                && Math.Abs(face.Scale.Icon - (0.92 + 0.08 * face.Reveal.Icon)) < 1e-9 && face.Badge > 0 && face.Mark == 0,
+                "The bridge preserves the alert face and the four staggered parts in wire order");
+            var landed = motion.At(6.60);
+            Check(landed.Alert is { DidLand: true, Mark: 1, HaloScale: > 1, HaloOpacity: > 0, Glow: > 0, Depth: 1, Wave: not 0 }
+                && landed.Bounds == alertBounds && canvas.Width >= alertBounds.Width && canvas.Height >= alertBounds.Height,
+                "Landing, mark, halo, wave, depth and glow survive canvas sampling");
+            motion.RetargetTo(line, MotionRest.Hidden, 7, reduceMotion: true);
+            Check(motion.At(7.075).Alert.Reduced && motion.At(7.16).Alert == default, "A reduced alert exit clears every face field");
             motion.Dispose();
             for (int index = 0; index < 50; index++)
             {

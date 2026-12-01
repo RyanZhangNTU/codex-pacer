@@ -30,7 +30,11 @@ public partial class IslandWindow
         if (!AnimationsEnabled) FinishPageTransition();
         UpdateCompactBar();
         RefreshRowMotion();
-        if (rendering) OnRenderFrame(this, EventArgs.Empty);
+        if (rendering)
+        {
+            if (ShowsHiddenIsland || lastFrame.Hidden > 0 || reducedHandleTransition) Relayout();
+            OnRenderFrame(this, EventArgs.Empty);
+        }
         RefreshSurface(); semanticPaint.Apply(state);
     }
     private void RefreshRowMotion()

@@ -45,6 +45,11 @@ internal static partial class SettingsPresentationChecks
             "One card contains the four controls in Mac row order");
         Check(!controls[0].IsEnabled && Descendants(window).OfType<TextBlock>().Any(label => label.IsVisible && label.Text == ui.Text("show_expand.island_only")),
             "Free Move disables hiding and explains the Island requirement");
+        // A display switch or a drag can change the place while this page stays open.
+        await session.ChangeAsync(p => p with { DisplayMode = "notch" });
+        Check(controls[0].IsEnabled, "The open hide row follows a switch to an attached display");
+        await session.ChangeAsync(p => p with { DisplayMode = "floating" });
+        Check(!controls[0].IsEnabled, "The same row disables as soon as the island moves away");
         await window.NavigateAsync("position"); Select(Find<RadioButton>(window, "settings.position.island"));
         await Until(() => session.Current.DisplayMode == "notch", "Island is attached");
         await window.NavigateAsync("collapseExpand");

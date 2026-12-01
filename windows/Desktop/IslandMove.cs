@@ -110,9 +110,9 @@ public partial class IslandWindow
     private void StartMove(MoveGesture gesture)
     {
         collapse.Stop();
+        gesture.Active = true;
         if (expanded) SetExpanded(false, snap: true); else Relayout(snap: true);
         gesture.Size = new(destination.Width, destination.Height);
-        gesture.Active = true;
         // The shoulders and shadow belong to a settled edge; they return when the island lands.
         decoration?.Conceal();
     }
