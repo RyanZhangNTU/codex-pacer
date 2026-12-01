@@ -35,7 +35,7 @@ internal static class DeepSeekWebSessionChecks
             var login = session.SignInAsync();
             await Until(() => Application.Current.Windows.OfType<DeepSeekLoginWindow>().Any() && fixture.Main != null && fixture.Ready);
             var window = Application.Current.Windows.OfType<DeepSeekLoginWindow>().Single();
-            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, SystemParameters.WorkArea.Width - 80))) < 1,
+            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, PresentationTestDisplay.WorkArea.Width - 80))) < 1,
                 "The login body must retain the original 760-point initial width");
             Check(window.Title.EndsWith(" · platform.deepseek.com", StringComparison.Ordinal)
                 && Find<TextBlock>(window, "deepseek.login.heading").Text == UiText.For(false).Text("deepseek.login.prompt"),

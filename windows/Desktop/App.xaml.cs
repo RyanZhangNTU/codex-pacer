@@ -50,6 +50,12 @@ public partial class App : Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        if (Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) is string display && e.Args.Contains("--reference-fixture"))
+        {
+            try { PresentationTestDisplay.Start(display); }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); Shutdown(1); return; }
+            Exit += (_, args) => args.ApplicationExitCode = PresentationTestDisplay.Current!.ExitCode(args.ApplicationExitCode);
+        }
         base.OnStartup(e);
         if (!WindowsPlatformPolicy.Supports(Environment.OSVersion.Version.Major, Environment.OSVersion.Version.Build))
         {
@@ -428,7 +434,8 @@ public partial class App : Application
             settings.SignedReleaseNotesRequested += ShowSignedUpdateNotes;
             settings.Closed += (_, _) => settings = null;
         }
-        settings.Show(); settings.Activate();
+        settings.Show();
+        if (PresentationTestDisplay.Current == null) settings.Activate();
     }
 
     private void UpdateProgressGuideFloat()
@@ -446,7 +453,7 @@ public partial class App : Application
         var appearance = island.AppearanceSource?.Current;
         bool dark = demoDark ?? appearance?.Dark ?? SettingsWindow.IsSystemDark();
         var resources = HarnessGuideFloat.StandaloneResources(dark, appearance, AccentPalette.Controls(settingsSession.Current.AccentColor, !demo));
-        var area = Forms.Screen.FromHandle(AppWindows.GetForegroundWindow()).WorkingArea;
+        var area = PresentationTestDisplay.Current?.WorkPixels ?? Forms.Screen.FromHandle(AppWindows.GetForegroundWindow()).WorkingArea;
         HarnessGuideFloat.Open(module, client, settingsSession, ui, resources, !dark, area);
     }
 

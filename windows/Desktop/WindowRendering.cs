@@ -12,6 +12,7 @@ internal static class WindowRendering
     // client with hardware rendering. Keep the layered island's path intact.
     internal static void Prepare(Window window)
     {
+        if (PresentationTestDisplay.Current != null) { window.ShowActivated = false; window.ShowInTaskbar = false; }
         window.SourceInitialized += (_, _) =>
         {
             if (!window.AllowsTransparency && PresentationSource.FromVisual(window) is HwndSource source)

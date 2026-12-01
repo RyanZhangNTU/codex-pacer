@@ -33,7 +33,10 @@ internal static class PresentationWait
     }
 
     internal static (MotionBounds Screen, MotionBounds WorkArea) ReferenceScreen() =>
-        (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400));
+        PresentationTestDisplay.Current?.Geometry ?? (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400));
+
+    internal static System.Drawing.Rectangle FloatWorkArea(System.Drawing.Rectangle fixture) =>
+        PresentationTestDisplay.Current?.WorkPixels ?? fixture;
 
     internal static async Task RevealReferencePanelAsync(IslandWindow island, EngineClient engine)
     {

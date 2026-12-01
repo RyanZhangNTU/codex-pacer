@@ -86,6 +86,7 @@ internal static class PersistentSettingsChecks
             first.AllowClose = true; first.Close(); second.AllowClose = true; second.Close();
             await engine.DisposeAsync();
             var start = new ProcessStartInfo(app) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(app)! };
+            PresentationTestDisplay.ConfigureChild(start);
             foreach (string argument in new[] { "--demo", "--reference-fixture", "--demo-preferences", file, "--theme", dark ? "dark" : "light", "--settings-preview", "--capture-preview", capture }) start.ArgumentList.Add(argument);
             using var process = Process.Start(start) ?? throw new IOException("The isolated demo could not restart.");
             try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); }

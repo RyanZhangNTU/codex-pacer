@@ -27,7 +27,7 @@ internal static class CollapsedLayoutChecks
         values["attention"] = false;
         await using var commands = new EngineClient();
         var island = new IslandWindow(commands, true, false, animationOverride: true,
-            screenGeometry: () => (new(0, 0, 1440, 900), new(0, 0, 1440, 860))) { IsHitTestVisible = false, ShowActivated = false };
+            screenGeometry: PresentationTestDisplay.Current == null ? () => (new(0, 0, 1440, 900), new(0, 0, 1440, 860)) : PresentationWait.ReferenceScreen) { IsHitTestVisible = false, ShowActivated = false };
         var preferences = new DesktopPreferences { IslandAppearance = "classic", CompactBarSize = "large", ShowInFullscreen = true,
             CompactLayout = """{"version":9,"leading":["activity","status","tps","firstOutput"],"trailing":["quotaGauge","quota","timeRemaining"]}""" };
         int frames = 0;

@@ -182,7 +182,7 @@ internal abstract class ProviderWebSession : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (clearing) return false;
-        if (login is { } existing) { if (existing.IsVisible) existing.Activate(); bool result = await existing.Completion; SignInWasNew = result && existing.NewSession; return result; }
+        if (login is { } existing) { if (existing.IsVisible && PresentationTestDisplay.Current == null) existing.Activate(); bool result = await existing.Completion; SignInWasNew = result && existing.NewSession; return result; }
         revision++; activeRead?.Cancel(); SignInWasNew = false;
         var window = CreateLogin(EnvironmentAsync(), lifetime.Token);
         login = window;

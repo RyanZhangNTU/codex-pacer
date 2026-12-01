@@ -60,6 +60,7 @@ internal sealed class IslandDecorationWindow : Window
     internal void Present(MotionBounds bounds, Rect shell, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
         double radius, bool castShadow)
     {
+        if (PresentationTestDisplay.Current is { } display) bounds = display.ClipCanvas(bounds);
         Place(bounds);
         alertDepth.Visibility = Visibility.Collapsed; depthFrame = null;
         var local = new Rect(shell.X - bounds.X, shell.Y - bounds.Y, shell.Width, shell.Height);
@@ -77,6 +78,7 @@ internal sealed class IslandDecorationWindow : Window
     }
     internal void PresentAlert(MotionBounds bounds, MotionBounds shell, Geometry outline, CornerRadius corners, AlertFace face, Color tint)
     {
+        if (PresentationTestDisplay.Current is { } display) bounds = display.ClipCanvas(bounds);
         Place(bounds);
         drawn = null; ShoulderSide = "";
         shoulders.Visibility = shoulderRim.Visibility = shadow.Visibility = Visibility.Collapsed;

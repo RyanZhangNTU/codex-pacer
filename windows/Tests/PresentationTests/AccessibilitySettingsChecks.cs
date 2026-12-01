@@ -39,11 +39,16 @@ internal static class AccessibilitySettingsChecks
             Check(saves == 0 && configurations == 0, "System appearance changes do not save preferences or configure collectors");
             await Audit(window, "settings.general");
             var languageChoice = Find<ComboBox>(window, "settings.language");
-            window.Activate(); languageChoice.Focus(); languageChoice.IsDropDownOpen = true; await Drain();
+            bool keyboardHighlight = !PresentationInput.SkipForeground("AccessibilitySettingsChecks.PopupKeyboardHighlight");
+            if (keyboardHighlight) { window.Activate(); languageChoice.Focus(); }
+            languageChoice.IsDropDownOpen = true; await Drain();
             var selectedItem = (ComboBoxItem)languageChoice.ItemContainerGenerator.ContainerFromIndex(languageChoice.SelectedIndex);
-            Check(selectedItem.Focus(), "The open choice list supports keyboard focus"); await Drain();
-            Check(selectedItem.IsHighlighted && ColorOf(selectedItem.Foreground) == appearance.Current.Colors.HighlightText,
-                "Popup selection text uses semantic high-contrast colors");
+            if (keyboardHighlight)
+            {
+                Check(selectedItem.Focus(), "The open choice list supports keyboard focus"); await Drain();
+                Check(selectedItem.IsHighlighted && ColorOf(selectedItem.Foreground) == appearance.Current.Colors.HighlightText,
+                    "Popup selection text uses semantic high-contrast colors");
+            }
             // WPF exposes selection through ComboBox data peers; popup wrappers supply the visual tree.
             var choicePeer = (ComboBoxAutomationPeer)UIElementAutomationPeer.CreatePeerForElement(languageChoice);
             var options = choicePeer.GetChildren()!.Where(value => value.GetAutomationControlType() == AutomationControlType.ListItem).ToArray();
@@ -94,9 +99,14 @@ internal static class AccessibilitySettingsChecks
             appearance.Set(appearance.Current with { HighContrast = false }); await Drain();
             Check(ColorOf(window.Resources["SettingsBackground"]) == Color.FromRgb(27, 27, 30), "Leaving high contrast restores the selected system theme");
             var privacy = Find<CheckBox>(window, "settings.hide_projects");
-            window.Activate(); Check(privacy.Focus(), "A settings switch accepts keyboard focus");
-            CheckFocusOrder(window, privacy); privacy.Focus();
-            PostKey(window, Key.Space); await PresentationWait.UntilAsync(() => session.Current.HideProjects, "Space toggles a focused settings choice");
+            if (PresentationInput.SkipForeground("AccessibilitySettingsChecks.KeyboardTraversal"))
+                ((IToggleProvider)new CheckBoxAutomationPeer(privacy).GetPattern(PatternInterface.Toggle)!).Toggle();
+            else
+            {
+                window.Activate(); Check(privacy.Focus(), "A settings switch accepts keyboard focus");
+                CheckFocusOrder(window, privacy); privacy.Focus(); PostKey(window, Key.Space);
+            }
+            await PresentationWait.UntilAsync(() => session.Current.HideProjects, "The privacy switch toggles");
             await session.WaitForChangesAsync();
             foreach (string page in new[] { "overview", "history", "appearance", "position", "collapseExpand", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
             {
@@ -107,13 +117,16 @@ internal static class AccessibilitySettingsChecks
                     await PresentationWait.UntilAsync(() => Descendants(window).OfType<GuideContent>().Any(value => value.Children.Count > 1), "The guide pane publishes its local catalog");
                 Check(Find<RadioButton>(window, "settings.pane." + pane).IsChecked == true, "Keyboard-accessible navigation selects " + pane);
                 await Audit(window, "settings." + page);
-                var choice = Find<RadioButton>(window, "settings.pane." + pane); window.Activate(); choice.Focus();
+                var choice = Find<RadioButton>(window, "settings.pane." + pane);
+                if (PresentationInput.Background) FocusManager.SetFocusedElement(window, choice);
+                else { window.Activate(); choice.Focus(); }
+                bool ChoiceHasFocus() => (PresentationInput.Background ? FocusManager.GetFocusedElement(window) : Keyboard.FocusedElement) == choice;
                 int beforeTheme = saves;
                 appearance.Set(appearance.Current with { HighContrast = true }); await Drain();
-                Check(ColorOf(choice.Foreground) == appearance.Current.Colors.HighlightText && Keyboard.FocusedElement == choice && !island.IsActive,
+                Check(ColorOf(choice.Foreground) == appearance.Current.Colors.HighlightText && ChoiceHasFocus() && !island.IsActive,
                     "New pages inherit semantic colors without moving keyboard focus to the island");
                 appearance.Set(appearance.Current with { HighContrast = false }); await Drain();
-                Check(saves == beforeTheme && Keyboard.FocusedElement == choice, "Restoring theme does not save preferences or change focus");
+                Check(saves == beforeTheme && ChoiceHasFocus(), "Restoring theme does not save preferences or change focus");
                 if (pane == "appearance")
                 {
                     Check(!privacy.IsEnabled, "A departed settings page disables retained controls");
@@ -128,14 +141,18 @@ internal static class AccessibilitySettingsChecks
                     string[] lane = state.EditorLeading.Length > 1 ? state.EditorLeading : state.EditorTrailing;
                     Check(lane.Length > 1, "The sorting fixture contains adjacent components");
                     var grip = Find<FrameworkElement>(window, "compact.chip." + lane[0]);
-                    grip.BringIntoView(); await Drain(); Check(grip.Focus(), "The named sort handle accepts keyboard focus");
+                    grip.BringIntoView(); await Drain();
+                    if (!PresentationInput.Background) Check(grip.Focus(), "The named sort handle accepts keyboard focus");
                     int before = saves, beforeConfigurations = configurations; string? layout = session.Current.CompactLayout;
-                    PostKey(window, Key.Right); await PresentationWait.UntilAsync(() => saves == before + 1, "Right arrow commits one keyboard reorder");
+                    if (PresentationInput.Background) PresentationInput.KeyDown(grip, Key.Right); else PostKey(window, Key.Right);
+                    await PresentationWait.UntilAsync(() => saves == before + 1, "Right arrow commits one keyboard reorder");
                     await session.WaitForChangesAsync();
                     Check(session.Current.CompactLayout != layout && configurations == beforeConfigurations, "Keyboard sorting updates presentation without configuring collectors");
                 }
             }
-            window.Activate(); Find<CheckBox>(window, "settings.hide_projects").Focus(); PostKey(window, Key.Escape);
+            var currentPrivacy = Find<CheckBox>(window, "settings.hide_projects");
+            if (PresentationInput.Background) PresentationInput.KeyDown(currentPrivacy, Key.Escape);
+            else { window.Activate(); currentPrivacy.Focus(); PostKey(window, Key.Escape); }
             await PresentationWait.UntilAsync(() => !window.IsVisible, "Escape closes the current settings window");
             Check(!window.IsEnabled, "Closed settings cannot retain actionable UIA controls");
         }

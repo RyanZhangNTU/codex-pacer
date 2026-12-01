@@ -15,6 +15,11 @@ internal static class IslandScreen
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero)
         {
+            if (PresentationTestDisplay.Current is { } display)
+            {
+                var frame = (preferred ?? display.Monitor).AtScale(display.Scale);
+                return new(display.Monitor.Handle, frame.Screen, frame.WorkArea, display.Scale);
+            }
             var work = SystemParameters.WorkArea;
             return new(IntPtr.Zero, new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight),
                 new(work.X, work.Y, work.Width, work.Height), 1);

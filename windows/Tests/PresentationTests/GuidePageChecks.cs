@@ -489,14 +489,11 @@ internal static class GuidePageChecks
     private static void Select(RadioButton value) => ((ISelectionItemProvider)new RadioButtonAutomationPeer(value).GetPattern(PatternInterface.SelectionItem)).Select();
     private static void Space(Button value)
     {
+        if (PresentationInput.Background) { Invoke(value); return; }
         var source = PresentationSource.FromVisual(value); value.Focus();
         foreach (bool down in new[] { true, false }) value.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Space) { RoutedEvent = down ? Keyboard.KeyDownEvent : Keyboard.KeyUpEvent });
     }
-    private static void Escape(UIElement value)
-    {
-        var key = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(value), 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
-        value.RaiseEvent(key); if (!key.Handled) { key.RoutedEvent = Keyboard.KeyDownEvent; value.RaiseEvent(key); }
-    }
+    private static void Escape(UIElement value) => PresentationInput.KeyDown(value, Key.Escape);
     private static async Task Until(Func<bool> predicate)
     { var clock = Stopwatch.StartNew(); while (!predicate() && clock.Elapsed.TotalSeconds < PresentationWait.Limit.TotalSeconds) await Task.Delay(20); Check(predicate(), "Guide page state did not settle"); }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

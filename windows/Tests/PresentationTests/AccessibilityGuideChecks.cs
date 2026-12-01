@@ -48,9 +48,13 @@ internal static class AccessibilityGuideChecks
                     "Guide actions use semantic selection text under high contrast");
                 window.Hide(); await Drain();
                 Check(new VisibleWindowAutomationPeer(window).GetChildren()?.Count is null or 0 && !body.IsEnabled, "Hidden guides have no accessible actions");
-                window.Show(); window.Activate(); await Drain();
-                var close = Find<Button>(window, welcome ? "welcome.next" : "guide.done"); close.Focus();
-                PostKey(window, Key.Escape); await PresentationWait.UntilAsync(() => !window.IsVisible, "Escape closes either guide window");
+                window.Show();
+                if (!PresentationInput.Background) window.Activate();
+                await Drain();
+                var close = Find<Button>(window, welcome ? "welcome.next" : "guide.done");
+                if (PresentationInput.Background) PresentationInput.KeyDown(close, Key.Escape);
+                else { close.Focus(); PostKey(window, Key.Escape); }
+                await PresentationWait.UntilAsync(() => !window.IsVisible, "Escape closes either guide window");
                 Check(!window.IsEnabled, "Closed guides disable retained controls");
             }
             finally { window.Close(); }

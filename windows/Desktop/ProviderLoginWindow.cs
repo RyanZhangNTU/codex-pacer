@@ -316,7 +316,7 @@ internal class ProviderLoginWindow : Window
         UnauthorizedAccessException or WebView2RuntimeNotFoundException;
     private static void SetInitialContentSize(Window window, FrameworkElement content, double width, double height)
     {
-        var available = SystemParameters.WorkArea;
+        var available = PresentationTestDisplay.WorkArea;
         content.Width = Math.Min(width, Math.Max(420, available.Width - 80)); content.Height = Math.Min(height, Math.Max(400, available.Height - 100));
         window.SizeToContent = SizeToContent.WidthAndHeight;
         window.Loaded += (_, _) =>

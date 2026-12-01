@@ -25,7 +25,7 @@ internal static class ShellWorkChecks
         await using var engine = new EngineClient();
         using var presence = new DisplayPresence(observe: false);
         var window = new IslandWindow(engine, true, false, animationOverride: motion,
-            screenGeometry: () => (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400)), presence: presence) { IsHitTestVisible = false, ShowActivated = false };
+            screenGeometry: PresentationWait.ReferenceScreen, presence: presence) { IsHitTestVisible = false, ShowActivated = false };
         var deliveries = new List<ulong>();
         engine.Snapshot += value => deliveries.Add(value.Sequence);
         string scenario = motion ? "motion" : "reduced";

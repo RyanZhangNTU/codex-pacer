@@ -33,10 +33,21 @@ internal static class Program
             sceneApp.Startup += (_, _) => SyntheticScene.Show(sceneOutput);
             return sceneApp.Run();
         }
-        if (args is ["--fullscreen-fixture"]) return FullscreenFixture.Run();
+        bool fullscreen = args is ["--fullscreen-fixture"];
         int fixture = Array.IndexOf(args, "--language");
         if (fixture >= 0 && args[fixture + 1] == "alert") return Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult();
         if (fixture >= 0) return SlowEngineChecks.Fixture(args[fixture + 1]);
+        string? choice = fullscreen ? Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) : args.ElementAtOrDefault(3);
+        if (choice != null)
+        {
+            try { PresentationTestDisplay.Start(choice); }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+        }
+        if (fullscreen)
+        {
+            int code = FullscreenFixture.Run();
+            return PresentationTestDisplay.Current?.ExitCode(code) ?? code;
+        }
         if (args is ["--unit-only"])
         {
             try { SystemAppearanceUnitChecks.Run(); QuotaCycleCompletionChecks.Run().GetAwaiter().GetResult(); SettingsPageUnitChecks.Run(); return 0; }
@@ -137,7 +148,7 @@ internal static class Program
                 if (All("island")) await Attempt(nameof(HiddenIslandChecks), () => HiddenIslandChecks.Run(output));
                 // Native mouse and keyboard input on an owned synthetic island; the cursor is restored afterwards.
                 // Hosted CI desktops do not deliver synthesized input, so this stays an explicit local group.
-                if (Has("position"))
+                if (Has("position") && !PresentationInput.SkipForeground(nameof(IslandMoveChecks)))
                     foreach (string surface in new[] { "classic", "liquidGlass" })
                         await Attempt(nameof(IslandMoveChecks), () => IslandMoveChecks.Run(surface));
                 foreach (string language in new[] { "en", "zh-Hans" })
@@ -195,12 +206,19 @@ internal static class Program
                 }
                 Check(Errors.Count == 0, "WPF binding/runtime errors: " + string.Join("\n", Errors));
                 Check(caseFailures.Count == 0, "Presentation cases failed: " + string.Join("\n", caseFailures));
-                Console.WriteLine("All functional presentation checks passed."); result = 0;
+                if (!PresentationInput.Background) Console.WriteLine("All functional presentation checks passed.");
+                result = 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error); }
             finally { ShellProjection.Client = null; await projections.DisposeAsync(); app.Shutdown(); }
         };
-        app.Run(); return result;
+        app.Run();
+        if (PresentationTestDisplay.Current is { } display)
+        {
+            result = display.ExitCode(result);
+            Console.WriteLine($"{(result == 0 ? "PASS" : "FAIL")} display {display.Monitor.DeviceName}. Skipped {PresentationInput.SkippedCount} checks needing foreground or real input.");
+        }
+        return result;
     }
     private static async Task Run(string language, bool motion, string output)
     {
@@ -208,7 +226,7 @@ internal static class Program
         // Absolute reference geometry uses one logical viewport. The HWND
         // still renders at the actual monitor DPI.
         var window = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: motion,
-            screenGeometry: () => (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400)));
+            screenGeometry: PresentationWait.ReferenceScreen);
         // Keep the real desktop pointer from steering UI Automation scenarios.
         // Explicit routed hover/key events below still use the window handlers.
         window.IsHitTestVisible = false;
@@ -303,7 +321,8 @@ internal static class Program
                     : reversalFrames.Count >= 8 && reversalFrames.All(frame => frame.Finished && frame.ExpansionVelocity == 0),
                 $"Actual window callbacks must show both directions during rapid reversals; count={reversalFrames.Count}, negative={reversalFrames.Count(frame => frame.ExpansionVelocity < 0)}, positive={reversalFrames.Count(frame => frame.ExpansionVelocity > 0)}");
             double anchor = reversalFrames[0].Window.X + reversalFrames[0].Window.Width / 2;
-            Check(reversalFrames.All(frame => Math.Abs(frame.Window.X + frame.Window.Width / 2 - anchor) < 0.51 && Math.Abs(frame.Window.Y - 10) < 0.01),
+            double top = PresentationWait.ReferenceScreen().WorkArea.Y + 10;
+            Check(reversalFrames.All(frame => Math.Abs(frame.Window.X + frame.Window.Width / 2 - anchor) < 0.51 && Math.Abs(frame.Window.Y - top) < 0.01),
                 "Rapid reversals must keep the top-centre anchor fixed");
             Check(window.LogicalTarget.Height == PresentationWait.ReferenceHeight(window) && window.VisibleSizeMatches(404, PresentationWait.ReferenceHeight(window)) && host.Opacity == 1 && peer.GetChildren()?.Count > 0,
                 "The actual window must settle and restore accessibility after rapid reversals");
