@@ -1662,7 +1662,7 @@
     "show_expand.always": "始终",
     "show_expand.collapse_expand": "收起与展开",
     "show_expand.hide": "收起后隐藏",
-    "show_expand.hide_info": "隐藏时，屏幕顶部只留一条细线；有刘海的 Mac 上会藏进刘海。鼠标停在上面就会展开。空闲时：没有任务在跑、也没有没看过的结果时隐藏。始终：一直隐藏。需要你处理时总会出现。",
+    "show_expand.hide_info": "隐藏时，屏幕顶部只留一条细线；有刘海的屏幕上会藏进刘海。鼠标停在上面就会展开。空闲时：没有任务在跑、也没有没看过的结果时隐藏。始终：一直隐藏。需要你处理时总会出现。",
     "show_expand.idle": "空闲时",
     "show_expand.island_only": "只在灵动岛位置可用",
     "show_expand.never": "从不",

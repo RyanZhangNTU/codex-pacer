@@ -1662,7 +1662,7 @@
     "show_expand.always": "Always",
     "show_expand.collapse_expand": "Collapse & Expand",
     "show_expand.hide": "Hide when collapsed",
-    "show_expand.hide_info": "When hidden, only a thin line stays at the top of the screen; on a Mac with a notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
+    "show_expand.hide_info": "When hidden, only a thin line stays at the top of the screen; on a screen with a camera notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
     "show_expand.idle": "When idle",
     "show_expand.island_only": "Only in the Island position",
     "show_expand.never": "Never",

@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "9a23b63c3ba71dd3d98bebc4b8f069cf3fd0fde4f6cca639b6fb1d59dfb4ec59",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "ea9231d35c0f2253a8566e98ed9b5d481dab07e8eac5f9b717e44d8a4675af7b",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -1666,7 +1666,7 @@
     "show_expand.always": "\u59cb\u7ec8",
     "show_expand.collapse_expand": "\u6536\u8d77\u4e0e\u5c55\u5f00",
     "show_expand.hide": "\u6536\u8d77\u540e\u9690\u85cf",
-    "show_expand.hide_info": "\u9690\u85cf\u65f6\uff0c\u5c4f\u5e55\u9876\u90e8\u53ea\u7559\u4e00\u6761\u7ec6\u7ebf\uff1b\u6709\u5218\u6d77\u7684 Mac \u4e0a\u4f1a\u85cf\u8fdb\u5218\u6d77\u3002\u9f20\u6807\u505c\u5728\u4e0a\u9762\u5c31\u4f1a\u5c55\u5f00\u3002\u7a7a\u95f2\u65f6\uff1a\u6ca1\u6709\u4efb\u52a1\u5728\u8dd1\u3001\u4e5f\u6ca1\u6709\u6ca1\u770b\u8fc7\u7684\u7ed3\u679c\u65f6\u9690\u85cf\u3002\u59cb\u7ec8\uff1a\u4e00\u76f4\u9690\u85cf\u3002\u9700\u8981\u4f60\u5904\u7406\u65f6\u603b\u4f1a\u51fa\u73b0\u3002",
+    "show_expand.hide_info": "\u9690\u85cf\u65f6\uff0c\u5c4f\u5e55\u9876\u90e8\u53ea\u7559\u4e00\u6761\u7ec6\u7ebf\uff1b\u6709\u5218\u6d77\u7684\u5c4f\u5e55\u4e0a\u4f1a\u85cf\u8fdb\u5218\u6d77\u3002\u9f20\u6807\u505c\u5728\u4e0a\u9762\u5c31\u4f1a\u5c55\u5f00\u3002\u7a7a\u95f2\u65f6\uff1a\u6ca1\u6709\u4efb\u52a1\u5728\u8dd1\u3001\u4e5f\u6ca1\u6709\u6ca1\u770b\u8fc7\u7684\u7ed3\u679c\u65f6\u9690\u85cf\u3002\u59cb\u7ec8\uff1a\u4e00\u76f4\u9690\u85cf\u3002\u9700\u8981\u4f60\u5904\u7406\u65f6\u603b\u4f1a\u51fa\u73b0\u3002",
     "show_expand.idle": "\u7a7a\u95f2\u65f6",
     "show_expand.island_only": "\u53ea\u5728\u7075\u52a8\u5c9b\u4f4d\u7f6e\u53ef\u7528",
     "show_expand.never": "\u4ece\u4e0d",

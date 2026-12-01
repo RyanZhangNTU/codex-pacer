@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "33e627e952661fe87daa3cc2aea4619dc3edf0660e8e901e240e4d27ae9419d3",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "deda5ae55a81e7c8182aa0bde1b9755004eb7bf6d9ce3c0163566eab4c3aab3e",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -1666,7 +1666,7 @@
     "show_expand.always": "Always",
     "show_expand.collapse_expand": "Collapse & Expand",
     "show_expand.hide": "Hide when collapsed",
-    "show_expand.hide_info": "When hidden, only a thin line stays at the top of the screen; on a Mac with a notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
+    "show_expand.hide_info": "When hidden, only a thin line stays at the top of the screen; on a screen with a camera notch the island tucks into the notch. Rest the pointer on it to open. When idle: hides when nothing is running and there are no results you haven't seen. Always: always hidden. Anything that needs you always shows.",
     "show_expand.idle": "When idle",
     "show_expand.island_only": "Only in the Island position",
     "show_expand.never": "Never",
