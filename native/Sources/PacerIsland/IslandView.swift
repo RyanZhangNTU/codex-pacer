@@ -30,7 +30,6 @@ struct IslandView: View {
 
     private var fullIsland: some View {
         let sample = presentation.sample
-        let camera = model.screenNotchSize.height > 0
         return Group {
             if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
         }
@@ -45,9 +44,10 @@ struct IslandView: View {
         .accessibilityHidden(model.alert != nil)
         .overlay {
             if let alert = presentation.alert, let face = sample.alert {
+                let atNotch = presentation.alertPlacement?.atNotch == true
                 IslandAlertView(alert: alert, face: face,
-                    notch: model.screenNotchSize, cameraOffset: presentation.alertCameraCenter - sample.frame.midX,
-                    light: model.appearance.alertMaterial(camera: camera).isLight, open: model.clickAlert)
+                    notch: atNotch ? model.screenNotchSize : .zero, cameraOffset: presentation.alertCameraCenter - sample.frame.midX,
+                    light: model.appearance.alertMaterial(camera: atNotch).isLight, open: model.clickAlert)
                     .allowsHitTesting(model.alert != nil)
                     .accessibilityHidden(model.alert == nil)
             }

@@ -129,7 +129,7 @@ struct IslandAlertView: View {
         case .status:
             HStack(spacing: 7) {
                 IslandAlertStatusIcon(kind: alert.latest.kind, tint: tint, face: face)
-                Text(alert.latest.status).font(.system(size: 16, weight: .semibold))
+                Text(alert.latest.status).font(.system(size: 16, weight: .semibold)).minimumScaleFactor(0.75)
             }
             .foregroundStyle(tint)
         case .model(let name, let effort):

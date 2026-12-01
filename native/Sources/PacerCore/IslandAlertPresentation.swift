@@ -186,3 +186,82 @@ public enum IslandAlertPalette {
         light ? (0x000000, summary ? 0.08 : 0.10) : (0xFFFFFF, summary ? 0.09 : 0.12)
     }
 }
+
+/// Where an alert appears. The island at the top centre pops it up there,
+/// beside the camera notch when the screen has one. Anywhere else it grows
+/// from the collapsed island's own place: down from a top edge, up from a
+/// bottom edge, inward from a side strip, and around a free bar. Every
+/// platform calls this, so the rule is the same everywhere.
+public enum IslandAlertPlacement {
+    public struct Sides: OptionSet, Hashable, Sendable {
+        public let rawValue: Int
+        public init(rawValue: Int) { self.rawValue = rawValue }
+        public static let top = Self(rawValue: 1)
+        public static let bottom = Self(rawValue: 2)
+        public static let left = Self(rawValue: 4)
+        public static let right = Self(rawValue: 8)
+    }
+
+    public enum Origin: Equatable, Sendable {
+        /// The island at the top centre; `notch` is the camera housing, if any.
+        case topCenter(notch: CGRect?)
+        /// The collapsed bar or strip, the screen edge it rests against
+        /// (`.free` for none) and the corner its panel keeps while opening.
+        case island(CGRect, edge: IslandPlacement.Edge, anchor: IslandGeometry.Anchor)
+    }
+
+    public struct Result: Equatable, Sendable {
+        public var frame: CGRect
+        /// The point that stays put while the alert grows and folds back.
+        public var anchor: IslandGeometry.Anchor
+        /// Sides against a screen edge: the corners on them stay square.
+        public var flat: Sides
+        /// Beside the camera: the two-wing top line and the black material.
+        public var atNotch: Bool
+
+        public init(frame: CGRect, anchor: IslandGeometry.Anchor, flat: Sides, atNotch: Bool) {
+            self.frame = frame; self.anchor = anchor; self.flat = flat; self.atNotch = atNotch
+        }
+
+        /// The top line beside the camera, or the centred one anywhere else.
+        public func layout(notchWidth: Double) -> IslandAlertPresentation.Layout {
+            .init(notchWidth: atNotch ? notchWidth : 0)
+        }
+    }
+
+    public static func place(_ origin: Origin, size: CGSize, screen: CGRect, visible: CGRect) -> Result {
+        switch origin {
+        case .topCenter(let notch):
+            let housing = notch.flatMap { $0.isEmpty ? nil : $0 }
+            let frame = IslandGeometry.Anchor.topCenter.frame(at: CGPoint(x: housing?.midX ?? screen.midX, y: screen.maxY), size: size)
+            return Result(frame: frame, anchor: .topCenter, flat: .top, atNotch: housing != nil)
+        case .island(let bar, let edge, let anchor):
+            let grows: IslandGeometry.Anchor, flat: Sides, point: CGPoint
+            switch edge {
+            case .top:
+                grows = .topCenter; flat = .top; point = CGPoint(x: bar.midX, y: bar.maxY)
+            case .bottom:
+                grows = .init(horizontal: .center, vertical: .bottom); flat = .bottom; point = CGPoint(x: bar.midX, y: bar.minY)
+            case .left, .right:
+                // A strip keeps its corner: it grows inward from the side, down
+                // from a top corner and up from a bottom one.
+                let left = edge == .left
+                grows = .init(horizontal: left ? .left : .right, vertical: anchor.vertical)
+                flat = left ? .left : .right
+                point = CGPoint(x: left ? bar.minX : bar.maxX, y: anchor.vertical == .top ? bar.maxY : bar.minY)
+            case .free:
+                grows = .topCenter; flat = []; point = CGPoint(x: bar.midX, y: bar.midY + size.height / 2)
+            }
+            return Result(frame: clamp(grows.frame(at: point, size: size), into: visible), anchor: grows, flat: flat, atNotch: false)
+        }
+    }
+
+    /// Kept inside the work area, so it never covers the Dock or taskbar.
+    private static func clamp(_ frame: CGRect, into visible: CGRect) -> CGRect {
+        guard !visible.isEmpty else { return frame }
+        var frame = frame
+        frame.origin.x = max(visible.minX, min(frame.minX, visible.maxX - frame.width))
+        frame.origin.y = max(visible.minY, min(frame.minY, visible.maxY - frame.height))
+        return frame
+    }
+}
