@@ -90,7 +90,8 @@ extension EngineClaudeRemoteServices {
                     validDestination: { ClaudeSSHRouteResolver.validDestination($0) }, validIdentityFile: { WindowsSSHServices.validIdentity($0) })
             })
         return .init(digest: { $0 ? ringDigest : digest },
-            install: { try await setup.install(target: $0, requireHome: true, progressRing: $1, automatic: $2) },
+            install: { try await setup.install(target: $0, requireHome: true, progressRing: $1, automatic: $2, delegation: $3) },
+            stopDelegation: { try await setup.stopDelegation(target: $0, reference: $1) },
             shutdown: { await setup.shutdown() },
             loadDigests: { store.load() }, saveDigests: { store.save($0) },
             loadConflicts: { store.loadConflicts() }, saveConflicts: { store.save(conflicts: $0) })
@@ -118,7 +119,7 @@ extension EngineClaudeRemoteServices {
                 return route + [command]
             })
         return .init(digest: { $0 ? on : off },
-            install: { target, ring, _ in
+            install: { target, ring, _, _ in
                 let status = try await CodexRemoteProgressSetup.install(target: target, enabled: ring, transport: transport)
                 // The coordinator records a successful run; a conflict leaves the host's own entry alone.
                 return ClaudeHookInstaller.Status(hooksConfigured: status.configured, telemetryConfigured: false, statusLineConfigured: false)

@@ -43,15 +43,16 @@ public enum ClaudeRemoteAutoSetup {
     /// recheck interval; without it, only a changed digest makes a host due.
     public static func pending(targets: [RemoteActivityTarget], statuses: [String: RuntimeStreamStatus], configured: [String: String],
                                digest: String, failures: [String: Date], inFlight: Set<String>, now: Date,
-                               checkedAt: [String: Date]? = nil, conflicts: [String: ClaudeTelemetryConflict] = [:]) -> [RemoteActivityTarget] {
+                               checkedAt: [String: Date]? = nil, conflicts: [String: ClaudeTelemetryConflict] = [:],
+                               targetDigests: [String: String] = [:], blocked: Set<String> = []) -> [RemoteActivityTarget] {
         targets.filter { target in
             guard let status = statuses[target.id], status.connected, status.sourceAvailable != false,
                   !inFlight.contains(target.id) else { return false }
-            if configured[target.alias] == digest {
+            if configured[target.alias] == (targetDigests[target.id] ?? digest) {
                 guard let checkedAt else { return false }
                 if let last = checkedAt[target.id] {
                     let keptOff = conflicts[target.alias].map { $0 != ClaudeTelemetryConflict.none } ?? false
-                    let interval = keptOff ? conflictRecheckInterval : recheckInterval
+                    let interval = keptOff || blocked.contains(target.id) ? conflictRecheckInterval : recheckInterval
                     guard now.timeIntervalSince(last) >= interval else { return false }
                 }
             }

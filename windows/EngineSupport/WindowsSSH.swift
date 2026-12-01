@@ -71,14 +71,14 @@ struct WindowsSSHProcessLauncher: HelperProcessLauncher {
 struct WindowsSSHInvocation {
     let arguments: [String]
     let input: Data
-    init(arguments: [String]) throws {
+    init(arguments: [String], standardInput: Data = Data()) throws {
         guard let boundary = arguments.firstIndex(of: "--"), arguments.count == boundary + 3,
               arguments.contains("BatchMode=yes"), arguments.contains("StrictHostKeyChecking=yes"),
               ClaudeSSHRouteResolver.validDestination(arguments[boundary + 1]),
               let command = arguments.last, !command.isEmpty, !command.contains("\0"),
-              command.utf8.count <= 1024 * 1024 else { throw CodexClientError.invalidResponse }
+              command.utf8.count <= 1024 * 1024, standardInput.count <= 1024 * 1024 else { throw CodexClientError.invalidResponse }
         self.arguments = WindowsSSHServices.harden(Array(arguments.dropLast())) + [Self.bootstrapCommand]
-        input = Data((String(command.utf8.count) + "\n" + command).utf8)
+        input = Data((String(command.utf8.count) + "\n" + command).utf8) + standardInput
     }
     static let bootstrap = #"""
     import os

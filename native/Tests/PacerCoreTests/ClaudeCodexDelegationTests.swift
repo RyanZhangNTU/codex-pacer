@@ -23,6 +23,83 @@ final class ClaudeCodexDelegationTests: XCTestCase {
               started: now.addingTimeInterval(-5), directory: FileManager.default.temporaryDirectory.appendingPathComponent("pacer-no-run"))
     }
 
+    func testRemoteRunsScopeIdenticalIDsAndMergeOnlyTheReviewersEstimate() throws {
+        let session = thread(9), tid = thread(1), reviewer = thread(2), worker = thread(3)
+        let host = RemoteActivityTarget(id: "remote-ssh-discovered:a", name: "A", alias: "a", home: "~/.claude")
+        let other = RemoteActivityTarget(id: "remote-ssh-discovered:b", name: "B", alias: "b", home: "~/.claude")
+        let basename = String(repeating: "a", count: 64), at = now.timeIntervalSince1970
+        var entry: [String: Any] = ["run": basename, "session": session, "mode": "review", "status": "running",
+            "write": false, "worktree": false, "childThreads": [], "created": at - 20, "label": "PRIVATE"]
+        var a = ClaudeSSHDelegationState(), b = ClaudeSSHDelegationState()
+        func ledger(_ rows: [[String: Any]]) -> [String: Any] { ["kind": "delegationLedger", "runs": rows, "removed": []] }
+        a.consume(ledger([entry]), target: host)
+        XCTAssertTrue(ClaudeCodexDelegation.links(try XCTUnwrap(a.snapshot(host)).runs).isEmpty)
+        entry["thread"] = tid
+        a.consume(ledger([entry]), target: host); b.consume(ledger([entry]), target: other)
+        let local = try XCTUnwrap(ClaudeCodexDelegation.run(JSONSerialization.data(withJSONObject: entry), session: session,
+            directory: FileManager.default.temporaryDirectory, runnerExited: { _ in false }))
+        let stamp = ISO8601DateFormatter().string(from: now)
+        func record(_ type: String, _ payload: [String: Any], began: Bool = false) -> [String: Any] {
+            ["timestamp": began ? ISO8601DateFormatter().string(from: now.addingTimeInterval(-10)) : stamp, "type": type, "payload": payload]
+        }
+        func ingest(_ id: String, parent: String?, percent: Int, review: Bool) {
+            var header: [String: Any] = ["id": id, "embedded": true, "delegated": true, "ignoredSession": false]
+            if let parent { header["parent_thread_id"] = parent }
+            if review { header["source"] = ["subagent": "review"] }
+            let records = [record("session_meta", header, began: true), record("event_msg", ["type": "task_started", "turn_id": "turn"], began: true),
+                record("response_item", ["type": "message", "role": "assistant"]),
+                record("token_usage_record", ["thread_id": id, "turn_id": "turn", "response_id": "r", "usage": ["output_tokens": 600]]),
+                record("event_msg", ["type": "pacer_progress", "thread_id": id, "turn_id": "turn", "percent": percent])]
+            a.consume(["kind": "delegationActivity", "thread": id, "reset": true, "records": records], target: host)
+        }
+        a.consume(["kind": "delegationThreads", "threads": [tid,reviewer,worker]], target: host)
+        ingest(tid, parent: nil, percent: 15, review: false); ingest(reviewer, parent: tid, percent: 47, review: true)
+        ingest(worker, parent: tid, percent: 98, review: false)
+        let snapshot = try XCTUnwrap(a.snapshot(host)), others = try XCTUnwrap(b.snapshot(other))
+        XCTAssertNil(snapshot.activities.first { $0.threadID == worker }?.currentProgress)
+        let links = ClaudeCodexDelegation.links([local] + snapshot.runs + others.runs, activities: snapshot.activities)
+        for source in [nil, host.id, other.id] {
+            XCTAssertEqual(links[AgentProvider.codex.activityID(sessionID: tid, sourceHostID: source)]?.parentID,
+                           AgentProvider.claude.activityID(sessionID: session, sourceHostID: source))
+        }
+        XCTAssertEqual(snapshot.runs[0].reference, .ssh(sourceID: host.id, session: session, run: basename))
+        XCTAssertNil(snapshot.runs[0].label)
+        var owner = SessionActivity(id: AgentProvider.claude.activityID(sessionID: session, sourceHostID: host.id),
+            sourceHost: host.name, sourceHostID: host.id, provider: .claude, sessionID: session)
+        owner.consumeLive(["method": "turn/started", "threadId": session, "turnId": "owner", "at": at - 20])
+        var state = ActivityApplicationState()
+        state.replaceHarness(.claude, with: .init(activities: [owner]))
+        state.codexDelegations = links; state.delegatedRollouts = snapshot.activities
+        // The socket sees the same live turn but only its rollout identifies
+        // the reviewer and supplies the settled request sample.
+        var socketReviewer = SessionActivity(id: host.id + ":" + reviewer, sourceHostID: host.id, phaseAwareRate: true, sessionID: reviewer)
+        socketReviewer.consumeLive(["method":"turn/started","threadId":reviewer,"turnId":"turn","at":at-10])
+        socketReviewer.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        state.remoteActivities = snapshot.activities.filter { $0.threadID != reviewer } + [socketReviewer]
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        let row = try XCTUnwrap(state.presentation(at: now, options: .init(progressRingProviders: [.codex])).rows.first)
+        XCTAssertEqual(row.activity.id, owner.id); XCTAssertEqual(row.delegations.count, 1)
+        XCTAssertEqual(row.delegations.first?.title, L10n.text("delegation.mode.review"))
+        XCTAssertEqual(row.delegations.first?.progressRing?.percent, 47)
+        XCTAssertEqual(row.delegations.first?.rate?.value, 60)
+        XCTAssertEqual(row.delegations.first?.canStopDelegation, true)
+        entry["childThreads"] = [reviewer]; a.consume(ledger([entry]), target: host)
+        entry["run"] = String(repeating: "b", count: 64); entry["mode"] = "resume"; entry["created"] = at; entry["childThreads"] = []
+        a.consume(ledger([entry]), target: host)
+        state.codexDelegations = ClaudeCodexDelegation.links(try XCTUnwrap(a.snapshot(host)).runs, activities: snapshot.activities)
+        XCTAssertEqual(state.codexDelegations[host.id + ":" + tid]?.mode, .resume)
+        XCTAssertEqual(state.codexDelegations[host.id + ":" + reviewer]?.mode, .resume)
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertEqual(state.presentation(at: now).rows.first?.delegations.map(\.title), [L10n.text("delegation.mode.resume")])
+        a.consume(["kind":"delegationLedger","runs":[],"removed":[[session,basename],[session,entry["run"] as! String]]], target: host)
+        XCTAssertNil(a.snapshot(host)); XCTAssertNotNil(b.snapshot(other))
+        state.codexDelegations = [:]; state.delegatedRollouts = []
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        let remaining = state.presentation(at: now).rows
+        XCTAssertEqual(remaining.map(\.activity.id), [owner.id])
+        XCTAssertEqual(remaining.first?.delegations.isEmpty, true)
+    }
+
     func testARunShowsUnderItsClaudeTaskAndNeverOnItsOwn() {
         let claude = DemoScenario.claudeTask(stage: .thinking, at: now), codex = run(1)
         var state = ActivityApplicationState()
@@ -825,7 +902,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
     func testTheGuideSeesARunAndOneThatEnded() {
         func run(_ status: ClaudeCodexDelegation.Status) -> ClaudeCodexDelegation.Run {
             .init(session: "fixture", thread: nil, childThreads: [], mode: .review, label: nil, write: false, worktree: false, status: status,
-                  created: now, ended: status.finished ? now : nil, directory: FileManager.default.temporaryDirectory.appendingPathComponent("pacer-no-run"))
+                  created: now, ended: status.finished ? now : nil, reference: .local(FileManager.default.temporaryDirectory.appendingPathComponent("pacer-no-run")))
         }
         XCTAssertEqual(ClaudeCodexDelegation.Sighting(runs: []), .init())
         XCTAssertEqual(ClaudeCodexDelegation.Sighting(runs: [run(.running)]), .init(ran: true, finished: false))
@@ -902,7 +979,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertNil(detail[L10n.text("delegation.detail.result")], "A running run has no result yet")
 
         var ended = link; ended = CodexDelegationLink(parentID: link.parentID, label: link.label, mode: link.mode, write: true, worktree: false,
-            status: .ok, started: link.started, directory: link.directory)
+            status: .ok, started: link.started, reference: link.reference)
         ended.ended = now; ended.commands = 7; ended.changedFiles = 2; ended.usage = .init(input: 52_311, cached: 40_960, output: 2_210)
         let lines = ActivityTaskRowPresentation.delegationDetail(ended, activity: codex, phase: .completed, model: "Astra 6.2", effort: "Low", at: now)
         let values = Dictionary(uniqueKeysWithValues: lines.map { ($0.label, $0.value) })

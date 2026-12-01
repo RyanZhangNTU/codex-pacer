@@ -153,6 +153,20 @@ public enum ClaudeCodexDelegation {
         public init(runs: [Run]) { self.init(ran: !runs.isEmpty, finished: runs.contains { $0.status.finished }) }
     }
 
+    public enum RunReference: Hashable, Sendable {
+        case local(URL)
+        case ssh(sourceID: String, session: String, run: String)
+
+        fileprivate var localPath: String {
+            if case let .local(directory) = self { return directory.path }; return ""
+        }
+
+        var sourceID: String? {
+            if case let .ssh(id, _, _) = self { return id }
+            return nil
+        }
+    }
+
     /// One ledger entry.
     public struct Run: Equatable, Sendable {
         public let session: String
@@ -165,7 +179,8 @@ public enum ClaudeCodexDelegation {
         public let status: Status
         public let created: Date
         public let ended: Date?
-        public let directory: URL
+        public let reference: RunReference
+        var sshTarget: RemoteActivityTarget?
         public var fast: Bool? = nil
         /// Known once the run has ended.
         public var usage: Usage? = nil
@@ -174,7 +189,7 @@ public enum ClaudeCodexDelegation {
         /// Why a run did not finish: `login`, `quota`, `model`, `timeout`, `stopped` or `other`.
         public var reason: String? = nil
         /// The Claude task this run belongs to.
-        public var parentID: String { AgentProvider.claude.activityID(sessionID: session) }
+        public var parentID: String { AgentProvider.claude.activityID(sessionID: session, sourceHostID: reference.sourceID) }
     }
     public struct Usage: Equatable, Sendable {
         public let input: Int
@@ -199,7 +214,7 @@ public enum ClaudeCodexDelegation {
                 result.append(run)
             }
         }
-        return result.sorted { $0.created == $1.created ? $0.directory.path < $1.directory.path : $0.created < $1.created }
+        return result.sorted { $0.created < $1.created || ($0.created == $1.created && $0.reference.localPath < $1.reference.localPath) }
     }
 
     static func run(_ data: Data, session: String, directory: URL, runnerExited: (Int) -> Bool) -> Run? {
@@ -227,7 +242,7 @@ public enum ClaudeCodexDelegation {
             label: label?.isEmpty == false ? label : nil,
             write: value["write"] as? Bool == true, worktree: value["worktree"] is String,
             status: status,
-            created: created, ended: ended, directory: directory)
+            created: created, ended: ended, reference: .local(directory))
         run.fast = value["fast"] as? Bool
         if let usage = value["usage"] as? [String: Any], let input = count(usage["input_tokens"]), let output = count(usage["output_tokens"]) {
             run.usage = Usage(input: input, cached: count(usage["cached_input_tokens"]) ?? 0, output: output)
@@ -238,19 +253,41 @@ public enum ClaudeCodexDelegation {
     }
 
     /// The link for every Codex thread a run started, keyed by its activity ID.
-    public static func links(_ runs: [Run]) -> [String: CodexDelegationLink] {
+    public static func links(_ runs: [Run], activities: [SessionActivity] = []) -> [String: CodexDelegationLink] {
         var links: [String: CodexDelegationLink] = [:]
         for run in runs {
             guard let thread = run.thread else { continue }
             var link = CodexDelegationLink(parentID: run.parentID, label: run.label, mode: run.mode, write: run.write,
-                worktree: run.worktree, status: run.status, started: run.created, directory: run.directory)
+                worktree: run.worktree, status: run.status, started: run.created, reference: run.reference)
+            link.rootThread = thread; link.sshTarget = run.sshTarget
             link.ended = run.ended; link.fast = run.fast; link.usage = run.usage; link.commands = run.commands; link.changedFiles = run.changedFiles
             // A resumed thread has several runs; the latest describes it.
             for id in [thread] + run.childThreads {
-                let key = AgentProvider.codex.activityID(sessionID: id)
+                let key = AgentProvider.codex.activityID(sessionID: id, sourceHostID: run.reference.sourceID)
                 if let existing = links[key], existing.started > link.started { continue }
                 links[key] = link
             }
+        }
+        // A prior remote review can still name its reviewer after the root
+        // is resumed. Both observations now belong to the latest root line.
+        for (key, link) in links {
+            guard case let .ssh(source, _, _) = link.reference, let root = link.rootThread,
+                  let latest = links[AgentProvider.codex.activityID(sessionID: root, sourceHostID: source)],
+                  latest.started > link.started else { continue }
+            links[key] = latest
+        }
+        // Before the runner records descendants at exit, a verified rollout
+        // can already name its parent, including a nested worker or reviewer.
+        for _ in 0..<32 {
+            var added = false
+            for value in activities where value.provider == .codex {
+                guard let child = value.threadID, let parent = value.parentThreadID else { continue }
+                let id = AgentProvider.codex.activityID(sessionID: child, sourceHostID: value.sourceHostID)
+                if links[id] == nil, let owner = links[AgentProvider.codex.activityID(sessionID: parent, sourceHostID: value.sourceHostID)] {
+                    links[id] = owner; added = true
+                }
+            }
+            if !added { break }
         }
         return links
     }
@@ -315,7 +352,9 @@ public struct CodexDelegationLink: Equatable, Sendable {
     public let worktree: Bool
     public let status: ClaudeCodexDelegation.Status
     public let started: Date
-    public let directory: URL
+    public let reference: ClaudeCodexDelegation.RunReference
+    public internal(set) var sshTarget: RemoteActivityTarget?
+    public var rootThread: String?
     public var ended: Date? = nil
     public var fast: Bool? = nil
     public var usage: ClaudeCodexDelegation.Usage? = nil
@@ -323,7 +362,12 @@ public struct CodexDelegationLink: Equatable, Sendable {
     public var changedFiles: Int? = nil
     public init(parentID: String, label: String?, mode: ClaudeCodexDelegation.Mode, write: Bool, worktree: Bool,
                 status: ClaudeCodexDelegation.Status, started: Date, directory: URL) {
+        self.init(parentID: parentID, label: label, mode: mode, write: write, worktree: worktree,
+                  status: status, started: started, reference: .local(directory))
+    }
+    public init(parentID: String, label: String?, mode: ClaudeCodexDelegation.Mode, write: Bool, worktree: Bool,
+                status: ClaudeCodexDelegation.Status, started: Date, reference: ClaudeCodexDelegation.RunReference) {
         self.parentID = parentID; self.label = label; self.mode = mode; self.write = write; self.worktree = worktree
-        self.status = status; self.started = started; self.directory = directory
+        self.status = status; self.started = started; self.reference = reference
     }
 }

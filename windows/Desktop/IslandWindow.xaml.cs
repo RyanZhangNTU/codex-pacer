@@ -1036,9 +1036,14 @@ public partial class IslandWindow : Window
             !openingActivityContexts.Contains(link.Context) && latest?.OpeningActivityIDs?.Contains(state.Value.Id) != true;
         row.SetOpenAction(available ? () => _ = OpenConversationTaskAsync(row, link!) : null,
             available ? state.AccessibleName + "\n" + ui.Text("common.open_chat") : ui.Text("activity.no_link"), DecorationsAnimate);
-        // Stop sends the run's ID; the engine asks its runner to stop Codex.
-        row.SetStopAction(state.Value.Delegations is { Count: > 0 } && !presentationStopped
-            ? id => _ = Send("stopDelegation", new { activityID = id }) : null, ui.Text("delegation.stop"));
+        var rendered = latest;
+        void Stop(string id)
+        {
+            if (!id.StartsWith("remote-ssh-", StringComparison.Ordinal)) _ = Send("stopDelegation", new { activityID = id });
+            else if (ConnectionActions.StopSourceContext(id, rendered, engine.LatestSnapshot) is string context)
+                _ = Send("stopDelegation", new { activityID = id, context });
+        }
+        row.SetStopAction(state.Value.Delegations is { Count: > 0 } && !presentationStopped ? Stop : null, ui.Text("delegation.stop"));
     }
     /// The main window's Overview lists the same rows; a click there opens the
     /// task through the same prepared navigation as a row on the island.

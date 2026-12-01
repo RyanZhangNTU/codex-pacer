@@ -17,6 +17,7 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
     public struct Host: Codable, Equatable, Sendable {
         public let id, name, kind: String
         public let modules: [Module]
+        public var delegationProblem: String?
     }
     public let state, title, detail, tone: String
     public let sourceCount, sessionCount: Int
@@ -29,6 +30,7 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
                 configuring: Set<String> = [], failed: Set<String> = [], names: [String: String] = [:],
                 setup: [String: Setup] = [:], canRetrySetup: Bool = false, quotaSources: Set<String> = [],
                 transportProblemsFirst: Bool = false, hostsOnly: Bool = false,
+                delegation: [String: ClaudeRemoteSetup.DelegationStatus] = [:],
                 codexTargets: [RemoteActivityTarget] = [], monitoring: SSHHostMonitoring = .init()) {
         let enabled = Set(enabledProviders)
         let streams = statuses.filter { enabled.contains($0.key) }
@@ -37,7 +39,7 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
         let ssh = SSHHost.hosts(codex: enabled.contains(.codex) ? streams[.codex] ?? [:] : nil,
             unavailableCodex: enabled.contains(.codex) ? unavailableSSH : [],
             claude: enabled.contains(.claude) ? streams[.claude] ?? [:] : nil, claudeAliases: claudeAliases, claudeIDs: claudeIDs,
-            configured: configured, configuring: configuring, failed: failed, names: names, codexTargets: codexTargets, monitoring: monitoring)
+            configured: configured, configuring: configuring, failed: failed, names: names, delegation: delegation, codexTargets: codexTargets, monitoring: monitoring)
         var overrides: [String: SSHHost.State] = [:]
         for source in sourceValues where source.provider == .claude && source.key.hasPrefix(ConnectionSource.wslPrefix) && source.state != .paused {
             if setup[source.key] == .failed && (!transportProblemsFirst || source.state == .connected) { overrides[source.id] = .setupFailed }
@@ -58,13 +60,13 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
         case .noHosts: state = "noHosts"; title = L10n.text(ssh.isEmpty ? "connections.summary.no_hosts" : "connections.summary.none_monitored")
         }
         retry = state == "retrying"; tone = retry ? "warning" : state == "connected" ? "success" : "neutral"
-        func module(provider: AgentProvider, key: String, state: String, sessions: Int, label: String) -> Module {
+        func module(provider: AgentProvider, key: String, state: String, sessions: Int, label: String, retryDelegation: Bool = false) -> Module {
             let id = provider.rawValue + ":" + key
             let problem = state == "retrying" || state == "setupFailed"
             return .init(id: id, key: key, provider: provider.rawValue, label: label, state: state,
                 tone: problem ? "warning" : state == "connected" ? "success" : "neutral",
                 sessionsText: sessions == 0 ? "" : L10n.text(sessions == 1 ? "connections.sessions_one" : "connections.sessions", sessions), sessions: sessions,
-                retrySetup: canRetrySetup && provider == .claude && state == "setupFailed", readsQuota: quotaSources.contains(id))
+                retrySetup: canRetrySetup && provider == .claude && (state == "setupFailed" || retryDelegation), readsQuota: quotaSources.contains(id))
         }
         func sourceModule(_ source: ConnectionSource) -> Module {
             let state: String, label: String
@@ -95,8 +97,9 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
                 case .setupFailed: "setup_failed"
                 }
                 return module(provider: value.provider, key: host.id,
-                    state: String(describing: value.state), sessions: value.sessions, label: L10n.text("connections.host." + key))
-            })
+                    state: String(describing: value.state), sessions: value.sessions, label: L10n.text("connections.host." + key),
+                    retryDelegation: host.delegationProblem != nil)
+            }, delegationProblem: host.delegationProblem)
         }
         let wsl = Dictionary(grouping: sourceValues.filter { $0.key.hasPrefix(ConnectionSource.wslPrefix) }, by: \.key)
         hostValues += wsl.map { key, values in

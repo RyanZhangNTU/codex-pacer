@@ -6,14 +6,22 @@ an allowlisted error code. Automatic runs require an existing Claude home and
 write nothing when the installation is already current.
 """
 import base64
+import contextlib
+import itertools
 import json
 import os
 import pathlib
+import re
+import shlex
+import shutil
 import stat
+import subprocess
 import sys
+import time
 import uuid
 
 LIMIT = 2 * 1024 * 1024
+SNAPSHOT_LIMIT = 256 * 1024
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PreCompact', 'PostCompact', 'PreToolUse', 'PostToolUse',
           'PostToolUseFailure', 'PermissionRequest', 'PermissionDenied', 'Stop',
           'StopFailure', 'SessionEnd', 'Notification', 'SubagentStart',
@@ -46,7 +54,7 @@ MANAGED_PLIST = 'com.anthropic.claudecode.plist'
 # enable and pre-approve its one tool. Turning it off removes exactly those.
 PROGRESS_TOOL = 'mcp__plugin_pacer_pacer__report_progress'
 PLUGIN_KEY = 'pacer@pacer'
-PLUGIN_DESCRIPTION = "Reports progress to Pacer's progress ring."
+PLUGIN_DESCRIPTION = "Codex Pacer's progress ring and Codex for Claude."
 
 
 class Failure(Exception):
@@ -373,7 +381,7 @@ def removing_owned(groups, owned):
     return result
 
 
-def set_plugin(value, manifest, wanted, root):
+def set_plugin(value, manifest, wanted, root, progress_tool):
     # Leaves settings whose shapes Pacer does not expect untouched, as locally.
     markets = value.get('extraKnownMarketplaces', {})
     enabled = value.get('enabledPlugins', {})
@@ -400,11 +408,16 @@ def set_plugin(value, manifest, wanted, root):
         if enabled.get(PLUGIN_KEY) is not True and 'enabledPrevious' not in owned:
             owned['enabledPrevious'] = enabled.get(PLUGIN_KEY)
             enabled[PLUGIN_KEY] = True
-        if PROGRESS_TOOL not in allow and 'permissionAdded' not in owned:
+        if progress_tool and PROGRESS_TOOL not in allow and 'permissionAdded' not in owned:
             allow = allow + [PROGRESS_TOOL]
             owned['permissionAdded'] = True
+        elif not progress_tool and owned.pop('permissionAdded', False) and PROGRESS_TOOL in allow:
+            allow = list(allow)
+            allow.remove(PROGRESS_TOOL)
         if owned:
             manifest['progressPlugin'] = owned
+        else:
+            manifest.pop('progressPlugin', None)
     else:
         if not owned:
             return
@@ -440,32 +453,215 @@ def plugin_files(home, root, server_bytes):
     script = plugin / 'progress_mcp.py'
     catalog = {'name': 'pacer', 'owner': {'name': 'Codex Pacer'},
                'plugins': [{'name': 'pacer', 'source': './pacer', 'description': PLUGIN_DESCRIPTION}]}
-    manifest = {'name': 'pacer', 'version': '1.0.0', 'description': PLUGIN_DESCRIPTION,
-                'mcpServers': {'pacer': {'command': 'python3', 'args': ['-S', str(script), '--home', str(home)]}}}
-    return [(root / '.claude-plugin' / 'marketplace.json', encoded(catalog)),
-            (plugin / '.claude-plugin' / 'plugin.json', encoded(manifest)), (script, server_bytes)]
+    manifest = {'name': 'pacer', 'version': '1.0.0', 'description': PLUGIN_DESCRIPTION}
+    if server_bytes:
+        manifest['mcpServers'] = {'pacer': {'command': 'python3', 'args': ['-S', str(script), '--home', str(home)]}}
+    files = [(root / '.claude-plugin' / 'marketplace.json', encoded(catalog)),
+             (plugin / '.claude-plugin' / 'plugin.json', encoded(manifest))]
+    return files + ([(script, server_bytes)] if server_bytes else [])
 
 
-def apply_progress_ring(home, directory, wanted, server_bytes):
-    # The switch file holds `tool`; older contents (`on`, a step size such as
-    # `tool 15`) are rewritten, since there is one mode now. Off removes it.
-    flag = directory / 'progress-ring'
-    safe(flag)
-    current = read_bytes(flag)
-    if not wanted:
-        if current is not None:
-            flag.unlink()
-        return
-    root = directory / 'plugin'
-    for folder in (root, root / '.claude-plugin', root / 'pacer', root / 'pacer' / '.claude-plugin'):
-        if not folder.exists():
-            os.mkdir(str(folder), 0o700)
+def ensure_folder(path):
+    safe(path, directory=True)
+    path.mkdir(mode=0o700, exist_ok=True)
+    safe(path, directory=True)
+
+
+def write_changed(path, raw):
+    if read_bytes(path) != raw:
+        atomic_bytes(path, raw)
+
+
+def remove_file(path):
+    safe(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
+def disable_delegation(directory, manifest):
+    remove_file(directory / 'codex/config.json')
+    remove_file(directory / 'plugin/pacer/skills/codex/SKILL.md')
+    remove_file(directory / 'codex/quota.json')
+    manifest['sshDelegationOwned'] = False
+
+
+def snapshot_path(home):
+    """Literal PATH directories from the newest snapshot of this Claude home."""
+    folder = home / 'shell-snapshots'
+    if not os.path.isdir(str(folder)):
+        return []
+    try:
         safe(folder, directory=True)
-    for path, raw in plugin_files(home, root, server_bytes):
-        if read_bytes(path) != raw:
-            atomic_bytes(path, raw)
-    if current != b'tool\n':
-        atomic_bytes(flag, b'tool\n')
+        directory = os.open(str(folder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if os.fstat(directory).st_uid != os.getuid(): return []
+            newest = None
+            with contextlib.ExitStack() as stack:
+                scan = directory
+                if os.scandir not in os.supports_fd:
+                    # Python 3.6 scans by path. Use the verified directory as cwd during the scan.
+                    cwd = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+                    stack.callback(os.close, cwd)
+                    os.fchdir(directory)
+                    stack.callback(os.fchdir, cwd)
+                    scan = '.'
+                entries = stack.enter_context(os.scandir(scan))
+                for entry in entries:
+                    if not (entry.name.startswith('snapshot-') and entry.name.endswith('.sh')): continue
+                    try:
+                        stamp = entry.stat(follow_symlinks=False).st_mtime_ns
+                    except FileNotFoundError:
+                        continue
+                    if newest is None or (stamp, entry.name) > newest:
+                        newest = (stamp, entry.name)
+            if newest is None: return []
+            safe(folder / newest[1])
+            flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+            with os.fdopen(os.open(newest[1], flags, dir_fd=directory), 'rb') as handle:
+                attrs = os.fstat(handle.fileno())
+                if attrs.st_uid != os.getuid() or not stat.S_ISREG(attrs.st_mode): return []
+                raw = handle.read(SNAPSHOT_LIMIT)
+        finally:
+            os.close(directory)
+    except (Failure, OSError, AttributeError, NotImplementedError):
+        # A platform without these POSIX calls has no snapshot to read.
+        return []
+    # A later byte might close a quote or continue the last directory name.
+    if len(raw) == SNAPSHOT_LIMIT and attrs.st_size > SNAPSHOT_LIMIT:
+        raw = raw.rpartition(b'\n')[0]
+    for line in reversed(raw.split(b'\n')):
+        match = re.fullmatch(rb'''[ \t]*export[ \t]+PATH=(?:'([^']*)'|"([^"\\]*)"|([^ '"\\\t;&|<>()]*))[ ]*''', line)
+        if match:
+            value = next(part for part in match.groups() if part is not None)
+            if match.group(1) is None:
+                # An expansion may itself contain colons. Discard it as a unit;
+                # skip assignments that would need shell parsing to find its end.
+                value = re.sub(rb"""\$\([^()'"`\\]*\)|\$\{[^{}'"`\\]*\}|`[^`\\]*`""", b'$', value)
+                if any(op in value for op in (b'$(', b'${', b'`')): continue
+            return [part for part in os.fsdecode(value).split(':') if part.startswith('/') and part.isprintable()
+                    and '$' not in part and '`' not in part]
+    return []
+
+
+def codex_paths(shell_path, system_bins):
+    override = os.environ.get('CODEX_BIN')
+    if override:
+        path = shutil.which(override)
+        if path: yield path
+    for folder in itertools.chain(shell_path, os.get_exec_path()):
+        yield os.path.join(folder, 'codex')
+    user_home = pathlib.Path.home()
+    for part in ('.local/bin', '.npm-global/bin', '.bun/bin', '.volta/bin'):
+        yield user_home / part / 'codex'
+    for folder in system_bins:
+        yield pathlib.Path(folder) / 'codex'
+    versions = []
+    try:
+        with os.scandir(str(user_home / '.nvm/versions/node')) as entries:
+            for entry in itertools.islice(entries, 256):
+                match = re.fullmatch(r'v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})', entry.name)
+                if match:
+                    versions.append((tuple(map(int, match.groups())), pathlib.Path(entry.path) / 'bin/codex'))
+    except OSError:
+        pass
+    for _, path in sorted(versions, reverse=True):
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            yield path
+            break
+
+
+def codex_candidates(shell_path, system_bins=('/opt/homebrew/bin', '/usr/local/bin')):
+    seen = set()
+    for path in codex_paths(shell_path, system_bins):
+        if not os.path.isfile(path) or not os.access(path, os.X_OK): continue
+        real = os.path.realpath(path)
+        if real in seen: continue
+        seen.add(real)
+        yield os.path.abspath(path)  # Keep the launcher's bin directory, including for npm symlinks.
+        if len(seen) == 4: return
+
+
+def signed_in_codex(home, codex_home):
+    status = 'codexMissing'
+    shell_path = snapshot_path(home)
+    ssh_path = os.get_exec_path()
+    # All probes share one budget well inside the app's 15-second setup deadline.
+    deadline = time.monotonic() + 8
+    for codex in codex_candidates(shell_path):
+        remaining = deadline - time.monotonic()
+        if remaining < 0.5:
+            if status == 'codexMissing': status = 'probeFailed'
+            break
+        path = os.pathsep.join(dict.fromkeys([os.path.dirname(codex)] + shell_path + ssh_path))
+        env = dict(os.environ, CODEX_HOME=str(codex_home), PATH=path)
+        try:
+            login = subprocess.run([codex, 'login', 'status'], env=env, timeout=min(4, remaining),
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if login.returncode == 0:
+                node = shutil.which('node', path=path)
+                return 'ready', codex, os.path.dirname(node) if node else None
+            if login.returncode == 1: status = 'signedOut'
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if status == 'codexMissing': status = 'probeFailed'
+    return status, None, None
+
+
+def delegation_files(request, home):
+    if request is None:
+        return 'off', None
+    if not isinstance(request, dict) or not isinstance(request.get('settings'), dict):
+        raise Failure('invalidPayload')
+    settings = dict(request['settings'])
+    for key in ('command', 'codex', 'codexNodeBinDirectory', 'quotaFloor'):
+        settings.pop(key, None)
+    hint = settings.get('codexHome') or os.environ.get('CODEX_HOME') or '~/.codex'
+    if not isinstance(hint, str) or len(hint) > 4096 or any(ord(c) < 32 or ord(c) == 127 for c in hint):
+        return 'probeFailed', None
+    try:
+        codex_home = pathlib.Path(hint).expanduser()
+    except (RuntimeError, OSError):
+        return 'probeFailed', None
+    if not codex_home.is_absolute() or '..' in codex_home.parts:
+        return 'probeFailed', None
+    status, codex, node_bin = signed_in_codex(home, codex_home)
+    if codex is None: return status, None
+    try:
+        runner = base64.b64decode(request['runner'], validate=True)
+        template = base64.b64decode(request['skill'], validate=True).decode('utf-8').replace('\r\n', '\n')
+    except (KeyError, ValueError, TypeError):
+        raise Failure('invalidPayload')
+    command = shlex.quote(sys.executable) + ' -S ' + shlex.quote(str(home / 'pacer/codex/runner.py'))
+    settings.update(command=command, codex=codex, codexBinDirectory=os.path.dirname(codex), codexHome=str(codex_home))
+    if node_bin and os.path.isabs(node_bin) and node_bin != settings['codexBinDirectory']:
+        settings['codexNodeBinDirectory'] = node_bin
+    invocation = 'disable-model-invocation: true\n' if settings.get('trigger') == 'command' else ''
+    skill = template.replace('{{INVOCATION}}', invocation).replace('{{RUN}}', command).encode('utf-8')
+    return 'ready', (settings, runner, skill)
+
+
+def apply_plugin(home, directory, ring, server_bytes, delegation):
+    flag = directory / 'progress-ring'
+    root = directory / 'plugin'
+    plugin = root / 'pacer'
+    codex = directory / 'codex'
+    skill = plugin / 'skills/codex/SKILL.md'
+    if ring or delegation:
+        for folder in (root, root / '.claude-plugin', plugin, plugin / '.claude-plugin'):
+            ensure_folder(folder)
+        for path, raw in plugin_files(home, root, server_bytes):
+            write_changed(path, raw)
+    if delegation:
+        for folder in (codex, plugin / 'skills', skill.parent):
+            ensure_folder(folder)
+        write_changed(codex / 'runner.py', delegation[1])
+        write_changed(skill, delegation[2])
+    if ring:
+        write_changed(flag, b'tool\n')
+    else:
+        remove_file(flag)
 
 
 def install(payload):
@@ -507,10 +703,20 @@ def install(payload):
     script_path = directory / 'hook.py'
     safe(directory, directory=True)
     safe(script_path)
-    original_settings = read_bytes(settings_path)
-    value = object_bytes(original_settings)
     original_manifest = read_bytes(manifest_path)
     manifest = object_bytes(original_manifest)
+    manage_delegation = 'delegation' in payload
+    config_path = directory / 'codex/config.json'
+    # A retained home from a disabled install is for the reader only. Older
+    # SSH installs recorded the home without an explicit ownership key.
+    owns_delegation = manifest.get('sshDelegationOwned', bool(manifest.get('delegationCodexHome'))) is True
+    foreign_delegation = not owns_delegation and os.path.lexists(str(config_path))
+    delegation_status, delegation = ('off', None) if foreign_delegation else delegation_files(payload.get('delegation'), home)
+    if manage_delegation and owns_delegation and delegation is None:
+        # A cached skill must stop admitting work even if the ring or hooks cannot be repaired.
+        disable_delegation(directory, manifest)
+    original_settings = read_bytes(settings_path)
+    value = object_bytes(original_settings)
     hooks = value.get('hooks', {})
     env = value.get('env', {})
     if not isinstance(hooks, dict) or not isinstance(env, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()):
@@ -556,7 +762,24 @@ def install(payload):
     else:
         hooks.pop(DISPLAY_EVENT, None)
     value['hooks'] = hooks
-    set_plugin(value, manifest, progress_ring, directory / 'plugin')
+    try:
+        set_plugin(value, manifest, progress_ring or delegation is not None or foreign_delegation, directory / 'plugin', progress_ring)
+    except Failure:
+        if payload.get('delegation') is None and not foreign_delegation:
+            raise
+        # A requested skill and ring share this namespace. A collision blocks
+        # both plugin features, but leaves the independent Claude hooks usable.
+        if delegation is not None:
+            delegation_status = 'pluginConflict'
+            if owns_delegation:
+                disable_delegation(directory, manifest)
+        progress_ring, delegation = False, None
+        if not foreign_delegation:
+            set_plugin(value, manifest, False, directory / 'plugin', False)
+    if delegation is not None:
+        # The activity helper and reporter setup can use this exact home.
+        manifest['sshDelegationOwned'] = True
+        manifest['delegationCodexHome'] = delegation[0]['codexHome']
     previous_line = value.get('statusLine')
     if 'statusLine' in value and (not isinstance(previous_line, dict) or previous_line.get('type') != 'command' or not isinstance(previous_line.get('command'), str)):
         raise Failure('invalidSettings')
@@ -580,7 +803,7 @@ def install(payload):
     # the user's files, their formatting and modification times alone.
     if read_bytes(script_path) != hook_bytes:
         atomic_bytes(script_path, hook_bytes, 0o700)
-    apply_progress_ring(home, directory, progress_ring, server_bytes)
+    apply_plugin(home, directory, progress_ring, server_bytes, delegation)
     if read_bytes(settings_path) != original_settings or read_bytes(manifest_path) != original_manifest:
         raise Failure('changedSettings')
     manifest_changed = original_manifest is None or manifest != object_bytes(original_manifest)
@@ -598,9 +821,14 @@ def install(payload):
             else:
                 atomic_bytes(manifest_path, original_manifest)
         raise
-    return {'hooksConfigured': True,
-            'telemetryConfigured': configured(env) and conflict == 'none',
-            'statusLineConfigured': True, 'telemetryConflict': conflict != 'none', 'telemetryConflictReason': conflict}
+    if delegation is not None:
+        write_changed(config_path, encoded(delegation[0]))
+    result = {'hooksConfigured': True,
+              'telemetryConfigured': configured(env) and conflict == 'none',
+              'statusLineConfigured': True, 'telemetryConflict': conflict != 'none', 'telemetryConflictReason': conflict}
+    if manage_delegation:
+        result['delegation'] = delegation_status
+    return result
 
 
 def main():
@@ -615,6 +843,21 @@ def main():
         raise Failure('invalidPayload')
     if len(raw) > LIMIT or not isinstance(payload, dict):
         raise Failure('invalidPayload')
+    if payload.get('delegationOnStdin') is True:
+        stream = sys.stdin.buffer
+        header = stream.readline(9)
+        if not header.endswith(b'\n') or not header[:-1].isdigit():
+            raise Failure('invalidPayload')
+        size = int(header[:-1])
+        if not 0 < size <= 1024 * 1024 - len(header):
+            raise Failure('invalidPayload')
+        private = stream.read(size)
+        if len(private) != size or stream.read(1):
+            raise Failure('invalidPayload')
+        try:
+            payload['delegation'] = json.loads(private.decode('utf-8'), parse_constant=invalid_constant, object_pairs_hook=unique_object)
+        except (ValueError, UnicodeError):
+            raise Failure('invalidPayload')
     return install(payload)
 
 

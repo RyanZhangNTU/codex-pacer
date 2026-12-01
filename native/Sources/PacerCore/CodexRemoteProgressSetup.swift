@@ -18,13 +18,52 @@ public enum CodexRemoteProgressSetup {
     /// Configured digests by SSH alias or WSL source, as for Claude.
     public static let digestsKey = "codexRemoteProgressDigests"
 
+    /// One reporter per host. Claude reachability also suffices after its installer
+    /// verified Codex. A formerly eligible Claude-only route gets an owned removal.
+    public struct Schedule {
+        public var targets: [RemoteActivityTarget]
+        public var statuses: [String: RuntimeStreamStatus]
+        public var disabled: Set<String> = []
+
+        public init(codex: [RemoteActivityTarget], statuses: [String: RuntimeStreamStatus],
+                    claude: [RemoteActivityTarget], claudeStatuses: [String: RuntimeStreamStatus],
+                    delegation: [String: ClaudeRemoteSetup.DelegationStatus], configured: [String: String]) {
+            targets = codex; self.statuses = statuses
+            for target in claude where !target.id.hasPrefix(ConnectionSource.wslPrefix) {
+                guard let result = delegation[target.id], let stream = claudeStatuses[target.id],
+                      stream.connected, stream.sourceAvailable != false else { continue }
+                if let index = codex.firstIndex(where: { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }) {
+                    let existing = codex[index]
+                    if existing.home == "~/.codex" {
+                        targets[index].additionalDelegationReporter = result == .ready
+                    }
+                    let cleanup = existing.home == "~/.codex" && configured[existing.alias] != nil
+                    if result == .ready || (cleanup && self.statuses[existing.id]?.connected != true) {
+                        self.statuses[existing.id] = stream
+                    }
+                    continue
+                }
+                let alias = "delegation-" + CompletionDismissalStore.digest([target.id])
+                guard result == .ready || configured[alias] != nil else { continue }
+                var reporter = RemoteActivityTarget(id: target.id, name: target.name, alias: alias, home: target.home,
+                    sshDestination: target.effectiveSSHHost, sshPort: target.sshPort, sshIdentityFile: target.sshIdentityFile)
+                reporter.usesDelegationCodexHome = true
+                targets.append(reporter); self.statuses[target.id] = stream
+                if result != .ready { disabled.insert(target.id) }
+            }
+        }
+    }
+
     /// The remote command: Python 3.6+ with only the standard library. Off is
     /// stated too, so a host that had the tool loses Pacer's entries.
-    public static func command(home: String, enabled: Bool) throws -> String {
+    public static func command(home: String, enabled: Bool, usesDelegationCodexHome: Bool = false,
+                               additionalDelegationReporter: Bool? = nil) throws -> String {
         guard !home.isEmpty, home.utf8.count <= 4096,
               !home.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw ClaudeRemoteSetup.Failure.invalidTarget }
         let (installer, reporter) = try resources()
         var request: [String: Any] = ["home": home, "enabled": enabled]
+        if usesDelegationCodexHome { request["delegationHome"] = true }
+        if let additionalDelegationReporter { request["additionalDelegationReporter"] = additionalDelegationReporter }
         if enabled { request["reporter"] = reporter.base64EncodedString() }
         let payload = try JSONSerialization.data(withJSONObject: request, options: [.sortedKeys])
         return "python3 -u -c 'import base64;exec(base64.b64decode(\"\(installer.base64EncodedString())\").decode())' \(payload.base64EncodedString())"
@@ -38,10 +77,16 @@ public enum CodexRemoteProgressSetup {
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 
+    public static func digest(adapter: String, target: RemoteActivityTarget) -> String {
+        guard let additional = target.additionalDelegationReporter else { return adapter }
+        return CompletionDismissalStore.digest([adapter, additional ? "with-delegation" : "without-delegation"])
+    }
+
     /// Runs setup on `target` through `transport`, which owns the SSH or WSL route.
     public static func install(target: RemoteActivityTarget, home: String? = nil, enabled: Bool,
                                transport: ClaudeRemoteSetup) async throws -> Status {
-        let result = try await transport.run(target: target, command: try command(home: home ?? target.home, enabled: enabled))
+        let result = try await transport.run(target: target, command: try command(home: home ?? target.home, enabled: enabled,
+            usesDelegationCodexHome: target.usesDelegationCodexHome, additionalDelegationReporter: target.additionalDelegationReporter))
         return try status(data: result.data, exitStatus: result.exitStatus)
     }
 

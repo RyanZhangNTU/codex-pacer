@@ -790,6 +790,7 @@ def main():
         if rows:drain['open']=bool(tailer.dirty)
     try:interval=min(5,max(.1,float(sys.argv[2])))
     except (IndexError,ValueError):interval=5
+    delegation=DelegationActivity(home,emit) if 'DelegationActivity' in globals() else None
     pending=[];pending_due=None
     # Only the first reply of a turn is urgent; later streaming text waits for the batch.
     urgent={'preCompact','postCompact','compactBoundary','costCheckpoint','registrationEnded','prompt','progress','waiting','toolStart','toolEnd','agentResult','agentNotification','approval','input','attentionCleared','stop','stopVerified','failure','interrupt','subagentStart','subagentStop','unavailable'}
@@ -824,7 +825,12 @@ def main():
             inputs=[sys.stdin.fileno()]+list(clients)
             if listener:inputs.append(listener)
             if tailer.fd>=0:inputs.append(tailer.fd)
+            if delegation:
+                sessions={c['session'] for c in tailer.cursors.values()}
+                delegation_due=delegation.tick(now,interval,sessions)
+                inputs.extend(delegation.descriptors())
             deadlines=[heartbeat,next_scan,next_poll]+[s['deadline'] for s in clients.values()]
+            if delegation:deadlines.append(delegation_due)
             if pending_due is not None:deadlines.append(pending_due)
             if tailer.dirty:deadlines.append(now+.1)
             timeout=max(0,min(deadlines)-now)
@@ -844,9 +850,13 @@ def main():
                         if isinstance(settings,dict):
                             value=number(settings.get('batchInterval'))
                             if value is not None:interval=min(5,max(.1,value))
+                            if delegation and delegation.tail:
+                                delegation.tail.reschedule(time.monotonic(),interval,settings.get('flushPending') is True)
                             if settings.get('flushPending'):
                                 if pending:publish(pending);pending=[];pending_due=None
                                 tailer.poll()
+                elif delegation and stream in delegation.descriptors():
+                    delegation.ready(stream,time.monotonic(),interval)
                 elif tailer.fd>=0 and stream==tailer.fd:
                     if tailer.drain():tailer.discover()
                 elif stream is listener:
@@ -876,6 +886,7 @@ def main():
                     except OTLPFailure as error:
                         otlp_respond(stream,error.status);stream.close();clients.pop(stream,None)
     finally:
+        if delegation:delegation.close()
         tailer.close()
         if listener:listener.close()
         for client in clients:client.close()

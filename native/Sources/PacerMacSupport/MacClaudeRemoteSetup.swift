@@ -19,6 +19,8 @@ private final class MacClaudeRemoteSetupOperation: ClaudeRemoteSetupOperation, @
     private let process = Process()
     private let input = Pipe()
     private let output = Pipe()
+    private var pendingInput = Data()
+    private var inputOffset = 0
     private var bytes = Data()
     private var eof = false
     private var started = false
@@ -39,7 +41,7 @@ private final class MacClaudeRemoteSetupOperation: ClaudeRemoteSetupOperation, @
         lock.lock(); defer { lock.unlock() }; return stopped
     }
 
-    func start() throws {
+    func start(input data: Data) throws {
         lock.lock(); defer { lock.unlock() }
         if let stopped { throw stopped }
         do { try process.run() }
@@ -49,7 +51,16 @@ private final class MacClaudeRemoteSetupOperation: ClaudeRemoteSetupOperation, @
             if let child, child.isRunning { _ = Darwin.kill(child.processIdentifier, SIGKILL) }
         }
         started = true
-        try? input.fileHandleForWriting.close()
+        try? input.fileHandleForReading.close()
+        if data.isEmpty {
+            try? input.fileHandleForWriting.close()
+        } else {
+            let writer = input.fileHandleForWriting.fileDescriptor
+            guard fcntl(writer, F_SETNOSIGPIPE, 1) >= 0, fcntl(writer, F_SETFL, O_NONBLOCK) >= 0 else {
+                stopLocked(.setupFailed); throw ClaudeRemoteSetup.Failure.setupFailed
+            }
+            pendingInput = data
+        }
         try? output.fileHandleForWriting.close()
         let descriptor = output.fileHandleForReading.fileDescriptor
         let flags = fcntl(descriptor, F_GETFL)
@@ -62,6 +73,18 @@ private final class MacClaudeRemoteSetupOperation: ClaudeRemoteSetupOperation, @
         lock.lock(); defer { lock.unlock() }
         if let stopped { throw stopped }
         guard started, !closed else { throw ClaudeRemoteSetup.Failure.cancelled }
+        // A peer that never reads must still be cancellable within the setup deadline.
+        if !pendingInput.isEmpty {
+            let count = pendingInput.withUnsafeBytes { raw in
+                Darwin.write(input.fileHandleForWriting.fileDescriptor, raw.baseAddress!.advanced(by: inputOffset), raw.count - inputOffset)
+            }
+            if count > 0 { inputOffset += count }
+            if inputOffset == pendingInput.count || (count < 0 && errno == EPIPE) {
+                pendingInput = Data(); try? input.fileHandleForWriting.close()
+            } else if count < 0 && ![EAGAIN, EWOULDBLOCK, EINTR].contains(errno) {
+                stopLocked(.connectionFailed); throw ClaudeRemoteSetup.Failure.connectionFailed
+            }
+        }
         var buffer = [UInt8](repeating: 0, count: 4096)
         while !eof {
             let count = buffer.withUnsafeMutableBytes {

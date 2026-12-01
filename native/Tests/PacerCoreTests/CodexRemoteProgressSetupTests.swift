@@ -61,13 +61,48 @@ final class CodexRemoteProgressSetupTests: XCTestCase {
         XCTAssertEqual(digests["host-39"], "d39")
     }
 
+    func testUnsafeAlternateHomeStillConfiguresThePrimaryReporter() throws {
+        #if os(Windows)
+        throw XCTSkip("This fixture uses the SSH installer's POSIX file checks.")
+        #else
+        let resources = try CodexRemoteProgressSetup.resources()
+        let checks = #"""
+        import tempfile
+        with tempfile.TemporaryDirectory(dir='/private/tmp') as directory:
+            os.environ['HOME'] = directory
+            root = pathlib.Path(directory)
+            primary = root/'.codex'; primary.mkdir()
+            alternate = root/'alternate'; alternate.mkdir()
+            pacer = root/'.claude/pacer'; (pacer/'codex').mkdir(parents=True)
+            (pacer/'installation.json').write_text(json.dumps({'delegationCodexHome':str(alternate)}))
+            linked_config = root/'foreign.toml'; linked_config.write_text('model = "fixture"\n')
+            config = alternate/'config.toml'; config.symlink_to(linked_config)
+            request = dict(home=str(primary),enabled=True,additionalDelegationReporter=True,reporter=sys.argv[1])
+            status = install(request)
+            assert '[mcp_servers.pacer_progress]' in (primary/'config.toml').read_text()
+            assert (primary/'pacer/codex-progress/native/enabled').read_bytes() == ON
+            assert config.is_symlink() and linked_config.read_text() == 'model = "fixture"\n'
+            print(json.dumps(status))
+        """#
+        let process = Process(), output = Pipe(), errors = Pipe()
+        process.arguments = ["-S", "-c", "__name__='fixture'\n" + String(decoding: resources.installer, as: UTF8.self) + "\n" + checks,
+                             resources.reporter.base64EncodedString()]
+        process.standardOutput = output; process.standardError = errors
+        let fixture = try PythonFixture.prepare(process); defer { fixture.remove() }
+        try process.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self))
+        XCTAssertEqual(try CodexRemoteProgressSetup.status(data: data, exitStatus: process.terminationStatus),
+                       .init(configured: true, conflict: true))
+        #endif
+    }
+
     /// The setup runs over SSH or WSL with the same transport and deadline as Claude's.
     func testInstallRunsTheCommandThroughTheTransportAndParsesItsAnswer() async throws {
         final class Operation: ClaudeRemoteSetupOperation, @unchecked Sendable {
             let arguments: [String]
             init(_ arguments: [String]) { self.arguments = arguments }
             var failure: ClaudeRemoteSetup.Failure? { nil }
-            func start() throws {}
+            func start(input: Data) throws {}
             func result() throws -> (data: Data, exitStatus: Int32)? { (Data(#"{"configured":true,"conflict":false}"#.utf8), 0) }
             func abort(_ failure: ClaudeRemoteSetup.Failure) {}
             func close() {}

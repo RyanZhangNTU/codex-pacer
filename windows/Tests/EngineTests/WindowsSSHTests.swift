@@ -240,6 +240,61 @@ final class WindowsSSHTests: XCTestCase {
         input.remoteTarget = .init(id: "other", name: "", alias: "alias-a", home: "")
         XCTAssertThrowsError(try WindowsActivityNavigation.resolve(input))
     }
+    func testClaudeOnlySSHSourceProjectsADelegatedCodexRunAndRevokesItOnDisable() async throws {
+        let (root, ssh, environment) = try fixture(), capture = SSHEngineCapture()
+        let desktop = root.appendingPathComponent("desktop.json"), claude = root.appendingPathComponent("claude")
+        try FileManager.default.createDirectory(at: claude, withIntermediateDirectories: true)
+        try write(["configs":[["sshHost":"alias-a"]]], to: desktop)
+        let now = Date(), at = now.timeIntervalSince1970, stamp = ISO8601DateFormatter().string(from: now)
+        let rows: [[String: Any]] = [
+            ["kind":"status","connected":true,"claudeHome":true],
+            ["kind":"claudeBatch","records":[["kind":"prompt","origin":"hook","sessionId":"owner","promptId":"turn","at":at]]],
+            ["kind":"delegationLedger","removed":[],"runs":[["run":String(repeating:"a",count:64),"session":"owner","thread":thread,
+                "mode":"task","status":"running","childThreads":[],"created":at,"worktree":false,"write":false] as [String: Any]]],
+            ["kind":"delegationThreads","threads":[thread]],
+            ["kind":"delegationActivity","thread":thread,"reset":true,"records":[
+                ["type":"session_meta","timestamp":stamp,"payload":["id":thread,"embedded":true,"ignoredSession":false,"delegated":true] as [String: Any]],
+                ["type":"event_msg","timestamp":stamp,"payload":["type":"task_started","turn_id":"turn"]]]]]
+        let bytes = try rows.reduce(into: Data()) { $0 += try JSONSerialization.data(withJSONObject: $1) + Data([10]) }
+        try bytes.write(to: root.appendingPathComponent("frames.jsonl"))
+        let services = WindowsSSHServices(ssh: ssh, userHome: root, desktopFile: desktop, environment: environment,
+            resolve: { _, _ in .init(hostname: "same.example", user: "fixture", port: 22) })
+        actor Stops {
+            var calls: [ClaudeCodexDelegation.RunReference] = []
+            func record(_ ref: ClaudeCodexDelegation.RunReference) { calls.append(ref) }
+        }
+        let stops = Stops()
+        let setup = EngineClaudeRemoteServices(digest: { _ in "fixture" },
+            install: { _, _, _, _ in .init(hooksConfigured: true, telemetryConfigured: true, statusLineConfigured: true) },
+            stopDelegation: { target, ref in
+                guard target.alias == "alias-a" else { return false }
+                await stops.record(ref); return true
+            }, shutdown: {}, loadDigests: { [:] }, saveDigests: { _ in })
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, desktopServices: .init(), sshServices: services,
+            claudeRemoteServices: setup, output: { capture.append($0) })
+        func command(_ method: String, _ params: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["protocolVersion":1,"id":UUID().uuidString,"method":method,"params":params])
+        }
+        _ = await runtime.receive(try command("initialize", ["enabledProviders":["claude","codex"],"claudeHome":WindowsCodexExecutableDiscovery.path(claude),
+            "codexHome":WindowsCodexExecutableDiscovery.path(root.appendingPathComponent("codex"))]))
+        try await wait { capture.snapshot()?.presentation.rows.first?.delegations?.count == 1 }
+        let rowsOn = try XCTUnwrap(capture.snapshot()?.presentation.rows)
+        XCTAssertEqual(rowsOn.count, 1); XCTAssertEqual(rowsOn[0].delegations?.first?.parentID, rowsOn[0].id)
+        let run = try XCTUnwrap(rowsOn[0].delegations?.first)
+        XCTAssertEqual(run.canStop, true)
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id, "context":"retired-source"]))
+        let stale = await stops.calls; XCTAssertTrue(stale.isEmpty)
+        let context = try XCTUnwrap(capture.snapshot()?.claudeRemoteSetups?.first?.context)
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id, "context":context]))
+        let delivered = await stops.calls
+        XCTAssertEqual(delivered, [.ssh(sourceID: ConnectionSource.sshPrefix + "alias-a", session: "owner", run: String(repeating:"a",count:64))])
+        _ = await runtime.receive(try command("configure", ["monitorSSH":false]))
+        try await wait { capture.snapshot()?.presentation.rows.allSatisfy { $0.delegations?.isEmpty != false } == true }
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id]))
+        let afterRemoval = await stops.calls; XCTAssertEqual(afterRemoval, delivered)
+        await runtime.stop()
+    }
+
     func testEngineSettingClosesAndReopensSSHProjectionAcrossSleepAndWake() async throws {
         let (root, ssh, environment) = try fixture(), codex = root.appendingPathComponent("codex"), capture = SSHEngineCapture()
         let id = target().id
