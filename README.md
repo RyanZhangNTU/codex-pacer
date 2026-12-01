@@ -60,7 +60,7 @@ Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much 
 
 A task that waits for your approval or reply turns the island amber and moves to the top. A finished task stays until you've seen it. Click any task to open its conversation in the app that runs it.
 
-On Windows, the island opens for five seconds when a main task ends. You can keep typing in your current app or move the pointer into the island to read the task.
+The collapsed island can tuck into a Mac’s notch or shrink to a thin line on other displays, and it shows a brief pop-up alert when a task ends or needs your approval or reply.
 
 <img src="docs/assets/readme-attention.png" width="100%" alt="The expanded island with a task waiting for approval at the top, in amber, above two running tasks">
 
@@ -131,8 +131,6 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 ## Put it anywhere, make it yours
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
-
-On Windows, the collapsed bar can show as a thin line all the time or just when a browser or an app you choose overlaps it. The full bar returns when a task needs your approval or reply.
 
 <img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
 
