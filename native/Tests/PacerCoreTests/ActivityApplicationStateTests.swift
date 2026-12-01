@@ -162,6 +162,39 @@ final class ActivityApplicationStateTests: XCTestCase {
         XCTAssertEqual(state.inbox.unreadActivities.map(\.id), [root.id])
     }
 
+    func testMarkAllReadClearsReplayedEndingsThatWereNeverUnread() throws {
+        // An ending first seen in a replayed baseline (after a relaunch or an SSH reconnect) is a card but was never unread.
+        var replayed = DemoScenario.claudeTask(stage: .completed, at: now)
+        replayed.suppressHistoricalCompletionNotifications()
+        let live = task(1, ended: true)
+        var state = ActivityApplicationState()
+        state.replaceHarness(.claude, with: .init(activities: [replayed]))
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        var value = state.presentation(at: now)
+        XCTAssertEqual(value.rows.map(\.activity.id), [replayed.id])
+        XCTAssertFalse(try XCTUnwrap(value.rows.first).unread)
+        XCTAssertTrue(value.pendingCompletions.isEmpty, "A replayed ending lights no header ending")
+        XCTAssertEqual(value.readableCompletions.map(\.id), [replayed.id], "Mark All Read is enabled for it")
+        XCTAssertTrue(state.markRead(activityID: replayed.id, at: now))
+        XCTAssertTrue(state.presentation(at: now).rows.isEmpty)
+
+        var other = DemoScenario.deepseekTask(stage: .completed, at: now.addingTimeInterval(-60))
+        other.suppressHistoricalCompletionNotifications()
+        state.replaceHarness(.deepseek, with: .init(activities: [other]))
+        state.localActivities = [live]
+        state.reconcile(at: now.addingTimeInterval(1), retention: 300, visibility: visible)
+        value = state.presentation(at: now.addingTimeInterval(1))
+        XCTAssertEqual(Set(value.rows.map(\.activity.id)), [other.id, live.id], "Replay cannot restore a cleared ending")
+        XCTAssertEqual(value.pendingCompletions.map(\.id), [live.id], "Only an unread ending lights the header")
+        XCTAssertEqual(Set(value.readableCompletions.map(\.id)), [other.id, live.id])
+        XCTAssertTrue(state.markAllRead(at: now.addingTimeInterval(1)))
+        XCTAssertTrue(state.inbox.endings.isEmpty)
+        XCTAssertTrue(state.presentation(at: now.addingTimeInterval(1)).rows.isEmpty)
+        state.reconcile(at: now.addingTimeInterval(2), retention: 300, visibility: visible)
+        XCTAssertTrue(state.activities.isEmpty, "Replay cannot restore endings Mark All Read cleared")
+        XCTAssertFalse(state.markAllRead(at: now.addingTimeInterval(2)))
+    }
+
     func testMarkAllReadAndOpeningClearUnconfirmedTasksUntilTheyChange() {
         var lost = task(1), other = task(2)
         lost.markSourceUnavailable(); other.markSourceUnavailable()

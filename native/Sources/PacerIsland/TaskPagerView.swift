@@ -78,7 +78,7 @@ struct TaskPagerView: View {
                             }
                             if !row.delegations.isEmpty || row.foldedDelegations != nil {
                                 DelegationList(rows: row.delegations, folded: row.foldedDelegations, enabled: model.canOpen(activity),
-                                               open: { model.open(activity) }, stop: { model.stopDelegation($0) })
+                                               open: { model.open(activity) }, stop: { run in Task { await model.stopDelegation(run) } })
                             }
                         }
                         .frame(height: height(row), alignment: .top)

@@ -34,7 +34,7 @@ final class CodexSessionOriginTests: XCTestCase {
     }
 
     func testOriginClassificationAndSanitizedSshParity() throws {
-        let fixtures: [[String: Any]] = (CodexSessionOrigin.officialClients + ["@agentclientprotocol/codex-acp", "private-client-name"]).flatMap { origin in
+        let fixtures: [[String: Any]] = (CodexSessionOrigin.officialClients + [ClaudeCodexDelegation.originator, "@agentclientprotocol/codex-acp", "private-client-name"]).flatMap { origin in
             ["/fixture/Zotero-Agent", "/fixture/zotero-chat/translate", "/tmp/zotero-chat-catalog.synthetic"].map {
                 ["type": "session_meta", "timestamp": "2026-10-15T00:00:00Z", "payload": ["id": session, "originator": origin, "cwd": $0, "source": "vscode"]] as [String: Any]
             }

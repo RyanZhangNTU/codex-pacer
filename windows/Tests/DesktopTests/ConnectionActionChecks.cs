@@ -14,6 +14,13 @@ internal static class ConnectionActionChecks
             var snapshot = new EngineSnapshot(1, "snapshot", 1, true, 0, [], [], [], [], [], 0, 0, null, false, ClaudeRemoteSetups: [setup], Connections: page);
             var action = ConnectionActions.SetupRetry(snapshot, module, context);
             Check(action == new RemoteSetupRetry(source, context), "SSH and WSL use the same context-bound retry action");
+            if (source.StartsWith("remote-ssh-"))
+            {
+                string id = source + ":" + Guid.NewGuid().ToString("D");
+                Check(ConnectionActions.StopSourceContext(id, snapshot, snapshot) == context, "A running SSH source accepts its Stop action");
+                var replaced = snapshot with { ClaudeRemoteSetups = [setup with { Context = "new" }] };
+                Check(ConnectionActions.StopSourceContext(id, snapshot, replaced) == null, "An old Stop button cannot act on a replacement route");
+            }
             var bytes = JsonSerializer.SerializeToUtf8Bytes(action, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             using var json = JsonDocument.Parse(bytes);
             Check(json.RootElement.GetProperty("sourceID").GetString() == source && json.RootElement.GetProperty("context").GetString() == context,

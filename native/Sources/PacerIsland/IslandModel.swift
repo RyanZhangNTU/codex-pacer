@@ -819,7 +819,6 @@ final class IslandModel: ObservableObject {
         return (off, on)
     }()
     private var codexRemoteProgressRing: Bool { showsCodexProgressRing && isModuleEnabled(.codex) }
-    private var codexRemoteProgressDigest: String? { codexRemoteProgressDigests.map { codexRemoteProgressRing ? $0.on : $0.off } }
 
     /// Hosts that need a run now. Off visits only hosts with a recorded setup.
     static func codexRemoteProgressPending(targets: [RemoteActivityTarget], statuses: [String: RuntimeStreamStatus],
@@ -829,15 +828,24 @@ final class IslandModel: ObservableObject {
             configured: configured, digest: digest, failures: failures, inFlight: inFlight, now: now, checkedAt: checkedAt)
     }
 
+    private func reporterSchedule(configured: [String: String]) -> CodexRemoteProgressSetup.Schedule {
+        .init(codex: codexRemoteTargets, statuses: streamStatuses, claude: claudeRemoteTargets,
+              claudeStatuses: claudeStreamStatuses, delegation: claudeRemoteSetupStatus.mapValues(\.delegation),
+              configured: configured)
+    }
+
     private func scheduleCodexRemoteProgress() {
-        guard isModuleEnabled(.codex), monitorsSSH, !demo, !sleeping, !stopped, let digest = codexRemoteProgressDigest else { return }
-        let pending = Self.codexRemoteProgressPending(targets: codexRemoteTargets, statuses: streamStatuses,
-            configured: CodexRemoteProgressSetup.configuredDigests(defaults: defaults), ring: codexRemoteProgressRing, digest: digest,
-            failures: codexRemoteProgressFailedAt, inFlight: Set(codexRemoteProgressRequests.keys),
-            checkedAt: codexRemoteProgressCheckedAt, now: Date())
-        for target in pending {
+        guard monitorsSSH, !demo, !sleeping, !stopped, let digests = codexRemoteProgressDigests else { return }
+        let configured = CodexRemoteProgressSetup.configuredDigests(defaults: defaults)
+        let schedule = reporterSchedule(configured: configured)
+        for target in schedule.targets where isModuleEnabled(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil {
+            let enabled = codexRemoteProgressRing && !schedule.disabled.contains(target.id)
+            let desired = CodexRemoteProgressSetup.digest(adapter: enabled ? digests.on : digests.off, target: target)
+            guard !Self.codexRemoteProgressPending(targets: [target], statuses: schedule.statuses,
+                configured: configured, ring: enabled, digest: desired, failures: codexRemoteProgressFailedAt,
+                inFlight: Set(codexRemoteProgressRequests.keys), checkedAt: codexRemoteProgressCheckedAt, now: Date()).isEmpty else { continue }
             launchOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + target.id)) { [weak self] _ in
-                _ = await self?.configureCodexRemoteProgress(target: target)
+                _ = await self?.configureCodexRemoteProgress(target: target, enabled: enabled)
             }
         }
     }
@@ -846,11 +854,12 @@ final class IslandModel: ObservableObject {
     /// so the host stays quiet until an update or the ring changes it. A
     /// host whose own `pacer_progress` entry was kept counts as checked too.
     @discardableResult
-    func configureCodexRemoteProgress(target: RemoteActivityTarget) async -> CodexRemoteProgressSetup.Status? {
-        guard isModuleEnabled(.codex), monitorsSSH, !sleeping, !stopped, !Task.isCancelled,
+    func configureCodexRemoteProgress(target: RemoteActivityTarget, enabled: Bool? = nil) async -> CodexRemoteProgressSetup.Status? {
+        guard (isModuleEnabled(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil), monitorsSSH, !sleeping, !stopped, !Task.isCancelled,
               !sshMonitoring.offIDs.contains(target.id), codexRemoteProgressRequests[target.id] == nil, let digests = codexRemoteProgressDigests else { return nil }
         // One read of the switch, so the recorded digest always describes the request sent.
-        let ring = codexRemoteProgressRing, digest = ring ? digests.on : digests.off
+        let ring = enabled ?? codexRemoteProgressRing
+        let digest = CodexRemoteProgressSetup.digest(adapter: ring ? digests.on : digests.off, target: target)
         let generation = sourceGeneration, requestID = UUID(), transport = claudeRemoteSetup
         codexRemoteProgressRequests[target.id] = requestID
         // Runs after the defer below has cleared this host's in-flight state.
@@ -860,10 +869,11 @@ final class IslandModel: ObservableObject {
         do {
             let status = try await CodexRemoteProgressSetup.install(target: target, enabled: ring, transport: transport)
             guard !Task.isCancelled, generation == sourceGeneration, codexRemoteProgressRequests[target.id] == requestID,
-                  isModuleEnabled(.codex), monitorsSSH, !sleeping, !stopped else { return nil }
+                  monitorsSSH, !sleeping, !stopped else { return nil }
             CodexRemoteProgressSetup.recordConfigured(alias: target.alias, digest: digest, defaults: defaults)
             codexRemoteProgressCheckedAt[target.id] = Date(); codexRemoteProgressFailedAt.removeValue(forKey: target.id)
-            outdated = digest != codexRemoteProgressDigest
+            let current = reporterSchedule(configured: CodexRemoteProgressSetup.configuredDigests(defaults: defaults))
+            outdated = ring != (codexRemoteProgressRing && !current.disabled.contains(target.id)) || !current.targets.contains(target)
             return status
         } catch {
             guard !Task.isCancelled, generation == sourceGeneration, codexRemoteProgressRequests[target.id] == requestID,
@@ -871,6 +881,13 @@ final class IslandModel: ObservableObject {
             codexRemoteProgressFailedAt[target.id] = Date()
             return nil
         }
+    }
+
+    private func cancelCodexRemoteProgress(targetID: String) {
+        cancelOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + targetID))
+        codexRemoteProgressRequests[targetID] = nil
+        codexRemoteProgressFailedAt[targetID] = nil
+        codexRemoteProgressCheckedAt[targetID] = nil
     }
 
     private func cancelCodexRemoteProgress(clearHistory: Bool = false) {
@@ -1269,8 +1286,6 @@ final class IslandModel: ObservableObject {
     }
     /// Claude's self-reported progress ring; on until the user turns it off.
     var showsClaudeProgressRing: Bool { Self.progressRingEnabled(Self.claudeProgressRingKey, in: defaults) }
-    /// The setting the last settings pass applied, so a switch reaches SSH hosts once.
-    private var appliedClaudeProgressRing = false
     /// The Dot switch the Codex progress setup last applied.
     private var appliedDurable = false
     /// The Claude home where this app turned the ring's switch on.
@@ -1343,7 +1358,8 @@ final class IslandModel: ObservableObject {
     /// once, the skill follows the switch, and the task list follows the display.
     func applyCodexDelegationPreferences() {
         syncClaudeProgressSwitch()
-        codexDelegationLedger = nil
+        scheduleClaudeRemoteSetup()
+        codexDelegationLedger.invalidateLocal()
         combineActivities()
         refreshProgressPresentation()
     }
@@ -1767,25 +1783,37 @@ final class IslandModel: ObservableObject {
     @Published private(set) var configuringClaudeHosts: Set<String> = []
     @Published private(set) var claudeRemoteSetupStatus: [String: ClaudeHookInstaller.Status] = [:]
     @Published private(set) var claudeRemoteSetupFailures: [String: String] = [:]
-    private var claudeRemoteSetupFailedAt: [String: Date] = [:]
+    private var claudeRemoteSetupFailedAt: [String: (at: Date, digest: String?)] = [:]
     /// This launch's successful setups, so current hosts are checked again.
     private var claudeRemoteCheckedAt: [String: Date] = [:]
     /// Rechecks of current hosts run quietly: the row stays connected and a
     /// failed recheck only backs off.
-    private var recheckingClaudeHosts: Set<String> = []
+    @Published private(set) var recheckingClaudeHosts: Set<String> = []
     private lazy var claudeAdapterDigests: (off: String, on: String)? = {
         guard let off = try? ClaudeRemoteSetup.adapterDigest(), let on = try? ClaudeRemoteSetup.adapterDigest(progressRing: true) else { return nil }
         return (off, on)
     }()
     /// The digest includes the progress ring, so switching it sets connected hosts up again.
     private var claudeAdapterDigest: String? { claudeAdapterDigests.map { showsClaudeProgressRing ? $0.on : $0.off } }
+    var codexDelegationEnabledForSSH: Bool {
+        defaults.bool(forKey: CodexDelegationPreferences.enabledKey) && isModuleEnabled(.codex) && isModuleEnabled(.claude)
+    }
+    private func sshDelegation(_ target: RemoteActivityTarget) -> ClaudeRemoteSetup.Delegation? {
+        guard codexDelegationEnabledForSSH else { return nil }
+        let preferences = CodexDelegationPreferences(defaults: defaults)
+        let remote = codexRemoteTargets.first { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }
+        return .init(settings: preferences.settings(codex: nil), remoteCodexHome: remote?.home)
+    }
+    private func claudeSetupDigest(_ target: RemoteActivityTarget) -> String? {
+        claudeAdapterDigest.map { sshDelegation(target)?.digest(adapter: $0) ?? $0 }
+    }
     /// Hosts whose current setup kept Pacer's request telemetry off, by alias.
     func claudeRemoteTelemetryConflicts() -> [String: ClaudeTelemetryConflict] {
         ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults)
     }
     /// True once this host carries the hooks shipped with this build.
     func claudeRemoteConfigured(_ target: RemoteActivityTarget) -> Bool {
-        claudeAdapterDigest.map { ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults)[target.alias] == $0 } ?? false
+        claudeSetupDigest(target).map { ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults)[target.alias] == $0 } ?? false
     }
     /// Setup never creates a Claude home on a host without one. Success records
     /// the adapter digest so later checks stay quiet until an update changes it.
@@ -1797,8 +1825,9 @@ final class IslandModel: ObservableObject {
         let generation = claudeGeneration, requestID = UUID(), quiet = automatic && claudeRemoteConfigured(target)
         let setup = claudeRemoteSetup
         // The setup remembers what it installs, so a ring switched meanwhile sets the host up again.
-        let progressRing = showsClaudeProgressRing, digest = claudeAdapterDigest
-        let task = Task { try await setup.install(target: target, requireHome: true, progressRing: progressRing, automatic: automatic) }
+        let progressRing = showsClaudeProgressRing, delegation = sshDelegation(target)
+        let digest = claudeAdapterDigest.map { delegation?.digest(adapter: $0) ?? $0 }
+        let task = Task { try await setup.install(target: target, requireHome: true, progressRing: progressRing, automatic: automatic, delegation: delegation) }
         launchOwnedWork(.init(.setup, provider: .claude, identifier: targetID)) { _ in
             await withTaskCancellationHandler {
                 _ = try? await task.value
@@ -1824,20 +1853,25 @@ final class IslandModel: ObservableObject {
             } onCancel: { task.cancel() }
             guard !Task.isCancelled, generation == claudeGeneration, isModuleEnabled(.claude), monitorsSSH, !sleeping, !stopped,
                   claudeRemoteTargets.contains(target), claudeRemoteSetupIDs[targetID] == requestID else { return nil }
-            claudeRemoteSetupStatus[targetID] = status
             claudeRemoteSetupFailures.removeValue(forKey: targetID); claudeRemoteSetupFailedAt.removeValue(forKey: targetID)
             claudeRemoteCheckedAt[targetID] = Date()
             if let digest {
                 ClaudeRemoteAutoSetup.recordConfigured(alias: target.alias, digest: digest, conflict: status.telemetryConflictReason, defaults: defaults)
             }
+            outdated = digest != claudeSetupDigest(target)
+            guard !outdated else { claudeRemoteSetupStatus[targetID] = nil; return nil }
+            claudeRemoteSetupStatus[targetID] = status
             await claudeMonitor.refresh(remoteTargetID: targetID)
-            outdated = digest != claudeAdapterDigest
+            outdated = digest != claudeSetupDigest(target)
+            if !outdated { scheduleCodexRemoteProgress() }
             return nil
         } catch {
             guard !Task.isCancelled, generation == claudeGeneration, claudeRemoteSetupIDs[targetID] == requestID,
                   claudeRemoteTargets.contains(target),
                   error as? ClaudeRemoteSetup.Failure != .cancelled else { return nil }
-            claudeRemoteSetupFailedAt[targetID] = Date()
+            outdated = digest != claudeSetupDigest(target)
+            if outdated { claudeRemoteCheckedAt[targetID] = nil; return nil }
+            claudeRemoteSetupFailedAt[targetID] = (Date(), digest)
             if quiet { return nil }
             let message = L10n.text(error as? ClaudeRemoteSetup.Failure == .missingHome ? "provider.remote_source_missing" : "provider.remote_configure_failed")
             claudeRemoteSetupFailures[targetID] = message
@@ -1860,6 +1894,7 @@ final class IslandModel: ObservableObject {
         if discovered != discoveredClaudeTargets { discoveredClaudeTargets = discovered }
         let targets = monitorsSSH ? sshMonitoring.monitored(discovered) : []
         for previous in claudeRemoteTargets where !targets.contains(previous) {
+            cancelCodexRemoteProgress(targetID: previous.id)
             claudeRemoteSetupTasks.removeValue(forKey: previous.id)?.cancel()
             cancelOwnedWork(.init(.setup, provider: .claude, identifier: previous.id))
             claudeRemoteSetupIDs.removeValue(forKey: previous.id)
@@ -1871,6 +1906,10 @@ final class IslandModel: ObservableObject {
             claudeStreamStatuses.removeValue(forKey: previous.id)
         }
         if claudeRemoteTargets != targets { claudeRemoteTargets = targets }
+        if codexDelegationLedger.remote.contains(where: { !targets.contains($0.target) }) {
+            codexDelegationLedger.remote.removeAll { !targets.contains($0.target) }
+            combineActivities()
+        }
         bindCompletionSources(.claude)
     }
     private func discoverClaudeRemoteTargets(refresh: Bool = false) {
@@ -1886,6 +1925,8 @@ final class IslandModel: ObservableObject {
             let targets = includeSSH ? await ClaudeSSHDiscovery.shared.discovered(codexHome: codexHome, claudeHome: sourceHome, userHome: FileManager.default.homeDirectoryForCurrentUser) : []
             guard !Task.isCancelled, generation == self.claudeGeneration, !self.stopped, !self.sleeping else { return }
             self.reconcileClaudeRemoteTargets(targets)
+            self.scheduleClaudeRemoteSetup()
+            self.scheduleCodexRemoteProgress()
             await self.claudeMonitor.updateRemoteTargets(self.claudeRemoteTargets)
             if refresh, !Task.isCancelled, generation == self.claudeGeneration { await self.claudeMonitor.refresh() }
         }
@@ -1893,10 +1934,14 @@ final class IslandModel: ObservableObject {
     private func scheduleClaudeRemoteSetup() {
         guard isModuleEnabled(.claude), monitorsSSH,
               !demo, !sleeping, !stopped, let digest = claudeAdapterDigest else { return }
+        let targetDigests = Dictionary(uniqueKeysWithValues: claudeRemoteTargets.map { ($0.id, claudeSetupDigest($0) ?? digest) })
+        let blocked = Set(claudeRemoteSetupStatus.filter { $0.value.delegation.blocked }.keys)
         let pending = ClaudeRemoteAutoSetup.pending(targets: claudeRemoteTargets, statuses: claudeStreamStatuses,
             configured: ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults), digest: digest,
-            failures: claudeRemoteSetupFailedAt, inFlight: configuringClaudeHosts.union(recheckingClaudeHosts), now: Date(),
-            checkedAt: claudeRemoteCheckedAt, conflicts: ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults))
+            failures: claudeRemoteSetupFailedAt.filter { $0.value.digest == targetDigests[$0.key] }.mapValues(\.at),
+            inFlight: configuringClaudeHosts.union(recheckingClaudeHosts), now: Date(),
+            checkedAt: claudeRemoteCheckedAt, conflicts: ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults),
+            targetDigests: targetDigests, blocked: blocked)
         let generation = claudeGeneration
         for target in pending {
             launchOwnedWork(.init(.setup, provider: .claude, identifier: "auto:" + target.id)) { [weak self] _ in
@@ -2128,10 +2173,7 @@ final class IslandModel: ObservableObject {
         defaults.set(next.offIDs, forKey: SSHHostMonitoring.defaultsKey)
         let selectedCodex = codexRemoteTargets
         for target in previousCodex where !selectedCodex.contains(target) {
-            cancelOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + target.id))
-            codexRemoteProgressRequests[target.id] = nil
-            codexRemoteProgressFailedAt[target.id] = nil
-            codexRemoteProgressCheckedAt[target.id] = nil
+            cancelCodexRemoteProgress(targetID: target.id)
         }
         reconcileClaudeRemoteTargets(discoveredClaudeTargets)
         bindCompletionSources(.codex)
@@ -2208,7 +2250,6 @@ final class IslandModel: ObservableObject {
             ? Self.demoInstallation(demoArguments)
             : .detect(harnessHomes: defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String] ?? [:]))
         self.modules = .load(from: defaults)
-        self.appliedClaudeProgressRing = Self.progressRingEnabled(Self.claudeProgressRingKey, in: defaults)
         self.demo = demo
         self.demoClock = demoClock
         self.demoArguments = demoArguments
@@ -2770,18 +2811,22 @@ final class IslandModel: ObservableObject {
             guard generation == self.claudeGeneration, !self.stopped else { return }
             // Local collection starts immediately; SSH route lookups cannot
             // hold up local lifecycle or quota presentation.
-            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance in
+            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
                 guard let model = self else { return }
                 let excluded = await model.claudeMonitor.excludedLocalActivityIDs()
                 await MainActor.run {
                     guard generation == model.claudeGeneration, !model.stopped, !model.sleeping, model.isModuleEnabled(.claude) else { return }
-                    model.receiveClaudeUpdate(values, statuses: statuses, requests: requests, performance: performance, excludedLocalIDs: excluded)
+                    guard revision > model.claudePublicationRevision else { return }
+                    model.claudePublicationRevision = revision
+                    model.receiveClaudeUpdate(values, statuses: statuses, requests: requests, performance: performance, excludedLocalIDs: excluded, delegation: delegation)
                 }
             }
             self.syncClaudeCloudMonitor()
             let targets = self.monitorsSSH ? await ClaudeSSHDiscovery.shared.discovered(codexHome: codexHome, claudeHome: sourceHome, userHome: FileManager.default.homeDirectoryForCurrentUser) : []
             guard !Task.isCancelled, generation == self.claudeGeneration, !self.stopped, !self.sleeping else { return }
             self.reconcileClaudeRemoteTargets(targets)
+            self.scheduleClaudeRemoteSetup()
+            self.scheduleCodexRemoteProgress()
             await self.claudeMonitor.updateRemoteTargets(self.claudeRemoteTargets)
         }
     }
@@ -2837,7 +2882,9 @@ final class IslandModel: ObservableObject {
             await deadline.perform([{ await target.updateCloud(activities: [], status: nil, attention: []) }])
         }
     }
-    func receiveClaudeUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest], performance: [SessionPerformanceUpdate] = [], excludedLocalIDs: Set<String> = []) {
+    func receiveClaudeUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest], performance: [SessionPerformanceUpdate] = [], excludedLocalIDs: Set<String> = [],
+                            delegation: [ClaudeCodexDelegation.RemoteSnapshot] = []) {
+        codexDelegationLedger.remote = delegation.filter { monitorsSSH && claudeRemoteTargets.contains($0.target) }
         let excluded = Set(excludedLocalIDs.filter { $0.hasPrefix("claude:local:") })
         if !excluded.isEmpty {
             completionInbox.remove(activityIDs: excluded)
@@ -2854,6 +2901,7 @@ final class IslandModel: ObservableObject {
         }
         refilterEmbeddedSessions()
         scheduleClaudeRemoteSetup()
+        scheduleCodexRemoteProgress()
     }
 
     /// Reader metadata wins over an older retained ending. Both providers use
@@ -3029,7 +3077,8 @@ final class IslandModel: ObservableObject {
         applyActivityUpdate(activityState.update(notices: notices))
         present(notices)
     }
-    private var codexDelegationLedger: (at: Date, links: [String: CodexDelegationLink])?
+    private var claudePublicationRevision: UInt64 = 0
+    private var codexDelegationLedger = ClaudeCodexDelegation.Ledger()
     /// The ledger's runs as last read.
     private(set) var codexDelegationRuns: [ClaudeCodexDelegation.Run] = []
     /// Collaboration's self-check: Codex's version, sign-in and model catalog.
@@ -3037,12 +3086,13 @@ final class IslandModel: ObservableObject {
     /// Codex for Claude's ledger, read at most once a second: a run's rollout
     /// changes as it starts, runs and is deleted, so each change combines anyway.
     private func codexDelegationLinks(at date: Date) -> [String: CodexDelegationLink] {
-        guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else { codexDelegationRuns = []; return [:] }
-        if let cached = codexDelegationLedger, abs(date.timeIntervalSince(cached.at)) < 1 { return cached.links }
-        codexDelegationRuns = ClaudeCodexDelegation.runs(home: claudeHome, runnerExited: ProcessOwnership.hasExited)
+        guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else {
+            codexDelegationRuns = []; activityState.delegatedRollouts = []; return [:]
+        }
+        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: ProcessOwnership.hasExited)
         noteCodexDelegationSighting(.init(runs: codexDelegationRuns))
-        let links = ClaudeCodexDelegation.links(codexDelegationRuns)
-        codexDelegationLedger = (date, links); return links
+        return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }
     /// What Settings → Collaboration's guide has seen: a run, and one that
     /// ended. Cleanup deletes runs from the ledger, so every read keeps them,
@@ -3057,9 +3107,13 @@ final class IslandModel: ObservableObject {
     /// Asks a running Codex for Claude run's runner to stop it; the runner
     /// stops Codex and tells Claude the user stopped it in Pacer.
     @discardableResult
-    func stopDelegation(_ activity: SessionActivity) -> Bool {
+    func stopDelegation(_ activity: SessionActivity) async -> Bool {
         guard let link = activityState.codexDelegation(for: activity), link.status == .running else { return false }
-        return ClaudeCodexDelegation.requestStop(directory: link.directory)
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard !stopped, !sleeping, monitorsSSH, activity.codexDelegation?.reference == link.reference,
+              activity.codexDelegation?.sshTarget == link.sshTarget,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
     private func combineActivities() {
         let oldHeight = panelContentHeight
@@ -3243,10 +3297,7 @@ final class IslandModel: ObservableObject {
             syncCodexProgressSwitch(force: true)
             syncDurable()
         }
-        if appliedClaudeProgressRing != showsClaudeProgressRing {
-            appliedClaudeProgressRing = showsClaudeProgressRing
-            scheduleClaudeRemoteSetup()
-        }
+        scheduleClaudeRemoteSetup()
         onLayoutChange?(); onStatusChange?()
     }
     private func resetCodexSource() {
@@ -3286,6 +3337,7 @@ final class IslandModel: ObservableObject {
         }
     }
     private func resetClaudeSource() {
+        codexDelegationLedger = .init(); activityState.delegatedRollouts = []; codexDelegationRuns = []
         stopClaudeCloudMonitor()
         cancelClaudeRemoteSetup()
         claudeRemoteSetupStatus.removeAll(); claudeRemoteSetupFailures.removeAll(); claudeRemoteSetupFailedAt.removeAll(); claudeRemoteCheckedAt.removeAll()

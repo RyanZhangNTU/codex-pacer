@@ -122,6 +122,7 @@ public struct SSHHost: Equatable, Identifiable {
     /// Why Claude's request speeds on this host are estimated, while connected
     /// and no exact span has arrived; `.none` hides the note.
     public var claudeTelemetryNote: ClaudeTelemetryConflict = .none
+    public var delegationProblem: String?
     public var monitored: Bool { modules.first?.state != .notMonitored }
     public var claudeSetupFailed: Bool { modules.contains { $0.provider == .claude && $0.state == .setupFailed } }
 
@@ -131,7 +132,8 @@ public struct SSHHost: Equatable, Identifiable {
                       claude: [String: RuntimeStreamStatus]?, claudeAliases: [String], claudeIDs: [String: String] = [:],
                       configured: Set<String>,
                       configuring: Set<String>, failed: Set<String>, names: [String: String] = [:],
-                      telemetryConflicts: [String: ClaudeTelemetryConflict] = [:], codexTargets: [RemoteActivityTarget] = [],
+                      telemetryConflicts: [String: ClaudeTelemetryConflict] = [:], delegation: [String: ClaudeRemoteSetup.DelegationStatus] = [:],
+                      codexTargets: [RemoteActivityTarget] = [],
                       monitoring: SSHHostMonitoring = .init()) -> [SSHHost] {
         let prefix = ConnectionSource.sshPrefix
         var modules: [String: [Module]] = [:], notes: [String: ClaudeTelemetryConflict] = [:]
@@ -173,6 +175,10 @@ public struct SSHHost: Equatable, Identifiable {
             var host = SSHHost(id: id, alias: alias, name: ConnectionSource.sshName(id, displayName: displayName ?? discoveredCodex[id]),
                 modules: values.sorted { $0.provider == .codex && $1.provider != .codex })
             host.claudeTelemetryNote = notes[id] ?? .none
+            if values.contains(where: { $0.provider == .claude && $0.state == .connected }),
+               !values.contains(where: { $0.state.isProblem }), let key = delegation[id]?.problemKey {
+                host.delegationProblem = L10n.text(key)
+            }
             return host
         }
             .sorted {

@@ -42,6 +42,7 @@ public struct ClaudeHookInstaller {
         public var telemetryConflict: Bool { telemetryConflictReason != .none }
         /// Owned entries or the installed adapter predate this version.
         public var updateAvailable = false
+        public var delegation = ClaudeRemoteSetup.DelegationStatus.off
         public init(hooksConfigured: Bool, telemetryConfigured: Bool, statusLineConfigured: Bool,
                     telemetryConflictReason: ClaudeTelemetryConflict = .none, updateAvailable: Bool = false) {
             self.hooksConfigured = hooksConfigured; self.telemetryConfigured = telemetryConfigured

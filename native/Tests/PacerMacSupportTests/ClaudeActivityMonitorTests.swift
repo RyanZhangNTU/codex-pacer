@@ -50,6 +50,42 @@ final class ClaudeActivityMonitorTests: XCTestCase {
         _ = Darwin.kill(pid, SIGKILL)
     }
 
+    func testRemoteLedgerPublishesWithoutClaudeChangesAndIsRevokedOnEOFAndReplacement() async throws {
+        actor Seen {
+            var runs: [ClaudeCodexDelegation.Run] = []
+            var connected = false
+            func receive(_ snapshots: [ClaudeCodexDelegation.RemoteSnapshot], _ status: RuntimeStreamStatus?) {
+                runs = snapshots.flatMap(\.runs); connected = status?.connected == true
+            }
+        }
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let gate = fixture.root.appendingPathComponent("disconnect")
+        let script = """
+        import json,os,sys,time
+        host=sys.argv[-2];gate=\(String(reflecting: gate.path))
+        print(json.dumps({'kind':'status','connected':True,'claudeHome':True}),flush=True)
+        if host=='first':
+            print(json.dumps({'kind':'delegationLedger','removed':[],'runs':[{'session':'s','run':'a'*64,
+                'created':1,'status':'running','mode':'task','childThreads':[],'write':False,'worktree':False}]}),flush=True)
+            while not os.path.exists(gate):time.sleep(.02)
+        else:sys.stdin.read()
+        """
+        let old = target("first"), seen = Seen()
+        let monitor = ClaudeActivityMonitor(sshExecutable: try executable(in: fixture.root, script: script))
+        await monitor.start(home: fixture.home, remoteTargets: [old]) { _, statuses, _, _, snapshots, _ in
+            await seen.receive(snapshots, statuses[old.id])
+        }
+        let first = try await TestWait.until { await seen.runs.count == 1 }; XCTAssertTrue(first)
+        try Data().write(to: gate)
+        let eof = try await TestWait.until { await seen.runs.isEmpty }; XCTAssertTrue(eof)
+        try FileManager.default.removeItem(at: gate); await monitor.refresh(remoteTargetID: old.id)
+        let reconnected = try await TestWait.until { await seen.runs.count == 1 }; XCTAssertTrue(reconnected)
+        let replacement = RemoteActivityTarget(id: old.id, name: "Replacement", alias: "second", home: old.home)
+        await monitor.updateRemoteTargets([replacement])
+        let revoked = try await TestWait.until { await seen.runs.isEmpty }; XCTAssertTrue(revoked)
+        await monitor.shutdown()
+    }
+
     func testHostWithoutClaudeHomeIsPausedWithoutSSHFailureAndReleasesItsHelper() async throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let pidFile = fixture.root.appendingPathComponent("helper.pid")

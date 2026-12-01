@@ -86,10 +86,11 @@ internal sealed partial class SettingsWindow
         button.Click += async (_, _) => await RunConnectionAction(async () => { if (engine != null) await engine.SendAsync(method); });
         return button;
     }
-    private void RefreshConnections()
+    private void RefreshConnections() => RefreshConnections(engine?.LatestSnapshot);
+    internal void RefreshConnections(EngineSnapshot? snapshot)
     {
         if (connectionTitle == null || connectionHosts == null || connectionWslHosts == null) return;
-        var snapshot = engine?.LatestSnapshot; var page = snapshot?.Connections;
+        var page = snapshot?.Connections;
         bool available = !sourceClosed && !providerConnectionClosed && !busy && !connectionBusy && !session.RequiresRestart && engine != null;
         bool codex = snapshot?.Modules?.FirstOrDefault(value => value.Provider == "codex")?.Enabled ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == "codex") == true;
         bool claude = snapshot?.Modules?.FirstOrDefault(value => value.Provider == "claude")?.Enabled ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == "claude") == true;
@@ -143,6 +144,11 @@ internal sealed partial class SettingsWindow
                     var line = StatusLine(ProviderName(module.Provider) + " " + module.Label + (module.SessionsText.Length > 0 ? " · " + module.SessionsText : ""), module.Tone);
                     line.Margin = new Thickness(0, 0, 14, 0); modules.Children.Add(line);
                     QuotaLines(module, snapshot, details); actions.Children.Add(ModuleActions(module, snapshot, available, ""));
+                }
+                if (host.DelegationProblem is string problem)
+                {
+                    var note = Detail(problem); note.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarning");
+                    details.Children.Add(note);
                 }
             }
             // A host whose connection keeps failing has its own Retry, in place of the page-wide one.

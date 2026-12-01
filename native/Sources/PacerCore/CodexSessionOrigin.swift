@@ -33,7 +33,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
     static func sanitized(_ values: [String: Any]) -> Self? {
         if let originator = values["originator"] as? String { return classify(originator: originator, cwd: values["cwd"] as? String) }
         if let embedded = values["embedded"] as? Bool, let ignored = values["ignoredSession"] as? Bool {
-            return Self(embedded: embedded, ignored: ignored)
+            return Self(embedded: embedded, ignored: ignored, delegated: values["delegated"] as? Bool == true)
         }
         return classify(originator: values["originator"] as? String, cwd: values["cwd"] as? String)
     }
@@ -75,7 +75,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
         path=path.replace(chr(92),'/').lower() if windows else path
         parts=[v for v in path.split('/') if v]
         ignored=embedded and (parts[-2:]==['zotero-chat','translate'] or bool(parts and parts[-1].startswith('zotero-chat-catalog.')))
-        return {'embedded':embedded,'ignoredSession':ignored}
+        return {'embedded':embedded,'ignoredSession':ignored,'delegated':originator=='\(ClaudeCodexDelegation.originator)'}
     def rollout_thread(stem):
         # A reverted thread's rollout is <thread>_<rollout>; the thread comes first (CodexRolloutName).
         s=stem.lower();parts=s[-73:].split('_')
