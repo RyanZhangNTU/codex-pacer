@@ -36,10 +36,10 @@ final class IslandMoveTests: XCTestCase {
     func testHiddenFramesAndFeedbackKeepTheTopEdgeAndCameraCenter() {
         let bar = CGRect(x: -825, y: 240, width: 250, height: 32)
         let camera = CGRect(x: -790, y: 245, width: 181, height: 27)
-        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: .zero, feedback: false), CGRect(x: -722, y: 267.5, width: 44, height: 4.5))
-        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: .zero, feedback: true), CGRect(x: -726, y: 266, width: 52, height: 6))
-        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: camera, feedback: false), camera)
-        XCTAssertEqual(HiddenIsland.frame(bar: bar, camera: camera, feedback: true),
+        XCTAssertEqual(IslandHiddenGeometry.frame(bar: bar, edge: nil, camera: nil, feedback: false), CGRect(x: -722, y: 267.5, width: 44, height: 4.5))
+        XCTAssertEqual(IslandHiddenGeometry.frame(bar: bar, edge: nil, camera: nil, feedback: true), CGRect(x: -726, y: 266, width: 52, height: 6))
+        XCTAssertEqual(IslandHiddenGeometry.frame(bar: bar, edge: nil, camera: camera, feedback: false), camera)
+        XCTAssertEqual(IslandHiddenGeometry.frame(bar: bar, edge: nil, camera: camera, feedback: true),
                        CGRect(x: camera.midX - 99, y: camera.maxY - 37, width: 198, height: 37))
     }
 
@@ -110,9 +110,9 @@ final class IslandMoveTests: XCTestCase {
         }
         time = 1.2
         controller.advanceMotion(to: time)
-        XCTAssertEqual(panel.frame.size, CGSize(width: 372, height: 72))
+        XCTAssertEqual(panel.frame.size, IslandAlertMotion.size(summary: true))
         XCTAssertEqual(panel.frame.maxY, screen.frame.maxY)
-        XCTAssertEqual(model.alert?.items.count, 2)
+        XCTAssertEqual(model.alert?.summary, [.init(kind: .waiting, count: 1)])
         XCTAssertTrue(model.alertHasLanded)
         try XCTUnwrap(model.alertDeadline).perform()
         controller.advanceMotion(to: 2)
@@ -445,8 +445,9 @@ final class IslandMoveTests: XCTestCase {
         XCTAssertTrue(model.islandMoving)
         model.onEndMoveGesture?()
         XCTAssertFalse(model.islandMoving)
-        XCTAssertNotNil(IslandPlacement.load(from: defaults))
-        XCTAssertFalse(model.showsHiddenIsland)
+        let dropped = try XCTUnwrap(IslandPlacement.load(from: defaults))
+        // Dropped against an edge, the bar folds into that edge's line; a free bar stays whole.
+        XCTAssertEqual(model.showsHiddenIsland, dropped.edge != .free)
         await model.shutdown()
     }
 }

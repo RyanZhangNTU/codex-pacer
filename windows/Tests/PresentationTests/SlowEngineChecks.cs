@@ -27,7 +27,7 @@ internal static class SlowEngineChecks
         void ReplyCounts(string id) => Reply(new { protocolVersion = 1, type = "result", id, ok = true,
             value = new { requests = Volatile.Read(ref requests), replies = Volatile.Read(ref replies) } });
         using var alertNotifications = mode == "alert" ? new AlertNotificationListener() : null;
-        string? prepared = null, completed = null;
+        string? prepared = null, completed = null, alertTask = null;
         int hookUpdates = 0;
         string? pendingHookUpdate = null;
         JsonElement hookModules = default;
@@ -50,6 +50,11 @@ internal static class SlowEngineChecks
                 alertNotifications.Dispose();
                 Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = alertNotifications.Count });
             }
+            else if (mode == "alert" && method == "setAlertTask")
+            {
+                alertTask = json.RootElement.GetProperty("params").TryGetProperty("id", out var task) ? task.GetString() : null;
+                ReplyCounts(id);
+            }
             else if (mode == "alert" && method == "prepareActivityOpen")
             {
                 prepared = json.RootElement.GetProperty("params").GetProperty("context").GetString();
@@ -61,7 +66,7 @@ internal static class SlowEngineChecks
                 ReplyCounts(id);
             }
             else if (mode == "alert" && method == "alertOpenRequests")
-                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = new { prepared, completed, notifications = alertNotifications!.Count } });
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = new { prepared, completed, alertTask, notifications = alertNotifications!.Count } });
             else if (mode == "moduleLibrary" && method == "setModules")
             {
                 Reply(new { protocolVersion = 1, type = "snapshot", sequence = ++sequence, demo = true,

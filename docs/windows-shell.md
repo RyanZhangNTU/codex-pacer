@@ -101,8 +101,8 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 
 ## Island
 
-- An attached, unpinned island can hide while collapsed. The default, `never`, keeps the bar visible. `always` leaves a line unless a request or a task waiting for input needs attention. In `idle`, a running task or a top-level unread ending also keeps the bar visible. The engine publishes a snapshot at completion-inbox expiry. The shell checks each snapshot and preference change. Free Move and docking keep the bar visible.
-- The line measures 44 × 4.5 DIPs at the bar’s top center. Hover grows it to 52 × 6 and opens the panel after 400 ms. Leaving cancels the deadline. In click mode one click opens the panel. The layered window accepts input only on the visible shape, and UI Automation exposes the line as the collapsed-island button.
+- An unpinned island can hide at the top center or when docked in Free Move. A floating bar stays visible. The Hide When Collapsed choices in Settings follow the island’s position. The default, `never`, keeps the bar or strip visible. With `always`, it hides unless a request or a task waiting for input needs attention. With `idle`, a running task or a top-level unread ending also keeps it visible. The shell checks each preference change and snapshot, including the one the engine sends when an unread ending expires.
+- `pacer_hidden_frame` uses Core to center the line on the edge of the collapsed bar or strip. A top or bottom dock leaves a horizontal line along the work area. A side strip leaves a vertical line on its left or right edge. The line is 44 DIPs long and 4.5 thick. Hover grows it to 52 by 6 and opens the panel after 400 ms. Leaving cancels the timer. In click mode one click opens the panel. Only the line takes input, and UI Automation exposes it as the collapsed-island button. Alerts grow from the bar or strip’s placement and retract into the line when hiding is active.
 - Motion bridge ABI 2 takes a rest (hidden, hidden hover, bar, alert or panel). Swift supplies the frame, velocity, header and handle opacity, and alert face in a 50-double sample. WPF draws the fractional line inside the integral window. With animations off, transitions involving the line use Core’s 150 ms fade at the target size.
 - The island keeps one transparent HWND canvas across transitions, so its window can stay large after the panel closes. Its root UIA `ExpandCollapse` pattern reports the logical state; input tests should read that, not infer it from the window size. Hover exit keeps the Mac's 0.4-second grace period.
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.
@@ -111,13 +111,19 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 
 ### Task alerts
 
-A completed or interrupted turn, or a request for input, can open a 372 × 72 alert at the top center of the island's display. The shell matches the notice to a top-level panel row in the same snapshot. Each notice reaches the alert even when the panel combines several snapshots into one redraw. Turning off alert pop-ups dismisses the current alert. Windows notifications have their own switch.
+The engine builds each eligible notice's `alert` from Core's task rows and pending requests. Core selects the newest arrival and supplies the initial summary and announcement. WPF handles the notice even when it combines several panel snapshots into one redraw.
 
-The newest task supplies the icon, status and click target. When several tasks report together, the title gives the count and the subtitle lists their names, newest first. A single completed turn shows its duration beside the model. The motion bridge drives the shell, text and status mark. The input-transparent decoration window clips the shadow and landing glow to the area outside the island.
+Windows passes a notch width of zero to Core. The centered header shows the app icon, module and task name above the projected columns. The first engine snapshot supplies Core's light and dark palettes. The motion bridge supplies the alert size in logical points, 580 × 86 or 580 × 112 with a summary.
 
-Landing starts a five-second timer. Moving the pointer onto the alert pauses dismissal and opens the task's page after 400 ms. Leaving before then gives the alert another 1.5 seconds. Clicking or invoking the alert opens the conversation. An alert and the panel opened from it use the top center even in Free Move. Closing returns the island to its saved place.
+`pacer_alert_place` calls Core's `IslandAlertPlacement.place`. An attached island uses the screen's top center. Free Move passes the collapsed frame, dock edge and panel anchor. A top or bottom bar keeps its edge and centers the alert on the bar. A side strip keeps its top or bottom outer corner as the alert grows inward. A floating bar centers the alert on itself. The bridge fits the frame inside the monitor's work area, including when a taskbar occupies the top edge.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` for the alert checks. The group saves entrance and landed PNGs in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
+WPF passes the returned anchor to the entrance spring and the island's own anchor to the retraction. The shell and alert canvas follow the sampled size, even when a strip is taller than the alert. The flat-side mask squares the corners along the dock. The other corners use Core's radius for the current height. The rim, shadow and landing glow stay on the free sides.
+
+The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
+
+Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
+
+Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 

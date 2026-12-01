@@ -12,6 +12,8 @@ struct SettingsCollapseExpandPane: View {
     @ObservedObject var model: IslandModel
     let attachesHere: Bool
     @Binding var retention: Int
+    /// The top centre, or a moved island resting against a screen edge.
+    private var canHide: Bool { attachesHere || model.dockedEdge != nil }
 
     var body: some View {
         MainCard {
@@ -23,11 +25,11 @@ struct SettingsCollapseExpandPane: View {
         let title = L10n.text(row.rawValue)
         switch row {
         case .hide:
-            CardRow(title: title, detail: attachesHere ? nil : L10n.text("show_expand.island_only"),
+            CardRow(title: title, detail: canHide ? nil : L10n.text("show_expand.island_only"),
                     info: L10n.text("show_expand.hide_info")) {
                 MainSegmented(options: IslandHideMode.allCases.map { ($0, L10n.text("show_expand." + $0.rawValue)) },
                               selection: $model.islandHideMode, label: title)
-                    .disabled(!attachesHere)
+                    .disabled(!canHide)
             }
         case .expand:
             CardRow(title: title) {

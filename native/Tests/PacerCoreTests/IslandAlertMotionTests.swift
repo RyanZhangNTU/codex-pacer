@@ -6,13 +6,11 @@ final class IslandAlertMotionTests: XCTestCase {
         CGRect(x: 500 - width / 2, y: 800 - height, width: width, height: height)
     }
 
-    func testAlertSizesAndCameraCornersFollowTheSummary() {
-        XCTAssertEqual(IslandAlertMotion.size(camera: false), CGSize(width: 372, height: 72))
-        XCTAssertEqual(IslandAlertMotion.size(camera: false, summary: true), CGSize(width: 372, height: 72))
-        XCTAssertEqual(IslandAlertMotion.size(camera: true), CGSize(width: 580, height: 86))
-        XCTAssertEqual(IslandAlertMotion.size(camera: true, summary: true), CGSize(width: 580, height: 112))
-        XCTAssertEqual(IslandAlertMotion.cameraRadius(height: 86), 26)
-        XCTAssertEqual(IslandAlertMotion.cameraRadius(height: 112), 28)
+    func testOneAlertSizeEverywhereAndCornersFollowTheSummary() {
+        XCTAssertEqual(IslandAlertMotion.size(), CGSize(width: 580, height: 86))
+        XCTAssertEqual(IslandAlertMotion.size(summary: true), CGSize(width: 580, height: 112))
+        XCTAssertEqual(IslandAlertMotion.radius(height: 86), 26)
+        XCTAssertEqual(IslandAlertMotion.radius(height: 112), 28)
     }
 
     func testEachOriginGrowsOnOneSpringWithASmallBounceThenLands() throws {
@@ -22,7 +20,7 @@ final class IslandAlertMotionTests: XCTestCase {
             (.hidden, true, frame(180, 32)),
             (.bar, true, frame(376, 32))
         ] {
-            let size = IslandAlertMotion.size(camera: camera, summary: camera && rest == .bar)
+            let size = IslandAlertMotion.size(summary: rest == .bar)
             let destination = frame(size.width, size.height)
             var motion = IslandTransition(from: .resting(at: origin, rest: rest, hasBlackHeader: camera),
                 to: destination, rest: .alert, hasBlackHeader: camera, start: 0)
@@ -57,7 +55,7 @@ final class IslandAlertMotionTests: XCTestCase {
 
     func testContentFocusesWhileTheShellMovesAndTheMarkDrawsOnce() throws {
         var motion = IslandTransition(from: .resting(at: frame(300, 38), rest: .bar, hasBlackHeader: false),
-            to: frame(372, 72), rest: .alert, hasBlackHeader: false, start: 0)
+            to: frame(580, 86), rest: .alert, hasBlackHeader: false, start: 0)
         let first = try XCTUnwrap(motion.sample(at: 0.10).alert)
         XCTAssertEqual(first.reveal(0), 0)
         XCTAssertEqual(first.badge, 0)
@@ -88,7 +86,7 @@ final class IslandAlertMotionTests: XCTestCase {
     }
 
     func testRetractFoldsBothDimensionsAndRestoresTheBarWithoutAGap() {
-        let alert = frame(372, 72), bar = frame(300, 38)
+        let alert = frame(580, 86), bar = frame(300, 38)
         var motion = IslandTransition(from: .resting(at: alert, rest: .alert, hasBlackHeader: false),
             to: bar, rest: .bar, hasBlackHeader: false, start: 0)
         let started = motion.sample(at: 0.06)
@@ -147,7 +145,7 @@ final class IslandAlertMotionTests: XCTestCase {
     }
 
     func testReduceMotionUsesOnly150MillisecondFades() throws {
-        let bar = frame(300, 38), alert = frame(372, 72)
+        let bar = frame(300, 38), alert = frame(580, 86)
         var grow = IslandTransition(from: .resting(at: bar, rest: .bar, hasBlackHeader: false), to: alert, rest: .alert,
                                     hasBlackHeader: false, start: 0, reduceMotion: true)
         let sample = grow.sample(at: 0.075)

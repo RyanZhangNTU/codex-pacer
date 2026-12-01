@@ -333,6 +333,8 @@ internal sealed class EngineClient : IAsyncDisposable
             throw new InvalidDataException("Incomplete snapshot.");
         if (snapshot.Sequence <= sequence) throw new InvalidDataException("Out-of-order snapshot.");
         sequence = snapshot.Sequence;
+        if (snapshot.AlertPalette == null && latestSnapshot?.AlertPalette is { } palette)
+            snapshot = snapshot with { AlertPalette = palette };
         Volatile.Write(ref latestSnapshot, snapshot);
         Publish(() => Snapshot?.Invoke(snapshot));
     }

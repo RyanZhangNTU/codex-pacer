@@ -56,7 +56,7 @@ final class IslandAlertTests: XCTestCase {
             let alert = try XCTUnwrap(model.alert)
             XCTAssertEqual(alert.latest.activity.id, task.id)
             XCTAssertEqual(alert.latest.kind, i == 0 ? .completed : .interrupted)
-            if i == 0 { XCTAssertEqual(alert.subtitle, L10n.text("island_alert.duration", L10n.text("duration.minutes_seconds", 3, 12))) }
+            if i == 0 { XCTAssertEqual(alert.latest.detail, L10n.text("island_alert.duration", L10n.text("duration.minutes_seconds", 3, 12))) }
             model.receiveLocalUpdate([task], requests: [])
             XCTAssertEqual(announced.count, i + 1)
             model.dismissAlert()
@@ -75,13 +75,12 @@ final class IslandAlertTests: XCTestCase {
         task.applyObservedTurn(.waiting(.approval), id: "turn", started: now, at: now, live: true)
         model.receiveLocalUpdate([task], requests: [])
         XCTAssertEqual(model.alert?.latest.kind, .waiting)
-        XCTAssertEqual(model.alert?.trailing, PendingAttentionRequest.Kind.approval.label, "The status replaces the old button")
-        XCTAssertEqual(model.alert?.subtitle, "", "and isn't repeated under the name")
+        XCTAssertEqual(model.alert?.latest.status, PendingAttentionRequest.Kind.approval.label, "It names what the task waits for")
         var other = request(2).activity
         other.applyObservedTurn(.finished, id: "other", started: now, at: now, live: true)
         model.receiveLocalUpdate([task, other], requests: [])
         let mixed = try XCTUnwrap(model.alert)
-        XCTAssertEqual(mixed.title, L10n.text("island_alert.count.mixed", 2))
+        XCTAssertEqual(mixed.summary, [.init(kind: .waiting, count: 1)], "The earlier task moves to the summary")
         XCTAssertEqual(mixed.latest.activity.id, other.id)
         XCTAssertEqual(mixed.latest.detail, L10n.text("island_alert.duration", L10n.text("duration.seconds", 0)))
         await model.shutdown()
@@ -122,11 +121,8 @@ final class IslandAlertTests: XCTestCase {
         let alert = try XCTUnwrap(model.alert)
         XCTAssertTrue(model.alertHasLanded)
         XCTAssertTrue(firstDeadline.isCancelled)
-        XCTAssertEqual(alert.items.count, 3)
         XCTAssertEqual(alert.latest.activity.id, requests[2].activity.id)
-        XCTAssertEqual(alert.title, L10n.text("island_alert.count.waiting", 3))
-        XCTAssertEqual(alert.subtitle, alert.items.reversed().map(\.name).joined(separator: " · "))
-        XCTAssertEqual(alert.trailing, L10n.text("island_alert.waiting"))
+        XCTAssertEqual(alert.summary, [.init(kind: .waiting, count: 2)], "The newest holds the alert; the rest are counted")
         var opened: String?
         model.onOpenActivity = { activity in opened = activity.id; return .openedConversation }
         model.clickAlert()
@@ -312,7 +308,7 @@ final class IslandAlertTests: XCTestCase {
         let alert = try XCTUnwrap(model.alert)
         XCTAssertEqual(alert.latest.activity.id, newest.activity.id)
         XCTAssertEqual(alert.summary, [.init(kind: .waiting, count: 1)])
-        XCTAssertEqual(announcements, [alert.announcement(camera: true)])
+        XCTAssertEqual(announcements, [alert.announcement])
         XCTAssertTrue(announcements[0].contains(alert.latest.name))
         XCTAssertTrue(announcements[0].contains(AgentProvider.codex.displayName))
         XCTAssertTrue(announcements[0].contains(alert.summary[0].text))
@@ -336,19 +332,17 @@ final class IslandAlertTests: XCTestCase {
         model.receiveLocalUpdate([task], requests: [])
         let completed = try XCTUnwrap(model.alert)
         XCTAssertEqual(completed.latest.kind, .completed)
-        let size = IslandAlertMotion.size(camera: false)
+        let size = IslandAlertMotion.size()
         var motion = IslandTransition(from: .resting(at: CGRect(x: 36, y: 34, width: 300, height: 38),
                                                       rest: .bar, hasBlackHeader: false),
                                       to: CGRect(origin: .zero, size: size), rest: .alert, hasBlackHeader: false, start: 0)
         // Opaque pixels in the status disc: the drawn part of the check.
         func inked(at time: Double) throws -> Int {
             let face = try XCTUnwrap(motion.sample(at: time).alert)
-            let view = IslandAlertView(alert: completed, face: face, camera: false, light: false, open: {})
-                .frame(width: size.width, height: size.height)
-            let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
-            let scale = image.width / Int(size.width)
-            let disc = try XCTUnwrap(image.cropping(to: CGRect(x: 20 * scale, y: 16 * scale, width: 40 * scale, height: 40 * scale)))
-            let pixels = NSBitmapImageRep(cgImage: disc)
+            let icon = IslandAlertStatusIcon(kind: completed.latest.kind, tint: completed.latest.kind.tint(light: false), face: face)
+            let renderer = ImageRenderer(content: icon)
+            renderer.scale = 4
+            let pixels = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
             return (0..<pixels.pixelsWide).reduce(0) { count, x in
                 count + (0..<pixels.pixelsHigh).filter { (pixels.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.7 }.count
             }
@@ -413,7 +407,6 @@ final class IslandAlertTests: XCTestCase {
             model.start()
             try await TestWait.until { model.alert != nil }
             let alert = try XCTUnwrap(model.alert)
-            XCTAssertEqual(alert.items.count, 1)
             XCTAssertEqual(alert.latest.kind, kind)
             XCTAssertNotNil(alert.latest.activity.modelName)
             XCTAssertNotNil(alert.latest.activity.reasoningEffort)
@@ -436,9 +429,7 @@ final class IslandAlertTests: XCTestCase {
         model.start()
         try await TestWait.until { model.alert != nil }
         let alert = try XCTUnwrap(model.alert)
-        XCTAssertEqual(alert.items.count, 3)
-        XCTAssertTrue(alert.items.allSatisfy { $0.kind == .completed && $0.activity.phase == .completed })
-        XCTAssertEqual(alert.title, L10n.text("island_alert.count.completed", 3))
+        XCTAssertEqual(alert.latest.kind, .completed)
         XCTAssertEqual(alert.latest.name, L10n.text("demo.review_notes"))
         XCTAssertEqual(alert.summary, [.init(kind: .waiting, count: 1), .init(kind: .completed, count: 2)])
         XCTAssertTrue(alert.latest.columns.contains(.speed("76.8")))

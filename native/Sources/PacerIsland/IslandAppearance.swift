@@ -64,6 +64,15 @@ struct IslandFreeSides: OptionSet, Hashable {
     static let all: Self = [.top, .bottom, .left, .right]
 
     init(rawValue: Int) { self.rawValue = rawValue }
+    /// An alert's rim follows the sides away from the screen edge.
+    init(away flat: IslandAlertPlacement.Sides) {
+        var sides = Self.all
+        if flat.contains(.top) { sides.remove(.top) }
+        if flat.contains(.bottom) { sides.remove(.bottom) }
+        if flat.contains(.left) { sides.remove(.left) }
+        if flat.contains(.right) { sides.remove(.right) }
+        self = sides
+    }
     /// An attached or top-docked bar keeps its top against the screen, a
     /// bottom dock its bottom and a side strip its outer side.
     init(attached: Bool, flatEdge: IslandPlacement.Edge?) {
@@ -100,6 +109,8 @@ struct IslandSurface: ViewModifier {
     var notchBlack: Double = 0
     var motion: IslandTransition.Sample?
     var camera = false
+    /// An alert's sides against the screen edge keep square corners.
+    var alertFlat: IslandAlertPlacement.Sides = .top
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
 
@@ -117,13 +128,21 @@ struct IslandSurface: ViewModifier {
             let top = camera ? 0 : handle * hidden + 0.75 * feedback
             let bottom = max(0, corners.bottomLeft + (handle - collapsedRadius) * hidden + (camera ? 13 : 0.75) * feedback)
             corners = IslandCorners(topLeft: top, topRight: top, bottomRight: bottom, bottomLeft: bottom)
+        } else if let geometry = motion?.geometry, geometry.hidden > 0 || geometry.feedback > 0 {
+            // A bar or strip against another edge folds into a rounded line.
+            let hidden = min(1, max(0, geometry.hidden)), feedback = min(1, max(0, geometry.feedback))
+            func line(_ corner: CGFloat) -> CGFloat { corner + (2.25 - corner) * hidden + 0.75 * feedback }
+            corners = IslandCorners(topLeft: line(corners.topLeft), topRight: line(corners.topRight),
+                                    bottomRight: line(corners.bottomRight), bottomLeft: line(corners.bottomLeft))
         }
         if let motion, let alert = motion.alert {
-            let p = alert.shape, radius = camera ? IslandAlertMotion.cameraRadius(height: motion.frame.height) : 30
-            corners.topLeft *= 1 - p
-            corners.topRight *= 1 - p
-            corners.bottomLeft += (radius - corners.bottomLeft) * p
-            corners.bottomRight += (radius - corners.bottomRight) * p
+            let p = alert.shape, radius = IslandAlertMotion.radius(height: motion.frame.height), flat = alertFlat
+            func blend(_ corner: CGFloat, _ sides: IslandAlertPlacement.Sides) -> CGFloat {
+                corner + ((flat.isDisjoint(with: sides) ? radius : 0) - corner) * p
+            }
+            corners = IslandCorners(topLeft: blend(corners.topLeft, [.top, .left]), topRight: blend(corners.topRight, [.top, .right]),
+                                    bottomRight: blend(corners.bottomRight, [.bottom, .right]),
+                                    bottomLeft: blend(corners.bottomLeft, [.bottom, .left]))
         }
         return corners
     }
@@ -135,7 +154,8 @@ struct IslandSurface: ViewModifier {
     private var glassVisible: Bool { appearance.isGlass && !reduceTransparency && IslandAppearance.supportsLiquidGlass }
 
     func body(content: Content) -> some View {
-        let rim = appearance.rim(glassVisible: glassVisible), sides = IslandFreeSides(attached: attached || motion?.alert?.shape == 1, flatEdge: flatEdge)
+        let rim = appearance.rim(glassVisible: glassVisible)
+        let sides = motion?.alert?.shape == 1 ? IslandFreeSides(away: alertFlat) : IslandFreeSides(attached: attached, flatEdge: flatEdge)
         let black = min(1, max(0, notchBlack))
         let handle = motion?.handleOpacity ?? 0
         content.background {
@@ -195,7 +215,9 @@ extension IslandSurface {
         self.init(appearance: model.appearance, attached: model.isAttached, flatEdge: model.dockedEdge,
                   expanded: model.expanded, progress: presentation.expansion, collapsedRadius: model.collapsedCornerRadius,
                   notchBlack: presentation.blackOpacity, motion: presentation.sample,
-                  camera: model.screenNotchSize.height > 0 && (model.atHardwareNotch || presentation.sample.alert != nil))
+                  camera: model.screenNotchSize.height > 0
+                      && (presentation.sample.alert != nil ? presentation.alertPlacement?.atNotch == true : model.atHardwareNotch),
+                  alertFlat: presentation.alertPlacement?.flat ?? .top)
     }
 }
 

@@ -347,15 +347,19 @@ internal static class Program
             var feedback = motion.At(5.06);
             Check(Math.Abs(feedback.Feedback - 0.875) < 1e-9 && feedback.Hidden == 1 && feedback.WidthVelocity > 0,
                 "Halfway through pointer feedback the Core ease-out has covered seven eighths of the distance");
-            var alertBounds = new MotionBounds(514, 20, 372, 72);
+            var alertBounds = new MotionBounds(410, 20, motion.AlertWidth, motion.AlertHeight);
             motion.RetargetTo(alertBounds, MotionRest.Alert, 6);
             var canvas = motion.CanvasAt(6);
             var face = motion.At(6.20).Alert;
             Check(face is { HasAlert: true, Shape: > 0 and < 1, SurfaceOpacity: 1, HeaderBlur: 3, DidLand: false, Reduced: false }
-                && face.Reveal.Icon > face.Reveal.Title && face.Reveal.Title > face.Reveal.Detail && face.Reveal.Detail > face.Reveal.Trailing
-                && Math.Abs(face.Offset.Title + face.Reveal.Title - 1) < 1e-9 && Math.Abs(face.Blur.Detail - 6 * face.Offset.Detail) < 1e-9
-                && Math.Abs(face.Scale.Icon - (0.92 + 0.08 * face.Reveal.Icon)) < 1e-9 && face.Badge > 0 && face.Mark == 0,
+                && face.Reveal[0] > face.Reveal[1] && face.Reveal[1] > face.Reveal[2] && face.Reveal[2] > face.Reveal[3]
+                && Math.Abs(face.Offset[1] + face.Reveal[1] - 1) < 1e-9 && Math.Abs(face.Blur[2] - 6 * face.Offset[2]) < 1e-9
+                && Math.Abs(face.Scale[0] - (0.92 + 0.08 * face.Reveal[0])) < 1e-9 && face.Badge > 0 && face.Mark == 0,
                 "The bridge preserves the alert face and the four staggered parts in wire order");
+            var later = motion.At(6.36).Alert;
+            Check(later.Reveal[3] > later.Reveal[4] && later.Reveal[4] > later.Reveal[5] && later.Reveal[5] > later.Reveal[6]
+                && later.Offset[6] > later.Offset[5] && later.Blur[6] > later.Blur[5] && later.Scale[6] < later.Scale[5],
+                "The final columns and summary use their own Core samples");
             var landed = motion.At(6.60);
             Check(landed.Alert is { DidLand: true, Mark: 1, HaloScale: > 1, HaloOpacity: > 0, Glow: > 0, Depth: 1, Wave: not 0 }
                 && landed.Bounds == alertBounds && canvas.Width >= alertBounds.Width && canvas.Height >= alertBounds.Height,
@@ -373,6 +377,14 @@ internal static class Program
                 2, 0, 0, 4, false, 404, 402, 162, 135);
             Check(corner.Target == new MotionBounds(-32, 495, 32, 135) && corner.Position == 4 && corner.StripWidth == 32,
                 "Original bottom-right strip geometry through the CLR");
+            var offsetScreen = new MotionBounds(-1920, -400, 1920, 1080);
+            var topTaskbar = new MotionBounds(-1872, -352, 1872, 992);
+            var atTop = layout.PlaceAlert(offsetScreen, topTaskbar, true, corner.Target, IslandEdge.Free, 4, 580, 86);
+            Check(atTop == new AlertPlacement(new(-1250, -352, 580, 86), 0, FlatSides.Top, false),
+                "An attached Windows alert stays centered on its screen and clears a top taskbar");
+            var fromStrip = layout.PlaceAlert(offsetScreen, topTaskbar, false, corner.Target, corner.AlertEdge, corner.MotionAnchor, 580, 112);
+            Check(fromStrip == new AlertPlacement(new(-580, 518, 580, 112), 4, FlatSides.Right, false),
+                "A saved bottom-right position keeps the strip's corner on a negative-origin display");
             var wide = layout.Measure(new(-1920, -400, 1920, 1080), new(-1872, -400, 1872, 1040), 2, 0, 0, 4, false, 404, 402, 162, 135, 3);
             Check(wide.Target == new MotionBounds(-43, 495, 43, 135) && wide.StripWidth == 43, "The extra large size widens the strip through the bridge");
             var bars = new[] { 0, 1, 2, 3 }.Select(size => layout.Measure(new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), 2, 0, 0, 0, false, 404, 402, 162, 135, size).HeaderHeight).ToArray();

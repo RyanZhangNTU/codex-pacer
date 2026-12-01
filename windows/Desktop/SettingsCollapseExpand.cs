@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -8,6 +10,7 @@ internal sealed partial class SettingsWindow
 {
     private readonly Dictionary<string, RadioButton> hideModes = new(), expandModes = new();
     private Border? hideModeTrack;
+    private NativeLayout? collapseGeometry;
     private TextBlock? islandOnly;
     private CheckBox? alertPopups;
     private ComboBox? retention;
@@ -49,7 +52,9 @@ internal sealed partial class SettingsWindow
     {
         if (hideModeTrack == null) return;
         var p = session.Current;
-        hideModeTrack.IsEnabled = p.DisplayMode == "notch";
+        var dock = p.IslandPlacement?.Edge ?? IslandLayout.LegacyDock(p.PositionIndex);
+        collapseGeometry ??= new NativeLayout(Path.Combine(AppContext.BaseDirectory, "Engine"));
+        hideModeTrack.IsEnabled = collapseGeometry.CanHide(p.DisplayMode == "notch" ? null : dock);
         islandOnly!.Visibility = hideModeTrack.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (mode, choice) in hideModes) choice.IsChecked = mode == p.IslandHideMode;
         foreach (var (mode, choice) in expandModes) choice.IsChecked = mode == p.IslandExpandMode;

@@ -31,9 +31,11 @@ internal sealed class SyntheticScene : FrameworkElement
     internal static void Show(string output)
     {
         var canvas = new SyntheticScene();
-        var screen = PresentationTestDisplay.Current?.Geometry.Screen ??
+        var display = PresentationTestDisplay.Current;
+        var screen = display?.Geometry.Screen ??
             new MotionBounds(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
-        double width = Math.Min(1000, screen.Width - 40);
+        // A wide alert and its shadow can span a narrow test display.
+        double width = Math.Min(1000, display == null ? screen.Width - 40 : screen.Width);
         var window = new Window { Title = "Pacer synthetic surface scene", WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize,
             Width = width, Height = Math.Min(800, screen.Height - 40),
             Left = screen.X + (screen.Width - width) / 2, Top = screen.Y,

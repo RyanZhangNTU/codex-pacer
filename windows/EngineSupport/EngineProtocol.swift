@@ -15,6 +15,7 @@ struct EngineCommand: Decodable {
     let supportsHarnessModules: Bool?
 
     struct Parameters: Decodable {
+        var id: String?
         var shell: EngineShellProjection.Request?
         var expanded: Bool?
         var discover: Bool?
@@ -401,30 +402,14 @@ struct EngineNotice: Codable, Equatable {
     let kind: String
     let title: String
     let detail: String
-    /// Only top-level tasks can open an island alert. A request can supply its own row.
-    let taskRowId: String?
-    let turnTime: String?
-    let alertDate: Double?
-    let requestID: String?
+    var alert: EngineTaskAlert?
     let category: String?
     let body: String?
     let privateBody: String?
     var actions: [Action]?
     var defaultAction: Action? = nil
-    init(_ value: IslandNotice, hideProjects: Bool, activities: [SessionActivity] = [], requests: [PendingAttentionRequest] = []) {
+    init(_ value: IslandNotice, hideProjects: Bool) {
         id = value.id; kind = value.kind.rawValue; title = value.title
-        let request = value.taskRequestID.flatMap { id in requests.first { $0.id == id } }
-        let rowID = value.taskRequestID == nil ? value.taskActivityID : request?.activity.id
-        let activity = rowID.flatMap { id in activities.first { $0.id == id } } ?? request?.activity
-        if value.kind != .lowQuota, let activity, activity.parentThreadID == nil,
-           !activity.isCodexDelegation, !activity.isInternalReview {
-            taskRowId = activity.id
-            requestID = request?.id
-            alertDate = (request?.detectedAt ?? activity.phaseChangedAt)?.timeIntervalSince1970
-            if value.kind == .completed, !activity.turnFailed, let end = activity.phaseChangedAt {
-                turnTime = ActivityTaskRowPresentation.turnTimeText(activity, phase: .completed, now: end, includingSeconds: true)
-            } else { turnTime = nil }
-        } else { taskRowId = nil; requestID = nil; alertDate = nil; turnTime = nil }
         detail = hideProjects && value.kind != .lowQuota ? L10n.text("activity.local_task") : value.detail
         category = value.category
         let hidden = value.kind != .lowQuota ? L10n.text("activity.hidden_local_name") : value.detail
@@ -531,6 +516,11 @@ struct EngineSnapshot: Codable, Equatable {
     let sources: [EngineSource]
     let quota: [EngineQuota]
     let notices: [EngineNotice]
+    var alertPalette: EngineAlertPalette?
+    var alertTaskId: String?
+    var alertNoticeId: String?
+    var alertSummary: [EngineAlertGroup]?
+    var alertAnnouncement: String?
     let runningCount: Int
     let waitingCount: Int
     let totalTokensPerSecond: Double?
@@ -569,20 +559,26 @@ struct EngineSnapshot: Codable, Equatable {
          taskPresentation: ActivityTaskPresentation? = nil,
          deepseekConnection: EngineDeepSeekConnection? = nil, claudeConnection: EngineClaudeConnection? = nil,
          claudeCloudConnection: EngineClaudeCloudConnection? = nil, activityLinks: [EngineActivityLink]? = nil,
-         notificationProjections: [EngineNotice]? = nil,
+         notificationProjections: [EngineNotice]? = nil, alertBatch: EngineAlertBatch? = nil,
          navigationError: EngineNavigationFailure? = nil, openingActivityIDs: [String]? = nil, claudeSetup: EngineClaudeHookSetup? = nil,
          claudeRemoteSetups: [EngineClaudeRemoteSetup]? = nil, connections: ConnectionPagePresentation? = nil,
          codexProgressSetup: CodexProgressSetupStatus? = nil, deepseekProgressSetup: DeepSeekProgressSetupStatus? = nil) {
         protocolVersion = EngineProtocol.version; type = "snapshot"; self.sequence = sequence
         self.demo = demo; capturedAt = now.timeIntervalSince1970
-        tasks = activities.sorted { $0.id < $1.id }.map { EngineTask($0, unread: inbox.isUnread($0), hideProjects: hideProjects, at: now) }
+        self.tasks = activities.sorted { $0.id < $1.id }.map { EngineTask($0, unread: inbox.isUnread($0), hideProjects: hideProjects, at: now) }
         self.requests = requests.map(EngineRequest.init); self.sources = sources; self.quota = quota
-        self.notices = notificationProjections ?? notices.map { EngineNotice($0, hideProjects: hideProjects, activities: activities, requests: requests) }
-        let overview = taskPresentation?.overview ?? ActivityOverview(activities: activities, at: now)
+        let tasks = taskPresentation ?? ActivityTaskPresentation(activities: activities, requests: requests, inbox: inbox,
+            options: .init(hideProjects: hideProjects, showsDeepSeekTurnCost: showsDeepSeekTurnCost,
+                           progressRingProviders: progressRingProviders), at: now)
+        let batch = alertBatch ?? EngineAlertBatch(notices: notices, tasks: tasks, observed: activities, hideProjects: hideProjects, at: now)
+        var projected = notificationProjections ?? notices.map { EngineNotice($0, hideProjects: hideProjects) }
+        for index in projected.indices { projected[index].alert = batch.alerts[index] }
+        self.notices = projected
+        if sequence == 1 { alertPalette = .shared }
+        let overview = tasks.overview
         runningCount = overview.running.count; waitingCount = overview.waiting.count
         totalTokensPerSecond = overview.displayedRate; rateIsFresh = overview.rateIsFresh
-        presentation = taskPresentation.map(EnginePresentation.init) ?? EnginePresentation(activities: activities, requests: requests, inbox: inbox, hideProjects: hideProjects, at: now,
-            showsDeepSeekTurnCost: showsDeepSeekTurnCost, progressRingProviders: progressRingProviders)
+        presentation = EnginePresentation(tasks)
         self.wallet = wallet
         self.modules = modules
         self.quotaDashboard = quotaDashboard

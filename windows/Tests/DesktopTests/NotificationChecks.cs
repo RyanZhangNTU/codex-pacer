@@ -152,7 +152,10 @@ internal static class NotificationChecks
         var notice = new EngineNotice("opaque", "completed", "Finished", "", TaskRowId: id);
         var frame = Frame(1, notice) with { Tasks = [task], Presentation = new([row], 1, 1, 1, new(0, null, new Dictionary<string, int>(), null, null, null, false)) };
         var legacy = notice with { Id = $"{id}:turn:1:completed:1799999999.25", TaskRowId = null };
-        Check(notice.EndedRowId(frame) == id && legacy.EndedRowId(frame) == id, "Both protocol versions identify the same root turn");
+        var projected = notice with { TaskRowId = null,
+            Alert = new("completed", id, "centered", "Task", "Codex", "codex", "Done", "Task, Codex, Done", 1, [new("status")], false) };
+        Check(projected.EndedRowId(frame) == id && notice.EndedRowId(frame) == id && legacy.EndedRowId(frame) == id,
+            "The alert projection and earlier notice formats identify the same root turn");
         Check((notice with { Kind = "waitingForInput" }).EndedRowId(frame) == null
             && (legacy with { Id = $"{id}:turn:10:completed:1799999999.25" }).EndedRowId(frame) == null
             && (legacy with { Id = $"{id}:turn:1:completed:NaN" }).EndedRowId(frame) == null

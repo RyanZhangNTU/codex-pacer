@@ -26,6 +26,7 @@ internal sealed record DesktopPreferences
     public string? WhatsNewVersion { get; init; }
     public string Language { get; init; } = "system";
     public string Position { get; init; } = "center";
+    internal int PositionIndex => Position switch { "topLeft" => 1, "bottomLeft" => 2, "topRight" => 3, "bottomRight" => 4, _ => 0 };
     public IslandPlacement? IslandPlacement { get; init; }
     public string DisplayMode { get; init; } = "automatic";
     public string DisplaySelection { get; init; } = "automatic";

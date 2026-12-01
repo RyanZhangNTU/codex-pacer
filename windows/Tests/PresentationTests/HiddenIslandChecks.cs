@@ -24,17 +24,15 @@ internal static class HiddenIslandChecks
         using var appearance = new AppearanceFixture();
         var clock = Stopwatch.StartNew();
         double advance = 0;
-        var work = PresentationTestDisplay.WorkArea;
-        // Keep the synthetic underlay directly behind the island while sampling the desktop.
-        var scene = new Window { Left = work.Left + 40, Top = work.Top + 80, Width = 520, Height = 130,
+        var display = PresentationTestDisplay.Current;
+        var scene = new Window { Width = 520, Height = 130,
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
         // A competing topmost window exposes an underlay that slipped down the Z order.
-        var cover = new Window { Left = scene.Left, Top = scene.Top, Width = scene.Width, Height = scene.Height,
+        var cover = new Window { Width = scene.Width, Height = scene.Height,
             WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
-        var screen = new MotionBounds(scene.Left, scene.Top + 30, scene.Width, 600);
         BackdropPresentationChecks.Surface? glass = null;
-        var geometry = PresentationTestDisplay.Current?.Geometry ?? (screen, screen);
-        var window = new IslandWindow(engine, true, false, screenGeometry: () => geometry, appearanceSource: appearance,
+        var window = new IslandWindow(engine, true, false, screenGeometry: display == null ? null : () => display.Geometry,
+            appearanceSource: appearance,
             backdropFactory: _ => glass = new(),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance) { AllowClose = true };
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = "classic", IslandExpandMode = "click" };
@@ -45,6 +43,7 @@ internal static class HiddenIslandChecks
         var button = (Button)window.FindName("HiddenAction");
         MotionFrame frame = default;
         window.FrameApplied += value => frame = value;
+        System.Drawing.Point? originalPointer = display == null ? System.Windows.Forms.Cursor.Position : null;
 
         void Prefer(DesktopPreferences next) { prefs = next; window.ApplyPreferences(next); }
         void Hover(bool inside) => window.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount)
@@ -55,10 +54,24 @@ internal static class HiddenIslandChecks
             button.RaiseEvent(e); return e.Handled;
         }
         Color Ink() => ((SolidColorBrush)fill.Fill).Color;
+        void PlaceUnderlay()
+        {
+            var area = window.VisibleScreenBounds;
+            area.Inflate(20, 20);
+            if (display != null)
+            {
+                var bounds = display.Monitor.Bounds;
+                area.Intersect(new Rect(new Point(bounds.Left, bounds.Top), new Point(bounds.Right, bounds.Bottom)));
+            }
+            var pixels = new MotionBounds(area.X, area.Y, area.Width, area.Height);
+            NativeWindowBounds.ApplyPixels(cover, pixels);
+            NativeWindowBounds.ApplyPixels(scene, pixels);
+        }
         async Task Rest(bool hidden)
         {
             await window.WaitForPresentationAsync();
             Check(window.ShowsHiddenIsland == hidden && frame.Hidden == (hidden ? 1 : 0), "Expected a settled " + (hidden ? "line" : "bar"));
+            if (display != null) TaskAlertChecks.CheckDisplayFrame(window, window.LogicalTarget, display);
         }
         var task = new EngineTask("task", "codex", null, null, null, "Synthetic task", "local", null, "running", "working", "",
             null, null, null, null, false, false, null, null, false, false, null, null);
@@ -77,6 +90,13 @@ internal static class HiddenIslandChecks
             window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
             await Rest(false);
             var bar = window.LogicalTarget;
+            if (originalPointer.HasValue)
+            {
+                var monitor = IslandScreen.Read(window, window.SelectedDisplay.Display);
+                System.Windows.Forms.Cursor.Position = new((int)((monitor.Work.X + .84 * monitor.Work.Width) * monitor.Scale),
+                    (int)((monitor.Work.Y + .5 * monitor.Work.Height) * monitor.Scale));
+            }
+            PlaceUnderlay();
             double barRadius = shell.CornerRadius.BottomLeft;
             Prefer(prefs with { IslandHideMode = "idle" }); await Rest(true);
             Snapshot([task], running: 1); await Rest(false);
@@ -93,9 +113,21 @@ internal static class HiddenIslandChecks
             }
             Snapshot([task with { Phase = "waitingForInput" }]); await Rest(false);
             Snapshot(); await Rest(true);
-            Prefer(prefs with { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Top, .5, 0) }); await Rest(false);
+            window.StripLeading.MinHeight = 144;
+            foreach (var place in new IslandPlacement[] { new(IslandEdge.Top, .32, 0), new(IslandEdge.Bottom, .68, 1),
+                new(IslandEdge.Left, 0, 0), new(IslandEdge.Left, 0, 1), new(IslandEdge.Right, 1, 0), new(IslandEdge.Right, 1, 1) })
+                await CheckDock(place);
+            // A free placement stays visible even when its coordinates touch an edge.
+            Prefer(prefs with { IslandPlacement = new(IslandEdge.Free, .5, 0) }); await Rest(false);
             Prefer(prefs with { IslandPlacement = new(IslandEdge.Free, .5, .5) }); await Rest(false);
-            Prefer(prefs with { DisplayMode = "notch", IslandPlacement = null }); await Rest(true);
+            var bridge = new NativeLayout(System.IO.Path.Combine(AppContext.BaseDirectory, "Engine"));
+            Check(!bridge.CanHide(IslandEdge.Free) && bridge.HiddenFrame(window.LogicalTarget, IslandEdge.Free, false) == null &&
+                bridge.HiddenFrame(window.LogicalTarget, IslandEdge.Free, true) == null, "A free bar has no resting or feedback line");
+            Prefer(prefs with { IslandPlacement = null, Position = "bottomRight" }); await Rest(true);
+            Prefer(prefs with { Position = "center" }); await Rest(false);
+            Prefer(prefs with { DisplayMode = "notch", IslandHideMode = "never" }); await Rest(false);
+            PlaceUnderlay();
+            Prefer(prefs with { IslandHideMode = "always" }); await Rest(true);
 
             Color light = default;
             foreach (bool dark in new[] { false, true })
@@ -187,7 +219,130 @@ internal static class HiddenIslandChecks
             advance += .076; clock.Start(); await window.WaitForPresentationAsync();
             Check(frame.Header == 1 && frame.Content == 1, "The 150 ms fade finishes at full opacity");
         }
-        finally { window.Close(); scene.Close(); cover.Close(); }
+        finally
+        {
+            window.Close(); scene.Close(); cover.Close();
+            if (originalPointer is { } original) System.Windows.Forms.Cursor.Position = original;
+        }
+
+        async Task CheckDock(IslandPlacement place)
+        {
+            Prefer(prefs with { DisplayMode = "floating", IslandPlacement = place, IslandHideMode = "never", IslandExpandMode = "click" });
+            await Rest(false);
+            var work = display?.Geometry.WorkArea ?? IslandScreen.Read(window, window.SelectedDisplay.Display).Work;
+            var dock = window.LogicalTarget;
+            var line = ExpectedLine(dock, place.Edge, false);
+            var dockCorners = shell.CornerRadius;
+            double ShoulderDepth() => place.Vertical ? window.DecorationRegions.Shoulders.Width : window.DecorationRegions.Shoulders.Height;
+            double fullShoulder = ShoulderDepth();
+            int anchor = window.DestinationAnchor;
+            PlaceUnderlay();
+            double gap = place.Edge switch
+            {
+                IslandEdge.Top => line.Y - work.Y, IslandEdge.Bottom => work.Y + work.Height - line.Y - line.Height,
+                IslandEdge.Left => line.X - work.X, _ => work.X + work.Width - line.X - line.Width
+            };
+            Check(Math.Abs(gap) <= .5 && (place.Vertical || Math.Abs(line.X + line.Width / 2 - work.X - work.Width / 2) > 1),
+                $"{place} must touch its work-area edge at the island's own position");
+            Prefer(prefs with { IslandHideMode = "always" }); await Rest(true);
+            Check(frame.Drawing == line && shell.RenderSize == new Size(line.Width, line.Height) && shell.CornerRadius == new CornerRadius(2.25)
+                && button.RenderSize == shell.RenderSize && button.IsEnabled && !window.Strip.IsHitTestVisible
+                && (!place.Vertical || window.Strip.RenderSize == shell.RenderSize)
+                && window.DestinationAnchor == anchor && !ScreenNative.IsWindowVisible(window.DecorationWindowHandle),
+                $"{place} must leave only the rounded line and its button");
+            var center = new Point(line.Width / 2, line.Height / 2);
+            var action = UIElementAutomationPeer.CreatePeerForElement(window).GetChildren().Single();
+            Check(action.GetAutomationControlType() == AutomationControlType.Button && action.GetName() == UiText.For(false).Text("layout.collapsed") &&
+                shell.InputHitTest(center) is DependencyObject hit && (hit == button || button.IsAncestorOf(hit)),
+                $"{place} exposes the line as the collapsed-island button to both pointer and automation");
+            var inward = place.Edge switch
+            {
+                IslandEdge.Top => new Vector(0, 10), IslandEdge.Bottom => new Vector(0, -10),
+                IslandEdge.Left => new Vector(10, 0), _ => new Vector(-10, 0)
+            };
+            ScreenNative.DwmFlush();
+            Check(At(shell.PointToScreen(center)) == new WindowInteropHelper(window).Handle &&
+                At(shell.PointToScreen(center + inward)) == new WindowInteropHelper(scene).Handle &&
+                At(shell.PointToScreen(center + (place.Vertical ? new Vector(0, 28) : new Vector(28, 0)))) == new WindowInteropHelper(scene).Handle,
+                $"{place} takes input on the line and passes it through beside both axes");
+            if (place.Edge == IslandEdge.Top || place.Edge == IslandEdge.Left && place.Y == 0)
+            {
+                foreach (bool dark in new[] { false, true })
+                {
+                    appearance.Set(appearance.Current with { Dark = dark }); await Rest(true);
+                    string edge = place.Vertical ? "left" : "top", theme = dark ? "dark" : "light";
+                    Check(Capture(window, shell, System.IO.Path.Combine(output, $"hidden-docked-{edge}-{theme}.png")) == Ink(),
+                        $"The {theme} {edge} line paints its system gray");
+                }
+            }
+            Snapshot(requests: [new("request", "codex", "task", "approval", "Synthetic request", 1)]); await Rest(false);
+            Check(window.LogicalTarget == dock && shell.CornerRadius == dockCorners, $"{place} must restore its full bar or strip for a request");
+            Snapshot(); await Rest(true);
+
+            Prefer(prefs with { IslandExpandMode = "hover" });
+            var gray = Ink();
+            var dwell = Stopwatch.StartNew();
+            clock.Stop(); Hover(true);
+            Check(Pointer(Mouse.PreviewMouseDownEvent) && Pointer(Mouse.PreviewMouseUpEvent) && !window.IsExpandedForAutomation,
+                $"{place} consumes a hover-mode click");
+            advance += .13;
+            await PresentationWait.UntilAsync(() => frame.Feedback == 1, $"Expected feedback at {place}");
+            var feedback = ExpectedLine(dock, place.Edge, true);
+            Check(frame.Drawing == feedback && shell.RenderSize == new Size(feedback.Width, feedback.Height) &&
+                shell.CornerRadius == new CornerRadius(3) && Ink().R == Math.Min(255, gray.R + 38) && !window.IsExpandedForAutomation,
+                $"{place} must brighten and grow along the dock before opening");
+            clock.Start();
+            await Task.Delay(200);
+            Check(dwell.Elapsed.TotalSeconds >= .4 || !window.IsExpandedForAutomation, $"{place} opened before the dwell deadline");
+            await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, $"Dwell must open {place}");
+            Check(dwell.Elapsed.TotalSeconds >= .4, $"{place} must wait for the 400 ms dwell");
+            window.CollapseForAutomation(); await Rest(true);
+
+            ((IInvokeProvider)action.GetPattern(PatternInterface.Invoke)).Invoke();
+            await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, $"UIA Invoke must open the line at {place}");
+            window.CollapseForAutomation(); await Rest(true);
+
+            Prefer(prefs with { IslandExpandMode = "click" });
+            using var spring = new NativeMotion(System.IO.Path.Combine(AppContext.BaseDirectory, "Engine"), line, MotionRest.Hidden, position: anchor);
+            clock.Stop();
+            button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.IsExpandedForAutomation && window.DestinationAnchor == anchor, $"One click opens {place} around its panel anchor");
+            spring.RetargetTo(window.LogicalTarget, MotionRest.Panel, 0, position: anchor);
+            var expected = spring.At(.035);
+            advance += .035;
+            await PresentationWait.UntilAsync(() => frame.HandleOpacity is > 0 and < 1, $"Expected mid-growth at {place}");
+            double Corner(double start)
+            {
+                double panel = start == 0 ? 0 : start + (27 - start) * expected.Expansion;
+                return panel + (2.25 - panel) * expected.Hidden;
+            }
+            var c = shell.CornerRadius;
+            Check(fullShoulder > 0 && Math.Abs(ShoulderDepth() - fullShoulder * (1 - expected.Hidden)) < .01,
+                $"{place} shoulders must grow with the shell");
+            Check(Near(frame.Drawing.X, expected.Bounds.X) && Near(frame.Drawing.Y, expected.Bounds.Y) &&
+                Near(frame.Drawing.Width, expected.Bounds.Width) && Near(frame.Drawing.Height, expected.Bounds.Height) &&
+                Near(frame.AnchorXVelocity, expected.AnchorXVelocity) && Near(frame.AnchorYVelocity, expected.AnchorYVelocity) &&
+                Near(c.TopLeft, Corner(dockCorners.TopLeft)) && Near(c.TopRight, Corner(dockCorners.TopRight)) &&
+                Near(c.BottomLeft, Corner(dockCorners.BottomLeft)) && Near(c.BottomRight, Corner(dockCorners.BottomRight)) &&
+                Near(fill.Opacity, expected.HandleOpacity) && Near(shell.Background.Opacity, 1 - expected.HandleOpacity),
+                $"{place} must follow the shared spring for its moving anchor, corners and material");
+            advance += 2; clock.Start(); await window.WaitForPresentationAsync();
+            window.CollapseForAutomation(); await Rest(true);
+        }
+    }
+
+    internal static MotionBounds ExpectedLine(MotionBounds bar, IslandEdge edge, bool feedback)
+    {
+        double length = feedback ? 52 : 44, thickness = feedback ? 6 : 4.5;
+        double x = bar.X + (bar.Width - length) / 2, y = bar.Y + (bar.Height - length) / 2;
+        return edge switch
+        {
+            IslandEdge.Top => new(x, bar.Y, length, thickness),
+            IslandEdge.Bottom => new(x, bar.Y + bar.Height - thickness, length, thickness),
+            IslandEdge.Left => new(bar.X, y, thickness, length),
+            IslandEdge.Right => new(bar.X + bar.Width - thickness, y, thickness, length),
+            _ => throw new ArgumentOutOfRangeException(nameof(edge))
+        };
     }
 
     private static Color Capture(IslandWindow window, Border shell, string path)
