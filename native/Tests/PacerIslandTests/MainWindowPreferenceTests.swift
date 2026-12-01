@@ -12,25 +12,96 @@ final class MainWindowPreferenceTests: XCTestCase {
     func testStoredPagesFromTheSettingsWindowOpenWhereTheirContentMoved() throws {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
-        XCTAssertEqual(SettingsPane.load(from: defaults), .overview, "A first open lands on Overview")
+        XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview, "A first open lands on Overview")
         let moved: [String: SettingsPane] = ["connections": .remote, "reminders": .notifications,
-                                             "whatsNew": .about, "help": .about]
+                                             "whatsNew": .about, "help": .about, "showExpand": .collapseExpand,
+                                             "appearance.position": .position]
         for (stored, pane) in moved {
             defaults.set(stored, forKey: SettingsPane.defaultsKey)
-            XCTAssertEqual(SettingsPane.load(from: defaults), pane, stored)
+            XCTAssertEqual(SettingsSelection(from: defaults).pane, pane, stored)
         }
         let workBuddy = try XCTUnwrap(AgentProvider(rawValue: "workbuddy"))
         let services = HarnessRegistry.legacyIDs + [workBuddy]
         let pages = SettingsPane.pages(services: services)
         for pane in pages {
             defaults.set(pane.rawValue, forKey: SettingsPane.defaultsKey)
-            XCTAssertEqual(SettingsPane.load(from: defaults), pane, "Current pages reopen as saved")
+            XCTAssertEqual(SettingsSelection(from: defaults).pane, pane, "Current pages reopen as saved")
         }
         defaults.set("removed", forKey: SettingsPane.defaultsKey)
-        XCTAssertEqual(SettingsPane.load(from: defaults), .overview)
+        XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview)
         XCTAssertEqual(SettingsPane.groups(services: services)[1], [.codex, .claude, .deepseek, SettingsPane(provider: workBuddy), .modules, .collaboration, .remote])
         XCTAssertFalse(SettingsPane.pages(services: HarnessRegistry.legacyIDs).contains(SettingsPane(provider: workBuddy)),
                        "A module the library keeps folded is not in the sidebar")
+    }
+
+    func testLayoutTabSurvivesNavigationRelaunchAndOldPaneIDs() {
+        let (defaults, name) = defaults()
+        defer { removeTestDefaults(name) }
+        defaults.set("layout", forKey: SettingsPane.defaultsKey)
+        defaults.set("unknown", forKey: SettingsLayoutTab.defaultsKey)
+        XCTAssertEqual(SettingsSelection(from: defaults).layoutTab, .collapsedBar)
+
+        for tab in SettingsLayoutTab.allCases {
+            let other: SettingsLayoutTab = tab == .collapsedBar ? .expandedPanel : .collapsedBar
+            defaults.set(other.rawValue, forKey: SettingsLayoutTab.defaultsKey)
+            defaults.set(tab.rawValue, forKey: SettingsPane.defaultsKey)
+            var selection = SettingsSelection(from: defaults)
+            XCTAssertEqual(selection.pane, .layout)
+            XCTAssertEqual(selection.layoutTab, tab, "A legacy pane ID explicitly chooses its editor")
+
+            selection.open(.page(.general))
+            selection.save(to: defaults)
+            selection = SettingsSelection(from: defaults)
+            selection.open(.page(.layout))
+            XCTAssertEqual(selection.layoutTab, tab, "The sidebar remembers the editor even after leaving Layout")
+            selection.open(.editor(other))
+            selection.save(to: defaults)
+            XCTAssertEqual(defaults.string(forKey: SettingsPane.defaultsKey), "layout")
+            XCTAssertEqual(SettingsSelection(from: defaults), selection)
+            XCTAssertEqual(selection.layoutTab, other)
+        }
+    }
+
+    func testSettingsPaneLaunchOverridesTakePriorityOverSavedSelection() {
+        let (defaults, name) = defaults()
+        defer { removeTestDefaults(name) }
+        defaults.set("general", forKey: SettingsPane.defaultsKey)
+        defaults.set("expandedPanel", forKey: SettingsLayoutTab.defaultsKey)
+        let routes: [(String, SettingsPane, SettingsLayoutTab)] = [
+            ("collapsedBar", .layout, .collapsedBar), ("expandedPanel", .layout, .expandedPanel),
+            ("showExpand", .collapseExpand, .expandedPanel), ("collapseExpand", .collapseExpand, .expandedPanel),
+            ("position", .position, .expandedPanel), ("layout", .layout, .expandedPanel)
+        ]
+        // The argument domain is shared by every suite in this process.
+        let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+        for (value, pane, tab) in routes {
+            var override = arguments
+            override[SettingsPane.defaultsKey] = value
+            defaults.setVolatileDomain(override, forName: UserDefaults.argumentDomain)
+            let selection = SettingsSelection(from: defaults)
+            XCTAssertEqual(selection.pane, pane, value)
+            XCTAssertEqual(selection.layoutTab, tab, value)
+        }
+    }
+
+    func testPreferenceSearchOpensThePaneAndEditorForEachRow() {
+        let routes: [(SettingsDestination, [String])] = [
+            (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
+            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "settings.main_display"]),
+            (.page(.collapseExpand), CollapseExpandRow.allCases.map(\.rawValue) + ["main.panel.expand.click"]),
+            (.page(.layout), ["layout.arrangement"]),
+            (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.option.ring_layout",
+                                     "layout.ring_outer", "common.restore_defaults"]),
+            (.editor(.expandedPanel), ["settings.pane.expanded_panel", "main.panel.context_level", "main.panel.row_style",
+                                      "panel.block.actions", "main.panel.restore"]),
+            (.page(.notifications), ["main.notify.reset_lead"]), (.page(.general), ["settings.open_at_login"])
+        ]
+        for (destination, keys) in routes {
+            for key in keys {
+                XCTAssertEqual(SettingsDestination.matches(L10n.text(key), services: []).first, destination, key)
+            }
+        }
     }
 
     func testAboutKeepsTheHelpTabForAnOldHelpPage() {
@@ -44,14 +115,16 @@ final class MainWindowPreferenceTests: XCTestCase {
     }
 
     func testHighlightLinksOpenThePageTheyIntroduce() {
-        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.control?.settingsPane.map { (item.titleKey, $0) } }
+        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsDestination.map { (item.titleKey, $0) } }
         XCTAssertEqual(links.map(\.0), ["whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
                                         "whats_new.return_top_center", "whats_new.module_library",
-                                        "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look"])
-        XCTAssertEqual(links.map(\.1), [.expandedPanel, .modules, .expandedPanel, .collaboration, .expandedPanel, .modules, .expandedPanel, .collapsedBar, .appearance],
-                       "4.9.0 opens Expanded Panel for context usage; 4.8.0 opens the Module Library for Antigravity and Expanded Panel for click to open; 4.7.0 opens Collaboration, where its guide waits")
+                                        "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look",
+                                        "whats_new.free_move", "whats_new.screen_position"])
+        XCTAssertEqual(links.map(\.1), [.editor(.expandedPanel), .page(.modules), .page(.collapseExpand), .page(.collaboration),
+                                       .editor(.expandedPanel), .page(.modules), .editor(.expandedPanel), .editor(.collapsedBar),
+                                       .page(.appearance), .page(.position), .page(.position)])
         for control: WhatsNew.Item.Control in [.openAtLogin, .showEmbeddedSessions, .showAppButtons] {
-            XCTAssertNil(control.settingsPane, "A switch stays in place")
+            XCTAssertNil(control.settingsDestination, "A switch stays in place")
         }
     }
 

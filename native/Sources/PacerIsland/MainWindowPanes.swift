@@ -422,8 +422,8 @@ struct SettingsNotificationsPane: View {
     let openDeepSeek: () -> Void
     /// Each credits module's reminder choices.
     var credits: (AgentProvider) -> Binding<HarnessCreditsSettings> = { _ in .constant(.default) }
-    /// Keep Ended Tasks moved to the task list's settings.
-    let openTaskList: () -> Void
+    /// Opens the preference that controls how long ended tasks stay.
+    let openCollapseExpand: () -> Void
     private static let column: CGFloat = 76
 
     private enum Cell {
@@ -497,8 +497,8 @@ struct SettingsNotificationsPane: View {
             }
         }
         MainCard {
-            CardRow(title: L10n.text("main.notifications.retention_moved")) {
-                Button(L10n.text("main.panel.open"), action: openTaskList).buttonStyle(.main)
+            CardRow(title: L10n.text("reminders.retention")) {
+                Button(SettingsPane.collapseExpand.title, action: openCollapseExpand).buttonStyle(.main)
             }
         }
     }
@@ -630,7 +630,7 @@ struct SettingsAboutPane: View {
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
     let onShowWelcome: () -> Void
     /// Turns the window to the page a highlight introduces.
-    let openPane: (SettingsPane) -> Void
+    let openPane: (SettingsDestination) -> Void
     @State private var tab = AboutTab.load()
 
     var body: some View {

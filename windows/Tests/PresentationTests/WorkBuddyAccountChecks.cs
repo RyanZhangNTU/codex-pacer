@@ -246,7 +246,7 @@ internal static class WorkBuddyAccountChecks
             await CheckTaskReading();
             await CheckSwitchAndSleep();
 
-            await settings.NavigateAsync("expandedPanel");
+            await settings.NavigateAsync("layout", "expandedPanel");
             await PresentationWait.UntilAsync(() => Find<Button>(settings, "panel.block.workbuddy.toggle")?.Tag as string == "added",
                 "The panel editor should list the active account credits block");
             Invoke(Require<Button>(settings, "panel.block.workbuddy"));

@@ -41,6 +41,7 @@ final class IslandModel: ObservableObject {
                 latestFirstOutputLatency = activityState.latestFirstOutput?.seconds
             }
             scheduleRateExpiry()
+            updateCollapsedVisibility()
         }
     }
     var compactPresentationCache: [Bool: (layout: CompactIslandLayout, request: CompactBarPresentation.Request, output: CompactBarPresentation.Output)] = [:]
@@ -1377,13 +1378,66 @@ final class IslandModel: ObservableObject {
     @Published var expanded = false
     @Published var pinned = false
     @Published var expandMode: IslandExpandMode {
-        didSet { defaults.set(expandMode.rawValue, forKey: IslandExpandMode.defaultsKey) }
+        didSet {
+            if !expanded {
+                let hadFeedback = hiddenHoverFeedback
+                cancelHover()
+                if hadFeedback { onLayoutChange?() }
+            }
+            defaults.set(expandMode.rawValue, forKey: IslandExpandMode.defaultsKey)
+        }
+    }
+    @Published var islandHideMode: IslandHideMode {
+        didSet {
+            defaults.set(islandHideMode.rawValue, forKey: IslandHideMode.defaultsKey)
+            updateCollapsedVisibility()
+        }
+    }
+    @Published var islandAlertPopups: Bool {
+        didSet {
+            defaults.set(islandAlertPopups, forKey: "islandAlertPopups")
+            if !islandAlertPopups { dismissAlert() }
+        }
+    }
+    @Published var alert: IslandAlert?
+    @Published var alertTaskID: String?
+    var alertHasLanded = false
+    var alertDeadline: DispatchWorkItem?
+    var scheduleAlertWork: (TimeInterval, DispatchWorkItem) -> Void = { seconds, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+    private(set) var islandPointerInside = false
+    var onAlertAnnouncement: ((String) -> Void)?
+    var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
+    private var hidesWhenAttached = false
+    private(set) var hiddenHoverFeedback = false
+    var showsHiddenIsland: Bool { alert == nil && hidesWhenAttached && isAttached && !expanded && !pinned && !islandMoving }
+
+    /// Read the same task families and retained endings as the task list.
+    /// Its existing retention deadline also delivers an update on expiry.
+    private func updateCollapsedVisibility() {
+        let hidden: Bool
+        if islandHideMode == .never || !attentionRequests.isEmpty || activities.contains(where: { $0.phase == .waitingForInput }) {
+            hidden = false
+        } else {
+            hidden = islandHideMode == .always || !taskGroups.contains { $0.isRunning || completionInbox.isUnread($0.primary) }
+        }
+        guard hidden != hidesWhenAttached else { return }
+        hidesWhenAttached = hidden
+        if isAttached && !expanded && !pinned {
+            // A task can reveal the bar under a resting pointer. Keep its
+            // pending open deadline, even though the handle no longer glows.
+            hiddenHoverFeedback = false
+            onLayoutChange?()
+        }
     }
     /// The reference time for each pass. Setting it alone does not redraw: changed
     /// values publish themselves; the clock and expiry wake-ups call `redrawClock()`.
     var now = Date()
     @Published var settingsRevision = 0
-    @Published var isAttached = false
+    @Published var isAttached = false {
+        didSet { if !isAttached && !expanded { cancelHover() } }
+    }
     /// Attached to a real hardware notch, where the collapsed bar is pure black.
     @Published var atHardwareNotch = false
     /// The island's tone: light under Light Liquid Glass, except while the
@@ -1418,11 +1472,17 @@ final class IslandModel: ObservableObject {
     var onBeginMove: ((CGPoint) -> Void)?
     var onEndMoveGesture: (() -> Void)?
     /// The notch island and an island behind an update prompt stay put.
-    var canMoveIsland: Bool { !isAttached && !interactionSuspended }
+    var canMoveIsland: Bool { !isAttached && !interactionSuspended && (alert == nil || islandMoving) }
     func setIslandMoving(_ moving: Bool) {
         guard moving != islandMoving else { return }
         islandMoving = moving
-        if moving { closeWork?.cancel() } else { moveEndedAt = Date() }
+        if moving { cancelHover() } else {
+            moveEndedAt = Date()
+            if let alert {
+                onAlertAnnouncement?(alert.announcement(camera: screenNotchSize.height > 0))
+                if islandPointerInside { trackAlertPointer(true) }
+            }
+        }
     }
     func islandPlacementSaved() { placementRevision += 1 }
     /// Return to Top Center has somewhere to leave: a dragged place, or a
@@ -1500,18 +1560,16 @@ final class IslandModel: ObservableObject {
         return isAttached || dockedEdge == .top || dockedEdge == .bottom ? min(CGFloat(barMetrics.radius), baseHeaderHeight) : half
     }
     var onStatusChange: (() -> Void)?
-    var onSettings: (() -> Void)?
+    var onSettings: ((SettingsDestination?) -> Void)?
     /// Opens Settings on a module's own page, where its sign-in and locations live.
     func openSettings(for provider: AgentProvider) {
-        UserDefaults.standard.set(SettingsPane(provider: provider).rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(SettingsPane(provider: provider)))
     }
     /// The panel's reset capsule asks History to open on Codex with the deadlines showing.
     private(set) var opensResetExpiries = false
     func openResetExpiries() {
         opensResetExpiries = true
-        UserDefaults.standard.set(SettingsPane.history.rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(.history))
     }
     /// History takes the request once, when it appears.
     func takeResetExpiryRequest() -> Bool { defer { opensResetExpiries = false }; return opensResetExpiries }
@@ -1949,7 +2007,7 @@ final class IslandModel: ObservableObject {
     private var clock: Timer?
     private var refreshTask: Task<Void, Never>? { ownedWork.task(.init(.quota, provider: .codex)) }
     private var localTask: Task<Void, Never>? { ownedWork.task(.init(.activity, provider: .codex)) }
-    private var closeWork: DispatchWorkItem?
+    private var hoverWork: DispatchWorkItem?
     private var rateExpiryWork: DispatchWorkItem?
     private var rateExpiryAt: Date?
     private var codexRunningExpiry: Date?
@@ -1989,7 +2047,7 @@ final class IslandModel: ObservableObject {
         let path = configured.isEmpty ? (ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex") : configured
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
     }
-    var displayMode: IslandDisplayMode { .load() }
+    var displayMode: IslandDisplayMode { .load(from: defaults) }
     var islandPosition: IslandPosition { .load(from: defaults) }
     var activityRefreshPolicy: ActivityRefreshPolicy { visiblyExpanded ? .expanded : .collapsed }
     /// Why an open panel cannot be seen. It then refreshes at the collapsed cadence.
@@ -2177,6 +2235,8 @@ final class IslandModel: ObservableObject {
         self.antigravityAppSettings = antigravityAppSettings
         sshMonitoring = SSHHostMonitoring(defaults: defaults)
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
+        islandHideMode = .load(from: defaults)
+        islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
         self.durableMonitor = durableMonitor
         self.compactLayout = .load(from: defaults)
         self.savedPanelLayout = .load(from: defaults)
@@ -2221,14 +2281,18 @@ final class IslandModel: ObservableObject {
         bindCompletionSources(.claude)
         bindCompletionSources(.deepseek)
         // Demo opens pinned so its content is visible; --demo-collapsed keeps the bar.
-        expanded = (demo && demoArguments?.contains("--demo-collapsed") != true) || initiallyExpanded
+        expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
         pinned = expanded
         if demo { makeDemo() }
+        updateCollapsedVisibility()
     }
 
     func start() {
         let plan = lifecycle.start()
         guard !plan.actions.isEmpty else { return }
+        if demo, let sample = DemoAlert(arguments: demoArguments) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.popDemoAlert(sample) }
+        }
         syncCodexProgressSwitch()
         syncCodexHooks()
         syncDeepSeekProgressSwitch()
@@ -2274,6 +2338,7 @@ final class IslandModel: ObservableObject {
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
+        dismissAlert()
         harnessAccounts.values.forEach { $0.suspend() }
         performLifecycle(plan)
         navigation.cancel(); clearNavigationError()
@@ -2299,8 +2364,14 @@ final class IslandModel: ObservableObject {
     func redrawClock(_ date: Date = Date()) { now = date; objectWillChange.send() }
     func setExpanded(_ value: Bool) {
         guard !value || !interactionSuspended else { return }
-        closeWork?.cancel()
-        guard expanded != value else { return }
+        let hadFeedback = hiddenHoverFeedback || alert != nil
+        dismissAlert(layout: false)
+        if !value, alertTaskID != nil { alertTaskID = nil }
+        cancelHover()
+        guard expanded != value else {
+            if hadFeedback { onLayoutChange?() }
+            return
+        }
         expanded = value
         applyRefreshCadence()
         if value, !demo, !sleeping, !stopped { refreshActivity(metricsOnly: true) }
@@ -2308,17 +2379,38 @@ final class IslandModel: ObservableObject {
         if value && Date().timeIntervalSince(codexQuotaState?.lastAttempt ?? .distantPast) > 30 { refreshOtherQuotas() }
         if value { refreshDesktopApplications(force: false) }
     }
+    func cancelHover() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        hiddenHoverFeedback = false
+    }
+
     func hover(_ entered: Bool) {
+        let changed = islandPointerInside != entered
+        islandPointerInside = entered
         guard !interactionSuspended, !islandMoving else { return }
-        closeWork?.cancel()
+        if alert != nil {
+            if changed { trackAlertPointer(entered) }
+            return
+        }
+        hoverWork?.cancel()
+        let work: DispatchWorkItem
         if entered {
-            if expandMode == .hover { setExpanded(true) }
+            guard expandMode == .hover, !expanded else { return }
+            guard showsHiddenIsland else { setExpanded(true); return }
+            hiddenHoverFeedback = true
+            onLayoutChange?()
+            work = DispatchWorkItem { [weak self] in self?.setExpanded(true) }
+        } else {
+            if hiddenHoverFeedback {
+                hiddenHoverFeedback = false
+                onLayoutChange?()
+            }
+            guard expanded, !pinned else { return }
+            work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
         }
-        else if !pinned {
-            let work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
-            closeWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
-        }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
     func togglePin() {
         guard !interactionSuspended else { return }
@@ -2354,6 +2446,7 @@ final class IslandModel: ObservableObject {
                 scope: self.navigationScope(for: activity), now: self.navigationClock(), errorDuration: self.navigationErrorDuration, requests: self.pendingInputRequests), result.accepted else { return }
             self.completionInbox = inbox
             if !result.removed.isEmpty { self.activities = values }
+            self.refreshAlertSummary()
             if result.failure != nil { self.publishNavigationFailure() }
             self.onLayoutChange?(); self.onStatusChange?()
         }
@@ -2969,14 +3062,20 @@ final class IslandModel: ObservableObject {
     static func sameVisibleStreamState(_ lhs: [String: RuntimeStreamStatus], _ rhs: [String: RuntimeStreamStatus]) -> Bool {
         lhs.count == rhs.count && lhs.allSatisfy { key, value in rhs[key].map(value.sameState(as:)) == true }
     }
-    func applyActivityUpdate(_ update: ActivityApplicationUpdate) {
-        if activities != update.activities { activities = update.activities }
+    func applyActivityUpdate(_ update: ActivityApplicationUpdate, popups: Bool = true) {
+        // A waiting phase and an explicit request can replace each other in
+        // one snapshot. Lay out once both parts of its attention state agree.
         if attentionRequests != update.requests { attentionRequests = update.requests }
+        if activities != update.activities { activities = update.activities }
+        else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
+        if popups { presentTaskAlerts(update.notices) }
+        refreshAlertSummary()
     }
     func observeAttentionRequests(_ requests: [PendingAttentionRequest]) {
         let notices = activityState.observeAttentionRequests(requests, visibility: activityVisibility)
-        applyActivityUpdate(activityState.update()); present(notices)
+        applyActivityUpdate(activityState.update(notices: notices))
+        present(notices)
     }
     private var claudePublicationRevision: UInt64 = 0
     private var codexDelegationLedger = ClaudeCodexDelegation.Ledger()
@@ -3299,7 +3398,7 @@ final class IslandModel: ObservableObject {
         guard plan.actions.contains(.stopSources) else { return }
         harnessAccounts.values.forEach { $0.stop() }
         desktopApplicationScan?.cancel()
-        clock?.invalidate(); closeWork?.cancel()
+        dismissAlert(); clock?.invalidate(); cancelHover()
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
         performLifecycle(plan)
@@ -3443,8 +3542,7 @@ final class IslandModel: ObservableObject {
             }
         }
     }
-    /// The collapsed bar already shows each of these states while it lasts, so
-    /// a moment only leaves the island as a system notification, when chosen.
+    /// System delivery has its own preferences and permission checks.
     func present(_ notices: [IslandNotice]) {
         guard !demo else { return }
         for notice in notices { notifications.deliver(notice) }
@@ -3463,10 +3561,46 @@ final class IslandModel: ObservableObject {
         setDemoStage(demoArguments?.contains("--demo-cloud") == true ? .tool : .thinking)
         if demoArguments?.contains("--demo-completion") == true { setDemoStage(.completed) }
     }
+    private func popDemoAlert(_ sample: DemoAlert) {
+        guard demo, !sleeping, !stopped else { return }
+        redrawClock(demoClock())
+        let tasks = DemoScenario.alertTasks(at: now)
+        var policy = AttentionPolicy()
+        _ = policy.activityNotices(tasks, at: now)
+        var notices: [IslandNotice] = []
+        var ended: [SessionActivity] = []
+        let affected = sample == .many ? tasks : Array(tasks.prefix(1))
+        for (index, var task) in affected.enumerated() {
+            guard let thread = task.threadID, let turn = task.turnID else { continue }
+            if sample == .approval {
+                let request = PendingAttentionRequest(id: "demo-alert", threadID: thread, sourceHostID: task.sourceHostID,
+                    sourceName: nil, kind: .approval, detectedAt: now)
+                demoRequests.append(request)
+                notices += policy.requestNotices([request])
+            } else {
+                task.applyRuntime(["method": "turn/completed", "threadId": thread, "turnId": turn,
+                    "status": sample == .interrupted ? "interrupted" : "completed",
+                    "at": now.addingTimeInterval(Double(index + 1 - affected.count)).timeIntervalSince1970])
+                ended.append(task)
+            }
+            demoActivities.removeAll { $0.id == task.id }
+            demoActivities.append(task)
+        }
+        if sample == .many, screenNotchSize.height > 0 {
+            let waiting = PendingAttentionRequest(id: "demo-alert-other", threadID: "00000000-0000-4000-8000-000000000010",
+                sourceHostID: nil, sourceName: L10n.text("attention.approval"), kind: .approval, detectedAt: now)
+            demoRequests.append(waiting)
+        }
+        completionInbox.observe(demoActivities, at: now, retention: completedRetention)
+        applyDemoSnapshot()
+        notices += policy.activityNotices(ended, at: now)
+        presentTaskAlerts(notices)
+    }
+
     private func applyDemoSnapshot() {
         activityState.demoActivities = demoActivities.filter { !sshMonitoring.offIDs.contains($0.sourceHostID ?? "") }
         let update = activityState.applyDemoSnapshot(enabled: Set(enabledProviders), at: now, visibility: activityVisibility)
-        applyActivityUpdate(update); present(update.notices)
+        applyActivityUpdate(update, popups: false); present(update.notices)
     }
     func applyDemoAntigravityProgress(_ snapshot: HarnessActivity, setup: LocalHarnessProgressSetup.State) {
         guard demo else { return }

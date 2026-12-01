@@ -8,9 +8,20 @@ private final class MotionBox {
     var latest: IslandTransition.Sample
     var transition: IslandTransition?
     var anchor: IslandGeometry.Anchor
-    init(frame: CGRect, expanded: Bool, black: Bool, anchor: IslandGeometry.Anchor) {
-        latest = .resting(at: frame, expanded: expanded, hasBlackHeader: black)
+    init(frame: CGRect, rest: IslandMotion.Rest, black: Bool, anchor: IslandGeometry.Anchor) {
+        latest = .resting(at: frame, rest: rest, hasBlackHeader: black)
         self.anchor = anchor
+    }
+}
+
+private func motionRest(_ value: Int32) -> IslandMotion.Rest? {
+    switch value {
+    case 0: .hidden
+    case 1: .hiddenHover
+    case 2: .bar
+    case 3: .alert
+    case 4: .panel
+    default: nil
     }
 }
 
@@ -27,13 +38,13 @@ private func frame(_ x: Double, _ y: Double, _ width: Double, _ height: Double) 
 }
 
 @_cdecl("pacer_motion_abi_version")
-public func pacerMotionABIVersion() -> Int32 { 1 }
+public func pacerMotionABIVersion() -> Int32 { 2 }
 
 @_cdecl("pacer_motion_create")
 public func pacerMotionCreate(_ x: Double, _ y: Double, _ width: Double, _ height: Double,
-                              _ expanded: Int32, _ blackHeader: Int32, _ position: Int32) -> UnsafeMutableRawPointer? {
-    guard let frame = frame(x, y, width, height), let anchor = anchor(position) else { return nil }
-    return Unmanaged.passRetained(MotionBox(frame: frame, expanded: expanded != 0, black: blackHeader != 0, anchor: anchor)).toOpaque()
+                              _ rest: Int32, _ blackHeader: Int32, _ position: Int32) -> UnsafeMutableRawPointer? {
+    guard let frame = frame(x, y, width, height), let anchor = anchor(position), let rest = motionRest(rest) else { return nil }
+    return Unmanaged.passRetained(MotionBox(frame: frame, rest: rest, black: blackHeader != 0, anchor: anchor)).toOpaque()
 }
 
 @_cdecl("pacer_motion_destroy")
@@ -43,36 +54,56 @@ public func pacerMotionDestroy(_ handle: UnsafeMutableRawPointer?) {
 
 @_cdecl("pacer_motion_retarget")
 public func pacerMotionRetarget(_ handle: UnsafeMutableRawPointer?, _ x: Double, _ y: Double, _ width: Double, _ height: Double,
-                                _ expanded: Int32, _ blackHeader: Int32, _ position: Int32, _ time: Double) -> Int32 {
-    guard let handle, let frame = frame(x, y, width, height), let anchor = anchor(position), time.isFinite else { return 0 }
+                                _ rest: Int32, _ blackHeader: Int32, _ position: Int32, _ reduceMotion: Int32, _ time: Double) -> Int32 {
+    guard let handle, let frame = frame(x, y, width, height), let anchor = anchor(position),
+          let rest = motionRest(rest), time.isFinite else { return 0 }
     let box = Unmanaged<MotionBox>.fromOpaque(handle).takeUnretainedValue()
     box.anchor = anchor
     // PanelController retargets from the last displayed sample, including its
     // velocity. Do the same when a hover reverses between display callbacks.
-    box.transition = IslandTransition(from: box.latest, to: frame, opening: expanded != 0,
-        hasBlackHeader: blackHeader != 0, anchor: anchor, start: time)
+    box.transition = IslandTransition(from: box.latest, to: frame, rest: rest,
+        hasBlackHeader: blackHeader != 0, anchor: anchor, start: time, reduceMotion: reduceMotion != 0)
     return 1
 }
 
-// Output: raw x/y/w/h, expansion, content, black opacity, finished,
-// width/height/anchor-x/anchor-y/expansion velocities, integral window x/y/w/h.
+// ABI 2, 50 doubles. 0..3 raw x/y/w/h, 4..7 expansion/content/black opacity/finished,
+// 8..12 width/height/anchor-x/anchor-y/expansion velocities, 13..16 integral window x/y/w/h,
+// 17..20 hidden/feedback/header/handle opacity. 21..26 hasAlert/shape/surface opacity/header blur/didLand/reduced,
+// 27..42 four values each for reveal, unit-distance offset, blur and scale (icon/title/detail/trailing).
+// 43..49 badge/mark/halo scale/halo opacity/wave/depth/glow. Absent alerts zero all of 21..49.
 @_cdecl("pacer_motion_sample")
 public func pacerMotionSample(_ handle: UnsafeMutableRawPointer?, _ time: Double,
                               _ output: UnsafeMutablePointer<Double>?, _ capacity: Int32) -> Int32 {
-    guard let handle, let output, capacity >= 17, time.isFinite else { return 0 }
+    guard let handle, let output, capacity >= 50, time.isFinite else { return 0 }
     let box = Unmanaged<MotionBox>.fromOpaque(handle).takeUnretainedValue()
     if var transition = box.transition {
         box.latest = transition.sample(at: time)
         box.transition = box.latest.finished ? nil : transition
     }
     let sample = box.latest, bounds = sample.frame
-    let window = IslandGeometry.windowFrame(bounds, anchor: box.anchor)
+    let window = sample.geometry.hidden > 0 ? bounds.integral : IslandGeometry.windowFrame(bounds, anchor: box.anchor)
     let velocity = sample.geometry.velocity
     let values: [Double] = [bounds.minX, -bounds.maxY, bounds.width, bounds.height,
         sample.expansion, sample.content, sample.blackOpacity, sample.finished ? 1.0 : 0.0,
         velocity.width, velocity.height, velocity.anchorX, -velocity.anchorY, velocity.expansion,
-        window.minX, -window.maxY, window.width, window.height]
+        window.minX, -window.maxY, window.width, window.height,
+        sample.geometry.hidden, sample.geometry.feedback, sample.header, sample.handleOpacity]
     for index in values.indices { output[index] = values[index] }
+    if let face = sample.alert {
+        let status: [Double] = [1, face.shape, face.surfaceOpacity, face.headerBlur, face.didLand ? 1 : 0, face.reduced ? 1 : 0]
+        for index in status.indices { output[21 + index] = status[index] }
+        for index in 0..<4 {
+            output[27 + index] = face.reveal(index)
+            output[31 + index] = face.offset(index, distance: 1)
+            output[35 + index] = face.blur(index)
+            output[39 + index] = face.scale(index)
+        }
+        let halo = face.halo
+        let detail = [face.badge, face.mark, halo.scale, halo.opacity, face.wave, face.depth, face.glow]
+        for index in detail.indices { output[43 + index] = detail[index] }
+    } else {
+        for index in 21..<50 { output[index] = 0 }
+    }
     return 1
 }
 

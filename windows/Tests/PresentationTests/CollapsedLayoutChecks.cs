@@ -85,7 +85,7 @@ internal static class CollapsedLayoutChecks
     internal static async Task Run(string language, bool dark, bool animations, string output)
     {
         var engine = new EngineClient();
-        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "collapsed", ShowInFullscreen = true };
+        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "layout", SettingsLayoutTab = "collapsedBar", ShowInFullscreen = true };
         int configurations = 0, saves = 0; bool reject = false;
         var session = new PreferencesSession(preferences, async value => { configurations++; await engine.SendAsync("configure", value); }, _ => { saves++; if (reject) { reject = false; return false; } return true; });
         var island = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: animations,
@@ -209,7 +209,7 @@ internal static class CollapsedLayoutChecks
             await window.NavigateAsync("appearance");
             PressKey(window, hidden, Key.Right); await Pump();
             Check(session.Current.CompactLayout == old && saves == oldSaves + 1, "Cached handles from a removed pane cannot reorder");
-            await window.NavigateAsync("collapsed"); await Pump();
+            await window.NavigateAsync("layout", "collapsedBar"); await Pump();
             string? beforeRestore = session.Current.CompactLayout;
             Invoke(Find<Button>(window, "compact.restore"));
             await Until(() => session.Current.CompactLayout != beforeRestore && Find<Button>(window, "compact.restore").IsEnabled);
@@ -238,14 +238,14 @@ internal static class CollapsedLayoutChecks
             Check(DesktopPreferences.WarningsOnBar(session.Current.CompactLayout), "Choosing a reminder restores the slot, and with it the notifications");
             Check((await NativeCompactBar.Shared.ReadAsync(session.Current, language, ["codex", "claude", "deepseek"])).EditorTrailing.First() == "warnings",
                 "Choosing one reminder must restore the slot at the start with only that kind");
-            await window.NavigateAsync("collapsed"); await Pump();
+            await window.NavigateAsync("layout", "collapsedBar"); await Pump();
             // The warnings card keeps their style and limit and links to Notifications for the kinds.
             window.SelectCompactComponent("warnings"); await Pump();
             var chooseKinds = Find<Button>(window, "compact.warnings.choose");
             await Until(() => chooseKinds.IsVisible);
             Invoke(chooseKinds);
             await Until(() => Find<RadioButton>(window, "settings.pane.notifications").IsChecked == true);
-            await window.NavigateAsync("collapsed"); await Pump();
+            await window.NavigateAsync("layout", "collapsedBar"); await Pump();
             window.SelectCompactComponent("warnings"); await Pump();
             var dot = Find<RadioButton>(window, "compact.option.warningStyle.dot"); Select(dot);
             await Until(() => CompactChoices.Parse(session.Current.CompactComponentOptions).WarningStyle == "dot");

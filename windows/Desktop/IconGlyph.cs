@@ -29,7 +29,7 @@ public sealed class IconGlyph : FrameworkElement
         drawing.PushTransform(new ScaleTransform(width / 24, height / 24));
         var pen = new Pen(ink, 1.55) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
         if (symbol.EndsWith(".circle", StringComparison.Ordinal)) drawing.DrawEllipse(null, pen, new Point(12, 12), 9.3, 9.3);
-        bool filled = symbol is "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
+        bool filled = symbol is "hand.raised.fill" or "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
         if (Paths.TryGetValue(symbol, out Geometry? path)) drawing.DrawGeometry(filled ? ink : null, filled ? null : pen, path);
         // A filled circle with the mark cut out, as the system's clear button.
         if (symbol == "xmark.circle.fill")
@@ -53,6 +53,7 @@ public sealed class IconGlyph : FrameworkElement
     {
         var paths = new Dictionary<string, string>
         {
+            ["hand.raised.fill"] = "M5.6,12.4 L7.1,14.1 L6.4,5.9 C6.2,4 8.6,3.7 8.9,5.7 L9.6,10.6 L9.4,3.7 C9.4,1.7 12,1.5 12.1,3.6 L12.4,10 L12.9,2.8 C13.1,1 15.5,1.3 15.4,3.1 L15.1,10.6 L16.3,4.8 C16.7,3.1 18.9,3.7 18.6,5.4 L17.8,12.5 L19.1,8.7 C19.7,7.2 21.8,8 21.2,9.8 L19.2,17.3 C18.4,21 16.6,22.7 13,22.7 C10.4,22.7 8.4,21.4 6.9,19.2 L3.4,14.1 C2.2,12.2 4.2,10.8 5.6,12.4 Z",
             ["sparkle"] = "M12,2 C13.1,8.8 15.2,10.9 22,12 C15.2,13.1 13.1,15.2 12,22 C10.9,15.2 8.8,13.1 2,12 C8.8,10.9 10.9,8.8 12,2 Z",
             ["star.fill"] = "M12,2.5 L14.9,8.6 L21.5,9.4 L16.6,13.9 L17.9,20.5 L12,17.2 L6.1,20.5 L7.4,13.9 L2.5,9.4 L9.1,8.6 Z",
             ["square.and.arrow.up"] = "M12,2.5 V14.5 M8,6.5 L12,2.5 L16,6.5 M8.5,10 H6 Q4.5,10 4.5,11.5 V19.5 Q4.5,21 6,21 H18 Q19.5,21 19.5,19.5 V11.5 Q19.5,10 18,10 H15.5",
@@ -115,6 +116,10 @@ public sealed class IconGlyph : FrameworkElement
             ["questionmark"] = "M8,7 C8,2 17,2 17,7 C17,10 12,10 12,14 M12,18 V18.4",
             ["heart"] = "M12,21 C7,17 2,13 2,8 C2,2 9,1 12,6 C15,1 22,2 22,8 C22,13 17,17 12,21 Z",
             ["paintpalette"] = "M21,12 C23,4 15,1 9,3 C2,5 0,12 5,18 C8,22 13,23 15,20 C17,17 10,15 15,13 C17,12 20,15 21,12 Z M8,7 V7.5 M13,6 V6.5 M17,8 V8.5 M5,12 V12.5",
+            ["macwindow.and.cursorarrow"] = "M11,18 H4 Q2,18 2,16 V5 Q2,3 4,3 H19 Q21,3 21,5 V11 M2,7 H21 M13,10 L22,15 L18,16 L20,20 L17.5,21 L15.5,17 L13,20 Z",
+            ["menubar.arrow.down.rectangle"] = "M4,3 H20 Q22,3 22,5 V18.5 Q22,21 20,21 H4 Q2,21 2,19 V5 Q2,3 4,3 Z M2,7 H22 M12,10 V17 M8.5,13.5 L12,17 L15.5,13.5",
+            ["rectangle.split.1x2"] = "M5,3.5 H19 Q21,3.5 21,5.5 V18.5 Q21,20.5 19,20.5 H5 Q3,20.5 3,18.5 V5.5 Q3,3.5 5,3.5 Z M3,12 H21",
+            ["rectangle.tophalf.inset.filled"] = "M4,4 H20 Q22,4 22,6 V18 Q22,20 20,20 H4 Q2,20 2,18 V6 Q2,4 4,4 Z M5.5,7.5 H18.5 V12 H5.5 Z M6,9.7 H18",
             ["rectangle.topthird.inset.filled"] = "M4,4 H20 Q22,4 22,6 V18 Q22,20 20,20 H4 Q2,20 2,18 V6 Q2,4 4,4 Z M5,8 H19 M5,10.5 H19",
             ["bell.badge"] = "M5,16 H19 L17,12 V9 C17,2 7,2 7,9 V12 Z M9,19 Q12,23 15,19 M17,3 L20,6 M20,3 L17,6",
             ["point.3.connected.trianglepath.dotted"] = "M7,8 L11,15 M17,8 L13,15 M8,6 H16 M7,6 A2,2 0 1 1 3,6 A2,2 0 1 1 7,6 Z M21,6 A2,2 0 1 1 17,6 A2,2 0 1 1 21,6 Z M14,18 A2,2 0 1 1 10,18 A2,2 0 1 1 14,18 Z",

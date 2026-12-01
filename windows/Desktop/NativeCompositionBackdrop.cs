@@ -13,6 +13,10 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
     internal const int DeviceRemovedMessage = 0x85A1;
     private static readonly Dictionary<string, IntPtr> Libraries = new(StringComparer.OrdinalIgnoreCase);
     private readonly Update update;
+    private readonly SetOpacity setOpacity;
+    private readonly SetOpacity? setAlertShape;
+    private double? alertShape;
+    private double opacity = 1;
     private readonly NativeHide hide;
     private readonly Black black;
     private readonly Destroy destroy;
@@ -29,6 +33,9 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
         T Export<T>(string name) where T : Delegate => Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
         if (Export<Version>("pacer_surface_abi_version")() != 1) throw new InvalidDataException("Composition surface ABI mismatch.");
         update = Export<Update>("pacer_surface_update"); hide = Export<NativeHide>("pacer_surface_hide");
+        setOpacity = Export<SetOpacity>("pacer_surface_opacity");
+        if (NativeLibrary.TryGetExport(library, "pacer_surface_alert_shape", out var shape))
+            setAlertShape = Marshal.GetDelegateForFunctionPointer<SetOpacity>(shape);
         destroy = Export<Destroy>("pacer_surface_destroy"); testLoss = Export<TestLoss>("pacer_surface_test_loss");
         black = Export<Black>("pacer_surface_black");
         var hwnd = new WindowInteropHelper(content).Handle;
@@ -58,7 +65,7 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
         }
         return library;
     }
-    internal static BackdropFrame Frame(Window content, FrameworkElement shell, Geometry clip)
+    internal static BackdropFrame Frame(Window content, FrameworkElement shell, Geometry clip, double opacity = 1)
     {
         if (!GetWindowRect(new WindowInteropHelper(content).Handle, out var bounds)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         var origin = shell.PointToScreen(new Point()); var dpi = VisualTreeHelper.GetDpi(content);
@@ -73,14 +80,17 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
             else if (segment is LineSegment line) PointValue(line.Point);
             else throw new InvalidOperationException("The flattened surface has a curved segment.");
         }
-        return new(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, dpi.DpiScaleX, polygon.ToArray(), content.IsVisible);
+        return new(bounds.Left, bounds.Top, bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, dpi.DpiScaleX, polygon.ToArray(), content.IsVisible, opacity);
     }
     internal void Apply(FrameworkElement shell, Geometry clip) => Apply(Frame(content, shell, clip));
     public void Apply(BackdropFrame frame)
     {
         content.Dispatcher.VerifyAccess(); ObjectDisposedException.ThrowIf(handle == IntPtr.Zero, this);
+        if (alertShape != frame.AlertShape && setAlertShape != null)
+        { CheckResult(setAlertShape(handle, frame.AlertShape ?? -1)); alertShape = frame.AlertShape; }
+        if (opacity != frame.Opacity) { CheckResult(setOpacity(handle, frame.Opacity)); opacity = frame.Opacity; }
         CheckResult(update(handle, frame.X, frame.Y, frame.Width, frame.Height,
-            frame.Polygon, frame.Polygon.Length / 2, frame.Scale, frame.Visible ? 1 : 0));
+            frame.Polygon, frame.Polygon.Length / 2, frame.Scale, frame.Visible && opacity > 0 ? 1 : 0));
     }
     private static void CheckResult(int result) { if (result < 0) throw new COMException("The composition surface is unavailable.", result); }
     public void MakeBlack() { content.Dispatcher.VerifyAccess(); if (handle != IntPtr.Zero) CheckResult(black(handle)); }
@@ -100,6 +110,7 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
     [StructLayout(LayoutKind.Sequential)] private struct Rect { internal int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr hwnd, out Rect value);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Tone(IntPtr handle, int light);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int SetOpacity(IntPtr handle, double opacity);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Version();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Create(IntPtr content, uint message, out IntPtr handle);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr GetWindow(IntPtr handle);

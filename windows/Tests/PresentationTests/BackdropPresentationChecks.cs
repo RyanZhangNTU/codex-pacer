@@ -69,7 +69,7 @@ internal static class BackdropPresentationChecks
         internal void Set(BackdropSystemState value) { Current = value; Changed?.Invoke(); }
         public void Dispose() => Disposed = true;
     }
-    private sealed class Surface : ICompositionBackdrop
+    internal sealed class Surface : ICompositionBackdrop
     {
         public IntPtr WindowHandle => IntPtr.Zero;
         public event Action? DeviceRemoved { add { } remove { } }

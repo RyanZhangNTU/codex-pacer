@@ -7,7 +7,7 @@ struct SettingsWhatsNewPane: View {
     private static let releaseNotes = URL(string: "https://github.com/RyanZhangNTU/codex-pacer/releases")!
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
     /// Turns the window to the page a highlight introduces.
-    let openPane: (SettingsPane) -> Void
+    let openPane: (SettingsDestination) -> Void
     @State private var expanded: Set<String> = []
 
     var body: some View {
@@ -33,7 +33,7 @@ private struct LatestRelease: View {
     let release: WhatsNew.Release
     let notes: URL
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
-    let openPane: (SettingsPane) -> Void
+    let openPane: (SettingsDestination) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -63,7 +63,7 @@ private struct LatestRelease: View {
 private struct EarlierRelease: View {
     let release: WhatsNew.Release
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
-    let openPane: (SettingsPane) -> Void
+    let openPane: (SettingsDestination) -> Void
     @Binding var isExpanded: Bool
 
     var body: some View {

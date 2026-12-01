@@ -401,13 +401,30 @@ struct EngineNotice: Codable, Equatable {
     let kind: String
     let title: String
     let detail: String
+    /// Only top-level tasks can open an island alert. A request can supply its own row.
+    let taskRowId: String?
+    let turnTime: String?
+    let alertDate: Double?
+    let requestID: String?
     let category: String?
     let body: String?
     let privateBody: String?
     var actions: [Action]?
     var defaultAction: Action? = nil
-    init(_ value: IslandNotice, hideProjects: Bool) {
+    init(_ value: IslandNotice, hideProjects: Bool, activities: [SessionActivity] = [], requests: [PendingAttentionRequest] = []) {
         id = value.id; kind = value.kind.rawValue; title = value.title
+        let request = value.taskRequestID.flatMap { id in requests.first { $0.id == id } }
+        let rowID = value.taskRequestID == nil ? value.taskActivityID : request?.activity.id
+        let activity = rowID.flatMap { id in activities.first { $0.id == id } } ?? request?.activity
+        if value.kind != .lowQuota, let activity, activity.parentThreadID == nil,
+           !activity.isCodexDelegation, !activity.isInternalReview {
+            taskRowId = activity.id
+            requestID = request?.id
+            alertDate = (request?.detectedAt ?? activity.phaseChangedAt)?.timeIntervalSince1970
+            if value.kind == .completed, !activity.turnFailed, let end = activity.phaseChangedAt {
+                turnTime = ActivityTaskRowPresentation.turnTimeText(activity, phase: .completed, now: end, includingSeconds: true)
+            } else { turnTime = nil }
+        } else { taskRowId = nil; requestID = nil; alertDate = nil; turnTime = nil }
         detail = hideProjects && value.kind != .lowQuota ? L10n.text("activity.local_task") : value.detail
         category = value.category
         let hidden = value.kind != .lowQuota ? L10n.text("activity.hidden_local_name") : value.detail
@@ -560,7 +577,7 @@ struct EngineSnapshot: Codable, Equatable {
         self.demo = demo; capturedAt = now.timeIntervalSince1970
         tasks = activities.sorted { $0.id < $1.id }.map { EngineTask($0, unread: inbox.isUnread($0), hideProjects: hideProjects, at: now) }
         self.requests = requests.map(EngineRequest.init); self.sources = sources; self.quota = quota
-        self.notices = notificationProjections ?? notices.map { EngineNotice($0, hideProjects: hideProjects) }
+        self.notices = notificationProjections ?? notices.map { EngineNotice($0, hideProjects: hideProjects, activities: activities, requests: requests) }
         let overview = taskPresentation?.overview ?? ActivityOverview(activities: activities, at: now)
         runningCount = overview.running.count; waitingCount = overview.waiting.count
         totalTokensPerSecond = overview.displayedRate; rateIsFresh = overview.rateIsFresh

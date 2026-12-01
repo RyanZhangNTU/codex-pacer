@@ -149,7 +149,9 @@ extension IslandModel {
 
     /// What the expanded panel draws, top to bottom.
     var panelSections: [ExpandedPanelPresentation.Section] {
-        ExpandedPanelPresentation.sections(layout: panelLayout, providers: Set(enabledProviders), options: panelOptions,
+        var layout = panelLayout
+        if alertTaskID != nil, !layout.blocks.contains(.tasks) { layout.blocks.insert(.tasks, at: 0) }
+        return ExpandedPanelPresentation.sections(layout: layout, providers: Set(enabledProviders), options: panelOptions,
             budgetDial: deepseekShowsBudgetDial)
     }
 

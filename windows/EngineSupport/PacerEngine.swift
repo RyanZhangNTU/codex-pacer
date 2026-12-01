@@ -4,6 +4,8 @@ import PacerCore
 import CWindowsSupport
 #endif
 
+enum EngineDemoAlert: String, Sendable { case completed, interrupted, approval, many }
+
 public enum PacerEngine {
     public static func run() async {
         if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read) { return }
@@ -41,6 +43,9 @@ public enum PacerEngine {
         let demoAntigravity = CommandLine.arguments.contains("--demo-antigravity")
         let demoAntigravityGuide = CommandLine.arguments.contains("--demo-antigravity-guide")
         let demo = demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
+        let demoAlert = CommandLine.arguments.firstIndex(of: "--demo-alert").flatMap { index in
+            CommandLine.arguments.dropFirst(index + 1).first.flatMap(EngineDemoAlert.init(rawValue:))
+        }
         let readOnly = CommandLine.arguments.contains("--read-only-diagnostics")
         let quotaDiagnostics = readOnly && CommandLine.arguments.contains("--quota-diagnostics")
         defer { if quotaDiagnostics { QuotaReadDiagnostics.shared.report() } }
@@ -91,7 +96,7 @@ public enum PacerEngine {
             codexProgressPaths: .init(root: progressRoot), allowsStorageRecovery: !readOnly,
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings,
-            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
+            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
         await runtime.hello()
         let input = EngineInput()
@@ -536,6 +541,9 @@ actor EngineRuntime {
     private let allowsStorageRecovery: Bool
     /// The demo's Codex task works with three subagents, as the Mac's `--demo-subagents`.
     private let demoSubagents: Bool
+    private let demoAlert: EngineDemoAlert?
+    private var demoAlertTimer: Task<Void, Never>?
+    private var demoAlertSample: HarnessActivity?
     private let demoAntigravity: Bool
     private let demoAntigravityGuide: Bool
 
@@ -574,10 +582,11 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
-         demoSubagents: Bool = false, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
+         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
+        self.demoAlert = demo ? demoAlert : nil
         self.demoAntigravity = demo && (demoAntigravity || demoAntigravityGuide)
         self.demoAntigravityGuide = demo && demoAntigravityGuide
         self.sourceSettings = sourceSettings
@@ -1010,6 +1019,7 @@ actor EngineRuntime {
                 await refresh(discover: true)
             } else { await performLifecycle(plan) }
             startMaintenance()
+            if command.method == "initialize" { scheduleDemoAlert() }
             // The host must see the new account context before its browser
             // can answer a quota request for an organization selected here.
             await quotaMonitor?.refreshIfDue(expanded: expanded)
@@ -3277,7 +3287,9 @@ actor EngineRuntime {
                     .init(demoAntigravityGuide && stage == .thinking ? .settingUp : .configured,
                           reported: demoAntigravityGuide && stage == .completed, addedAt: demoAntigravityGuide ? date.addingTimeInterval(-120) : nil)
             }
-            demoActivity = HarnessActivity(activities: rows, requests: requests)
+            if demoAlert != nil {
+                demoActivity = demoAlertSample ?? HarnessActivity(activities: DemoScenario.alertTasks(at: date))
+            } else { demoActivity = HarnessActivity(activities: rows, requests: requests) }
             quota = Dictionary(uniqueKeysWithValues: [AgentProvider.codex, .claude].compactMap { provider in
                 DemoScenario.quota(provider, at: date).last.map { (provider, $0) }
             })
@@ -3385,7 +3397,39 @@ actor EngineRuntime {
         ownedWork.cancel(codexMetricsWork)
     }
 
-    private func projectCollected(at date: Date) {
+    private func scheduleDemoAlert() {
+        guard let demoAlert, demoAlertTimer == nil, demoAlertSample == nil else { return }
+        demoAlertTimer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+            await self?.popDemoAlert(demoAlert)
+        }
+    }
+
+    private func popDemoAlert(_ sample: EngineDemoAlert) {
+        guard active else { return }
+        let date = now(), tasks = DemoScenario.alertTasks(at: date)
+        var policy = AttentionPolicy()
+        _ = policy.activityNotices(tasks, at: date)
+        var rows = tasks
+        let affected = sample == .many ? rows.count : 1
+        var requests: [PendingAttentionRequest] = []
+        for index in rows.indices.prefix(affected) {
+            guard let thread = rows[index].threadID, let turn = rows[index].turnID else { continue }
+            if sample == .approval {
+                requests.append(.init(id: "demo-alert", threadID: thread, sourceHostID: rows[index].sourceHostID,
+                                      sourceName: nil, kind: .approval, detectedAt: date))
+            } else {
+                let end = date.addingTimeInterval(Double(index + 1 - affected))
+                rows[index].applyRuntime(["method": "turn/completed", "threadId": thread, "turnId": turn,
+                    "status": sample == .interrupted ? "interrupted" : "completed", "at": end.timeIntervalSince1970])
+            }
+        }
+        demoActivity = HarnessActivity(activities: rows, requests: requests)
+        demoAlertSample = demoActivity
+        projectCollected(at: date, demoEndings: policy.activityNotices(rows, at: date))
+    }
+
+    private func projectCollected(at date: Date, demoEndings: [IslandNotice] = []) {
         clearCodexMetricsBatch()
         var current: [SessionActivity] = []
         var status: [EngineSource] = []
@@ -3477,7 +3521,7 @@ actor EngineRuntime {
         }
         notificationActivities = current
         projectionReady = true
-        publish(notices: update.notices)
+        publish(notices: update.notices + demoEndings)
         trackActivityHosts()
     }
 
@@ -3691,7 +3735,10 @@ actor EngineRuntime {
                 navigationHosts.removeValue(forKey: operation.id)
             }
         }
-        let notificationProjections = visibleNotices.map { notificationProjection($0, requests: visibleRequests, at: date) }
+        // The panel can retain an inbox row after its source drops it. Consult observed tasks first:
+        // a request's synthetic activity has no parent or delegation metadata of its own.
+        let noticeActivities = visibleNotices.isEmpty ? [] : visibleActivities + notificationActivities + taskPresentation.rows.map(\.activity)
+        let notificationProjections = visibleNotices.map { notificationProjection($0, activities: noticeActivities, requests: visibleRequests, at: date) }
         var snapshot = EngineSnapshot(sequence: sequence + 1, demo: demo, activities: visibleActivities, requests: visibleRequests,
             sources: displayedSources, quota: displayedQuota,
             notices: visibleNotices, inbox: inbox, hideProjects: hideProjects, now: date, wallet: enabled.contains(.deepseek) ? wallet : nil,
@@ -3788,6 +3835,7 @@ actor EngineRuntime {
         await cleanupSources(quota: quotaMonitor, claude: claudeQuotaMonitor, balance: balanceMonitor, sleeping: false)
     }
     private func releaseHostWork() {
+        demoAlertTimer?.cancel(); demoAlertTimer = nil
         stopWSLMonitoring()
         wslQuota = [:]
         claudeHookTask?.cancel(); claudeHookTask = nil; claudeHookRequest = nil; claudeHookHome = nil
@@ -3950,9 +3998,9 @@ actor EngineRuntime {
         fields.append(scope)
         return CompletionDismissalStore.digest(fields)
     }
-    private func notificationProjection(_ notice: IslandNotice, requests: [PendingAttentionRequest], at date: Date) -> EngineNotice {
-        var value = EngineNotice(notice, hideProjects: hideProjects)
-        let request = requests.first { "request:" + $0.id == notice.id }
+    private func notificationProjection(_ notice: IslandNotice, activities: [SessionActivity], requests: [PendingAttentionRequest], at date: Date) -> EngineNotice {
+        var value = EngineNotice(notice, hideProjects: hideProjects, activities: activities, requests: requests)
+        let request = requests.first { notice.taskRequestID == $0.id || (notice.taskRequestID == nil && "request:" + $0.id == notice.id) }
         let requested = request?.activity.id
         let entry = notificationNavigation.entries.values.first { entry in
             entry.members.contains { member in requested == member.id || notice.id.hasPrefix(member.id + ":") }

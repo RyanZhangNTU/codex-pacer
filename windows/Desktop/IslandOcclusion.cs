@@ -30,7 +30,7 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        if (!presence.Present) FinishPageTransition();
+        if (!presence.Present) { DismissAlert(); FinishPageTransition(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }

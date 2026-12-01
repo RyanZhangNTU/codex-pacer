@@ -55,6 +55,8 @@ internal static class PreferencesCodec
                 .Distinct(StringComparer.Ordinal).Take(DesktopPreferences.MaximumOffHosts);
             root["sshHostsOff"] = JsonSerializer.SerializeToNode(ids);
         }
+        foreach (string key in new[] { "islandHideMode", "settingsLayoutTab" })
+            if (root[key] != null && (root[key] is not JsonValue choice || !choice.TryGetValue<string>(out _))) root.Remove(key);
         DesktopPreferences value;
         if (version == 1)
         {
@@ -74,7 +76,6 @@ internal static class PreferencesCodec
             bool namedDisplay = NamedDisplayFallback(root) &&
                 root["displayName"] is JsonValue name && name.TryGetValue<string>(out var displayName) && !string.IsNullOrEmpty(displayName);
             properties["displaySelection"] = MainDisplay(displayID) && !namedDisplay ? MainDisplayMode(root, displayID) : "specified";
-            properties["lastSettingsPane"] = properties["lastSettingsPane"]?.GetValue<string>() == "collapsedBar" ? "collapsed" : properties["lastSettingsPane"]?.DeepClone();
             properties["positionChosen"] = root["islandPosition"] is JsonValue position && position.TryGetValue<string>(out var chosen)
                 && chosen is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight";
             var providers = properties["providerModes"]!.AsObject();
@@ -192,6 +193,8 @@ internal static class PreferencesCodec
         Position = value.Position is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight" ? value.Position : "center",
         DisplayMode = value.DisplayMode is "notch" or "floating" ? value.DisplayMode : "automatic",
         IslandAppearance = value.IslandAppearance is "classic" or "graphite" or "liquidGlassLight" ? value.IslandAppearance : "liquidGlass",
+        IslandHideMode = value.IslandHideMode is "idle" or "always" ? value.IslandHideMode : "never",
+        SettingsLayoutTab = DesktopPreferences.EditorTab(value.LastSettingsPane) ?? (value.SettingsLayoutTab == "expandedPanel" ? "expandedPanel" : "collapsedBar"),
         IslandExpandMode = value.IslandExpandMode == "click" ? "click" : "hover",
         CompactBarSize = DesktopPreferences.BarSizes.Contains(value.CompactBarSize) ? value.CompactBarSize : "standard",
         CompactComponentOptions = value.CompactComponentOptions is { } options && Encoding.UTF8.GetByteCount(options) <= CompactChoices.ByteLimit ? options : null,
@@ -208,9 +211,12 @@ internal static class PreferencesCodec
         DeepSeekRingPeriod = value.DeepSeekRingPeriod is "week" ? "week" : "day",
         CompactSingleTask = value.CompactSingleTask is "count" or "percent" ? value.CompactSingleTask : "stage",
         CompactMetric = value.CompactMetric is "pace" ? "pace" : "remaining",
-        LastSettingsPane = value.LastSettingsPane is "overview" or "history" or "general" or "appearance" or "collapsed" or "expandedPanel" or "notifications" or "codex" or "claude" or "deepseek" or "modules" or "collaboration" or "remote" or "about" or "support" or "reminders" or "connections" or "help" or "whatsNew"
-            || DesktopPreferences.IsStoredHarnessPane(value.LastSettingsPane) ? value.LastSettingsPane : "overview"
+        LastSettingsPane = ReadPane(DesktopPreferences.SettingsPage(value.LastSettingsPane))
     };
+    private static string ReadPane(string pane) => pane is "overview" or "history" or "general" or "appearance" or "layout" or "position"
+        or "collapseExpand" or "notifications" or "codex" or "claude" or "deepseek" or "modules" or "collaboration" or "remote"
+        or "about" or "support" or "reminders" or "connections" or "help" or "whatsNew" || DesktopPreferences.IsStoredHarnessPane(pane) ? pane : "overview";
+
     internal static byte[] Encode(DesktopPreferences value, ReadOnlySpan<byte> original = default)
     {
         if (!value.IsValid) throw new JsonException();
@@ -245,7 +251,7 @@ internal static class PreferencesCodec
             else root["displayID"] = 0;
         }
         if (!value.HasChosenPosition) root.Remove("islandPosition");
-        root["settingsPane"] = value.LastSettingsPane == "collapsed" ? "collapsedBar" : value.LastSettingsPane;
+        foreach (string key in new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths", "expandOnTaskEnd" }) root.Remove(key);
         root["floatingIsland"] = value.DisplayMode == "floating";
         foreach (var provider in value.ProviderModes) root["providerModule." + provider.Key] = provider.Value;
         foreach (var ring in new[] { ("quotaRingOuter", value.QuotaRingOuter), ("quotaRingInner", value.QuotaRingInner) })

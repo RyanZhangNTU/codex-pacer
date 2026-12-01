@@ -52,6 +52,9 @@ internal sealed partial class SettingsWindow : Window
     private readonly Grid headerColumn = new() { MaxWidth = ColumnWidth };
     private readonly StackPanel defaultHeader = new();
     private readonly ScrollViewer paneScroller;
+    private string layoutTab = "collapsedBar";
+    private bool CollapsedEditorOpen => activePane == "layout" && layoutTab == "collapsedBar";
+    private bool ExpandedEditorOpen => activePane == "layout" && layoutTab == "expandedPanel";
     private string activePane = "general";
     /// The Help & Updates tab last chosen, kept while Pacer runs, as the Mac remembers it.
     private static string rememberedAboutTab = "whatsNew";
@@ -354,7 +357,7 @@ internal sealed partial class SettingsWindow : Window
         _ = new Typeface(FontFamily, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal).TryGetGlyphTypeface(out var resolvedFont);
         File.WriteAllText(Path.ChangeExtension(path, ".json"), JsonSerializer.Serialize(new
         {
-            schemaVersion = 1, syntheticOnly = true, acceptance = "pending", pane = activePane, language = ui.Language,
+            schemaVersion = 1, syntheticOnly = true, acceptance = "pending", pane = activePane, layoutTab = activePane == "layout" ? layoutTab : null, language = ui.Language,
             dark = darkOverride ?? IsSystemDark(), active = IsActive, renderMode = WindowRendering.Mode(this), clientWidth = client.ActualWidth, clientHeight = client.ActualHeight,
             expandedQuotaStyle = session.Current.ExpandedQuotaStyle,
             hideProjects = hideProjects?.IsChecked ?? session.Current.HideProjects, showAppButtons = appButtons?.IsChecked ?? session.Current.ShowAppButtons, languageChoice = language?.SelectedValue as string,
@@ -403,7 +406,10 @@ internal sealed partial class SettingsWindow : Window
     {
         string look = value.AppTheme + "/" + value.AccentColor;
         if (look != appliedLook) { appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = historyKey = null; }
-        if (!ReadOnlyGuidePane(activePane) && ResolvePane(value.LastSettingsPane) != activePane) RebuildPane(value.LastSettingsPane); RefreshValues();
+        if (!ReadOnlyGuidePane(activePane) && (ResolvePane(value.LastSettingsPane) != activePane
+            || activePane == "layout" && layoutTab != value.SelectedLayoutTab))
+            RebuildPane(value.LastSettingsPane);
+        RefreshValues();
     }
     private string ResolvePane(string value)
     {
@@ -413,12 +419,13 @@ internal sealed partial class SettingsWindow : Window
             return HarnessPane(provider) ? provider : engine == null ? "general" : "overview";
         }
         value = CanonicalPane(value);
-        return value is "general" or "appearance" or "collapsed" or "expandedPanel" or "about" or "support"
+        return value is "general" or "appearance" or "position" or "collapseExpand" or "layout" or "about" or "support"
             || (EnginePane(value) || HarnessPane(value)) && engine != null ? value : "general";
     }
     /// Opens a page; What's New and Help open as tabs of Help & Updates.
-    internal async System.Threading.Tasks.Task NavigateAsync(string pane)
+    internal async System.Threading.Tasks.Task NavigateAsync(string pane, string? editor = null)
     {
+        editor ??= DesktopPreferences.EditorTab(pane);
         string tab = pane is "help" or "whatsNew" ? pane : aboutTab;
         pane = CanonicalPane(pane);
         if (sourceClosed || ResolvePane(pane) != pane || PendingPane(pane)) return;
@@ -429,7 +436,7 @@ internal sealed partial class SettingsWindow : Window
         {
             bool wasReadOnly = ReadOnlyGuidePane(activePane); if (wasReadOnly || switchesTab) RebuildPane(pane);
             string stored = HarnessPane(pane) ? DesktopPreferences.HarnessPanePrefix + pane : pane;
-            if (await Change(p => p with { LastSettingsPane = stored }) != PreferencesApplyResult.Applied && wasReadOnly) RebuildPane(session.Current.LastSettingsPane);
+            if (await Change(p => p with { LastSettingsPane = stored, SettingsLayoutTab = editor ?? p.SelectedLayoutTab }) != PreferencesApplyResult.Applied && wasReadOnly) RebuildPane(session.Current.LastSettingsPane);
         }
     }
     private void RebuildPane(string value)
@@ -440,6 +447,8 @@ internal sealed partial class SettingsWindow : Window
         {
             if (value is "help" or "whatsNew") aboutTab = value;
             activePane = ResolvePane(value);
+            layoutTab = DesktopPreferences.EditorTab(value) ?? session.Current.SelectedLayoutTab;
+            if (layoutTabs != null) layoutTabs.Visibility = activePane == "layout" ? Visibility.Visible : Visibility.Collapsed;
             foreach (UIElement child in form.Children)
                 if (child != issue && child != recoveryRestart) PageAccessibility.Retire(child);
             form.Children.Clear(); editors.Clear(); form.Children.Add(issue); form.Children.Add(recoveryRestart);
@@ -447,7 +456,7 @@ internal sealed partial class SettingsWindow : Window
             SetPaneHeader(defaultHeader); paneSubtitle.Text = ""; paneSubtitle.Visibility = Visibility.Collapsed;
             quotaRows.Clear(); ClearOverview(); form.MaxWidth = headerColumn.MaxWidth = ColumnWidth; language = null; restart = null; restartHint = null;
             automaticUpdates = null; updateCheck = updateNotesButton = updateInstall = updateCancel = updateDownloadPage = null; updateStatus = null; updateProgress = null;
-            ClearAppearance();
+            ClearAppearance(); ClearPosition(); ClearCollapseExpand();
             ClearCodex();
             ClearClaude();
             ClearCollaboration();
@@ -473,8 +482,9 @@ internal sealed partial class SettingsWindow : Window
                 case "claude": BuildClaude(); break;
                 case "deepseek": BuildDeepSeek(); break;
                 case "notifications": BuildReminders(); break;
-                case "collapsed": BuildCollapsed(); break;
-                case "expandedPanel": BuildExpandedPanel(); break;
+                case "position": BuildPosition(); break;
+                case "collapseExpand": BuildCollapseExpand(); break;
+                case "layout": BuildLayout(); break;
                 case "remote": BuildConnections(); break;
                 case "modules": BuildModules(); break;
                 case "collaboration": BuildCollaboration(); break;
@@ -527,7 +537,7 @@ internal sealed partial class SettingsWindow : Window
                 if (restartHint != null) restartHint.Text = ui.Text(session.RequiresRestart ? "windows.settings.recovery_required" : "language.restart_hint");
                 if (session.RequiresRestart && restart.Child is Grid row) row.Children[1].IsEnabled = true;
             }
-            RefreshAppearance();
+            RefreshAppearance(); RefreshPosition(); RefreshCollapseExpand(); RefreshLayoutTabs();
             RefreshCodex();
             RefreshClaude();
             RefreshCollaboration();

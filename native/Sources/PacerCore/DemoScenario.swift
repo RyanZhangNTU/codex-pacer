@@ -59,6 +59,30 @@ public enum DemoScenario {
               sourceID: "remote-ssh-discovered:demo", sourceName: "SSH")]
     }
 
+    /// Three runnable sample conversations for the Mac alert capture.
+    package static func alertTasks(at now: Date) -> [SessionActivity] {
+        let samples: [(String, String, String?)] = [
+            ("00000000-0000-4000-8000-000000000001", "demo.optimize", nil),
+            ("00000000-0000-4000-8000-000000000002", "demo.verify_remote", "remote-ssh-discovered:demo"),
+            ("00000000-0000-4000-8000-000000000009", "demo.review_notes", nil)
+        ]
+        return samples.map { thread, title, host in
+            let provider = AgentProvider.codex, turn = "demo-turn"
+            var activity = SessionActivity(id: provider.activityID(sessionID: thread, sourceHostID: host),
+                sourceHost: host.map { _ in "SSH" }, sourceHostID: host, provider: provider, sessionID: thread)
+            activity.applyObservedTitle(L10n.text(title), project: nil)
+            activity.applyObservedTurn(.working(.tool), id: turn, started: now.addingTimeInterval(-192),
+                at: now.addingTimeInterval(-10), live: true, model: "gpt-6.1-sol", effort: "high")
+            for (id, tokens, start, end) in [("demo-response-1", 800, -192.0, -182.0), ("demo-response-2", 1120, -30.0, -15.0)] {
+                let response = ResponsePerformance(responseID: id, turnID: turn, outputTokens: tokens,
+                    startedAt: now.addingTimeInterval(start), completedAt: now.addingTimeInterval(end), source: .requestUsage)
+                SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                    firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+            }
+            return activity
+        }
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.

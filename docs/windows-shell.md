@@ -38,6 +38,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - Repeat with `--language zh-Hans` and `--theme dark` (a demo-only override). Check hover expansion, click to pin, Esc and opening Settings.
 - Add `--demo-antigravity` to an isolated demo to show Antigravity as installed, with a parent task, a subagent, a pending approval, a completed task and both quota groups.
 - Use `--demo-antigravity-guide` to try setup. Both Antigravity flags start demo mode on their own. With the island focused, press Ctrl+1 for adding, Ctrl+2 for a new conversation, Ctrl+3 for the permission card and its float, or Ctrl+4 for ready. Ctrl+5 shows a conversation that missed the progress tool and opens its float once. For screenshots, `--stage 0` through `--stage 4` select those five stages at launch. The ordinary Antigravity demo keeps the float closed until you open it.
+- With `--demo`, use `--demo-alert completed|interrupted|approval|many` to start collapsed and see a task alert after 1.5 seconds. Add `--demo-alert-hold` to keep it on screen for a capture. The sample tasks go through the engine's usual notice and row projection.
 - In the ordinary demo, Ctrl+5 or `--stage 4` shows a compacting Codex task and an ended task with a context reading.
 - `--demo-subagents` (with `--demo`) gives the Codex task three subagents, as on the Mac, to check the dots and the lines under the task.
 - `--demo --reference-fixture --activation-qa <unique-guid>` isolates a run from an existing instance. Close only the instance you started.
@@ -51,7 +52,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - An engine exit fails pending requests. If the engine stops after running at least 10 minutes, Pacer restarts itself, unless an update is in progress. An engine that stops sooner keeps the stopped status, so a startup failure cannot loop.
 - Collapsed-bar and quota-chart drawing come from `projectCompactBar` and `layoutQuotaChart` (Core's `CompactBarPresentation` and `QuotaCycleChartPresentation`). `PacerWindowsBridge` supplies only geometry, finite motion and native activation.
 - One collapsed-bar reply supplies the component values and lane order for both the horizontal bar and the side strip. When the reply leaves the bar the same size, WPF updates the values without measuring the panel again.
-- The expanded panel's layout and choices reach the engine in `configure` (`expandedPanel`: layout, options and whether DeepSeek's former content was Detailed). Each snapshot carries `expandedPanel`: the resolved sections with each quota section's drawing in both styles, every ring's window and the choices after fallback, so a style change needs no new snapshot. The Expanded Panel page edits blocks through `projectExpandedPanel` (Core's `ExpandedPanelPresentation`) and saves the layout it returns.
+- The expanded panel's layout and choices reach the engine in `configure` (`expandedPanel`: layout, options and whether DeepSeek's former content was Detailed). Each snapshot carries `expandedPanel`: the resolved sections with each quota section's drawing in both styles, every ring's window and the choices after fallback, so a style change needs no new snapshot. The Expanded Panel tab in Layout edits blocks through `projectExpandedPanel` (Core's `ExpandedPanelPresentation`) and saves the layout it returns.
 - `SlowEngineChecks` covers silent, slow and exiting engines.
 
 ## Main window
@@ -62,7 +63,8 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
 - The open page is saved in `settingsPane`. An unknown value opens Overview; old values open where their content moved: `reminders` opens Notifications, `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
-- Search matches page titles and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
+- Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab. `showExpand` opens Collapse & Expand, and `appearance.position` opens Position.
+- Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
 Opaque WPF windows (Settings, sign-in windows, dialogs and non-layered popups) use `RenderMode.SoftwareOnly`, because hardware rendering showed an empty client area on a machine with several physical and virtual display adapters. The layered island keeps hardware rendering. This costs CPU only for mostly static windows; measure before extending it to animated surfaces.
@@ -98,10 +100,23 @@ Run `./scripts/windows/test-presentation.ps1 -Group moduleLibrary` to check the 
 
 ## Island
 
+- An attached, unpinned island can hide while collapsed. The default, `never`, keeps the bar visible. `always` leaves a line unless a request or a task waiting for input needs attention. In `idle`, a running task or a top-level unread ending also keeps the bar visible. The engine publishes a snapshot at completion-inbox expiry. The shell checks each snapshot and preference change. Free Move and docking keep the bar visible.
+- The line measures 44 × 4.5 DIPs at the bar’s top center. Hover grows it to 52 × 6 and opens the panel after 400 ms. Leaving cancels the deadline. In click mode one click opens the panel. The layered window accepts input only on the visible shape, and UI Automation exposes the line as the collapsed-island button.
+- Motion bridge ABI 2 takes a rest (hidden, hidden hover, bar, alert or panel). Swift supplies the frame, velocity, header and handle opacity, and alert face in a 50-double sample. WPF draws the fractional line inside the integral window. With animations off, transitions involving the line use Core’s 150 ms fade at the target size.
 - The island keeps one transparent HWND canvas across transitions, so its window can stay large after the panel closes. Its root UIA `ExpandCollapse` pattern reports the logical state; input tests should read that, not infer it from the window size. Hover exit keeps the Mac's 0.4-second grace period.
 - When a dragged island opens, the panel picks a direction and anchor from the free space, slides inward to fit the work area, and keeps that direction until it closes or the placement changes.
 - Task icons use `TaskProgressRing` and `TaskGlyphArt`. Their loops use leased WPF clocks so a rebuilt row stays in step and a removed row releases its clocks. `TaskStatusIcon` fills the working orb or ended disc by area using the engine's context fraction. An ended disc fills inward before its waterline settles. Rows and child lines include the rounded percentage in their accessible names.
 - During compaction, `TaskProgressRing` holds the first estimate for that start time. The two chevrons and the water share a 2.4-second press cycle anchored to `compactingSince`, capped at 30 fps. Hiding the island or turning off motion stops the press. After compaction, the water eases from its last visible height to the next reading.
+
+### Task alerts
+
+A completed or interrupted turn, or a request for input, can open a 372 × 72 alert at the top center of the island's display. The shell matches the notice to a top-level panel row in the same snapshot. Each notice reaches the alert even when the panel combines several snapshots into one redraw. Turning off alert pop-ups dismisses the current alert. Windows notifications have their own switch.
+
+The newest task supplies the icon, status and click target. When several tasks report together, the title gives the count and the subtitle lists their names, newest first. A single completed turn shows its duration beside the model. The motion bridge drives the shell, text and status mark. The input-transparent decoration window clips the shadow and landing glow to the area outside the island.
+
+Landing starts a five-second timer. Moving the pointer onto the alert pauses dismissal and opens the task's page after 400 ms. Leaving before then gives the alert another 1.5 seconds. Clicking or invoking the alert opens the conversation. An alert and the panel opened from it use the top center even in Free Move. Closing returns the island to its saved place.
+
+Run `./scripts/windows/test-presentation.ps1 -Group alert` for the alert checks. The group saves entrance and landed PNGs in English and Simplified Chinese on graphite and light glass under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
@@ -156,7 +171,7 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
 - While dragging, the pointer's physical position picks the screen and an edge outline previews the snap. Position and display are saved only on release.
-- With **Show above fullscreen apps** off (`showInFullscreen`, default off), the island hides while a fullscreen app covers its screen and returns afterwards; only policy hiding is undone. With it on, the island is raised with `SetWindowPos` and `SWP_NOACTIVATE`, never activated. Detection shares the occlusion observer and excludes minimized, other-desktop, desktop, taskbar, layered, tool and Pacer windows. A maximized window with a title bar is not fullscreen.
+- With **Show in Full Screen** off (`showInFullscreen`, default off), the island hides while a fullscreen app covers its screen and returns afterwards; only policy hiding is undone. With it on, the island is raised with `SetWindowPos` and `SWP_NOACTIVATE`, never activated. Detection shares the occlusion observer and excludes minimized, other-desktop, desktop, taskbar, layered, tool and Pacer windows. A maximized window with a title bar is not fullscreen.
 
 Checks: `-Group display` (synthetic fullscreen windows and injected two-screen topologies on one real screen), `-Group displaySettings` and `-Group position`. Not covered: real multi-monitor connection changes, mixed DPI, taskbar positions, exclusive or cross-screen fullscreen apps. Two identical monitors that swap places and change interface paths cannot be told apart; the user picks again.
 
@@ -182,14 +197,15 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
 | Collapsed bar | `compactIslandLayout`, `compactComponentOptions`, `compactBarSize`, `compactSingleTask`, `compactMetric` | Core's defaults, `standard`, `stage`, `remaining` |
-| Expanded panel | `expandedPanelLayout`, `expandedPanelOptions`, `islandExpandMode` (`hover` or `click`) | automatic layout, Core's defaults, `hover` |
+| Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
+| Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
 | Quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
 | DeepSeek | `deepseekPanelStyle`, `deepseekMode`, `deepseekBalanceSource`, `deepseekDailyBudget`, `deepseekWeeklyBudget`, `deepseekRingPeriod`, `deepseekSpeedSource`, `deepseekShowsTurnCost`, `deepseekLowBalanceLine`, `deepseekSpikeLimit` | `detailed`, `balance`, `automatic`, no amounts, `day`, `local`, turn cost on |
 | Task progress rings | `codexProgressRing`, `claudeProgressRing`, `deepseekProgressRing` | on |
 | Privacy and visible tasks | `hideProjects`, `showAppButtons`, `showEmbeddedCodexSessions`, `showEmbeddedClaudeSessions`, `showClaudeCloudProjects` | off, then on |
 | Remote sources | `monitorSSH`, `monitorDurable`, `monitorWSL` (Windows only); `monitorRemoteControl` is retired and ignored | on, off (see Dot), off |
 | SSH hosts with monitoring off | `sshHostsOff`, up to 64 stable host IDs in a JSON string array, newest first | `[]` |
-| Retention and page | `completedRetentionMinutes`, `settingsPane` | `30`, `overview` |
+| Settings page and Layout tab | `settingsPane`, `settingsLayoutTab` | `overview`, `collapsedBar` |
 | Source overrides | `codexExecutable`, `codexHome`, `claudeHome`, `deepseekHome`, `claudeWebOrganizationID` | empty |
 | Modules | `providerModule.codex`, `providerModule.claude`, `providerModule.deepseek` | `automatic` |
 | Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
@@ -199,13 +215,13 @@ Encoding rules:
 
 - `compactIslandLayout`, `compactComponentOptions`, `expandedPanelLayout`, `expandedPanelOptions` and `islandDisplayPlaces` hold the Mac's UTF-8 JSON Data as base64. The compact layout carries the warnings. Damaged component options, panel data or places read as defaults (the panel as its automatic layout) without touching other settings; an explicit empty compact layout stays empty.
 - A present but empty or unknown ring value means no ring; an absent key means automatic.
-- `settingsPane` stores the desktop's `collapsed` page as the Mac value `collapsedBar`; the Expanded Panel page is `expandedPanel` on both.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
 
 Writes:
 
+- The engine accepts up to 96 preference keys per acknowledgement. WPF omits `settingsLayoutTab`, `islandHideMode` and `islandAlertPopups` from that request and saves them locally after the engine replies.
 - Every edit first waits for the engine's `validatePreferences` (3 seconds), which returns a SHA-256 acknowledgement of the whole payload and no paths or organization IDs. Edits that change collectors also wait for `configure` (15 seconds). A failed write restores the last acknowledged fields and collector configuration, and offers a restart if that rollback fails. WPF never recalculates budgets, billing, thresholds or day and week boundaries.
 - Edits from all windows are serialized and written off the UI thread under a named mutex (1-second wait). The file must still match the version the session loaded, so a stale writer fails instead of overwriting another process.
 - The file is limited to 60 KiB, written to a flushed temporary file and atomically replaced. Redirected paths are refused.

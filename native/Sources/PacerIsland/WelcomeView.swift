@@ -14,7 +14,7 @@ struct WelcomeView: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var notificationPreference: SystemNotificationPreference
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
-    let onOpenSettings: (SettingsPane) -> Void
+    let onOpenSettings: (SettingsDestination) -> Void
     let onDone: () -> Void
     /// The page the guide opens on; checks render each page directly.
     var startStep = Step.welcome
@@ -79,10 +79,10 @@ struct WelcomeView: View {
     }
 
     /// The island's two modes, each shown moving. Choosing one moves the
-    /// real island at once, the same choice as Appearance → Position.
+    /// real island at once, the same choice as Settings → Position.
     private var modePage: some View {
         VStack(spacing: 24) {
-            header(L10n.text("main.welcome.mode_title"), L10n.text("main.welcome.mode_subtitle"))
+            header(L10n.text("main.welcome.mode_title"), L10n.text("welcome.mode.position_subtitle"))
             HStack(alignment: .top, spacing: Self.modeSpacing) {
                 modeCard(attached: true, title: L10n.text("main.welcome.mode_island"),
                          detail: L10n.text("main.welcome.mode_island_detail")) {
@@ -231,9 +231,9 @@ struct WelcomeView: View {
                     Toggle(L10n.text("settings.open_at_login"), isOn: Binding(get: { launchAtLogin.enabled },
                         set: { launchAtLogin.setEnabled($0) })).labelsHidden().toggleStyle(.switch)
                 }
-                WelcomeChoiceRow(symbol: SettingsPane.collapsedBar.tileSymbol, tint: SettingsPane.collapsedBar.tint,
+                WelcomeChoiceRow(symbol: SettingsPane.layout.tileSymbol, tint: SettingsPane.layout.tint,
                                  title: L10n.text("welcome.layout.title"), info: L10n.text("main.welcome.layout_info")) {
-                    Button(L10n.text("welcome.go")) { onOpenSettings(.collapsedBar) }.buttonStyle(.main)
+                    Button(L10n.text("welcome.go")) { onOpenSettings(.editor(.collapsedBar)) }.buttonStyle(.main)
                 }
             }
         }
@@ -248,7 +248,7 @@ struct WelcomeView: View {
                 ProviderAppIcon(provider: first, size: 18)
                 Text(note).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(L10n.text("progress_guide.onboarding.action")) { onOpenSettings(SettingsPane(provider: first)) }
+                Button(L10n.text("progress_guide.onboarding.action")) { onOpenSettings(.page(SettingsPane(provider: first))) }
                     .buttonStyle(MainButtonStyle(height: 26))
             }
             .padding(.horizontal, 12).padding(.vertical, 9)
@@ -341,7 +341,7 @@ struct WelcomeView: View {
     private func moduleStatus(_ provider: AgentProvider, enabled: Bool) -> ModuleStatus {
         guard enabled else { return ModuleStatus(text: L10n.text("welcome.module.off", provider.displayName)) }
         let settings: (title: String, connects: Bool, perform: () -> Void) = (L10n.text("welcome.module.settings"), false,
-            { onOpenSettings(SettingsPane(provider: provider)) })
+            { onOpenSettings(.page(SettingsPane(provider: provider))) })
         guard model.providerDetected(provider) else {
             return ModuleStatus(text: L10n.moduleText("welcome.module.\(provider.rawValue)_missing", fallback: provider.displayName), action: settings)
         }
@@ -373,7 +373,7 @@ struct WelcomeView: View {
         if model.deepseekRefreshing { return ModuleStatus(text: L10n.text("claude.account.checking")) }
         if model.deepseekBalanceMode == .apiKey {
             return ModuleStatus(text: L10n.text("welcome.module.balance_detail"),
-                                action: (L10n.text("deepseek.paste_key_short"), true, { onOpenSettings(.deepseek) }))
+                                action: (L10n.text("deepseek.paste_key_short"), true, { onOpenSettings(.page(.deepseek)) }))
         }
         return ModuleStatus(text: L10n.text("welcome.module.balance_sign_in_detail"),
                             action: (L10n.text("welcome.module.sign_in"), true, { model.connectDeepSeek() }))

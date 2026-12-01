@@ -35,6 +35,8 @@ public partial class App : Application
     private IStartupRegistration? startupRegistration;
     private UiText? ui;
     private bool demo;
+    private string? demoAlert;
+    private bool demoAlertHold;
     private bool demoSubagents, demoAntigravity, demoAntigravityGuide;
     private readonly HashSet<string> shownProgressApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> shownMissedConversations = new(StringComparer.Ordinal);
@@ -77,6 +79,10 @@ public partial class App : Application
         demoAntigravityGuide = e.Args.Contains("--demo-antigravity-guide");
         demo = demoAntigravity || demoAntigravityGuide || e.Args.Contains("--demo");
         demoSubagents = demo && e.Args.Contains("--demo-subagents");
+        int alertIndex = Array.IndexOf(e.Args, "--demo-alert");
+        if (demo && alertIndex >= 0 && alertIndex + 1 < e.Args.Length &&
+            e.Args[alertIndex + 1] is "completed" or "interrupted" or "approval" or "many") demoAlert = e.Args[alertIndex + 1];
+        demoAlertHold = demoAlert != null && e.Args.Contains("--demo-alert-hold");
         int themeIndex = Array.IndexOf(e.Args, "--theme");
         if (themeIndex >= 0)
         {
@@ -137,7 +143,7 @@ public partial class App : Application
         int paneIndex = Array.IndexOf(e.Args, "--settings-pane");
         if (paneIndex >= 0)
         {
-            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "general" or "appearance" or "collapsed" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
+            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "general" or "appearance" or "appearance.position" or "position" or "showExpand" or "collapseExpand" or "layout" or "collapsed" or "collapsedBar" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
                 throw new ArgumentException("Settings pane fixtures require a supported demo preview.");
         }
         if (capture >= 0 && (!demo || capture + 1 >= e.Args.Length || !Path.IsPathFullyQualified(e.Args[capture + 1])))
@@ -235,7 +241,7 @@ public partial class App : Application
         var applications = demo ? new WindowsDesktopApplications(_ => true, _ => true) : new WindowsDesktopApplications();
         island = new IslandWindow(engine, demo, language == "zh-Hans", position, desktopApplications: applications,
             displayMode: positionIndex >= 0 ? 2 : Array.IndexOf(new[] { "automatic", "notch", "floating" }, preferences.DisplayMode),
-            canConnectDeepSeekWeb: () => webConnection.Available, harnessAccounts: accounts);
+            canConnectDeepSeekWeb: () => webConnection.Available, harnessAccounts: accounts) { HoldsDemoAlert = demoAlertHold };
         island.Presence.Changed += OnPresenceChanged;
         if (capture < 0 || activationQa != null)
             instanceActivation = new WindowsInstanceActivation(island, action =>
@@ -363,7 +369,7 @@ public partial class App : Application
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
-                claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents,
+                claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert,
                 demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide);
             ShellProjection.Ready();
             engineReady.TrySetResult();
@@ -375,7 +381,7 @@ public partial class App : Application
             await island.SynchronizeExpansionAsync();
             if (preferencesUnavailable) island.SetStatus(ui.Text("windows.settings.read_failed"));
             if (demo && stage != 0) await engine.SendAsync("demoStage", new { demoStage = stage });
-            if (demo && !e.Args.Contains("--collapsed")) island.Reveal();
+            if (demo && demoAlert == null && !e.Args.Contains("--collapsed")) island.Reveal();
             if (capture < 0 && !preferencesUnavailable) await BeginGuidesAsync(e.Args);
             if (capture < 0) await StartWindowsUpdaterAsync(e.Args);
             if (capture >= 0)
@@ -394,6 +400,7 @@ public partial class App : Application
                 }
                 else
                 {
+                    if (demoAlert != null) await island.WaitForDemoAlertAsync();
                     await island.WaitForPresentationAsync();
                     island.CapturePreview(e.Args[capture + 1]);
                 }
@@ -483,6 +490,8 @@ public partial class App : Application
             start.ArgumentList.Add("--demo"); start.ArgumentList.Add("--language");
             start.ArgumentList.Add(preferences.Language == "system" ? (CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? "zh-Hans" : "en") : preferences.Language);
             if (demoSubagents) start.ArgumentList.Add("--demo-subagents");
+            if (demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
+            if (demoAlertHold) start.ArgumentList.Add("--demo-alert-hold");
             if (demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
             if (demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         }

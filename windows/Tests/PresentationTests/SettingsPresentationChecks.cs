@@ -17,7 +17,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CodexPacer.Windows;
 
-internal static class SettingsPresentationChecks
+internal static partial class SettingsPresentationChecks
 {
     internal static async Task Run(string language, bool dark, string output)
     {
@@ -34,7 +34,9 @@ internal static class SettingsPresentationChecks
             saved.Add(value); return true;
         });
         var startup = new StartupFixture(); UiText ui = UiText.For(language == "zh-Hans");
-        var window = new SettingsWindow(ui, session, startup, true, dark, engine) { ShowActivated = false, IsHitTestVisible = false };
+        using var topology = new MutableDisplayTopology(new DisplayMonitor(new(1), "qa-main", "QA Main", "DISPLAY1",
+            new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), true));
+        var window = new SettingsWindow(ui, session, startup, true, dark, engine, displayTopology: topology) { ShowActivated = false, IsHitTestVisible = false };
         string scenario = language + (dark ? "-dark" : "-light");
         int restartRequests = 0, quitRequests = 0;
         window.RestartRequested += () => restartRequests++; window.QuitRequested += () => quitRequests++;
@@ -113,7 +115,7 @@ internal static class SettingsPresentationChecks
             Check(latest?.Tasks.Count > 0 && latest.Tasks.All(value => value.Title == (language == "en" ? "Local task" : "本地任务")),
                 "The settings switch must redact names before they cross the engine protocol");
             // App buttons are one of the Expanded Panel's header buttons, as on the Mac.
-            await window.NavigateAsync("expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("layout", "expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.action.apps"), "The panel page must load its blocks");
             window.SelectPanelBlock("actions"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var apps = Find<CheckBox>(window, "panel.option.action.apps");
@@ -149,11 +151,12 @@ internal static class SettingsPresentationChecks
             Check(session.Current.HideProjects && privacy.IsChecked == true && latest!.Tasks.All(value => value.Title == (language == "en" ? "Local task" : "本地任务"))
                 && saved.Count == navigationSaves + 3, "A failed save must leave both visible privacy state and persisted choices at their previous values");
             Select(Find<RadioButton>(window, "settings.pane.appearance"));
-            await Until(() => session.Current.LastSettingsPane == "appearance" && Find<RadioButton>(window, "appearance.mode.notch").IsEnabled,
-                "Appearance navigation must persist and expose the real position controls");
-            Check(Find<RadioButton>(window, "appearance.style.liquidGlass").IsEnabled == (Environment.OSVersion.Version.Build >= 22621)
-                && Find<ComboBox>(window, "appearance.display").IsEnabled && Find<CheckBox>(window, "appearance.fullscreen").IsEnabled,
-                "Glass availability follows the OS minimum while display and fullscreen controls are available");
+            await Until(() => session.Current.LastSettingsPane == "appearance" && Find<RadioButton>(window, "appearance.style.classic").IsEnabled,
+                "Appearance opens its material choices");
+            Check(Find<RadioButton>(window, "appearance.style.liquidGlass").IsEnabled == (Environment.OSVersion.Version.Build >= 22621),
+                "Glass availability follows the OS minimum");
+            Check(!Descendants(window).OfType<FrameworkElement>().Any(value => AutomationProperties.GetAutomationId(value).StartsWith("settings.position.")),
+                "Appearance contains no position controls");
             var solidSurface = Find<RadioButton>(window, "appearance.style.classic");
             Select(solidSurface); await Until(() => session.Current.IslandAppearance == "classic" && solidSurface.IsEnabled,
                 "Classic surface selection persists through its accessible radio control");
@@ -170,7 +173,7 @@ internal static class SettingsPresentationChecks
             string appearanceImage = Path.Combine(output, "settings-" + scenario + "-appearance.png");
             window.CapturePreview(appearanceImage); CheckOpaque(appearanceImage, window);
             // The quota style moved to the Expanded Panel's quota blocks, as on the Mac.
-            await window.NavigateAsync("expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("layout", "expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await Until(() => Descendants(window).OfType<RadioButton>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.codex.style.classic"), "The panel page must load its quota blocks");
             window.SelectPanelBlock("codex"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var classic = Find<RadioButton>(window, "panel.option.codex.style.classic");
@@ -182,23 +185,25 @@ internal static class SettingsPresentationChecks
             await Until(() => classic.IsChecked == true && classic.IsEnabled, "A failed quota-style save must restore the acknowledged selection");
             Select(Find<RadioButton>(window, "panel.option.codex.style.split"));
             await Until(() => session.Current.ExpandedQuotaStyle == "split", "Split Ring must remain selectable after rollback");
-            await window.NavigateAsync("appearance"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("position"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var scroller = Find<ScrollViewer>(window, "settings.content");
+            Check(Find<ComboBox>(window, "settings.position.display").IsEnabled && Find<CheckBox>(window, "settings.position.fullscreen").IsEnabled,
+                "Position offers display selection and fullscreen visibility");
             var scrolling = (IScrollProvider)new ScrollViewerAutomationPeer(scroller).GetPattern(PatternInterface.Scroll);
             if (scrolling.VerticallyScrollable) scrolling.SetScrollPercent(ScrollPatternIdentifiers.NoScroll, 100);
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-            var fullscreen = Find<CheckBox>(window, "appearance.fullscreen");
+            var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
             Check(fullscreen.TranslatePoint(new Point(0, fullscreen.ActualHeight), window.ClientContent).Y <= SettingsWindow.DefaultHeight + 0.01,
                 "The overlay scroller must make the bottom setting reachable without narrowing the cards");
             if (scrolling.VerticallyScrollable) scrolling.SetScrollPercent(ScrollPatternIdentifiers.NoScroll, 0);
-            Select(Find<RadioButton>(window, "appearance.mode.notch"));
+            Select(Find<RadioButton>(window, "settings.position.island"));
             await Until(() => session.Current.DisplayMode == "notch", "The attached choice must save immediately");
-            var resetPosition = Find<Button>(window, "appearance.position.reset");
+            var resetPosition = Find<Button>(window, "settings.position.reset");
             Check(!resetPosition.IsVisible, "Attached mode hides the free-position reset");
-            rejectSave = true; Select(Find<RadioButton>(window, "appearance.mode.free"));
-            await Until(() => Find<RadioButton>(window, "appearance.mode.notch").IsChecked == true && !rejectSave,
+            rejectSave = true; Select(Find<RadioButton>(window, "settings.position.free"));
+            await Until(() => Find<RadioButton>(window, "settings.position.island").IsChecked == true && !rejectSave,
                 "A failed mode write restores the selected appearance");
-            Select(Find<RadioButton>(window, "appearance.mode.free"));
+            Select(Find<RadioButton>(window, "settings.position.free"));
             // At the untouched center there is nothing to return to, so the reset waits, as on the Mac.
             await Until(() => session.Current.DisplayMode == "floating" && resetPosition.IsVisible && !resetPosition.IsEnabled,
                 "Free Move starts at the untouched center with nothing to reset");
@@ -250,16 +255,17 @@ internal static class SettingsPresentationChecks
             Toggle(remoteSSH); await Until(() => session.Current.MonitorSSH && remoteSSH.IsEnabled, "SSH monitoring can be enabled again");
             string connectionsImage = Path.Combine(output, "settings-" + scenario + "-connections.png");
             window.CapturePreview(connectionsImage); CheckOpaque(connectionsImage, window);
-            Select(Find<RadioButton>(window, "settings.pane.appearance"));
-            await Until(() => session.Current.LastSettingsPane == "appearance", "Appearance can be reopened after Connections");
+            await CheckCategories(window, session, ui, scenario, output);
+            Select(Find<RadioButton>(window, "settings.pane.position"));
+            await Until(() => session.Current.LastSettingsPane == "position", "Position can be reopened after Connections");
             Invoke(Find<Button>(window, "settings.quit")); await Until(() => quitRequests == 1, "Quit must use the application lifecycle callback");
             Escape(window); Check(!window.IsVisible, "Escape must close a settled settings window");
             var reopened = new SettingsWindow(ui, session, startup, true, dark) { ShowActivated = false, IsHitTestVisible = false };
             try
             {
                 reopened.Show(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-                Check(Find<RadioButton>(reopened, "settings.pane.appearance").IsChecked == true
-                    && Find<RadioButton>(reopened, "appearance.mode.free").IsChecked == true,
+                Check(Find<RadioButton>(reopened, "settings.pane.position").IsChecked == true
+                    && Find<RadioButton>(reopened, "settings.position.free").IsChecked == true,
                     "Reopening settings must restore the last pane and position");
             }
             finally { reopened.AllowClose = true; reopened.Close(); }

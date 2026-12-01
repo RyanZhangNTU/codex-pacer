@@ -93,7 +93,10 @@ internal sealed class ProtectedScene : IAsyncDisposable
     }
     internal void Capture(string path, params IntPtr[] allowed)
     {
-        var bounds = Bounds;
+        Capture(path, Bounds, allowed);
+    }
+    internal void Capture(string path, ScreenNative.Bounds bounds, params IntPtr[] allowed)
+    {
         // Both checks precede saving. Reject foreign windows above the opaque
         // scene; no desktop image is emitted or written after a failed guard.
         Guard(bounds, allowed);
@@ -104,6 +107,9 @@ internal sealed class ProtectedScene : IAsyncDisposable
     }
     private void Guard(ScreenNative.Bounds capture, IntPtr[] allowed)
     {
+        var scene = Bounds;
+        if (capture.Left < scene.Left || capture.Top < scene.Top || capture.Right > scene.Right || capture.Bottom > scene.Bottom)
+            throw new InvalidOperationException("The capture must fit inside the synthetic scene.");
         bool sceneSeen = false, foreign = false; string intruder = "";
         ScreenNative.EnumWindows((hwnd, _) =>
         {

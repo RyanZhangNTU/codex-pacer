@@ -12,12 +12,12 @@ struct SettingsHelpPane: View {
     private static let repository = "https://github.com/RyanZhangNTU/codex-pacer"
     var onShowWelcome: (() -> Void)?
     /// Turns the window to another page, such as Collaboration from its guide.
-    var openPane: ((SettingsPane) -> Void)?
+    var openPane: ((SettingsDestination) -> Void)?
     @State private var topic = HelpTopic.collapsed
     @State private var showsServiceColors: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(onShowWelcome: (() -> Void)? = nil, openPane: ((SettingsPane) -> Void)? = nil, showsServiceColors: Bool = false) {
+    init(onShowWelcome: (() -> Void)? = nil, openPane: ((SettingsDestination) -> Void)? = nil, showsServiceColors: Bool = false) {
         self.onShowWelcome = onShowWelcome
         self.openPane = openPane
         _showsServiceColors = State(initialValue: showsServiceColors)
@@ -43,7 +43,7 @@ struct SettingsHelpPane: View {
                 switch topic {
                 case .collapsed: collapsedRows
                 case .expanded: expandedRows
-                case .collaboration: CollaborationIntro(mode: .help, openSettings: { openPane?(.collaboration) })
+                case .collaboration: CollaborationIntro(mode: .help, openSettings: { openPane?(.page(.collaboration)) })
                 case .module(let provider): moduleRows(provider)
                 }
             }
@@ -79,12 +79,18 @@ struct SettingsHelpPane: View {
             DeepSeekAlertGlyph(alert: .lowBalance)
             Image(systemName: StatusSymbols.freshness).font(.system(size: 11, weight: .semibold))
         }
-        row("help.customize", symbol: "slider.horizontal.3")
-        row("help.move") { MoveSample() }
+        settingsLink(.editor(.collapsedBar)) {
+            row("help.customize", detail: "help.customize.layout", symbol: "slider.horizontal.3")
+        }
+        settingsLink(.page(.position)) {
+            row("help.move", detail: "help.move.position") { MoveSample() }
+        }
     }
 
     @ViewBuilder private var expandedRows: some View {
-        row("help.hover", symbol: "cursorarrow.rays")
+        settingsLink(.page(.collapseExpand)) {
+            row("help.hover", detail: "help.hover.collapse_expand", symbol: "cursorarrow.rays")
+        }
         row("help.open", symbol: "arrow.up.forward.app")
         row("help.app_buttons") {
             // Three stand for all, so the swatch never crowds as modules are added.
@@ -258,8 +264,24 @@ struct SettingsHelpPane: View {
         }
     }
 
-    private func row(_ key: String, symbol: String, tint: Color = PacerPalette.primary) -> some View {
-        row(key) { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint) }
+    @ViewBuilder private func settingsLink(_ destination: SettingsDestination, @ViewBuilder row: () -> some View) -> some View {
+        if let openPane {
+            Button { openPane(destination) } label: {
+                HStack {
+                    row()
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        } else {
+            row()
+        }
+    }
+
+    private func row(_ key: String, detail: String? = nil, symbol: String, tint: Color = PacerPalette.primary) -> some View {
+        row(key, detail: detail) { Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tint) }
     }
 
     /// `detail` replaces the entry's own explanation when one applies.

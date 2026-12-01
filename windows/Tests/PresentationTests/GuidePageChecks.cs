@@ -109,7 +109,7 @@ internal static class GuidePageChecks
             Check(session.Current.SystemNotifications, "The welcome notification switch uses the existing permission and preference coordinator");
             Toggle(Find<CheckBox>(window, "welcome.startup")); Check(startup.Enabled && startup.Calls == 1, "Open at Login uses the injected OS registration without an invented preference");
             startup.Blocked = true; body.Refresh(); Check(Find<TextBlock>(window, "welcome.system.status").Text == ui.Text("windows.settings.startup_disabled"), "Blocked OS startup state remains visible");
-            Invoke(Find<Button>(window, "welcome.collapsed")); await Pump(); Check(settingsActions.Last() == "collapsed", "The collapsed-bar shortcut navigates to its settings pane");
+            Invoke(Find<Button>(window, "welcome.collapsed")); await Pump(); Check(settingsActions.Last() == "collapsedBar", "The collapsed-bar shortcut navigates to its settings pane");
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-4-" + language + (dark ? "-dark" : "-light") + ".png"));
             Invoke(Find<Button>(window, "welcome.back")); await Pump(); Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(2), "Back returns one page");
             Check(highlightsPeer.GetName() == window.StepName(2), "Returning updates the retained content peer");
@@ -154,7 +154,7 @@ internal static class GuidePageChecks
             Invoke(SelfAndDescendants(freshBody).OfType<Button>().First(button => AutomationProperties.GetName(button) == ui.Text("main.info").Replace("%@", ui.Text("whats_new.arrange_items"), StringComparison.Ordinal)));
             await Pump(); Check(detail.IsVisible, "Its info button opens the explanation under the row");
             Capture(freshWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.4-" + language + (dark ? "-dark" : "-light") + ".png"));
-            foreach (var (control, pane) in new[] { ("openExpandedPanel", "expandedPanel"), ("openCollapsedBar", "collapsed"), ("openAppearance", "appearance") })
+            foreach (var (control, pane) in new[] { ("openExpandedPanel", "expandedPanel"), ("openCollapsedBar", "collapsedBar"), ("openAppearance", "appearance") })
             { Invoke(Find<Button>(freshWindow, "guide.control." + control)); await Pump(); Check(settingsActions.Last() == pane, "A highlight's Settings link opens its page"); }
             Check(SelfAndDescendants(freshBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 3,
                 "Only the three settings highlights carry a link");
@@ -257,7 +257,7 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(antigravityWindow, "guide.control.openModules")); await Pump();
             Check(settingsActions.Last() == "modules", "The Antigravity highlight opens the Module Library");
             Invoke(Find<Button>(antigravityWindow, "guide.control.openExpandedPanel")); await Pump();
-            Check(settingsActions.Last() == "expandedPanel", "The click-to-open highlight opens Expanded Panel");
+            Check(settingsActions.Last() == "collapseExpand", "The click-to-open highlight opens Collapse & Expand");
             Check(SelfAndDescendants(antigravityBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
                 "Only the Antigravity and click-to-open highlights carry a link");
             Capture(antigravityWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.8-" + language + (dark ? "-dark" : "-light") + ".png"));
@@ -295,6 +295,8 @@ internal static class GuidePageChecks
             PacerPalette.RegisterModules(engine.LatestSnapshot?.Modules);
             Select(Find<RadioButton>(settings, "settings.about.help")); await Until(() => Has(settings, "help.module.codex"));
             // Help opens on the collapsed bar's marks, one topic at a time, as on the Mac.
+            // Rows that link to Settings are templated with their button, a layout pass later.
+            await Until(() => Has(settings, "help.move"));
             Check(Find<RadioButton>(settings, "help.topic.collapsed").IsChecked == true && Has(settings, "help.move") && Has(settings, "help.services") && !Has(settings, "help.hover"),
                 "Help opens on the collapsed topic and explains dragging, snapping and reset");
             // Module colors fold behind one palette row and open to each service's color, as on the Mac.
@@ -392,6 +394,18 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();
             Check(session.Current.WhatsNewVersion == null, "Settings lists all release history without marking it seen");
             Check(links.Count == 8 && links.All(uri => uri.Scheme == "https"), "All eight requested public links dispatch once without page network access");
+            foreach (var (topic, key, destination) in new[] { ("collapsed", "help.customize.layout", "collapsedBar"),
+                ("collapsed", "help.move.position", "position"), ("expanded", "help.hover.collapse_expand", "collapseExpand") })
+            {
+                await settings.NavigateAsync("help");
+                await Until(() => Has(settings, "help.topic." + topic)); Select(Find<RadioButton>(settings, "help.topic." + topic)); await Pump();
+                string row = key[..key.LastIndexOf('.')];
+                Check(SelfAndDescendants(Find<Grid>(settings, row)).OfType<TextBlock>().Any(label => label.Text == ui.Text(key)),
+                    "The help row names its current Settings destination");
+                Invoke(Find<Button>(settings, row + ".link"));
+                await Until(() => session.Current.LastSettingsPane == SettingsWindow.CanonicalPane(destination)
+                    && (destination != "collapsedBar" || session.Current.SettingsLayoutTab == destination));
+            }
             Escape(settings); Check(!settings.IsVisible, "Escape closes the auxiliary settings pages");
         }
         finally { settings.AllowClose = true; settings.Close(); }

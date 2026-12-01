@@ -29,15 +29,15 @@ internal sealed partial class SettingsWindow
         _ = Dispatcher.InvokeAsync(() =>
         {
             if (!IsVisible) return;
-            if (activePane == "expandedPanel")
+            if (ExpandedEditorOpen)
             {
-                if (panelEditor == null || panelTiles.Count == 0) RebuildPane("expandedPanel");
+                if (panelEditor == null || panelTiles.Count == 0) RebuildPane("layout");
                 RefreshValues(); return;
             }
             if (method == "projectExpandedPanel") return;
             if (activePane is "notifications" or "deepseek") { RefreshValues(); return; }
-            if (activePane != "collapsed") return;
-            if (compactEditor == null || compactTiles.Count == 0) { RebuildPane("collapsed"); RefreshValues(); }
+            if (!CollapsedEditorOpen) return;
+            if (compactEditor == null || compactTiles.Count == 0) { RebuildPane("layout"); RefreshValues(); }
             else RefreshValues();
         });
     }
@@ -50,12 +50,12 @@ internal sealed partial class SettingsWindow
         compactTiles.Clear(); compactInspector = null; compactInspectorTitle = compactInspectorDetail = null; compactInspectorToggle = null; compactInspectorIcon = null; compactNotice = null;
         compactInspectorPanels.Clear(); compactWindowsPanel = null; compactRingsCustom = null;
         compactSegments.Clear(); compactOptionRows.Clear();
-        if (activePane != "collapsed") revealQuotaGauge = false;
+        if (!CollapsedEditorOpen) revealQuotaGauge = false;
     }
     private async Task NavigateToQuotaGaugeAsync()
     {
-        await NavigateAsync("collapsed");
-        if (sourceClosed || activePane != "collapsed") return;
+        await NavigateAsync("layout", "collapsedBar");
+        if (sourceClosed || !CollapsedEditorOpen) return;
         revealQuotaGauge = true; RevealQuotaGauge();
     }
     /// The DeepSeek page's ring link lands on the rings' settings, as on the Mac.
@@ -66,7 +66,7 @@ internal sealed partial class SettingsWindow
         var inspector = compactInspector;
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (sourceClosed || activePane != "collapsed" || !ReferenceEquals(compactInspector, inspector)) return;
+            if (sourceClosed || !CollapsedEditorOpen || !ReferenceEquals(compactInspector, inspector)) return;
             inspector.BringIntoView();
             if (compactChoices.TryGetValue("ring.0", out var ring)) ring.Focus();
         }, System.Windows.Threading.DispatcherPriority.Loaded);
@@ -75,7 +75,7 @@ internal sealed partial class SettingsWindow
     private CompactProjection ReadCompact() => NativeCompactBar.Shared.Read(session.Current, ui.Language, CompactProviders(), engine?.LatestSnapshot?.CompactContext);
     private async Task EditCompact(CompactEdit edit)
     {
-        if (sourceClosed || activePane != "collapsed" || busy || compactEditor?.IsVisible != true) return;
+        if (sourceClosed || !CollapsedEditorOpen || busy || compactEditor?.IsVisible != true) return;
         await Change(p => NativeCompactBar.Shared.EditAsync(p, ui.Language, NativeCompactBar.Providers(p, engine?.LatestSnapshot), edit));
     }
     private readonly Dictionary<string, LibraryTile> compactTiles = new();
@@ -100,19 +100,18 @@ internal sealed partial class SettingsWindow
     /// sits behind the inspector's info button.
     private void BuildCollapsed()
     {
-        paneSubtitle.Text = ui.Text("main.collapsed.subtitle"); paneSubtitle.Visibility = Visibility.Visible;
         compactProjection = ReadCompact();
         if (compactProjection.Components.Length == 0)
         {
             form.Children.Add(Detail(!ShellProjection.HasFailure("projectCompactBar") ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
         }
-        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor); form.Children.Add(compactEditor);
-        // Restore Defaults sits at the header's end, as on the Mac.
+        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor);
         var restore = new Button { Content = ui.Text("common.restore_defaults") };
         Identify(restore, "compact.restore", ui.Text("common.restore_defaults")); editors.Add(restore);
-        restore.Click += async (_, _) => { if (compactEditor.IsEnabled && activePane == "collapsed") { await EditCompact(new("restore")); RefreshValues(); } };
-        SetPaneHeader(restore, true);
+        restore.Click += async (_, _) => { if (CollapsedEditorOpen && restore.IsEnabled && restore.IsVisible) { await EditCompact(new("restore")); RefreshValues(); } };
+        AddEditorHint("main.collapsed.subtitle", restore);
+        form.Children.Add(compactEditor);
         compactEditor.ComponentSelected += SelectCompactComponent;
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition()); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(264) });
@@ -268,7 +267,7 @@ internal sealed partial class SettingsWindow
         compactRingDetail.Margin = new Thickness(14, 0, 14, 10); Identify(compactRingDetail, "compact.ring.detail", ""); rings.Children.Add(compactRingDetail);
         compactAutomatic = new Button { Content = ui.Text("layout.ring_automatic"), VerticalAlignment = VerticalAlignment.Center };
         Identify(compactAutomatic, "compact.ring.automatic", ui.Text("layout.ring_automatic"));
-        compactAutomatic.Click += async (_, _) => { if (compactAutomatic.IsVisible && activePane == "collapsed") await Change(p => p with { QuotaRingOuter = "", QuotaRingInner = "" }); };
+        compactAutomatic.Click += async (_, _) => { if (compactAutomatic.IsVisible && CollapsedEditorOpen) await Change(p => p with { QuotaRingOuter = "", QuotaRingInner = "" }); };
         editors.Add(compactAutomatic);
         var custom = new StackPanel(); custom.Children.Add(Hair()); custom.Children.Add(InfoRow(ui.Text("main.collapsed.rings_custom"), compactAutomatic));
         compactRingsCustom = custom; rings.Children.Add(custom);
@@ -329,7 +328,7 @@ internal sealed partial class SettingsWindow
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary"); Grid.SetColumn(chevron, 1); chooseRow.Children.Add(chevron);
         var chooseWarnings = new Button { Style = (Style)FindResource("SettingsRowButton"), Content = chooseRow };
         Identify(chooseWarnings, "compact.warnings.choose", ui.Text("main.collapsed.warnings_choose"));
-        chooseWarnings.Click += async (_, _) => { if (activePane == "collapsed") await NavigateAsync("reminders"); };
+        chooseWarnings.Click += async (_, _) => { if (CollapsedEditorOpen) await NavigateAsync("reminders"); };
         warnings.Children.Add(chooseWarnings);
         warnings.Children.Add(Choice("warningStyle", "layout.option.warning_style", CompactOptionSegments("warningStyle", "layout.option.warning_style",
             [("capsule", "layout.option.warning_style.capsule"), ("dot", "layout.option.warning_style.dot")], value => Choose("warningStyle", value))));
@@ -350,7 +349,7 @@ internal sealed partial class SettingsWindow
             Identify(choice, "compact.option." + id + "." + value, text); editors.Add(choice); group[value] = choice; row.Children.Add(choice);
             choice.Checked += async (_, _) =>
             {
-                if (synchronizing || activePane != "collapsed" || !choice.IsVisible || !choice.IsEnabled || busy) return;
+                if (synchronizing || !CollapsedEditorOpen || !choice.IsVisible || !choice.IsEnabled || busy) return;
                 await edit(value);
             };
         }
@@ -375,7 +374,7 @@ internal sealed partial class SettingsWindow
         {
             var choice = new RadioButton { Style = (Style)FindResource("SettingsSegmentChoice"), GroupName = "compact.metric", Content = ui.Text(key) };
             Identify(choice, "compact.metric." + value, ui.Text(key)); editors.Add(choice); compactMetric[value] = choice; row.Children.Add(choice);
-            choice.Checked += async (_, _) => { if (!synchronizing && activePane == "collapsed" && choice.IsVisible) await Change(p => p with { CompactMetric = value }); };
+            choice.Checked += async (_, _) => { if (!synchronizing && CollapsedEditorOpen && choice.IsVisible) await Change(p => p with { CompactMetric = value }); };
         }
         var track = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center };
         track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, "compact.metric.quota", ui.Text("settings.compact_metric")); return track;
@@ -389,12 +388,12 @@ internal sealed partial class SettingsWindow
         Identify(combo, "compact." + id, title); compactChoices[id] = combo; editors.Add(combo);
         combo.SelectionChanged += async (_, _) =>
         {
-            if (!synchronizing && !sourceClosed && activePane == "collapsed" && combo.IsVisible && combo.IsEnabled && !busy &&
+            if (!synchronizing && !sourceClosed && CollapsedEditorOpen && combo.IsVisible && combo.IsEnabled && !busy &&
                 compactChoices.TryGetValue(id, out var current) && ReferenceEquals(current, combo) && combo.SelectedValue is string value)
             {
                 bool focus = combo.IsKeyboardFocusWithin;
                 await edit(value);
-                if (focus && !sourceClosed && activePane == "collapsed" && combo.IsVisible && combo.IsEnabled) combo.Focus();
+                if (focus && !sourceClosed && CollapsedEditorOpen && combo.IsVisible && combo.IsEnabled) combo.Focus();
             }
         };
         return combo;
@@ -406,7 +405,7 @@ internal sealed partial class SettingsWindow
         if (projection.Components.Length == 0) { compactEditor.IsEnabled = false; return; }
         if (compactTiles.Count == 0 || compactInspector == null || projection.Windows.Any(window =>
             !compactWindowRows.ContainsKey(window.Provider) && QuotaWindowModules().Contains(window.Provider)))
-        { RebuildPane("collapsed"); RefreshValues(); return; }
+        { RebuildPane("layout"); RefreshValues(); return; }
         compactProjection = projection;
         var providers = CompactProviders(); bool docked = session.Current.DisplayMode != "notch" &&
             (session.Current.IslandPlacement?.Vertical ?? session.Current.Position != "center");

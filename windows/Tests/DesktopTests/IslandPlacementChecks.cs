@@ -38,9 +38,9 @@ internal static class IslandPlacementChecks
             if (edge == IslandEdge.Bottom)
             {
                 using var motion = new NativeMotion(directory, closed.Target, position: closed.MotionAnchor);
-                motion.RetargetTo(open.Target, true, 0, position: open.MotionAnchor);
+                motion.RetargetTo(open.Target, MotionRest.Panel, 0, position: open.MotionAnchor);
                 var opening = motion.At(.045).Window;
-                motion.RetargetTo(closed.Target, false, .045, position: closed.MotionAnchor);
+                motion.RetargetTo(closed.Target, MotionRest.Bar, .045, position: closed.MotionAnchor);
                 var reversing = motion.At(.09).Window;
                 Check(opening.Y + opening.Height == bottom && reversing.Y + reversing.Height == bottom, "The bottom anchor holds during a spring reversal");
             }
