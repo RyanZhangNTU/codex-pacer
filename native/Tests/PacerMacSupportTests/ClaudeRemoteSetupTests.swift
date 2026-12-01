@@ -609,7 +609,9 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         let unrelated = Process()
         unrelated.executableURL = URL(fileURLWithPath: "/usr/bin/env"); unrelated.arguments = ["python3", "-c", "import time;time.sleep(30)"]
         unrelated.standardOutput = FileHandle.nullDevice; unrelated.standardError = FileHandle.nullDevice
-        try unrelated.run(); defer { if unrelated.isRunning { unrelated.terminate() }; unrelated.waitUntilExit() }
+        // Cleanup never waits for Foundation's exit notice: in one full run it never
+        // came, the helper was already gone, and the suite hung for 25 minutes.
+        try unrelated.run(); defer { if unrelated.isRunning { _ = Darwin.kill(unrelated.processIdentifier, SIGKILL) } }
         // Include a cold interpreter launch in the fixture budget. A 600 ms
         // deadline could kill it before the PID/ignored-SIGTERM marker, testing
         // startup scheduling instead of cleanup of an already hung peer.

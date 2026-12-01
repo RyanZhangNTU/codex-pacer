@@ -76,7 +76,10 @@ public enum MacRolloutWriters {
             errno = 0
             guard proc_pidfdinfo(pid, fd.proc_fd, PROC_PIDFDVNODEINFO, &info, infoSize) == infoSize else {
                 if errno == ESRCH { return false }
-                if errno != EBADF { complete = false }
+                // EBADF: closed meanwhile. ENOENT: the kernel has already discarded
+                // the file behind it, as with a terminal revoked when its window
+                // closed (Codex's background daemon keeps one). Neither can write.
+                if errno != EBADF && errno != ENOENT { complete = false }
                 continue
             }
             guard info.pvi.vi_stat.vst_ino == inode, info.pvi.vi_stat.vst_dev == device else { continue }
