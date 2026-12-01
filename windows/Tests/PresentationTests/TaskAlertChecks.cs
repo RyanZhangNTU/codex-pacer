@@ -32,11 +32,15 @@ internal static class TaskAlertChecks
         await using var engine = new EngineClient();
         await engine.StartAsync(Environment.ProcessPath!, true, "alert");
         await using var scene = await ProtectedScene.Start(directory);
-        var pointer = System.Windows.Forms.Cursor.Position;
+        System.Drawing.Point? pointer = PresentationInput.Background ? null : System.Windows.Forms.Cursor.Position;
+        bool wasLight = PacerPalette.Light;
         try
         {
-            var bounds = scene.Bounds;
-            System.Windows.Forms.Cursor.Position = new(bounds.Left + 2, bounds.Bottom - 2);
+            if (pointer.HasValue)
+            {
+                var bounds = scene.Bounds;
+                System.Windows.Forms.Cursor.Position = new(bounds.Left + 2, bounds.Bottom - 2);
+            }
             await CheckWindow(engine, scene, directory, chinese: false, light: false, captureSamples: false);
             Console.WriteLine("PASS task alert interactions: deadlines, placement, notifications and conversation opening");
             foreach (bool chinese in new[] { false, true })
@@ -44,7 +48,11 @@ internal static class TaskAlertChecks
                     await CheckWindow(engine, scene, directory, chinese, light, captureSamples: true);
             await CheckDemoFlags();
         }
-        finally { System.Windows.Forms.Cursor.Position = pointer; }
+        finally
+        {
+            PacerPalette.ApplyTone(wasLight);
+            if (pointer is { } original) System.Windows.Forms.Cursor.Position = original;
+        }
     }
 
     private static async Task CheckDemoFlags()
@@ -79,15 +87,19 @@ internal static class TaskAlertChecks
         var clock = Stopwatch.StartNew(); double advance = 0;
         var bounds = scene.Bounds;
         double scale = GetDpiForWindow(scene.Handle) / 96.0;
-        var screen = new MotionBounds(bounds.Left / scale, bounds.Top / scale + 50,
+        var sceneScreen = new MotionBounds(bounds.Left / scale, bounds.Top / scale + 50,
             bounds.Width / scale, bounds.Height / scale - 100);
+        var display = PresentationTestDisplay.Current;
+        var geometry = display?.Geometry ?? (Screen: sceneScreen, WorkArea: sceneScreen);
         string? opened = null;
-        var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => (screen, screen),
+        var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => geometry,
             presentationClock: () => clock.Elapsed.TotalSeconds + advance, openConversation: (plan, row) =>
             { opened = row.Id; return Task.FromResult(plan.Context == "link-" + row.Id); }) { AllowClose = true, HoldsDemoAlert = chinese && light };
         var shell = island.Shell; var ui = UiText.For(chinese);
+        if (display != null) shell.IsHitTestVisible = false; // Hover and click are routed explicitly below.
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = light ? "liquidGlassLight" : "graphite",
             IslandHideMode = "always", IslandExpandMode = "click" };
+        var screen = geometry.Screen;
         var target = new MotionBounds(screen.X + (screen.Width - 372) / 2, screen.Y, 372, 72);
         MotionFrame frame = default;
         long landedAt = 0;
@@ -116,8 +128,17 @@ internal static class TaskAlertChecks
         void Capture(string name)
         {
             var actual = island.VisibleScreenBounds;
-            var crop = new ScreenNative.Bounds { Left = (int)Math.Floor(actual.Left) - 40, Top = (int)Math.Floor(actual.Top) - 4,
-                Right = (int)Math.Ceiling(actual.Right) + 40, Bottom = (int)Math.Ceiling(actual.Bottom) + 52 };
+            double paddingScale = display?.Scale ?? 1;
+            var crop = new ScreenNative.Bounds { Left = (int)Math.Floor(actual.Left - 40 * paddingScale), Top = (int)Math.Floor(actual.Top - 4 * paddingScale),
+                Right = (int)Math.Ceiling(actual.Right + 40 * paddingScale), Bottom = (int)Math.Ceiling(actual.Bottom + 52 * paddingScale) };
+            if (display != null)
+            {
+                // Only the padding above the screen edge falls outside the capture.
+                crop.Top = Math.Max(crop.Top, display.Monitor.Bounds.Top);
+                var depth = ScreenNative.Read(island.DecorationWindowHandle);
+                Check(ScreenNative.IsWindowVisible(island.DecorationWindowHandle) && depth.Rectangle.Contains(crop.Rectangle),
+                    $"Alert decoration {depth.Rectangle} must cover the exterior shadow and glow in {crop.Rectangle}");
+            }
             scene.Capture(Path.Combine(directory, prefix + name + ".png"), crop, ProtectedScene.Surfaces(island));
         }
         TaskAlertView View() => island.AlertLayers.Children.OfType<TaskAlertView>().Last();
@@ -151,6 +172,14 @@ internal static class TaskAlertChecks
                     DwmFlush(); Capture(sample + "-entering");
                     clock.Start(); await island.WaitForPresentationAsync();
                     Check(frame.Alert.DidLand && shell.ActualWidth == 372 && shell.ActualHeight == 72, "The alert lands at 372 by 72");
+                    if (display != null)
+                    {
+                        var actual = island.VisibleScreenBounds;
+                        var monitor = display.Monitor.Bounds;
+                        double center = (monitor.Left + (double)monitor.Right) / 2;
+                        Check(Math.Abs(actual.Top - monitor.Top) <= display.Scale && Math.Abs(actual.Left + actual.Width / 2 - center) <= display.Scale,
+                            $"Landed alert {actual} must touch the top center of {display.Monitor.DeviceName} {monitor}");
+                    }
                     Check(frame.Alert.Glow == 0 && frame.Alert.Depth == 1 && shell.CornerRadius == new CornerRadius(0, 0, 30, 30), "The landed corners meet the screen");
                     var view = View();
                     string expectedTitle = many ? ui.Text("island_alert.count.completed").Replace("%ld", "2") : row.Title;
@@ -263,7 +292,8 @@ internal static class TaskAlertChecks
             await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "Dwell opens the panel");
             Check(elapsed.Elapsed.TotalSeconds >= .38, "Hover waits for the 400 ms dwell");
             await island.WaitForPresentationAsync();
-            Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget.Y == target.Y &&
+            double panelTop = display == null ? target.Y : Math.Round(target.Y, MidpointRounding.AwayFromZero);
+            Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget.Y == panelTop &&
                 Math.Abs(island.LogicalTarget.X + island.LogicalTarget.Width / 2 - (target.X + 186)) < 1,
                 "Dwell opens the task's page at the attached top center");
             var taskRow = Descendants<TaskRow>(island.TaskPages).Single(row => ((TaskRowState)row.DataContext).Value.Id == "7");
@@ -275,7 +305,9 @@ internal static class TaskAlertChecks
             appearance.Set(appearance.Current with { Animations = false });
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var hwnd = new WindowInteropHelper(island).Handle;
-            await engine.SendAsync("listenForAlertNotifications", new { window = hwnd.ToInt64() });
+            var subscription = await engine.QueryAsync<AlertSubscription>("listenForAlertNotifications", new { window = hwnd.ToInt64() });
+            if (display != null) Check(subscription == new AlertSubscription(display.Monitor.DeviceName, display.Monitor.DeviceName),
+                $"The UIA listener and its island must use {display.Monitor.DeviceName}. Observed {subscription}.");
             clock.Stop(); Snapshot(rows, [Notice("completed", "7")]); advance += .075;
             await PresentationWait.UntilAsync(() => frame.Alert.Reduced && frame.Alert.Reveal.Title is > .45 and < .55, "Reduced motion fades for 150 ms");
             Check(frame.Bounds == target && frame.Alert.Glow == 0 && frame.Alert.HaloOpacity == 0 && frame.Alert.Wave == 0 && frame.Alert.Blur == default,

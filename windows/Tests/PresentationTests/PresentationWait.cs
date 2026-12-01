@@ -93,7 +93,11 @@ internal static class PresentationWait
     internal static async Task UntilAsync(Func<bool> condition, string message)
     {
         var clock = Stopwatch.StartNew();
-        while (!condition() && clock.Elapsed < Limit) await Task.Delay(20);
+        while (!condition() && clock.Elapsed < Limit)
+        {
+            PresentationTestDisplay.Current?.ThrowIfFailed();
+            await Task.Delay(20);
+        }
         if (!condition()) throw new TimeoutException(message);
         // EngineClient publishes snapshots before IslandWindow queues its render.
         // Drain both callbacks before inspecting the resulting visual tree.

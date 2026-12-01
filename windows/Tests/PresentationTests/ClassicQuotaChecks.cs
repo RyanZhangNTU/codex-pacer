@@ -15,6 +15,16 @@ internal static class ClassicQuotaChecks
 {
     internal static async Task Run(string output)
     {
+        bool wasLight = PacerPalette.Light;
+        try
+        {
+            PacerPalette.ApplyTone(false);
+            await CheckDials(output);
+        }
+        finally { PacerPalette.ApplyTone(wasLight); }
+    }
+    private static async Task CheckDials(string output)
+    {
         await using var engine = new EngineClient(); EngineSnapshot? snapshot = null; EngineWallet? connectingWallet = null;
         engine.Snapshot += value => { snapshot = value; if (value.Wallet is { Balance: null } wallet) connectingWallet ??= wallet; };
         await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);

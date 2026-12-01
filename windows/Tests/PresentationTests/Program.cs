@@ -27,27 +27,29 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["scene", var sceneOutput])
-        {
-            var sceneApp = new Application();
-            sceneApp.Startup += (_, _) => SyntheticScene.Show(sceneOutput);
-            return sceneApp.Run();
-        }
         bool fullscreen = args is ["--fullscreen-fixture"];
+        bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
-        if (fixture >= 0 && args[fixture + 1] == "alert") return Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult();
-        if (fixture >= 0) return SlowEngineChecks.Fixture(args[fixture + 1]);
-        string? choice = fullscreen ? Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) : args.ElementAtOrDefault(3);
+        bool alertListener = fixture >= 0 && args[fixture + 1] == "alert";
+        if (fixture >= 0 && !alertListener) return SlowEngineChecks.Fixture(args[fixture + 1]);
+        string? choice = fullscreen || scene || alertListener
+            ? Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) : args.ElementAtOrDefault(3);
         if (choice != null)
         {
             try { PresentationTestDisplay.Start(choice); }
             catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
         }
-        if (fullscreen)
+        int FixtureResult(int code) => PresentationTestDisplay.Current?.ExitCode(code) ?? code;
+        if (scene)
         {
-            int code = FullscreenFixture.Run();
-            return PresentationTestDisplay.Current?.ExitCode(code) ?? code;
+            var sceneApp = new Application();
+            sceneApp.Startup += (_, _) => SyntheticScene.Show(args[1]);
+            return FixtureResult(sceneApp.Run());
         }
+        if (fullscreen) return FixtureResult(FullscreenFixture.Run());
+        if (alertListener) return FixtureResult(Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult());
+        // The engine's guarded CreateProcess path inherits the runner's environment.
+        Environment.SetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey, PresentationTestDisplay.Current?.Monitor.DeviceName);
         if (args is ["--unit-only"])
         {
             try { SystemAppearanceUnitChecks.Run(); QuotaCycleCompletionChecks.Run().GetAwaiter().GetResult(); SettingsPageUnitChecks.Run(); return 0; }
@@ -78,11 +80,17 @@ internal static class Program
             var caseFailures = new List<string>();
             async Task Attempt(string name, Func<Task> check)
             {
+                var display = PresentationTestDisplay.Current;
+                Exception? checkError = null;
                 try { await check(); }
-                catch (Exception error) when (many)
+                catch (Exception error) when (many || display != null) { checkError = error; }
+                // Drain queued window events while this check still owns their result.
+                if (display != null) await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if ((display?.TakeFailure() ?? checkError?.Message) is { } message)
                 {
-                    string failure = name + " [" + scenario + "]: " + error.Message;
-                    caseFailures.Add(failure); Console.Error.WriteLine("FAIL " + failure); Console.Error.WriteLine(error);
+                    string failure = name + " [" + scenario + "]: " + message;
+                    caseFailures.Add(failure); Console.Error.WriteLine("FAIL " + failure);
+                    if (checkError != null) Console.Error.WriteLine(checkError);
                 }
             }
             await using var projections = new EngineClient();
@@ -106,15 +114,21 @@ internal static class Program
                 if (Has("approvalGuide") && groups.Length == 1)
                 {
                     foreach (string language in new[] { "en", "zh-Hans" })
-                        foreach (bool dark in new[] { false, true }) await AntigravityPresentationChecks.RunGuideFixtures(language, dark);
+                        foreach (bool dark in new[] { false, true })
+                        {
+                            scenario = language + "/dark=" + dark;
+                            await Attempt(nameof(AntigravityPresentationChecks.RunGuideFixtures), () => AntigravityPresentationChecks.RunGuideFixtures(language, dark));
+                        }
                     Check(Errors.Count == 0, "The approval guide must not report WPF runtime errors");
                     result = 0; return;
                 }
                 if (Has("progress") && groups.Length == 1)
                 {
-                    await ProgressRingMotionChecks.Run(); await ContextLevelChecks.Run(output);
+                    await Attempt(nameof(ProgressRingMotionChecks), ProgressRingMotionChecks.Run);
+                    await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                     Check(Errors.Count == 0, "The progress ring must not report WPF runtime errors");
-                    Console.WriteLine("All progress ring presentation checks passed."); result = 0; return;
+                    if (caseFailures.Count == 0) Console.WriteLine("All progress ring presentation checks passed.");
+                    result = 0; return;
                 }
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                 await projections.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
@@ -125,7 +139,8 @@ internal static class Program
                     if (groups is ["alert"]) { Check(Errors.Count == 0, string.Join("\n", Errors)); result = 0; return; }
                 }
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());
-                SystemAppearanceUnitChecks.Run(); await Attempt(nameof(QuotaCycleCompletionChecks), () => QuotaCycleCompletionChecks.Run()); SettingsPageUnitChecks.Run(); TypographyChecks.Run(); PopupThemeChecks.Run(); TimingBindingChecks.Run(); await ProgressRingMotionChecks.Run(); await Attempt(nameof(QuotaChartBridgeChecks), () => QuotaChartBridgeChecks.Run());
+                SystemAppearanceUnitChecks.Run(); await Attempt(nameof(QuotaCycleCompletionChecks), () => QuotaCycleCompletionChecks.Run()); SettingsPageUnitChecks.Run(); TypographyChecks.Run(); PopupThemeChecks.Run(); TimingBindingChecks.Run();
+                await Attempt(nameof(ProgressRingMotionChecks), ProgressRingMotionChecks.Run); await Attempt(nameof(QuotaChartBridgeChecks), () => QuotaChartBridgeChecks.Run());
                 if (All("responsive")) { await Attempt(nameof(SlowEngineChecks), () => SlowEngineChecks.Run()); await Attempt(nameof(PreferencesResponsivenessChecks), () => PreferencesResponsivenessChecks.Run()); }
                 if (Has("persistence")) await Attempt(nameof(PreferencesResponsivenessChecks), () => PreferencesResponsivenessChecks.Run());
                 if (All("quota"))
@@ -210,7 +225,11 @@ internal static class Program
                 result = 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error); }
-            finally { ShellProjection.Client = null; await projections.DisposeAsync(); app.Shutdown(); }
+            finally
+            {
+                if (caseFailures.Count != 0) result = 1;
+                ShellProjection.Client = null; await projections.DisposeAsync(); app.Shutdown();
+            }
         };
         app.Run();
         if (PresentationTestDisplay.Current is { } display)

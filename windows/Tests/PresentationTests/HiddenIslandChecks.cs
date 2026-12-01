@@ -24,7 +24,7 @@ internal static class HiddenIslandChecks
         using var appearance = new AppearanceFixture();
         var clock = Stopwatch.StartNew();
         double advance = 0;
-        var work = SystemParameters.WorkArea;
+        var work = PresentationTestDisplay.WorkArea;
         // Keep the synthetic underlay directly behind the island while sampling the desktop.
         var scene = new Window { Left = work.Left + 40, Top = work.Top + 80, Width = 520, Height = 130,
             WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
@@ -33,7 +33,8 @@ internal static class HiddenIslandChecks
             WindowStyle = WindowStyle.None, ShowActivated = false, ShowInTaskbar = false, Topmost = true };
         var screen = new MotionBounds(scene.Left, scene.Top + 30, scene.Width, 600);
         BackdropPresentationChecks.Surface? glass = null;
-        var window = new IslandWindow(engine, true, false, screenGeometry: () => (screen, screen), appearanceSource: appearance,
+        var geometry = PresentationTestDisplay.Current?.Geometry ?? (screen, screen);
+        var window = new IslandWindow(engine, true, false, screenGeometry: () => geometry, appearanceSource: appearance,
             backdropFactory: _ => glass = new(),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance) { AllowClose = true };
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = "classic", IslandExpandMode = "click" };
@@ -71,7 +72,9 @@ internal static class HiddenIslandChecks
 
         try
         {
-            cover.Show(); scene.Show(); window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
+            PresentationTestDisplay.ShowAtTopCenter(cover);
+            PresentationTestDisplay.ShowAtTopCenter(scene);
+            window.Owner = scene; Prefer(prefs); window.Show(); Snapshot();
             await Rest(false);
             var bar = window.LogicalTarget;
             double barRadius = shell.CornerRadius.BottomLeft;

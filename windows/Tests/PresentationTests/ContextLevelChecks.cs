@@ -25,7 +25,8 @@ internal static class ContextLevelChecks
     internal static async Task Run(string output)
     {
         var host = new StackPanel();
-        var window = new Window { Content = host, Width = 420, Height = 300, Left = -20000, Top = -20000, WindowStyle = WindowStyle.None,
+        var work = PresentationTestDisplay.Current?.Geometry.WorkArea;
+        var window = new Window { Content = host, Width = 420, Height = 300, Left = work?.X ?? -20000, Top = work?.Y ?? -20000, WindowStyle = WindowStyle.None,
             ShowActivated = false, ShowInTaskbar = false };
         bool wasLight = PacerPalette.Light;
         try

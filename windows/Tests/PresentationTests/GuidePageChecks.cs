@@ -406,7 +406,18 @@ internal static class GuidePageChecks
                 await Until(() => session.Current.LastSettingsPane == SettingsWindow.CanonicalPane(destination)
                     && (destination != "collapsedBar" || session.Current.SettingsLayoutTab == destination));
             }
-            Escape(settings); Check(!settings.IsVisible, "Escape closes the auxiliary settings pages");
+            UIElement escapeTarget = settings;
+            if (PresentationInput.Background)
+            {
+                // Settings can still cancel a close after LastSettingsPane changes. Its editors
+                // become available again when navigation finishes.
+                var popups = Find<CheckBox>(settings, "settings.collapseExpand.popups");
+                await PresentationWait.UntilAsync(() => popups.IsVisible && popups.IsEnabled, "Collapse & Expand must accept input before Escape");
+                FocusManager.SetFocusedElement(settings, popups);
+                Check(FocusManager.GetFocusedElement(settings) == popups, "The pop-ups switch must have logical focus before Escape");
+                escapeTarget = popups;
+            }
+            Escape(escapeTarget); Check(!settings.IsVisible, "Escape closes the auxiliary settings pages");
         }
         finally { settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");

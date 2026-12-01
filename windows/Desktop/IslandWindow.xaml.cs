@@ -300,6 +300,7 @@ public partial class IslandWindow : Window
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await ShellProjection.WhenIdleAsync();
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            PresentationTestDisplay.Current?.ThrowIfFailed();
             if (Volatile.Read(ref queuedSnapshot) == null && !displayRefreshPending && !rendering && !renderCallback &&
                 lastFrame.Finished && VisibleSizeMatches(destination.Width, destination.Height)) return;
             await Task.Delay(25);

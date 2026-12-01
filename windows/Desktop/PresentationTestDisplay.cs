@@ -65,6 +65,19 @@ internal sealed class PresentationTestDisplay
         else start.Environment.Remove(EnvironmentKey);
     }
 
+    // Put the opaque test background under an island attached to the screen's top edge.
+    internal static void ShowAtTopCenter(Window window)
+    {
+        if (Current is not { } display) { window.Show(); return; }
+        var screen = display.Geometry.Screen;
+        var bounds = new MotionBounds(screen.X + (screen.Width - window.Width) / 2, screen.Y, window.Width, window.Height);
+        window.Left = bounds.X; window.Top = bounds.Y;
+        window.Show();
+        // WPF can choose the initial position using a different monitor's DPI.
+        NativeWindowBounds.ApplyPixels(window, new(bounds.X * display.Scale, bounds.Y * display.Scale,
+            bounds.Width * display.Scale, bounds.Height * display.Scale));
+    }
+
     // A spring or shadow can extend beyond the monitor. Crop its transparent canvas
     // in layout coordinates so the visible pixels stay aligned with the island.
     internal MotionBounds ClipCanvas(MotionBounds canvas)
@@ -72,7 +85,13 @@ internal sealed class PresentationTestDisplay
         var screen = Geometry.Screen;
         var clipped = Rect.Intersect(new(canvas.X, canvas.Y, canvas.Width, canvas.Height),
             new(screen.X, screen.Y, screen.Width, screen.Height));
-        if (clipped.IsEmpty) throw new InvalidOperationException($"Island canvas {canvas} missed {Monitor.DeviceName}.");
+        if (clipped.IsEmpty || clipped.Width <= 0 || clipped.Height <= 0)
+        {
+            // WPF must finish the render callback so the check can close its windows.
+            // Keep the empty surface on the monitor until the runner reports the failure.
+            failure ??= $"Island canvas {canvas} missed {Monitor.DeviceName} {Monitor.Bounds}.";
+            return new(screen.X, screen.Y, 1 / Scale, 1 / Scale);
+        }
         return new(clipped.X, clipped.Y, clipped.Width, clipped.Height);
     }
 
@@ -174,6 +193,19 @@ internal sealed class PresentationTestDisplay
     {
         if ((showing || IsWindowVisible(hwnd)) && !IsIconic(hwnd) && GetWindowRect(hwnd, out var rect) && rect.Valid && !Monitor.Bounds.Contains(rect))
             failure ??= $"Window 0x{hwnd:X} had bounds {rect} outside {Monitor.DeviceName} {Monitor.Bounds}.";
+    }
+
+    internal string? TakeFailure()
+    {
+        var message = failure;
+        failure = null;
+        return message;
+    }
+
+    // Called by awaited test code, outside the render and HWND callbacks.
+    internal void ThrowIfFailed()
+    {
+        if (failure != null) throw new InvalidOperationException(failure);
     }
 
     internal int ExitCode(int code)

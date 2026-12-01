@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Threading;
 using System.Windows.Automation;
+using CodexPacer.Windows;
 
 // The synthetic engine runs this UIA client outside the WPF process, like a screen reader.
 internal sealed class AlertNotificationListener : IDisposable
@@ -11,13 +12,15 @@ internal sealed class AlertNotificationListener : IDisposable
     private int count;
     internal int Count => Volatile.Read(ref count);
 
-    internal void Subscribe(IntPtr window)
+    internal AlertSubscription Subscribe(IntPtr window)
     {
         island = AutomationElement.FromHandle(window);
         var cache = new CacheRequest();
         cache.Add(AutomationElement.AutomationIdProperty);
         using (cache.Activate())
             Automation.AddAutomationEventHandler(AutomationElement.NotificationEvent, island, TreeScope.Children, OnNotification);
+        var selected = PresentationTestDisplay.Current?.Monitor.DeviceName;
+        return new(selected, selected == null ? null : System.Windows.Forms.Screen.FromHandle(window).DeviceName);
     }
 
     private void OnNotification(object sender, AutomationEventArgs args)
@@ -38,6 +41,8 @@ internal sealed class AlertNotificationListener : IDisposable
         island = null;
     }
 }
+
+internal sealed record AlertSubscription(string? SelectedDisplay, string? WindowDisplay);
 
 internal sealed record AlertNotification(string Source, AutomationNotificationKind Kind,
     AutomationNotificationProcessing Processing, string Text, string Activity)
