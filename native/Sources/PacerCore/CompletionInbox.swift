@@ -212,8 +212,12 @@ public struct CompletionInbox: Sendable {
     public var activities: [SessionActivity] {
         entries.values.map(\.activity)
     }
-    public var unreadActivities: [SessionActivity] {
-        entries.values.filter(\.unread).map(\.activity).sorted {
+    /// Every retained ending, newest first. One first seen without live evidence
+    /// (replayed after a relaunch or a reconnect) is listed but was never unread.
+    public var endings: [SessionActivity] { Self.newestFirst(entries.values.map(\.activity)) }
+    public var unreadActivities: [SessionActivity] { Self.newestFirst(entries.values.filter(\.unread).map(\.activity)) }
+    private static func newestFirst(_ values: [SessionActivity]) -> [SessionActivity] {
+        values.sorted {
             let left = $0.phaseChangedAt ?? .distantPast, right = $1.phaseChangedAt ?? .distantPast
             return left == right ? $0.id < $1.id : left > right
         }

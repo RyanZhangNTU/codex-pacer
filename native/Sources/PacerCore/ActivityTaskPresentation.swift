@@ -562,7 +562,7 @@ public struct ActivityTaskPresentation: Sendable {
     public let rows: [ActivityTaskRowPresentation]
     public let pagination: TaskPagination
     public let pendingCompletions: [SessionActivity]
-    /// What Mark All Read clears: unread endings, then unconfirmed tasks on the list.
+    /// What Mark All Read clears: retained endings, read or unread, then unconfirmed tasks on the list.
     public let readableCompletions: [SessionActivity]
     public let requests: [PendingAttentionRequest]
     public var taskCountText: String { String(rows.count) }
@@ -602,7 +602,8 @@ public struct ActivityTaskPresentation: Sendable {
         let readable = Set(readableGroups.flatMap { $0.members.map(\.id) }), shown = Set(displayed.map(\.id))
         // Unconfirmed tasks on the list clear with the endings.
         let unconfirmed = readableGroups.filter { shown.contains($0.primary.id) }.flatMap(\.members).filter(inbox.isClearableUnconfirmed)
-        readableCompletions = inbox.unreadActivities.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
+        // A read ending (replayed after a relaunch) is still a card, so it clears too; only unread ones light the header.
+        readableCompletions = inbox.endings.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
     }
     public func attentionKind(for activity: SessionActivity) -> PendingAttentionRequest.Kind? { Self.attentionKind(activity, groups: groups, requests: requests) }
     public static func attentionKind(_ activity: SessionActivity, groups: [ActivityTaskGroup], requests: [PendingAttentionRequest]) -> PendingAttentionRequest.Kind? {
