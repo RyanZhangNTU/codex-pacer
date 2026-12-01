@@ -24,7 +24,7 @@ internal static class TypographyLocaleChecks
                 {
                     CultureInfo.CurrentCulture = CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(host);
                     var ui = UiText.For(language == "zh-Hans"); var engine = new EngineClient();
-                    var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "collapsed",
+                    var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "layout", SettingsLayoutTab = "collapsedBar",
                         ProviderModes = new() { ["codex"] = "enabled", ["claude"] = "enabled", ["deepseek"] = "enabled" } };
                     var session = new PreferencesSession(preferences, _ => Task.CompletedTask, _ => true);
                     var island = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: false)
@@ -45,7 +45,7 @@ internal static class TypographyLocaleChecks
                         Check(settings.Language.IetfLanguageTag.Equals(expected, StringComparison.OrdinalIgnoreCase) &&
                             island.Language.IetfLanguageTag.Equals(expected, StringComparison.OrdinalIgnoreCase), "Both actual windows must use their selected UI language");
                         var text = SelfAndDescendants(settings.ClientContent).OfType<TextBlock>()
-                            .Single(value => value.Text == ui.Text("settings.pane.collapsed") && value.FontSize == 22);
+                            .Single(value => value.Text == ui.Text("layout.arrangement") && value.FontSize == 22);
                         Check(text.Language == settings.Language, "The actual heading must inherit its window's rendering language");
                         var heading = Glyphs(text).ToArray();
                         Check(heading.Length > 0, "The heading must have rendered glyphs, not only a declared typeface");

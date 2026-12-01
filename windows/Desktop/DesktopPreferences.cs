@@ -37,21 +37,10 @@ internal sealed record DesktopPreferences
     public bool IslandPositionPerDisplay { get; init; } = true;
     public string? IslandDisplayPlaces { get; init; }
     public bool ShowInFullscreen { get; init; }
-    public bool MinimalNotch { get; init; }
-    public bool AutoAvoidApps { get; init; }
-    public bool AvoidBrowsers { get; init; } = true;
-    public string[] AvoidAppPaths { get; init; } = [];
-    internal static bool ValidAvoidAppPath(string? path) => !string.IsNullOrEmpty(path) && ValidPath(path)
-        && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-    internal DesktopPreferences SetAvoidApp(string path, bool enabled)
-    {
-        if (!ValidAvoidAppPath(path) || AvoidAppPaths.Contains(path, StringComparer.OrdinalIgnoreCase) == enabled) return this;
-        return this with { AvoidAppPaths = enabled ? [.. AvoidAppPaths, path]
-            : AvoidAppPaths.Where(item => !StringComparer.OrdinalIgnoreCase.Equals(item, path)).ToArray() };
-    }
     public string IslandAppearance { get; init; } = "liquidGlass";
+    public string IslandHideMode { get; init; } = "never";
+    public bool IslandAlertPopups { get; init; } = true;
     public string IslandExpandMode { get; init; } = "hover";
-    public bool ExpandOnTaskEnd { get; init; } = true;
     public string ExpandedQuotaStyle { get; init; } = "split";
     public string? CompactLayout { get; init; }
     // Core's CompactComponentOptions as JSON; null keeps every default.
@@ -88,6 +77,7 @@ internal sealed record DesktopPreferences
     /// Days ahead that a Codex banked reset counts as expiring; null is Core's default (three days).
     public int? CodexResetExpiryDays { get; init; }
     public bool? PositionChosen { get; init; }
+    public string SettingsLayoutTab { get; init; } = "collapsedBar";
     public string LastSettingsPane { get; init; } = "overview";
     // The Mac's window theme and accent keys and values.
     public string AppTheme { get; init; } = "auto";
@@ -234,17 +224,32 @@ internal sealed record DesktopPreferences
     public Dictionary<string, string> ProviderModes { get; init; } = new()
         { ["codex"] = "automatic", ["claude"] = "automatic", ["deepseek"] = "automatic" };
 
+    internal string SelectedLayoutTab => EditorTab(LastSettingsPane) ?? SettingsLayoutTab;
+
+    internal static string SettingsPage(string destination) => destination switch
+    {
+        "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
+        "appearance.position" => "position",
+        "showExpand" => "collapseExpand",
+        _ => destination
+    };
+    internal static string? EditorTab(string pane) => pane switch
+    {
+        "collapsed" or "collapsedBar" => "collapsedBar",
+        "expandedPanel" => "expandedPanel",
+        _ => null
+    };
+
     internal bool IsValid => SchemaVersion == 1 && WelcomeGuideVersion >= 0 && (WhatsNewVersion == null || WhatsNewVersion.Length <= 64)
         && Language is "system" or "en" or "zh-Hans"
         && Position is "center" or "topLeft" or "bottomLeft" or "topRight" or "bottomRight"
         && (IslandPlacement == null || IslandPlacement.IsValid)
-        && AvoidAppPaths != null && AvoidAppPaths.All(ValidAvoidAppPath)
-        && AvoidAppPaths.Distinct(StringComparer.OrdinalIgnoreCase).Count() == AvoidAppPaths.Length
         && DisplayMode is "automatic" or "notch" or "floating"
         && DisplaySelection is "automatic" or "primary" or "specified"
         && ValidWindow(DisplayID) && ValidWindow(DisplayName)
         && (DisplaySelection != "specified" || DisplayID is not ("" or "0") || DisplayName.Length > 0)
         && Appearances.Contains(IslandAppearance)
+        && IslandHideMode is "never" or "idle" or "always" && SettingsLayoutTab is "collapsedBar" or "expandedPanel"
         && IslandExpandMode is "hover" or "click"
         && ExpandedQuotaStyle is "split" or "classic"
         && DelegationTriggers.Contains(CodexDelegationTrigger) && ValidDelegationModel(CodexDelegationModel) && DelegationEfforts.Contains(CodexDelegationEffort)

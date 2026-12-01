@@ -13,9 +13,6 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private readonly IntPtr content;
     private readonly Func<ScreenRectangle> islandBounds;
     private readonly Func<ScreenRectangle> monitorBounds;
-    private readonly Func<ScreenRectangle> normalCollapsedBounds;
-    private readonly Func<DesktopPreferences> preferences;
-    private readonly ForegroundAppWindows foreground = new();
     private readonly Action<FullscreenObservation> changed;
     private readonly DispatcherTimer wake;
     private readonly TrailingRefreshThrottle throttle;
@@ -25,10 +22,9 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private bool disposed;
     private FullscreenObservation? previous;
     internal FullscreenOcclusionObserver(IntPtr content, Func<ScreenRectangle> islandBounds, Func<ScreenRectangle> monitorBounds,
-        Action<FullscreenObservation> changed, Dispatcher dispatcher, Func<ScreenRectangle> normalCollapsedBounds, Func<DesktopPreferences> preferences)
+        Action<FullscreenObservation> changed, Dispatcher dispatcher)
     {
         this.content = content; this.islandBounds = islandBounds; this.monitorBounds = monitorBounds; this.changed = changed;
-        this.normalCollapsedBounds = normalCollapsedBounds; this.preferences = preferences;
         long epoch = Stopwatch.GetTimestamp();
         wake = new(DispatcherPriority.ContextIdle, dispatcher);
         throttle = new(() => Stopwatch.GetElapsedTime(epoch), delay =>
@@ -85,9 +81,7 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
                 return true;
             }, IntPtr.Zero);
         }
-        var settings = preferences();
-        bool avoiding = settings.AutoAvoidApps && foreground.Overlaps(normalCollapsedBounds(), settings);
-        var result = new FullscreenObservation(application, applicationAbove, covered, monitor, avoiding);
+        var result = new FullscreenObservation(application, applicationAbove, covered, monitor);
         if (previous == result) return;
         previous = result; changed(result);
     }

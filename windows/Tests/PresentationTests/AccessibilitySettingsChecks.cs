@@ -98,7 +98,7 @@ internal static class AccessibilitySettingsChecks
             CheckFocusOrder(window, privacy); privacy.Focus();
             PostKey(window, Key.Space); await PresentationWait.UntilAsync(() => session.Current.HideProjects, "Space toggles a focused settings choice");
             await session.WaitForChangesAsync();
-            foreach (string page in new[] { "overview", "history", "appearance", "collapsed", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
+            foreach (string page in new[] { "overview", "history", "appearance", "position", "collapseExpand", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
             {
                 // What's New and Help are tabs of Help & Updates.
                 string pane = SettingsWindow.CanonicalPane(page);
@@ -122,7 +122,7 @@ internal static class AccessibilitySettingsChecks
                     catch (ElementNotEnabledException) { rejected = true; }
                     Check(rejected && session.Current.HideProjects, "A cached UIA peer cannot toggle a departed settings page");
                 }
-                if (pane == "collapsed")
+                if (page == "collapsedBar")
                 {
                     var state = await NativeCompactBar.Shared.ReadAsync(session.Current, language, ["codex", "claude", "deepseek"]);
                     string[] lane = state.EditorLeading.Length > 1 ? state.EditorLeading : state.EditorTrailing;

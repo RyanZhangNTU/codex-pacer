@@ -78,11 +78,10 @@ internal static class ReminderSettingsChecks
             resetDays.Text = "5"; Enter(window, resetDays); await Until(() => session.Current.CodexResetExpiryDays == 5 && resetDays.IsEnabled);
             int resetBefore = configurations; resetDays.Text = "31"; Enter(window, resetDays); await Pump();
             Check(configurations == resetBefore && session.Current.CodexResetExpiryDays == 5 && resetDays.Text == "5", "Days outside 1 to 30 never reach the engine");
-            // Keeping ended tasks is the task list's choice; Notifications leads there, as on the Mac.
             ((IInvokeProvider)new ButtonAutomationPeer(Find<Button>(window, "settings.reminders.retention")).GetPattern(PatternInterface.Invoke)).Invoke();
-            await Until(() => session.Current.LastSettingsPane == "expandedPanel"
-                && Descendants(window).OfType<ComboBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.retention" && value.IsVisible));
-            var retention = Find<ComboBox>(window, "panel.option.retention"); retention.SelectedValue = 0;
+            await Until(() => session.Current.LastSettingsPane == "collapseExpand"
+                && Descendants(window).OfType<ComboBox>().Any(value => AutomationProperties.GetAutomationId(value) == "settings.collapseExpand.retention" && value.IsVisible));
+            var retention = Find<ComboBox>(window, "settings.collapseExpand.retention"); retention.SelectedValue = 0;
             await Until(() => session.Current.RetentionMinutes == 0 && retention.IsEnabled);
             await window.NavigateAsync("notifications"); await Pump();
             var systemSwitch = Find<CheckBox>(window, "settings.reminders.notifications"); system.Result = NotificationAvailability.Denied;

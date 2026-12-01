@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -53,6 +54,25 @@ internal sealed partial class SettingsWindow
             if (trailing != null) AutomationProperties.SetHelpText(trailing, info);
         }
         return row;
+    }
+
+    private Border SegmentChoices(string id, string titleKey, Dictionary<string, RadioButton> group,
+        (string Value, string Key)[] options, Func<string, Task> edit, bool literal = false, bool count = false)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (value, key) in options)
+        {
+            string text = count ? ui.Text("main.panel.spend_count").Replace("%ld", key, StringComparison.Ordinal) : literal ? key : ui.Text(key);
+            var choice = new RadioButton { Style = (Style)FindResource("SettingsSegmentChoice"), GroupName = id, Content = text };
+            Identify(choice, id + "." + value, text); editors.Add(choice); group[value] = choice; row.Children.Add(choice);
+            choice.Checked += async (_, _) =>
+            {
+                if (synchronizing || !choice.IsVisible || !choice.IsEnabled || busy) return;
+                await edit(value);
+            };
+        }
+        var track = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center };
+        track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, id, ui.Text(titleKey)); return track;
     }
 
     private Border InfoBox(string text)
@@ -272,18 +292,9 @@ internal sealed partial class SettingsWindow
     /// Replaces the plain page title with a page's own header.
     private void SetPaneHeader(UIElement content)
     {
+        if (headerColumn.Children.Count == 1 && headerColumn.Children[0] == content) return;
         headerColumn.Children.Clear();
-        // The default title may have been lent to a header with a trailing control.
-        if (content is FrameworkElement { Parent: Panel lender }) lender.Children.Remove(content);
         headerColumn.Children.Add(content);
-    }
-    /// The default title and subtitle with a control at the header's end, as the Mac's PageHeader trailing.
-    private void SetPaneHeader(FrameworkElement trailing, bool keepTitle)
-    {
-        var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerColumn.Children.Clear(); header.Children.Add(defaultHeader);
-        trailing.VerticalAlignment = VerticalAlignment.Center; trailing.Margin = new Thickness(12, 0, 0, 0); Grid.SetColumn(trailing, 1); header.Children.Add(trailing);
-        headerColumn.Children.Add(header);
     }
     /// Shows or hides an info button's explanation and paints the button to match.
     private void SetInfoShown(Button button, UIElement box, bool show)

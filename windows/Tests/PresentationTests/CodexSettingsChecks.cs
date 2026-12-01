@@ -75,7 +75,7 @@ internal static class CodexSettingsChecks
             await Until(() => session.Current.MonitorDurable && durable.IsEnabled, "Enabling Dot must await engine acknowledgement");
             Toggle(durable);
             await Until(() => !session.Current.MonitorDurable && durable.IsEnabled, "Disabling Dot must await engine acknowledgement");
-            await window.NavigateAsync("expandedPanel");
+            await window.NavigateAsync("layout", "expandedPanel");
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"), "Tasks inspector loads");
             window.SelectPanelBlock("tasks");
             var context = Find<CheckBox>(window, "panel.option.showContextLevel");

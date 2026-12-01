@@ -43,7 +43,7 @@ internal static class PersistentSettingsChecks
             Toggle(Find<CheckBox>(first, "settings.hide_projects"));
             await Until(() => session.Current.HideProjects && Find<CheckBox>(first, "settings.hide_projects").IsEnabled);
             second = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false, IsHitTestVisible = false };
-            second.Show(); await Pump(); await second.NavigateAsync("expandedPanel");
+            second.Show(); await Pump(); await second.NavigateAsync("layout", "expandedPanel");
             await Until(() => Descendants(second).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.action.apps"));
             second.SelectPanelBlock("actions"); await Pump(); Toggle(Find<CheckBox>(second, "panel.option.action.apps"));
             await Until(() => !session.Current.ShowAppButtons && Find<CheckBox>(second, "panel.option.action.apps").IsEnabled);
@@ -55,22 +55,22 @@ internal static class PersistentSettingsChecks
             var languagePicker = Find<ComboBox>(first, "settings.language");
             languagePicker.SelectedValue = language;
             await Until(() => session.Current.Language == language && languagePicker.IsEnabled);
-            await first.NavigateAsync("expandedPanel");
+            await first.NavigateAsync("layout", "expandedPanel");
             await Until(() => Descendants(first).OfType<RadioButton>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.codex.style.classic"));
             first.SelectPanelBlock("codex"); await Pump();
             Select(Find<RadioButton>(first, "panel.option.codex.style.classic"));
             await Until(() => session.Current.ExpandedQuotaStyle == "classic" && Find<RadioButton>(first, "panel.option.codex.style.classic").IsEnabled);
-            await first.NavigateAsync("appearance"); await Pump();
-            Select(Find<RadioButton>(first, "appearance.mode.notch"));
-            await Until(() => session.Current.DisplayMode == "notch" && Find<RadioButton>(first, "appearance.mode.notch").IsEnabled);
-            Select(Find<RadioButton>(first, "appearance.mode.free"));
+            await first.NavigateAsync("position"); await Pump();
+            Select(Find<RadioButton>(first, "settings.position.island"));
+            await Until(() => session.Current.DisplayMode == "notch" && Find<RadioButton>(first, "settings.position.island").IsEnabled);
+            Select(Find<RadioButton>(first, "settings.position.free"));
             // Already at the top center there is nothing to return to, as on the Mac; a saved placement enables the reset.
-            await Until(() => session.Current.DisplayMode == "floating" && Find<RadioButton>(first, "appearance.mode.free").IsEnabled
-                && Find<Button>(first, "appearance.position.reset").IsEnabled == (session.Current.IslandPlacement != null || session.Current.Position != "center"));
+            await Until(() => session.Current.DisplayMode == "floating" && Find<RadioButton>(first, "settings.position.free").IsEnabled
+                && Find<Button>(first, "settings.position.reset").IsEnabled == (session.Current.IslandPlacement != null || session.Current.Position != "center"));
             var placement = new IslandPlacement(IslandEdge.Bottom, .43, 1);
             Check(await session.ChangeAsync(p => p with { IslandPlacement = placement }) == PreferencesApplyResult.Applied,
                 "A placement saves through the same session as settings");
-            await Until(() => Find<Button>(first, "appearance.position.reset").IsEnabled);
+            await Until(() => Find<Button>(first, "settings.position.reset").IsEnabled);
             await first.NavigateAsync("general"); await Pump();
             byte[] saved = File.ReadAllBytes(file);
             const string damaged = "{synthetic damaged preferences";

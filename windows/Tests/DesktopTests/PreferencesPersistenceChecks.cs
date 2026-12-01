@@ -23,12 +23,12 @@ internal static class PreferencesPersistenceChecks
             {
                 Language = "zh-Hans", WelcomeGuideVersion = 4, WhatsNewVersion = "4.2.0", Position = "bottomRight", PositionChosen = true, DisplayMode = "floating", IslandAppearance = "classic",
                 IslandPlacement = new(IslandEdge.Bottom, .35, 1),
-                MinimalNotch = true, AutoAvoidApps = true, AvoidBrowsers = false, AvoidAppPaths = [@"C:\Apps\编辑器.exe"], ExpandOnTaskEnd = false,
                 ExpandedQuotaStyle = "classic", CompactLayout = "{\"version\":9,\"leading\":[],\"trailing\":[],\"warnings\":[\"ssh\"]}",
                 CompactSingleTask = "count", CompactMetric = "pace", CodexQuotaWindow = "7d", ClaudeQuotaWindow = "5h", QuotaRingOuter = "none", QuotaRingInner = "deepseek",
                 DeepSeekPanelStyle = "simple", DeepSeekMode = "budget", DeepSeekBalanceSource = "apiKey", DeepSeekDailyBudget = 25, DeepSeekWeeklyBudget = 120,
                 DeepSeekRingPeriod = "week", DeepSeekSpeedSource = "account", DeepSeekShowsTurnCost = false, SystemNotifications = true,
-                WarningKinds = ["ssh"], DeepSeekLowBalanceLine = 15, DeepSeekSpikeLimit = 8, CodexResetExpiryDays = 3, LastSettingsPane = "collapsed", HideProjects = true,
+                WarningKinds = ["ssh"], DeepSeekLowBalanceLine = 15, DeepSeekSpikeLimit = 8, CodexResetExpiryDays = 3, LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel",
+                IslandHideMode = "always", IslandAlertPopups = false, HideProjects = true,
                 ShowAppButtons = false, ShowEmbeddedCodexSessions = false, ShowEmbeddedClaudeSessions = false, MonitorWSL = false, MonitorSSH = false, ShowClaudeCloudProjects = false, RetentionMinutes = 240,
                 CodexExecutable = @"C:\合成 path\codex.exe", CodexHome = @"C:\合成 path\.codex", ClaudeHome = @"C:\合成 path\.claude",
                 ClaudeOrganization = "11111111-1111-4111-8111-111111111111", DeepseekHome = @"C:\合成 path\.dsh",
@@ -62,6 +62,7 @@ internal static class PreferencesPersistenceChecks
             await CheckAcknowledgement();
             CheckTransactions(root);
             CheckCanonicalKeys(root);
+            CheckIslandPreferences(root);
             CheckEmbeddedSessionKeys(root);
             await PreferencesRecoveryChecks.Run(root);
         }
@@ -112,9 +113,9 @@ internal static class PreferencesPersistenceChecks
         Check(value.Value.QuotaRingOuter == "none" && value.Value.QuotaRingInner == "future",
             "A present empty ring means no ring; another module's ring is kept and draws nothing until that module exists");
         Check(!value.Value.HasChosenPosition && value.Value.QuotaRingInner != new DesktopPreferences().QuotaRingInner, "Missing choices remain distinct from explicit empty ring choices");
-        Check(store.Save(value.Value with { LastSettingsPane = "collapsed", RetentionMinutes = 60, Language = "en" }), "Canonical choices save");
+        Check(store.Save(value.Value with { LastSettingsPane = "layout", RetentionMinutes = 60, Language = "en" }), "Canonical choices save");
         var saved = JsonNode.Parse(File.ReadAllBytes(file))!.AsObject();
-        Check(saved["appLanguage"]!.GetValue<string>() == "en" && saved["settingsPane"]!.GetValue<string>() == "collapsedBar"
+        Check(saved["appLanguage"]!.GetValue<string>() == "en" && saved["settingsPane"]!.GetValue<string>() == "layout" && saved["settingsLayoutTab"]!.GetValue<string>() == "collapsedBar"
             && saved["completedRetentionMinutes"]!.GetValue<int>() == 60 && saved["futureOption"]!.GetValue<int>() == 42,
             "Mac keys and unknown future keys survive an edit");
         Check(!saved.ContainsKey("language") && !saved.ContainsKey("retentionMinutes") && !saved.ContainsKey("providerModes") && !saved.ContainsKey("islandPosition"), "The new profile has no duplicate aliases or invented position choice");
@@ -123,6 +124,39 @@ internal static class PreferencesPersistenceChecks
         Check(!old.Unavailable && old.Value.HasChosenPosition && old.Value.QuotaRingOuter == "", "Version 1 keeps its corner and automatic ring semantics");
         Check(legacy.Save(old.Value) && new PreferencesStore(file).Load().Value.Language == "zh-Hans", "Legacy preferences migrate on the next successful edit");
         Check(!JsonNode.Parse(File.ReadAllBytes(file))!.AsObject().ContainsKey("quotaRingOuter"), "A migrated automatic ring is absent, as in Mac UserDefaults");
+    }
+    private static void CheckIslandPreferences(string root)
+    {
+        string file = Path.Combine(root, "island.json");
+        File.WriteAllText(file, """{"schemaVersion":2,"appLanguage":"en","minimalNotch":true,"autoAvoidApps":true,"avoidBrowsers":false,"avoidAppPaths":["example.exe"],"expandOnTaskEnd":false,"futureOption":42}""");
+        var store = new PreferencesStore(file, recoverDamagedFiles: false);
+        var loaded = store.Load();
+        Check(!loaded.Unavailable && loaded.Value.Language == "en" && loaded.Value is { IslandHideMode: "never", IslandAlertPopups: true, SettingsLayoutTab: "collapsedBar" },
+            "Retired options load without recovery and leave the new choices at their defaults");
+        foreach (string mode in new[] { "idle", "always", "never" })
+        {
+            var value = loaded.Value with { IslandHideMode = mode, IslandAlertPopups = false, SettingsLayoutTab = "expandedPanel" };
+            Check(store.Save(value), "The new island choices save");
+            var saved = new PreferencesStore(file).Load();
+            Check(!saved.Unavailable && saved.Value.IslandHideMode == mode && !saved.Value.IslandAlertPopups && saved.Value.SettingsLayoutTab == "expandedPanel",
+                "The hide mode, alert switch and editor tab survive reopening the file");
+        }
+        var json = JsonNode.Parse(File.ReadAllBytes(file))!.AsObject();
+        Check(new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths", "expandOnTaskEnd" }.All(key => !json.ContainsKey(key))
+            && json["futureOption"]!.GetValue<int>() == 42, "Only the retired keys are discarded");
+        json["islandHideMode"] = "future"; json["settingsLayoutTab"] = "future";
+        File.WriteAllText(file, json.ToJsonString());
+        var unknown = new PreferencesStore(file, recoverDamagedFiles: false).Load();
+        Check(!unknown.Unavailable && unknown.Value is { IslandHideMode: "never", SettingsLayoutTab: "collapsedBar", IslandAlertPopups: false },
+            "Unrecognized modes use their defaults and preserve the alert switch");
+        foreach (var (old, pane, tab) in new[] { ("collapsed", "layout", "collapsedBar"), ("collapsedBar", "layout", "collapsedBar"),
+            ("expandedPanel", "layout", "expandedPanel"), ("showExpand", "collapseExpand", "expandedPanel"), ("appearance.position", "position", "expandedPanel") })
+        {
+            json["settingsPane"] = old; json["settingsLayoutTab"] = "expandedPanel";
+            File.WriteAllText(file, json.ToJsonString());
+            var migrated = new PreferencesStore(file).Load();
+            Check(!migrated.Unavailable && migrated.Value.LastSettingsPane == pane && migrated.Value.SettingsLayoutTab == tab, "Stored destination " + old);
+        }
     }
     private static void CheckEmbeddedSessionKeys(string root)
     {

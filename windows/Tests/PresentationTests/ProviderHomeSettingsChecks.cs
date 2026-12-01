@@ -47,8 +47,8 @@ internal static class ProviderHomeSettingsChecks
             Find<TextBox>(window, "settings.search").Text = "workbuddy";
             await Pump();
             var matches = window.SearchMatches();
-            Check(matches.FirstOrDefault() == "workbuddy" && matches.Skip(1).All(value => value == "workbuddy-ai"),
-                "Searching for WorkBuddy finds its service page first, and WorkBuddy AI's only after it");
+            Check(matches.FirstOrDefault() == "workbuddy" && matches.Skip(1).All(value => value is "workbuddy-ai" or "collapsedBar" or "expandedPanel"),
+                "Searching for WorkBuddy puts the service page ahead of related services and layout editors");
             Invoke(Find<Button>(window, "settings.search.result.workbuddy"));
             await PresentationWait.UntilAsync(() => ModuleSwitch() is { IsEnabled: true, IsChecked: false },
                 "The search result opens the disabled module’s settings page");

@@ -161,9 +161,8 @@ internal sealed partial class SettingsWindow
                 FollowsCell("lowCredits", ui.Text("main.notify.low_credits")), ui.Text("main.notify.low_credits_note"))));
         form.Children.Add(reminderCreditRows);
 
-        // How long ended tasks stay is the task list's choice now; this row leads there, as on the Mac.
-        reminderRetention = LinkRow(ui.Text("main.notifications.retention_moved"), ui.Text("main.panel.open"), "settings.reminders.retention",
-            async () => { if (activePane == "notifications") await NavigateToPanelBlockAsync("tasks"); });
+        reminderRetention = LinkRow(ui.Text("reminders.retention"), ui.Text("show_expand.collapse_expand"), "settings.reminders.retention",
+            async () => { if (activePane == "notifications") await NavigateAsync("collapseExpand"); });
         form.Children.Add(Card(reminderRetention));
     }
     /// The credits that count as low; empty follows a tenth of the month's credits.

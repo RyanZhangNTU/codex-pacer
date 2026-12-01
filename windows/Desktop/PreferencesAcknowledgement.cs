@@ -14,9 +14,9 @@ internal static class PreferencesAcknowledgement
     private sealed record Reply(string Digest, string LayoutJSON, string[] Warnings);
     internal static async Task<DesktopPreferences> ValidateAsync(EngineClient engine, DesktopPreferences value, TimeSpan? timeout = null)
     {
-        // The desktop handles these window behaviors, including the paths of apps to avoid.
+        // The protocol bounds the number of keys. Keep desktop navigation and island-only choices local.
         var preferences = JsonSerializer.SerializeToNode(value, PreferencesCodec.Json)!.AsObject();
-        foreach (string key in new[] { "minimalNotch", "autoAvoidApps", "avoidBrowsers", "avoidAppPaths", "expandOnTaskEnd" }) preferences.Remove(key);
+        foreach (string key in new[] { "settingsLayoutTab", "islandHideMode", "islandAlertPopups" }) preferences.Remove(key);
         string json = preferences.ToJsonString(PreferencesCodec.Json);
         var reply = await engine.QueryAsync<Reply>("validatePreferences", new { shell = new
         {

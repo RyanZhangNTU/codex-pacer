@@ -158,6 +158,10 @@ internal static class NotificationChecks
             && (legacy with { Id = $"{id}:turn:1:completed:NaN" }).EndedRowId(frame) == null
             && (legacy with { TaskRowId = "missing" }).EndedRowId(frame) == null,
             "Attention, unrelated turns, malformed timestamps and missing explicit rows never identify an ending");
+        var other = row with { Id = "another-task" };
+        Check(notice.EndedRowId(frame with { Presentation = frame.Presentation! with { Rows = [other, row] } }) == id
+            && notice.EndedRowId(frame with { Presentation = frame.Presentation with { Rows = [other] } }) == null,
+            "An ending follows its row across reordering and requires that row in the presentation");
         Check(notice.EndedRowId(frame with { Tasks = [task with { ParentThreadId = "parent" }] }) == null
             && notice.EndedRowId(frame with { Presentation = frame.Presentation with { Rows = [row with { Phase = "running" }] } }) == null,
             "A child ending or a family still running cannot open the panel");

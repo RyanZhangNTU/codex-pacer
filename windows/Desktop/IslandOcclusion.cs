@@ -13,7 +13,7 @@ public partial class IslandWindow
     private bool visibleRequested, applyingPolicyVisibility;
     internal bool FullscreenSuppressed => visibleRequested && !IsVisible && fullscreen.HasApplication && fullscreen.Monitor == TargetMonitorBounds();
     internal bool FullscreenRaiseFailed { get; private set; }
-    private bool DecorationsAnimate => IsVisible && !IsMinimalNotch && AnimationsEnabled && !decorationsOccluded && presence.Present;
+    private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
     internal bool DecorationsOccluded => decorationsOccluded;
     private DisplayPresence presence = null!;
     private bool ownsPresence;
@@ -30,8 +30,7 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        SyncNotchInput();
-        if (!presence.Present) { CloseEndingPreview(); FinishPageTransition(); }
+        if (!presence.Present) FinishPageTransition();
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -58,9 +57,8 @@ public partial class IslandWindow
             {
                 fullscreen = value; decorationsOccluded = value.Occluded;
                 if (value.Occluded) FinishPageTransition();
-                ApplyFullscreenVisibility(); if (ShouldShowMinimalNotch != IsMinimalNotch) Relayout();
-                SyncNotchInput(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
-            }, Dispatcher, () => NormalCollapsedBounds, () => compactPreferences);
+                ApplyFullscreenVisibility(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
+            }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => occlusion?.Request();

@@ -17,8 +17,8 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     /// Every page in the Mac's order; search lists matches in this order.
-    internal static readonly string[] Panes = ["overview", "history", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "collapsed", "expandedPanel", "notifications", "general", "about", "support"];
-    private static readonly string[][] PaneGroups = [["overview", "history"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "collapsed", "expandedPanel", "notifications", "general"]];
+    internal static readonly string[] Panes = ["overview", "history", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "position", "collapseExpand", "layout", "notifications", "general", "about", "support"];
+    private static readonly string[][] PaneGroups = [["overview", "history"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "position", "collapseExpand", "layout", "notifications", "general"]];
     private TextBlock? modulesMoreCount;
     private readonly Dictionary<string, TextBlock> moduleOff = new();
     private readonly Dictionary<string, Ellipse> attentionDots = new();
@@ -36,15 +36,12 @@ internal sealed partial class SettingsWindow
         "reminders" => "notifications",
         "connections" => "remote",
         "whatsNew" or "help" => "about",
-        "collapsedBar" => "collapsed",
-        _ => value
+        _ => DesktopPreferences.SettingsPage(value)
     };
     /// Nothing waits for a later step any more; kept so a page can be held back again.
     private static bool PendingPane(string pane) => false;
     private static bool EnginePane(string pane) => pane is "overview" or "history" or "codex" or "claude" or "deepseek" or "modules" or "notifications" or "remote" or "collaboration";
     private bool PaneAvailable(string pane) => !PendingPane(pane) && ResolvePane(pane) == pane;
-    /// The Mac's raw value, which names the shared search words.
-    private static string MacPane(string pane) => pane == "collapsed" ? "collapsedBar" : pane;
     private bool ProviderPane(string pane) => DesktopPreferences.IsLegacyProvider(pane) || HarnessPane(pane);
     private bool HarnessPane(string pane) => Array.Exists(harnessPages, page => page.Provider == pane);
     private EngineModule? HarnessModule(string provider) => engine?.LatestSnapshot?.Modules?.FirstOrDefault(module => module.Provider == provider);
@@ -77,6 +74,10 @@ internal sealed partial class SettingsWindow
         "claude" => "Claude",
         "deepseek" => "DeepSeek",
         "overview" or "history" or "remote" or "notifications" or "about" or "support" or "modules" or "collaboration" => ui.Text("main.pane." + pane),
+        "position" => ui.Text("appearance.position"),
+        "collapseExpand" => ui.Text("show_expand.collapse_expand"),
+        "layout" => ui.Text("layout.arrangement"),
+        "collapsedBar" => ui.Text("settings.pane.collapsed"),
         "expandedPanel" => ui.Text("settings.pane.expanded_panel"),
         _ => harnessPages.FirstOrDefault(page => page.Provider == pane).Title ?? ModuleTitle(pane)
     };
@@ -93,8 +94,11 @@ internal sealed partial class SettingsWindow
         "modules" => "square.on.square",
         "collaboration" => "arrow.triangle.branch",
         "appearance" => "circle.lefthalf.filled",
-        "collapsed" => "rectangle.topthird.inset.filled",
-        "expandedPanel" => "text.alignleft",
+        "position" => "macwindow.and.cursorarrow",
+        "collapseExpand" => "menubar.arrow.down.rectangle",
+        "layout" => "rectangle.split.1x2",
+        "collapsedBar" => "rectangle.topthird.inset.filled",
+        "expandedPanel" => "rectangle.tophalf.inset.filled",
         "notifications" => "bell",
         "general" => "gearshape",
         "support" => "heart",
@@ -162,13 +166,81 @@ internal sealed partial class SettingsWindow
     /// Pages whose title or search words contain the query, among those that can open now.
     internal IReadOnlyList<string> SearchMatches()
     {
-        string needle = search?.Text.Trim().ToLower(CultureInfo.CurrentCulture) ?? "";
+        string needle = search?.Text.Trim() ?? "";
         if (needle.Length == 0) return [];
-        return Panes.TakeWhile(pane => pane != "modules").Concat(harnessPages.Select(page => page.Provider))
-            .Concat(Panes.SkipWhile(pane => pane != "modules"))
-            .Where(pane => PaneAvailable(pane)
-                && (PaneTitle(pane) + " " + ui.Text(HarnessPane(pane) && !ui.Has("main.search." + pane) ? "main.search.local_harness" : "main.search." + MacPane(pane)))
-                    .ToLower(CultureInfo.CurrentCulture).Contains(needle, StringComparison.Ordinal)).ToArray();
+        var exact = new List<string>(); var partial = new List<string>();
+        foreach (string pane in Panes.TakeWhile(page => page != "modules").Concat(harnessPages.Select(page => page.Provider))
+            .Concat(Panes.SkipWhile(page => page != "modules")).Where(PaneAvailable))
+        {
+            foreach (string destination in pane == "layout" ? new[] { pane, "collapsedBar", "expandedPanel" } : [pane])
+            {
+                var labels = SearchLabels(destination).Prepend(PaneTitle(destination));
+                if (labels.Contains(needle, StringComparer.CurrentCultureIgnoreCase)) exact.Add(destination);
+                else if (labels.Any(label => label.Contains(needle, StringComparison.CurrentCultureIgnoreCase))) partial.Add(destination);
+            }
+        }
+        exact.AddRange(partial); return exact;
+    }
+
+    private IEnumerable<string> SearchLabels(string pane)
+    {
+        string[] keys = pane switch
+        {
+            "collapsedBar" => ["main.search.collapsedBar", "common.restore_defaults", "main.collapsed.components",
+                "main.collapsed.selected", "layout.option.single_core", "layout.option.multi_ring",
+                "layout.option.multi_core", "layout.option.end_mark", "layout.option.status_show",
+                "layout.option.status_width", "layout.option.rate_measure", "layout.option.first_output",
+                "settings.compact_metric", "layout.option.quota_multiple", "layout.option.ring_layout",
+                "layout.option.pace_tick", "layout.option.low_color", "layout.option.ring_dim",
+                "layout.option.deepseek_ring", "layout.option.clock_show", "layout.option.time_style",
+                "layout.option.warning_style", "layout.option.warning_limit", "main.collapsed.warnings_choose",
+                "layout.ring_outer", "layout.ring_inner", "main.collapsed.rings_custom", "credits.option.bar",
+                "layout.component.activity", "layout.component.firstOutput", "layout.component.priceClock",
+                "layout.component.quota", "layout.component.quotaGauge", "layout.component.quotaLabel",
+                "layout.component.status", "layout.component.timeRemaining", "layout.component.tps",
+                "layout.component.warnings", "layout.group.balance", "layout.group.budget", "layout.group.performance",
+                "layout.group.quota", "layout.group.quota_balance", "layout.group.tasks", "layout.group.warnings",
+                "layout.lane.leading", "layout.lane.strip_bottom", "layout.lane.strip_top", "layout.lane.trailing"],
+            "expandedPanel" => ["main.search.expandedPanel", "main.panel.restore", "main.panel.blocks", "main.panel.selected",
+                "panel.group.panel", "panel.block.actions", "main.panel.page_size", "main.panel.row_style",
+                "main.panel.fields", "main.panel.context_level", "settings.hide_projects", "main.panel.dial",
+                "main.panel.peak", "main.panel.budget_link", "main.panel.spend_tasks", "main.panel.elsewhere",
+                "main.panel.week_line", "credits.option.center", "harness.account.connection", "panel.action.apps",
+                "panel.action.markRead", "panel.action.pin", "panel.action.recenter", "panel.action.settings",
+                "main.panel.periods", "main.panel.pace_tick", "main.panel.codex_resets", "main.panel.style",
+                "main.panel.arrange", "main.panel.details", "panel.block.antigravity", "panel.block.claude",
+                "panel.block.codex", "panel.block.deepseek", "panel.block.deepseekSpend", "panel.block.deepseekWeek",
+                "panel.block.tasks", "panel.block.workbuddy", "panel.block.workbuddy-ai", "panel.chip.cost",
+                "panel.chip.model", "panel.chip.rate", "panel.chip.source", "panel.chip.subagents", "panel.chip.turnTime",
+                "panel.field.cost", "panel.field.model", "panel.field.rate", "panel.field.source",
+                "panel.field.subagents", "panel.field.turnTime", "panel.group.deepseek", "panel.group.quota",
+                "panel.group.tasks"],
+            "appearance" => ["main.search.appearance_look", "appearance.theme", "appearance.material", "appearance.glass_transparency",
+                "appearance.accent", "appearance.bar_size"],
+            "position" => ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display",
+                "settings.notch", "appearance.position_reset", "settings.display_picker",
+                "appearance.position_per_display", "settings.fullscreen"],
+            "collapseExpand" => ["main.search.collapseExpand", "show_expand.never", "show_expand.idle", "show_expand.always",
+                "main.panel.expand.hover", "main.panel.expand.click", "show_expand.hide", "main.panel.expand",
+                "show_expand.popups", "reminders.retention"],
+            "notifications" => ["main.search.notifications", "settings.system_notifications", "main.notify.reply", "main.notify.end",
+                "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike",
+                "main.notify.budget", "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits",
+                "warning.fiveHour", "warning.quotaDelay", "warning.ssh"],
+            "general" => ["main.search.general", "settings.open_at_login", "settings.login_item_approval", "language.label",
+                "language.restart_hint", "settings.hide_projects"],
+            "layout" => [],
+            _ => [HarnessPane(pane) && !ui.Has("main.search." + pane) ? "main.search.local_harness" : "main.search." + pane]
+        };
+        foreach (string key in keys)
+            if (ui.Has(key)) yield return ui.Text(key);
+        if (pane == "collapsedBar")
+        {
+            foreach (string provider in QuotaWindowModules())
+                yield return ui.Text("provider.window_selection").Replace("%@", PaneTitle(provider), StringComparison.Ordinal);
+            foreach (string provider in CreditModules())
+                yield return PaneTitle(provider) + " · " + ui.Text("credits.option.bar");
+        }
     }
 
     private void ApplySearch()
@@ -202,7 +274,7 @@ internal sealed partial class SettingsWindow
             { var copy = Label(off.Text, 11); copy.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); end.Children.Add(copy); }
             if (attentionDots.TryGetValue(pane, out var dot) && dot.Visibility == Visibility.Visible)
                 end.Children.Add(new Ellipse { Width = 7, Height = 7, Fill = PacerPalette.Attention, VerticalAlignment = VerticalAlignment.Center });
-            if (pane == activePane) result.SetResourceReference(BackgroundProperty, "SettingsSidebarSelection");
+            if (pane == activePane || activePane == "layout" && pane == layoutTab) result.SetResourceReference(BackgroundProperty, "SettingsSidebarSelection");
             result.Content = RowContent(pane, result, end);
             Identify(result, "settings.search.result." + pane, PaneTitle(pane));
             result.Click += (_, _) => ChooseFromSearch(pane);

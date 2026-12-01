@@ -51,8 +51,7 @@ public partial class IslandWindow
     }
     private void RefreshSurface()
     {
-        Shell.Background = IsMinimalNotch ? MinimalInk :
-            appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window) : GlassVisible ? SurfaceInput : MaterialFill();
+        Shell.Background = appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window) : GlassVisible ? SurfaceInput : MaterialFill();
         if (lastFrame.Window.Width > 0) { UpdateRim(lastFrame.Window.Width, lastFrame.Window.Height, Shell.CornerRadius); UpdateDecoration(lastFrame); }
         double black = GlassVisible && layout.Attached ? Math.Clamp(lastFrame.BlackOpacity, 0, 1) : 0;
         HeaderBand.Background = black > 0 ? PacerPalette.Ink(0, 0, 0, (byte)Math.Round(255 * black)) : Brushes.Transparent;
@@ -63,7 +62,7 @@ public partial class IslandWindow
     private void SyncBackdrop(bool force = false)
     {
         if (backdrop == null || presentationStopped) return;
-        if (!IsVisible || IsMinimalNotch) { backdrop.Hide(); if (IsMinimalNotch) Shell.Background = MinimalInk; return; }
+        if (!IsVisible) { backdrop.Hide(); return; }
         if (!Shell.IsLoaded || Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
         var clip = Shell.Clip ?? ClipShape(Shell.ActualWidth, Shell.ActualHeight, Shell.CornerRadius);
         backdrop.Apply(NativeCompositionBackdrop.Frame(this, Shell, clip), force); RefreshSurface();

@@ -94,13 +94,13 @@ internal static class AntigravityPresentationChecks
             var quota = projection.Components.Single(c => c.Id == "quota");
             Check(quota.Help.Contains(thirdParty) && quota.Accessibility.Contains(thirdParty), "Compact help and accessibility must identify the selected group");
 
-            await settings.NavigateAsync("collapsed"); settings.SelectCompactComponent("quota");
+            await settings.NavigateAsync("layout", "collapsedBar"); settings.SelectCompactComponent("quota");
             await Wait(settings, "compact.window.antigravity");
             var window = Get<ComboBox>(settings, "compact.window.antigravity");
             Check(window.Items.Count == 3, "The compact quota window must offer automatic, five-hour and weekly readings");
             window.SelectedValue = "7d";
             await PresentationWait.UntilAsync(() => session.Current.ModuleWindows.GetValueOrDefault(Provider) == "7d", "The module must save its compact window");
-            await settings.NavigateAsync("expandedPanel"); settings.SelectPanelBlock(Provider);
+            await settings.NavigateAsync("layout", "expandedPanel"); settings.SelectPanelBlock(Provider);
             await Wait(settings, "panel.option.antigravityPeriods.weekly");
             foreach (string style in new[] { "classic", "split" })
             {

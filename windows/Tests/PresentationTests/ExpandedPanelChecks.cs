@@ -20,7 +20,7 @@ internal static class ExpandedPanelChecks
     internal static async Task Run(string language, bool dark, string output)
     {
         var engine = new EngineClient();
-        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "expandedPanel", ShowInFullscreen = true };
+        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel", ShowInFullscreen = true };
         int configurations = 0;
         var session = new PreferencesSession(preferences, async value => { configurations++; await engine.SendAsync("configure", value); }, _ => true);
         var island = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: false,
@@ -51,18 +51,14 @@ internal static class ExpandedPanelChecks
             Check(Descendants(Find<Button>(window, "panel.editor.tasks")).OfType<TextBlock>().Any(text => text.Text == AutomationProperties.GetName(Find<Button>(window, "panel.block.tasks"))),
                 "An outline block draws its name, not its content's type");
             window.CapturePreview(Path.Combine(output, "settings-panel-" + name + "-automatic.png"));
-            var onEnd = Find<CheckBox>(window, "panel.option.expandOnTaskEnd");
-            Check(onEnd.IsChecked == true && AutomationProperties.GetName(onEnd) == ui.Text("windows.panel.expand_on_task_end"),
-                "Task-end expansion starts enabled and has a localized accessible label");
-            Toggle(onEnd);
-            await Until(() => !session.Current.ExpandOnTaskEnd && onEnd.IsEnabled);
-            var hover = Find<RadioButton>(window, "panel.option.expand.hover");
-            var click = Find<RadioButton>(window, "panel.option.expand.click");
+            await window.NavigateAsync("collapseExpand"); await Pump();
+            var hover = Find<RadioButton>(window, "settings.collapseExpand.expand.hover");
+            var click = Find<RadioButton>(window, "settings.collapseExpand.expand.click");
             Check(hover.IsChecked == true && Equals(hover.Content, ui.Text("main.panel.expand.hover")) && Equals(click.Content, ui.Text("main.panel.expand.click")),
-                "The panel offers both expand modes and starts on hover");
+                "Collapse & Expand offers both opening modes and starts on hover");
             Select(click);
             await Until(() => session.Current.IslandExpandMode == "click" && click.IsEnabled);
-            Check(session.Current.ExpandedPanelLayout == null && !Find<Button>(window, "panel.restore").IsVisible,
+            Check(session.Current.ExpandedPanelLayout == null,
                 "Changing how the bar opens keeps the automatic block layout and has nothing to restore");
             island.CollapseForAutomation(); await island.WaitForPresentationAsync();
             Invoke((Button)island.FindName("HeaderAction"));
@@ -73,6 +69,9 @@ internal static class ExpandedPanelChecks
             Select(hover);
             await Until(() => session.Current.IslandExpandMode == "hover" && hover.IsChecked == true);
             island.Reveal(); await island.WaitForPresentationAsync();
+
+            await window.NavigateAsync("layout", "expandedPanel"); await Until(() => Present<Button>(window, "panel.block.tasks"));
+            Check(!Find<Button>(window, "panel.restore").IsVisible, "Changing expand mode leaves the block layout automatic");
 
             // Moving Codex above the tasks splits it from the other quotas and hands it the buttons.
             int before = configurations;

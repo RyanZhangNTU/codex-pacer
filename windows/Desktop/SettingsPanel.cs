@@ -10,15 +10,13 @@ using System.Windows.Media;
 
 namespace CodexPacer.Windows;
 
-/// The Expanded Panel page, as on the Mac: on the left the panel's outline to
-/// click and drag, then every block to add or remove; on the right the
-/// selected block's settings. Order, additions and moves come from Core's
-/// ExpandedPanelPresentation through the engine; each choice saves one field.
+/// The Expanded Panel editor shows the outline and block library beside the selected block's settings.
+/// The engine projects the layout and applies block edits.
 internal sealed partial class SettingsWindow
 {
     private const string ActionsBlock = "actions";
     // The outline and the settings side by side need more than the usual column.
-    private const double PanelPageWidth = 700;
+    private const double PanelPageWidth = 760;
     private static readonly (string Field, string Symbol)[] PanelFields =
         [("rate", "speedometer"), ("turnTime", "timer"), ("model", "cpu"), ("source", "server.rack"), ("subagents", "person.2"), ("cost", "yensign.circle")];
     private StackPanel? panelEditor;
@@ -30,7 +28,6 @@ internal sealed partial class SettingsWindow
     private readonly Dictionary<string, FrameworkElement> panelInspectorPanels = new();
     private readonly Dictionary<string, Dictionary<string, RadioButton>> panelSegments = new();
     private readonly Dictionary<string, CheckBox> panelSwitches = new(), panelChips = new();
-    private ComboBox? panelRetention;
     private Border? panelInspectorIcon, panelNotice;
     private TextBlock? panelInspectorTitle, panelInspectorDetail;
     private Button? panelInspectorToggle, panelInfoButton;
@@ -41,7 +38,7 @@ internal sealed partial class SettingsWindow
     private void ClearExpandedPanel()
     {
         panelEditor = null; panelAutomatic = null; panelRestore = null; panelProjection = null;
-        panelTiles.Clear(); panelInspectorPanels.Clear(); panelSegments.Clear(); panelSwitches.Clear(); panelChips.Clear(); panelRetention = null;
+        panelTiles.Clear(); panelInspectorPanels.Clear(); panelSegments.Clear(); panelSwitches.Clear(); panelChips.Clear();
         panelInspectorIcon = panelNotice = null; panelInspectorTitle = panelInspectorDetail = null;
         panelInspectorToggle = panelInfoButton = null; panelPreview = null;
         panelDragStart = null; panelDragBlock = null;
@@ -66,7 +63,7 @@ internal sealed partial class SettingsWindow
     /// One edit to the blocks: Core applies it and returns the layout to save.
     private async Task EditPanel(PanelAction action)
     {
-        if (sourceClosed || activePane != "expandedPanel" || busy) return;
+        if (sourceClosed || !ExpandedEditorOpen || busy) return;
         await Change(async p =>
         {
             var result = await ShellProjection.QueryAsync<PanelEditorProjection>("projectExpandedPanel", PanelInput(p, action), ValidPanel);
@@ -78,39 +75,18 @@ internal sealed partial class SettingsWindow
     private Task ChoosePanel(string field, object value)
         => Change(p => p with { ExpandedPanelOptions = PanelChoices.With(p.ExpandedPanelOptions, field, value) });
 
-    /// Opens this page with a block selected, as the Notifications link does.
-    private async Task NavigateToPanelBlockAsync(string block)
-    {
-        panelSelected = block;
-        await NavigateAsync("expandedPanel");
-        if (!sourceClosed && activePane == "expandedPanel") SelectPanelBlock(block);
-    }
-
     private void BuildExpandedPanel()
     {
-        paneSubtitle.Text = ui.Text("main.panel.subtitle"); paneSubtitle.Visibility = Visibility.Visible;
-        form.MaxWidth = headerColumn.MaxWidth = PanelPageWidth;
         panelProjection = ReadPanel();
         if (panelProjection == null)
         {
             form.Children.Add(Detail(!ShellProjection.HasFailure("projectExpandedPanel") ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
         }
-        // Restoring the automatic layout sits at the header's end once the layout was edited, as on the Mac.
         panelRestore = new Button { Content = ui.Text("main.panel.restore") };
         Identify(panelRestore, "panel.restore", ui.Text("main.panel.restore")); editors.Add(panelRestore);
-        panelRestore.Click += async (_, _) => { if (panelRestore.IsVisible && activePane == "expandedPanel") await EditPanel(new("restore")); };
-        SetPaneHeader(panelRestore, true);
-
-        var expandMode = PanelSegmentChoices("expand", "main.panel.expand",
-            [("hover", "main.panel.expand.hover"), ("click", "main.panel.expand.click")], value => Change(p => p with { IslandExpandMode = value }));
-        var expansion = new StackPanel();
-        expansion.Children.Add(InfoRow(ui.Text("main.panel.expand"), expandMode));
-        expansion.Children.Add(Hairline(14));
-        string onEndTitle = ui.Text("windows.panel.expand_on_task_end");
-        var onEnd = PanelSwitch("expandOnTaskEnd", onEndTitle, value => Change(p => p with { ExpandOnTaskEnd = value }));
-        expansion.Children.Add(InfoRow(onEndTitle, onEnd, ui.Text("windows.panel.expand_on_task_end_info"), id: "panel.taskEnd"));
-        form.Children.Add(Card(expansion));
+        panelRestore.Click += async (_, _) => { if (ExpandedEditorOpen && panelRestore is { IsVisible: true, IsEnabled: true }) await EditPanel(new("restore")); };
+        AddEditorHint("main.panel.subtitle", panelRestore);
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
         columns.ColumnDefinitions.Add(new ColumnDefinition());
@@ -240,13 +216,6 @@ internal sealed partial class SettingsWindow
             [("twoLine", "main.panel.row_two"), ("oneLine", "main.panel.row_one")], value => ChoosePanel("rowStyle", value)), "main.panel.row_style_help"));
         tasks.Children.Add(Stacked("rowFields", "main.panel.fields", PanelFieldChoices(), stretch: true));
         tasks.Children.Add(Switch("showContextLevel", "main.panel.context_level", "main.panel.context_level_help", value => ChoosePanel("showContextLevel", value)));
-        panelRetention = new ComboBox { VerticalAlignment = VerticalAlignment.Center, SelectedValuePath = "Tag" };
-        foreach (var item in new[] { (5, "settings.five_minutes"), (15, "settings.fifteen_minutes"), (30, "settings.thirty_minutes"), (60, "settings.one_hour"), (240, "settings.four_hours"), (0, "settings.until_clicked") })
-            panelRetention.Items.Add(new ComboBoxItem { Tag = item.Item1, Content = ui.Text(item.Item2) });
-        Identify(panelRetention, "panel.option.retention", ui.Text("reminders.retention")); editors.Add(panelRetention);
-        panelRetention.SelectionChanged += async (_, _) =>
-        { if (!synchronizing && activePane == "expandedPanel" && panelRetention.SelectedValue is int minutes) await Change(p => p with { RetentionMinutes = minutes }); };
-        tasks.Children.Add(Line(InfoRow(ui.Text("reminders.retention"), panelRetention)));
         tasks.Children.Add(Link("settings.hide_projects", "main.panel.in_general", "panel.link.hide_projects", "general"));
         panelInspectorPanels["tasks"] = tasks; body.Children.Add(tasks);
 
@@ -308,30 +277,14 @@ internal sealed partial class SettingsWindow
     /// A choice as the Mac's segmented control. `literal` shows the values as
     /// they are; `count` names a number of tasks.
     private Border PanelSegmentChoices(string id, string titleKey, (string Value, string Key)[] options, Func<string, Task> edit, bool literal = false, bool count = false)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
-        var group = panelSegments[id] = new();
-        foreach (var (value, key) in options)
-        {
-            string text = count ? ui.Text("main.panel.spend_count").Replace("%ld", key, StringComparison.Ordinal) : literal ? key : ui.Text(key);
-            var choice = new RadioButton { Style = (Style)FindResource("SettingsSegmentChoice"), GroupName = "panel.option." + id, Content = text };
-            Identify(choice, "panel.option." + id + "." + value, text); editors.Add(choice); group[value] = choice; row.Children.Add(choice);
-            choice.Checked += async (_, _) =>
-            {
-                if (synchronizing || activePane != "expandedPanel" || !choice.IsVisible || !choice.IsEnabled || busy) return;
-                await edit(value);
-            };
-        }
-        var track = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center };
-        track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, "panel.option." + id, ui.Text(titleKey)); return track;
-    }
+        => SegmentChoices("panel.option." + id, titleKey, panelSegments[id] = new(), options, edit, literal, count);
 
     private CheckBox PanelSwitch(string id, string title, Func<bool, Task> edit)
     {
         var check = new CheckBox { Style = (Style)FindResource("SettingsSwitch") };
         Identify(check, "panel.option." + id, title); editors.Add(check); panelSwitches[id] = check;
         RoutedEventHandler changed = async (_, _) =>
-        { if (!synchronizing && activePane == "expandedPanel" && check.IsVisible && check.IsEnabled && !busy) await edit(check.IsChecked == true); };
+        { if (!synchronizing && ExpandedEditorOpen && check.IsVisible && check.IsEnabled && !busy) await edit(check.IsChecked == true); };
         check.Checked += changed; check.Unchecked += changed;
         return check;
     }
@@ -358,7 +311,7 @@ internal sealed partial class SettingsWindow
             chip.Content = content; Identify(chip, "panel.option.field." + field, ui.Text("panel.field." + field)); panelChips[field] = chip;
             RoutedEventHandler changed = async (_, _) =>
             {
-                if (synchronizing || activePane != "expandedPanel" || !chip.IsVisible || !chip.IsEnabled || busy) return;
+                if (synchronizing || !ExpandedEditorOpen || !chip.IsVisible || !chip.IsEnabled || busy) return;
                 var chosen = PanelFields.Select(item => item.Field).Where(name => panelChips.TryGetValue(name, out var box) && box.IsChecked == true).ToArray();
                 await ChoosePanel("rowFields", chosen);
             };
@@ -378,7 +331,7 @@ internal sealed partial class SettingsWindow
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
         var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = Cursors.Hand };
         Identify(button, id, title + " · " + destination); editors.Add(button);
-        button.Click += async (_, _) => { if (button.IsVisible && button.IsEnabled && activePane == "expandedPanel") await NavigateAsync(pane); };
+        button.Click += async (_, _) => { if (button.IsVisible && button.IsEnabled && ExpandedEditorOpen) await NavigateAsync(pane); };
         return button;
     }
 
@@ -410,11 +363,11 @@ internal sealed partial class SettingsWindow
 
     private void RefreshExpandedPanel()
     {
-        if (panelEditor == null || activePane != "expandedPanel") return;
+        if (panelEditor == null || !ExpandedEditorOpen) return;
         var projection = ReadPanel();
         if (projection == null) { panelEditor.IsEnabled = false; return; }
         if (QuotaWindowModules().Any(id => !panelInspectorPanels.ContainsKey(id)))
-        { RebuildPane("expandedPanel"); RefreshValues(); return; }
+        { RebuildPane("layout"); RefreshValues(); return; }
         panelProjection = projection; panelEditor.IsEnabled = !busy && !session.RequiresRestart;
         var preferences = session.Current; var options = projection.Options;
         var catalog = projection.Catalog.ToDictionary(value => value.Id);
@@ -467,8 +420,6 @@ internal sealed partial class SettingsWindow
 
         void Pick(string id, string value) { if (panelSegments.TryGetValue(id, out var group)) foreach (var (key, choice) in group) choice.IsChecked = key == value; }
         void Flip(string id, bool value) { if (panelSwitches.TryGetValue(id, out var check)) check.IsChecked = value; }
-        Pick("expand", preferences.IslandExpandMode);
-        Flip("expandOnTaskEnd", preferences.ExpandOnTaskEnd);
         Pick("pageSize", options.PageSize.ToString(System.Globalization.CultureInfo.InvariantCulture)); Pick("rowStyle", options.RowStyle);
         foreach (var (field, chip) in panelChips)
         {
@@ -479,7 +430,6 @@ internal sealed partial class SettingsWindow
             AutomationProperties.SetHelpText(chip, usable ? "" : ui.Text("main.panel.row_style_help"));
         }
         panelPreview?.Update(options);
-        panelRetention!.SelectedValue = preferences.RetentionMinutes;
         foreach (string provider in QuotaWindowModules().Concat(CreditModules()))
         {
             if (CreditModules().Contains(provider)) Pick(provider + ".center", preferences.Credits(provider).Center);
@@ -655,7 +605,7 @@ internal sealed partial class SettingsWindow
             SelectPanelBlock(id);
             await EditPanel(new("shift", id, Offset: e.Key is Key.Up or Key.Left ? -1 : 1));
             // The outline was drawn again; the moved block keeps the keyboard.
-            if (activePane == "expandedPanel" && panelEditor != null) FindBlock(panelEditor)?.Focus();
+            if (ExpandedEditorOpen && panelEditor != null) FindBlock(panelEditor)?.Focus();
         };
         Button? FindBlock(Panel root)
         {

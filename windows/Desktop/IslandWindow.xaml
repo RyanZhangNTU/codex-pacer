@@ -83,9 +83,6 @@
      <local:AlternatingQuotaText x:Name="StripQuota" FontSize="11.5" HorizontalAlignment="Center"/>
     </StackPanel>
    </Grid>
-   <Grid x:Name="MinimalLine" Visibility="Collapsed" Cursor="Hand" Background="Transparent">
-    <Button x:Name="MinimalAction" Style="{StaticResource IslandMainAction}" Click="OnMainAction" AutomationProperties.AutomationId="island.minimal"/>
-   </Grid>
    <!-- The material's fine edge along the free sides, above the content's own edges. -->
    <Path x:Name="Rim" IsHitTestVisible="False" Panel.ZIndex="5" StrokeLineJoin="Round"/>
    <Path x:Name="RimHighlight" IsHitTestVisible="False" Panel.ZIndex="5" StrokeThickness="1"/>

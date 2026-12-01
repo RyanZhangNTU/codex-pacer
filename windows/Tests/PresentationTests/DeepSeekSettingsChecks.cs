@@ -96,7 +96,7 @@ internal static class DeepSeekSettingsChecks
             }, language, ["codex", "deepseek"], new("show", "quotaGauge")));
             await Until(() => Find<TextBlock>(window, "settings.deepseek.ring_hint").Text == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.outer"));
             Check((string)Find<Button>(window, "settings.deepseek.ring_link").Content == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.change"), "The ring hint uses the shared chosen slot instead of provider count");
-            Invoke(Find<Button>(window, "settings.deepseek.ring_link")); await Until(() => session.Current.LastSettingsPane == "collapsed");
+            Invoke(Find<Button>(window, "settings.deepseek.ring_link")); await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SettingsLayoutTab == "collapsedBar");
             await Until(() => Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek");
             Check(Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek", "The ring link opens the actual collapsed-bar editor");
             Check(Find<RadioButton>(window, "compact.option.deepseekRing.week").IsChecked == true, "The rings' card shows the DeepSeek ring's budget period");
@@ -106,7 +106,7 @@ internal static class DeepSeekSettingsChecks
             daily = Find<TextBox>(window, "settings.deepseek.budget.daily"); weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
             budget = Find<RadioButton>(window, "settings.deepseek.mode.budget"); balance = Find<RadioButton>(window, "settings.deepseek.mode.balance");
             // Where the money went and the week are blocks on the Expanded Panel page, as on the Mac.
-            await window.NavigateAsync("expandedPanel"); await Until(() => Descendants(window).OfType<Button>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.block.deepseekWeek.toggle"));
+            await window.NavigateAsync("layout", "expandedPanel"); await Until(() => Descendants(window).OfType<Button>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.block.deepseekWeek.toggle"));
             var week = Find<Button>(window, "panel.block.deepseekWeek.toggle"); var spend = Find<Button>(window, "panel.block.deepseekSpend.toggle");
             Check(Equals(week.Tag, "added") && Equals(spend.Tag, "added") && session.Current.ExpandedPanelLayout == null,
                 "DeepSeek alone starts from the automatic layout with its charts, as the panel was before blocks");

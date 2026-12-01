@@ -14,15 +14,6 @@ internal static class PreferencesChecks
             var missing = store.Load();
             Check(!missing.Unavailable && missing.Value.IsValid && !Directory.Exists(root), "Missing settings must use defaults without creating files");
             Check(missing.Value.IslandAppearance == "liquidGlass", "The appearance default matches the Mac preference");
-            const string editor = @"C:\Program Files\Editor\editor.exe";
-            Check(!missing.Value.MinimalNotch && !missing.Value.AutoAvoidApps && missing.Value.AvoidBrowsers && missing.Value.AvoidAppPaths.Length == 0,
-                "Existing profiles keep their regular collapsed bar until either feature is enabled");
-            var damagedRules = JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 2, avoidAppPaths = new object[] { false, editor, editor.ToUpperInvariant(), "editor.exe" },
-                autoAvoidApps = true, hideProjects = true });
-            var recoveredRules = PreferencesCodec.Decode(damagedRules);
-            Check(recoveredRules.AutoAvoidApps && recoveredRules.HideProjects && recoveredRules.AvoidAppPaths.SequenceEqual([editor])
-                && recoveredRules.SetAvoidApp(editor.ToUpperInvariant(), false).AvoidAppPaths.Length == 0,
-                "Recover only invalid or duplicate executable paths, matching Windows paths independently of case");
             Check(missing.Value.ShowEmbeddedCodexSessions && missing.Value.ShowEmbeddedClaudeSessions, "Both independent embedding preferences default to visible");
             const string alias = "remote-ssh-discovered:lab", managed = "remote-ssh-codex-managed:019a0000-0000-7000-8000-000000000001";
             var off = missing.Value.SetSSHHost(alias, false).SetSSHHost(managed, false);
@@ -74,20 +65,19 @@ internal static class PreferencesChecks
             // The expanded panel's blocks and choices, also as the Mac's data; damage reads as unset.
             const string panelLayout = "{\"blocks\":[\"claude\",\"tasks\"],\"version\":1}";
             string panelOptions = PanelChoices.With(PanelChoices.With(null, "rowFields", new[] { "rate", "model" }), "pageSize", 5);
-            Check(store.Save(original with { ExpandedPanelLayout = panelLayout, ExpandedPanelOptions = panelOptions, IslandExpandMode = "click", ExpandOnTaskEnd = false, LastSettingsPane = "expandedPanel" }), "The panel's layout and choices must save");
+            Check(store.Save(original with { ExpandedPanelLayout = panelLayout, ExpandedPanelOptions = panelOptions, IslandExpandMode = "click", LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel" }), "The panel's layout and choices must save");
             var panel = store.Load().Value; saved = File.ReadAllText(file);
-            Check(panel.ExpandedPanelLayout == panelLayout && panel.ExpandedPanelOptions == panelOptions && panel.LastSettingsPane == "expandedPanel"
-                && panel.IslandExpandMode == "click" && !panel.ExpandOnTaskEnd && saved.Contains("\"islandExpandMode\": \"click\"")
+            Check(panel.ExpandedPanelLayout == panelLayout && panel.ExpandedPanelOptions == panelOptions && panel.LastSettingsPane == "layout" && panel.SettingsLayoutTab == "expandedPanel"
+                && panel.IslandExpandMode == "click" && saved.Contains("\"islandExpandMode\": \"click\"")
                 && saved.Contains("\"expandedPanelLayout\": \"" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(panelLayout)) + "\"")
                 && saved.Contains("\"expandedPanelOptions\": \"") && System.Text.Json.Nodes.JsonNode.Parse(panelOptions)!["rowFields"]!.AsArray().Count == 2,
                 "The panel's layout and choices are stored as the Mac's data and survive relaunch");
             var damagedPanel = System.Text.Json.Nodes.JsonNode.Parse(saved)!.AsObject(); damagedPanel["expandedPanelLayout"] = "not base64!"; damagedPanel["expandedPanelOptions"] = Convert.ToBase64String(new byte[] { 0xff, 0xfe });
             damagedPanel["islandExpandMode"] = "future";
-            damagedPanel.Remove("expandOnTaskEnd"); // Older preference files predate the switch.
             File.WriteAllText(file, damagedPanel.ToJsonString());
             var panelRecovered = store.Load();
             Check(!panelRecovered.Unavailable && panelRecovered.Value.ExpandedPanelLayout == null && panelRecovered.Value.ExpandedPanelOptions == null
-                && panelRecovered.Value.IslandExpandMode == "hover" && panelRecovered.Value.ExpandOnTaskEnd && panelRecovered.Value.CompactLayout == original.CompactLayout && panelRecovered.Value.LastSettingsPane == "expandedPanel",
+                && panelRecovered.Value.IslandExpandMode == "hover" && panelRecovered.Value.CompactLayout == original.CompactLayout && panelRecovered.Value.LastSettingsPane == "layout" && panelRecovered.Value.SettingsLayoutTab == "expandedPanel",
                 "A damaged panel layout or choice reads as automatic and default without touching other settings");
             const string damagedField = "{\"version\":1,\"multiRing\":\"segments\",\"paceTick\":\"yes\",\"warningStyle\":\"dot\",\"ringLayout\":\"future\",\"later\":[1,2]}";
             var readBack = CompactChoices.Parse(damagedField);
@@ -205,7 +195,8 @@ internal static class PreferencesChecks
                 "Collaboration choices outside the lists cannot be saved");
             Check(store.Save(original), "Restore the original settings after Collaboration");
             // Every main-window page reopens where it was; older names are kept for the window to map.
-            foreach (string pane in new[] { "overview", "history", "general", "appearance", "collapsed", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
+            // Former editor pages read as Layout (PreferencesPersistenceChecks covers their tabs).
+            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "collapseExpand", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == pane, "The settings page survives a save: " + pane);
             Check(store.Save(original with { LastSettingsPane = "future-page" }) && store.Load().Value.LastSettingsPane == "overview", "An unknown page opens Overview, as on the Mac");
             Check(store.Save(original with { LastSettingsPane = "harness.workbuddy", DisabledHarnessProgress = ["workbuddy"],
