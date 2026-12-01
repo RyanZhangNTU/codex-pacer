@@ -1,10 +1,19 @@
 import Foundation
 
 /// Samples the temporary island on the same display clock as the bar and panel.
+/// The shell grows on one slightly under-damped spring per dimension, the
+/// content comes into focus while it is still moving, and the status mark
+/// draws once. Retracting overlaps the outgoing and incoming content, so the
+/// shell is never shown empty.
 package struct IslandAlertMotion {
     package static func size(camera: Bool) -> CGSize {
         camera ? CGSize(width: 400, height: 104) : CGSize(width: 372, height: 72)
     }
+
+    /// The shell is in place and the dismissal deadline may start.
+    static let landing = 0.55
+    /// The mark, its ring and the glow have finished.
+    static let settled = 1.0
 
     package struct Face {
         var elapsed: Double
@@ -15,31 +24,39 @@ package struct IslandAlertMotion {
         package var reduced = false
         package var didLand = false
 
-        static let landed = Face(elapsed: 1.12, shape: 1, didLand: true)
+        static let landed = Face(elapsed: IslandAlertMotion.settled, shape: 1, didLand: true)
+
+        /// Icon, title, detail and trailing label come into focus in turn.
         private func entrance(_ index: Int) -> Double {
-            reduced ? 1 : ramp(elapsed, 0.38 + Double(index) * 0.04, 0.30)
+            reduced ? 1 : easeOut(unit((elapsed - 0.10 - Double(index) * 0.035) / 0.24))
         }
         package func reveal(_ index: Int) -> Double { entrance(index) * opacity }
-        package func scale(_ index: Int) -> Double { 0.88 + 0.12 * entrance(index) }
-        package var ring: Double { reduced ? 1 : ramp(elapsed, 0.4, 0.45) }
-        package var mark: Double { reduced ? 1 : ramp(elapsed, 0.75, 0.30) }
-        package var pulse: Double {
-            guard !reduced else { return 0 }
-            let t = unit((elapsed - 0.40) / 0.70)
-            return pow(sin(2 * .pi * t), 2)
+        package func blur(_ index: Int) -> Double { reduced ? 0 : 6 * (1 - entrance(index)) + 4 * (1 - opacity) }
+        package func scale(_ index: Int) -> Double { reduced ? 1 : (0.92 + 0.08 * entrance(index)) * (0.96 + 0.04 * opacity) }
+        /// The status disc pops in on its own small spring.
+        package var badge: Double { reduced ? 1 : pop(elapsed - 0.10) }
+        /// How much of the check or cross is drawn.
+        package var mark: Double { reduced ? 1 : ramp(elapsed, 0.22, 0.26) }
+        /// One ring leaves the status disc as the mark completes.
+        package var halo: (scale: Double, opacity: Double) {
+            guard !reduced, elapsed > 0.42, elapsed < 0.98 else { return (1, 0) }
+            let p = (elapsed - 0.42) / 0.56
+            return (1 + 0.5 * easeOut(p), 0.5 * (1 - p) * opacity)
         }
-        package var sweep: Double? {
-            guard !reduced, elapsed > 0.70, elapsed < 1.12 else { return nil }
-            return (elapsed - 0.70) / 0.42
+        /// A waiting alert's raised hand waves once, in degrees.
+        package var wave: Double {
+            let t = elapsed - 0.30
+            guard !reduced, t > 0, t < 0.9 else { return 0 }
+            return 16 * exp(-5.5 * t) * sin(19 * t)
         }
-        package var depth: Double { (reduced ? 1 : ramp(elapsed, 0.63, 0.12)) * opacity }
+        package var depth: Double { (reduced ? 1 : ramp(elapsed, 0.06, 0.26)) * opacity }
+        /// A brief tinted light under the shell as it lands. At rest only the
+        /// neutral shadow remains, so nothing tints the page below.
         package var glow: Double {
-            (reduced ? 0.4 : ramp(elapsed, 0.70, 0.12) * (0.55 - 0.15 * ramp(elapsed, 0.82, 0.30))) * opacity
+            reduced ? 0 : ramp(elapsed, 0.24, 0.20) * 0.14 * (1 - ramp(elapsed, 0.55, 0.35)) * opacity
         }
     }
 
-    private enum Origin { case line, bar, notch }
-    private let origin: Origin
     let from: IslandTransition.Sample
     let target: IslandTransition.Sample
     let rest: IslandMotion.Rest
@@ -50,42 +67,20 @@ package struct IslandAlertMotion {
         self.target = target
         self.rest = rest
         self.reduceMotion = reduceMotion
-        origin = from.geometry.hidden > 0.5 ? (camera ? .notch : .line) : .bar
     }
 
-    private var anticipation: Double { origin == .bar ? 0.18 : 0.10 }
-    private var drop: Double { switch origin { case .line: 0.28; case .bar: 0.38; case .notch: 0.32 } }
-    private var landing: Double { switch origin { case .line: 0.63; case .bar: 0.67; case .notch: 0.66 } }
+    /// Height is softer than width, so the shell drops in as it widens and
+    /// settles with a small bounce; width barely overshoots.
+    private static let width = Spring(omega: 19, zeta: 0.80)
+    private static let height = Spring(omega: 15, zeta: 0.68)
 
     private func enteringFrame(_ t: Double) -> CGRect {
-        let start = from.frame, end = target.frame
-        let lip: CGSize, wings: CGSize
-        switch origin {
-        case .line:
-            lip = CGSize(width: 52, height: 6)
-            wings = CGSize(width: 330, height: 10)
-        case .notch:
-            lip = CGSize(width: max(start.width, 198), height: max(start.height, 37))
-            wings = CGSize(width: 392, height: max(34, start.height))
-        case .bar:
-            lip = CGSize(width: start.width * 0.97, height: start.height * 0.94)
-            wings = CGSize(width: end.width + 12, height: min(lip.height, 38))
-        }
-        let size: CGSize
-        if t < anticipation {
-            size = mix(start.size, lip, ramp(t, 0, anticipation))
-        } else if t < drop {
-            size = mix(lip, wings, ramp(t, anticipation, drop - anticipation))
-        } else {
-            // Under-damped unit step (zeta .68, omega 17). Taper its small
-            // residual after the first peak to meet the landing at zero speed.
-            let dt = t - drop, z = 0.68, w = 17.0, d = sqrt(1 - z * z)
-            let tail = exp(-z * w * dt) * (cos(w * d * dt) + z / d * sin(w * d * dt))
-            let settle = ramp(dt, 0.25, landing - drop - 0.25)
-            size = mix(wings, end.size, 1 - tail * (1 - settle))
-        }
-        let travel = ramp(t, 0, drop)
-        return topFrame(x: mix(start.midX, end.midX, travel), y: mix(start.maxY, end.maxY, travel), size: size)
+        let velocity = from.geometry.velocity
+        let width = Self.width.value(t, from.frame.width, target.frame.width, velocity.width)
+        let height = Self.height.value(t, from.frame.height, target.frame.height, velocity.height)
+        let x = Self.width.value(t, from.frame.midX, target.frame.midX, 0)
+        let y = Self.width.value(t, from.frame.maxY, target.frame.maxY, 0)
+        return topFrame(x: x, y: y, size: CGSize(width: max(1, width), height: max(1, height)))
     }
 
     func sample(elapsed t: Double, shell: IslandMotion, at time: Double) -> IslandTransition.Sample {
@@ -102,68 +97,87 @@ package struct IslandAlertMotion {
                          content: mix(from.content, target.content, p), header: mix(from.header, target.header, p), alert: face)
         }
         if rest == .alert {
-            guard t < 1.12 else { return target }
-            let frame = enteringFrame(t), after = enteringFrame(t + 0.0001)
-            let a = shell.anchor.point(in: frame), b = shell.anchor.point(in: after)
+            guard t < Self.settled else { return target }
+            let landed = t >= Self.landing
+            let frame = landed ? target.frame : enteringFrame(t)
             var velocity = IslandMotion.Velocity.zero
-            velocity.width = (after.width - frame.width) * 10_000
-            velocity.height = (after.height - frame.height) * 10_000
-            velocity.anchorX = (b.x - a.x) * 10_000
-            velocity.anchorY = (b.y - a.y) * 10_000
-            let stretch = ramp(t, anticipation, drop - anticipation)
-            let hidden = from.geometry.hidden * (1 - 0.30 * stretch - 0.70 * ramp(t, drop, landing - drop))
-            let feedback = origin == .bar ? 0 : mix(from.geometry.feedback, 1, ramp(t, 0, anticipation)) * (1 - stretch)
-            let geometry = IslandMotion.Sample(frame: frame, expansion: 0, hidden: hidden, feedback: feedback,
-                                              velocity: velocity, finished: t >= landing)
-            let blur = ramp(t, 0, anticipation)
-            let face = Face(elapsed: t, shape: mix(from.alert?.shape ?? 0, 1, ramp(t, anticipation, landing - anticipation)),
-                            headerBlur: 8 * blur, didLand: t >= landing)
-            return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, stretch),
-                         finished: false, header: from.header * (1 - blur), alert: face)
+            if !landed {
+                let after = enteringFrame(t + 0.0001)
+                let a = shell.anchor.point(in: frame), b = shell.anchor.point(in: after)
+                velocity.width = (after.width - frame.width) * 10_000
+                velocity.height = (after.height - frame.height) * 10_000
+                velocity.anchorX = (b.x - a.x) * 10_000
+                velocity.anchorY = (b.y - a.y) * 10_000
+            }
+            // The line or hover feedback gives way to the material at once;
+            // the bar's own content leaves before the alert's arrives.
+            let handoff = ramp(t, 0, 0.14), leave = ramp(t, 0, 0.10)
+            let geometry = IslandMotion.Sample(frame: frame, expansion: 0, hidden: from.geometry.hidden * (1 - handoff),
+                                              feedback: from.geometry.feedback * (1 - handoff), velocity: velocity, finished: landed)
+            let face = Face(elapsed: t, shape: mix(from.alert?.shape ?? 0, 1, ramp(t, 0, 0.30)), headerBlur: 3 * leave, didLand: landed)
+            return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, ramp(t, 0, 0.12)),
+                         finished: false, header: from.header * (1 - leave), alert: face)
         }
 
         guard var face = from.alert else { return target }
-        let fade = ramp(t, 0, 0.12)
-        face.opacity *= 1 - fade
+        face.opacity *= 1 - ramp(t, 0, 0.12)
         if rest == .panel {
             let geometry = shell.sample(at: time)
             guard !geometry.finished else { return target }
             let reveal = unit((geometry.content - from.content) / max(1e-8, 1 - from.content))
             face.shape *= 1 - reveal
             face.headerBlur = 0
-            return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, fade),
+            return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, ramp(t, 0, 0.12)),
                          finished: false, header: mix(from.header, target.header, reveal), alert: face)
         }
-        // Fade the content, fold the height, then draw in the wings. The bar
-        // reveals its own content only after the shell is back in place.
-        guard t < 0.54 else { return target }
-        let height = critical(t, 0.12, 0.20), width = critical(t, 0.22, 0.20)
-        let frame = topFrame(x: mix(from.frame.midX, target.frame.midX, width), y: mix(from.frame.maxY, target.frame.maxY, height),
-                             size: CGSize(width: mix(from.frame.width, target.frame.width, width),
-                                          height: mix(from.frame.height, target.frame.height, height)))
-        let geometry = IslandMotion.Sample(frame: frame, expansion: 0, hidden: mix(from.geometry.hidden, target.geometry.hidden, width),
-                                          feedback: target.geometry.feedback * width, velocity: .zero, finished: width == 1)
-        let header = ramp(t, 0.42, 0.12)
-        face.shape *= 1 - height
-        face.headerBlur = 8 * (1 - header)
-        return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, width),
+        // Both dimensions fold together on the closing spring. The bar's
+        // content focuses in while the shell is still wrapping around it, and
+        // the line or notch silhouette arrives only as the shell reaches it.
+        let shellSample = shell.sample(at: time)
+        guard t < 0.32 || !shellSample.finished else { return target }
+        let travel = max(abs(from.frame.width - target.frame.width), abs(from.frame.height - target.frame.height), 1)
+        let remaining = max(abs(shellSample.frame.width - target.frame.width), abs(shellSample.frame.height - target.frame.height))
+        let arrival = ramp(1 - remaining / travel, 0.6, 0.4)
+        var velocity = shellSample.velocity
+        velocity.hidden = 0
+        velocity.feedback = 0
+        let geometry = IslandMotion.Sample(frame: shellSample.frame, expansion: 0, hidden: target.geometry.hidden * arrival,
+                                          feedback: target.geometry.feedback * arrival, velocity: velocity, finished: false)
+        let header = ramp(t, 0.08, 0.16)
+        face.shape *= 1 - ramp(t, 0.02, 0.22)
+        face.headerBlur = 3 * (1 - header)
+        return .init(geometry: geometry, blackOpacity: mix(from.blackOpacity, target.blackOpacity, ramp(t, 0.08, 0.14)),
                      finished: false, header: mix(from.header, target.header, header), alert: face)
     }
 }
 
+/// Closed-form damped spring, independent of refresh rate and dropped frames.
+private struct Spring {
+    let omega: Double
+    let zeta: Double
+
+    func value(_ t: Double, _ start: Double, _ end: Double, _ velocity: Double) -> Double {
+        let displacement = start - end, damped = omega * sqrt(1 - zeta * zeta)
+        let sine = (velocity + zeta * omega * displacement) / damped
+        return end + exp(-zeta * omega * t) * (displacement * cos(damped * t) + sine * sin(damped * t))
+    }
+}
+
+/// A unit step on a lively spring, for the status disc.
+private func pop(_ t: Double) -> Double {
+    guard t > 0 else { return 0 }
+    guard t < 0.8 else { return 1 }
+    let zeta = 0.5, omega = 22.0, damped = omega * sqrt(1 - zeta * zeta)
+    return 1 - exp(-zeta * omega * t) * (cos(damped * t) + zeta * omega / damped * sin(damped * t))
+}
+
 private func unit(_ t: Double) -> Double { min(1, max(0, t)) }
+private func easeOut(_ p: Double) -> Double { 1 - pow(1 - unit(p), 3) }
 private func ramp(_ t: Double, _ start: Double, _ duration: Double) -> Double {
     let p = unit((t - start) / duration)
     return p * p * (3 - 2 * p)
 }
-private func critical(_ t: Double, _ start: Double, _ duration: Double) -> Double {
-    let p = 8 * unit((t - start) / duration)
-    return (1 - (1 + p) * exp(-p)) / (1 - 9 * exp(-8))
-}
 private func mix(_ a: Double, _ b: Double, _ p: Double) -> Double { a + (b - a) * p }
-private func mix(_ a: CGSize, _ b: CGSize, _ p: Double) -> CGSize {
-    CGSize(width: mix(a.width, b.width, p), height: mix(a.height, b.height, p))
-}
 private func topFrame(x: Double, y: Double, size: CGSize) -> CGRect {
     CGRect(x: x - size.width / 2, y: y - size.height, width: size.width, height: size.height)
 }

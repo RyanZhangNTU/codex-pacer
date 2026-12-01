@@ -193,33 +193,40 @@ final class IslandAlertTests: XCTestCase {
         }
     }
 
-    func testBottomEdgeSweepTravelsRightThenRendersFullyTransparent() async throws {
+    func testStatusMarkDrawsItselfOnceAndStays() async throws {
         defer { removeTestDefaults(defaultsName) }
         let model = model()
         model.close()
-        model.observeAttentionRequests([request(1)])
-        let alert = try XCTUnwrap(model.alert)
+        let now = Date().addingTimeInterval(-0.1)
+        var task = request(1).activity
+        task.applyObservedTurn(.working(.thinking), id: "turn", started: now.addingTimeInterval(-30), at: now, live: true)
+        model.receiveLocalUpdate([task], requests: [])
+        task.applyObservedTurn(.finished, id: "turn", started: now.addingTimeInterval(-30), at: now, live: true)
+        model.receiveLocalUpdate([task], requests: [])
+        let completed = try XCTUnwrap(model.alert)
+        XCTAssertEqual(completed.latest.kind, .completed)
         let size = IslandAlertMotion.size(camera: false)
         var motion = IslandTransition(from: .resting(at: CGRect(x: 36, y: 34, width: 300, height: 38),
                                                       rest: .bar, hasBlackHeader: false),
                                       to: CGRect(origin: .zero, size: size), rest: .alert, hasBlackHeader: false, start: 0)
-        func litColumns(at time: Double) throws -> [Int] {
+        // Opaque pixels in the status disc: the drawn part of the check.
+        func inked(at time: Double) throws -> Int {
             let face = try XCTUnwrap(motion.sample(at: time).alert)
-            let view = IslandAlertView(alert: alert, face: face, camera: false, light: false, open: {})
+            let view = IslandAlertView(alert: completed, face: face, camera: false, light: false, open: {})
                 .frame(width: size.width, height: size.height)
             let image = try XCTUnwrap(ImageRenderer(content: view).cgImage)
-            let edge = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: image.height - 2, width: image.width, height: 2)))
-            let pixels = NSBitmapImageRep(cgImage: edge)
-            return (0..<pixels.pixelsWide).filter { x in
-                (0..<2).contains { (pixels.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0 }
+            let scale = image.width / Int(size.width)
+            let disc = try XCTUnwrap(image.cropping(to: CGRect(x: 20 * scale, y: 16 * scale, width: 40 * scale, height: 40 * scale)))
+            let pixels = NSBitmapImageRep(cgImage: disc)
+            return (0..<pixels.pixelsWide).reduce(0) { count, x in
+                count + (0..<pixels.pixelsHigh).filter { (pixels.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.7 }.count
             }
         }
-        XCTAssertTrue(try litColumns(at: 0.70).isEmpty)
-        let left = try XCTUnwrap(litColumns(at: 0.84).last)
-        let right = try XCTUnwrap(litColumns(at: 0.98).first)
-        XCTAssertLessThan(left, right)
-        XCTAssertTrue(try litColumns(at: 1.12).isEmpty)
-        XCTAssertTrue(try litColumns(at: 6).isEmpty)
+        XCTAssertEqual(try inked(at: 0.22), 0)
+        let half = try inked(at: 0.33), whole = try inked(at: 0.6)
+        XCTAssertGreaterThan(half, 0)
+        XCTAssertGreaterThan(whole, half)
+        XCTAssertEqual(try inked(at: 6), whole)
         await model.shutdown()
     }
 

@@ -102,8 +102,10 @@ final class IslandMoveTests: XCTestCase {
         time = 0.28
         controller.advanceMotion(to: time)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            XCTAssertEqual(panel.frame.width, 330, accuracy: 1)
-            XCTAssertEqual(panel.frame.height, 10, accuracy: 1)
+            // Still the first entrance at 0.28 s, nearly full size. Restarting
+            // at the second arrival would put it back near the line.
+            XCTAssertGreaterThan(panel.frame.width, 340)
+            XCTAssertGreaterThan(panel.frame.height, 60)
         }
         time = 1.2
         controller.advanceMotion(to: time)

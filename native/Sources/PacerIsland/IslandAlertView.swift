@@ -28,7 +28,7 @@ struct IslandAlertView: View {
             ZStack(alignment: .bottom) {
                 Color.clear
                 HStack(spacing: 12) {
-                    statusIcon.modifier(Reveal(face: face, index: 0))
+                    statusIcon.opacity(face.reveal(0))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(alert.title).font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(light ? Color.black : .white)
@@ -53,23 +53,6 @@ struct IslandAlertView: View {
         .accessibilityLabel(Text(verbatim: alert.announcement))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { open() }
-        .overlay(alignment: .bottom) {
-            if let sweep = face.sweep {
-                GeometryReader { proxy in
-                    let radius: CGFloat = camera ? 33 : 30
-                    let corners = IslandCorners(topLeft: 0, topRight: 0, bottomRight: radius, bottomLeft: radius)
-                    IslandRimShape(corners: corners, sides: [.left, .bottom, .right], inset: 1)
-                        .stroke(light ? Color.white : tint, lineWidth: 2)
-                        .mask(alignment: .bottomLeading) {
-                            LinearGradient(colors: [.clear, .white, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 84, height: radius)
-                                .offset(x: (proxy.size.width + 84) * sweep - 84)
-                        }
-                }
-                .opacity(face.reveal(0))
-                .allowsHitTesting(false).accessibilityHidden(true)
-            }
-        }
     }
 
     private var subtitle: Text {
@@ -89,23 +72,22 @@ struct IslandAlertView: View {
         }
     }
 
+    /// The disc pops in, then the mark draws itself and one ring leaves it.
+    /// A waiting alert's hand waves instead of drawing a mark.
     private var statusIcon: some View {
-        ZStack {
-            Circle().fill(tint.opacity(0.15))
+        let halo = face.halo
+        return ZStack {
+            Circle().stroke(tint, lineWidth: 1.5)
+                .scaleEffect(halo.scale).opacity(halo.opacity)
+            Circle().fill(tint.opacity(0.16)).scaleEffect(face.badge)
             switch alert.latest.kind {
             case .waiting:
-                Circle().stroke(tint.opacity(0.7 * face.pulse), lineWidth: 1.5)
-                    .scaleEffect(0.76 + 0.21 * face.pulse)
                 Image(systemName: "hand.raised.fill").font(.system(size: 17, weight: .semibold))
+                    .rotationEffect(.degrees(face.wave), anchor: .bottom)
+                    .scaleEffect(face.badge)
             case .completed, .interrupted:
-                if alert.latest.kind == .completed {
-                    Circle().trim(from: 0, to: face.ring)
-                        .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .frame(width: 25, height: 25).rotationEffect(.degrees(-90))
-                        .opacity(1 - face.mark)
-                }
                 AlertMark(check: alert.latest.kind == .completed)
-                    .trim(from: 0, to: alert.latest.kind == .completed ? face.mark : face.ring)
+                    .trim(from: 0, to: face.mark)
                     .stroke(style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
                     .frame(width: 19, height: 15)
             }
@@ -118,9 +100,8 @@ struct IslandAlertView: View {
         let face: IslandAlertMotion.Face
         let index: Int
         func body(content: Content) -> some View {
-            let visibility = face.reveal(index)
-            content.opacity(visibility)
-                .blur(radius: face.reduced ? 0 : 8 * (1 - visibility))
+            content.opacity(face.reveal(index))
+                .blur(radius: face.blur(index))
                 .scaleEffect(face.scale(index))
         }
     }
@@ -203,9 +184,10 @@ final class IslandAlertDepthPanel: NSPanel {
             // Cast only the softened ellipse into view, keeping its solid core offscreen.
             context.clip(to: CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: shell.minY - bounds.minY))
             let offset: CGFloat = bounds.height + 64
-            context.setShadow(offset: CGSize(width: 0, height: -offset), blur: 16,
+            context.setShadow(offset: CGSize(width: 0, height: -offset), blur: 18,
                               color: tint.withAlphaComponent(glow).cgColor)
-            context.fillEllipse(in: CGRect(x: shell.midX - 140, y: shell.minY - 16 + offset, width: 280, height: 24))
+            context.fillEllipse(in: CGRect(x: shell.midX - shell.width * 0.31, y: shell.minY - 12 + offset,
+                                           width: shell.width * 0.62, height: 18))
         }
     }
 }
