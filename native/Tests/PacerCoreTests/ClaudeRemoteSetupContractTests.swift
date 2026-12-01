@@ -72,6 +72,72 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
         XCTAssertEqual((try payload(true)["progressServer"] as? String).flatMap { Data(base64Encoded: $0) }, try ClaudeRemoteSetup.progressServer())
     }
 
+    func testOnlyEffectiveSSHChoicesChangeTheDigestAndBlockersRecheckAfterThirtyMinutes() throws {
+        let base = try ClaudeRemoteSetup.adapterDigest()
+        var settings = ClaudeCodexDelegation.Settings(codex: "/local/bin", model: "first", instructions: "PRIVATE sentinel", quotaFloor: 20)
+        settings.command = "/local/python"; settings.codexHome = "/local/home"
+        func desired(_ hint: String? = nil) -> ClaudeRemoteSetup.Delegation { .init(settings: settings, remoteCodexHome: hint) }
+        let original = desired(), digest = original.digest(adapter: base)
+        settings.codex = nil; settings.command = nil; settings.quotaFloor = nil; settings.codexHome = nil
+        XCTAssertEqual(desired(), original)
+        XCTAssertEqual(desired("~/.codex"), original, "Without a Desktop home hint the SSH environment chooses")
+        XCTAssertNotEqual(desired("/remote/profile").digest(adapter: base), digest)
+        settings.trigger = .command
+        XCTAssertNotEqual(desired().digest(adapter: base), digest)
+        settings.trigger = .ask; settings.model = "second"
+        XCTAssertNotEqual(desired().digest(adapter: base), digest)
+        var oversized = settings
+        oversized.model = String(repeating: "a", count: 1 << 20)
+        XCTAssertThrowsError(try ClaudeRemoteSetup.delegationInput(.init(settings: oversized, remoteCodexHome: nil)))
+        let privateData = try ClaudeRemoteSetup.delegationInput(original)
+        let newline = try XCTUnwrap(privateData.firstIndex(of: 10)), body = privateData.suffix(from: newline + 1)
+        XCTAssertEqual(Int(String(decoding: privateData.prefix(upTo: newline), as: UTF8.self)), body.count)
+        let privateFields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertEqual((privateFields["runner"] as? String).flatMap { Data(base64Encoded: $0) }, ClaudeCodexDelegation.runnerScript())
+        let options = try XCTUnwrap(privateFields["settings"] as? [String: Any])
+        XCTAssertEqual(options["instructions"] as? String, "PRIVATE sentinel")
+        for key in ["codex", "command", "codexHome", "quotaFloor"] { XCTAssertNil(options[key]) }
+        let arguments = try ClaudeRemoteSetup.arguments(target: target)
+        let publicPayload = try XCTUnwrap(arguments.last?.split(separator: " ").last.flatMap { Data(base64Encoded: String($0)) })
+        let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: publicPayload) as? [String: Any])
+        XCTAssertNil(fields["runner"]); XCTAssertNil(fields["settings"]); XCTAssertEqual(fields["delegationOnStdin"] as? Bool, true)
+        XCTAssertFalse(String(decoding: publicPayload, as: UTF8.self).contains("PRIVATE sentinel"))
+        var status = RuntimeStreamStatus(); status.connected = true
+        let checked = Date()
+        func due(_ seconds: Double, blocked: Bool, desired: String) -> Bool {
+            !ClaudeRemoteAutoSetup.pending(targets: [target], statuses: [target.id: status], configured: [target.alias: digest],
+                digest: base, failures: [:], inFlight: [], now: checked.addingTimeInterval(seconds), checkedAt: [target.id: checked],
+                targetDigests: [target.id: desired], blocked: blocked ? [target.id] : []).isEmpty
+        }
+        XCTAssertFalse(due(1799, blocked: true, desired: digest)); XCTAssertTrue(due(1800, blocked: true, desired: digest))
+        XCTAssertFalse(due(1800, blocked: false, desired: digest)); XCTAssertTrue(due(0, blocked: false, desired: base))
+    }
+
+    func testDelegationReporterUsesClaudeReachabilityAndRemovesOnlyOwnedRegistrations() {
+        var connected = RuntimeStreamStatus(); connected.connected = true
+        let ssh = RemoteActivityTarget(id: "remote-ssh-discovered:a", name: "A", alias: "a", home: "~/.claude")
+        let wsl = RemoteActivityTarget(id: ConnectionSource.wslPrefix + "a", name: "WSL", alias: "wsl-a", home: "/home/a/.claude")
+        func plan(_ state: ClaudeRemoteSetup.DelegationStatus, _ configured: [String: String] = [:], codex: [RemoteActivityTarget] = []) -> CodexRemoteProgressSetup.Schedule {
+            .init(codex: codex, statuses: [:], claude: [ssh, wsl], claudeStatuses: [ssh.id: connected, wsl.id: connected],
+                  delegation: [ssh.id: state, wsl.id: state], configured: configured)
+        }
+        let active = plan(.ready)
+        XCTAssertEqual(active.targets.map(\.id), [ssh.id])
+        XCTAssertEqual(active.targets.first?.effectiveSSHHost, ssh.alias)
+        XCTAssertEqual(active.targets.first?.usesDelegationCodexHome, true)
+        XCTAssertTrue(plan(.signedOut).targets.isEmpty)
+        let remove = plan(.off, [active.targets[0].alias: "previous"])
+        XCTAssertEqual(remove.disabled, [ssh.id]); XCTAssertEqual(remove.targets, active.targets)
+        let known = RemoteActivityTarget(id: ssh.id, name: "A", alias: "a", home: "/remote/codex")
+        let overlap = plan(.ready, codex: [known])
+        XCTAssertEqual(overlap.targets, [known]); XCTAssertEqual(overlap.statuses[ssh.id]?.connected, true)
+        let implicit = RemoteActivityTarget(id: ssh.id, name: "A", alias: "a", home: "~/.codex")
+        let shared = plan(.ready, codex: [implicit]).targets
+        XCTAssertEqual(shared.count, 1)
+        XCTAssertEqual(shared.first?.additionalDelegationReporter, true)
+        XCTAssertEqual(plan(.off, codex: [implicit]).targets.first?.additionalDelegationReporter, false)
+    }
+
     func testSSHArgumentsRequireSafeAliasAndReturnOnlyStrictBooleanStatus() throws {
         let args = try ClaudeRemoteSetup.arguments(target: target)
         XCTAssertEqual(Array(args.dropLast(3)), ["-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no",

@@ -193,6 +193,49 @@ def install(payload):
         if not reporter_bytes:
             raise Failure('invalidPayload')
     home = pathlib.Path(path).expanduser()
+    if payload.get('delegationHome') is True:
+        return apply_delegation(home, enabled, reporter_bytes)
+    additional = payload.get('additionalDelegationReporter')
+    if isinstance(additional, bool):
+        # The normal SSH source still owns its default home. Claude may run Codex
+        # under a different CODEX_HOME even though it reaches the same machine.
+        extra = apply_delegation(pathlib.Path('~/.claude').expanduser(), enabled and additional, reporter_bytes, home)
+        if not home.is_dir() and (not additional or extra['configured'] or extra['conflict']):
+            return extra
+        primary = apply_home(home, enabled, reporter_bytes)
+        return {'configured': primary['configured'] or extra['configured'], 'conflict': primary['conflict'] or extra['conflict']}
+    return apply_home(home, enabled, reporter_bytes)
+
+
+def apply_delegation(claude, enabled, reporter_bytes, ordinary=None):
+    root = claude / 'pacer'
+    receipt = root / 'codex/reporter-home'
+    previous = read_bytes(receipt)
+    previous = pathlib.Path(previous.decode('utf-8')) if previous else None
+    selected = None
+    if enabled:
+        raw = read_bytes(root / 'installation.json')
+        record = json.loads(raw.decode('utf-8')) if raw else {}
+        path = record.get('delegationCodexHome') if isinstance(record, dict) else None
+        if not isinstance(path, str) or not path:
+            raise Failure('invalidSettings')
+        selected = pathlib.Path(path)
+    for path in (previous, selected):
+        if path is not None and (not path.is_absolute() or '..' in path.parts):
+            raise Failure('unsafePath')
+    if previous is not None and previous != selected:
+        if previous != ordinary:
+            apply_home(previous, False, b'')
+        remove(receipt)
+    if selected is None or selected == ordinary:
+        return {'configured': False, 'conflict': False}
+    # Record the destination first so an interrupted installation can be removed.
+    if previous != selected:
+        atomic_bytes(receipt, str(selected).encode('utf-8'))
+    return apply_home(selected, True, reporter_bytes)
+
+
+def apply_home(home, enabled, reporter_bytes):
     if not home.is_absolute():
         raise Failure('unsafePath')
     # A host without Codex is skipped rather than given a new Codex home.

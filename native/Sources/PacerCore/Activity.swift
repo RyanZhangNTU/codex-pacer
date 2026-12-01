@@ -427,6 +427,9 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
     public mutating func mergeDisplayMetadata(from other: SessionActivity) {
         guard canonicalized().id == other.canonicalized().id else { return }
+        // A socket observation can omit the review role supplied by the
+        // same thread's rollout header.
+        if other.isCodexReviewRun { reviewSubthread = true }
         if parentThreadID == nil { parentThreadID = other.parentThreadID }
         if subagentDisplay == nil { subagentDisplay = other.subagentDisplay }
         if continuedRequestStart == nil, turnID == other.turnID { continuedRequestStart = other.continuedRequestStart }

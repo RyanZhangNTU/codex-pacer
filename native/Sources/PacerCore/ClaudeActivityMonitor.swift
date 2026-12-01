@@ -10,7 +10,8 @@ public actor ClaudeActivityMonitor {
     private let clock: @Sendable () -> Date
     private let remoteMirrorSessionIDs: @Sendable (URL) -> Set<String>
     public typealias Update = @Sendable ([SessionActivity], [String: RuntimeStreamStatus], [PendingAttentionRequest], [SessionPerformanceUpdate]) async -> Void
-    private var callback: Update?
+    public typealias DelegationUpdate = @Sendable ([SessionActivity], [String: RuntimeStreamStatus], [PendingAttentionRequest], [SessionPerformanceUpdate], [ClaudeCodexDelegation.RemoteSnapshot], UInt64) async -> Void
+    private var callback: DelegationUpdate?
     private var home: URL?
     private var localReader: ClaudeActivityReader
     private var local = ClaudeActivityState()
@@ -25,6 +26,7 @@ public actor ClaudeActivityMonitor {
     private var pendingPublish: Task<Void, Never>?
     private var urgency = ClaudeUrgency()
     private var lastPublication: Publication?
+    private var publicationRevision: UInt64 = 0
     private var policy: ActivityRefreshPolicy = .collapsed
     private let sshExecutable: URL
     private let makeSSHArguments: @Sendable (RemoteActivityTarget) -> [String]?
@@ -36,6 +38,8 @@ public actor ClaudeActivityMonitor {
         let process: any ChildProcessConnection
         var buffer = Data()
         var state: ClaudeActivityState
+        var delegation = ClaudeSSHDelegationState()
+        var delegationSnapshot: ClaudeCodexDelegation.RemoteSnapshot?
         var lastFrame: Date
     }
     private var connections: [String: Connection] = [:]
@@ -62,6 +66,12 @@ public actor ClaudeActivityMonitor {
     }
     public func start(home: URL, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
                       retryingRemoteSources: Set<String> = [], update: @escaping Update) async {
+        await start(home: home, remoteTargets: remoteTargets, refreshPolicy: refreshPolicy, retryingRemoteSources: retryingRemoteSources) {
+            rows, statuses, attention, performance, _, _ in await update(rows, statuses, attention, performance)
+        }
+    }
+    public func start(home: URL, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
+                      retryingRemoteSources: Set<String> = [], update: @escaping DelegationUpdate) async {
         // A (re)start always delivers: the host may have cleared its copy.
         let revision = targetRevision
         callback = update; policy = refreshPolicy; lastPublication = nil
@@ -89,12 +99,13 @@ public actor ClaudeActivityMonitor {
     public func updateRemoteTargets(_ remoteTargets: [RemoteActivityTarget], retrying: Set<String> = []) async {
         guard home != nil else { return }
         targetRevision &+= 1
+        let previous = wanted
         wanted = Dictionary(remoteTargets.prefix(maximumRemoteTargets).filter { target in
             makeSSHArguments(target) != nil
         }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let before = Set(connections.keys).union(disconnected.keys)
         for (id, connection) in connections where wanted[id] != connection.target { stopRemote(id); disconnected.removeValue(forKey: id) }
-        for id in Array(disconnected.keys) where wanted[id] == nil { disconnected.removeValue(forKey: id); retry.removeValue(forKey: id) }
+        for id in Array(disconnected.keys) where wanted[id] == nil || previous[id] != wanted[id] { disconnected.removeValue(forKey: id); retry.removeValue(forKey: id) }
         retry = retry.filter { wanted[$0.key] != nil }
         failureCounts = failureCounts.filter { wanted[$0.key] != nil }
         for id in retrying where wanted[id] != nil && connections[id] == nil { retry.removeValue(forKey: id); failureCounts[id] = nil }
@@ -239,8 +250,14 @@ public actor ClaudeActivityMonitor {
     }
     private func connect(_ target: RemoteActivityTarget) {
         let identity = UUID()
-        let program = Data(ClaudeActivityProbe.script.utf8).base64EncodedString()
-        let command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(Data(remoteHome(target).utf8).base64EncodedString()) \(policy.interval)"
+        let home = Data(remoteHome(target).utf8).base64EncodedString()
+        let command: String
+        if target.id.hasPrefix(ConnectionSource.wslPrefix) {
+            let program = Data(ClaudeActivityProbe.script.utf8).base64EncodedString()
+            command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(home) \(policy.interval)"
+        } else {
+            command = ClaudeActivityProbe.sshCommand + " " + home + " " + String(policy.interval)
+        }
         guard let arguments = makeSSHArguments(target) else { return }
         do {
             let process = try processes.launch(ChildProcessRequest(executable: sshExecutable, arguments: arguments + [command],
@@ -266,17 +283,25 @@ public actor ClaudeActivityMonitor {
         guard var connection = connections[id], connection.identity == identity else { return }
         connection.buffer.append(bytes)
         guard connection.buffer.count <= 2 * 1024 * 1024 else { closed(id, identity: identity); await publish(); return }
-        var urgent = false, received = false, missingHome = false
+        var urgent = false, received = false, missingHome = false, receivedDelegation = false
         let previousStatus = connection.state.status
         while let end = connection.buffer.firstIndex(of: 10) {
             let frame = Data(connection.buffer.prefix(upTo: end)); connection.buffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else { continue }
-            connection.state.consume(frame, now: clock()); connection.lastFrame = clock(); received = true; failureCounts[id] = nil
+            if let kind = value["kind"] as? String, kind.hasPrefix("delegation") {
+                if !id.hasPrefix(ConnectionSource.wslPrefix), frame.count <= 1 << 20 {
+                    connection.delegation.consume(value, target: connection.target)
+                    receivedDelegation = true
+                    urgent = urgent || kind == "delegationLedger"
+                }
+            } else { connection.state.consume(frame, now: clock()) }
+            connection.lastFrame = clock(); received = true; failureCounts[id] = nil
             if value["kind"] as? String == "status" { missingHome = value["claudeHome"] as? Bool == false }
             else { urgent = urgency.isUrgent(value, source: id) || urgent }
         }
         // Heartbeats bypass batching only when the visible state changed.
         if !connection.state.status.sameState(as: previousStatus) { urgent = true }
+        if receivedDelegation { connection.delegationSnapshot = connection.delegation.snapshot(connection.target) }
         connections[id] = connection
         if missingHome { park(id, identity: identity); await publish(); return }
         if received { await schedulePublish(immediate: urgent) }
@@ -307,20 +332,23 @@ public actor ClaudeActivityMonitor {
         pendingPublish?.cancel(); pendingPublish = nil
         let attention = local.attention + connections.values.flatMap { $0.state.attention } + cloud.attention
         let performance = local.performanceUpdates + connections.values.flatMap { $0.state.performanceUpdates }
-        let publication = Publication(activities: activities(), statuses: statuses(), attention: attention, performance: performance)
+        let delegation = connections.values.compactMap(\.delegationSnapshot).sorted { $0.target.id < $1.target.id }
+        let publication = Publication(activities: activities(), statuses: statuses(), attention: attention, performance: performance, delegation: delegation)
         // Heartbeats, minute maintenance and reads of unrelated files in a
         // watched folder repeat the last publication; the host already has it.
         if let lastPublication, lastPublication.matches(publication) { return }
         lastPublication = publication
-        await callback?(publication.activities, publication.statuses, attention, performance)
+        publicationRevision &+= 1
+        await callback?(publication.activities, publication.statuses, attention, performance, delegation, publicationRevision)
     }
     private struct Publication {
         let activities: [SessionActivity]
         let statuses: [String: RuntimeStreamStatus]
         let attention: [PendingAttentionRequest]
         let performance: [SessionPerformanceUpdate]
+        let delegation: [ClaudeCodexDelegation.RemoteSnapshot]
         func matches(_ other: Publication) -> Bool {
-            activities == other.activities && attention == other.attention && performance == other.performance &&
+            activities == other.activities && attention == other.attention && performance == other.performance && delegation == other.delegation &&
                 statuses.count == other.statuses.count &&
                 statuses.allSatisfy { key, value in other.statuses[key].map(value.sameState(as:)) == true }
         }
@@ -373,5 +401,13 @@ struct ClaudeUrgency {
 }
 
 enum ClaudeActivityProbe {
+    static let sshScript: String = {
+        guard let url = Bundle.module.url(forResource: "claude_delegation_activity", withExtension: "py"),
+              let observer = try? String(contentsOf: url, encoding: .utf8) else { return script }
+        return [SessionLogProbe.projection, RequestLogProbe.library, observer, script].joined(separator: "\n")
+    }()
+    // A base64 copy of the combined program can exceed Linux's 128 KiB
+    // per-argument limit when /bin/sh opens the SSH command.
+    static let sshCommand = "python3 -u -c '" + sshScript.replacingOccurrences(of: "'", with: "'\\''") + "'"
     static var script: String { (try? String(contentsOf: Bundle.module.url(forResource: "claude_activity", withExtension: "py")!, encoding: .utf8)) ?? "" }
 }

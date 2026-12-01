@@ -1544,7 +1544,11 @@ def main():
             stream.reconfigure(encoding='utf-8', errors='replace')
         except (AttributeError, ValueError):
             pass
-    home = config().get('codexHome')
+    settings = config()
+    bin_dir = settings.get('codexBinDirectory')
+    if bin_dir and bin_dir == os.path.dirname(settings.get('codex') or '') and os.path.isabs(bin_dir):
+        os.environ['PATH'] = bin_dir + os.pathsep + os.environ.get('PATH', '')
+    home = settings.get('codexHome')
     if home:
         os.environ['CODEX_HOME'] = home
     o = parse(sys.argv[1:])

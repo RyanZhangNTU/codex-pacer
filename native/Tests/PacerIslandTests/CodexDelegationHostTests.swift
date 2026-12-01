@@ -42,6 +42,33 @@ final class CodexDelegationHostTests: XCTestCase {
         try JSONDecoder().decode(ClaudeCodexDelegation.Settings.self, from: Data(contentsOf: ClaudeCodexDelegation.configURL(home: home)))
     }
 
+    func testRemoteLedgerChangesBypassLocalCacheAndAReplacedRouteRevokesTheRun() throws {
+        let fixture = try fixture(codex: .enabled), model = fixture.model
+        fixture.defaults.set(true, forKey: "monitorSSH")
+        let target = RemoteActivityTarget(id: "remote-ssh-discovered:fixture", name: "Fixture", alias: "fixture", home: "~/.claude")
+        model.reconcileClaudeRemoteTargets([target])
+        let tid = "019a0000-0000-7000-8000-000000000001"
+        let now = Date().timeIntervalSince1970
+        var remote = ClaudeSSHDelegationState()
+        remote.consume(["kind":"delegationLedger","removed":[],"runs":[["run":String(repeating:"a",count:64),"session":"fixture",
+            "mode":"task","status":"running","childThreads":[],"created":now-5,"write":false,"worktree":false,"thread":tid] as [String: Any]]], target: target)
+        var activity = SessionActivity(id: target.id + ":" + tid, sourceHostID: target.id, sessionID: tid)
+        activity.consumeLive(["method":"turn/started","threadId":tid,"turnId":"turn","at":now])
+        activity.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        var owner = SessionActivity(id: "claude:" + target.id + ":fixture", sourceHostID: target.id, provider: .claude, sessionID: "fixture")
+        owner.consumeLive(["method":"turn/started","threadId":"fixture","turnId":"owner","at":now])
+        model.receiveClaudeUpdate([owner], statuses: [:], requests: [])
+        let snapshot = try XCTUnwrap(remote.snapshot(target))
+        model.receiveClaudeUpdate([owner], statuses: [:], requests: [], delegation: [.init(target: target, runs: snapshot.runs, activities: [activity])])
+        XCTAssertEqual(model.codexDelegationRuns.count, 1)
+        let line = try XCTUnwrap(model.taskPresentation.rows.first?.delegations.first)
+        XCTAssertFalse(line.canStopDelegation); XCTAssertFalse(model.stopDelegation(line.activity))
+        model.reconcileClaudeRemoteTargets([.init(id: target.id, name: "Other", alias: "other", home: target.home)])
+        XCTAssertTrue(model.codexDelegationRuns.isEmpty)
+        model.receiveClaudeUpdate([owner], statuses: [:], requests: [], delegation: [snapshot])
+        XCTAssertTrue(model.codexDelegationRuns.isEmpty, "A late publication cannot claim a replacement route")
+    }
+
     func testStoredChoicesBecomeTheRunnersDefaultsAndInvalidOnesFallBack() throws {
         let fixture = try fixture(), defaults = fixture.defaults
         XCTAssertEqual(CodexDelegationPreferences(defaults: defaults), CodexDelegationPreferences(), "Off, following Codex, until chosen")

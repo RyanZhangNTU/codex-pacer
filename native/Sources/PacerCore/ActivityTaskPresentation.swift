@@ -356,7 +356,10 @@ public struct ActivityTaskRowPresentation: Sendable {
         return runs.filter { running.contains($0.id) || recent.contains($0.id) }
     }
     /// A run the user can stop from its row.
-    public var canStopDelegation: Bool { delegation?.status == .running && phase == .running }
+    public var canStopDelegation: Bool {
+        guard case .local? = delegation?.reference else { return false }
+        return delegation?.status == .running && phase == .running
+    }
     /// What a run's hover card lists: mode and access, model, start and time,
     /// Codex's own estimate, and once it ended, how and with how much work.
     /// The run's row itself shows only its label, speed, time and model.

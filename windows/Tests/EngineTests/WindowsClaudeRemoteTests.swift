@@ -142,7 +142,7 @@ final class WindowsClaudeRemoteTests: XCTestCase {
     }
     func testThirtyMinuteBackoffManualRetryIdempotenceAndVersionRefreshUseSharedPolicy() async throws {
         let capture = RemoteSetupCapture(), clock = RemoteClock(), digest = String(repeating: "a", count: 64)
-        let services = EngineClaudeRemoteServices(digest: { _ in digest }, install: { _, _, _ in try await capture.install() },
+        let services = EngineClaudeRemoteServices(digest: { _ in digest }, install: { _, _, _, _ in try await capture.install() },
             shutdown: { await capture.stop() }, loadDigests: { [:] }, saveDigests: { _ in })
         let coordinator = WindowsClaudeRemoteCoordinator(services: services, now: { clock.now() })
         var connected = RuntimeStreamStatus(); connected.connected = true; connected.sourceAvailable = true
@@ -171,14 +171,14 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         let disabled = await coordinator.retry(sourceID: target.id, context: try XCTUnwrap(context)); XCTAssertFalse(disabled)
         // A new adapter digest must refresh a previously configured alias.
         let changed = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in String(repeating: "b", count: 64) },
-            install: { _, _, _ in try await capture.install() }, shutdown: {}, loadDigests: { ["alias-a": digest] }, saveDigests: { _ in }))
+            install: { _, _, _, _ in try await capture.install() }, shutdown: {}, loadDigests: { ["alias-a": digest] }, saveDigests: { _ in }))
         await changed.configure(targets: [target], statuses: statuses, enabled: true, version: 2, update: { _, _ in })
         try await wait { await capture.calls == 4 }; await changed.shutdown()
     }
     func testRemovalSleepAndLateCompletionCannotRestoreOldSourceOrCache() async throws {
         let capture = RemoteSetupCapture(); await capture.setFailure(nil); await capture.setHold()
         let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in String(repeating: "c", count: 64) },
-            install: { _, _, _ in try await capture.install() }, shutdown: { await capture.stop() }, loadDigests: { [:] },
+            install: { _, _, _, _ in try await capture.install() }, shutdown: { await capture.stop() }, loadDigests: { [:] },
             saveDigests: { _ in XCTFail("A removed source cannot update the digest cache") }))
         var status = RuntimeStreamStatus(); status.connected = true
         await coordinator.configure(targets: [target], statuses: [target.id: status], enabled: true, version: 1,
@@ -198,7 +198,7 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         await capture.queue([.success(.existing), .success(ClaudeTelemetryConflict.none), .failure(.connectionFailed), .success(ClaudeTelemetryConflict.none)])
         await capture.setHold(true)
         let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in digest },
-            install: { _, _, automatic in try await capture.install(automatic) }, shutdown: {},
+            install: { _, _, automatic, _ in try await capture.install(automatic) }, shutdown: {},
             loadDigests: { ["alias-a": digest] }, saveDigests: { _ in XCTFail("A check with the same digest leaves the digest cache alone") },
             loadConflicts: { [:] }, saveConflicts: { saved.save($0) }), now: { clock.now() })
         var connected = RuntimeStreamStatus(); connected.connected = true; connected.sourceAvailable = true
@@ -376,9 +376,96 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         await setup.shutdown()
     }
 
+    func testSSHSettingsChangedDuringSetupAreInstalledAfterTheFirstJobFinishes() async throws {
+        let capture = RemoteSetupCapture(), digests = RingCapture()
+        await capture.setFailure(nil); await capture.setHold(true)
+        let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in "adapter" },
+            install: { _, _, _, _ in try await capture.install() }, shutdown: {},
+            loadDigests: { [:] }, saveDigests: { digests.save($0) }))
+        var stream = RuntimeStreamStatus(); stream.connected = true
+        let first = ClaudeRemoteSetup.Delegation(settings: .init(model: "first"), remoteCodexHome: nil)
+        let latest = ClaudeRemoteSetup.Delegation(settings: .init(model: "latest"), remoteCodexHome: "/new/profile")
+        func configure(_ choice: ClaudeRemoteSetup.Delegation) async {
+            await coordinator.configure(targets: [target], statuses: [target.id: stream], enabled: true,
+                delegations: [target.id: choice], version: 1, update: { rows, _ in await capture.publish(rows) },
+                didConfigure: { _, _ in await capture.refreshed() })
+        }
+        await configure(first)
+        try await wait { await capture.held != nil }
+        await configure(latest)
+        await capture.release()
+        try await wait { await capture.refreshes == 1 }
+        let count = await capture.calls
+        XCTAssertEqual(count, 2); XCTAssertEqual(digests.saved[target.alias], latest.digest(adapter: "adapter"))
+        await coordinator.shutdown()
+    }
+
+    func testBlockedSSHDelegationKeepsHooksConfiguredAndWSLReceivesNoSettings() async throws {
+        let capture = RemoteSetupCapture(), clock = RemoteClock(), digests = RingCapture()
+        let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in "adapter" },
+            install: { target, _, _, delegation in
+                var result = ClaudeHookInstaller.Status(hooksConfigured: true, telemetryConfigured: true, statusLineConfigured: true)
+                if target.id.hasPrefix(ConnectionSource.wslPrefix) {
+                    XCTAssertNil(delegation)
+                } else {
+                    XCTAssertNotNil(delegation)
+                    result.delegation = .signedOut
+                }
+                return result
+            }, shutdown: {}, loadDigests: { [:] }, saveDigests: { digests.save($0) }), now: { clock.now() })
+        let wsl = RemoteActivityTarget(id: ConnectionSource.wslPrefix + "fixture", name: "WSL", alias: "wsl", home: "/home/linux/.claude")
+        var stream = RuntimeStreamStatus(); stream.connected = true
+        func apply(_ trigger: ClaudeCodexDelegation.Settings.Trigger) async {
+            let choice = ClaudeRemoteSetup.Delegation(settings: .init(trigger: trigger), remoteCodexHome: nil)
+            await coordinator.configure(targets: [target, wsl], statuses: [target.id: stream, wsl.id: stream], enabled: true,
+                delegations: [target.id: choice, wsl.id: choice], version: 1, update: { rows, _ in await capture.publish(rows) },
+                didConfigure: { _, _ in await capture.refreshed() })
+        }
+        await apply(.ask)
+        try await wait { await capture.refreshes == 2 }
+        let rows = await capture.rows
+        XCTAssertTrue(rows.allSatisfy { $0.configured && $0.message == nil })
+        XCTAssertEqual(rows.first { $0.sourceID == target.id }?.delegation, .signedOut)
+        let initial = digests.saved[target.alias]
+        clock.advance(1799); await apply(.ask)
+        let unchanged = await capture.refreshes; XCTAssertEqual(unchanged, 2)
+        clock.advance(1); await apply(.ask)
+        try await wait { await capture.refreshes == 3 }
+        await apply(.command)
+        try await wait { await capture.refreshes == 4 }
+        XCTAssertNotEqual(digests.saved[target.alias], initial)
+        await coordinator.shutdown()
+    }
+
+    func testDelegationPayloadReachesOnlyTheSSHInstallersStdin() async throws {
+        let (root, exe, environment) = try fixture(), home = root.appendingPathComponent(".claude")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let cli = root.appendingPathComponent("codex.cmd")
+        try Data("@echo off\r\nif \"%1 %2\"==\"login status\" exit /b 0\r\nexit /b 2\r\n".utf8).write(to: cli)
+        var env = environment
+        env["CODEX_BIN"] = WindowsCodexExecutableDiscovery.path(cli)
+        let desired = ClaudeRemoteSetup.Delegation(settings: .init(trigger: .command, instructions: "PRIVATE sentinel", quotaFloor: 10),
+            remoteCodexHome: WindowsCodexExecutableDiscovery.path(root.appendingPathComponent("codex-profile")))
+        let input = try ClaudeRemoteSetup.delegationInput(desired)
+        let invocation = try WindowsSSHInvocation(arguments: ClaudeRemoteSetup.arguments(target: target), standardInput: input)
+        XCTAssertTrue(invocation.input.suffix(input.count).elementsEqual(input))
+        XCTAssertFalse(invocation.arguments.joined().contains("PRIVATE sentinel"))
+        let setup = installer(exe, env: env)
+        let active = try await setup.install(target: target, requireHome: true, delegation: desired)
+        XCTAssertEqual(active.delegation, .ready)
+        let config = ClaudeCodexDelegation.configURL(home: home)
+        let values = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+        XCTAssertEqual(values["instructions"] as? String, "PRIVATE sentinel"); XCTAssertNil(values["quotaFloor"])
+        XCTAssertEqual(values["codexHome"] as? String, desired.settings.codexHome)
+        XCTAssertTrue(try String(contentsOf: ClaudeCodexDelegation.skillURL(home: home), encoding: .utf8).contains("disable-model-invocation: true"))
+        _ = try await setup.install(target: target, requireHome: true, progressRing: true)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.path)); XCTAssertTrue(FileManager.default.fileExists(atPath: ClaudeCodexDelegation.runnerURL(home: home).path))
+        await setup.shutdown()
+    }
+
     func testSwitchingTheProgressRingSetsConnectedHostsUpAgain() async throws {
         let capture = RingCapture(), off = String(repeating: "e", count: 64), on = String(repeating: "f", count: 64)
-        let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { $0 ? on : off }, install: { _, ring, _ in
+        let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { $0 ? on : off }, install: { _, ring, _, _ in
             capture.install(ring); return .init(hooksConfigured: true, telemetryConfigured: true, statusLineConfigured: true)
         }, shutdown: {}, loadDigests: { [:] }, saveDigests: { capture.save($0) }))
         var connected = RuntimeStreamStatus(); connected.connected = true; connected.sourceAvailable = true

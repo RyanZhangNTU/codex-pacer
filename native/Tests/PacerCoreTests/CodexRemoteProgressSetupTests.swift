@@ -67,7 +67,7 @@ final class CodexRemoteProgressSetupTests: XCTestCase {
             let arguments: [String]
             init(_ arguments: [String]) { self.arguments = arguments }
             var failure: ClaudeRemoteSetup.Failure? { nil }
-            func start() throws {}
+            func start(input: Data) throws {}
             func result() throws -> (data: Data, exitStatus: Int32)? { (Data(#"{"configured":true,"conflict":false}"#.utf8), 0) }
             func abort(_ failure: ClaudeRemoteSetup.Failure) {}
             func close() {}

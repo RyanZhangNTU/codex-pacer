@@ -235,6 +235,20 @@ enum RealtimeProbe {
                 else:self.listing=False
         def queue_event(self,e):
             method=e.get('method');tid=e['threadId']
+            if self.known.get(tid,{}).get('delegated') or origin_by_thread.get(tid,{}).get('delegated'):
+                if method=='thread/name/updated':return
+                e.pop('name',None);e.pop('cwd',None)
+                if 'model' in e and not delegation_model(e['model']):e.pop('model')
+                if e.get('reasoningEffort') not in DELEGATION_EFFORTS:e.pop('reasoningEffort',None)
+                if e.get('source') not in ('user','subagent','subagentreview'):e.pop('source',None)
+                for key in ('turnId','itemId','rootTurnId'):
+                    if key in e and not progress_id(e[key]):return
+                if e.get('itemType') not in ('agentMessage','reasoning','plan','userMessage','commandExecution','fileChange',
+                        'mcpToolCall','dynamicToolCall','collabToolCall','collabAgentToolCall','webSearch','imageView',
+                        'imageGeneration','contextCompaction','sleep','enteredReviewMode','exitedReviewMode'):
+                    e.pop('itemType',None)
+                if e.get('status') not in ('active','idle','notLoaded','systemError','inProgress','completed','interrupted','failed'):
+                    e.pop('status',None)
             if method=='thread/goal/updated':
                 if e.get('goalStatus')=='complete':self.goal_holds.discard(tid)
                 elif len(self.goal_holds)<64:self.goal_holds.add(tid)
@@ -303,11 +317,15 @@ enum RealtimeProbe {
                     if not isinstance(thread,dict) or thread.get('id')!=tid or is_excluded_thread(thread):
                         origin=thread_origin(thread) if isinstance(thread,dict) else None
                         self.exclude_thread(tid,origin is not None and origin['ignoredSession']);return
+                    delegated=self.known.get(tid,{}).get('delegated',False)
                     self.known[tid]=thread.get('status') or {}
                     self.known.move_to_end(tid)
                     meta={'method':'metadata','threadId':tid.lower(),'at':time.time(),'modelScope':'threadConfiguration','source':thread.get('threadSource') if isinstance(thread.get('threadSource'),str) else ''}
                     origin=thread_origin(thread)
                     if origin is not None:meta.update(origin)
+                    if delegated or meta.get('delegated'):
+                        self.known[tid]['delegated']=True
+                        meta.update(delegated=True,embedded=True,ignoredSession=False)
                     parent=parent_thread(thread)
                     if parent and parent!=tid:
                         meta['parentThreadId']=parent

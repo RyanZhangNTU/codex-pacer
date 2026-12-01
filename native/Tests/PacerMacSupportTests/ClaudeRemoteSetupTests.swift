@@ -171,6 +171,147 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         return file
     }
 
+    func testNoninteractiveCodexDiscoveryUsesOnlyExecutablesAndNewestNodeVersion() throws {
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let file = fixture.root.appendingPathComponent("probe.py")
+        let checks = #"""
+        import pathlib, unittest.mock
+        home=pathlib.Path(sys.argv[1]); os.environ.update(HOME=str(home),PATH=str(home/'empty'),CODEX_BIN='')
+        resolve=resolve_codex
+        find=lambda:resolve(home,system_bins=())
+        request={'settings':{},'runner':'eA==','skill':'eA=='}
+        def probe():
+            with unittest.mock.patch.dict(globals(),resolve_codex=lambda _:find()):
+                return delegation_files(request,home)
+        assert probe()==('codexMissing',None)
+        def program(part,executable=True):
+            p=home/part;p.parent.mkdir(parents=True,exist_ok=True)
+            p.write_text('#!/bin/sh\nexit 0\n');p.chmod(0o700 if executable else 0o600);return p
+        old=program('.nvm/versions/node/v9.0.0/bin/codex')
+        newest=program('.nvm/versions/node/v22.1.0/bin/codex')
+        program('.nvm/versions/node/v23.0.0/bin/codex',False)
+        (home/'.local/bin/codex').mkdir(parents=True)
+        assert find()==str(newest)
+        newest.write_text('#!/usr/bin/env node\n')
+        program('.nvm/versions/node/v22.1.0/bin/node')
+        settings=probe()[1][0]
+        assert settings['codex']==str(newest) and settings['codexBinDirectory']==str(newest.parent)
+        for directory in ('.npm-global/bin','.volta/bin','.bun/bin'):
+            fixed=program(directory+'/codex');assert find()==str(fixed);fixed.unlink()
+        chosen=program('manual/codex');os.environ['PATH']=str(chosen.parent);assert find()==str(chosen)
+        os.environ['CODEX_BIN']=str(old);assert find()==str(old)
+        """#
+        try (Data("__name__='fixture'\n".utf8) + ClaudeRemoteSetup.resources().installer + Data(("\n" + checks).utf8)).write(to: file)
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3"); process.arguments = ["-S", file.path, fixture.root.path]
+        process.standardError = output; process.standardOutput = output
+        try process.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+    }
+
+    func testSSHSkillAndRingUseIndependentSwitchesAndTheHostsCodex() async throws {
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let home = fixture.home, cli = fixture.root.appendingPathComponent("codex"), code = fixture.root.appendingPathComponent("login-code")
+        let codexHome = fixture.root.appendingPathComponent("Codex home")
+        try FileManager.default.createDirectory(at: codexHome, withIntermediateDirectories: false)
+        let sentinel = "PRIVATE standing instruction"
+        let program = try executable(in: fixture.root, code: """
+        import os, pathlib, sys
+        root=pathlib.Path(__file__).resolve().parent
+        os.environ.update(HOME=str(root),PATH='/usr/bin:/bin',CODEX_BIN=str(root/'codex'),CODEX_HOME=str(root/'env-home'))
+        command=sys.argv[-1]
+        assert 'PRIVATE' not in command
+        if (root/'old-python').exists():
+            import base64,shlex
+            args=shlex.split(command);sys.argv=['installer',args[-1]]
+            sys.version_info=(3,8,0)
+            exec(args[3])
+        else:os.execl('/bin/sh','sh','-c',command)
+        """)
+        let setup = ClaudeRemoteSetup(executable: program)
+        let skill = ClaudeCodexDelegation.skillURL(home: home), runner = ClaudeCodexDelegation.runnerURL(home: home)
+        let config = ClaudeCodexDelegation.configURL(home: home), manifest = home.appendingPathComponent("pacer/plugin/pacer/.claude-plugin/plugin.json")
+        var settings = ClaudeCodexDelegation.Settings(codex: "/local-only", instructions: sentinel, quotaFloor: 20)
+        func apply(_ ring: Bool, pair: Bool = true, hint: String? = nil) async throws -> ClaudeRemoteSetup.DelegationStatus {
+            let desired = pair ? ClaudeRemoteSetup.Delegation(settings: settings, remoteCodexHome: hint) : nil
+            let status = try await setup.install(target: self.target, requireHome: true, progressRing: ring, delegation: desired)
+            XCTAssertTrue(status.hooksConfigured)
+            return status.delegation
+        }
+        var result: ClaudeRemoteSetup.DelegationStatus
+        try Data("""
+        #!/bin/sh
+        test "$1 $2" = 'login status' || exit 2
+        echo 'PRIVATE login output'
+        cat >/dev/null
+        exit "$(cat "$HOME/login-code")"
+        """.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
+        for (exit, expected) in [("1", ClaudeRemoteSetup.DelegationStatus.signedOut), ("2", .probeFailed)] {
+            try Data(exit.utf8).write(to: code)
+            result = try await apply(false); XCTAssertEqual(result, expected)
+        }
+        try Data("0".utf8).write(to: code)
+        let old = fixture.root.appendingPathComponent("old-python")
+        try Data().write(to: old)
+        result = try await apply(false); XCTAssertEqual(result, .pythonTooOld)
+        try FileManager.default.removeItem(at: old)
+        result = try await apply(false); XCTAssertEqual(result, .ready)
+        XCTAssertEqual(try read(config)["codexHome"] as? String, fixture.root.appendingPathComponent("env-home").path)
+        settings.trigger = .command
+        result = try await apply(true, hint: codexHome.path); XCTAssertEqual(result, .ready)
+        let installed = try read(config)
+        XCTAssertEqual(installed["codexHome"] as? String, codexHome.path); XCTAssertEqual(installed["codex"] as? String, cli.path)
+        XCTAssertNil(installed["quotaFloor"]); XCTAssertEqual(installed["instructions"] as? String, sentinel)
+        let command = try XCTUnwrap(installed["command"] as? String)
+        XCTAssertEqual(try Data(contentsOf: skill), ClaudeCodexDelegation.skill(command: command, trigger: .command))
+        XCTAssertEqual(try Data(contentsOf: runner), ClaudeCodexDelegation.runnerScript())
+        XCTAssertNotNil(try read(manifest)["mcpServers"])
+        func inode(_ url: URL) throws -> NSNumber? { try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber }
+        let files = [config, runner, skill, manifest, home.appendingPathComponent("settings.json"), home.appendingPathComponent("pacer/installation.json")]
+        let before = try files.map(inode)
+        _ = try await apply(true, hint: codexHome.path)
+        XCTAssertEqual(try files.map(inode), before)
+        for file in files.dropFirst() { XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(sentinel)) }
+        var target = RemoteActivityTarget(id: "fixture", name: "Reporter", alias: "fixture", home: "~/.claude")
+        target.usesDelegationCodexHome = true
+        let enabled = try await CodexRemoteProgressSetup.install(target: target, enabled: true, transport: setup)
+        XCTAssertTrue(enabled.configured)
+        let toml = codexHome.appendingPathComponent("config.toml")
+        XCTAssertTrue(try String(contentsOf: toml, encoding: .utf8).contains("mcp_servers.pacer_progress"))
+        _ = try await apply(false, hint: codexHome.path)
+        XCTAssertNil(try read(manifest)["mcpServers"])
+        let settingsURL = home.appendingPathComponent("settings.json")
+        XCTAssertNil((try read(settingsURL)["permissions"] as? [String: Any])?["allow"])
+        _ = try await apply(true, pair: false)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: skill.path)); XCTAssertFalse(FileManager.default.fileExists(atPath: config.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: runner.path)); XCTAssertNotNil(try read(manifest)["mcpServers"])
+        _ = try await CodexRemoteProgressSetup.install(target: target, enabled: false, transport: setup)
+        XCTAssertFalse(((try? String(contentsOf: toml, encoding: .utf8)) ?? "").contains("mcp_servers.pacer_progress"))
+        let standard = fixture.root.appendingPathComponent(".codex")
+        try FileManager.default.createDirectory(at: standard, withIntermediateDirectories: false)
+        var shared = RemoteActivityTarget(id: "fixture", name: "Reporter", alias: "fixture", home: "~/.codex")
+        shared.additionalDelegationReporter = true
+        _ = try await apply(false, hint: codexHome.path)
+        _ = try await CodexRemoteProgressSetup.install(target: shared, enabled: true, transport: setup)
+        let standardTOML = standard.appendingPathComponent("config.toml")
+        XCTAssertTrue(try String(contentsOf: standardTOML, encoding: .utf8).contains("mcp_servers.pacer_progress"))
+        XCTAssertTrue(try String(contentsOf: toml, encoding: .utf8).contains("mcp_servers.pacer_progress"))
+        _ = try await apply(false, pair: false)
+        shared.additionalDelegationReporter = false
+        _ = try await CodexRemoteProgressSetup.install(target: shared, enabled: true, transport: setup)
+        XCTAssertFalse(((try? String(contentsOf: toml, encoding: .utf8)) ?? "").contains("mcp_servers.pacer_progress"))
+        XCTAssertTrue(try String(contentsOf: standardTOML, encoding: .utf8).contains("mcp_servers.pacer_progress"))
+        XCTAssertNil(try read(settingsURL)["enabledPlugins"])
+        var foreign = try read(settingsURL)
+        foreign["extraKnownMarketplaces"] = ["pacer": ["source": ["source": "directory", "path": "/user/other"]]]
+        try write(foreign, to: settingsURL)
+        result = try await apply(false); XCTAssertEqual(result, .pluginConflict)
+        result = try await apply(true); XCTAssertEqual(result, .pluginConflict)
+        XCTAssertTrue(NSDictionary(dictionary: try read(settingsURL)).isEqual(to: foreign))
+        await setup.shutdown()
+    }
+
     private func waitForPID(_ file: URL) async throws -> Int32 {
         var started: Int32?
         try await TestWait.until {
