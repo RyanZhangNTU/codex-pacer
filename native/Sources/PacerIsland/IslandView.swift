@@ -168,7 +168,7 @@ private struct IslandExpandedContent: View {
                 HStack(spacing: 12) {
                     Text(L10n.text("provider.none_enabled")).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
                     Spacer(minLength: 8)
-                    Button(L10n.text("common.open_settings")) { model.onSettings?() }
+                    Button(L10n.text("common.open_settings")) { model.onSettings?(nil) }
                         .font(.system(size: 12, weight: .medium)).buttonStyle(.plain).foregroundStyle(PacerPalette.primary)
                 }
                 .padding(.horizontal, IslandMetrics.rowInset).padding(.vertical, 8)
@@ -355,7 +355,7 @@ struct IslandPanelControls: View {
                 .disabled(!model.canResetIslandPlacement)
             }
             if actions.contains(.settings) {
-                IslandIconButton(symbol: "gearshape", title: L10n.text("common.settings", language: language)) { model.onSettings?() }
+                IslandIconButton(symbol: "gearshape", title: L10n.text("common.settings", language: language)) { model.onSettings?(nil) }
             }
             Menu { menu(actions) } label: {
                 Image(systemName: "ellipsis")
@@ -389,7 +389,7 @@ struct IslandPanelControls: View {
             Button(L10n.text("activity.mark_all_read", language: language)) { model.markAllRead() }.disabled(!model.canMarkAllRead)
         }
         if !actions.contains(.pin) { Button(pinTitle) { model.togglePin() } }
-        if !actions.contains(.settings) { Button(L10n.text("common.settings", language: language)) { model.onSettings?() } }
+        if !actions.contains(.settings) { Button(L10n.text("common.settings", language: language)) { model.onSettings?(nil) } }
         if !apps.isEmpty || !model.panelOptions.menuActions.isEmpty { Divider() }
         Button(L10n.text("common.refresh", language: language)) { model.refreshQuota(); model.refreshTaskSources() }
             .disabled(model.enabledProviders.allSatisfy { model.providerRefreshing($0) })

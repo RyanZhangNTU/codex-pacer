@@ -9,13 +9,14 @@ final class SettingsWindowTests: XCTestCase {
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
         _ = NSApplication.shared
         let services: [AgentProvider] = [.codex, .claude, .deepseek]
-        let sidebar = MainWindowSidebar(selection: .constant(.overview), services: services, searchable: services,
+        let sidebar = MainWindowSidebar(selection: SettingsSelection(), open: { _ in }, services: services, searchable: services,
                                         isDisabled: { _ in false }, needsAttention: { _ in false })
         let host = NSHostingView(rootView: sidebar.frame(maxWidth: .infinity, alignment: .leading)
             .ignoresSafeArea(.container, edges: .top)
             .environment(\.accessibilityEnabled, true))
         host.sizingOptions = []
         let size = SettingsWindow.defaultContentSize
+        XCTAssertEqual(size, CGSize(width: 980, height: 660))
         let window = SettingsWindow(contentRect: NSRect(origin: CGPoint(x: -2000, y: 0), size: size),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

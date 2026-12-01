@@ -234,11 +234,10 @@ final class QuotaDashboardModelTests: XCTestCase {
         XCTAssertNil(item(), "Nothing available, nothing to lose")
 
         // The panel's capsule asks History for Codex's deadlines exactly once.
-        let saved = UserDefaults.standard.object(forKey: SettingsPane.defaultsKey)
-        defer { UserDefaults.standard.set(saved, forKey: SettingsPane.defaultsKey) }
-        var opened = 0; model.onSettings = { opened += 1 }
+        var destinations: [SettingsDestination?] = []
+        model.onSettings = { destinations.append($0) }
         model.openResetExpiries()
-        XCTAssertEqual(opened, 1); XCTAssertEqual(SettingsPane.load(), .history)
+        XCTAssertEqual(destinations, [.page(.history)])
         XCTAssertTrue(model.takeResetExpiryRequest()); XCTAssertFalse(model.takeResetExpiryRequest())
     }
 

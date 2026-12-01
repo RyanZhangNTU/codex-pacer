@@ -514,6 +514,45 @@ struct MainSegmented<Value: Hashable>: View {
     }
 }
 
+/// Tabs that switch a whole page between editors: centered under the page
+/// header, larger than a row's segmented control so they read as the page's
+/// own sections.
+struct MainTabBar<Value: Hashable>: View {
+    let options: [(value: Value, title: String, symbol: String)]
+    @Binding var selection: Value
+    var label: String = ""
+    @Environment(\.pacerAccent) private var accent
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                let selected = option.value == selection
+                Button { selection = option.value } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: option.symbol).font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(selected ? accent : Color.secondary)
+                        Text(option.title).font(.system(size: 13.5, weight: selected ? .semibold : .regular))
+                            .foregroundStyle(selected ? Color.primary : Color.secondary)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 32)
+                    .background(selected ? MainPalette.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .shadow(color: .black.opacity(selected ? 0.14 : 0), radius: 1.5, y: 0.5)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .frame(width: 380)
+        .background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(label)
+    }
+}
+
 /// A text field with a chooser, for custom locations.
 struct CardPathField: View {
     let title: String

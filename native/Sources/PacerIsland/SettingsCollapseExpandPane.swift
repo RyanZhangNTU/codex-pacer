@@ -1,0 +1,47 @@
+import PacerCore
+import SwiftUI
+
+enum CollapseExpandRow: String, CaseIterable {
+    case hide = "show_expand.hide"
+    case expand = "main.panel.expand"
+    case popups = "show_expand.popups"
+    case retention = "reminders.retention"
+}
+
+struct SettingsCollapseExpandPane: View {
+    @ObservedObject var model: IslandModel
+    let attachesHere: Bool
+    @Binding var retention: Int
+
+    var body: some View {
+        MainCard {
+            ForEach(CollapseExpandRow.allCases, id: \.self) { row in control(row) }
+        }
+    }
+
+    @ViewBuilder private func control(_ row: CollapseExpandRow) -> some View {
+        let title = L10n.text(row.rawValue)
+        switch row {
+        case .hide:
+            CardRow(title: title, detail: attachesHere ? nil : L10n.text("show_expand.island_only"),
+                    info: L10n.text("show_expand.hide_info")) {
+                MainSegmented(options: IslandHideMode.allCases.map { ($0, L10n.text("show_expand." + $0.rawValue)) },
+                              selection: $model.islandHideMode, label: title)
+                    .disabled(!attachesHere)
+            }
+        case .expand:
+            CardRow(title: title) {
+                MainSegmented(options: IslandExpandMode.allCases.map { ($0, L10n.text("main.panel.expand." + $0.rawValue)) },
+                              selection: $model.expandMode, label: title)
+            }
+        case .popups:
+            CardToggle(title: title, info: L10n.text("show_expand.popups_info"),
+                       isOn: $model.islandAlertPopups)
+        case .retention:
+            CardPicker(title: title, selection: $retention, options: [
+                (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
+                (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
+                (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
+        }
+    }
+}

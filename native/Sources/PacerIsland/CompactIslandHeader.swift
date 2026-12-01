@@ -67,7 +67,7 @@ struct CompactIslandHeader: View {
         .contentShape(Rectangle())
         .background(Color.clear.contentShape(Rectangle()).onTapGesture { model.barClicked() })
         .contextMenu {
-            Button(L10n.text("common.settings")) { model.onSettings?() }
+            Button(L10n.text("common.settings")) { model.onSettings?(nil) }
             Button(L10n.text("common.quit")) { model.onQuit?() }
         }
         .accessibilityElement(children: .contain)
@@ -121,7 +121,7 @@ struct CompactIslandStrip: View {
             .contentShape(Rectangle())
             .background(Color.clear.contentShape(Rectangle()).onTapGesture { model.barClicked() })
             .contextMenu {
-                Button(L10n.text("common.settings")) { model.onSettings?() }
+                Button(L10n.text("common.settings")) { model.onSettings?(nil) }
                 Button(L10n.text("common.quit")) { model.onQuit?() }
             }
             .accessibilityElement(children: .contain)

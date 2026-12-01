@@ -27,9 +27,9 @@ final class CompactLayoutEditorTests: XCTestCase {
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         var mode = IslandDisplayMode.automatic
         var position: IslandPosition?
-        let pane = SettingsShowExpandPane(model: model, displayMode: Binding(get: { mode }, set: { mode = $0 }),
+        let pane = SettingsPositionPane(model: model, displayMode: Binding(get: { mode }, set: { mode = $0 }),
             position: Binding(get: { position }, set: { position = $0 }),
-            displayID: .constant(0), fullscreen: .constant(false), positionPerDisplay: .constant(true), retention: .constant(30))
+            displayID: .constant(0), fullscreen: .constant(false), positionPerDisplay: .constant(true))
         model.screenNotchSize = .zero
         XCTAssertEqual(pane.customBinding.wrappedValue, .center)
         XCTAssertNil(position, "Showing the legacy Automatic choice must not save a position")

@@ -1544,18 +1544,16 @@ final class IslandModel: ObservableObject {
         return isAttached || dockedEdge == .top || dockedEdge == .bottom ? min(CGFloat(barMetrics.radius), baseHeaderHeight) : half
     }
     var onStatusChange: (() -> Void)?
-    var onSettings: (() -> Void)?
+    var onSettings: ((SettingsDestination?) -> Void)?
     /// Opens Settings on a module's own page, where its sign-in and locations live.
     func openSettings(for provider: AgentProvider) {
-        UserDefaults.standard.set(SettingsPane(provider: provider).rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(SettingsPane(provider: provider)))
     }
     /// The panel's reset capsule asks History to open on Codex with the deadlines showing.
     private(set) var opensResetExpiries = false
     func openResetExpiries() {
         opensResetExpiries = true
-        UserDefaults.standard.set(SettingsPane.history.rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(.history))
     }
     /// History takes the request once, when it appears.
     func takeResetExpiryRequest() -> Bool { defer { opensResetExpiries = false }; return opensResetExpiries }

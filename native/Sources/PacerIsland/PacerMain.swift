@@ -277,7 +277,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor in self?.panel.show() }
             }
-        model.onSettings = { [weak self] in self?.showSettings() }
+        model.onSettings = { [weak self] in self?.showSettingsPane($0) }
         model.onQuit = { [weak self] in self?.quit() }
         model.onRelaunch = { [weak self] in self?.relaunchForLanguage() }
         model.onClaudeLogin = { [weak self] in
@@ -368,7 +368,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     /// The result shows on the Help & Updates page, so the check opens it.
     @objc private func checkForUpdates() {
-        showSettingsPane(.about)
+        showSettingsPane(.page(.about))
         updater.checkForUpdates()
     }
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -510,7 +510,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             case NotificationDelivery.snoozeSpikeAction: self.model.snoozeDeepSeekSpike()
             case NotificationDelivery.topUpAction: NSWorkspace.shared.open(IslandModel.deepseekTopUpURL)
             // Allowing Pacer in Codex starts on Codex's page, where its monitoring row opens Codex.
-            default: if identifier == NotificationDelivery.identifier(IslandModel.codexHooksNoticeID) { self.showSettingsPane(.codex) } else { self.panel.show() }
+            default: if identifier == NotificationDelivery.identifier(IslandModel.codexHooksNoticeID) { self.showSettingsPane(.page(.codex)) } else { self.panel.show() }
             }
         }
         completionHandler()
@@ -518,7 +518,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     /// Pacer's main window (Overview, History and the settings pages). It
     /// resizes and remembers its frame; the sidebar runs under the controls.
-    @objc private func showSettings() {
+    @objc private func showSettings() { showSettingsPane(nil) }
+
+    private func showSettingsPane(_ destination: SettingsDestination?) {
+        var navigation = SettingsSelection()
+        if let destination {
+            navigation.open(destination)
+            navigation.save()
+        }
         model.close()
         if settingsWindow == nil {
             let window = SettingsWindow(contentRect: NSRect(origin: .zero, size: SettingsWindow.defaultContentSize),
@@ -540,7 +547,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             notificationPreference: notificationPreference, launchAtLogin: launchAtLogin,
             onClose: { [weak self] in self?.closeSettings() },
             onShowWelcome: { [weak self] in self?.closeSettings(); self?.showWelcome() },
-            onDockIconChange: { [weak self] _ in self?.updateDockIcon() }))
+            onDockIconChange: { [weak self] _ in self?.updateDockIcon() }, navigation: navigation))
         updateDockIcon(windowOpen: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -561,11 +568,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if settingsWindow?.isVisible != true { showSettings() }
         return true
-    }
-
-    private func showSettingsPane(_ pane: SettingsPane) {
-        UserDefaults.standard.set(pane.rawValue, forKey: SettingsPane.defaultsKey)
-        showSettings()
     }
 
     /// The page reaches the top edge like the main window; the title stays

@@ -43,11 +43,11 @@ Codex quota needs nothing extra.
 | **Quota** | Quota left for Codex, Claude and Antigravity, your DeepSeek balance or budget, or your WorkBuddy credits. |
 | **Warnings** | Appear only when something needs attention, such as low quota, low credits or a disconnected SSH host. |
 
-**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. Choose **On click** to open the island with one click and close it with another. On Mac, this setting is in **Show & Expand → Collapse & Expand**. On Windows, it’s in **Expanded Panel**.
+**Hover** to expand the island, **move away** to collapse it. Click the top to keep it open, and press Esc to close it. Choose **On click** to open the island with one click and close it with another. On Mac, this setting is in **Collapse & Expand**. On Windows, it’s in **Expanded Panel**.
 
-On Mac, **Show & Expand → Hide when collapsed** can tuck the island into the notch or leave a thin line on a display without one. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. A request for approval or a reply brings the bar back in either mode. Rest the pointer on the line or notch for a moment to open it, or click if you use **On click**.
+On Mac, **Collapse & Expand → Hide when collapsed** can tuck the island into the notch or leave a thin line on a display without one. **When idle** keeps the bar visible while a task runs or a result is unread. **Always** hides it even while tasks run. A request for approval or a reply brings the bar back in either mode. Rest the pointer on the line or notch for a moment to open it, or click if you use **On click**.
 
-On Mac, **Show & Expand → Pop-up alerts** lets the island show a task that ends or needs your approval or reply. The alert stays for about five seconds. Point at it to pause, rest a moment to see that task in the panel, or click to open its conversation. If several tasks change, the alert shows how many. Clicking it opens the newest conversation. You can set system notifications separately in **Notifications**.
+On Mac, **Collapse & Expand → Pop-up alerts** lets the island show a task that ends or needs your approval or reply. The alert stays for about five seconds. Point at it to pause, rest a moment to see that task in the panel, or click to open its conversation. If several tasks change, the alert shows how many. Clicking it opens the newest conversation. You can set system notifications separately in **Notifications**.
 
 On Windows, when a main task finishes, fails or is interrupted, the island opens to its page for five seconds. You can keep typing in the foreground app. Move the pointer into the panel to keep reading or pin it to keep it open. If you're already browsing the panel, your page stays in place. To turn this off, go to **Settings → Expanded Panel → Expand when a task ends**.
 
@@ -55,9 +55,9 @@ On Windows, open **Settings → Appearance** and enable **Minimal notch** to tur
 
 In hover mode, a quick click on the line reaches the window underneath. Rest the pointer on the line for 0.4 seconds to open Pacer. In click mode, click the line to open it. When any task needs your approval or reply, the full collapsed bar returns until the last request is handled.
 
-Choose what the bar shows in **Collapsed Bar**: drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring can show the services that are running, the average progress, or one segment per task.
+Open **Layout → Collapsed Bar** on Mac or **Collapsed Bar** on Windows. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring can show the services that are running, the average progress, or one segment per task.
 
-To move the island, choose **Free Move** in **Show & Expand** on Mac or **Appearance** on Windows, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header: in **Expanded Panel**, select **Buttons** and turn on **Return to Top Center**. With several displays, each one remembers its own place.
+To move the island, choose **Free Move** in **Position** on Mac or **Appearance** on Windows, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel** on Mac or **Expanded Panel** on Windows, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
 ## The expanded island
 
@@ -66,7 +66,7 @@ To move the island, choose **Free Move** in **Show & Expand** on Mac or **Appear
 All your tasks share one list. Tasks that need you come first, then running tasks, then finished ones. Each row shows the task's title and current step, where it runs if not on this computer, its output speed, how long the turn has taken, and the model.
 
 - **Click a task** to open its conversation in the app that runs it.
-- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Show & Expand → Collapse & Expand** on Mac or **Expanded Panel → Task List** on Windows. **Mark All as Read** clears every finished card at once.
+- **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Collapse & Expand** on Mac or **Expanded Panel → Task List** on Windows. **Mark All as Read** clears every finished card at once.
 - **A task whose status is unconfirmed** (Pacer lost track of it, for example because the app running it quit or crashed) clears the same way: open it, or use **Mark All as Read**. It comes back if the task starts working again.
 - **Each subagent has a dot.** The provider’s color means running, the attention color means it’s waiting for you, red means it failed, and grey means it ended. A one-line task shows up to five dots and a two-line task shows eight. While the task works, the two-line view lists up to three subagents, showing active ones first and then the most recently ended. The rest share a summary line. Only working subagents contribute to the task’s speed.
 - Claude subagents show their description, with a tag for a specialized agent’s type. Codex subagents show their task name as a tag, as Codex lists them, followed by what they are doing now; a role other than the default adds a second tag. Each line shows live speed, time, and the model with its reasoning level when available. Once it ends, the outcome replaces the speed. Codex for Claude runs carry a task, review or resume tag. On Mac, the panel widens first. If space is still tight, the title shortens, then the model and time drop away in that order. The speed stays visible.
@@ -75,7 +75,7 @@ All your tasks share one list. Tasks that need you come first, then running task
 
 ### Arranging the panel
 
-The panel is a column of blocks: the task list, a quota block for each service, DeepSeek's balance, where today's DeepSeek spend went, its last 7 days, and WorkBuddy's credits. On the **Expanded Panel** page, drag a block in the outline to move it and click it to see its choices. In the list below, the round button at the end of each block adds it to the panel or removes it. Until you change anything, the panel follows the services you turn on. **Restore Automatic** goes back to that.
+The panel is a column of blocks: the task list, a quota block for each service, DeepSeek's balance, where today's DeepSeek spend went, its last 7 days, and WorkBuddy's credits. Open **Layout → Expanded Panel** on Mac or **Expanded Panel** on Windows. Drag a block in the outline to move it and click it to see its choices. In the list below, the round button at the end of each block adds it to the panel or removes it. Until you change anything, the panel follows the services you turn on. **Restore Automatic** goes back to that.
 
 - **Task list:** 3 to 6 tasks per page, rows of two lines or one, and which details each row shows.
 - **Quota:** each service can show both windows, only the week or only 5 hours. Quotas next to each other share a row; choose **One row each** to give every service its own row with its pace, reset and forecast beside it. The style and the pace tick are here too.
@@ -85,7 +85,7 @@ The panel is a column of blocks: the task list, a quota block for each service, 
 
 Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity each report how much of your request is done. Pacer draws it as a ring around the task's icon.
 
-The more of its context a conversation uses, the fuller the circle inside the task's ring; an ended task keeps its last reading. While the agent compacts the conversation, the task shows “Compacting context”. You can turn off **Context usage** under **Settings → Expanded Panel → Task List**.
+The more of its context a conversation uses, the fuller the circle inside the task's ring; an ended task keeps its last reading. While the agent compacts the conversation, the task shows “Compacting context”. You can turn off **Context usage** in **Task List** in the **Expanded Panel** editor.
 
 | You see | It means |
 | --- | --- |
@@ -111,7 +111,7 @@ Turn on **Dot Tasks** on the Codex page to see Dot Durable tasks. It is off by d
 
 **Codex and Claude.** Each service has one ring: the upper arc is the 5-hour quota and the lower arc the weekly quota, each with its percentage left and a reset countdown. A white tick marks how much of the time is left: if the arc reaches past the tick, you're ahead of an even pace. Values turn amber when they run low or fast. With only one service on, Pacer also shows its pace and a forecast for the reset.
 
-**Codex banked resets.** A small capsule under the Codex quota shows your available banked resets and when the next one expires; click it to open every expiry in **History**. When a reset is about to expire, the collapsed bar warns you and a system notification follows; set how many days ahead on the **Notifications** page (three days by default). To hide the capsule, select the Codex block on the **Expanded Panel** page and turn off **Banked resets**.
+**Codex banked resets.** A small capsule under the Codex quota shows your available banked resets and when the next one expires; click it to open every expiry in **History**. When a reset is about to expire, the collapsed bar warns you and a system notification follows; set how many days ahead on the **Notifications** page (three days by default). To hide the capsule, select the Codex block in the **Expanded Panel** editor and turn off **Banked resets**.
 
 **DeepSeek.** DeepSeek uses a balance instead of quota. Its dial shows today on a 24-hour face, with what each hour cost and the peak hours, when prices double. The balance sits in the middle. Switch to **Budget** on the DeepSeek page to set daily and weekly budgets, which the dial then paces like quota. Budgets only remind you; Pacer never blocks a request. Each DeepSeek task also shows an estimated cost for its turn.
 
@@ -121,7 +121,7 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 **Antigravity.** Gemini has its own quota, and Claude and GPT share another pool. On the Antigravity settings page, choose which pool supplies the island’s short-term and weekly readings. An unused pool can show its full quota with no reset date. History shows both pools and plots weekly usage when a reset date is available. Pacer reads this quota from Antigravity while it runs. Once Antigravity is closed, Pacer keeps showing the last reading, which is marked as late like any other quota that stops updating. To keep quota updating after you close the last window, turn on **Keep in menu bar** in Antigravity. Open Settings with **⌘,** on Mac or **Ctrl+,** on Windows and choose **Application**. The default is on for Mac and off for Windows. When it’s off, Pacer shows these steps on the Antigravity settings page.
 
-**WorkBuddy.** WorkBuddy uses account credits. Once you sign in, its ring shows what is left of this month's credits, which refresh every plan cycle. Above the figure, the ring counts down to the refresh, or shows extra credits about to expire. Rewards and top-ups never refresh, so the ring's gap shows them as an amount, such as **+1,300**. When you have none, it says **This month**. The figure in the middle can show this month's share, this month's credits or everything available; choose it on the **Expanded Panel** page. The bar shows everything available by default. Each WorkBuddy task shows the credits its turn used.
+**WorkBuddy.** WorkBuddy uses account credits. Once you sign in, its ring shows what is left of this month's credits, which refresh every plan cycle. Above the figure, the ring counts down to the refresh, or shows extra credits about to expire. Rewards and top-ups never refresh, so the ring's gap shows them as an amount, such as **+1,300**. When you have none, it says **This month**. The figure in the middle can show this month's share, this month's credits or everything available; choose it in the **Expanded Panel** editor. The bar shows everything available by default. Each WorkBuddy task shows the credits its turn used.
 
 ## Services
 
@@ -170,9 +170,9 @@ Click the gear in the expanded island to open the main window.
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
 | **Remote** | Tasks on other machines: SSH hosts and, on Windows, WSL. |
 | **Appearance** | Theme, accent color, and the island’s material and size. On Windows, also its position and display. |
-| **Show & Expand** (Mac) | Position and display, when the island hides, how it opens, pop-up alerts, and how long to keep ended tasks. |
-| **Collapsed Bar** | What the bar shows and each item's options. |
-| **Expanded Panel** | The panel's blocks, their order and each block's options. On Windows, also how the island opens and how long finished tasks stay. |
+| **Position** (Mac) | Choose Island or Free Move, the display, whether each display remembers its position, and whether the island appears in full-screen spaces. |
+| **Collapse & Expand** (Mac) | When the island hides, how it opens, pop-up alerts, and how long ended tasks stay. On Windows, **Expanded Panel** holds the opening and retention settings. |
+| **Layout** (Mac) | Switch between **Collapsed Bar** and **Expanded Panel** to choose and arrange components or blocks. Pacer remembers the tab you last used. On Windows, the two editors have separate sidebar entries. |
 | **Notifications** | Which events show on the bar or as system notifications, DeepSeek alerts, and for WorkBuddy the credits that count as low how many days before credits expire you're reminded, and how many days before a Codex banked reset expires. |
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |

@@ -2,47 +2,30 @@ import AppKit
 import PacerCore
 import SwiftUI
 
-/// The sidebar searches the same sections and rows that the pane renders.
-enum ShowExpandSection: String, CaseIterable {
-    case position = "appearance.position"
-    case collapseExpand = "show_expand.collapse_expand"
+enum PositionRow: String, CaseIterable {
+    case position = "settings.notch"
+    case reset = "appearance.position_reset"
+    case display = "settings.display_picker"
+    case memory = "appearance.position_per_display"
+    case fullscreen = "settings.fullscreen"
+}
 
-    enum Row: String {
-        case position = "settings.notch"
-        case reset = "appearance.position_reset"
-        case display = "settings.display_picker"
-        case memory = "appearance.position_per_display"
-        case fullscreen = "settings.fullscreen"
-        case hide = "show_expand.hide"
-        case expand = "main.panel.expand"
-        case popups = "show_expand.popups"
-        case retention = "reminders.retention"
-    }
-    var rows: [Row] {
-        switch self {
-        case .position: [.position, .reset, .display, .memory, .fullscreen]
-        case .collapseExpand: [.hide, .expand, .popups, .retention]
-        }
-    }
-    static var searchTerms: String {
-        let labels = allCases.flatMap { [$0.rawValue] + $0.rows.map(\.rawValue) }
-        let choices = ["appearance.free_move", "settings.main_display", "show_expand.never", "show_expand.idle",
-                       "show_expand.always", "main.panel.expand.hover", "main.panel.expand.click"]
-        return (labels + choices + ["main.search.showExpand"]).map { L10n.text($0) }.joined(separator: " ")
+extension IslandDisplayMode {
+    func attaches(at notchSize: CGSize) -> Bool {
+        layout(safeAreaTop: notchSize.height, hardwareNotchWidth: notchSize.width).attached
     }
 }
 
-struct SettingsShowExpandPane: View {
+struct SettingsPositionPane: View {
     @ObservedObject var model: IslandModel
     @Binding var displayMode: IslandDisplayMode
     @Binding var position: IslandPosition?
     @Binding var displayID: Int
     @Binding var fullscreen: Bool
     @Binding var positionPerDisplay: Bool
-    @Binding var retention: Int
 
     private var attachesHere: Bool {
-        displayMode.layout(safeAreaTop: model.screenNotchSize.height, hardwareNotchWidth: model.screenNotchSize.width).attached
+        displayMode.attaches(at: model.screenNotchSize)
     }
     /// Before a choice, the island attaches only around a notch, so the tile
     /// that matches what the island shows here is the selected one.
@@ -55,16 +38,14 @@ struct SettingsShowExpandPane: View {
     }
 
     var body: some View {
-        ForEach(ShowExpandSection.allCases, id: \.self) { section in
-            MainCard(title: L10n.text(section.rawValue), titleTrailing: section == .position ? currentDisplay : nil) {
-                ForEach(section.rows.filter { $0 != .reset || !attachesHere }, id: \.self) { row in
-                    control(row)
-                }
+        MainCard(titleTrailing: currentDisplay) {
+            ForEach(PositionRow.allCases.filter { $0 != .reset || !attachesHere }, id: \.self) { row in
+                control(row)
             }
         }
     }
 
-    @ViewBuilder private func control(_ row: ShowExpandSection.Row) -> some View {
+    @ViewBuilder private func control(_ row: PositionRow) -> some View {
         let title = L10n.text(row.rawValue)
         switch row {
         case .position:
@@ -94,26 +75,6 @@ struct SettingsShowExpandPane: View {
                        isOn: $positionPerDisplay)
         case .fullscreen:
             CardToggle(title: title, isOn: $fullscreen)
-        case .hide:
-            CardRow(title: title, detail: attachesHere ? nil : L10n.text("show_expand.island_only"),
-                    info: L10n.text("show_expand.hide_info")) {
-                MainSegmented(options: IslandHideMode.allCases.map { ($0, L10n.text("show_expand." + $0.rawValue)) },
-                              selection: $model.islandHideMode, label: title)
-                    .disabled(!attachesHere)
-            }
-        case .expand:
-            CardRow(title: title) {
-                MainSegmented(options: IslandExpandMode.allCases.map { ($0, L10n.text("main.panel.expand." + $0.rawValue)) },
-                              selection: $model.expandMode, label: title)
-            }
-        case .popups:
-            CardToggle(title: title, info: L10n.text("show_expand.popups_info"),
-                       isOn: $model.islandAlertPopups)
-        case .retention:
-            CardPicker(title: title, selection: $retention, options: [
-                (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
-                (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
-                (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
         }
     }
 

@@ -15,8 +15,8 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     }
 
     static let overview = Self("overview"), history = Self("history"), codex = Self("codex"), claude = Self("claude"), deepseek = Self("deepseek")
-    static let remote = Self("remote"), appearance = Self("appearance"), collapsedBar = Self("collapsedBar"), expandedPanel = Self("expandedPanel")
-    static let showExpand = Self("showExpand")
+    static let remote = Self("remote"), appearance = Self("appearance"), position = Self("position")
+    static let collapseExpand = Self("collapseExpand"), layout = Self("layout")
     static let notifications = Self("notifications"), general = Self("general"), about = Self("about"), support = Self("support")
     static let modules = Self("modules"), collaboration = Self("collaboration")
     static let defaultsKey = "settingsPane"
@@ -25,7 +25,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     /// the module library holds the rest.
     static func groups(services: [AgentProvider]) -> [[Self]] {
         [[.overview, .history], services.map(Self.init(provider:)) + [.modules, .collaboration, .remote],
-         [.appearance, .showExpand, .collapsedBar, .expandedPanel, .notifications, .general]]
+         [.appearance, .position, .collapseExpand, .layout, .notifications, .general]]
     }
     static func pages(services: [AgentProvider]) -> [Self] { groups(services: services).flatMap { $0 } + [.about, .support] }
     var id: String { rawValue }
@@ -38,19 +38,6 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         } else if let pane = Self.pages(services: HarnessRegistry.legacyIDs).first(where: { $0.rawValue == rawValue }) {
             self = pane
         } else { return nil }
-    }
-
-    init?(stored value: String) {
-        switch value {
-        case "connections": self = .remote
-        case "reminders": self = .notifications
-        case "whatsNew", "help": self = .about
-        default: self.init(rawValue: value)
-        }
-    }
-
-    static func load(from defaults: UserDefaults = .standard) -> Self {
-        defaults.string(forKey: defaultsKey).flatMap(Self.init(stored:)) ?? .overview
     }
 
     init(provider: AgentProvider) {
@@ -81,10 +68,10 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: L10n.text("main.pane.remote")
         case .modules: L10n.text("main.pane.modules")
         case .collaboration: L10n.text("main.pane.collaboration")
-        case .showExpand: L10n.text("show_expand.title")
+        case .position: L10n.text("appearance.position")
+        case .collapseExpand: L10n.text("show_expand.collapse_expand")
         case .appearance: L10n.text("settings.pane.appearance")
-        case .collapsedBar: L10n.text("settings.pane.collapsed")
-        case .expandedPanel: L10n.text("settings.pane.expanded_panel")
+        case .layout: L10n.text("layout.arrangement")
         case .notifications: L10n.text("main.pane.notifications")
         case .general: L10n.text("settings.pane.general")
         case .about: L10n.text("main.pane.about")
@@ -104,23 +91,16 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: "server.rack"
         case .modules: "square.on.square"
         case .collaboration: "arrow.triangle.branch"
-        case .showExpand: "menubar.arrow.down.rectangle"
+        case .collapseExpand: "menubar.arrow.down.rectangle"
         case .appearance: "circle.lefthalf.filled"
-        case .collapsedBar: "rectangle.topthird.inset.filled"
-        case .expandedPanel: "text.alignleft"
+        case .position: "macwindow.and.cursorarrow"
+        case .layout: "rectangle.split.1x2"
         case .notifications: "bell"
         case .general: "gearshape"
         case .about: "info.circle"
         case .support: "heart"
         default: harness?.glyph ?? "circle"
         }
-    }
-
-    /// Words beyond the title that find this page from the sidebar search.
-    var searchTerms: String {
-        if self == .appearance { return L10n.text("main.search.appearance_look") }
-        if self == .showExpand { return ShowExpandSection.searchTerms }
-        return L10n.text(harness == nil ? "main.search." + rawValue : "main.search.local_harness")
     }
 
     /// The welcome guide links to pages with System Settings style tiles.
@@ -138,7 +118,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         switch self {
         case .codex, .claude, .deepseek: provider?.brand ?? .gray
         case .appearance: Color(red: 0.44, green: 0.4, blue: 0.96)
-        case .collapsedBar, .expandedPanel: Color(red: 0.2, green: 0.22, blue: 0.27)
+        case .layout: Color(red: 0.2, green: 0.22, blue: 0.27)
         case .notifications: Color(red: 1, green: 0.3, blue: 0.29)
         case .remote: Color(red: 0.16, green: 0.5, blue: 1)
         case .collaboration: Color(red: 0.1, green: 0.62, blue: 0.6)
@@ -201,7 +181,8 @@ struct SidebarMaterial: NSViewRepresentable {
 /// amber only that something needs the user.
 struct MainWindowSidebar: View {
     @Environment(\.pacerAccent) private var accent
-    @Binding var selection: SettingsPane
+    let selection: SettingsSelection
+    let open: (SettingsDestination) -> Void
     /// The services listed under Services; search finds every module.
     let services: [AgentProvider]
     let searchable: [AgentProvider]
@@ -221,9 +202,8 @@ struct MainWindowSidebar: View {
 
     private var trimmedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var groups: [[SettingsPane]] { SettingsPane.groups(services: services) }
-    private var matches: [SettingsPane] {
-        let needle = trimmedQuery.lowercased()
-        return SettingsPane.pages(services: searchable).filter { ($0.title + " " + $0.searchTerms).lowercased().contains(needle) }
+    private var matches: [SettingsDestination] {
+        SettingsDestination.matches(trimmedQuery, services: searchable)
     }
 
     var body: some View {
@@ -238,13 +218,13 @@ struct MainWindowSidebar: View {
                                     .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 3)
                                     .accessibilityAddTraits(.isHeader)
                             }
-                            ForEach(group) { row($0) }
+                            ForEach(group) { row(.page($0)) }
                         }
                     } else if matches.isEmpty {
                         Text(L10n.text("main.search_empty")).font(.system(size: 12)).foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 6)
                     } else {
-                        ForEach(matches) { row($0) }
+                        ForEach(matches, id: \.self) { row($0) }
                     }
                 }
             }
@@ -283,17 +263,18 @@ struct MainWindowSidebar: View {
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
-    private func choose(_ pane: SettingsPane) {
-        selection = pane
+    private func choose(_ destination: SettingsDestination) {
+        open(destination)
         query = ""
     }
 
-    private func row(_ pane: SettingsPane) -> some View {
-        let selected = selection == pane
-        return Button { choose(pane) } label: {
+    private func row(_ destination: SettingsDestination) -> some View {
+        let pane = destination.pane
+        let selected = destination == .page(selection.pane) || destination == selection.destination
+        return Button { choose(destination) } label: {
             HStack(spacing: 9) {
                 icon(pane)
-                Text(pane.title).font(.system(size: 13)).lineLimit(1)
+                Text(destination.title).font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 4)
                 if pane == .collaboration {
                     BetaTag()
@@ -328,8 +309,8 @@ struct MainWindowSidebar: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: 2) {
-            let aboutSelected = selection == .about
-            Button { choose(.about) } label: {
+            let aboutSelected = selection.pane == .about
+            Button { choose(.page(.about)) } label: {
                 HStack(spacing: 9) {
                     Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
                         .frame(width: 22, height: 22).accessibilityHidden(true)
@@ -357,7 +338,7 @@ struct MainWindowSidebar: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(aboutSelected ? .isSelected : [])
-            row(.support)
+            row(.page(.support))
         }
     }
 }
