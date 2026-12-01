@@ -87,6 +87,25 @@ final class MacRolloutWritersTests: XCTestCase {
         XCTAssertEqual(probe(url), false)
     }
 
+    /// A handle whose file the kernel has discarded, like the revoked terminal
+    /// Codex's background daemon keeps, cannot be writing the rollout.
+    func testARevokedTerminalHandleIsNotAWriter() throws {
+        let url = try file()
+        let terminal = posix_openpt(O_RDWR | O_NOCTTY)
+        guard terminal >= 0, grantpt(terminal) == 0, unlockpt(terminal) == 0, let name = ptsname(terminal) else {
+            throw XCTSkip("No pseudo-terminal")
+        }
+        let path = String(cString: name), revoked = open(path, O_RDWR | O_NOCTTY)
+        defer { close(revoked); close(terminal) }
+        XCTAssertGreaterThanOrEqual(revoked, 0)
+        XCTAssertEqual(revoke(path), 0)
+        var info = vnode_fdinfo()
+        errno = 0
+        XCTAssertEqual(proc_pidfdinfo(getpid(), revoked, PROC_PIDFDVNODEINFO, &info, Int32(MemoryLayout<vnode_fdinfo>.stride)), 0)
+        XCTAssertEqual(errno, ENOENT, "macOS no longer describes the revoked handle")
+        XCTAssertEqual(probe(url), false)
+    }
+
     /// The reader with the Mac's own probe: Codex holds a loaded thread's rollout
     /// open for reading and writing, and a quiet turn runs while it does.
     func testAQuietTurnRunsWhileItsRolloutIsHeldForWriting() async throws {
