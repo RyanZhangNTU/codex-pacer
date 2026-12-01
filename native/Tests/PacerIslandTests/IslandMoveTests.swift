@@ -445,8 +445,9 @@ final class IslandMoveTests: XCTestCase {
         XCTAssertTrue(model.islandMoving)
         model.onEndMoveGesture?()
         XCTAssertFalse(model.islandMoving)
-        XCTAssertNotNil(IslandPlacement.load(from: defaults))
-        XCTAssertFalse(model.showsHiddenIsland)
+        let dropped = try XCTUnwrap(IslandPlacement.load(from: defaults))
+        // Dropped against an edge, the bar folds into that edge's line; a free bar stays whole.
+        XCTAssertEqual(model.showsHiddenIsland, dropped.edge != .free)
         await model.shutdown()
     }
 }
