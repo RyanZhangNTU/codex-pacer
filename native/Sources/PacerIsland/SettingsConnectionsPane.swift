@@ -53,7 +53,9 @@ struct SettingsConnectionsPane: View {
             configured: Set(model.claudeRemoteTargets.filter { model.claudeRemoteConfigured($0) }.map(\.alias)),
             configuring: aliases(model.configuringClaudeHosts), failed: aliases(model.claudeRemoteSetupFailures.keys),
             names: Dictionary(targets.map { ($0.alias, $0.name) }, uniquingKeysWith: { first, _ in first }),
-            telemetryConflicts: model.claudeRemoteTelemetryConflicts(), codexTargets: model.discoveredCodexTargets, monitoring: model.sshMonitoring)
+            telemetryConflicts: model.claudeRemoteTelemetryConflicts(),
+            delegation: model.codexDelegationEnabledForSSH ? model.claudeRemoteSetupStatus.mapValues(\.delegation) : [:],
+            codexTargets: model.discoveredCodexTargets, monitoring: model.sshMonitoring)
     }
 
     /// The page's subtitle: the hosts' overall state and how many it covers;
@@ -105,14 +107,18 @@ struct SettingsConnectionsPane: View {
                 } else {
                     Text(L10n.text("connections.host.not_monitored")).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
+                if let problem = host.delegationProblem {
+                    Text(problem).font(.system(size: 11)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
+                }
                 if let note = SettingsView.claudeTelemetryNote(host.claudeTelemetryNote) {
                     Text(note).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 8)
-            if host.claudeSetupFailed {
+            if host.claudeSetupFailed || host.delegationProblem != nil {
                 Button(L10n.text("connections.retry")) { retrySetup(host) }.buttonStyle(.main)
-                    .help(model.claudeRemoteSetupFailures[host.id] ?? "")
+                    .disabled(model.recheckingClaudeHosts.contains(host.id))
+                    .help(model.claudeRemoteSetupFailures[host.id] ?? host.delegationProblem ?? "")
             }
             Toggle(L10n.text("connections.host.monitor", host.name), isOn: Binding(
                 get: { !model.sshMonitoring.offIDs.contains(host.id) }, set: { model.setSSHHost(host.id, monitored: $0) }))

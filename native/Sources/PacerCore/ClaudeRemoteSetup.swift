@@ -9,6 +9,16 @@ public actor ClaudeRemoteSetup {
     /// Result for the SSH skill only. Ordinary Claude monitoring has its own status.
     public enum DelegationStatus: String, Codable, Sendable {
         case off, ready, pythonTooOld, codexMissing, signedOut, probeFailed, pluginConflict
+        var problemKey: String? {
+            switch self {
+            case .off, .ready: return nil
+            case .codexMissing: return "connections.host.codex_missing"
+            case .signedOut: return "connections.host.codex_signed_out"
+            case .pythonTooOld: return "connections.host.python_update"
+            case .pluginConflict: return "connections.host.plugin_conflict"
+            case .probeFailed: return "connections.host.codex_check"
+            }
+        }
         public var blocked: Bool { self != .off && self != .ready }
     }
 

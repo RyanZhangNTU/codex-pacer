@@ -16,6 +16,14 @@ extension ClaudeCodexDelegation {
         public var remote: [RemoteSnapshot] = []
         private var local: (home: URL, at: Date, runs: [Run])?
         public init() {}
+        public func stopTarget(for link: CodexDelegationLink, monitored: [RemoteActivityTarget]) -> RemoteActivityTarget? {
+            guard link.status == .running, let target = link.sshTarget, monitored.contains(target),
+                  let snapshot = remote.first(where: { $0.target == target }),
+                  snapshot.runs.contains(where: { $0.reference == link.reference && $0.status == .running })
+            else { return nil }
+            return target
+        }
+
         public mutating func invalidateLocal() { local = nil }
         public mutating func runs(home: URL, at date: Date, runnerExited: (Int) -> Bool) -> [Run] {
             if local?.home != home || abs(date.timeIntervalSince(local?.at ?? .distantPast)) >= 1 {
@@ -58,7 +66,7 @@ struct ClaudeSSHDelegationState {
             }
             for row in rows {
                 guard let bytes = try? JSONSerialization.data(withJSONObject: row),
-                      let dto = try? JSONDecoder().decode(WireRun.self, from: bytes), let run = dto.run(source: target.id),
+                      let dto = try? JSONDecoder().decode(WireRun.self, from: bytes), let run = dto.run(target: target),
                       ledger[run.reference] != nil || ledger.count < 256 else { continue }
                 ledger[run.reference] = run
             }
@@ -93,7 +101,7 @@ struct ClaudeSSHDelegationState {
         struct Usage: Decodable { let input_tokens, output_tokens: Int; let cached_input_tokens: Int? }
         let usage: Usage?
 
-        func run(source: String) -> Run? {
+        func run(target: RemoteActivityTarget) -> Run? {
             guard let sessionID = AgentProvider.claude.validatedSessionID(session), session.utf8.count <= 128,
                   let mode = ClaudeCodexDelegation.Mode(rawValue: mode), let status = ClaudeCodexDelegation.Status(rawValue: status),
                   run.utf8.count == 64, run.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
@@ -102,7 +110,8 @@ struct ClaudeSSHDelegationState {
             var result = Run(session: sessionID, thread: thread.flatMap(AgentProvider.codex.validatedSessionID),
                 childThreads: childThreads.compactMap(AgentProvider.codex.validatedSessionID), mode: mode, label: nil, write: write,
                 worktree: worktree, status: status, created: Date(timeIntervalSince1970: created),
-                ended: ended.map(Date.init(timeIntervalSince1970:)), reference: .ssh(sourceID: source, session: session, run: run))
+                ended: ended.map(Date.init(timeIntervalSince1970:)), reference: .ssh(sourceID: target.id, session: session, run: run))
+            result.sshTarget = target
             result.fast = fast; result.commands = commands.flatMap { $0 >= 0 ? $0 : nil }
             result.changedFiles = changedFiles.flatMap { $0 >= 0 ? $0 : nil }
             result.reason = reason.flatMap { ["login","quota","model","timeout","stopped","other"].contains($0) ? $0 : nil }

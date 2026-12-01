@@ -175,6 +175,28 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         await changed.configure(targets: [target], statuses: statuses, enabled: true, version: 2, update: { _, _ in })
         try await wait { await capture.calls == 4 }; await changed.shutdown()
     }
+    func testSSHStopRejectsBothAnOldRouteAndItsOldSetupContext() async throws {
+        let capture = RemoteSetupCapture()
+        var replacement = target; replacement.sshPort = 2222
+        let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in "fixture" },
+            install: { _, _, _, _ in try await capture.install() }, stopDelegation: { target, _ in target.sshPort == 2222 },
+            shutdown: {}, loadDigests: { [:] }, saveDigests: { _ in }))
+        let ref = ClaudeCodexDelegation.RunReference.ssh(sourceID: target.id, session: "fixture", run: String(repeating: "a", count: 64))
+        func bind(_ host: RemoteActivityTarget) async throws -> String {
+            await coordinator.configure(targets: [host], statuses: [:], enabled: true, version: 1,
+                update: { rows, _ in await capture.publish(rows) })
+            let context = await capture.rows.first?.context
+            return try XCTUnwrap(context)
+        }
+        let old = try await bind(target), current = try await bind(replacement)
+        XCTAssertNotEqual(old, current)
+        let staleClick = await coordinator.stopDelegation(target: replacement, reference: ref, context: old)
+        let staleRoute = await coordinator.stopDelegation(target: target, reference: ref, context: current)
+        let delivered = await coordinator.stopDelegation(target: replacement, reference: ref, context: current)
+        XCTAssertFalse(staleClick); XCTAssertFalse(staleRoute); XCTAssertTrue(delivered)
+        await coordinator.shutdown()
+    }
+
     func testRemovalSleepAndLateCompletionCannotRestoreOldSourceOrCache() async throws {
         let capture = RemoteSetupCapture(); await capture.setFailure(nil); await capture.setHold()
         let coordinator = WindowsClaudeRemoteCoordinator(services: .init(digest: { _ in String(repeating: "c", count: 64) },

@@ -1730,16 +1730,19 @@ final class IslandModel: ObservableObject {
     private var claudeRemoteCheckedAt: [String: Date] = [:]
     /// Rechecks of current hosts run quietly: the row stays connected and a
     /// failed recheck only backs off.
-    private var recheckingClaudeHosts: Set<String> = []
+    @Published private(set) var recheckingClaudeHosts: Set<String> = []
     private lazy var claudeAdapterDigests: (off: String, on: String)? = {
         guard let off = try? ClaudeRemoteSetup.adapterDigest(), let on = try? ClaudeRemoteSetup.adapterDigest(progressRing: true) else { return nil }
         return (off, on)
     }()
     /// The digest includes the progress ring, so switching it sets connected hosts up again.
     private var claudeAdapterDigest: String? { claudeAdapterDigests.map { showsClaudeProgressRing ? $0.on : $0.off } }
+    var codexDelegationEnabledForSSH: Bool {
+        defaults.bool(forKey: CodexDelegationPreferences.enabledKey) && isModuleEnabled(.codex) && isModuleEnabled(.claude)
+    }
     private func sshDelegation(_ target: RemoteActivityTarget) -> ClaudeRemoteSetup.Delegation? {
+        guard codexDelegationEnabledForSSH else { return nil }
         let preferences = CodexDelegationPreferences(defaults: defaults)
-        guard preferences.enabled, isModuleEnabled(.codex), isModuleEnabled(.claude) else { return nil }
         let remote = codexRemoteTargets.first { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }
         return .init(settings: preferences.settings(codex: nil), remoteCodexHome: remote?.home)
     }
@@ -3005,9 +3008,13 @@ final class IslandModel: ObservableObject {
     /// Asks a running Codex for Claude run's runner to stop it; the runner
     /// stops Codex and tells Claude the user stopped it in Pacer.
     @discardableResult
-    func stopDelegation(_ activity: SessionActivity) -> Bool {
-        guard let link = activityState.codexDelegation(for: activity), link.status == .running, case let .local(directory) = link.reference else { return false }
-        return ClaudeCodexDelegation.requestStop(directory: directory)
+    func stopDelegation(_ activity: SessionActivity) async -> Bool {
+        guard let link = activityState.codexDelegation(for: activity), link.status == .running else { return false }
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard !stopped, !sleeping, monitorsSSH, activity.codexDelegation?.reference == link.reference,
+              activity.codexDelegation?.sshTarget == link.sshTarget,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
     private func combineActivities() {
         let oldHeight = panelContentHeight

@@ -637,15 +637,19 @@ actor EngineRuntime {
         ownedWork.attach(task, to: owner)
     }
 
-    /// A slow host resolver must not hold the input loop ahead of sleep,
-    /// source replacement or shutdown. The actor and registry still serialize
-    /// ownership; only the platform lookup can remain suspended.
+    /// Host lookups and SSH Stop can wait on another machine. Keep the input
+    /// loop available for source replacement, sleep and shutdown.
     func enqueue(_ data: Data) async -> Bool {
-        guard let command = try? EngineCommand.decode(data), ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
-        let key = ApplicationWorkRegistry.Key(.navigation, identifier: command.id)
+        guard let command = try? EngineCommand.decode(data) else { return await receive(data) }
+        let stopBinding: CodexDelegationLink?
+        if command.method == "stopDelegation", let id = command.params?.activityID {
+            stopBinding = activityState.codexDelegation(forActivityID: id)
+        } else { stopBinding = nil }
+        guard stopBinding?.sshTarget != nil || ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
+        let key = ApplicationWorkRegistry.Key(.navigation, provider: stopBinding == nil ? nil : .claude, identifier: command.id)
         let owner = ownedWork.begin(key, version: generation)
         let task = Task { [weak self] in
-            _ = await self?.receive(data)
+            _ = await self?.receive(data, stopBinding: stopBinding)
             await self?.finishOwnedWork(owner)
         }
         ownedWork.attach(task, to: owner)
@@ -653,7 +657,7 @@ actor EngineRuntime {
     }
     private func finishOwnedWork(_ owner: ApplicationWorkRegistry.Ticket) { ownedWork.finish(owner) }
 
-    func receive(_ data: Data) async -> Bool {
+    func receive(_ data: Data, stopBinding: CodexDelegationLink? = nil) async -> Bool {
         let command: EngineCommand
         do { command = try EngineCommand.decode(data) }
         catch { failure(id: EngineCommand.correlationID(data), code: "invalidCommand"); return true }
@@ -1153,8 +1157,7 @@ actor EngineRuntime {
         case "stopDelegation":
             // The runner stops Codex and tells Claude the user stopped it in Pacer. A review run's row is
             // its review sub-thread, which the ledger names only once the run ends.
-            guard let id = command.params?.activityID, let link = activityState.codexDelegation(forActivityID: id), link.status == .running,
-                  case let .local(directory) = link.reference, ClaudeCodexDelegation.requestStop(directory: directory) else {
+            guard let id = command.params?.activityID, await stopDelegation(activityID: id, bound: stopBinding, context: command.params?.context) else {
                 failure(id: command.id, code: "notRunning"); return true
             }
         case "demoStage":
@@ -2193,6 +2196,14 @@ actor EngineRuntime {
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }
+    private func stopDelegation(activityID: String, bound: CodexDelegationLink?, context: String?) async -> Bool {
+        guard !Task.isCancelled, let link = activityState.codexDelegation(forActivityID: activityID), link.status == .running else { return false }
+        if let bound, bound.sshTarget != link.sshTarget || bound.reference != link.reference { return false }
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard active, monitorSSH, let setup = claudeRemoteSetup,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return await setup.stopDelegation(target: target, reference: link.reference, context: context)
+    }
     private func codexDelegationStatus(at date: Date, presentation: ActivityTaskPresentation,
                                        codexQuota: QuotaSnapshot?) -> EngineCodexDelegationStatus? {
         guard !demo, enabled.contains(.claude) else { return nil }
@@ -3192,7 +3203,8 @@ actor EngineRuntime {
             codexTargets: monitorSSH ? codexTargets : [], monitoring: sshMonitoring, unavailableSSH: desktopState?.unavailable.filter {
                 ConnectionSource.isSSHSourceID($0) && allowsRemoteSource($0, provider: .codex)
             } ?? [],
-            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil)
+            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil,
+            delegationEnabled: codexDelegationSettings.enabled == true)
     }
     private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) async {
         guard active, lifecycle.version(.claude) == version, rows != claudeRemoteSetups else { return }

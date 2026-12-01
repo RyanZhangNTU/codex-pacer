@@ -18,6 +18,7 @@ struct EngineClaudeRemoteServices: Sendable {
     /// The Bool arguments select the ring and an automatic run. Only SSH Claude
     /// setup receives delegation settings; WSL and the reporter receive nil.
     var install: @Sendable (RemoteActivityTarget, Bool, Bool, ClaudeRemoteSetup.Delegation?) async throws -> ClaudeHookInstaller.Status
+    var stopDelegation: (@Sendable (RemoteActivityTarget, ClaudeCodexDelegation.RunReference) async throws -> Bool)? = nil
     var shutdown: @Sendable () async -> Void
     var loadDigests: @Sendable () -> [String: String]
     var saveDigests: @Sendable ([String: String]) -> Void
@@ -84,10 +85,13 @@ actor WindowsClaudeRemoteCoordinator {
         if settingsChanged || self.targets != next {
             targetDigests = Dictionary(uniqueKeysWithValues: next.map { ($0.id, digest($0)) })
         }
-        let changedWSL = self.targets.filter { $0.id.hasPrefix(ConnectionSource.wslPrefix) && !next.contains($0) }.map(\.id)
-        if !changedWSL.isEmpty {
+        let replaced = self.targets.filter { !next.contains($0) }.map(\.id)
+        if !replaced.isEmpty {
             context = UUID().uuidString.lowercased()
-            for id in changedWSL { failures[id] = nil; messages[id] = nil; checkedAt[id] = nil }
+            // The scheduled wake carries the previous context. Re-arm it
+            // even if another host still has the same retry date.
+            retryWake?.cancel(); retryWake = nil; retryDate = nil
+            for id in replaced { failures[id] = nil; messages[id] = nil; checkedAt[id] = nil }
         }
         for target in next where oldDigests[target.id] != targetDigests[target.id] || !self.targets.contains(target) {
             failures[target.id] = nil; delegationStatus[target.id] = nil; checkedAt[target.id] = nil
@@ -111,6 +115,12 @@ actor WindowsClaudeRemoteCoordinator {
         reconcile()
         await publish()
     }
+    func stopDelegation(target: RemoteActivityTarget, reference: ClaudeCodexDelegation.RunReference, context: String?) async -> Bool {
+        guard enabled, !cleaning, targets.contains(target), context == nil || context == self.context,
+              let stop = services.stopDelegation else { return false }
+        return (try? await stop(target, reference)) == true
+    }
+
     func retry(sourceID: String, context: String) async -> Bool {
         guard enabled, !cleaning, self.context == context, let target = targets.first(where: { $0.id == sourceID }), jobs[sourceID] == nil else { return false }
         failures[sourceID] = nil; messages[sourceID] = nil

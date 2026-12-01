@@ -312,6 +312,96 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         await setup.shutdown()
     }
 
+    func testSSHStopUsesTheBoundLedgerAndRefusesUnsafeFiles() async throws {
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let base = fixture.home.appendingPathComponent("pacer/codex/runs/owner")
+        let name = "20261201-120000-task-123"
+        let directory = base.appendingPathComponent(name), meta = directory.appendingPathComponent("meta.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let argsFile = fixture.root.appendingPathComponent("command")
+        let program = try executable(in: fixture.root, code: """
+        import os,pathlib,sys
+        root=pathlib.Path(__file__).resolve().parent
+        os.environ['HOME']=str(root)
+        (root/'command').write_text(sys.argv[-1])
+        os.execl('/bin/sh','sh','-c',sys.argv[-1])
+        """)
+        let setup = ClaudeRemoteSetup(executable: program)
+        let host = RemoteActivityTarget(id: ConnectionSource.sshPrefix + "fixture", name: "fixture", alias: "fixture", home: "~/.claude")
+        let token = "769e56780e3c85040f6a1362d1330fe597a1a0bc4f989090f8da644d855e8055"
+        let ref = ClaudeCodexDelegation.RunReference.ssh(sourceID: host.id, session: "owner", run: token)
+        var run: [String: Any] = ["session":"owner", "mode":"task", "status":"running", "created":1, "label":"PRIVATE"]
+        try write(run, to: meta)
+        let marker = directory.appendingPathComponent("stop")
+        let first = try await setup.stopDelegation(target: host, reference: ref)
+        let inode = try FileManager.default.attributesOfItem(atPath: marker.path)[.systemFileNumber] as? NSNumber
+        let second = try await setup.stopDelegation(target: host, reference: ref)
+        XCTAssertTrue(first && second)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: marker.path)[.systemFileNumber] as? NSNumber, inode)
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "pacer")
+        try FileManager.default.removeItem(at: marker)
+        run["status"] = "ok"; try write(run, to: meta)
+        let ended = try await setup.stopDelegation(target: host, reference: ref)
+        XCTAssertFalse(ended); XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path))
+        // Exercise the exact program sent through the transport, including host-side
+        // validation for requests that cannot be constructed through Swift.
+        let checks = #"""
+        import os,pathlib,shlex,sys,unittest.mock
+        home=pathlib.Path(sys.argv[1]);os.environ['HOME']=str(home)
+        command=shlex.split((home/'command').read_text())
+        exec(command[3],globals())
+        session='owner';name='20261201-120000-task-123';rid=run_identifier(session,name)
+        root=home/'.claude/pacer/codex/runs';folder=root/session/name;meta=folder/'meta.json';stop=folder/'stop'
+        row=json.loads(meta.read_text());row.update(status='running',runner={'pid':os.getpid()});meta.write_text(json.dumps(row))
+        def refused(s=session, key=rid):
+            try: return not deliver(s,key)
+            except (OSError, ValueError): return True
+        with unittest.mock.patch.object(os,'kill',side_effect=ProcessLookupError(errno.ESRCH,'gone')):
+            assert refused() and not stop.exists()
+        actual_running=running
+        def ends_after_read(*args):
+            was_running=actual_running(*args)
+            meta.write_text(json.dumps(dict(row,status='ok')))
+            return was_running
+        with unittest.mock.patch.dict(globals(),running=ends_after_read):
+            assert refused() and not stop.exists()
+        meta.write_text(json.dumps(row))
+        assert refused('../owner') and refused(key='../stop')
+        (root/'other').mkdir();assert refused('other')
+        wrong=root/'other'/name;wrong.mkdir();(wrong/'meta.json').write_bytes(meta.read_bytes())
+        assert refused('other',run_identifier('other',name)) and not (wrong/'stop').exists()
+        rows=[folder,folder.parent,root,root.parent,home/'.claude/pacer',home/'.claude',meta]
+        for path in rows:
+            saved=path.with_name(path.name+'-saved');path.rename(saved);path.symlink_to(saved)
+            try: assert refused() and not stop.exists()
+            finally: path.unlink();saved.rename(path)
+        outside=home/'outside';outside.write_text('private')
+        stop.symlink_to(outside);assert refused() and outside.read_text()=='private';stop.unlink()
+        # Model a foreign uid without requiring chown or elevated permissions.
+        actual=os.fstat
+        stop.write_bytes(b'pacer')
+        for path in rows+[home,stop]:
+            ino=path.stat().st_ino
+            def foreign(fd):
+                attrs=actual(fd)
+                if attrs.st_ino!=ino: return attrs
+                fields=list(attrs);fields[4]=os.getuid()+1
+                return os.stat_result(fields)
+            with unittest.mock.patch.object(os,'fstat',foreign):
+                assert refused() and stop.read_bytes()==b'pacer'
+        stop.unlink()
+        bad=folder.with_name('unrelated-task-123');folder.rename(bad)
+        assert refused(key=run_identifier(session,bad.name)) and not (bad/'stop').exists()
+        """#
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-S", "-c", "__name__='fixture'\n" + checks, fixture.root.path]
+        process.standardOutput = pipe; process.standardError = pipe
+        try process.run(); let data = pipe.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+        XCTAssertFalse(try String(contentsOf: argsFile, encoding: .utf8).contains("PRIVATE"))
+    }
+
     private func waitForPID(_ file: URL) async throws -> Int32 {
         var started: Int32?
         try await TestWait.until {

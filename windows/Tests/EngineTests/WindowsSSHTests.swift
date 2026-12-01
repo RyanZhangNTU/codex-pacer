@@ -259,7 +259,19 @@ final class WindowsSSHTests: XCTestCase {
         try bytes.write(to: root.appendingPathComponent("frames.jsonl"))
         let services = WindowsSSHServices(ssh: ssh, userHome: root, desktopFile: desktop, environment: environment,
             resolve: { _, _ in .init(hostname: "same.example", user: "fixture", port: 22) })
-        let runtime = EngineRuntime(demo: false, dismissalStore: nil, desktopServices: .init(), sshServices: services, output: { capture.append($0) })
+        actor Stops {
+            var calls: [ClaudeCodexDelegation.RunReference] = []
+            func record(_ ref: ClaudeCodexDelegation.RunReference) { calls.append(ref) }
+        }
+        let stops = Stops()
+        let setup = EngineClaudeRemoteServices(digest: { _ in "fixture" },
+            install: { _, _, _, _ in .init(hooksConfigured: true, telemetryConfigured: true, statusLineConfigured: true) },
+            stopDelegation: { target, ref in
+                guard target.alias == "alias-a" else { return false }
+                await stops.record(ref); return true
+            }, shutdown: {}, loadDigests: { [:] }, saveDigests: { _ in })
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, desktopServices: .init(), sshServices: services,
+            claudeRemoteServices: setup, output: { capture.append($0) })
         func command(_ method: String, _ params: [String: Any]) throws -> Data {
             try JSONSerialization.data(withJSONObject: ["protocolVersion":1,"id":UUID().uuidString,"method":method,"params":params])
         }
@@ -268,9 +280,18 @@ final class WindowsSSHTests: XCTestCase {
         try await wait { capture.snapshot()?.presentation.rows.first?.delegations?.count == 1 }
         let rowsOn = try XCTUnwrap(capture.snapshot()?.presentation.rows)
         XCTAssertEqual(rowsOn.count, 1); XCTAssertEqual(rowsOn[0].delegations?.first?.parentID, rowsOn[0].id)
-        XCTAssertEqual(rowsOn[0].delegations?.first?.canStop, false)
+        let run = try XCTUnwrap(rowsOn[0].delegations?.first)
+        XCTAssertEqual(run.canStop, true)
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id, "context":"retired-source"]))
+        let stale = await stops.calls; XCTAssertTrue(stale.isEmpty)
+        let context = try XCTUnwrap(capture.snapshot()?.claudeRemoteSetups?.first?.context)
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id, "context":context]))
+        let delivered = await stops.calls
+        XCTAssertEqual(delivered, [.ssh(sourceID: ConnectionSource.sshPrefix + "alias-a", session: "owner", run: String(repeating:"a",count:64))])
         _ = await runtime.receive(try command("configure", ["monitorSSH":false]))
         try await wait { capture.snapshot()?.presentation.rows.allSatisfy { $0.delegations?.isEmpty != false } == true }
+        _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id]))
+        let afterRemoval = await stops.calls; XCTAssertEqual(afterRemoval, delivered)
         await runtime.stop()
     }
 

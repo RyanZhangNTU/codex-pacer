@@ -180,6 +180,7 @@ public enum ClaudeCodexDelegation {
         public let created: Date
         public let ended: Date?
         public let reference: RunReference
+        var sshTarget: RemoteActivityTarget?
         public var fast: Bool? = nil
         /// Known once the run has ended.
         public var usage: Usage? = nil
@@ -258,7 +259,7 @@ public enum ClaudeCodexDelegation {
             guard let thread = run.thread else { continue }
             var link = CodexDelegationLink(parentID: run.parentID, label: run.label, mode: run.mode, write: run.write,
                 worktree: run.worktree, status: run.status, started: run.created, reference: run.reference)
-            link.rootThread = thread
+            link.rootThread = thread; link.sshTarget = run.sshTarget
             link.ended = run.ended; link.fast = run.fast; link.usage = run.usage; link.commands = run.commands; link.changedFiles = run.changedFiles
             // A resumed thread has several runs; the latest describes it.
             for id in [thread] + run.childThreads {
@@ -352,6 +353,7 @@ public struct CodexDelegationLink: Equatable, Sendable {
     public let status: ClaudeCodexDelegation.Status
     public let started: Date
     public let reference: ClaudeCodexDelegation.RunReference
+    public internal(set) var sshTarget: RemoteActivityTarget?
     public var rootThread: String?
     public var ended: Date? = nil
     public var fast: Bool? = nil

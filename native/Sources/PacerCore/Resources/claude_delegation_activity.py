@@ -3,18 +3,12 @@ Composed with SessionLogProbe's projection and RequestLogTailer on the client.
 """
 from collections import deque
 import contextlib
-import errno
-import hashlib
 import itertools
 import stat
 try:
     import sqlite3
 except ImportError:
     sqlite3 = None
-
-RUN_NAME = re.compile(r'[0-9]{8}-[0-9]{6}-(task|resume|review)-[1-9][0-9]{0,9}\Z')
-SESSION_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
-
 
 def owned_directory(path):
     try:
@@ -56,27 +50,8 @@ def private_json(root, path):
         return value
 
 
-def run_time(value):
-    return value if type(value) in (float, int) and 0 < value <= time.time() + 300 else None
-
-
 def run_count(value):
     return value if type(value) is int and 0 <= value <= 2**63-1 else None
-
-
-def runner_exited(pid):
-    if type(pid) is int and 0 < pid < 2**31:
-        try:
-            os.kill(pid, 0)
-        except OSError as error:
-            return error.errno == errno.ESRCH
-    return False
-
-
-def run_identifier(session, name):
-    # The actual basename ends in the runner PID. Only an opaque run identifier
-    # leaves this machine, also stable for a subsequent Stop lookup.
-    return hashlib.sha256((session+'\0'+name).encode('ascii')).hexdigest()
 
 
 def project_run(meta, folder):

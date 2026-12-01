@@ -608,6 +608,11 @@
 "connections.host.missing" = "not installed";
 "connections.host.retrying" = "retrying";
 "connections.host.setup_failed" = "setup failed";
+"connections.host.codex_missing" = "Install Codex on this host so Claude can use it.";
+"connections.host.codex_signed_out" = "Sign in to Codex on this host so Claude can use it.";
+"connections.host.python_update" = "Update Python on this host so Claude can use Codex.";
+"connections.host.plugin_conflict" = "Resolve the Pacer plugin conflict in Claude on this host.";
+"connections.host.codex_check" = "Check that Codex runs on this host, then retry.";
 "welcome.window_title" = "Welcome to Codex Pacer";
 "welcome.title" = "Welcome to Codex Pacer 4.0";
 "welcome.subtitle" = "Tasks, quota, balance and credits for Codex, Claude Code, DeepSeek and WorkBuddy.";
@@ -1754,10 +1759,10 @@
 "collab.pair.claude_codex" = "Claude calls Codex";
 "collab.reason.claude_off" = "The Claude module is off";
 "collab.reason.codex_off" = "The Codex module is off";
-"collab.reason.codex_missing" = "Codex wasn't found";
-"collab.reason.signed_out" = "Codex isn't signed in";
-"collab.reason.setup" = "The Claude plugin isn't set up yet";
-"collab.reason.legacy" = "An earlier Codex skill is still in Claude";
+"collab.reason.codex_missing" = "Codex wasn't found on this computer";
+"collab.reason.signed_out" = "Codex isn't signed in on this computer";
+"collab.reason.setup" = "The Claude plugin isn't set up on this computer";
+"collab.reason.legacy" = "Claude still has an earlier Codex skill on this computer";
 "collab.go_codex" = "Open Codex settings";
 "collab.open_codex" = "Open Codex";
 "collab.retry" = "Retry";

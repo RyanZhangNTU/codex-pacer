@@ -608,6 +608,11 @@
 "connections.host.missing" = "未安装";
 "connections.host.retrying" = "重试中";
 "connections.host.setup_failed" = "配置失败";
+"connections.host.codex_missing" = "在这台主机上安装 Codex，Claude 才能在这里调用它。";
+"connections.host.codex_signed_out" = "在这台主机上登录 Codex，Claude 才能在这里调用它。";
+"connections.host.python_update" = "在这台主机上更新 Python，Claude 才能在这里调用 Codex。";
+"connections.host.plugin_conflict" = "请解决这台主机上 Claude 的 Pacer 插件冲突。";
+"connections.host.codex_check" = "请确认 Codex 能在这台主机上运行，然后重试。";
 "welcome.window_title" = "欢迎使用 Codex Pacer";
 "welcome.title" = "欢迎使用 Codex Pacer 4.0";
 "welcome.subtitle" = "同时追踪 Codex、Claude Code、DeepSeek 与 WorkBuddy 的任务、额度、余额和积分。";
@@ -1754,10 +1759,10 @@
 "collab.pair.claude_codex" = "Claude 调用 Codex";
 "collab.reason.claude_off" = "Claude 模块已关闭";
 "collab.reason.codex_off" = "Codex 模块已关闭";
-"collab.reason.codex_missing" = "未找到 Codex";
-"collab.reason.signed_out" = "Codex 未登录";
-"collab.reason.setup" = "Claude 插件尚未安装好";
-"collab.reason.legacy" = "Claude 里还有旧版的 Codex 技能";
+"collab.reason.codex_missing" = "这台电脑上未找到 Codex";
+"collab.reason.signed_out" = "这台电脑上的 Codex 未登录";
+"collab.reason.setup" = "这台电脑上的 Claude 插件尚未安装好";
+"collab.reason.legacy" = "这台电脑上的 Claude 里还有旧版的 Codex 技能";
 "collab.go_codex" = "前往 Codex 设置";
 "collab.open_codex" = "打开 Codex";
 "collab.retry" = "重试";

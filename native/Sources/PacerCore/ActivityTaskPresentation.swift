@@ -357,8 +357,8 @@ public struct ActivityTaskRowPresentation: Sendable {
     }
     /// A run the user can stop from its row.
     public var canStopDelegation: Bool {
-        guard case .local? = delegation?.reference else { return false }
-        return delegation?.status == .running && phase == .running
+        guard let delegation else { return false }
+        return delegation.status == .running && phase == .running
     }
     /// What a run's hover card lists: mode and access, model, start and time,
     /// Codex's own estimate, and once it ended, how and with how much work.

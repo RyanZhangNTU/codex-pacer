@@ -15,7 +15,7 @@ final class CodexDelegationHostTests: XCTestCase {
         let home: URL
         let root: URL
     }
-    private func fixture(codex: ProviderModuleMode = .disabled) throws -> Fixture {
+    private func fixture(codex: ProviderModuleMode = .disabled, remoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup()) throws -> Fixture {
         let root = URL(fileURLWithPath: "/private/tmp/pacer-delegation-" + UUID().uuidString)
         let home = root.appendingPathComponent("claude-home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -28,7 +28,8 @@ final class CodexDelegationHostTests: XCTestCase {
         ProviderModules(codexMode: codex, claudeMode: .enabled, deepseekMode: .disabled).save(to: defaults)
         let model = IslandModel(demo: false, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: codex == .enabled, claudeInstalled: true),
-            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
+            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")),
+            claudeRemoteSetup: remoteSetup)
         model.hostApplicationResolver = { _, _, _ in [:] }
         addTeardownBlock {
             await model.shutdown()
@@ -42,16 +43,22 @@ final class CodexDelegationHostTests: XCTestCase {
         try JSONDecoder().decode(ClaudeCodexDelegation.Settings.self, from: Data(contentsOf: ClaudeCodexDelegation.configURL(home: home)))
     }
 
-    func testRemoteLedgerChangesBypassLocalCacheAndAReplacedRouteRevokesTheRun() throws {
-        let fixture = try fixture(codex: .enabled), model = fixture.model
+    func testRemoteLedgerChangesBypassLocalCacheAndAReplacedRouteRevokesTheRun() async throws {
+        let program = URL(fileURLWithPath: "/private/tmp/delegation-stop-" + UUID().uuidString)
+        let calls = program.appendingPathExtension("called")
+        defer { try? FileManager.default.removeItem(at: program); try? FileManager.default.removeItem(at: calls) }
+        try Data(("#!/bin/sh\necho called >> '" + calls.path + "'\necho '{\"delivered\":true}'\n").utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        let fixture = try fixture(codex: .enabled, remoteSetup: ClaudeRemoteSetup(executable: program)), model = fixture.model
         fixture.defaults.set(true, forKey: "monitorSSH")
         let target = RemoteActivityTarget(id: "remote-ssh-discovered:fixture", name: "Fixture", alias: "fixture", home: "~/.claude")
         model.reconcileClaudeRemoteTargets([target])
         let tid = "019a0000-0000-7000-8000-000000000001"
         let now = Date().timeIntervalSince1970
         var remote = ClaudeSSHDelegationState()
-        remote.consume(["kind":"delegationLedger","removed":[],"runs":[["run":String(repeating:"a",count:64),"session":"fixture",
-            "mode":"task","status":"running","childThreads":[],"created":now-5,"write":false,"worktree":false,"thread":tid] as [String: Any]]], target: target)
+        let ledger: [String: Any] = ["kind":"delegationLedger","removed":[],"runs":[["run":String(repeating:"a",count:64),"session":"fixture",
+            "mode":"task","status":"running","childThreads":[],"created":now-5,"write":false,"worktree":false,"thread":tid] as [String: Any]]]
+        remote.consume(ledger, target: target)
         var activity = SessionActivity(id: target.id + ":" + tid, sourceHostID: target.id, sessionID: tid)
         activity.consumeLive(["method":"turn/started","threadId":tid,"turnId":"turn","at":now])
         activity.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
@@ -62,11 +69,40 @@ final class CodexDelegationHostTests: XCTestCase {
         model.receiveClaudeUpdate([owner], statuses: [:], requests: [], delegation: [.init(target: target, runs: snapshot.runs, activities: [activity])])
         XCTAssertEqual(model.codexDelegationRuns.count, 1)
         let line = try XCTUnwrap(model.taskPresentation.rows.first?.delegations.first)
-        XCTAssertFalse(line.canStopDelegation); XCTAssertFalse(model.stopDelegation(line.activity))
-        model.reconcileClaudeRemoteTargets([.init(id: target.id, name: "Other", alias: "other", home: target.home)])
+        XCTAssertTrue(line.canStopDelegation)
+        let delivered = await model.stopDelegation(line.activity); XCTAssertTrue(delivered)
+        let replacement = RemoteActivityTarget(id: target.id, name: "Other", alias: "other", home: target.home)
+        model.reconcileClaudeRemoteTargets([replacement])
         XCTAssertTrue(model.codexDelegationRuns.isEmpty)
         model.receiveClaudeUpdate([owner], statuses: [:], requests: [], delegation: [snapshot])
         XCTAssertTrue(model.codexDelegationRuns.isEmpty, "A late publication cannot claim a replacement route")
+        remote.consume(ledger, target: replacement)
+        let replaced = try XCTUnwrap(remote.snapshot(replacement))
+        model.receiveClaudeUpdate([owner], statuses: [:], requests: [], delegation: [.init(target: replacement, runs: replaced.runs, activities: [activity])])
+        XCTAssertEqual(model.codexDelegationRuns.count, 1, "The replacement even has the same run ID")
+        let stale = await model.stopDelegation(line.activity); XCTAssertFalse(stale)
+        XCTAssertEqual(try String(contentsOf: calls, encoding: .utf8), "called\n")
+    }
+
+    func testRemotePaneShowsTheSetupBlockerOnlyWhileThePairIsOn() async throws {
+        let program = URL(fileURLWithPath: "/private/tmp/delegation-blocker-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: program) }
+        let status = #"{"hooksConfigured":true,"telemetryConfigured":true,"statusLineConfigured":true,"telemetryConflict":false,"telemetryConflictReason":"none","delegation":"signedOut"}"#
+        try Data(("#!/bin/sh\ncat >/dev/null\necho '" + status + "'\n").utf8).write(to: program)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
+        let fixture = try fixture(codex: .enabled, remoteSetup: ClaudeRemoteSetup(executable: program)), model = fixture.model
+        fixture.defaults.set(true, forKey: "monitorSSH")
+        fixture.defaults.set(true, forKey: CodexDelegationPreferences.enabledKey)
+        let target = RemoteActivityTarget(id: ConnectionSource.sshPrefix + "fixture", name: "Fixture", alias: "fixture", home: "~/.claude")
+        model.reconcileClaudeRemoteTargets([target])
+        _ = await model.configureClaudeRemote(targetID: target.id)
+        var online = RuntimeStreamStatus(); online.connected = true; online.sourceAvailable = true
+        model.receiveClaudeUpdate([], statuses: [target.id: online], requests: [])
+        let row = try XCTUnwrap(SettingsConnectionsPane.hosts(model).first)
+        XCTAssertEqual(row.delegationProblem, L10n.text("connections.host.codex_signed_out"))
+        XCTAssertFalse(row.claudeSetupFailed)
+        fixture.defaults.set(false, forKey: CodexDelegationPreferences.enabledKey)
+        XCTAssertNil(SettingsConnectionsPane.hosts(model).first?.delegationProblem)
     }
 
     func testStoredChoicesBecomeTheRunnersDefaultsAndInvalidOnesFallBack() throws {
@@ -248,7 +284,7 @@ final class CodexDelegationHostTests: XCTestCase {
         XCTAssertTrue(restored.isDefault, "The guide's record is no choice to restore")
     }
 
-    func testARunShowsUnderItsClaudeTaskAndStopsFromPacer() throws {
+    func testARunShowsUnderItsClaudeTaskAndStopsFromPacer() async throws {
         let fixture = try fixture(codex: .enabled), model = fixture.model, now = Date()
         let claude = DemoScenario.claudeTask(stage: .thinking, at: now)
         // The demo Claude task's session, which files the run in the ledger.
@@ -271,7 +307,7 @@ final class CodexDelegationHostTests: XCTestCase {
         XCTAssertEqual(model.taskPresentation.header(symbol: \.rawValue).delegatedRunning, 1, "The badge counts it")
         let line = try XCTUnwrap(rows.first?.delegations.first)
         XCTAssertTrue(line.canStopDelegation)
-        XCTAssertTrue(model.stopDelegation(line.activity))
+        let delivered = await model.stopDelegation(line.activity); XCTAssertTrue(delivered)
         XCTAssertTrue(exists(run.appendingPathComponent("stop")), "The runner stops Codex when it sees this")
     }
 }

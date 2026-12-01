@@ -82,7 +82,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(row.delegations.first?.title, L10n.text("delegation.mode.review"))
         XCTAssertEqual(row.delegations.first?.progressRing?.percent, 47)
         XCTAssertEqual(row.delegations.first?.rate?.value, 60)
-        XCTAssertEqual(row.delegations.first?.canStopDelegation, false)
+        XCTAssertEqual(row.delegations.first?.canStopDelegation, true)
         entry["childThreads"] = [reviewer]; a.consume(ledger([entry]), target: host)
         entry["run"] = String(repeating: "b", count: 64); entry["mode"] = "resume"; entry["created"] = at; entry["childThreads"] = []
         a.consume(ledger([entry]), target: host)

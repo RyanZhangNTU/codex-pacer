@@ -91,6 +91,7 @@ extension EngineClaudeRemoteServices {
             })
         return .init(digest: { $0 ? ringDigest : digest },
             install: { try await setup.install(target: $0, requireHome: true, progressRing: $1, automatic: $2, delegation: $3) },
+            stopDelegation: { try await setup.stopDelegation(target: $0, reference: $1) },
             shutdown: { await setup.shutdown() },
             loadDigests: { store.load() }, saveDigests: { store.save($0) },
             loadConflicts: { store.loadConflicts() }, saveConflicts: { store.save(conflicts: $0) })
