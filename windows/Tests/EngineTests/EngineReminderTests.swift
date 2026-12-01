@@ -4,55 +4,6 @@ import XCTest
 @testable import PacerCore
 
 final class EngineReminderTests: XCTestCase {
-    func testTaskAlertRowIdentityAndTurnTimeAcrossThePipe() throws {
-        let now = Date(timeIntervalSince1970: 1_800_000_000)
-        var root = try XCTUnwrap(DemoScenario.alertTasks(at: now).first)
-        let thread = try XCTUnwrap(root.threadID)
-        root.applyObservedTurn(.finished, id: "test-turn", started: now.addingTimeInterval(-73), at: now, live: true)
-        let request = PendingAttentionRequest(id: "decision", threadID: thread, sourceHostID: nil,
-                                              sourceName: nil, kind: .decision, detectedAt: now)
-        func project(_ kind: IslandNotice.Kind, _ activity: SessionActivity, requestID: String? = nil) throws -> EngineNotice {
-            let notice = IslandNotice(id: "opaque", kind: kind, title: "State", detail: "Project",
-                                      taskActivityID: requestID == nil ? root.id : nil, taskRequestID: requestID)
-            let value = EngineNotice(notice, hideProjects: true, activities: [activity], requests: [request])
-            return try JSONDecoder().decode(EngineNotice.self, from: JSONEncoder().encode(value))
-        }
-        let ended = try project(.completed, root)
-        XCTAssertEqual(ended.taskRowId, root.id)
-        XCTAssertEqual(try XCTUnwrap(ended.turnTime), CompactDuration.text(73, includingSeconds: true))
-        XCTAssertEqual(ended.alertDate, now.timeIntervalSince1970)
-        XCTAssertNil(try project(.interrupted, root).turnTime)
-        XCTAssertEqual(try project(.interrupted, root).taskRowId, root.id)
-        XCTAssertEqual(try project(.waitingForInput, root).taskRowId, root.id)
-        let waiting = try project(.waitingForInput, root, requestID: request.id)
-        XCTAssertEqual(waiting.taskRowId, root.id)
-        XCTAssertEqual(waiting.requestID, request.id)
-        XCTAssertNil(waiting.turnTime)
-        XCTAssertNil(try project(.waitingForInput, root, requestID: "stale").taskRowId)
-        XCTAssertNil(try project(.lowQuota, root).taskRowId)
-        var failed = root
-        failed.applyObservedTurn(.interrupted(failed: true), id: "failure", started: now.addingTimeInterval(-73), at: now, live: true)
-        XCTAssertTrue(failed.turnFailed)
-        XCTAssertNil(try project(.completed, failed).turnTime)
-
-        var child = root, delegated = root, review = root
-        child.updateParent("00000000-0000-4000-8000-000000000002")
-        delegated.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
-        review.applyRuntime(["method": "metadata", "threadId": thread, "source": "guardianReview",
-                             "at": now.timeIntervalSince1970])
-        XCTAssertTrue(review.isInternalReview)
-        for task in [child, delegated, review] {
-            XCTAssertNil(try project(.completed, task).taskRowId)
-            XCTAssertNil(try project(.interrupted, task).taskRowId)
-            XCTAssertNil(try project(.waitingForInput, task, requestID: request.id).taskRowId)
-        }
-        let requestOnly = IslandNotice(id: "opaque", kind: .waitingForInput, title: "", detail: "", taskRequestID: request.id)
-        XCTAssertEqual(EngineNotice(requestOnly, hideProjects: false, requests: [request]).taskRowId, root.id)
-        let old = Data(#"{"id":"terminal","kind":"completed","title":"Finished","detail":"Local task"}"#.utf8)
-        let legacy = try JSONDecoder().decode(EngineNotice.self, from: old)
-        XCTAssertNil(legacy.taskRowId); XCTAssertNil(legacy.turnTime)
-    }
-
     func testNoticeBodiesRedactBeforeIPCAndPreserveNonProjectQuotaDetails() throws {
         for kind in [IslandNotice.Kind.waitingForInput, .completed, .interrupted] {
             let value = IslandNotice(id: "synthetic-notice", kind: kind, title: "Codex", detail: "Private synthetic project")

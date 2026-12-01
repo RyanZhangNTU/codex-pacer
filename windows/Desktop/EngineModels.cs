@@ -21,7 +21,9 @@ internal sealed record EngineSnapshot(
     string? DeepSeekProgressSetup = null, EngineExpandedPanel? ExpandedPanel = null,
     string? WslAvailability = null,
     IReadOnlyList<EngineAccountCredits>? AccountCredits = null, CodexHooks? CodexHooks = null,
-    CodexDelegationStatus? CodexDelegation = null, IReadOnlyList<EngineGroupedQuota>? GroupedQuota = null);
+    CodexDelegationStatus? CodexDelegation = null, IReadOnlyList<EngineGroupedQuota>? GroupedQuota = null,
+    EngineAlertPalette? AlertPalette = null, string? AlertTaskId = null, string? AlertNoticeId = null,
+    IReadOnlyList<EngineAlertGroup>? AlertSummary = null, string? AlertAnnouncement = null);
 /// Settings → Collaboration, the Claude → Codex pair: the switch, whether its
 /// skill is in Pacer's Claude plugin, the user-level skill it replaces, and
 /// Codex's self-check: sign-in, version, model catalog and what its own
@@ -214,15 +216,26 @@ internal sealed record EngineQuota(string Provider, double CapturedAt, bool Stal
 internal sealed record QuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,
     string? Verdict = null, string? VerdictText = null, bool Pressing = false, string ValueText = "—");
+internal sealed record EngineAlertRule(int Rgb, double Opacity);
+internal sealed record EngineAlertTone(IReadOnlyDictionary<string, int> Tints, int Primary, int Wing,
+    int Secondary, int Tertiary, int Quaternary, EngineAlertRule ColumnRule, EngineAlertRule SummaryRule);
+internal sealed record EngineAlertPalette(EngineAlertTone Light, EngineAlertTone Dark);
+internal sealed record EngineAlertGroup(string Kind, int Count, string Text);
+internal sealed record EngineAlertColumn(string Kind, string? Text = null, string? Effort = null);
+internal sealed record EngineTaskAlert(string Kind, string TaskId, string Layout, string Name, string Module,
+    string App, string Status, string Announcement, double Date, IReadOnlyList<EngineAlertColumn> Columns,
+    bool ProjectsHidden, IReadOnlyList<EngineAlertGroup>? InitialSummary = null, string? AlertAnnouncement = null, double NotchWidth = 0);
+
 internal sealed record EngineNotice(string Id, string Kind, string Title, string Detail, string? Category = null, string? Body = null,
     string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null, string? TaskRowId = null,
-    string? TurnTime = null, string? RequestID = null, double? AlertDate = null)
+    EngineTaskAlert? Alert = null)
 {
     internal string? EndedRowId(EngineSnapshot snapshot)
     {
         if (Kind is not ("completed" or "interrupted") || snapshot.Presentation is not { } panel) return null;
         string? legacyTransition = null;
-        if (TaskRowId is null)
+        string? rowId = Alert?.TaskId ?? TaskRowId;
+        if (rowId is null)
         {
             // Protocol 1 originally sent only AttentionPolicy's activity:turn:kind:timestamp ID.
             int separator = Id.LastIndexOf(':');
@@ -235,7 +248,7 @@ internal sealed record EngineNotice(string Id, string Kind, string Title, string
         foreach (var task in snapshot.Tasks)
         {
             if (task.ParentThreadId is not null || task.Phase != Kind) continue;
-            bool matches = TaskRowId is not null ? TaskRowId == task.Id : legacyTransition == $"{task.Id}:{task.TurnId}:{Kind}";
+            bool matches = rowId is not null ? rowId == task.Id : legacyTransition == $"{task.Id}:{task.TurnId}:{Kind}";
             if (!matches) continue;
             if (root is not null) return null;
             root = task.Id;

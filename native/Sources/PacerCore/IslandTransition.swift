@@ -74,7 +74,7 @@ public struct IslandTransition {
         self.hasBlackHeader = hasBlackHeader
         target = .resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader, reduceMotion: reduceMotion)
         alertMotion = rest == .alert || sample.alert != nil
-            ? IslandAlertMotion(from: sample, target: target, rest: rest, camera: hasBlackHeader, reduceMotion: reduceMotion) : nil
+            ? IslandAlertMotion(from: sample, target: target, rest: rest, anchor: anchor, reduceMotion: reduceMotion) : nil
         handleTransition = rest.isHidden || sample.geometry.hidden > 0
         backingFade = handleTransition && hasBlackHeader
             ? Fade(from: sample.blackOpacity, to: target.blackOpacity, start: start, duration: 0.13) : nil

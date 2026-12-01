@@ -194,6 +194,8 @@ actor EngineRuntime {
     private var lastRemoteDiscovery = Date.distantPast, lastClaudeDiscovery = Date.distantPast
     private var sequence: UInt64 = 0
     private var snapshotEmission = EngineSnapshotEmission()
+    private var alertLeads: [String: EngineAlertBatch.Lead] = [:]
+    private var activeAlert: EngineAlertBatch.Lead?
     private var hideProjects = false
     private var showEmbeddedCodexSessions = true
     /// Dot (Durable) tasks are opt-in: off, no catalog poll starts and the
@@ -1132,6 +1134,12 @@ actor EngineRuntime {
                 guard !state.refreshing else { failure(id: command.id, code: "requestInProgress"); return true }
                 _ = await monitor.refreshIfDue(active: true, force: true)
             }
+        case "setAlertTask":
+            if let id = command.params?.id {
+                if let lead = alertLeads.removeValue(forKey: id) { activeAlert = lead }
+                else if activeAlert?.taskId != id { activeAlert = nil }
+            } else { activeAlert = nil }
+            publish(notices: [], force: true)
         case "setExpanded":
             guard let value = command.params?.expanded else { failure(id: command.id, code: "invalidCommand"); return true }
             expanded = value
@@ -1334,7 +1342,11 @@ actor EngineRuntime {
             for provider in enabled.subtracting(selectedProviders) { inbox.remove(provider: provider) }
             enabled = selectedProviders
         }
-        if let hidden = parameters.hideProjects { hideProjects = hidden }
+        if let hidden = parameters.hideProjects, hidden != hideProjects {
+            hideProjects = hidden
+            alertLeads.removeAll()
+            activeAlert = nil
+        }
         if let shown = parameters.showEmbeddedCodexSessions { showEmbeddedCodexSessions = shown }
         var durableChanged = false
         if let value = parameters.monitorDurable, value != monitorDurable {
@@ -3735,10 +3747,9 @@ actor EngineRuntime {
                 navigationHosts.removeValue(forKey: operation.id)
             }
         }
-        // The panel can retain an inbox row after its source drops it. Consult observed tasks first:
-        // a request's synthetic activity has no parent or delegation metadata of its own.
-        let noticeActivities = visibleNotices.isEmpty ? [] : visibleActivities + notificationActivities + taskPresentation.rows.map(\.activity)
-        let notificationProjections = visibleNotices.map { notificationProjection($0, activities: noticeActivities, requests: visibleRequests, at: date) }
+        let batch = EngineAlertBatch(notices: visibleNotices, tasks: taskPresentation, observed: notificationActivities,
+                                     hideProjects: hideProjects, at: date)
+        let notificationProjections = visibleNotices.map { notificationProjection($0, requests: visibleRequests, at: date) }
         var snapshot = EngineSnapshot(sequence: sequence + 1, demo: demo, activities: visibleActivities, requests: visibleRequests,
             sources: displayedSources, quota: displayedQuota,
             notices: visibleNotices, inbox: inbox, hideProjects: hideProjects, now: date, wallet: enabled.contains(.deepseek) ? wallet : nil,
@@ -3749,12 +3760,19 @@ actor EngineRuntime {
             deepseekConnection: balanceState.map { EngineDeepSeekConnection($0, now: date) },
             claudeConnection: claudeQuotaState.map { EngineClaudeConnection($0, paused: claudeWebPaused, verification: claudeVerification) },
             claudeCloudConnection: cloudState.map(EngineClaudeCloudConnection.init), activityLinks: projectionReady ? navigation.links : [],
-            notificationProjections: notificationProjections,
+            notificationProjections: notificationProjections, alertBatch: batch,
             navigationError: navigationState.failure.map(EngineNavigationFailure.init), openingActivityIDs: navigationState.openingActivityIDs.sorted(), claudeSetup: claudeHookSetup.map { setup in
                 var value = setup; value.exactRequestSpans = localStreamStatuses[.claude]?.exactRequestSpans == true; return value
             },
             claudeRemoteSetups: claudeRemoteSetups, connections: connectionPresentation(), codexProgressSetup: codexProgressSetup,
             deepseekProgressSetup: deepseekProgressSetup)
+        if let activeAlert {
+            let full = activeAlert.updated(rows: batch.rows, requests: taskPresentation.requests)
+            snapshot.alertTaskId = activeAlert.taskId
+            snapshot.alertNoticeId = activeAlert.noticeId
+            snapshot.alertSummary = full.summary.map(EngineAlertGroup.init)
+            snapshot.alertAnnouncement = full.announcement
+        }
         snapshot.expandedPanel = EngineExpandedPanel(settings: panelSettings, enabled: enabled, snapshots: snapshots,
             hasBudget: hasBudget, at: date)
         snapshot.wslAvailability = demo ? .available : wslAvailability
@@ -3774,6 +3792,13 @@ actor EngineRuntime {
             failure(id: nil, code: "snapshotLimit"); return
         }
         guard (try? snapshotEmission.accepts(bytes, force: force)) != false else { return }
+        if let lead = batch.lead {
+            // Keep the offered arrival until the desktop selects it, even if a
+            // quiet snapshot drops its row in the meantime.
+            let visible = Set(taskPresentation.rows.map(\.activity.id))
+            alertLeads = alertLeads.filter { visible.contains($0.key) }
+            alertLeads[lead.taskId] = lead
+        }
         sequence += 1
         output(bytes + Data([10]))
         publishedBalanceContext = snapshot.deepseekConnection?.context
@@ -3835,6 +3860,7 @@ actor EngineRuntime {
         await cleanupSources(quota: quotaMonitor, claude: claudeQuotaMonitor, balance: balanceMonitor, sleeping: false)
     }
     private func releaseHostWork() {
+        alertLeads.removeAll(); activeAlert = nil
         demoAlertTimer?.cancel(); demoAlertTimer = nil
         stopWSLMonitoring()
         wslQuota = [:]
@@ -3998,8 +4024,8 @@ actor EngineRuntime {
         fields.append(scope)
         return CompletionDismissalStore.digest(fields)
     }
-    private func notificationProjection(_ notice: IslandNotice, activities: [SessionActivity], requests: [PendingAttentionRequest], at date: Date) -> EngineNotice {
-        var value = EngineNotice(notice, hideProjects: hideProjects, activities: activities, requests: requests)
+    private func notificationProjection(_ notice: IslandNotice, requests: [PendingAttentionRequest], at date: Date) -> EngineNotice {
+        var value = EngineNotice(notice, hideProjects: hideProjects)
         let request = requests.first { notice.taskRequestID == $0.id || (notice.taskRequestID == nil && "request:" + $0.id == notice.id) }
         let requested = request?.activity.id
         let entry = notificationNavigation.entries.values.first { entry in

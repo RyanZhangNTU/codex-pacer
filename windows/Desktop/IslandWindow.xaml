@@ -52,7 +52,7 @@
  <Grid Background="Transparent">
  <Border x:Name="Shell" Background="#000000" CornerRadius="19" HorizontalAlignment="Left" VerticalAlignment="Top" MouseEnter="OnMouseEnter" MouseLeave="OnMouseLeave">
   <Border.RenderTransform><TranslateTransform x:Name="ShellOffset"/></Border.RenderTransform>
-  <Grid>
+  <Grid Width="{Binding Width, ElementName=Shell}" Height="{Binding Height, ElementName=Shell}">
    <!-- The attached glass header turns black edge to edge, behind the header's inset content. -->
    <Border x:Name="HeaderBand" Height="{Binding ActualHeight, ElementName=Header}" VerticalAlignment="Top" IsHitTestVisible="False"/>
    <Rectangle x:Name="HandleFill" IsHitTestVisible="False" Opacity="0"/>

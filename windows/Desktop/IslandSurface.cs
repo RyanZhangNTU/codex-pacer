@@ -25,8 +25,17 @@ public partial class IslandWindow
     }
     /// The screen side has no edge to draw: an attached or top-docked bar
     /// keeps its top, a bottom dock its bottom and a strip its outer side.
-    private string FreeSides() => lastFrame.Alert.Shape >= 1 ? "blr" : layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
-        : layout.Attached || layout.Dock == IslandEdge.Top ? "blr" : layout.Dock == IslandEdge.Bottom ? "tlr" : "tblr";
+    private string FreeSides()
+    {
+        if (lastFrame.Alert.Shape >= 1)
+        {
+            var flat = alertPlacement.Flat;
+            return ((flat & FlatSides.Top) == 0 ? "t" : "") + ((flat & FlatSides.Bottom) == 0 ? "b" : "")
+                + ((flat & FlatSides.Left) == 0 ? "l" : "") + ((flat & FlatSides.Right) == 0 ? "r" : "");
+        }
+        return layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
+            : layout.Attached || layout.Dock == IslandEdge.Top ? "blr" : layout.Dock == IslandEdge.Bottom ? "tlr" : "tblr";
+    }
     private (double Width, double Height, CornerRadius Corners, string Sides, Color? Ink, double Thickness, Color? Highlight, bool Glass)? rimDrawn;
     private void UpdateRim(double width, double height, CornerRadius corners)
     {
@@ -95,7 +104,8 @@ public partial class IslandWindow
             var area = new MotionBounds(surfaceBounds.X - padding, surfaceBounds.Y - padding,
                 surfaceBounds.Width + 2 * padding, surfaceBounds.Height + 2 * padding);
             decoration ??= new IslandDecorationWindow(this);
-            decoration.PresentAlert(area, frame.Drawing, Shell.Clip, Shell.CornerRadius, frame.Alert, alertView.Tint);
+            decoration.PresentAlert(area, frame.Drawing, Shell.Clip, Shell.CornerRadius, frame.Alert, alertView.Tint,
+                alertPlacement.Flat, alertWorkArea);
             return;
         }
         string sides = FreeSides();

@@ -30,7 +30,6 @@ struct IslandView: View {
 
     private var fullIsland: some View {
         let sample = presentation.sample
-        let camera = model.screenNotchSize.height > 0
         return Group {
             if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
         }
@@ -45,9 +44,10 @@ struct IslandView: View {
         .accessibilityHidden(model.alert != nil)
         .overlay {
             if let alert = presentation.alert, let face = sample.alert {
-                IslandAlertView(alert: alert, face: face, camera: camera,
-                    notch: model.screenNotchSize, cameraOffset: presentation.alertCameraCenter - sample.frame.midX,
-                    light: model.appearance.alertMaterial(camera: camera).isLight, open: model.clickAlert)
+                let atNotch = presentation.alertPlacement?.atNotch == true
+                IslandAlertView(alert: alert, face: face,
+                    notch: atNotch ? model.screenNotchSize : .zero, cameraOffset: presentation.alertCameraCenter - sample.frame.midX,
+                    light: model.appearance.alertMaterial(camera: atNotch).isLight, open: model.clickAlert)
                     .allowsHitTesting(model.alert != nil)
                     .accessibilityHidden(model.alert == nil)
             }
@@ -98,7 +98,8 @@ struct IslandView: View {
             .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
             .opacity(presentation.sample.header)
             .modifier(IslandMoveGesture(model: model))
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: corner)
+            // An alert shorter than the strip must not stretch the view past its window.
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: corner)
             .overlay(alignment: corner) {
                 if model.expanded || presentation.contentVisibility > 0 {
                     revealed(IslandExpandedContent(model: model, topInset: 10)

@@ -76,6 +76,7 @@ public partial class IslandWindow : Window
     private MotionBounds surfaceBounds;
     private (bool OpensUp, double Y)? expansionAnchor;
     private MotionRest destinationRest = MotionRest.Bar;
+    internal int DestinationAnchor { get; private set; }
     private bool reducedHandleTransition;
     private int page;
     private RevealHost? currentPage;
@@ -121,12 +122,13 @@ public partial class IslandWindow : Window
         geometry = new NativeLayout(directory);
         displays = displayTopologyFactory?.Invoke() ?? new WindowsDisplayTopology(action => Dispatcher.BeginInvoke(action, DispatcherPriority.ContextIdle));
         displays.Changed += DisplayTopologyChanged;
-        layout = MeasureLayout(404, 402, 160, false);
+        layout = MeasureLayout(LayoutBounds(), 404, 402, 160, false);
         destination = layout.Target;
         surfaceBounds = destination;
         Left = destination.X; Top = destination.Y; Width = destination.Width; Height = destination.Height;
         Shell.Width = destination.Width; Shell.Height = destination.Height;
-        motion = new NativeMotion(directory, destination, position: layout.MotionAnchor);
+        DestinationAnchor = layout.MotionAnchor;
+        motion = new NativeMotion(directory, destination, position: DestinationAnchor);
         DemoTag.Visibility = demo ? Visibility.Visible : Visibility.Collapsed;
         TasksTitle.Text = ui.Text("layout.group.tasks"); QuotaTitle.Text = ui.Text("layout.group.quota_balance"); DemoLabel.Text = ui.Text("demo.label");
         SetButtonName(MarkReadButton, ui.Text("activity.mark_all_read")); SetButtonName(PinButton, ui.Text("common.pin")); SetButtonName(MoreButton, ui.Text("common.more"));
@@ -325,6 +327,12 @@ public partial class IslandWindow : Window
         if (screenChanged || placementChanged) CancelMove();
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
+        if (preferences.HideProjects && !compactPreferences.HideProjects)
+        {
+            DismissAlert(layoutNow: false);
+            ClearAlertViews();
+            AutomationProperties.SetName(AlertAction, "");
+        }
         compactPreferences = preferences;
         if (!preferences.IslandAlertPopups) DismissAlert(layoutNow: false);
         if (expandModeChanged || placementChanged || screenChanged) CancelHiddenHover();
@@ -528,14 +536,12 @@ public partial class IslandWindow : Window
         bool feedback = CancelHiddenHover();
         if (value == expanded) { if (feedback) Relayout(); return; }
         if (!value) Keyboard.ClearFocus();
-        bool leavingAlertPanel = !value && alertPanelTask != null;
         if (value) DismissAlert(layoutNow: false);
-        if (leavingAlertPanel)
+        if (!value && pageBeforeAlert is { } previousPage)
         {
-            alertPanelTask = scrollToAlertTask = null;
-            page = Math.Clamp(pageBeforeAlert, 0, PageCount - 1); panelDirty = true;
+            scrollToAlertTask = null; pageBeforeAlert = null;
+            page = Math.Clamp(previousPage, 0, PageCount - 1); panelDirty = true;
             ExpandedScroll.ScrollToVerticalOffset(scrollBeforeAlert);
-            expansionAnchor = null;
         }
         expanded = value;
         if (compactPreferences.IslandExpandMode == "click") UpdateMainAction();
@@ -546,19 +552,21 @@ public partial class IslandWindow : Window
         UIElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(ExpandCollapsePatternIdentifiers.ExpandCollapseStateProperty,
             value ? ExpandCollapseState.Collapsed : ExpandCollapseState.Expanded,
             value ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed);
-        Relayout(snap, returningFromAlertPanel: leavingAlertPanel); _ = Send("setExpanded", new { expanded = value });
+        Relayout(snap); _ = Send("setExpanded", new { expanded = value });
     }
-    private IslandLayout MeasureLayout(double contentWidth, double contentHeight, double headerWidth, bool open,
-        (bool OpensUp, double Y)? anchor = null)
+    private (MotionBounds Screen, MotionBounds Work) LayoutBounds()
     {
+        if (screenGeometry != null) return screenGeometry();
         var current = IslandScreen.Read(this, SelectedDisplay.Display);
-        var bounds = screenGeometry?.Invoke() ?? (current.Screen, current.Work);
-        if (alertPanelTask != null && open)
-            return geometry.Measure(bounds.Item1, bounds.Item2, 1, 0, 0, 0, true, contentWidth, contentHeight, headerWidth, measuredStripHeight, CompactSizeIndex);
+        return (current.Screen, current.Work);
+    }
+    private IslandLayout MeasureLayout((MotionBounds Screen, MotionBounds Work) bounds, double contentWidth, double contentHeight,
+        double headerWidth, bool open, (bool OpensUp, double Y)? anchor = null)
+    {
         var preferences = displayedPlacement ?? compactPreferences;
         if (preferences.DisplayMode != "notch" && preferences.IslandPlacement is { } placement)
-            return MeasurePlacement(placement, bounds.Item1, bounds.Item2, contentWidth, contentHeight, headerWidth, open, anchor);
-        return geometry.Measure(bounds.Item1, bounds.Item2, displayMode, 0, 0, position, open, contentWidth, contentHeight, headerWidth, measuredStripHeight, CompactSizeIndex);
+            return MeasurePlacement(placement, bounds.Screen, bounds.Work, contentWidth, contentHeight, headerWidth, open, anchor);
+        return geometry.Measure(bounds.Screen, bounds.Work, displayMode, 0, 0, position, open, contentWidth, contentHeight, headerWidth, measuredStripHeight, CompactSizeIndex);
     }
     private IslandLayout MeasurePlacement(IslandPlacement placement, MotionBounds screen, MotionBounds work,
         double contentWidth, double contentHeight, double headerWidth, bool open, (bool OpensUp, double Y)? anchor = null)
@@ -567,9 +575,10 @@ public partial class IslandWindow : Window
         var measured = geometry.Measure(screen, work, 2, 0, 0, side, false, contentWidth, contentHeight, headerWidth, measuredStripHeight, CompactSizeIndex);
         return placement.Arrange(work, measured, measured.Target.Width, measured.Target.Height, contentHeight, open, anchor);
     }
-    private void Relayout(bool snap = false, (double Header, double Strip)? compactSize = null, bool returningFromAlertPanel = false)
+    private void Relayout(bool snap = false, (double Header, double Strip)? compactSize = null)
     {
         if (move?.Active == true && !snap) return;
+        var bounds = LayoutBounds();
         // Never reuse a constrained lane's measured size as its natural width.
         var size = compactSize ?? MeasureCompactBar();
         laidOutCompactSize = size;
@@ -588,7 +597,7 @@ public partial class IslandWindow : Window
             foreach (var header in sectionHeaders.Count > 0 ? sectionHeaders : [TaskToolbar])
             { header.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); headerWidth = Math.Max(headerWidth, header.DesiredSize.Width); }
             contentWidth = Math.Max((tasksShown ? measuredRowsWidth : 0) + 12, headerWidth + 12);
-            var widthProbe = MeasureLayout(contentWidth, 0, measuredHeader, expanded);
+            var widthProbe = MeasureLayout(bounds, contentWidth, 0, measuredHeader, expanded);
             double availableContentWidth = Math.Max(1, widthProbe.CanvasWidth - 12 - (widthProbe.Position != 0 ? widthProbe.StripWidth : 0));
             // Before the first snapshot the panel reserves the original quota row.
             if (latest == null)
@@ -610,20 +619,23 @@ public partial class IslandWindow : Window
             if (latest != null) panelSize = (contentWidth, contentHeight);
         }
         int previousAnchor = layout.MotionAnchor;
-        layout = MeasureLayout(contentWidth, contentHeight, measuredHeader, expanded, snap ? null : expansionAnchor);
+        layout = MeasureLayout(bounds, contentWidth, contentHeight, measuredHeader, expanded, snap ? null : expansionAnchor);
         // If the panel had to move to fit, hold that edge until it closes.
         if (expanded)
             expansionAnchor = (layout.OpensUp, layout.Target.Y + (layout.OpensUp ? layout.Target.Height : 0));
-        snap |= previousAnchor != layout.MotionAnchor && !lastFrame.Alert.HasAlert && !returningFromAlertPanel && !ShowingAlert;
+        snap |= previousAnchor != layout.MotionAnchor && !lastFrame.Alert.HasAlert && !ShowingAlert;
         MotionRest rest = expanded ? MotionRest.Panel : ShowingAlert ? MotionRest.Alert : ShowsHiddenIsland
             ? hiddenHoverFeedback ? MotionRest.HiddenHover : MotionRest.Hidden : MotionRest.Bar;
-        int motionAnchor = rest == MotionRest.Alert ? 0 : layout.MotionAnchor;
+        int motionAnchor = layout.MotionAnchor;
         bool hidden = rest is MotionRest.Hidden or MotionRest.HiddenHover;
         var target = hidden ? HiddenBounds(layout.Target, hiddenHoverFeedback) : layout.Target;
-        if (ShowingAlert)
+        if (rest == MotionRest.Alert)
         {
-            var screen = screenGeometry?.Invoke().Screen ?? IslandScreen.Read(this, SelectedDisplay.Display).Screen;
-            target = new(screen.X + (screen.Width - TaskAlertView.ShellWidth) / 2, screen.Y, TaskAlertView.ShellWidth, TaskAlertView.ShellHeight);
+            alertWorkArea = bounds.Work;
+            alertPlacement = geometry.PlaceAlert(bounds.Screen, bounds.Work, layout.Attached, layout.Target, layout.AlertEdge,
+                layout.MotionAnchor, motion.AlertWidth, AlertHeight);
+            target = alertPlacement.Frame;
+            motionAnchor = alertPlacement.Anchor;
         }
         if (!layout.Attached) CancelHiddenHover();
         ApplyPresentationLayout();
@@ -639,7 +651,7 @@ public partial class IslandWindow : Window
         if (snap)
         {
             StopRendering(); motion.Dispose();
-            destination = target; destinationRest = rest; destinationBlackHeader = blackHeader;
+            destination = target; destinationRest = rest; destinationBlackHeader = blackHeader; DestinationAnchor = motionAnchor;
             reducedHandleTransition = false;
             motionRevision++; transitionStarted = Clock();
             motion = new NativeMotion(Path.Combine(AppContext.BaseDirectory, "Engine"), destination, rest, blackHeader, motionAnchor);
@@ -649,11 +661,12 @@ public partial class IslandWindow : Window
             return;
         }
         bool reduce = !AnimationsEnabled && (ShowingAlert || lastFrame.Alert.HasAlert || hidden || lastFrame.Hidden > 0 || reducedHandleTransition && !lastFrame.Finished && lastFrame.Header < 1);
-        if (target == destination && destinationRest == rest && destinationBlackHeader == blackHeader
+        if (target == destination && destinationRest == rest && destinationBlackHeader == blackHeader && DestinationAnchor == motionAnchor
             && (!rendering || reducedHandleTransition == reduce)) return;
         reducedHandleTransition = reduce;
         destination = target;
         destinationRest = rest;
+        DestinationAnchor = motionAnchor;
         destinationBlackHeader = blackHeader;
         motionRevision++;
         Expanded.Visibility = Visibility.Visible;
@@ -684,7 +697,8 @@ public partial class IslandWindow : Window
     }
     /// A finished transition trims the canvas grown for the spring. It is
     /// transparent, but a layered window still pushes all of it on every later
-    /// frame of the bar's own motion. Only the right and bottom edges move: a
+    /// frame of the bar's own motion. Ordinary bar and panel transitions trim
+    /// only the right and bottom edges. Moving to a
     /// new origin would show each layered window's previous bitmap at the new
     /// place until WPF draws again, so the shell, its glass and its shoulders
     /// or shadow would jump apart for a frame or two. A kept origin shows the
@@ -692,13 +706,16 @@ public partial class IslandWindow : Window
     private void FitSurface(MotionFrame frame)
     {
         var settled = destination;
-        if (frame.Window.Width > 0 && frame.Window.Height > 0)
+        var drawing = frame.Alert.HasAlert ? frame.Drawing : frame.Window;
+        if (drawing.Width > 0 && drawing.Height > 0)
         {
             var union = Rect.Union(new Rect(settled.X, settled.Y, settled.Width, settled.Height),
-                new Rect(frame.Window.X, frame.Window.Y, frame.Window.Width, frame.Window.Height));
+                new Rect(drawing.X, drawing.Y, drawing.Width, drawing.Height));
             settled = new(union.X, union.Y, union.Width, union.Height);
         }
-        var fitted = FittedSurface(surfaceBounds, settled);
+        // A bottom-corner strip can extend above its shorter alert. Trim the
+        // spring canvas at both ends when the alert lands or finishes folding.
+        var fitted = alertView != null ? settled : FittedSurface(surfaceBounds, settled);
         if (fitted == surfaceBounds) return;
         surfaceBounds = fitted;
         NativeWindowBounds.Apply(this, surfaceBounds);
@@ -776,6 +793,10 @@ public partial class IslandWindow : Window
     }
     private void ApplyMotion(MotionFrame frame)
     {
+        // The spring can overshoot a clamped target or reverse before it lands.
+        // Keep the moving face in the work area through its return to a Free Move bar.
+        if (frame.Alert.HasAlert && (destinationRest == MotionRest.Alert || !layout.Attached))
+            frame = frame with { Bounds = IslandPlacementGeometry.Clamp(alertWorkArea, frame.Bounds) };
         lastFrame = frame;
         if (frame.Finished && !expanded) expansionAnchor = null;
         double started = Clock();
@@ -797,16 +818,19 @@ public partial class IslandWindow : Window
         }
         if (frame.Alert.HasAlert)
         {
-            double shape = frame.Alert.Shape;
+            double shape = frame.Alert.Shape, alertRadius = motion.AlertRadius(frame.Bounds.Height);
             var c = Shell.CornerRadius;
-            Shell.CornerRadius = new(c.TopLeft * (1 - shape), c.TopRight * (1 - shape),
-                c.BottomRight + (30 - c.BottomRight) * shape, c.BottomLeft + (30 - c.BottomLeft) * shape);
+            double Blend(double start, FlatSides adjacent) =>
+                start + (((alertPlacement.Flat & adjacent) == 0 ? alertRadius : 0) - start) * shape;
+            Shell.CornerRadius = new(Blend(c.TopLeft, FlatSides.Top | FlatSides.Left), Blend(c.TopRight, FlatSides.Top | FlatSides.Right),
+                Blend(c.BottomRight, FlatSides.Bottom | FlatSides.Right), Blend(c.BottomLeft, FlatSides.Bottom | FlatSides.Left));
         }
         Shell.Clip = ClipShape(drawing.Width, drawing.Height, Shell.CornerRadius);
         UpdateRim(drawing.Width, drawing.Height, Shell.CornerRadius);
         UpdateDecoration(frame);
         PaintHandle(frame);
         Header.Opacity = Strip.Opacity = frame.Header;
+        Strip.MaxHeight = frame.Alert.HasAlert ? drawing.Height : double.PositiveInfinity;
         Header.Effect = Strip.Effect = frame.Alert.HeaderBlur > 0 ? new System.Windows.Media.Effects.BlurEffect { Radius = frame.Alert.HeaderBlur } : null;
         ApplyAlertFrame(frame);
         Header.Visibility = effective == 0 && (frame.Header > 0 || !ShowsHiddenIsland) ? Visibility.Visible : Visibility.Collapsed;
@@ -873,7 +897,7 @@ public partial class IslandWindow : Window
     {
         if (Interlocked.Exchange(ref queuedSnapshot, value) == null) Dispatcher.InvokeAsync(RenderQueuedSnapshot);
         // A quiet snapshot may replace this one before the panel draws. Keep the notice and its own rows together.
-        if (value.Notices.Count > 0) Dispatcher.InvokeAsync(() => PresentTaskAlerts(value));
+        if (value.Notices.Count > 0 || value.AlertTaskId != null) Dispatcher.InvokeAsync(() => PresentTaskAlerts(value));
     }
     private void RenderQueuedSnapshot()
     {

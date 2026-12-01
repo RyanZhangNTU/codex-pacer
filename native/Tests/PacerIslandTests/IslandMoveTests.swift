@@ -110,9 +110,9 @@ final class IslandMoveTests: XCTestCase {
         }
         time = 1.2
         controller.advanceMotion(to: time)
-        XCTAssertEqual(panel.frame.size, CGSize(width: 372, height: 72))
+        XCTAssertEqual(panel.frame.size, IslandAlertMotion.size(summary: true))
         XCTAssertEqual(panel.frame.maxY, screen.frame.maxY)
-        XCTAssertEqual(model.alert?.items.count, 2)
+        XCTAssertEqual(model.alert?.summary, [.init(kind: .waiting, count: 1)])
         XCTAssertTrue(model.alertHasLanded)
         try XCTUnwrap(model.alertDeadline).perform()
         controller.advanceMotion(to: 2)

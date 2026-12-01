@@ -6,12 +6,13 @@ import Foundation
 /// draws once. Retracting overlaps the outgoing and incoming content, so the
 /// shell is never shown empty.
 package struct IslandAlertMotion {
-    package static func size(camera: Bool, summary: Bool = false) -> CGSize {
-        camera ? CGSize(width: 580, height: summary ? 112 : 86) : CGSize(width: 372, height: 72)
+    /// One layout on every screen; the summary line adds a row below.
+    package static func size(summary: Bool = false) -> CGSize {
+        CGSize(width: 580, height: summary ? 112 : 86)
     }
 
-    package static func cameraRadius(height: CGFloat) -> CGFloat {
-        let base = size(camera: true).height, extended = size(camera: true, summary: true).height
+    package static func radius(height: CGFloat) -> CGFloat {
+        let base = size().height, extended = size(summary: true).height
         return 26 + 2 * unit((height - base) / (extended - base))
     }
 
@@ -67,14 +68,20 @@ package struct IslandAlertMotion {
     let target: IslandTransition.Sample
     let rest: IslandMotion.Rest
     let reduceMotion: Bool
+    /// The point that stays put: the top centre at the notch, or the edge or
+    /// corner an in-place alert grows from.
+    let anchor: IslandGeometry.Anchor
     private let continuingFace: Face?
 
-    init(from: IslandTransition.Sample, target: IslandTransition.Sample, rest: IslandMotion.Rest, camera: Bool, reduceMotion: Bool) {
+    init(from: IslandTransition.Sample, target: IslandTransition.Sample, rest: IslandMotion.Rest,
+         anchor: IslandGeometry.Anchor = .topCenter, reduceMotion: Bool) {
         self.from = from
         self.target = target
         self.rest = rest
+        self.anchor = anchor
         self.reduceMotion = reduceMotion
-        continuingFace = camera && rest == .alert ? from.alert : nil
+        // A replacement or a summary resize continues the face already shown.
+        continuingFace = rest == .alert ? from.alert : nil
     }
 
     /// Height is softer than width, so the shell drops in as it widens and
@@ -86,9 +93,9 @@ package struct IslandAlertMotion {
         let velocity = from.geometry.velocity
         let width = Self.width.value(t, from.frame.width, target.frame.width, velocity.width)
         let height = Self.height.value(t, from.frame.height, target.frame.height, velocity.height)
-        let x = Self.width.value(t, from.frame.midX, target.frame.midX, 0)
-        let y = Self.width.value(t, from.frame.maxY, target.frame.maxY, 0)
-        return topFrame(x: x, y: y, size: CGSize(width: max(1, width), height: max(1, height)))
+        let start = anchor.point(in: from.frame), end = anchor.point(in: target.frame)
+        let point = CGPoint(x: Self.width.value(t, start.x, end.x, 0), y: Self.width.value(t, start.y, end.y, 0))
+        return anchor.frame(at: point, size: CGSize(width: max(1, width), height: max(1, height)))
     }
 
     func sample(elapsed t: Double, shell: IslandMotion, at time: Double) -> IslandTransition.Sample {
@@ -191,6 +198,3 @@ private func ramp(_ t: Double, _ start: Double, _ duration: Double) -> Double {
     return p * p * (3 - 2 * p)
 }
 private func mix(_ a: Double, _ b: Double, _ p: Double) -> Double { a + (b - a) * p }
-private func topFrame(x: Double, y: Double, size: CGSize) -> CGRect {
-    CGRect(x: x - size.width / 2, y: y - size.height, width: size.width, height: size.height)
-}

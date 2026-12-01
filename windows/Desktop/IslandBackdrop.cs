@@ -51,9 +51,11 @@ public partial class IslandWindow
     }
     private void RefreshSurface()
     {
-        var fill = appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window) : GlassVisible ? SurfaceInput : MaterialFill();
+        bool glass = GlassVisible && alertView?.Alert.Layout != "wings";
+        var fill = appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window)
+            : alertView?.Alert.Layout == "wings" ? SurfaceBlack : GlassVisible ? SurfaceInput : MaterialFill();
         double surface = lastFrame.Alert.HasAlert ? lastFrame.Alert.SurfaceOpacity : 1;
-        if ((lastFrame.HandleOpacity > 0 || surface < 1) && !GlassVisible)
+        if ((lastFrame.HandleOpacity > 0 || surface < 1) && !glass)
         {
             fill = fill.Clone();
             fill.Opacity = (1 - lastFrame.HandleOpacity) * surface; fill.Freeze();

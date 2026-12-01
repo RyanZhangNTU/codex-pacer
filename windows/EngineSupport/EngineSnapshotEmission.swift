@@ -22,6 +22,7 @@ struct EngineSnapshotEmission {
 
     private static func comparable(_ bytes: Data) throws -> [String: Any]? {
         guard var content = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return nil }
+        content.removeValue(forKey: "alertPalette") // Static colors accompany the first snapshot.
         content.removeValue(forKey: "sequence"); content.removeValue(forKey: "capturedAt")
         if var compact = content["compactContext"] as? [String: Any] {
             compact.removeValue(forKey: "now"); content["compactContext"] = compact

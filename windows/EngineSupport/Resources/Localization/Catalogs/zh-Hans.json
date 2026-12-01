@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "ea9231d35c0f2253a8566e98ed9b5d481dab07e8eac5f9b717e44d8a4675af7b",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "6d20d208fea8151b0461a32994f9df56ff3ec2bd36b4aa56c7ed9750380e3dc6",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -953,10 +953,6 @@
     "island.collapse": "\u6536\u8d77\u7075\u52a8\u5c9b",
     "island.expand": "\u5c55\u5f00\u7075\u52a8\u5c9b",
     "island_alert.completed": "\u5b8c\u6210",
-    "island_alert.count.completed": "%ld \u4e2a\u4efb\u52a1\u5df2\u5b8c\u6210",
-    "island_alert.count.interrupted": "%ld \u4e2a\u4efb\u52a1\u5df2\u4e2d\u65ad",
-    "island_alert.count.mixed": "%ld \u4e2a\u4efb\u52a1\u6709\u66f4\u65b0",
-    "island_alert.count.waiting": "%ld \u4e2a\u4efb\u52a1\u7b49\u4f60\u5904\u7406",
     "island_alert.duration": "\u7528\u65f6 %@",
     "island_alert.interrupted": "\u5df2\u4e2d\u65ad",
     "island_alert.summary.also": "\u53e6\u6709",
@@ -969,7 +965,6 @@
     "island_alert.time.minutes": "%ld \u5206",
     "island_alert.time.minutes_seconds": "%ld \u5206 %ld \u79d2",
     "island_alert.time.seconds": "%ld \u79d2",
-    "island_alert.waiting": "\u5f85\u5904\u7406",
     "language.label": "\u754c\u9762\u8bed\u8a00",
     "language.missing_helper": "\u91cd\u542f\u7ec4\u4ef6\u7f3a\u5931\u3002",
     "language.restart_failed": "\u65e0\u6cd5\u81ea\u52a8\u91cd\u542f Codex Pacer\uff0c\u8bf7\u9000\u51fa\u540e\u91cd\u65b0\u6253\u5f00\u3002\n%1$@",

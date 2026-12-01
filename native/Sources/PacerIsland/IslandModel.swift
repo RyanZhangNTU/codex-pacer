@@ -1479,7 +1479,7 @@ final class IslandModel: ObservableObject {
         if moving { cancelHover() } else {
             moveEndedAt = Date()
             if let alert {
-                onAlertAnnouncement?(alert.announcement(camera: screenNotchSize.height > 0))
+                onAlertAnnouncement?(alert.announcement)
                 if islandPointerInside { trackAlertPointer(true) }
             }
         }

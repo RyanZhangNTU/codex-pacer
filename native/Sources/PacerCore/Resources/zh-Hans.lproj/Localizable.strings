@@ -1937,12 +1937,7 @@
 
 "island_alert.completed" = "完成";
 "island_alert.interrupted" = "已中断";
-"island_alert.waiting" = "待处理";
 "island_alert.duration" = "用时 %@";
-"island_alert.count.completed" = "%ld 个任务已完成";
-"island_alert.count.interrupted" = "%ld 个任务已中断";
-"island_alert.count.waiting" = "%ld 个任务等你处理";
-"island_alert.count.mixed" = "%ld 个任务有更新";
 "island_alert.time.seconds" = "%ld 秒";
 "island_alert.time.minutes" = "%ld 分";
 "island_alert.time.minutes_seconds" = "%ld 分 %ld 秒";

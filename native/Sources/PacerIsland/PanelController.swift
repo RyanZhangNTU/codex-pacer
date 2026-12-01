@@ -24,7 +24,6 @@ final class PanelController: NSObject {
     private var motion: IslandTransition?
     private var motionRevision = 0
     private var displayKey: String?
-    private var showingAlertTask = false
     /// The point the current frame keeps fixed; set before each frame is applied.
     private var anchor = IslandGeometry.Anchor.topCenter
     /// The collapsed bar's two shapes from the last layout, for Free Move.
@@ -197,11 +196,7 @@ final class PanelController: NSObject {
         _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
-        // A panel opened by dwelling grows under the pointer, even when the
-        // saved bar is docked elsewhere. Closing restores that saved position.
-        let followsAlertTask = showingAlertTask
-        showingAlertTask = model.expanded && model.alertTaskID != nil
-        let mode: IslandDisplayMode = demoNotch || showingAlertTask ? .notch : model.displayMode
+        let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
             size: CompactBarSize.load(from: model.defaults))
         if model.isAttached != layout.attached { model.isAttached = layout.attached }
@@ -222,6 +217,7 @@ final class PanelController: NSObject {
         let sidePanelWidth = IslandWidth.sidePanel(contentWidth: model.measuredContentWidth)
         let anchor: IslandGeometry.Anchor, dock: IslandPosition?, opensUp: Bool, edge: IslandPlacement.Edge?
         let islandFrame: (Bool) -> CGRect
+        let alertOrigin: (CGRect) -> IslandAlertPlacement.Origin
         if !layout.attached, let placement = IslandPlacement.load(from: model.defaults) {
             // Free Move: the dragged place, opening toward the room it has.
             let vertical = placement.vertical, visible = screen.visibleFrame, content = model.panelContentHeight
@@ -236,6 +232,7 @@ final class PanelController: NSObject {
             dock = vertical ? .corner(side: placement.edge == .left ? .left : .right, bottom: open.opensUp) : nil
             opensUp = !vertical && open.opensUp
             edge = placement.edge == .free ? nil : placement.edge
+            alertOrigin = { .island($0, edge: placement.edge, anchor: open.anchor) }
             islandFrame = { arranged($0).frame }
         } else {
             // The notch, or a saved position from before Free Move.
@@ -243,6 +240,10 @@ final class PanelController: NSObject {
             let side = position.side == nil ? nil : position
             anchor = position.anchor; dock = side; opensUp = false
             edge = position.side.map { $0 == .left ? .left : .right }
+            alertOrigin = { bar in
+                layout.attached ? .topCenter(notch: camera.isEmpty ? nil : camera)
+                    : .island(bar, edge: edge ?? .top, anchor: position.anchor)
+            }
             islandFrame = { expanded in
                 if let side {
                     return IslandGeometry.sideFrame(visible: screen.visibleFrame, position: side, stripHeight: self.model.stripHeight,
@@ -260,14 +261,13 @@ final class PanelController: NSObject {
         let bar = islandFrame(false), expandedFrame = islandFrame(true)
         let rest: IslandMotion.Rest = model.alert != nil ? .alert : model.showsHiddenIsland ? (model.hiddenHoverFeedback ? .hiddenHover : .hidden)
             : (model.expanded ? .panel : .bar)
-        let isCamera = screenNotchSize.height > 0
+        let alertPlacement = IslandAlertPlacement.place(alertOrigin(bar),
+            size: IslandAlertMotion.size(summary: model.alert?.summary.isEmpty == false),
+            screen: screen.frame, visible: screen.visibleFrame)
         let frame: CGRect
         switch rest {
         case .hidden, .hiddenHover: frame = HiddenIsland.frame(bar: bar, camera: camera, feedback: rest == .hiddenHover)
-        case .alert:
-            let size = IslandAlertMotion.size(camera: isCamera, summary: model.alert?.summary.isEmpty == false)
-            let center = camera.isEmpty ? screen.frame.midX : camera.midX
-            frame = CGRect(x: center - size.width / 2, y: screen.frame.maxY - size.height, width: size.width, height: size.height)
+        case .alert: frame = alertPlacement.frame
         case .bar: frame = bar
         case .panel: frame = expandedFrame
         }
@@ -278,7 +278,8 @@ final class PanelController: NSObject {
         }
         let cameraCenter = camera.isEmpty ? screen.frame.midX : camera.midX
         if presentation.alertCameraCenter != cameraCenter { presentation.alertCameraCenter = cameraCenter }
-        let material = rest == .alert ? model.appearance.alertMaterial(camera: isCamera) : model.appearance
+        if rest == .alert, presentation.alertPlacement != alertPlacement { presentation.alertPlacement = alertPlacement }
+        let material = rest == .alert ? model.appearance.alertMaterial(camera: alertPlacement.atNotch) : model.appearance
         let appearance = rest.isHidden ? nil : NSAppearance(named: material.isLight ? .aqua : .darkAqua)
         if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
         if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }
@@ -286,24 +287,26 @@ final class PanelController: NSObject {
         let current = presentation.sample
         // At a hardware notch the collapsed bar is black whatever the material;
         // attached to a screen without one, it keeps its material.
-        let hasBlackHeader = rest == .alert ? screenNotchSize.height > 0 : layout.atHardwareNotch
+        let hasBlackHeader = rest == .alert ? alertPlacement.atNotch : layout.atHardwareNotch
         // Only a free capsule casts a shadow; an island against an edge flares into it.
         let floating = rest != .alert && !layout.attached && dock == nil && edge == nil
         if panel.hasShadow != floating { panel.hasShadow = floating }
         let target = IslandTransition.Sample.resting(at: frame, rest: rest, hasBlackHeader: hasBlackHeader)
-        let from = anchor.point(in: current.frame), to = anchor.point(in: frame)
+        // An alert grows from and folds back to its own anchor.
+        let moving = rest == .alert ? alertPlacement.anchor : anchor
+        let from = moving.point(in: current.frame), to = moving.point(in: frame)
         // A tall panel that slides inward to fit moves its anchor between the
         // bar and the open panel; that still springs like any open or close.
         let resting = [bar, expandedFrame].map { anchor.point(in: $0).y }
         let onTrack = { (y: CGFloat) in y >= resting.min()! - 1 && y <= resting.max()! + 1 }
-        let sameAnchor = anchor == self.anchor && abs(from.x - to.x) < 1
+        let sameAnchor = moving == self.anchor && abs(from.x - to.x) < 1
             && (abs(from.y - to.y) < 1 || (onTrack(from.y) && onTrack(to.y)))
         // A camera housing can be off center. Its anchor travels with the spring
         // on this display, just as the shell dimensions do.
-        let followsHandle = displayKey == key && anchor == self.anchor && (rest.isHidden || current.geometry.hidden > 0)
-        let followsAlert = displayKey == key && (rest == .alert || current.alert != nil || followsAlertTask)
+        let followsHandle = displayKey == key && moving == self.anchor && (rest.isHidden || current.geometry.hidden > 0)
+        let followsAlert = displayKey == key && (rest == .alert || current.alert != nil)
         displayKey = key
-        self.anchor = anchor
+        self.anchor = moving
         if animated && (sameAnchor || followsHandle || followsAlert) && !model.islandMoving {
             let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             // Quota/settings updates must not restart an unchanged destination.
@@ -315,7 +318,7 @@ final class PanelController: NSObject {
                 stopMotion(); return
             }
             motion = IslandTransition(from: current, to: frame, rest: rest,
-                                      hasBlackHeader: hasBlackHeader, anchor: anchor, start: mediaTime(), reduceMotion: reduceMotion)
+                                      hasBlackHeader: hasBlackHeader, anchor: moving, start: mediaTime(), reduceMotion: reduceMotion)
             motionRevision += 1
             if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
                 let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
@@ -376,8 +379,7 @@ final class PanelController: NSObject {
         }
         let depth = alertDepth ?? IslandAlertDepthPanel(above: panel)
         alertDepth = depth
-        let camera = model.screenNotchSize.height > 0
-        let material = model.appearance.alertMaterial(camera: camera)
+        let material = model.appearance.alertMaterial(camera: presentation.alertPlacement?.atNotch == true)
         depth.collectionBehavior = panel.collectionBehavior.union(.ignoresCycle)
         let surface = IslandSurface(model: model, presentation: presentation)
         depth.show(shell: frame, shape: surface.shape, depth: face.depth, glow: face.glow,
