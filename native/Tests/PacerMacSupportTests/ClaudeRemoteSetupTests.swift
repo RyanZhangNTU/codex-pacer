@@ -274,6 +274,10 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         marker = home/'sourced'
         snapshot.write_text('touch '+str(marker)+'\nexport PATH="'+':'.join(map(str, bad+[shell.parent]))+':$PATH"\n')
         assert find() == [str(shell), str(login)] and not marker.exists()
+        cwd = os.getcwd()
+        with unittest.mock.patch.object(os, 'supports_fd', os.supports_fd - {os.scandir}):
+            assert find() == [str(shell), str(login)] and not marker.exists()
+        assert os.getcwd() == cwd
         literal = 'export PATH="'+str(shell.parent)+'"'
         older = folder/'snapshot-old.sh'; older.write_text(literal+'\n'); os.utime(older, (1,1))
         for invalid in (literal+'; touch '+str(marker), 'echo '+literal, "export PATH='"+str(shell.parent),
@@ -306,10 +310,11 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         os.environ.update(HOME=str(root),PATH=':'.join(bins+['/usr/bin','/bin']),CODEX_BIN=str(root/'codex'),CODEX_HOME=str(root/'env-home'))
         command=sys.argv[-1]
         assert 'PRIVATE' not in command
-        if (root/'old-python').exists():
-            import base64,shlex
+        version=root/'python-version'
+        if version.exists():
+            import shlex
             args=shlex.split(command);sys.argv=['installer',args[-1]]
-            sys.version_info=(3,8,0)
+            sys.version_info=tuple(map(int,version.read_text().split('.')))
             exec(args[3])
         else:os.execl('/bin/sh','sh','-c',command)
         """)
@@ -343,10 +348,17 @@ final class ClaudeRemoteSetupTests: XCTestCase {
             result = try await apply(false); XCTAssertEqual(result, expected)
         }
         try Data("0".utf8).write(to: code)
-        let old = fixture.root.appendingPathComponent("old-python")
-        try Data().write(to: old)
-        result = try await apply(false); XCTAssertEqual(result, .pythonTooOld)
-        try FileManager.default.removeItem(at: old)
+        let version = fixture.root.appendingPathComponent("python-version")
+        try Data("3.5.10".utf8).write(to: version)
+        do {
+            _ = try await apply(false)
+            XCTFail("The installer requires Python 3.6 or later")
+        } catch {
+            XCTAssertEqual(error as? ClaudeRemoteSetup.Failure, .setupFailed)
+        }
+        try Data("3.6.8".utf8).write(to: version)
+        result = try await apply(false); XCTAssertEqual(result, .ready)
+        try FileManager.default.removeItem(at: version)
         result = try await apply(false); XCTAssertEqual(result, .ready)
         XCTAssertEqual(try read(config)["codexHome"] as? String, fixture.root.appendingPathComponent("env-home").path)
         settings.trigger = .command
@@ -444,6 +456,11 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         session='owner';name='20261201-120000-task-123';rid=run_identifier(session,name)
         root=home/'.claude/pacer/codex/runs';folder=root/session/name;meta=folder/'meta.json';stop=folder/'stop'
         row=json.loads(meta.read_text());row.update(status='running',runner={'pid':os.getpid()});meta.write_text(json.dumps(row))
+        cwd=os.getcwd()
+        with unittest.mock.patch.object(os,'supports_fd',os.supports_fd-{os.scandir}):
+            assert deliver(session,rid) and stop.read_bytes()==b'pacer'
+        assert os.getcwd()==cwd
+        stop.unlink()
         def refused(s=session, key=rid):
             try: return not deliver(s,key)
             except (OSError, ValueError): return True

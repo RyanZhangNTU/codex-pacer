@@ -11,6 +11,77 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
     private let success = #"{"hooksConfigured":true,"telemetryConfigured":true,"statusLineConfigured":true,"telemetryConflict":false,"telemetryConflictReason":"none"}"#
     private var target: RemoteActivityTarget { RemoteActivityTarget(id: "fixture-host", name: "Fixture", alias: "fixture-host", home: "/private-codex-home") }
 
+    func testDelegationPythonResourcesStayCompatibleWithPython36() throws {
+        #if os(Windows)
+        throw XCTSkip("This compatibility check uses the Mac's /usr/bin/python3.")
+        #else
+        let names = ["claude_codex_runner", "claude_remote_setup", "claude_delegation_activity",
+                     "claude_delegation_ledger", "claude_delegation_stop"]
+        let paths = try names.map { try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: $0, withExtension: "py")).path }
+        let checks = #"""
+        import ast, sys
+        from pathlib import Path
+
+        attributes = {'removeprefix', 'removesuffix', 'is_relative_to', 'isascii', 'fromisoformat',
+                      'time_ns', 'nullcontext', 'cached_property', 'waitstatus_to_exitcode'}
+        keywords = {'missing_ok', 'capture_output'}
+        subprocess_keywords = {'text', 'user', 'group', 'extra_groups', 'umask', 'pipesize', 'process_group'}
+        errors = []
+        for arg in sys.argv[1:]:
+            path = Path(arg)
+            nodes = list(ast.walk(ast.parse(path.read_text(encoding='utf-8'), filename=path.name, feature_version=(3, 6))))
+            subprocess_names, shlex_names, subprocess_functions, guarded = {'subprocess'}, {'shlex'}, set(), set()
+            for node in nodes:
+                if isinstance(node, ast.Import):
+                    subprocess_names.update(alias.asname or alias.name for alias in node.names if alias.name == 'subprocess')
+                    shlex_names.update(alias.asname or alias.name for alias in node.names if alias.name == 'shlex')
+                elif isinstance(node, ast.ImportFrom) and node.module == 'subprocess':
+                    subprocess_functions.update(alias.asname or alias.name for alias in node.names)
+                elif isinstance(node, ast.If) and isinstance(node.test, ast.Call):
+                    test = node.test
+                    if (isinstance(test.func, ast.Name) and test.func.id == 'hasattr' and len(test.args) == 2
+                            and isinstance(test.args[1], ast.Constant) and test.args[1].value == 'reconfigure'):
+                        receiver = ast.dump(test.args[0])
+                        guarded.update(child for stmt in node.body for child in ast.walk(stmt)
+                                       if isinstance(child, ast.Attribute) and ast.dump(child.value) == receiver)
+
+            for node in nodes:
+                blocked = set()
+                if isinstance(node, ast.Attribute):
+                    if (node.attr in attributes or (node.attr == 'reconfigure' and node not in guarded)
+                            or (node.attr == 'join' and isinstance(node.value, ast.Name) and node.value.id in shlex_names)):
+                        blocked.add(node.attr)
+                elif isinstance(node, ast.ImportFrom):
+                    banned = attributes | ({'join'} if node.module == 'shlex' else set())
+                    if node.module == '__future__':
+                        banned.add('annotations')
+                    blocked.update(alias.name for alias in node.names if alias.name in banned)
+                elif isinstance(node, ast.Call):
+                    func = node.func
+                    args = {keyword.arg for keyword in node.keywords}
+                    blocked.update(args & keywords)
+                    if ((isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in subprocess_names)
+                            or (isinstance(func, ast.Name) and func.id in subprocess_functions)):
+                        blocked.update(args & subprocess_keywords)
+                # Python 3.9's feature_version check can still accept these constructs.
+                elif isinstance(node, ast.NamedExpr):
+                    blocked.add('assignment expression')
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)) and node.args.posonlyargs:
+                    blocked.add('positional-only parameters')
+                if blocked:
+                    errors.append('{}:{}: {}'.format(path.name, node.lineno, ', '.join(sorted(blocked))))
+        if errors:
+            sys.exit('APIs unavailable on Python 3.6:\n' + '\n'.join(errors))
+        """#
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        process.arguments = ["-S", "-c", checks] + paths
+        process.standardOutput = output; process.standardError = output
+        try process.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+        #endif
+    }
+
     func testAutomaticSetupRunsOncePerDigestForConnectedHostsAndBacksOffFailures() throws {
         let suite = testDefaultsName("pacer-claude-auto")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite)); defer { removeTestDefaults(suite) }

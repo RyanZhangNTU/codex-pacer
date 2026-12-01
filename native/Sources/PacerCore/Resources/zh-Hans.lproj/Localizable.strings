@@ -610,7 +610,6 @@
 "connections.host.setup_failed" = "配置失败";
 "connections.host.codex_missing" = "在这台主机上安装 Codex，Claude 才能在这里调用它。";
 "connections.host.codex_signed_out" = "在这台主机上登录 Codex，Claude 才能在这里调用它。";
-"connections.host.python_update" = "在这台主机上更新 Python，Claude 才能在这里调用 Codex。";
 "connections.host.plugin_conflict" = "请解决这台主机上 Claude 的 Pacer 插件冲突。";
 "connections.host.codex_check" = "请确认 Codex 能在这台主机上运行，然后重试。";
 "welcome.window_title" = "欢迎使用 Codex Pacer";

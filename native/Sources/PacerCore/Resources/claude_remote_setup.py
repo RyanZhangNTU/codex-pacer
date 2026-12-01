@@ -6,6 +6,7 @@ an allowlisted error code. Automatic runs require an existing Claude home and
 write nothing when the installation is already current.
 """
 import base64
+import contextlib
 import itertools
 import json
 import os
@@ -494,7 +495,16 @@ def snapshot_path(home):
         try:
             if os.fstat(directory).st_uid != os.getuid(): return []
             newest = None
-            with os.scandir(directory) as entries:
+            with contextlib.ExitStack() as stack:
+                scan = directory
+                if os.scandir not in os.supports_fd:
+                    # Python 3.6 scans by path. Use the verified directory as cwd during the scan.
+                    cwd = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+                    stack.callback(os.close, cwd)
+                    os.fchdir(directory)
+                    stack.callback(os.fchdir, cwd)
+                    scan = '.'
+                entries = stack.enter_context(os.scandir(scan))
                 for entry in entries:
                     if not (entry.name.startswith('snapshot-') and entry.name.endswith('.sh')): continue
                     try:
@@ -596,8 +606,6 @@ def delegation_files(request, home):
         return 'off', None
     if not isinstance(request, dict) or not isinstance(request.get('settings'), dict):
         raise Failure('invalidPayload')
-    if sys.version_info < (3, 9):
-        return 'pythonTooOld', None
     settings = dict(request['settings'])
     for key in ('command', 'codex', 'quotaFloor'):
         settings.pop(key, None)

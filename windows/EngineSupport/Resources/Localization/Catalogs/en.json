@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "8a9ea31e6cab689908bf2e91b30db813cfd2f89762ae6ea610fe6184adf6d9ed",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f4e62b2d427fc6fad03a2dec0b084845307a5d34765caebb411f3af13f817c85",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -452,7 +452,6 @@
     "connections.host.monitor": "Monitor %@",
     "connections.host.not_monitored": "Not monitored",
     "connections.host.plugin_conflict": "Resolve the Pacer plugin conflict in Claude on this host.",
-    "connections.host.python_update": "Update Python on this host so Claude can use Codex.",
     "connections.host.queued": "waiting for a slot",
     "connections.host.retrying": "retrying",
     "connections.host.setup_failed": "setup failed",

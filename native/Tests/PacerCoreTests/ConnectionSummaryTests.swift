@@ -78,7 +78,7 @@ final class ConnectionSummaryTests: XCTestCase {
                 failed: failed ? ["fixture"] : [], delegation: [id: blocker])
             return try XCTUnwrap(hosts.first)
         }
-        for blocker in [ClaudeRemoteSetup.DelegationStatus.codexMissing, .signedOut, .probeFailed, .pythonTooOld, .pluginConflict] {
+        for blocker in [ClaudeRemoteSetup.DelegationStatus.codexMissing, .signedOut, .probeFailed, .pluginConflict] {
             let row = try host(blocker)
             XCTAssertEqual(row.modules.first?.state, .connected); XCTAssertEqual(row.modules.first?.sessions, 2)
             XCTAssertEqual(row.delegationProblem, L10n.text(try XCTUnwrap(blocker.problemKey)))

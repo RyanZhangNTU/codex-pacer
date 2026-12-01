@@ -76,7 +76,15 @@ def deliver(session, identifier):
             folder = stack.enter_context(directory(part, folder, ancestor=index < len(home.parts)-1))
         for part in ('.claude', 'pacer', 'codex', 'runs', session):
             folder = stack.enter_context(directory(part, folder))
-        with os.scandir(folder) as entries:
+        scan = folder
+        if os.scandir not in os.supports_fd:
+            # Python 3.6 scans by path. Keep it anchored to the open directory.
+            cwd = os.open('.', os.O_RDONLY | os.O_DIRECTORY)
+            stack.callback(os.close, cwd)
+            os.fchdir(folder)
+            stack.callback(os.fchdir, cwd)
+            scan = '.'
+        with os.scandir(scan) as entries:
             for entry in itertools.islice(entries, 256):
                 match = RUN_NAME.fullmatch(entry.name)
                 if match and run_identifier(session, entry.name) == identifier:

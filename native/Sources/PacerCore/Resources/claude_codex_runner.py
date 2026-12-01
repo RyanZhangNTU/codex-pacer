@@ -21,12 +21,12 @@ cleanup sweep other sessions. A Stop with no background work in any Claude
 session also starts a detached sweep when other sessions or queued deletions
 remain, at most once every ten minutes.
 
-Pacer rewrites this file with each release. Python 3.9 or later, standard
+Pacer rewrites this file with each release. Python 3.6 or later, standard
 library only.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import signal
-import json, os, re, shutil, subprocess, sys, threading, time
+import io, json, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(os.path.abspath(__file__)).parent
@@ -712,7 +712,8 @@ def save(meta):
         except PermissionError as error:
             # A Windows reader can hold the old file open without sharing delete access.
             if getattr(error, 'winerror', None) not in (5, 32, 33) or time.monotonic() >= deadline:
-                temporary.unlink(missing_ok=True)
+                with suppress(FileNotFoundError):
+                    temporary.unlink()
                 raise
             time.sleep(0.025)
 
@@ -903,7 +904,8 @@ def clean_session(session, codex, why, stopped_at=None):
         if cleanup_in_progress(lock):
             return 0, 0
         try:
-            lock.unlink(missing_ok=True)
+            with suppress(FileNotFoundError):
+                lock.unlink()
             with lock.open('x', encoding='ascii') as owner:
                 owner.write(str(os.getpid()))
         except OSError:
@@ -1539,9 +1541,15 @@ def run_job(o):
 
 
 def main():
-    for stream in (sys.stdout, sys.stderr):
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name)
         try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
+            if hasattr(stream, 'reconfigure'):
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            elif sys.version_info < (3, 7) and isinstance(stream, io.TextIOWrapper):
+                line_buffering = stream.line_buffering
+                setattr(sys, name, io.TextIOWrapper(stream.detach(), encoding='utf-8', errors='replace',
+                                                   line_buffering=line_buffering))
         except (AttributeError, ValueError):
             pass
     settings = config()

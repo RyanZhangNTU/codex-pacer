@@ -448,7 +448,6 @@
     "connections.host.monitor": "Monitor %@",
     "connections.host.not_monitored": "Not monitored",
     "connections.host.plugin_conflict": "Resolve the Pacer plugin conflict in Claude on this host.",
-    "connections.host.python_update": "Update Python on this host so Claude can use Codex.",
     "connections.host.queued": "waiting for a slot",
     "connections.host.retrying": "retrying",
     "connections.host.setup_failed": "setup failed",

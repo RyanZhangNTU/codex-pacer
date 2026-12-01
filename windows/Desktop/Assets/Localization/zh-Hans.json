@@ -448,7 +448,6 @@
     "connections.host.monitor": "监测 %@",
     "connections.host.not_monitored": "未监测",
     "connections.host.plugin_conflict": "请解决这台主机上 Claude 的 Pacer 插件冲突。",
-    "connections.host.python_update": "在这台主机上更新 Python，Claude 才能在这里调用 Codex。",
     "connections.host.queued": "等待监测名额",
     "connections.host.retrying": "重试中",
     "connections.host.setup_failed": "配置失败",
