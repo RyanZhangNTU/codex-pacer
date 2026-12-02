@@ -92,14 +92,27 @@ internal static class GuidePageChecks
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-2-" + language + (dark ? "-dark" : "-light") + ".png"));
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
             var client = (Grid)window.ClientContent;
-            Check(!client.Children.OfType<DecorativeImage>().Any(), "Reduced motion switches directly to the placement page");
+            Check(!client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1, "Reduced motion switches directly to the placement page");
             guideAppearance.Set(guideAppearance.Current with { Animations = true }); await Pump();
             Find<Button>(window, "welcome.back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(client.Children.OfType<DecorativeImage>().Single() is { IsHitTestVisible: false, HasAnimatedProperties: true },
-                "A page cross-fade keeps only a noninteractive picture of the outgoing page");
+            var picture = client.Children.OfType<DecorativeImage>().Single();
+            var dpi = VisualTreeHelper.GetDpi(highlights);
+            Check(picture is { IsHitTestVisible: false, HasAnimatedProperties: true } && Grid.GetRow(picture) == Grid.GetRow(highlights)
+                && Grid.GetRowSpan(picture) == 1 && picture.Source is BitmapSource bitmap
+                && bitmap.PixelWidth == Math.Ceiling(highlights.ActualWidth * dpi.DpiScaleX) && bitmap.PixelHeight == Math.Ceiling(highlights.ActualHeight * dpi.DpiScaleY)
+                && highlights.Opacity == 0, "The noninteractive snapshot covers only the scroller while the new page waits at zero opacity");
             Check(!body.CarouselRunning, "A manual pick survives leaving and reopening the task page");
+            Find<Button>(window, "welcome.next").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var replacement = client.Children.OfType<DecorativeImage>().Single();
+            Check(replacement != picture && highlights.Opacity == 0, "A second switch replaces the outgoing picture and starts the new page transparent");
+            await Until(() =>
+            {
+                Check(!client.Children.Contains(replacement) || replacement.Opacity == 0 || highlights.Opacity == 0, "The two pages never fade through each other");
+                return !client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1;
+            });
+            Find<Button>(window, "welcome.back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
-            Check(!client.Children.OfType<DecorativeImage>().Any(), "Turning motion off removes the outgoing picture immediately");
+            Check(!client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1, "Turning motion off immediately removes the picture and reveals the page");
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
             // Both cards stay disabled until the save finishes, which can outlast the preference change on a slow runner.
             var notch = Find<RadioButton>(window, "welcome.mode.notch"); var free = Find<RadioButton>(window, "welcome.mode.free");
@@ -125,8 +138,12 @@ internal static class GuidePageChecks
             var more = Find<Expander>(window, "welcome.modules.more");
             Check(!more.IsExpanded && more.Style == window.FindResource("SettingsDisclosure")
                 && (string)more.Header == ui.Text("welcome.modules.more").Replace("%ld", "1", StringComparison.Ordinal), "Services not found here fold under a styled disclosure");
-            more.IsExpanded = true; await Pump();
+            guideAppearance.Set(guideAppearance.Current with { Animations = true }); await Pump();
+            more.IsExpanded = true;
+            Check(client.Children.OfType<DecorativeImage>().Count() == 1 && highlights.Opacity == 0, "Opening the services disclosure uses the page transition");
+            await Until(() => !client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1);
             Check(Equals(more.Header, ui.Text("welcome.modules.less")) && Has(window, "welcome.module.workbuddy-ai"), "Opening the fold shows the services not found here");
+            guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
             more.IsExpanded = false; await Pump();
             foreach (string provider in new[] { "codex", "claude", "deepseek" })
             {

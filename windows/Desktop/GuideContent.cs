@@ -233,6 +233,7 @@ internal sealed partial class GuideContent : StackPanel
         Width = step switch { 0 or 1 => 640, 4 => 600, _ => double.NaN };
         var title = Text(ui.Text(WelcomePages[step]), 26, true);
         title.FontWeight = FontWeights.Bold;
+        title.Margin = new Thickness(0, 0, 0, 7);
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         var heading = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, step == 0 ? 26 : 34, 0, step == 0 ? 14 : 18) };

@@ -48,18 +48,31 @@ internal static class GuideArt
         };
     }
 
-    /// Blue to violet with a warm glow, as on the Mac Appearance wallpaper.
-    internal static Brush Wallpaper()
+    internal static Brush Wallpaper(double width, double height)
     {
         var group = new DrawingGroup();
-        var bounds = new RectangleGeometry(new Rect(0, 0, 1, 1));
+        var bounds = new RectangleGeometry(new Rect(0, 0, width, height));
+        double half = (width + height) / 4;
         group.Children.Add(new GeometryDrawing(new LinearGradientBrush(new GradientStopCollection
         {
-            new(Color.FromRgb(104, 132, 196), 0), new(Color.FromRgb(118, 112, 160), 0.48), new(Color.FromRgb(188, 150, 150), 1)
-        }, new Point(0, 0.3), new Point(1, 0.7)), null, bounds));
-        group.Children.Add(new GeometryDrawing(new RadialGradientBrush(Color.FromArgb(170, 240, 206, 150), Color.FromArgb(0, 240, 206, 150))
-        { Center = new Point(0.74, 0.62), GradientOrigin = new Point(0.74, 0.62), RadiusX = 0.42, RadiusY = 0.7 }, null, bounds));
+            new(Color.FromRgb(0x3D, 0x4D, 0x78), 0), new(Color.FromRgb(0x73, 0x5F, 0x8F), 0.52), new(Color.FromRgb(0xDB, 0x94, 0x78), 1)
+        }, new Point(width / 2 - half, height / 2 - half), new Point(width / 2 + half, height / 2 + half))
+        { MappingMode = BrushMappingMode.Absolute }, null, bounds));
+        AddGlow(Color.FromRgb(77, 140, 191), 0.85, 0.20, 0.52, 0.36);
+        AddGlow(Color.FromRgb(250, 199, 140), 0.90, 0.76, 0.62, 0.34);
         var brush = new DrawingBrush(group) { Stretch = Stretch.Fill }; brush.Freeze(); return brush;
+
+        void AddGlow(Color color, double opacity, double x, double y, double reach)
+        {
+            var center = new Point(x * width, y * height);
+            double dx = Math.Max(center.X, width - center.X), dy = Math.Max(center.Y, height - center.Y);
+            double radius = Math.Max(1, reach * Math.Sqrt(dx * dx + dy * dy));
+            var glow = new RadialGradientBrush(color, Color.FromArgb(0, color.R, color.G, color.B))
+            {
+                Opacity = opacity, MappingMode = BrushMappingMode.Absolute, Center = center, GradientOrigin = center, RadiusX = radius, RadiusY = radius
+            };
+            group.Children.Add(new GeometryDrawing(glow, null, bounds));
+        }
     }
 
     /// The standard arrow pointer, tip at the top-left corner.
@@ -93,7 +106,7 @@ internal static class GuideArt
 
     internal static Canvas Desktop(double width, double height, double menu)
     {
-        var desk = new Canvas { Width = width, Height = height, Background = Wallpaper(),
+        var desk = new Canvas { Width = width, Height = height, Background = Wallpaper(width, height),
             Clip = new RectangleGeometry(new Rect(0, 0, width, height), 8, 8) };
         Place(desk, new Border { Width = width, Height = menu, Background = PacerPalette.Ink(0, 0, 0, 56) }, 0, 0);
         return desk;
@@ -117,12 +130,13 @@ internal static class GuideArt
         return ring;
     }
 
-    private static TextBlock Value(string text, bool light = false) => new() { Text = text, FontSize = 9,
-        FontWeight = FontWeights.SemiBold, Foreground = light ? Brushes.Black : Brushes.White, VerticalAlignment = VerticalAlignment.Center };
+    private static TextBlock Value(string text, Brush ink) => new() { Text = text, FontSize = 9,
+        FontWeight = FontWeights.SemiBold, Foreground = ink, VerticalAlignment = VerticalAlignment.Center };
 
     internal static Border MiniBar(EngineHeader header, int material = 0, int content = 0, bool attached = true, string? status = null)
     {
         bool light = material == 3;
+        var primary = light ? Brushes.Black : Brushes.White;
         var line = new DockPanel { LastChildFill = false, Margin = new Thickness(7, 0, 7, 0) };
         void Add(FrameworkElement item, Dock side)
         {
@@ -131,20 +145,21 @@ internal static class GuideArt
         }
         if (content != 2) Add(Badge(content == 3 ? header with { ActiveCount = 1, ActiveCountText = "1", ProgressAverage = null }
             : header, 12, light), Dock.Left);
-        if (content == 0 || content == 2) Add(Value("42 t/s", light), Dock.Left);
+        if (content == 0 || content == 2) Add(Value("42 t/s", primary), Dock.Left);
         if (content == 3)
         {
-            if (status != null) Add(Value(status), Dock.Left);
-            Add(Value("42 t/s"), Dock.Right);
+            if (status != null) Add(Value(status, primary), Dock.Left);
+            Add(Value("42 t/s", primary), Dock.Right);
         }
         else if (content == 1)
         {
-            var balance = Value("¥86"); balance.Foreground = PacerPalette.ProviderShade("deepseek", false); Add(balance, Dock.Right);
+            Add(Value("¥86", PacerPalette.ProviderShade("deepseek", light)), Dock.Right);
         }
         else
         {
-            Add(Value(content == 2 ? "81%" : "58%", light), Dock.Right);
-            if (content == 2) Add(Quota("claude", 10, 81), Dock.Right);
+            var (provider, percent) = content == 2 ? ("claude", "81%") : ("codex", "58%");
+            Add(Value(percent, PacerPalette.ProviderShade(provider, light)), Dock.Right);
+            if (content == 2) Add(Quota("claude", 10, 81, light: light), Dock.Right);
             Add(Quota("codex", 10, 58, light: light), Dock.Right);
         }
         return new Border { Width = content == 0 ? 121 : 145, Height = 18, Child = line,
@@ -210,7 +225,7 @@ internal sealed class WelcomeGestureScene : Grid
     internal WelcomeGestureScene()
     {
         Width = 132; Height = 88; ClipToBounds = true; Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8);
-        Children.Add(new Border { Background = GuideArt.Wallpaper() });
+        Children.Add(new Border { Background = GuideArt.Wallpaper(Width, Height) });
         Children.Add(new Border { Height = 8, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
         var panel = new Border { Width = 101, Height = 58, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
             Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 9, 9) };
@@ -248,9 +263,9 @@ internal sealed class WelcomeMoveScene : Grid
     internal WelcomeMoveScene(bool tall = false)
     {
         Width = 132; Height = tall ? 88 : 46;
-        if (tall) { Background = GuideArt.Wallpaper(); Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8); }
+        if (tall) { Background = GuideArt.Wallpaper(Width, Height); Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8); }
         var art = new Canvas { Width = 132, Height = 46, Clip = tall ? null : new RectangleGeometry(new Rect(0, 0, 132, 46), 8, 8),
-            Background = tall ? null : GuideArt.Wallpaper(), VerticalAlignment = VerticalAlignment.Center };
+            Background = tall ? null : GuideArt.Wallpaper(Width, Height), VerticalAlignment = VerticalAlignment.Center };
         Add(new Border { Width = 39, Height = 11, CornerRadius = new CornerRadius(5.5), Background = Brushes.Black }, 22, 17);
         Add(new Path { Data = Geometry.Parse("M 0 4 L 34 4 M 29 0 L 34 4 L 29 8"), Stroke = Brushes.White, StrokeThickness = 1.5 }, 68, 19);
         Add(new Border { Width = 12, Height = 29, CornerRadius = new CornerRadius(5, 0, 0, 5), Background = Brushes.Black,

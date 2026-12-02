@@ -26,7 +26,7 @@ internal sealed partial class GuideContent
         };
         row.UseGuidePalette();
         var preview = new Grid();
-        var summary = new SampleSummary { Child = row, Padding = new Thickness(14), CornerRadius = new CornerRadius(18),
+        var summary = new SampleSummary { Child = row, Padding = new Thickness(14, 22, 14, 22), CornerRadius = new CornerRadius(18),
             Background = PacerPalette.Ink(14, 14, 14), BorderBrush = PacerPalette.Ink(255, 255, 255, 31), BorderThickness = new Thickness(0.5) };
         Identify(summary, "welcome.task.sample", ((TaskRowState)row.DataContext).AccessibleName); preview.Children.Add(summary);
         var pins = new Canvas(); preview.Children.Add(pins); Children.Add(preview);
@@ -42,6 +42,7 @@ internal sealed partial class GuideContent
             pin.Content = Number(number, true, out var pinActive); pins.Children.Add(pin);
 
             var explanation = PartButton("welcome.legend." + part, name, part);
+            explanation.Margin = (int)part < legend.Columns ? new Thickness(0, 0, 0, 6.5) : new Thickness(0, 6.5, 0, 0);
             AutomationProperties.SetHelpText(explanation, ui.Text(key + "_detail"));
             var surface = new Grid();
             var fill = new Border { CornerRadius = new CornerRadius(10) }; fill.SetResourceReference(Border.BackgroundProperty, "SettingsFill");
@@ -71,7 +72,7 @@ internal sealed partial class GuideContent
         }
         preview.LayoutUpdated += (_, _) => PlacePins();
 
-        Children.Add(SectionHeading("welcome.task.states"));
+        Children.Add(SectionHeading("welcome.task.states", top: 20));
         var states = new UniformGrid { Columns = samples.Tasks.Count }; Children.Add(states);
         var icons = new List<(TaskStatusIcon Icon, EngineTaskRow Row)>();
         foreach (var sample in samples.Tasks)

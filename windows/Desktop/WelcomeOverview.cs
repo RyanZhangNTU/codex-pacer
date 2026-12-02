@@ -37,9 +37,9 @@ internal sealed partial class GuideContent
         carousel?.Stop(); carousel = null; drawWelcome = null;
     }
 
-    private TextBlock SectionHeading(string key)
+    private TextBlock SectionHeading(string key, double top = 14)
     {
-        var title = Text(ui.Text(key), 12, true); title.Margin = new Thickness(4, 14, 0, 8);
+        var title = Text(ui.Text(key), 12, true); title.Margin = new Thickness(4, top, 0, 8);
         title.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2); return title;
     }
@@ -48,6 +48,14 @@ internal sealed partial class GuideContent
     {
         var desk = GuideArt.Desktop(640, 200, 32);
         void Place(FrameworkElement part, double x, double y) => GuideArt.Place(desk, part, x, y);
+        void PlaceLabel(FrameworkElement part, double x, double y, bool alignLeft = false)
+        {
+            part.SizeChanged += (_, size) =>
+            {
+                Canvas.SetLeft(part, alignLeft ? x : x - size.NewSize.Width / 2); Canvas.SetTop(part, y - size.NewSize.Height / 2);
+            };
+            Place(part, x, y);
+        }
         foreach (var (x, width) in new[] { (14, 12), (36, 26), (72, 22), (567, 14), (591, 34) })
             Place(new Border { Width = width, Height = 6, CornerRadius = new CornerRadius(3), Background = Brushes.White, Opacity = 0.52 }, x, 13);
         void Beam(double start, double end, double width)
@@ -56,15 +64,17 @@ internal sealed partial class GuideContent
                 Fill = PacerPalette.Ink(255, 255, 255, 24) });
         }
         Beam(146, 146, 76); Beam(457, 440, 92);
-        Place(new Border { Width = 396, Height = 32, Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 13, 13) }, 122, 0);
-        Place(GuideArt.Badge(samples.Badge, 20), 136, 6);
-        Place(SampleValue("102", " t/s"), 190, 6);
-        Place(GuideArt.Quota("claude", 20, 64, 0.40), 447, 6);
-        Place(SampleValue("64", "%"), 478, 6);
+        const double barLeft = 122;
+        Place(new Border { Width = 396, Height = 32, Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 13, 13) }, barLeft, 0);
+        Place(GuideArt.Badge(samples.Badge, 20), barLeft + 14, 6);
+        PlaceLabel(SampleValue("102", " t/s"), barLeft + 44, 16, alignLeft: true);
+        Place(GuideArt.Quota("claude", 20, 64, 0.40), barLeft + 325, 6);
+        PlaceLabel(SampleValue("64", "%", PacerPalette.ProviderShade("claude", false)), barLeft + 369, 16);
         foreach (double x in new[] { 146.0, 457 })
             Place(new Ellipse { Width = 26, Height = 26, Stroke = Brushes.White, Opacity = 0.7 }, x - 13, 3);
-        Place(new Line { X2 = 17, Y2 = 19, Stroke = Brushes.White, Opacity = 0.65 }, 192, 30);
-        Place(Caption(ui.Text("welcome.bar.speed")), 198, 45);
+        Place(new Line { X2 = 15, Y2 = 16, Stroke = Brushes.White, Opacity = 0.6 }, 192, 30);
+        Place(new Ellipse { Width = 4, Height = 4, Fill = Brushes.White }, 190, 28);
+        PlaceLabel(Caption(ui.Text("welcome.bar.speed")), 252, 58);
         Place(Lens(GuideArt.Badge(samples.Badge, 52), 76), 108, 72);
         Place(Caption(ui.Text("welcome.bar.tasks"), 248), 22, 152);
 
@@ -149,10 +159,12 @@ internal sealed partial class GuideContent
     private static TextBlock WhiteText(string text, double size, bool bold = false) => new() { Text = text, FontSize = size,
         Foreground = Brushes.White, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
 
-    private static TextBlock SampleValue(string number, string unit)
+    private static TextBlock SampleValue(string number, string unit, Brush? ink = null)
     {
-        var text = WhiteText(number, 13, true);
-        text.Inlines.Add(new System.Windows.Documents.Run(unit) { FontSize = 10, Foreground = Brushes.LightGray });
+        var sizes = CompactMetrics.Standard;
+        var text = CompactInk.Text(sizes.Value, FontWeights.SemiBold, ink ?? Brushes.White);
+        text.Text = number;
+        text.Inlines.Add(new System.Windows.Documents.Run(unit) { FontSize = sizes.Unit, FontWeight = FontWeights.Medium, Foreground = ink ?? Brushes.LightGray });
         return text;
     }
 

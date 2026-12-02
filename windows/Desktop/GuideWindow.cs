@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace CodexPacer.Windows;
@@ -19,7 +20,7 @@ internal sealed class GuideWindow : Window
     private readonly DockPanel footer = new() { LastChildFill = false, Margin = new Thickness(20, 12, 20, 12) };
     private readonly StackPanel actions = new() { Orientation = Orientation.Horizontal };
     private readonly StackPanel dots = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ScrollViewer scroller;
+    private readonly ScrollViewer scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly bool welcome;
     private readonly bool? darkOverride;
     private readonly ISystemAppearanceSource appearance;
@@ -57,7 +58,7 @@ internal sealed class GuideWindow : Window
             heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsPrimary"); header.Children.Add(heading); root.Children.Add(header);
         }
         body.Margin = welcome ? new Thickness(32, 0, 32, 8) : new Thickness(40, 26, 40, 8);
-        scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        scroller.Content = body;
         GuideContent.Identify(scroller, "guide.highlights", ui.Text(welcome ? "main.welcome.title" : "whats_new.title"));
         var divider = new Border { Height = 1 }; divider.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator");
         DockPanel.SetDock(dots, Dock.Left); DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(dots); footer.Children.Add(actions);
@@ -111,11 +112,13 @@ internal sealed class GuideWindow : Window
     {
         if (!welcome) return;
         body.SetWelcomeMotion(Animations, darkOverride ?? AccentPalette.Dark(body.Preferences.AppTheme, appearance.Current.Dark));
-        if (!Animations) ClearOutgoing();
+        if (!Animations) EndPageTransition();
     }
 
-    private void ClearOutgoing()
+    private void EndPageTransition()
     {
+        scroller.BeginAnimation(OpacityProperty, null);
+        scroller.Opacity = 1;
         if (outgoing == null) return;
         outgoing.BeginAnimation(OpacityProperty, null);
         root.Children.Remove(outgoing); outgoing = null;
@@ -123,17 +126,27 @@ internal sealed class GuideWindow : Window
 
     private void FadePage()
     {
-        if (!Animations || root.ActualWidth <= 0 || root.ActualHeight <= 0) return;
-        var dpi = VisualTreeHelper.GetDpi(root);
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * dpi.DpiScaleX),
-            (int)Math.Ceiling(root.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-        bitmap.Render(root); bitmap.Freeze();
-        ClearOutgoing();
+        EndPageTransition();
+        if (!Animations || scroller.ActualWidth <= 0 || scroller.ActualHeight <= 0) return;
+        var dpi = VisualTreeHelper.GetDpi(scroller);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(scroller.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(scroller.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        bitmap.Render(scroller); bitmap.Freeze();
         var picture = new DecorativeImage { Source = bitmap, IsHitTestVisible = false, Stretch = Stretch.Fill };
-        outgoing = picture; Grid.SetRowSpan(picture, root.RowDefinitions.Count); root.Children.Add(picture);
-        var fade = GuideArt.Fade(1, 0);
-        fade.Completed += (_, _) => { if (outgoing == picture) ClearOutgoing(); };
-        picture.BeginAnimation(OpacityProperty, fade);
+        outgoing = picture; Grid.SetRow(picture, Grid.GetRow(scroller)); root.Children.Add(picture);
+        var fadeOutTime = TimeSpan.FromSeconds(0.16);
+        var fadeOut = new DoubleAnimation(1, 0, fadeOutTime) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseIn } };
+        fadeOut.Completed += (_, _) =>
+        {
+            if (outgoing != picture) return;
+            root.Children.Remove(picture); outgoing = null;
+        };
+        picture.BeginAnimation(OpacityProperty, fadeOut);
+        scroller.Opacity = 0;
+        scroller.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.24))
+        {
+            BeginTime = fadeOutTime, EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.HoldEnd
+        });
     }
 
     private void AnnouncePage()
