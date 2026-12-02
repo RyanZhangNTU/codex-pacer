@@ -443,8 +443,11 @@ struct WelcomePageTitle: View {
     let key: String
 
     var body: some View {
+        // The design's title line is taller than the text; the room below it
+        // keeps each page's content where the design puts it.
         Text(L10n.text(key)).font(.system(size: 26, weight: .bold))
             .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            .padding(.bottom, 7)
     }
 }
 

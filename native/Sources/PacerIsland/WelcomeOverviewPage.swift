@@ -102,7 +102,7 @@ struct WelcomeOverviewPage: View {
             ActivityBadge(activity: WelcomeBarSample.tasks).position(x: 24, y: 16)
             WelcomeBarValue(number: "102", unit: "t/s", scale: 0.9).position(x: 90, y: 16)
             WelcomeBarSample.quota(size: 20, remaining: 64, time: 0.40).position(x: 335, y: 16)
-            WelcomeBarValue(number: "64", unit: "%", scale: 0.9).position(x: 369, y: 16)
+            WelcomeBarValue(number: "64", unit: "%", scale: 0.9, color: WelcomeBarSample.claude).position(x: 369, y: 16)
         }
         .frame(width: 396, height: 32)
         .modifier(IslandSurface(appearance: .classic, attached: true, expanded: false, collapsedRadius: 13, notchBlack: 1))
@@ -253,7 +253,7 @@ private struct WelcomeMiniBar: View {
                 WelcomeBarValue(number: "42", unit: "t/s", scale: scale)
                 Spacer(minLength: 0)
                 rings([WelcomeBarSample.ring(.codex, remaining: 58), WelcomeBarSample.ring(.claude, remaining: 81)])
-                WelcomeBarValue(number: "81", unit: "%", scale: scale)
+                WelcomeBarValue(number: "81", unit: "%", scale: scale, color: AgentProvider.claude.shade(light: appearance.isLight))
             case 3:
                 ActivityBadge(activity: WelcomeBarSample.oneTask, size: 12)
                 Text(L10n.text("activity.thinking")).font(.system(size: 8.5, weight: .semibold))
@@ -264,7 +264,7 @@ private struct WelcomeMiniBar: View {
                 WelcomeBarValue(number: "42", unit: "t/s", scale: scale)
                 Spacer(minLength: 0)
                 rings([WelcomeBarSample.ring(.codex, remaining: 58, light: appearance.isLight)])
-                WelcomeBarValue(number: "58", unit: "%", scale: scale)
+                WelcomeBarValue(number: "58", unit: "%", scale: scale, color: AgentProvider.codex.shade(light: appearance.isLight))
             }
         }
         .foregroundStyle(PacerPalette(isLight: appearance.isLight).primary)
@@ -323,7 +323,7 @@ private struct WelcomeScreenPreview<Content: View>: View {
     var body: some View {
         GeometryReader { geometry in
             ZStack(alignment: .top) {
-                Wallpaper()
+                WelcomeWallpaper()
                 HStack(spacing: 10) {
                     if showsMenuItems {
                         Image(systemName: "apple.logo").font(.system(size: 12))
@@ -346,5 +346,42 @@ private struct WelcomeScreenPreview<Content: View>: View {
         ForEach(widths, id: \.self) { width in
             Capsule().frame(width: width, height: 6).opacity(0.55)
         }
+    }
+}
+
+/// The guide's desktop, drawn as the design's soft glows. Gradients instead of
+/// blurred circles keep the glows the same at every size.
+private struct WelcomeWallpaper: View {
+    private static let blue = Color(red: 77 / 255, green: 140 / 255, blue: 191 / 255).opacity(0.85)
+    private static let peach = Color(red: 250 / 255, green: 199 / 255, blue: 140 / 255).opacity(0.9)
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            ZStack {
+                LinearGradient(stops: [
+                    .init(color: Color(red: 0x3D / 255, green: 0x4D / 255, blue: 0x78 / 255), location: 0),
+                    .init(color: Color(red: 0x73 / 255, green: 0x5F / 255, blue: 0x8F / 255), location: 0.52),
+                    .init(color: Color(red: 0xDB / 255, green: 0x94 / 255, blue: 0x78 / 255), location: 1),
+                ], startPoint: diagonal(size, from: true), endPoint: diagonal(size, from: false))
+                glow(Self.blue, at: UnitPoint(x: 0.2, y: 0.52), reach: 0.36, in: size)
+                glow(Self.peach, at: UnitPoint(x: 0.76, y: 0.62), reach: 0.34, in: size)
+            }
+        }
+    }
+
+    /// The ends of a 45° gradient line that reaches both corners, whatever
+    /// the shape.
+    private func diagonal(_ size: CGSize, from: Bool) -> UnitPoint {
+        guard size.width > 0, size.height > 0 else { return from ? .topLeading : .bottomTrailing }
+        let half = (size.width + size.height) / 4, sign: CGFloat = from ? -1 : 1
+        return UnitPoint(x: 0.5 + sign * half / size.width, y: 0.5 + sign * half / size.height)
+    }
+
+    /// A glow that fades out at `reach` of the way to the farthest corner.
+    private func glow(_ color: Color, at center: UnitPoint, reach: CGFloat, in size: CGSize) -> some View {
+        let dx = max(center.x, 1 - center.x) * size.width, dy = max(center.y, 1 - center.y) * size.height
+        return RadialGradient(colors: [color, color.opacity(0)], center: center, startRadius: 0,
+                              endRadius: max(1, reach * (dx * dx + dy * dy).squareRoot()))
     }
 }

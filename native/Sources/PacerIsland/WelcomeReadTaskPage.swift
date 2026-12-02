@@ -19,7 +19,7 @@ struct WelcomeReadTaskPage: View {
             WelcomePageTitle(key: "welcome.task.title")
             example.padding(.top, 18)
             legend.padding(.top, 16)
-            states.padding(.top, 14)
+            states.padding(.top, 20)
         }
         .frame(width: 640).padding(.top, 34)
         .task(id: autoplays) {
@@ -50,7 +50,7 @@ struct WelcomeReadTaskPage: View {
             .frame(width: width, height: height)
             .scaleEffect(scale)
             .frame(width: width * scale, height: height * scale)
-            .padding(.horizontal, 14).padding(.vertical, 14)
+            .padding(.horizontal, 14).padding(.vertical, 22)
             .background(card, in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
             .shadow(color: .black.opacity(0.22), radius: 14, y: 8)
@@ -87,7 +87,7 @@ struct WelcomeReadTaskPage: View {
     }
 
     private var legend: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 6) {
+        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 13) {
             GridRow {
                 legendItem(.progress, number: 1)
                 legendItem(.context, number: 2)
