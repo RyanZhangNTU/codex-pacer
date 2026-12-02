@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -11,8 +12,13 @@ public partial class IslandWindow
     private bool decorationsOccluded;
     private FullscreenObservation fullscreen;
     private bool visibleRequested, applyingPolicyVisibility;
-    internal bool FullscreenSuppressed => visibleRequested && !IsVisible && fullscreen.HasApplication && fullscreen.Monitor == TargetMonitorBounds();
+    private bool FullscreenOnTarget => fullscreen.HasApplication && fullscreen.Monitor == TargetMonitorBounds();
+    internal bool FullscreenSuppressed => visibleRequested && !IsVisible && FullscreenOnTarget;
     internal bool FullscreenRaiseFailed { get; private set; }
+    private const int TopmostRepairLimit = 3;
+    private readonly Queue<double> topmostAttempts = new(TopmostRepairLimit);
+    internal int TopmostChecks { get; private set; }
+    internal int TopmostRaiseAttempts { get; private set; }
     private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
     internal bool DecorationsOccluded => decorationsOccluded;
     private DisplayPresence presence = null!;
@@ -31,6 +37,7 @@ public partial class IslandWindow
     {
         if (presentationStopped) return;
         if (!presence.Present) { DismissAlert(); FinishPageTransition(); }
+        else { topmostAttempts.Clear(); occlusion?.Request(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -58,7 +65,7 @@ public partial class IslandWindow
                 fullscreen = value; decorationsOccluded = value.Occluded;
                 if (value.Occluded) FinishPageTransition();
                 ApplyFullscreenVisibility(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
-            }, Dispatcher);
+            }, () => CheckTopmost(hwnd), Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => occlusion?.Request();
@@ -69,11 +76,13 @@ public partial class IslandWindow
         };
     }
     private void RequestIslandVisibility() { visibleRequested = true; ApplyFullscreenVisibility(); }
+    private bool ShouldShowIsland(bool fullscreenOnTarget)
+        => FullscreenDisplayPolicy.Visible(visibleRequested, compactPreferences.ShowInFullscreen, fullscreenOnTarget);
     private void ApplyFullscreenVisibility()
     {
         if (presentationStopped || applyingPolicyVisibility) return;
-        bool present = fullscreen.Monitor == TargetMonitorBounds() && fullscreen.HasApplication;
-        bool visible = FullscreenDisplayPolicy.Visible(visibleRequested, compactPreferences.ShowInFullscreen, present);
+        bool present = FullscreenOnTarget;
+        bool visible = ShouldShowIsland(present);
         if (visible != IsVisible)
         {
             applyingPolicyVisibility = true;
@@ -84,9 +93,28 @@ public partial class IslandWindow
         { FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this); SyncBackdrop(force: true); occlusion?.Request(); }
         else if (!present || !compactPreferences.ShowInFullscreen) FullscreenRaiseFailed = false;
     }
+    private void CheckTopmost(IntPtr hwnd)
+    {
+        TopmostChecks++;
+        if (presentationStopped || topmostAttempts.Count == TopmostRepairLimit || !presence.Present || !IsVisible
+            || WindowState == WindowState.Minimized || !ShouldShowIsland(FullscreenOnTarget)
+            || NativeWindowBounds.IsTopmost(hwnd) != false || !NativeWindowBounds.IsShown(hwnd)) return;
+
+        // A full queue stays latched until presence returns or topology changes.
+        double now = Clock();
+        while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= 10) topmostAttempts.Dequeue();
+        topmostAttempts.Enqueue(now);
+        TopmostRaiseAttempts++;
+        if (!NativeWindowBounds.RestoreTopmost(hwnd)) return;
+        NativeWindowBounds.RaiseOwnedSurface(hwnd, Badge.RotationScheduling.Window);
+        NativeWindowBounds.RaiseOwnedSurface(hwnd, StripBadge.RotationScheduling.Window);
+        NativeWindowBounds.RaiseOwnedSurface(hwnd, DecorationWindowHandle);
+        SyncBackdrop(force: true);
+    }
     private IntPtr OcclusionMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
         if (message is 0x0047 or 0x02E0 or 0x007E) occlusion?.Request();
+        if (message == 0x0218 && wparam.ToInt64() is 0x06 or 0x07 or 0x12) occlusion?.Request(); // power resume
         if (message is 0x007E or 0x001A) displays.Refresh();
         return IntPtr.Zero;
     }

@@ -18,7 +18,23 @@ internal static class NativeWindowBounds
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
     internal static bool RaiseWithoutActivation(Window window)
-        => SetWindowPos(new WindowInteropHelper(window).Handle, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+        => RaiseWithoutActivation(new WindowInteropHelper(window).Handle, 0);
+    private static bool RaiseWithoutActivation(IntPtr hwnd, uint flags)
+        => SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | flags);
+    // Set the band on this HWND even when its hidden owner and owned surfaces were demoted together.
+    internal static bool RestoreTopmost(IntPtr hwnd)
+        => RaiseWithoutActivation(hwnd, 0x0200) && IsTopmost(hwnd) == true; // SWP_NOOWNERZORDER
+    internal static void RaiseOwnedSurface(IntPtr owner, IntPtr surface)
+    {
+        if (surface != IntPtr.Zero && GetWindow(surface, 4) == owner) RaiseWithoutActivation(surface, 0x0200);
+    }
+    internal static bool? IsTopmost(IntPtr hwnd)
+    {
+        var style = GetWindowLongPtr(hwnd, -20); // GWL_EXSTYLE
+        if (style == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0) return null;
+        return (style.ToInt64() & 0x8) != 0; // WS_EX_TOPMOST
+    }
+    internal static bool IsShown(IntPtr hwnd) => IsWindowVisible(hwnd) && !IsIconic(hwnd);
     internal static void Apply(Window window, MotionBounds bounds)
     {
         if (PresentationSource.FromVisual(window) is not HwndSource source || source.CompositionTarget == null)
@@ -59,7 +75,10 @@ internal static class NativeWindowBounds
         if (!SetWindowPos(handle, IntPtr.Zero, x, y, width, height, 0x0004 | 0x0010))
             throw new Win32Exception(Marshal.GetLastWin32Error());
     }
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [StructLayout(LayoutKind.Sequential)] private struct WindowRect { internal int Left, Top, Right, Bottom; }
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]

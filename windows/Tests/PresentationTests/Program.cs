@@ -27,7 +27,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        bool fullscreen = args is ["--fullscreen-fixture"];
+        bool fullscreen = args is ["--fullscreen-fixture"] or ["--fullscreen-fixture", "--windowed"];
         bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
         bool alertListener = fixture >= 0 && args[fixture + 1] == "alert";
@@ -46,7 +46,7 @@ internal static class Program
             sceneApp.Startup += (_, _) => SyntheticScene.Show(args[1]);
             return FixtureResult(sceneApp.Run());
         }
-        if (fullscreen) return FixtureResult(FullscreenFixture.Run());
+        if (fullscreen) return FixtureResult(FullscreenFixture.Run(windowed: args.Length == 2));
         if (alertListener) return FixtureResult(Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult());
         // The engine's guarded CreateProcess path inherits the runner's environment.
         Environment.SetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey, PresentationTestDisplay.Current?.Monitor.DeviceName);

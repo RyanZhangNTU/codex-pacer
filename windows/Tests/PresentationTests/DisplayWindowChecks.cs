@@ -11,6 +11,7 @@ using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using CodexPacer.Windows;
+using Microsoft.Win32;
 
 internal static class DisplayWindowChecks
 {
@@ -33,11 +34,18 @@ internal static class DisplayWindowChecks
                 await using var fixture = await Fixture.Start();
                 await Until(() => window.FullscreenSuppressed && !window.IsVisible, "Fullscreen-off must hide the island");
                 Check(Surfaces(window).All(value => !IsWindowVisible(value)), "Fullscreen-off hides every native decoration");
+                var hwnd = new WindowInteropHelper(window).Handle;
+                int checks = window.TopmostChecks, raises = window.TopmostRaiseAttempts;
+                FullscreenFixture.SetZOrder(hwnd, new(-2)); // HWND_NOTOPMOST
+                SendResume(hwnd);
+                await Until(() => window.TopmostChecks > checks, "A hidden island still observes window changes");
+                Check(window.FullscreenSuppressed && !IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == false
+                    && window.TopmostRaiseAttempts == raises, "A topmost check must leave a fullscreen-hidden island down");
                 await Task.Delay(600);
                 Check(!window.IsVisible && window.IsExpandedForAutomation && engine.LatestSnapshot!.Sequence == sequence,
                     "Detection continues while hidden without flashing, collapsing or reconfiguring the engine");
                 window.ApplyPreferences(preference with { ShowInFullscreen = true });
-                await Until(() => window.IsVisible && Above(window, fixture.Handle), "Fullscreen-on must lift all island surfaces above the application");
+                await Until(() => window.IsVisible && Above(Surfaces(window), fixture.Handle), "Fullscreen-on must lift all island surfaces above the application");
                 Check(!window.FullscreenRaiseFailed && !window.IsActive && GetForegroundWindow() != new WindowInteropHelper(window).Handle,
                     "Raising never activates the island");
                 var visible = window.VisibleScreenBounds;
@@ -45,7 +53,7 @@ internal static class DisplayWindowChecks
                     "The visible island retains its input surface");
                 Check(WindowFromPoint(new((int)visible.Right + 8, (int)visible.Top + 6)) == fixture.Handle, "Outside the island still hits the synthetic fullscreen app");
                 await fixture.Send("show");
-                await Until(() => Above(window, fixture.Handle), "A later fullscreen raise restores the configured island order");
+                await Until(() => Above(Surfaces(window), fixture.Handle), "A later fullscreen raise restores the configured island order");
                 window.ApplyPreferences(preference);
                 await Until(() => !window.IsVisible, "Turning the option off hides an already visible island");
                 await fixture.Send("minimize");
@@ -60,6 +68,7 @@ internal static class DisplayWindowChecks
             }
             finally { window.AllowClose = true; window.Close(); }
         }
+        await CheckTopmost(main);
         await CheckTopology(main);
         await CheckPlacesPerDisplay(main);
         await CheckExpansionAnchor();
@@ -67,6 +76,97 @@ internal static class DisplayWindowChecks
         { syntheticOnly = true, physicalMonitorCount = PresentationTestDisplay.Current == null ? native.Current.Count : System.Windows.Forms.Screen.AllScreens.Length,
             fullscreen = "borderless", styles = measured, injectedTopology = true, windowsClosed = true }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS display windows: target topology, disconnect/reconnect, fullscreen off/on, all-surface order, nonactivation, outside hit and restoration");
+    }
+
+    private static async Task CheckTopmost(DisplayMonitor display)
+    {
+        await using var fixture = await Fixture.Start(windowed: true);
+        const int caption = 0x00C00000;
+        Check(NativeWindowBounds.IsTopmost(IntPtr.Zero) == null, "An invalid HWND must report a style read failure");
+        Check((GetWindowLongPtr(fixture.Handle, -16).ToInt64() & caption) == caption && NativeWindowBounds.IsTopmost(fixture.Handle) == false,
+            "The ordinary cover must have a title bar and belong to the non-topmost band");
+        foreach (string appearance in new[] { "classic", "liquidGlass" })
+        {
+            await using var engine = new EngineClient();
+            using var presence = new DisplayPresence(observe: false);
+            var topology = new MutableDisplayTopology(display);
+            double now = 1;
+            var window = new IslandWindow(engine, true, false, animationOverride: false, presence: presence,
+                displayTopologyFactory: () => topology, presentationClock: () => now) { IsHitTestVisible = false, AllowClose = true };
+            try
+            {
+                window.ApplyPreferences(new() { IslandAppearance = appearance, IslandExpandMode = "click" });
+                window.Show(); await window.WaitForPresentationAsync();
+                var hwnd = new WindowInteropHelper(window).Handle;
+                var owner = GetWindow(hwnd, 4); // GW_OWNER
+                uint ownerThread = GetWindowThreadProcessId(owner, out uint process);
+                Check(owner != IntPtr.Zero && !IsWindowVisible(owner) && process == Environment.ProcessId
+                    && ownerThread != 0 && ownerThread == GetWindowThreadProcessId(hwnd, out _),
+                    "Demote only this island thread's hidden WPF owner");
+                Check(IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == true, "The island starts visible and topmost");
+                Check(GetWindowRect(fixture.Handle, out var cover) && new Rect(cover.Left, cover.Top, cover.Right - cover.Left,
+                    cover.Bottom - cover.Top).IntersectsWith(window.VisibleScreenBounds), "The ordinary cover must overlap the island");
+                bool activated = false;
+                window.Activated += (_, _) => activated = true;
+                int raises = window.TopmostRaiseAttempts;
+                async Task Observe(Action trigger)
+                {
+                    int checks = window.TopmostChecks;
+                    trigger();
+                    await Until(() => window.TopmostChecks > checks, "The event must reach an occlusion batch");
+                }
+                void Demote(bool throughOwner = false)
+                {
+                    FullscreenFixture.SetZOrder(throughOwner ? owner : hwnd, throughOwner ? 1 : -2); // HWND_BOTTOM or HWND_NOTOPMOST
+                    Check(IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == false, "Demotion clears the native bit on the visible island");
+                }
+                async Task Restored()
+                {
+                    await Until(() => NativeWindowBounds.IsTopmost(hwnd) == true, "The island must recover its native topmost bit");
+                    raises++;
+                    Check(window.TopmostRaiseAttempts == raises, "Each demotion needs exactly one native raise");
+                    await fixture.Send("top");
+                    var decoration = window.DecorationWindowHandle;
+                    Check(IsWindowVisible(hwnd) && Above([.. Surfaces(window), decoration], fixture.Handle),
+                        "HWND_TOP must leave the ordinary window below the island surfaces");
+                    Check(!IsWindowVisible(decoration) || NativeWindowBounds.IsTopmost(decoration) == true,
+                        "The island's visible decoration must recover its topmost bit too");
+                }
+                void StillDown() => Check(NativeWindowBounds.IsTopmost(hwnd) == false && window.TopmostRaiseAttempts == raises,
+                    "The island must stay demoted without another raise");
+
+                await Observe(() => SendResume(hwnd));
+                Check(window.TopmostRaiseAttempts == raises, "A healthy topmost bit needs no raise on resume");
+                Demote(); await Restored();
+                await Observe(() => SendResume(hwnd)); // Drain the ordinary window's preceding HWND_TOP.
+                int beforeOwner = window.TopmostChecks;
+                Demote(throughOwner: true);
+                await Until(() => window.TopmostChecks > beforeOwner, "Demoting the hidden owner alone must schedule a topmost check");
+                await Restored();
+                if (!PresentationInput.SkipForeground("DisplayWindowChecks.TopmostRepairFocus"))
+                    Check(!activated && GetForegroundWindow() != hwnd, "Topmost repair must leave focus off the island");
+
+                now += 11; // The first two attempts have aged out.
+                for (int i = 0; i < 3; i++) { Demote(); await Restored(); }
+                await Observe(() => Demote()); StillDown();
+                now += 11;
+                await Observe(() => SendResume(hwnd)); StillDown();
+                if (appearance == "classic")
+                {
+                    presence.Apply(SessionSwitchReason.SessionLock);
+                    presence.Apply(SessionSwitchReason.SessionUnlock);
+                }
+                else topology.Set(display with { Work = display.Work with { Bottom = display.Work.Bottom - 1 } });
+                await Restored();
+
+                presence.ApplyDisplayState(0);
+                await Observe(() => Demote()); StillDown();
+                presence.ApplyDisplayState(1);
+                await Restored();
+            }
+            finally { window.Close(); }
+        }
+        Console.WriteLine("PASS native topmost recovery for the island and its hidden owner, repair limit, presence and topology");
     }
 
     internal static async Task CheckExpansionAnchor()
@@ -232,9 +332,9 @@ internal static class DisplayWindowChecks
     }
     private static IntPtr[] Surfaces(IslandWindow window) => [new WindowInteropHelper(window).Handle, window.BackdropWindowHandle,
         ((ActivityBadge)window.FindName("Badge")).RotationScheduling.Window, ((ActivityBadge)window.FindName("StripBadge")).RotationScheduling.Window];
-    private static bool Above(IslandWindow window, IntPtr fixture)
+    private static bool Above(IntPtr[] surfaces, IntPtr fixture)
     {
-        bool seen = false, valid = true; var surfaces = Surfaces(window);
+        bool seen = false, valid = true;
         EnumWindows((hwnd, _) => { if (hwnd == fixture) seen = true; if (seen && surfaces.Contains(hwnd) && IsWindowVisible(hwnd)) valid = false; return true; }, IntPtr.Zero);
         return seen && valid;
     }
@@ -247,7 +347,7 @@ internal static class DisplayWindowChecks
         private readonly Process process = new();
         private Task<string>? errors;
         internal IntPtr Handle;
-        internal static async Task<Fixture> Start()
+        internal static async Task<Fixture> Start(bool windowed = false)
         {
             var value = new Fixture();
             try
@@ -255,6 +355,7 @@ internal static class DisplayWindowChecks
                 value.process.StartInfo = new(Path.Combine(AppContext.BaseDirectory, "Pacer.PresentationTests.exe"))
                 { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
                 value.process.StartInfo.ArgumentList.Add("--fullscreen-fixture");
+                if (windowed) value.process.StartInfo.ArgumentList.Add("--windowed");
                 PresentationTestDisplay.ConfigureChild(value.process.StartInfo);
                 value.process.Start(); value.job.Attach(value.process);
                 value.errors = value.process.StandardError.ReadToEndAsync();
@@ -266,7 +367,7 @@ internal static class DisplayWindowChecks
         }
         private async Task<JsonDocument> Read()
         {
-            string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(PresentationWait.Limit);
             if (line == null || line.Length > 2048) throw new InvalidOperationException("Fullscreen fixture ended without a bounded reply");
             return JsonDocument.Parse(line);
         }
@@ -289,7 +390,12 @@ internal static class DisplayWindowChecks
         }
     }
     [StructLayout(LayoutKind.Sequential)] private readonly record struct Point(int X, int Y);
+    private static void SendResume(IntPtr hwnd) => SendMessage(hwnd, 0x0218, 0x12, 0); // PBT_APMRESUMEAUTOMATIC
     private delegate bool EnumCallback(IntPtr hwnd, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumCallback callback, IntPtr data);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr hwnd, out ScreenRectangle rectangle);
