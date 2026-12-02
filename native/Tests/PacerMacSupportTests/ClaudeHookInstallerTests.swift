@@ -344,7 +344,8 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertFalse(ClaudeHookInstaller.details(home: fixture.home).hooksConfigured)
     }
 
-    private func runScript(home: URL, mode: String, input: [String: Any], entrypoint: String? = nil) throws -> (stdout: Data, stderr: Data) {
+    private func runScript(home: URL, mode: String, input: [String: Any], entrypoint: String? = nil,
+                           variables: [String: String] = [:]) throws -> (stdout: Data, stderr: Data) {
         let child = Process(), stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
         child.arguments = [home.appendingPathComponent("pacer/hook.py").path, mode, home.path]
@@ -352,6 +353,11 @@ final class ClaudeHookInstallerTests: XCTestCase {
         environment.removeValue(forKey: "CLAUDE_CODE_OAUTH_TOKEN")
         // The test runner may itself run under Claude Code.
         environment["CLAUDE_CODE_ENTRYPOINT"] = entrypoint
+        for name in ["CLAUDE_CODE_AUTO_COMPACT_WINDOW", "DISABLE_AUTO_COMPACT", "DISABLE_COMPACT", "CLAUDE_CODE_DISABLE_1M_CONTEXT",
+                     "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE", "CLAUDE_PROJECT_DIR", "ANTHROPIC_BASE_URL"] {
+            environment.removeValue(forKey: name)
+        }
+        environment.merge(variables) { $1 }
         child.environment = environment
         child.standardInput = stdin; child.standardOutput = stdout; child.standardError = stderr
         try child.run()
@@ -619,6 +625,52 @@ final class ClaudeHookInstallerTests: XCTestCase {
         XCTAssertEqual(try send("UserPromptSubmit", entrypoint: nil), [], "No launcher, no claim")
         XCTAssertEqual(state.activities.first?.launchedByEmbeddingApp, false)
         XCTAssertFalse(String(decoding: try Data(contentsOf: fixture.home.appendingPathComponent("pacer/events.jsonl")), as: UTF8.self).contains("sdk-"))
+    }
+
+    func testMetadataCarriesTheAutoCompactWindowFromEnvironmentAndSettings() throws {
+        let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try ClaudeHookInstaller.install(home: fixture.home)
+        let project = fixture.root.appendingPathComponent("PRIVATE-project/.claude")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        let session = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        var consumed = 0
+        func send(_ event: String, entrypoint: String? = "cli", _ variables: [String: String] = [:]) throws -> [NSDictionary] {
+            let input: [String: Any] = ["session_id": session, "cwd": project.deletingLastPathComponent().path,
+                                        "hook_event_name": event, "prompt_id": "prompt-1"]
+            _ = try runScript(home: fixture.home, mode: "hook", input: input, entrypoint: entrypoint, variables: variables)
+            let lines = try Data(contentsOf: fixture.home.appendingPathComponent("pacer/events.jsonl")).split(separator: 10)
+            defer { consumed = lines.count }
+            return try lines.dropFirst(consumed).compactMap { line in
+                let row = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(line)) as? [String: Any])
+                return row["kind"] as? String == "metadata" ? row["compactWindow"] as? NSDictionary : nil
+            }
+        }
+        XCTAssertEqual(try send("UserPromptSubmit"), [[:]], "Nothing set: Claude's auto window")
+        try write(["autoCompactWindow": 300_000, "modelSettings": ["claude-opus-5-5": ["autoCompactWindow": 250_000, "effortLevel": "high"]]],
+                  to: fixture.home.appendingPathComponent("settings.json"))
+        try write(["modelSettings": ["claude-sonnet-5": ["autoCompactWindow": "auto"], "claude-haiku-5-5": ["autoCompactWindow": 99_999]]],
+                  to: project.appendingPathComponent("settings.local.json"))
+        XCTAssertEqual(try send("PreToolUse"), [], "Settings are reread at a prompt, not on every tool")
+        XCTAssertEqual(try send("UserPromptSubmit"), [["default": 300_000, "models": ["claude-opus-5-5": 250_000, "claude-sonnet-5": "auto"]]])
+        try write(["autoCompactWindow": 500_000], to: project.appendingPathComponent("settings.json"))
+        XCTAssertEqual(try send("PreCompact"), [["default": 500_000, "models": ["claude-sonnet-5": "auto"]]],
+                       "A higher file's top-level window replaces lower files' per-model ones")
+        try write(["autoCompactEnabled": false, "oauthAccount": ["emailAddress": "PRIVATE email"]],
+                  to: fixture.home.appendingPathComponent(".claude.json"))
+        try write([:], to: project.appendingPathComponent("settings.json"))
+        try write([:], to: project.appendingPathComponent("settings.local.json"))
+        XCTAssertEqual(try send("UserPromptSubmit"), [["off": true, "default": 300_000, "models": ["claude-opus-5-5": 250_000]]])
+        try write(["autoCompactEnabled": true], to: project.appendingPathComponent("settings.json"))
+        XCTAssertEqual(try send("UserPromptSubmit", ["CLAUDE_CODE_AUTO_COMPACT_WINDOW": "350k", "CLAUDE_CODE_DISABLE_1M_CONTEXT": "1",
+            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "70"]), [["env": 350_000, "no1m": true, "pct": true, "default": 300_000,
+            "models": ["claude-opus-5-5": 250_000]]])
+        XCTAssertEqual(try send("UserPromptSubmit", entrypoint: "claude-desktop", ["CLAUDE_CODE_AUTO_COMPACT_WINDOW": "150k",
+            "DISABLE_COMPACT": "true"]), [["off": true, "default": 300_000, "models": ["claude-opus-5-5": 250_000]]],
+            "Claude Desktop ignores a window under 200K")
+        XCTAssertEqual(try send("UserPromptSubmit", ["CLAUDE_CODE_AUTO_COMPACT_WINDOW": "20000"]), [["env": 100_000, "default": 300_000,
+            "models": ["claude-opus-5-5": 250_000]]], "Below 100K counts as 100K")
+        let spool = String(decoding: try Data(contentsOf: fixture.home.appendingPathComponent("pacer/events.jsonl")), as: UTF8.self)
+        XCTAssertFalse(spool.contains("PRIVATE email") || spool.contains("effortLevel"))
     }
 
     func testStatusLineAdapterCachesOnlyQuotaAndPassesOriginalInputToExistingRenderer() throws {
