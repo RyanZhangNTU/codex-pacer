@@ -83,7 +83,7 @@ final class EngineGuidePagesTests: XCTestCase {
         for language in AppLanguage.allCases {
             let value = try plan(language: language.rawValue)
             let expected = WhatsNew.history(upTo: "4.2.0")
-            XCTAssertEqual(value.history.map(\.version), expected.map(\.version)); XCTAssertEqual(value.steps.count, 2)
+            XCTAssertEqual(value.history.map(\.version), expected.map(\.version)); XCTAssertEqual(value.steps.count, 5)
             for (actual, release) in zip(value.history, expected) {
                 XCTAssertEqual(actual.items.count, release.items.count)
                 for (item, source) in zip(actual.items, release.items) {
@@ -95,6 +95,21 @@ final class EngineGuidePagesTests: XCTestCase {
             XCTAssertEqual(value.moduleOff.count, HarnessRegistry.ids.count, "Every registered module has its onboarding text")
         }
     }
+    func testWelcomeProjectsTheSixCoreRowsAndTheAverageBadge() throws {
+        let samples = try XCTUnwrap(plan(welcome: true).samples)
+        XCTAssertEqual(samples.badge.activeCount, 2)
+        XCTAssertEqual(try XCTUnwrap(samples.badge.progressAverage), 0.62, accuracy: 0.00001)
+        XCTAssertEqual(samples.tasks.map(\.state), DemoScenario.WelcomeTaskState.allCases.map(\.rawValue))
+        let measured = try XCTUnwrap(samples.tasks.first?.row.contextLevel)
+        let date = Date(timeIntervalSince1970: measured.measuredAt)
+        for (sample, state) in zip(samples.tasks, DemoScenario.WelcomeTaskState.allCases) {
+            let expected = ActivityTaskRowPresentation(activity: DemoScenario.welcomeTask(state, at: date), unread: true,
+                options: .init(progressRingProviders: [.codex]), at: date)
+            XCTAssertEqual(sample.row, EngineTaskRow(expected))
+        }
+        XCTAssertNil(try plan(note: true).samples)
+    }
+
     func testPublicLinksAndPackagedQRCodeUseProjectSupport() throws {
         let english = try plan(), chinese = try plan(language: "zh-Hans")
         XCTAssertEqual(english.links["star"], ProjectSupport.star.absoluteString)

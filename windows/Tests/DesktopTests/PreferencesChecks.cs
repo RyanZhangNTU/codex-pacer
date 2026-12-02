@@ -89,7 +89,9 @@ internal static class PreferencesChecks
                 "Saving one choice keeps every other field as saved, even values this version cannot read");
             Check(CompactChoices.Parse(CompactChoices.With("broken", "warningLimit", 0)) == CompactChoices.Default with { WarningLimit = 0 },
                 "Unreadable text starts the change from the defaults");
-            Check(CompactChoices.Parse(sized.CompactComponentOptions).MultiRing == "average" && CompactChoices.Parse("broken").MultiRing == "service"
+            Check(CompactChoices.Parse(sized.CompactComponentOptions).MultiRing == "average" && CompactChoices.Parse("broken").MultiRing == "average"
+                && CompactChoices.Parse("{}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"unknown\"}").MultiRing == "average"
+                && CompactChoices.Parse("{\"multiRing\":7}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"service\"}").MultiRing == "service"
                 && CompactChoices.Parse(new string('x', CompactChoices.ByteLimit + 1)) == CompactChoices.Default, "Choices parse per field and fall back when damaged");
             Check(!store.Save(original with { IslandAppearance = "tinted" }), "The retired tinted material cannot be saved");
             Check(store.Save(original with { IslandAppearance = "liquidGlassLight" }) && store.Load().Value.IslandAppearance == "liquidGlassLight", "Light Liquid Glass is a saved material");

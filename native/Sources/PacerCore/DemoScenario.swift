@@ -83,6 +83,40 @@ public enum DemoScenario {
         }
     }
 
+    package enum WelcomeTaskState: String, CaseIterable {
+        case pending, estimated, background, needsYou, compacting, done
+    }
+
+    package static func welcomeTask(_ state: WelcomeTaskState, at now: Date) -> SessionActivity {
+        let turn = "welcome-turn"
+        let start = now.addingTimeInterval(-180)
+        var activity = SessionActivity(id: "welcome-" + state.rawValue, provider: .codex)
+        let observed: SessionActivity.ObservedTurnState = switch state {
+        case .pending: .working(.tool)
+        case .needsYou: .waiting(.approval)
+        case .done: .finished
+        default: .working(.thinking)
+        }
+        activity.applyObservedTitle(L10n.text("demo.optimize"), project: nil)
+        activity.applyObservedTurn(observed, id: turn, started: start, at: now, live: true, model: "gpt-6.1-sol", effort: "high")
+        let used: Int = switch state {
+        case .pending: 24_000
+        case .compacting: 80_000
+        default: 39_000
+        }
+        activity.context.measure(TaskContextLevel(used: used, capacity: 100_000, at: now))
+        if state != .pending { activity.reportProgress(state == .background ? 48 : 62, at: now, turnID: turn) }
+        if state == .background { activity.waitForBackground(kinds: ["shell"], wakeups: 1, at: now) }
+        if state == .compacting { activity.context.preCompact(turn: turn, at: now) }
+        if state == .estimated {
+            let response = ResponsePerformance(responseID: "welcome-response", turnID: turn, outputTokens: 607,
+                startedAt: now.addingTimeInterval(-10), completedAt: now, source: .requestUsage)
+            SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        }
+        return activity
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.

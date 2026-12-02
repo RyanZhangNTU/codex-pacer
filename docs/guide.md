@@ -17,10 +17,11 @@
 
 The first time you open Codex Pacer, a short guide walks you through it:
 
-1. What each part of the collapsed bar means.
-2. **Island**, which sits at the top center of the screen around the notch, or **Free Move**, which you drag anywhere.
-3. Which services to follow: Codex, Claude, DeepSeek, Antigravity and WorkBuddy (and WorkBuddy AI, the international version, if you have it). Pacer turns on the ones it finds on this computer; the others wait under **more not found on this computer**.
-4. Progress rings, notifications and opening at login.
+1. What the collapsed bar shows, and that you can change its look, place and contents.
+2. How to read a task: its progress ring, context usage, status, speed, time, model and effort.
+3. **Island**, which sits at the top center of the screen around the notch, or **Free Move**, which you drag anywhere; then whether it hides when collapsed, how it opens, and pop-up alerts.
+4. Which services to follow: Codex, Claude, DeepSeek, Antigravity and WorkBuddy (and WorkBuddy AI, the international version, if you have it). Pacer turns on the ones it finds on this computer; the others wait under **more not found on this computer**.
+5. Allowing Pacer in Codex (when Codex is on), progress rings, notifications, opening at login, and a shortcut to customize the collapsed bar.
 
 You can open the guide again from **Help & Updates**. After each update, a short **What's New** note shows the highlights once.
 
@@ -38,7 +39,7 @@ Codex quota needs nothing extra.
 
 | Part | What it tells you |
 | --- | --- |
-| **Task badge** | How many tasks are running. Its ring shows which services are working, or their average progress. Amber means a task needs your reply or approval; a check means one just finished. |
+| **Task badge** | How many tasks are running. Its ring shows their average progress, or which services are working. Amber means a task needs your reply or approval; a check means one just finished. |
 | **Speed** | The combined output speed of your running tasks, in tokens per second. Shows `000` when no rate is available. |
 | **Quota** | Quota left for Codex, Claude and Antigravity, your DeepSeek balance or budget, or your WorkBuddy credits. |
 | **Warnings** | Appear only when something needs attention, such as low quota, low credits or a disconnected SSH host. |
@@ -51,7 +52,7 @@ Turn on **Collapse & Expand → Pop-up alerts** for a brief alert when a task en
 
 Alerts stay for about five seconds. Point at one to pause it, rest a moment to see the task in the panel, or click to open its conversation. System notifications are set separately in **Notifications**.
 
-Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring can show the services that are running, the average progress, or one segment per task.
+Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring shows the average progress by default; it can also show the services that are running, or one segment per task.
 
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 

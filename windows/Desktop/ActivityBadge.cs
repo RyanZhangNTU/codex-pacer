@@ -13,7 +13,7 @@ namespace CodexPacer.Windows;
 
 /// The badge's component choices: what the core shows for one task and what
 /// the ring shows while several run.
-internal sealed record BadgeOptions(bool SinglePercent = false, string MultiRing = "service", string MultiCore = "count", bool EndMark = true)
+internal sealed record BadgeOptions(bool SinglePercent = false, string MultiRing = "average", string MultiCore = "count", bool EndMark = true)
 {
     internal static BadgeOptions Default { get; } = new();
 }
@@ -42,7 +42,8 @@ public sealed class ActivityBadge : Grid
         IsHitTestVisible = false, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     private AnimationLease? segmentBreathLoop;
     private bool segmentBreathWanted;
-    private static Brush SoftCore => PacerPalette.Overlay(18);
+    internal bool? PreviewLight { get; init; }
+    private Brush SoftCore => PreviewLight is bool light ? (light ? PacerPalette.Ink(0, 0, 0, 18) : PacerPalette.Ink(255, 255, 255, 18)) : PacerPalette.Overlay(18);
     private string? estimateProvider;
     private bool estimateWhite, segmentsShown;
     /// How the ring reads now: orbit, estimate, average, segments or none; read by the presentation checks.
@@ -202,6 +203,7 @@ public sealed class ActivityBadge : Grid
             : choice.SinglePercent && value.ActiveCount == 1 && value.Attention == null && value.ProgressFraction is double single ? Percent(single) : null;
         Width = percent == null && value.CoreSymbol == null && value.ActiveCount >= 10 ? 27 : 20;
         paint.Update(shown.Orbit, !reduce);
+        estimateArc.PreviewTrack = PreviewLight is bool tone ? (tone ? Colors.Black : Colors.White) : null;
         track.BorderBrush = PacerPalette.Overlay(26);
         segments.Update(segmentsShown ? value.ProgressTasks : null); segmentBreath.Update(segmentsShown ? value.ProgressTasks : null);
         segments.Visibility = segmentBreath.Visibility = segmentHelpers.Visibility = segmentsShown ? Visibility.Visible : Visibility.Collapsed;
@@ -213,7 +215,7 @@ public sealed class ActivityBadge : Grid
         UpdateEstimate(shown, !reduce);
         RingMode = segmentsShown ? "segments" : average ? "average" : shown.ProgressFraction != null ? "estimate" : hasOrbit ? "orbit" : "none";
         // Everything ended: a solid disc in the ending's colour under a dark mark, as the rows draw it.
-        Brush ink = value.Attention != null ? PacerPalette.Ink(66, 38, 5) : value.EndingIsCore ? EndingMarkInk : PacerPalette.Primary;
+        Brush ink = value.Attention != null ? PacerPalette.Ink(66, 38, 5) : value.EndingIsCore ? EndingMarkInk : PreviewLight is bool light ? (light ? Brushes.Black : Brushes.White) : PacerPalette.Primary;
         bool solid = value.Attention != null || value.EndingIsCore;
         core.Height = core.MinWidth = solid ? 17 : 15; core.CornerRadius = new CornerRadius(solid ? 8.5 : 7.5);
         // The core is rebuilt only when what it draws changes; a new rate or
@@ -269,7 +271,8 @@ public sealed class ActivityBadge : Grid
         bool shows = value.ProgressFraction != null, showed = previous?.ProgressFraction != null;
         // The average of several services is white; one service keeps its colour.
         string? provider = estimateWhite ? null : estimateProvider ?? value.Orbit.Where(pair => pair.Value > 0).Select(pair => pair.Key).FirstOrDefault();
-        var tint = provider != null && PacerPalette.Provider(provider) is SolidColorBrush brush ? brush.Color : PacerPalette.Neutral;
+        var shade = provider != null && PreviewLight is bool light ? PacerPalette.ProviderShade(provider, light) : PacerPalette.Provider(provider);
+        var tint = provider != null && shade is SolidColorBrush brush ? brush.Color : PacerPalette.Neutral;
         estimateArc.Ink = estimateStep.Ink = tint;
         if (!shows)
         {

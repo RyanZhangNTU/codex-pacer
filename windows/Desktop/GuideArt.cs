@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 
 namespace CodexPacer.Windows;
@@ -47,21 +48,32 @@ internal static class GuideArt
         };
     }
 
-    /// Blue to violet with a warm glow, as on the Mac Appearance wallpaper.
-    internal static Brush Wallpaper()
+    internal static Brush Wallpaper(double width, double height)
     {
         var group = new DrawingGroup();
-        var bounds = new RectangleGeometry(new Rect(0, 0, 1, 1));
+        var bounds = new RectangleGeometry(new Rect(0, 0, width, height));
+        double half = (width + height) / 4;
         group.Children.Add(new GeometryDrawing(new LinearGradientBrush(new GradientStopCollection
         {
-            new(Color.FromRgb(104, 132, 196), 0), new(Color.FromRgb(118, 112, 160), 0.48), new(Color.FromRgb(188, 150, 150), 1)
-        }, new Point(0, 0.3), new Point(1, 0.7)), null, bounds));
-        group.Children.Add(new GeometryDrawing(new RadialGradientBrush(Color.FromArgb(170, 240, 206, 150), Color.FromArgb(0, 240, 206, 150))
-        { Center = new Point(0.74, 0.62), GradientOrigin = new Point(0.74, 0.62), RadiusX = 0.42, RadiusY = 0.7 }, null, bounds));
+            new(Color.FromRgb(0x3D, 0x4D, 0x78), 0), new(Color.FromRgb(0x73, 0x5F, 0x8F), 0.52), new(Color.FromRgb(0xDB, 0x94, 0x78), 1)
+        }, new Point(width / 2 - half, height / 2 - half), new Point(width / 2 + half, height / 2 + half))
+        { MappingMode = BrushMappingMode.Absolute }, null, bounds));
+        AddGlow(Color.FromRgb(77, 140, 191), 0.85, 0.20, 0.52, 0.36);
+        AddGlow(Color.FromRgb(250, 199, 140), 0.90, 0.76, 0.62, 0.34);
         var brush = new DrawingBrush(group) { Stretch = Stretch.Fill }; brush.Freeze(); return brush;
-    }
 
-    internal static Ellipse Dot(Brush fill, double size = 6) => new() { Width = size, Height = size, Fill = fill, VerticalAlignment = VerticalAlignment.Center };
+        void AddGlow(Color color, double opacity, double x, double y, double reach)
+        {
+            var center = new Point(x * width, y * height);
+            double dx = Math.Max(center.X, width - center.X), dy = Math.Max(center.Y, height - center.Y);
+            double radius = Math.Max(1, reach * Math.Sqrt(dx * dx + dy * dy));
+            var glow = new RadialGradientBrush(color, Color.FromArgb(0, color.R, color.G, color.B))
+            {
+                Opacity = opacity, MappingMode = BrushMappingMode.Absolute, Center = center, GradientOrigin = center, RadiusX = radius, RadiusY = radius
+            };
+            group.Children.Add(new GeometryDrawing(glow, null, bounds));
+        }
+    }
 
     /// The standard arrow pointer, tip at the top-left corner.
     internal static Path Pointer(double height)
@@ -72,91 +84,107 @@ internal static class GuideArt
         foreach (var point in points.Skip(1)) figure.Segments.Add(new LineSegment(point, true));
         return new Path { Data = new PathGeometry(new[] { figure }) { Transform = new ScaleTransform(scale, scale) }, Fill = Brushes.White, Stroke = Brushes.Black, StrokeThickness = 1.2 / scale * 0.6 };
     }
-}
 
-/// The collapsed bar hanging from the top of a desktop, with callouts tied
-/// to each part by measured anchors.
-internal sealed class WelcomeIslandMap : Grid
-{
-    private readonly Canvas leaders = new() { IsHitTestVisible = false };
-    private readonly List<(FrameworkElement Part, FrameworkElement Label)> links = [];
+    internal static DoubleAnimation Fade(double from, double to) => new(from, to, TimeSpan.FromSeconds(0.4))
+    { EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }, FillBehavior = FillBehavior.Stop };
 
-    internal WelcomeIslandMap(UiText ui, Func<int, ActivityBadge> badge, FrameworkElement rings, FrameworkElement warning)
+    /// A finished fade holds its end: a current value set beneath an animation
+    /// is lost when the animation stops, and bound opacities stay bound.
+    internal static void SetOpacity(UIElement element, double target, bool animate)
     {
-        Height = 176; ClipToBounds = true;
-        Clip = new RectangleGeometry(new Rect(0, 0, 0, 0)); SizeChanged += (_, args) => Clip = new RectangleGeometry(new Rect(args.NewSize), 10, 10);
-        Children.Add(new Border { Background = GuideArt.Wallpaper(), CornerRadius = new CornerRadius(10) });
-
-        var menu = new Grid { Height = 32, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) };
-        var leftMenu = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        foreach (double width in new[] { 12.0, 26, 22 }) leftMenu.Children.Add(Capsule(width));
-        var rightMenu = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 14, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        foreach (double width in new[] { 14.0, 34 }) rightMenu.Children.Add(Capsule(width));
-        menu.Children.Add(leftMenu); menu.Children.Add(rightMenu); Children.Add(menu);
-
-        var task = badge(0);
-        var rate = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        rate.Children.Add(new TextBlock { Text = "42", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PacerPalette.Primary, VerticalAlignment = VerticalAlignment.Center });
-        rate.Children.Add(new TextBlock { Text = " t/s", FontSize = 9, FontWeight = FontWeights.Medium, Foreground = PacerPalette.Tertiary, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 2) });
-        var quota = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        rings.Margin = new Thickness(0, 0, 5, 0); quota.Children.Add(rings);
-        quota.Children.Add(new TextBlock { Text = "81%", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = PacerPalette.Claude, VerticalAlignment = VerticalAlignment.Center });
-        warning.VerticalAlignment = VerticalAlignment.Center;
-
-        var bar = new Grid { Height = 32, Width = 330, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top };
-        bar.Children.Add(new Border { Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 12, 12) });
-        var left = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        task.Margin = new Thickness(0, 0, 8, 0); left.Children.Add(task); left.Children.Add(rate);
-        var right = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 18, 0), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        // Warnings come before the quota, as in the default collapsed bar.
-        warning.Margin = new Thickness(0, 0, 8, 0); right.Children.Add(warning); right.Children.Add(quota);
-        bar.Children.Add(left); bar.Children.Add(right); Children.Add(bar);
-
-        var labels = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(12, 0, 12, 14) };
-        labels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); labels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        labels.ColumnDefinitions.Add(new ColumnDefinition()); labels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); labels.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        // The quota part stands for every service's quota, balance or credits, not just the two drawn.
-        var parts = new (FrameworkElement Part, string Title, UIElement Detail, int Column)[]
+        double from = element.Opacity;
+        if (from == target) return;
+        if (!animate)
         {
-            (task, ui.Text("welcome.part.task"), Detail(ui.Text("welcome.part.task_detail")), 0),
-            (rate, ui.Text("welcome.part.rate"), Detail(ui.Text("welcome.part.rate_detail")), 1),
-            (warning, ui.Text("welcome.part.warning"), Detail(ui.Text("welcome.part.warning_detail")), 3),
-            (quota, ui.Text("welcome.part.quota"), Detail(ui.Text("welcome.part.quota_detail")), 4)
-        };
-        foreach (var part in parts)
-        {
-            var content = new StackPanel();
-            content.Children.Add(new TextBlock { Text = part.Title, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center });
-            content.Children.Add(part.Detail);
-            var label = new Border { Child = content, Padding = new Thickness(10, 6, 10, 6), CornerRadius = new CornerRadius(9), Background = new SolidColorBrush(Color.FromArgb(102, 0, 0, 0)),
-                Margin = new Thickness(part.Column == 0 ? 0 : 8, 0, 0, 0) };
-            Grid.SetColumn(label, part.Column); labels.Children.Add(label); links.Add((part.Part, label));
+            element.BeginAnimation(UIElement.OpacityProperty, null);
+            element.SetCurrentValue(UIElement.OpacityProperty, target);
+            return;
         }
-        Children.Add(labels); Children.Add(leaders);
-        LayoutUpdated += (_, _) => DrawLeaders();
+        var fade = Fade(from, target); fade.FillBehavior = FillBehavior.HoldEnd;
+        element.BeginAnimation(UIElement.OpacityProperty, fade);
     }
 
-    private static Border Capsule(double width) => new() { Width = width, Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(0, 0, 10, 0), Background = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)) };
-    private static TextBlock Detail(string text, Thickness? margin = null) => new()
-    { Text = text, FontSize = 11, Foreground = new SolidColorBrush(Color.FromArgb(191, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Center, Margin = margin ?? new Thickness(0) };
-
-    private Rect? lastLayout;
-    private void DrawLeaders()
+    internal static Canvas Desktop(double width, double height, double menu)
     {
-        if (!IsLoaded || ActualWidth <= 0) return;
-        var boxes = links.Select(link => (Bounds(link.Part), Bounds(link.Label))).ToArray();
-        var signature = new Rect(boxes.Sum(box => box.Item1.X + box.Item2.X), boxes.Sum(box => box.Item1.Y + box.Item2.Y), ActualWidth, ActualHeight);
-        if (signature == lastLayout) return; lastLayout = signature;
-        leaders.Children.Clear();
-        foreach (var (part, label) in boxes)
-        {
-            var start = new Point(part.X + part.Width / 2, part.Bottom + 3); var end = new Point(label.X + label.Width / 2, label.Top);
-            leaders.Children.Add(new Line { X1 = start.X, Y1 = start.Y, X2 = end.X, Y2 = end.Y, Stroke = new SolidColorBrush(Color.FromArgb(140, 255, 255, 255)), StrokeThickness = 1 });
-            var dot = GuideArt.Dot(Brushes.White, 4); Canvas.SetLeft(dot, start.X - 2); Canvas.SetTop(dot, start.Y - 2); leaders.Children.Add(dot);
-        }
+        var desk = new Canvas { Width = width, Height = height, Background = Wallpaper(width, height),
+            Clip = new RectangleGeometry(new Rect(0, 0, width, height), 8, 8) };
+        Place(desk, new Border { Width = width, Height = menu, Background = PacerPalette.Ink(0, 0, 0, 56) }, 0, 0);
+        return desk;
     }
-    private Rect Bounds(FrameworkElement value) => value.IsLoaded && value.ActualWidth > 0
-        ? value.TransformToAncestor(this).TransformBounds(new Rect(0, 0, value.ActualWidth, value.ActualHeight)) : Rect.Empty;
+
+    internal static void Place(Canvas desk, FrameworkElement part, double left, double top)
+    {
+        Canvas.SetLeft(part, left); Canvas.SetTop(part, top); desk.Children.Add(part);
+    }
+
+    internal static ActivityBadge Badge(EngineHeader header, double size, bool light = false)
+    {
+        var badge = new ActivityBadge { PreviewLight = light }; badge.Update(header, false); badge.SetSize(size); return badge;
+    }
+
+    internal static CompactQuotaGlyph Quota(string provider, double size, double remaining, double? time = null, bool light = false)
+    {
+        var ring = new CompactQuotaGlyph { PreviewLight = light };
+        ring.Update(new(1, "", [], [], [], [], [], [], [], [], [new(provider, remaining, false, time)], [], false, false,
+            Metrics: CompactMetrics.Standard with { Gauge = size }), null);
+        return ring;
+    }
+
+    private static TextBlock Value(string text, Brush ink) => new() { Text = text, FontSize = 9,
+        FontWeight = FontWeights.SemiBold, Foreground = ink, VerticalAlignment = VerticalAlignment.Center };
+
+    internal static Border MiniBar(EngineHeader header, int material = 0, int content = 0, bool attached = true, string? status = null)
+    {
+        bool light = material == 3;
+        var primary = light ? Brushes.Black : Brushes.White;
+        var line = new DockPanel { LastChildFill = false, Margin = new Thickness(7, 0, 7, 0) };
+        void Add(FrameworkElement item, Dock side)
+        {
+            item.VerticalAlignment = VerticalAlignment.Center; item.Margin = new Thickness(2, 0, 2, 0);
+            DockPanel.SetDock(item, side); line.Children.Add(item);
+        }
+        if (content != 2) Add(Badge(content == 3 ? header with { ActiveCount = 1, ActiveCountText = "1", ProgressAverage = null }
+            : header, 12, light), Dock.Left);
+        if (content == 0 || content == 2) Add(Value("42 t/s", primary), Dock.Left);
+        if (content == 3)
+        {
+            if (status != null) Add(Value(status, primary), Dock.Left);
+            Add(Value("42 t/s", primary), Dock.Right);
+        }
+        else if (content == 1)
+        {
+            Add(Value("¥86", PacerPalette.ProviderShade("deepseek", light)), Dock.Right);
+        }
+        else
+        {
+            var (provider, percent) = content == 2 ? ("claude", "81%") : ("codex", "58%");
+            Add(Value(percent, PacerPalette.ProviderShade(provider, light)), Dock.Right);
+            if (content == 2) Add(Quota("claude", 10, 81, light: light), Dock.Right);
+            Add(Quota("codex", 10, 58, light: light), Dock.Right);
+        }
+        return new Border { Width = content == 0 ? 121 : 145, Height = 18, Child = line,
+            Background = material switch { 1 => PacerPalette.Ink(49, 49, 54), 2 => PacerPalette.Ink(30, 30, 34, 195),
+                3 => PacerPalette.Ink(247, 247, 250, 219), _ => Brushes.Black },
+            CornerRadius = attached ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(9) };
+    }
+
+    internal static Border Strip(double width, double height) => new() { Width = width, Height = height,
+        Background = Brushes.Black, BorderBrush = PacerPalette.CodexShade(false), BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(7, 0, 0, 7) };
+
+    internal static FrameworkElement Placement(bool attached, EngineHeader? header = null)
+    {
+        var desk = Desktop(296, 124, 14);
+        if (attached)
+            Place(desk, new Border { Width = 92, Height = 14, Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 7, 7) }, 102, 0);
+        else
+        {
+            if (header != null) Place(desk, MiniBar(header, attached: false), 50, 56);
+            Place(desk, new Line { X2 = 90, Stroke = Brushes.White, Opacity = 0.5, StrokeThickness = 2, StrokeDashArray = [1, 3] }, 184, 64);
+            Place(desk, Strip(16, 52), 282, 40);
+        }
+        Place(desk, Pointer(18), attached ? 198 : 132, 67);
+        return new DecorativeBorder { Height = 124, Child = new Viewbox { Child = desk, Stretch = Stretch.Fill } };
+    }
 }
 
 /// Pictures beside text that already says the same thing stay out of the
@@ -166,6 +194,16 @@ internal sealed class DecorativePeer(FrameworkElement owner) : FrameworkElementA
     protected override bool IsControlElementCore() => false;
     protected override bool IsContentElementCore() => false;
     protected override List<AutomationPeer>? GetChildrenCore() => null;
+}
+
+internal sealed class SampleSummary : Border
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new SummaryPeer(this);
+    private sealed class SummaryPeer(SampleSummary owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Text;
+        protected override List<AutomationPeer>? GetChildrenCore() => null;
+    }
 }
 
 internal sealed class DecorativeImage : Image
@@ -187,7 +225,7 @@ internal sealed class WelcomeGestureScene : Grid
     internal WelcomeGestureScene()
     {
         Width = 132; Height = 88; ClipToBounds = true; Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8);
-        Children.Add(new Border { Background = GuideArt.Wallpaper() });
+        Children.Add(new Border { Background = GuideArt.Wallpaper(Width, Height) });
         Children.Add(new Border { Height = 8, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
         var panel = new Border { Width = 101, Height = 58, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
             Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 9, 9) };
@@ -225,9 +263,9 @@ internal sealed class WelcomeMoveScene : Grid
     internal WelcomeMoveScene(bool tall = false)
     {
         Width = 132; Height = tall ? 88 : 46;
-        if (tall) { Background = GuideArt.Wallpaper(); Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8); }
+        if (tall) { Background = GuideArt.Wallpaper(Width, Height); Clip = new RectangleGeometry(new Rect(0, 0, 132, 88), 8, 8); }
         var art = new Canvas { Width = 132, Height = 46, Clip = tall ? null : new RectangleGeometry(new Rect(0, 0, 132, 46), 8, 8),
-            Background = tall ? null : GuideArt.Wallpaper(), VerticalAlignment = VerticalAlignment.Center };
+            Background = tall ? null : GuideArt.Wallpaper(Width, Height), VerticalAlignment = VerticalAlignment.Center };
         Add(new Border { Width = 39, Height = 11, CornerRadius = new CornerRadius(5.5), Background = Brushes.Black }, 22, 17);
         Add(new Path { Data = Geometry.Parse("M 0 4 L 34 4 M 29 0 L 34 4 L 29 8"), Stroke = Brushes.White, StrokeThickness = 1.5 }, 68, 19);
         Add(new Border { Width = 12, Height = 29, CornerRadius = new CornerRadius(5, 0, 0, 5), Background = Brushes.Black,

@@ -411,6 +411,8 @@ struct CompactValueText: View {
     /// A trailing "%" draws as the unit.
     var splitsPercent = false
 
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+
     var body: some View {
         let scale = CGFloat(metrics.scale)
         let percent = splitsPercent && number.count > 1 && number.hasSuffix("%")
@@ -420,7 +422,7 @@ struct CompactValueText: View {
             HStack(alignment: .firstTextBaseline, spacing: 1.5 * scale) {
                 Text(shown).font(.system(size: size ?? metrics.value, weight: .semibold)).monospacedDigit().foregroundStyle(color)
                 if let sign, !sign.isEmpty {
-                    Text(sign).font(.system(size: metrics.unit, weight: .medium)).foregroundStyle(PacerPalette.unit)
+                    Text(sign).font(.system(size: metrics.unit, weight: .medium)).foregroundStyle((previewPalette ?? .current).unit)
                 }
             }
         }

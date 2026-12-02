@@ -35,11 +35,13 @@ final class CompactComponentOptionsTests: XCTestCase {
 
     func testEveryChoiceFallsBackOnItsOwnAndSavesSortedJSON() throws {
         let defaults = CompactComponentOptions()
+        XCTAssertEqual(defaults.multiRing, .average)
+        XCTAssertEqual(CompactComponentOptions.decode(#"{"multiRing":"service"}"#).multiRing, .service)
         XCTAssertEqual(CompactComponentOptions.decode(nil), defaults)
         XCTAssertEqual(CompactComponentOptions.decode("not json"), defaults)
         XCTAssertEqual(CompactComponentOptions.decode(String(repeating: " ", count: CompactComponentOptions.byteLimit + 1)), defaults)
         let mixed = CompactComponentOptions.decode(#"{"version":7,"multiRing":"future","statusShow":"count","warningLimit":99,"paceTick":"yes","ringLayout":"split"}"#)
-        XCTAssertEqual(mixed.multiRing, .service); XCTAssertEqual(mixed.statusShow, .count)
+        XCTAssertEqual(mixed.multiRing, .average); XCTAssertEqual(mixed.statusShow, .count)
         XCTAssertEqual(mixed.warningLimit, 2); XCTAssertTrue(mixed.paceTick); XCTAssertEqual(mixed.ringLayout, .split)
         XCTAssertEqual(CompactComponentOptions.decode(#"{"warningLimit":0}"#).warningLimit, 0)
         XCTAssertTrue(defaults.ringDim, "The ring the alternating value is not naming dims by default")

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading.Tasks;
+using System.Windows.Automation;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -8,33 +10,15 @@ namespace CodexPacer.Windows;
 
 internal sealed partial class SettingsWindow
 {
-    private readonly Dictionary<string, RadioButton> hideModes = new(), expandModes = new();
-    private Border? hideModeTrack;
-    private NativeLayout? collapseGeometry;
-    private TextBlock? islandOnly;
-    private CheckBox? alertPopups;
+    private CollapseExpandControls? collapseControls;
     private ComboBox? retention;
 
-    private void ClearCollapseExpand()
-    {
-        hideModes.Clear(); expandModes.Clear(); hideModeTrack = null;
-        islandOnly = null; alertPopups = null; retention = null;
-    }
+    private void ClearCollapseExpand() { collapseControls = null; retention = null; }
 
     private void BuildCollapseExpand()
     {
         SetSubtitle("collapse_expand.subtitle");
-        const string hideId = "settings.collapseExpand.hide", expandId = "settings.collapseExpand.expand";
-        hideModeTrack = SegmentChoices(hideId, "show_expand.hide", hideModes,
-            [("never", "show_expand.never"), ("idle", "show_expand.idle"), ("always", "show_expand.always")],
-            mode => Change(p => p with { IslandHideMode = mode }));
-        islandOnly = Detail(ui.Text("show_expand.island_only"));
-        var hide = InfoRow(ui.Text("show_expand.hide"), hideModeTrack, ui.Text("show_expand.hide_info"), islandOnly, hideId);
-        var expand = SegmentChoices(expandId, "main.panel.expand", expandModes,
-            [("hover", "main.panel.expand.hover"), ("click", "main.panel.expand.click")], mode => Change(p => p with { IslandExpandMode = mode }));
-        var popups = Toggle("show_expand.popups", "show_expand.popups_info", "settings.collapseExpand.popups", out var toggle);
-        alertPopups = toggle; editors.Add(toggle); BindToggle(toggle, (p, on) => p with { IslandAlertPopups = on });
-
+        collapseControls = new(ui, "settings.collapseExpand", editors, () => !synchronizing && !busy, edit => Change(edit));
         var picker = new ComboBox { SelectedValuePath = "Tag" };
         retention = picker; Identify(picker, "settings.collapseExpand.retention", ui.Text("reminders.retention")); editors.Add(picker);
         foreach (var (minutes, key) in new[] { (5, "settings.five_minutes"), (15, "settings.fifteen_minutes"), (30, "settings.thirty_minutes"),
@@ -44,20 +28,60 @@ internal sealed partial class SettingsWindow
         {
             if (!synchronizing && picker.IsEnabled && picker.SelectedValue is int minutes) await Change(p => p with { RetentionMinutes = minutes });
         };
-        var card = Card(hide, InfoRow(ui.Text("main.panel.expand"), expand), popups, InfoRow(ui.Text("reminders.retention"), picker));
+        var card = Card([.. collapseControls.Rows, InfoRow(ui.Text("reminders.retention"), picker)]);
         Identify(card, "settings.collapseExpand.card", PaneTitle("collapseExpand")); form.Children.Add(card);
     }
 
     private void RefreshCollapseExpand()
     {
-        if (hideModeTrack == null) return;
-        var p = session.Current;
+        collapseControls?.Refresh(session.Current);
+        if (retention != null) retention.SelectedValue = session.Current.RetentionMinutes;
+    }
+}
+
+internal sealed class CollapseExpandControls
+{
+    private readonly Dictionary<string, RadioButton> hideModes = new(), expandModes = new();
+    private readonly Border hideTrack;
+    private readonly TextBlock islandOnly;
+    private readonly CheckBox popups;
+    private readonly NativeLayout geometry = new(Path.Combine(AppContext.BaseDirectory, "Engine"));
+    internal Grid[] Rows { get; }
+
+    internal CollapseExpandControls(UiText ui, string prefix, List<FrameworkElement> editors, Func<bool> canEdit,
+        Func<Func<DesktopPreferences, DesktopPreferences>, Task> change)
+    {
+        string hideId = prefix + ".hide", expandId = prefix + ".expand", popupId = prefix + ".popups";
+        hideTrack = SettingsWindow.SegmentChoices(ui, editors, canEdit, hideId, "show_expand.hide", hideModes,
+            [("never", "show_expand.never"), ("idle", "show_expand.idle"), ("always", "show_expand.always")],
+            mode => change(p => p with { IslandHideMode = mode }));
+        islandOnly = new TextBlock { Text = ui.Text("show_expand.island_only"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap };
+        islandOnly.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
+        var expand = SettingsWindow.SegmentChoices(ui, editors, canEdit, expandId, "main.panel.expand", expandModes,
+            [("hover", "main.panel.expand.hover"), ("click", "main.panel.expand.click")], mode => change(p => p with { IslandExpandMode = mode }));
+        popups = new CheckBox { HorizontalAlignment = HorizontalAlignment.Right };
+        popups.SetResourceReference(FrameworkElement.StyleProperty, "SettingsSwitch");
+        AutomationProperties.SetAutomationId(popups, popupId); AutomationProperties.SetName(popups, ui.Text("show_expand.popups"));
+        editors.Add(popups);
+        RoutedEventHandler changed = async (_, _) =>
+        {
+            bool on = popups.IsChecked == true;
+            if (canEdit()) await change(p => p with { IslandAlertPopups = on });
+        };
+        popups.Checked += changed; popups.Unchecked += changed;
+        Rows = [SettingsWindow.InfoRow(ui, ui.Text("show_expand.hide"), hideTrack, ui.Text("show_expand.hide_info"), islandOnly, hideId),
+            SettingsWindow.InfoRow(ui, ui.Text("main.panel.expand"), expand),
+            SettingsWindow.InfoRow(ui, ui.Text("show_expand.popups"), popups, ui.Text("show_expand.popups_info"), id: popupId)];
+    }
+
+    internal void Refresh(DesktopPreferences p)
+    {
         var dock = p.IslandPlacement?.Edge ?? IslandLayout.LegacyDock(p.PositionIndex);
-        collapseGeometry ??= new NativeLayout(Path.Combine(AppContext.BaseDirectory, "Engine"));
-        hideModeTrack.IsEnabled = collapseGeometry.CanHide(p.DisplayMode == "notch" ? null : dock);
-        islandOnly!.Visibility = hideModeTrack.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
+        bool canHide = geometry.CanHide(p.DisplayMode == "notch" ? null : dock);
+        hideTrack.IsEnabled = canHide;
+        islandOnly.Visibility = canHide ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (mode, choice) in hideModes) choice.IsChecked = mode == p.IslandHideMode;
         foreach (var (mode, choice) in expandModes) choice.IsChecked = mode == p.IslandExpandMode;
-        alertPopups!.IsChecked = p.IslandAlertPopups; retention!.SelectedValue = p.RetentionMinutes;
+        popups.IsChecked = p.IslandAlertPopups;
     }
 }

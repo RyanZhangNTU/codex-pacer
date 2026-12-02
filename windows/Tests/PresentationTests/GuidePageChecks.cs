@@ -31,40 +31,119 @@ internal static class GuidePageChecks
         using var notifications = new NotificationSession(session, new DemoSystemNotifications(), action => action(), _ => { }, true);
         EngineSnapshot? snapshot = engine.LatestSnapshot;
         GuideContent Body(GuideCatalog value) => new(ui, session, startup, value, settingsActions.Add, () => welcomeActions++, engine, notifications, uri => { links.Add(uri); return true; }, () => snapshot);
-        var body = Body(catalog); var window = new GuideWindow(ui, body, catalog, dark) { ShowActivated = false, IsHitTestVisible = false };
+        using var guideAppearance = new AppearanceFixture();
+        guideAppearance.Set(guideAppearance.Current with { Animations = false });
+        var body = Body(catalog); var window = new GuideWindow(ui, body, catalog, dark, guideAppearance) { ShowActivated = false, IsHitTestVisible = false };
         try
         {
             window.Show(); await Pump();
             Check(window.Title == ui.Text("welcome.window_title") && AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(0), "Welcome title and first page are localized and announced");
+            Check(window.ClientContent.ActualWidth == 720 && window.ClientContent.ActualHeight <= 560, "Welcome uses its 720-point layout and fits shorter work areas");
             var highlights = Find<ScrollViewer>(window, "guide.highlights");
             var highlightsPeer = UIElementAutomationPeer.CreatePeerForElement(highlights);
             Check(highlightsPeer.GetName() == window.StepName(0), "The welcome content UIA name identifies the first page");
-            Check(SelfAndDescendants(body).OfType<ActivityBadge>().Any() && SelfAndDescendants(body).OfType<CompactQuotaGlyph>().Any()
-                && SelfAndDescendants(body).OfType<WarningMark>().Any(), "The island map uses production components");
+            var map = Find<SampleSummary>(body, "welcome.bar");
+            var badge = SelfAndDescendants(map).OfType<ActivityBadge>().First();
+            Check(badge.RingMode == "average" && badge.CoreText == "2"
+                && SelfAndDescendants(map).OfType<CompactQuotaGlyph>().Count() == 3
+                && SelfAndDescendants(map).OfType<CompactQuotaGlyph>().All(ring => ring.Arrangement == "single")
+                && !SelfAndDescendants(body).OfType<WarningMark>().Any(), "Both magnifiers use the island controls with one quota ring per example");
+            Check(AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.on_track")) && !body.CarouselRunning,
+                "The overview starts on track and stays still with animations off");
             Check(Find<Button>(window, "welcome.next").IsDefault && !Has(window, "welcome.back"), "The first page offers only Continue");
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-1-" + language + (dark ? "-dark" : "-light") + ".png"));
+            if (language == "en" && !dark)
+            {
+                guideAppearance.Set(guideAppearance.Current with { Animations = true });
+                await Until(() => Find<Border>(body, "welcome.customize.highlight.1").Opacity == 1);
+                await Until(() => AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.fast")));
+                var paceRings = SelfAndDescendants(map).OfType<CompactQuotaGlyph>().ToArray();
+                await Until(() => paceRings[1].Opacity == 0 && paceRings[2].Opacity == 1);
+                window.Hide(); await Pump(); Check(!body.CarouselRunning, "Hiding the overview stops its timer");
+                window.Show(); await Pump(); Check(body.CarouselRunning, "Showing the overview resumes its timer");
+            }
             Space(Find<Button>(window, "welcome.next")); await Pump();
-            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(1) && highlightsPeer.GetName() == window.StepName(1),
-                "Space on the focused Continue reaches the display mode page on the same content peer");
-            Check(SelfAndDescendants(body).OfType<WelcomeGestureScene>().Any() && SelfAndDescendants(body).OfType<WelcomeMoveScene>().Any(), "Both display modes are shown moving");
+            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(1) && highlightsPeer.GetName() == ui.Text("welcome.task.title"),
+                "Space on Continue announces Reading a Task on the same content peer");
+            var row = SelfAndDescendants(body).OfType<TaskRow>().Single();
+            Check(row.LayoutTransform is ScaleTransform { ScaleX: 1.55, ScaleY: 1.55 } && !row.Focusable
+                && SelfAndDescendants(body).OfType<TaskStatusIcon>().Count() == 7, "The enlarged row and all six examples use the task status icon");
+            foreach (var sample in catalog.Samples!.Tasks)
+                Check(SelfAndDescendants(body).OfType<TextBlock>().Any(label => label.Text == ui.Text("welcome.task.state." + sample.State)),
+                    "Each ring state has its localized label");
+            if (guideAppearance.Current.Animations) await Until(() => body.GuideFocus == TaskGuidePart.Progress);
+            guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
+            foreach (var part in Enum.GetValues<TaskGuidePart>())
+            {
+                Invoke(Find<Button>(body, "welcome.pin." + part)); await Pump();
+                var (ringInk, contextInk, glyphInk) = row.StatusIcon.GuideOpacities;
+                Check(ringInk == (part == TaskGuidePart.Progress ? 1 : 0.16) && contextInk == (part == TaskGuidePart.Context ? 1 : 0.16)
+                    && glyphInk == (part == TaskGuidePart.Status ? 1 : 0.16), "The ring, context water and status glyph dim independently");
+                Check(body.GuideFocus == part && row.TitleLine.Opacity == (part == TaskGuidePart.Status ? 1 : 0.16)
+                    && row.SpeedReading.Opacity == (part == TaskGuidePart.Speed ? 1 : 0.16)
+                    && row.TimeReading.Opacity == (part == TaskGuidePart.Time ? 1 : 0.16)
+                    && row.ModelLine.Opacity == (part == TaskGuidePart.Model ? 1 : 0.16), "Each button spotlights its own row fields immediately");
+            }
+            Invoke(Find<Button>(body, "welcome.legend.Model")); await Pump();
+            Check(body.GuideFocus == null && row.SpeedReading.Opacity == 1, "Choosing the active part again restores the whole row");
+            guideAppearance.Set(guideAppearance.Current with { Animations = true }); await Pump();
+            Check(!body.CarouselRunning, "Restoring motion after a manual pick leaves automatic highlighting off");
+            guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
+            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-2-" + language + (dark ? "-dark" : "-light") + ".png"));
+            Invoke(Find<Button>(window, "welcome.next")); await Pump();
+            var client = (Grid)window.ClientContent;
+            Check(!client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1, "Reduced motion switches directly to the placement page");
+            guideAppearance.Set(guideAppearance.Current with { Animations = true }); await Pump();
+            Find<Button>(window, "welcome.back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var picture = client.Children.OfType<DecorativeImage>().Single();
+            var dpi = VisualTreeHelper.GetDpi(highlights);
+            Check(picture is { IsHitTestVisible: false, HasAnimatedProperties: true } && Grid.GetRow(picture) == Grid.GetRow(highlights)
+                && Grid.GetRowSpan(picture) == 1 && picture.Source is BitmapSource bitmap
+                && bitmap.PixelWidth == Math.Ceiling(highlights.ActualWidth * dpi.DpiScaleX) && bitmap.PixelHeight == Math.Ceiling(highlights.ActualHeight * dpi.DpiScaleY)
+                && highlights.Opacity == 0, "The noninteractive snapshot covers only the scroller while the new page waits at zero opacity");
+            Check(!body.CarouselRunning, "A manual pick survives leaving and reopening the task page");
+            Find<Button>(window, "welcome.next").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var replacement = client.Children.OfType<DecorativeImage>().Single();
+            Check(replacement != picture && highlights.Opacity == 0, "A second switch replaces the outgoing picture and starts the new page transparent");
+            await Until(() =>
+            {
+                Check(!client.Children.Contains(replacement) || replacement.Opacity == 0 || highlights.Opacity == 0, "The two pages never fade through each other");
+                return !client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1;
+            });
+            Find<Button>(window, "welcome.back").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
+            Check(!client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1, "Turning motion off immediately removes the picture and reveals the page");
+            Invoke(Find<Button>(window, "welcome.next")); await Pump();
             // Both cards stay disabled until the save finishes, which can outlast the preference change on a slow runner.
             var notch = Find<RadioButton>(window, "welcome.mode.notch"); var free = Find<RadioButton>(window, "welcome.mode.free");
             Select(notch); await Until(() => session.Current.DisplayMode == "notch" && notch.IsEnabled && free.IsEnabled);
             Check(notch.IsChecked == true && free.IsChecked == false, "Choosing the island mode saves at once");
+            var hide = Find<RadioButton>(window, "welcome.placement.hide.idle");
+            var click = Find<RadioButton>(window, "welcome.placement.expand.click");
+            var popups = Find<CheckBox>(window, "welcome.placement.popups");
+            Select(hide); await Until(() => session.Current.IslandHideMode == "idle" && hide.IsEnabled);
+            Select(click); await Until(() => session.Current.IslandExpandMode == "click" && click.IsEnabled);
+            bool wasOn = session.Current.IslandAlertPopups;
+            Toggle(popups); await Until(() => session.Current.IslandAlertPopups != wasOn && popups.IsEnabled);
             Select(free); await Until(() => session.Current.DisplayMode == "floating" && notch.IsEnabled && free.IsEnabled);
-            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-2-" + language + (dark ? "-dark" : "-light") + ".png"));
+            Check(!hide.IsEnabled && click.IsEnabled, "A freely floating bar can change how it opens and keeps the hide choices disabled");
+            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-3-" + language + (dark ? "-dark" : "-light") + ".png"));
             // A service not found on this computer folds below the others. Its disclosure style comes from the
             // guide window's resources; looking it up in the application's crashed every such onboarding.
             snapshot = engine.LatestSnapshot! with { Modules = new[] { new EngineModule("codex", "automatic", true, true, Prominent: true),
                 new EngineModule("claude", "automatic", true, true, Prominent: true), new EngineModule("deepseek", "automatic", true, true, Prominent: true),
-                new EngineModule("workbuddy-ai", "automatic", false, false, DisplayName: "WorkBuddy AI", Prominent: false) } };
+                new EngineModule("workbuddy-ai", "enabled", false, true, DisplayName: "WorkBuddy AI", Prominent: true) } };
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
-            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(2), "Continue reaches the services page");
+            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(3), "Continue reaches the services page");
             var more = Find<Expander>(window, "welcome.modules.more");
             Check(!more.IsExpanded && more.Style == window.FindResource("SettingsDisclosure")
                 && (string)more.Header == ui.Text("welcome.modules.more").Replace("%ld", "1", StringComparison.Ordinal), "Services not found here fold under a styled disclosure");
-            more.IsExpanded = true; await Pump();
-            Check(Has(window, "welcome.module.workbuddy-ai"), "Opening the fold shows the services not found here");
+            guideAppearance.Set(guideAppearance.Current with { Animations = true }); await Pump();
+            more.IsExpanded = true;
+            Check(client.Children.OfType<DecorativeImage>().Count() == 1 && highlights.Opacity == 0, "Opening the services disclosure uses the page transition");
+            await Until(() => !client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1);
+            Check(Equals(more.Header, ui.Text("welcome.modules.less")) && Has(window, "welcome.module.workbuddy-ai"), "Opening the fold shows the services not found here");
+            guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
             more.IsExpanded = false; await Pump();
             foreach (string provider in new[] { "codex", "claude", "deepseek" })
             {
@@ -79,25 +158,24 @@ internal static class GuidePageChecks
             await session.ChangeAsync(p => p with { ProviderModes = new(p.ProviderModes) { ["codex"] = "enabled", ["claude"] = "enabled", ["deepseek"] = "enabled" } });
             snapshot = engine.LatestSnapshot! with { Modules = new[] { new EngineModule("codex", "enabled", false, true), new EngineModule("claude", "enabled", true, true), new EngineModule("deepseek", "enabled", true, true) },
                 ClaudeConnection = new("qa-context", true, false, false, true, "workspaceNeeded", null), Wallet = null };
-            body.Refresh();
+            body.Refresh(); window.UpdateLayout();
+            Find<Expander>(window, "welcome.modules.more").IsExpanded = true; await Pump();
             Check(Find<TextBlock>(window, "welcome.module.codex.status").Text == ui.Text("welcome.module.codex_missing")
                 && Find<Button>(window, "welcome.module.claude.action").Content!.ToString() == ui.Text("claude.quota.choose_workspace"), "Missing installation and workspace states each show the matching single action");
             Invoke(Find<Button>(window, "welcome.module.claude.action")); await Pump(); Check(settingsActions.Last() == "claude", "Workspace actions dispatch to the provider coordinator boundary");
-            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-3-" + language + (dark ? "-dark" : "-light") + ".png"));
+            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-4-" + language + (dark ? "-dark" : "-light") + ".png"));
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
-            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(3) && Has(window, "guide.done") && !Has(window, "welcome.next"),
+            Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(4) && Has(window, "guide.done") && !Has(window, "welcome.next"),
                 "The last page finishes with Done");
             Check(Find<StackPanel>(window, "welcome.codexSetup").IsVisible && Has(window, "guide.codexSetup.allow.state"),
                 "With Codex on, the last page leads with Codex's two steps");
-            var delegation = Find<CheckBox>(window, "welcome.collaboration");
-            Check(delegation.IsVisible, "The welcome guide offers delegation with both modules on");
+            Check(!Has(window, "welcome.collaboration") && Find<Button>(body, "welcome.collapsed").Content?.ToString() == ui.Text("welcome.go"),
+                "The last page omits the collaboration switch and uses Go for the collapsed bar editor");
+            Check(Find<StackPanel>(body, "welcome.codexSetup").TranslatePoint(new Point(), body).Y
+                < Find<CheckBox>(body, "welcome.rings").TranslatePoint(new Point(), body).Y, "Codex setup precedes the choices");
             var both = snapshot;
-            foreach (string provider in new[] { "codex", "claude" })
-            {
-                snapshot = both with { Modules = both.Modules!.Select(module => module with { Enabled = module.Provider != provider }).ToArray() };
-                body.Refresh();
-                Check(!delegation.IsVisible, "The welcome switch is hidden when " + provider + " is off");
-            }
+            snapshot = both with { Modules = both.Modules!.Select(module => module with { Enabled = module.Provider != "codex" }).ToArray() };
+            body.Refresh(); Check(!Find<StackPanel>(body, "welcome.codexSetup").IsVisible, "Turning Codex off hides both setup steps");
             snapshot = both; body.Refresh();
             var rings = Find<CheckBox>(window, "welcome.rings"); Toggle(rings);
             await Until(() => !session.Current.ClaudeProgressRing && !session.Current.CodexProgressRing && !session.Current.DeepSeekProgressRing && rings.IsEnabled);
@@ -110,9 +188,9 @@ internal static class GuidePageChecks
             Toggle(Find<CheckBox>(window, "welcome.startup")); Check(startup.Enabled && startup.Calls == 1, "Open at Login uses the injected OS registration without an invented preference");
             startup.Blocked = true; body.Refresh(); Check(Find<TextBlock>(window, "welcome.system.status").Text == ui.Text("windows.settings.startup_disabled"), "Blocked OS startup state remains visible");
             Invoke(Find<Button>(window, "welcome.collapsed")); await Pump(); Check(settingsActions.Last() == "collapsedBar", "The collapsed-bar shortcut navigates to its settings pane");
-            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-4-" + language + (dark ? "-dark" : "-light") + ".png"));
-            Invoke(Find<Button>(window, "welcome.back")); await Pump(); Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(2), "Back returns one page");
-            Check(highlightsPeer.GetName() == window.StepName(2), "Returning updates the retained content peer");
+            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-5-" + language + (dark ? "-dark" : "-light") + ".png"));
+            Invoke(Find<Button>(window, "welcome.back")); await Pump(); Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(3), "Back returns one page");
+            Check(highlightsPeer.GetName() == window.StepName(3), "Returning updates the retained content peer");
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
             Invoke(Find<Button>(window, "guide.done")); await Pump(); Check(!window.IsVisible, "The default Done action closes the guide");
         }

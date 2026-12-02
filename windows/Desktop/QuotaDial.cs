@@ -364,6 +364,8 @@ internal sealed class QuotaCell : StackPanel
 /// one service splits its 5-hour and weekly windows.
 public sealed class CompactQuotaGlyph : FrameworkElement
 {
+    internal bool? PreviewLight { get; init; }
+    private Brush Shade(string provider) => PreviewLight is bool light ? PacerPalette.ProviderShade(provider, light) : PacerPalette.Provider(provider);
     private const double Start = 125, Sweep = 290;
     private CompactRing[] rings = [];
     private EngineWallet? clock;
@@ -406,8 +408,8 @@ public sealed class CompactQuotaGlyph : FrameworkElement
     }
     private double Emphasis(CompactRing ring) => (ring.Dimmed ? 0.5 : 1) * (focus != null && focus != ring.Provider && rings.Length > 1 && !Split ? 0.42 : 1);
     [ThreadStatic] private static System.Collections.Generic.Dictionary<(Brush, double), Brush>? tracks;
-    private static Brush Track(CompactRing ring)
-        => ring.Exhausted == true ? Faded(PacerPalette.Danger, 0.4) : Faded(PacerPalette.Provider(ring.Provider), 0.26);
+    private Brush Track(CompactRing ring)
+        => ring.Exhausted == true ? Faded(PacerPalette.Danger, 0.4) : Faded(Shade(ring.Provider), 0.26);
     /// One frozen copy per palette brush and strength, so each ring keeps its pen.
     private static Brush Faded(Brush source, double opacity)
     {
@@ -417,7 +419,7 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         brush = source.Clone(); brush.Opacity = opacity; brush.Freeze();
         return cache[(source, opacity)] = brush;
     }
-    private static Brush Fill(CompactRing ring) => ring.Low == true ? PacerPalette.Attention : PacerPalette.Provider(ring.Provider);
+    private Brush Fill(CompactRing ring) => ring.Low == true ? PacerPalette.Attention : Shade(ring.Provider);
     private void Gauge(DrawingContext drawing, CompactRing ring, Point centre, double radius, double stroke)
     {
         drawing.PushOpacity(Emphasis(ring));
@@ -438,10 +440,10 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         if (ring.Time is double time && !ring.Dimmed) Tick(drawing, centre, start + span * Math.Clamp(time, 0, 1), 5.9, 10.1);
         drawing.Pop();
     }
-    private static void Tick(DrawingContext drawing, Point centre, double angle, double inner, double outer)
+    private void Tick(DrawingContext drawing, Point centre, double angle, double inner, double outer)
     {
         double radians = angle * Math.PI / 180;
-        drawing.DrawLine(new Pen(PacerPalette.Tick, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
+        drawing.DrawLine(new Pen(PreviewLight is bool light ? (light ? Brushes.Black : Brushes.White) : PacerPalette.Tick, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
             new Point(centre.X + inner * Math.Cos(radians), centre.Y + inner * Math.Sin(radians)),
             new Point(centre.X + outer * Math.Cos(radians), centre.Y + outer * Math.Sin(radians)));
     }

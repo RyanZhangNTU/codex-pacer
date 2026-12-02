@@ -20,7 +20,7 @@ internal sealed record CompactChoices
     };
 
     public int Version { get; init; } = 1;
-    public string MultiRing { get; init; } = "service";
+    public string MultiRing { get; init; } = "average";
     public string MultiCore { get; init; } = "count";
     public bool EndMark { get; init; } = true;
     public string StatusShow { get; init; } = "urgent";

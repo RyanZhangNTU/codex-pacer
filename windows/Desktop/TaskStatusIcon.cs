@@ -113,6 +113,15 @@ public sealed partial class TaskStatusIcon : Grid
         if (!animate) { StopRhythms(); Settle(); }
         else if (rhythms.Count == 0 && parts.Any(part => part.Rhythm != null)) StartRhythms();
     }
+    internal (double Ring, double Context, double Glyph) GuideOpacities => (ringHost.Opacity, orb.Opacity, glyphHost.Opacity);
+
+    internal void FocusGuideParts(double progress, double context, double status, bool animate)
+    {
+        GuideArt.SetOpacity(ringHost, progress, animate);
+        GuideArt.SetOpacity(orb, context, animate);
+        GuideArt.SetOpacity(glyphHost, status, animate);
+    }
+
     private const string Compacting = "compacting";
     private readonly record struct RingDrawing(string Id, string? State, string? Mode, double Fraction, bool Stale, Color Ink, bool Codex, double? Since);
     private RingDrawing? lastRing;

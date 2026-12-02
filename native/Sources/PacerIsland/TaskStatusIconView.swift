@@ -8,6 +8,8 @@ import SwiftUI
 /// whose parts light in turn; a task that needs the user or has ended fills a
 /// disc. A measured conversation fills the orb or ended disc from the bottom.
 struct TaskStatusIconView: NSViewRepresentable {
+    enum Spotlight { case all, ring, context, glyph, dimmed }
+
     let id: String
     let ring: TaskProgressRing?
     let face: TaskStatusIconNSView.Face?
@@ -17,12 +19,15 @@ struct TaskStatusIconView: NSViewRepresentable {
     /// Off with reduced motion: final values and no loops.
     let animates: Bool
     var completionPulseOnly = false
+    var spotlight: Spotlight?
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     func makeNSView(context: Context) -> TaskStatusIconNSView { TaskStatusIconNSView() }
     func updateNSView(_ view: TaskStatusIconNSView, context: Context) {
         view.update(.init(id: id, ring: ring, face: face, contextFraction: contextFraction, compactingSince: compactingSince,
                           color: NSColor(color).cgColor, animates: animates,
-                          completionPulseOnly: completionPulseOnly))
+                          completionPulseOnly: completionPulseOnly), palette: previewPalette ?? .current)
+        if let spotlight { view.setSpotlight(spotlight) }
     }
 }
 
@@ -118,15 +123,16 @@ final class TaskStatusIconNSView: NSView {
     private static let breathPeriod = 4.0, breathLow = 0.3
     /// The comet's resting opacity; the arc's is 1, or 0.45 once stale.
     private static let pendingOpacity: Float = 1, staleOpacity: Float = 0.45
-    private static var trackInk: CGColor { PacerPalette.overlayInk(20 / 255).cgColor }
+    private var trackInk: CGColor { palette.overlayInk(20 / 255).cgColor }
     private static let glyphSide: CGFloat = 14, orbSide: CGFloat = 20, discSide: CGFloat = 26
     /// The disc fills from the ring inwards, then the check is drawn.
     static let fillDuration = 0.42
     private static let darkInk = NSColor.black.withAlphaComponent(0.74).cgColor
-    private static var readDisc: CGColor { PacerPalette.overlayInk(0.15).cgColor }
-    private static var readInk: CGColor { PacerPalette.overlayInk(0.62).cgColor }
+    private var readDisc: CGColor { palette.overlayInk(0.15).cgColor }
+    private var readInk: CGColor { palette.overlayInk(0.62).cgColor }
     /// The island's tone the overlays were drawn in.
-    private var drawnLight = PacerPalette.light
+    private var palette = PacerPalette.current
+    private var spotlight: TaskStatusIconView.Spotlight?
 
     enum Ease: Equatable {
         case cubicOut, quadIn, sineInOut
@@ -230,7 +236,7 @@ final class TaskStatusIconNSView: NSView {
         for shape in [track, ghost, arc, arcGlow, cometTrack, halo] + stepBands {
             shape.fillColor = nil; shape.lineWidth = Self.stroke
         }
-        track.strokeColor = Self.trackInk; cometTrack.strokeColor = Self.trackInk
+        track.strokeColor = trackInk; cometTrack.strokeColor = trackInk
         track.opacity = 0; ghost.opacity = 0; pending.opacity = 0
         arc.lineCap = .round; arc.strokeEnd = 0
         arcGlow.lineCap = .round; arcGlow.strokeEnd = 0; arcGlow.lineWidth = 4.5; arcGlow.opacity = 0.22
@@ -355,21 +361,45 @@ final class TaskStatusIconNSView: NSView {
         refreshVisibility()
     }
 
-    func update(_ next: Input) {
+    func update(_ next: Input, palette: PacerPalette = .current) {
         // Light glass turns the overlays dark; a read disc and its mark follow.
-        if drawnLight != PacerPalette.light {
-            drawnLight = PacerPalette.light
+        if self.palette.isLight != palette.isLight {
+            self.palette = palette
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            track.strokeColor = Self.trackInk; cometTrack.strokeColor = Self.trackInk
+            track.strokeColor = trackInk; cometTrack.strokeColor = trackInk
             if let input, let face = input.drawingFace {
                 setDiscColors(for: face, color: input.color, animate: false)
                 rebuildGlyph(for: input, animate: false)
-                water?.setColors(input.color, face: face)
+                water?.setColors(input.color, face: face, palette: palette)
             }
             CATransaction.commit()
         }
         waiting = next
         if window != nil { flush() }
+    }
+
+    /// The guide fades the rendered ring, water and glyph independently.
+    func setSpotlight(_ next: TaskStatusIconView.Spotlight) {
+        guard spotlight != next else { return }
+        let animate = spotlight != nil
+        spotlight = next
+        applySpotlight(animate: animate)
+    }
+
+    private func applySpotlight(animate: Bool) {
+        guard let spotlight, input?.drawingFace?.isWorking == true else { return }
+        Self.withoutActions {
+            func dim(_ layer: CALayer, part: TaskStatusIconView.Spotlight) {
+                let target: Float = spotlight == .all || spotlight == part ? 1 : 0.16
+                guard layer.opacity != target else { return }
+                let from = Double((layer.presentation() ?? layer).opacity)
+                layer.opacity = target
+                if animate { fadeOpacity(layer, from: from, to: Double(target), duration: 0.28, timing: .easeInEaseOut, key: "spotlight") }
+            }
+            dim(ringHost, part: .ring)
+            dim(glyphHost, part: .glyph)
+            if let water { dim(water.gradient, part: .context) }
+        }
     }
 
     private func refreshVisibility() {
@@ -383,6 +413,7 @@ final class TaskStatusIconNSView: NSView {
         guard next != input else { refreshMotion(); return }
         let previous = input
         input = next
+        defer { applySpotlight(animate: false) }
         if let previous, previous.sameDrawing(as: next) { refreshMotion(); return }
         motion = next.animates && windowVisible
         if let previous, previous.sameStatus(as: next), previous.animates == next.animates, let face = next.drawingFace {
@@ -398,8 +429,9 @@ final class TaskStatusIconNSView: NSView {
         let next = (input?.animates ?? false) && windowVisible
         if next != motion {
             motion = next
-            if motion, let input { show(input); return }
+            if motion, let input { show(input); applySpotlight(animate: false); return }
             Self.withoutActions { settleMotion() }
+            applySpotlight(animate: false)
         }
         updateLoops()
     }
@@ -695,7 +727,7 @@ final class TaskStatusIconNSView: NSView {
     private func setDiscColors(for face: Face, color: CGColor, animate: Bool) {
         let colors: [CGColor]
         if case .solid(_, true) = face {
-            let gray = face.supportsLevel && input?.contextFraction != nil ? PacerPalette.overlayInk(0.21).cgColor : Self.readDisc
+            let gray = face.supportsLevel && input?.contextFraction != nil ? palette.overlayInk(0.21).cgColor : readDisc
             colors = [gray, gray]
         }
         else { colors = [Self.lighten(color, by: 0.28), color] }
@@ -715,7 +747,7 @@ final class TaskStatusIconNSView: NSView {
         let ink: CGColor
         switch face {
         case .working, .plain, .compacting: ink = input.color
-        case .solid(_, let read): ink = read ? Self.readInk : Self.darkInk
+        case .solid(_, let read): ink = read ? readInk : Self.darkInk
         }
         let key = GlyphKey(face: face, ink: ink, downward: drawsDownward)
         guard key != glyphKey else { return }
@@ -924,10 +956,10 @@ final class TaskStatusIconNSView: NSView {
             }
         }
 
-        func setColors(_ color: CGColor, face: Face) {
+        func setColors(_ color: CGColor, face: Face, palette: PacerPalette) {
             func ink(_ alpha: CGFloat) -> CGColor { color.copy(alpha: alpha) ?? color }
             if case .solid(_, let read) = face {
-                let air = read ? PacerPalette.overlayInk(0.08).cgColor : ink(0.42)
+                let air = read ? palette.overlayInk(0.08).cgColor : ink(0.42)
                 gradient.colors = [ink(0), ink(0), air, air]
             } else {
                 gradient.colors = [ink(0.22), ink(0.4), ink(0.85), ink(0.85), ink(0.06), ink(0.06)]
@@ -1011,7 +1043,7 @@ final class TaskStatusIconNSView: NSView {
             water = next
         }
         if !face.isSolid { orb.colors = nil }
-        water?.setColors(input.color, face: face)
+        water?.setColors(input.color, face: face, palette: palette)
         water?.draw(sweep, at: now)
     }
 

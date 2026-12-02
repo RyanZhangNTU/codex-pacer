@@ -2,41 +2,42 @@ import AppKit
 import PacerCore
 import SwiftUI
 
-/// The first-launch guide, drawn like the main window: a page per idea with
-/// a large title. The island's parts, its mode, the services to follow and a
-/// few choices. Settings → Help & Updates keeps the full legend of badges.
+enum WelcomeMotion {
+    static let fade = Animation.easeInOut(duration: 0.4)
+    /// A page fades out before the next fades in, so two layouts never show
+    /// through each other.
+    static let page = AnyTransition.asymmetric(
+        insertion: .opacity.animation(.easeOut(duration: 0.24).delay(0.16)),
+        removal: .opacity.animation(.easeIn(duration: 0.16)))
+}
+
 struct WelcomeView: View {
     @Environment(\.pacerAccent) private var accent
-    static let size = CGSize(width: 640, height: 500)
-    /// The guide's pages, in order.
-    enum Step: Int, CaseIterable { case welcome, mode, services, finish }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    static let size = CGSize(width: 720, height: 560)
+    enum Step: Int, CaseIterable { case welcome, readTask, mode, services, finish }
 
     @ObservedObject var model: IslandModel
     @ObservedObject var notificationPreference: SystemNotificationPreference
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
     let onOpenSettings: (SettingsDestination) -> Void
     let onDone: () -> Void
-    /// The page the guide opens on; checks render each page directly.
     var startStep = Step.welcome
     @State private var chosenStep: Step?
     private var step: Step { chosenStep ?? startStep }
-    @State private var forward = true
+
     @State private var modules = ProviderModules.load()
     @State private var showsMoreModules = false
+    @State private var openFinishNote: String?
     @AppStorage(IslandModel.claudeProgressRingKey) private var claudeRing = true
-    @AppStorage(CodexDelegationPreferences.enabledKey) private var codexDelegation = false
     @AppStorage(IslandModel.codexProgressRingKey) private var codexRing = true
     @AppStorage(IslandModel.deepseekProgressRingKey) private var deepseekRing = true
-    /// Read so a mode chosen here, or a drag of the island, redraws the cards.
     @AppStorage("islandDisplayMode") private var displayModeValue = ""
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                page(step).id(step)
-                    .transition(reduceMotion ? .opacity : .asymmetric(
-                        insertion: .offset(x: forward ? 36 : -36).combined(with: .opacity), removal: .opacity))
+                page(step).id(step).transition(WelcomeMotion.page)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipped()
@@ -49,59 +50,43 @@ struct WelcomeView: View {
 
     @ViewBuilder private func page(_ step: Step) -> some View {
         switch step {
-        case .welcome: welcomePage
+        case .welcome: WelcomeOverviewPage()
+        case .readTask: WelcomeReadTaskPage()
         case .mode: modePage
         case .services: servicesPage
         case .finish: finishPage
         }
     }
 
-    private func header(_ title: String, _ subtitle: String) -> some View {
-        VStack(spacing: 6) {
-            Text(title).font(.system(size: 24, weight: .bold)).accessibilityAddTraits(.isHeader)
-            Text(subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity)
-    }
-
-    // MARK: Pages
-
-    private var welcomePage: some View {
-        VStack(spacing: 0) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
-                .frame(width: 84, height: 84).accessibilityHidden(true)
-            header(L10n.text("main.welcome.title"), L10n.text("welcome.subtitle")).padding(.top, 8)
-            WelcomeIslandMap().padding(.top, 26)
-        }
-        .padding(.horizontal, 32).padding(.top, 40)
-    }
-
-    /// The island's two modes, each shown moving. Choosing one moves the
-    /// real island at once, the same choice as Settings → Position.
     private var modePage: some View {
-        VStack(spacing: 24) {
-            header(L10n.text("main.welcome.mode_title"), L10n.text("welcome.mode.position_subtitle"))
-            HStack(alignment: .top, spacing: Self.modeSpacing) {
-                modeCard(attached: true, title: L10n.text("main.welcome.mode_island"),
-                         detail: L10n.text("main.welcome.mode_island_detail")) {
-                    WelcomeHoverScene(width: Self.modeArtWidth)
+        ScrollView {
+            VStack(spacing: 0) {
+                WelcomePageTitle(key: "welcome.placement.title")
+                HStack(alignment: .top, spacing: Self.modeSpacing) {
+                    modeCard(attached: true, title: L10n.text("settings.notch"),
+                             detail: L10n.text("welcome.placement.island_detail"))
+                    modeCard(attached: false, title: L10n.text("appearance.free_move"),
+                             detail: L10n.text("welcome.placement.free_detail"))
                 }
-                modeCard(attached: false, title: L10n.text("main.welcome.mode_free"),
-                         detail: L10n.text("appearance.free_move_detail")) {
-                    WelcomeDragScene(width: Self.modeArtWidth)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
+
+                MainCard {
+                    CollapseExpandControl(model: model, row: .hide, canHide: attachesNow)
+                    CollapseExpandControl(model: model, row: .expand, canHide: attachesNow)
+                    CollapseExpandControl(model: model, row: .popups, canHide: attachesNow)
                 }
+                .padding(.top, 14)
+                .animation(WelcomeMotion.fade, value: attachesNow)
+                .animation(WelcomeMotion.fade, value: model.islandHideMode)
+                .animation(WelcomeMotion.fade, value: model.expandMode)
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, Self.pageMargin).padding(.top, 34).padding(.bottom, 12)
         }
-        .padding(.horizontal, Self.pageMargin).padding(.top, 44)
     }
 
     private static let pageMargin: CGFloat = 32
     private static let modeSpacing: CGFloat = 14
     private static let modePadding: CGFloat = 12
-    private static let modeArtWidth = (size.width - pageMargin * 2 - modeSpacing) / 2 - modePadding * 2
 
     /// Whether the island hangs from the top edge now: a choice of Notch, or
     /// a notched display before any choice.
@@ -123,18 +108,20 @@ struct WelcomeView: View {
         model.applySettings(sourceChanged: false)
     }
 
-    private func modeCard<Art: View>(attached: Bool, title: String, detail: String, @ViewBuilder art: () -> Art) -> some View {
+    private func modeCard(attached: Bool, title: String, detail: String) -> some View {
         let selected = attachesNow == attached
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Button { chooseMode(attached: attached) } label: {
+        return Button { withAnimation(WelcomeMotion.fade) { chooseMode(attached: attached) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                art()
+                WelcomePlacementPreview(attached: attached)
                 HStack(spacing: 8) {
                     Text(title).font(.system(size: 14, weight: .semibold))
                     Spacer(minLength: 4)
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle").font(.system(size: 17))
-                        .foregroundStyle(selected ? accent : Color.secondary.opacity(0.5))
-                        .accessibilityHidden(true)
+                    ZStack {
+                        Image(systemName: "circle").foregroundStyle(Color.secondary.opacity(0.5)).opacity(selected ? 0 : 1)
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(accent).opacity(selected ? 1 : 0)
+                    }
+                    .font(.system(size: 17)).accessibilityHidden(true)
                 }
                 .padding(.top, 12)
                 Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -151,93 +138,97 @@ struct WelcomeView: View {
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
     }
 
-    /// Services found on this computer, or turned on, as cards; the rest wait
-    /// folded below, as in the module library.
     private var servicesPage: some View {
         let library = model.moduleLibrary(modules)
+        let missing = library.notFound
         return ScrollView {
-            VStack(spacing: 18) {
-                header(L10n.text("main.welcome.services_title"), L10n.text("welcome.modules_note"))
-                moduleCards(library.prominent.map(\.provider))
-                if !library.collapsed.isEmpty {
+            VStack(spacing: 0) {
+                WelcomePageTitle(key: "main.welcome.services_title")
+                if !library.found.isEmpty {
+                    moduleCards(library.found.map(\.provider)).padding(.top, 20)
+                }
+                if !missing.isEmpty {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { showsMoreModules.toggle() }
+                        withAnimation(WelcomeMotion.fade) { showsMoreModules.toggle() }
                     } label: {
                         HStack(spacing: 5) {
-                            Text(showsMoreModules ? L10n.text("welcome.modules.less") : L10n.text("welcome.modules.more", library.collapsed.count))
-                            Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
-                                .rotationEffect(.degrees(showsMoreModules ? 180 : 0))
+                            Text(L10n.text(showsMoreModules ? "welcome.modules.less" : "welcome.modules.more", missing.count))
+                                .id(showsMoreModules).transition(.opacity)
+                            ZStack {
+                                if reduceMotion {
+                                    Image(systemName: "chevron.down").opacity(showsMoreModules ? 0 : 1)
+                                    Image(systemName: "chevron.up").opacity(showsMoreModules ? 1 : 0)
+                                } else {
+                                    Image(systemName: "chevron.down").rotationEffect(.degrees(showsMoreModules ? 180 : 0))
+                                }
+                            }
+                            .font(.system(size: 10, weight: .semibold)).accessibilityHidden(true)
                         }
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    if showsMoreModules { moduleCards(library.collapsed.map(\.provider)) }
+                    .accessibilityValue(L10n.text(showsMoreModules ? "main.info_shown" : "main.info_hidden"))
+                    .padding(.top, 16)
+                    if showsMoreModules {
+                        moduleCards(missing.map(\.provider)).padding(.top, 14).transition(.opacity)
+                    }
                 }
             }
-            .padding(.horizontal, 32).padding(.top, 44).padding(.bottom, 16)
+            .padding(.horizontal, Self.pageMargin).padding(.top, 34).padding(.bottom, 16)
+            .animation(WelcomeMotion.fade, value: library)
         }
-        .scrollIndicators(.never)
     }
 
-    /// Up to three side by side; four make two rows of two.
     private func moduleCards(_ providers: [AgentProvider]) -> some View {
-        let columns = providers.count <= 3 ? max(providers.count, 1) : 2
-        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: columns), spacing: 12) {
-            ForEach(providers, id: \.self) { moduleCard($0).frame(minHeight: 170) }
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 3), spacing: 12) {
+            ForEach(providers, id: \.self) { moduleCard($0) }
         }
     }
 
-    /// Titles only, like the main window: what a row does sits behind ⓘ,
-    /// and only a problem the user must fix shows under the title.
-    /// With Codex on, its two steps come first: without them no Codex task shows.
-    /// They make the page taller than the guide, so it scrolls then.
-    @ViewBuilder private var finishPage: some View {
-        if moduleEnabled(.codex) {
-            ScrollView(.vertical) { finishContent(codex: true).padding(.bottom, 16) }.scrollIndicators(.automatic)
-        } else {
-            finishContent(codex: false)
+    private var finishPage: some View {
+        ScrollView {
+            finishContent(codex: moduleEnabled(.codex)).padding(.bottom, 16)
         }
     }
 
     private func finishContent(codex: Bool) -> some View {
-        VStack(spacing: codex ? 18 : 24) {
-            header(L10n.text("main.welcome.finish_title"), L10n.text("main.welcome.finish_subtitle"))
-            if codex { CodexSetupCard(model: model, welcome: true) }
+        VStack(spacing: 12) {
+            WelcomePageTitle(key: "main.welcome.finish_title").padding(.bottom, 6)
+            if codex {
+                CodexSetupCard(model: model, welcome: true)
+                    .animation(WelcomeMotion.fade, value: model.codexHookStatus)
+            }
             MainCard {
                 VStack(alignment: .leading, spacing: 10) {
                     WelcomeChoiceRow(symbol: "circle.dashed", tint: Color(red: 0.19, green: 0.69, blue: 0.78),
-                                     title: L10n.text("main.claude.ring"), info: L10n.text("main.welcome.ring_info")) {
+                                     titleKey: "main.claude.ring", info: L10n.text("main.welcome.ring_info"), openNote: $openFinishNote) {
                         Toggle(L10n.text("main.claude.ring"), isOn: ringsBinding).labelsHidden().toggleStyle(.switch)
                     }
-                    if ringsBinding.wrappedValue { progressNote }
-                }
-                if codex && moduleEnabled(.claude) {
-                    WelcomeChoiceRow(symbol: SettingsPane.collaboration.symbol, tint: Color(red: 0.067, green: 0.5, blue: 0.43),
-                                     title: L10n.text("welcome.collaboration.title"),
-                                     info: L10n.text("welcome.collaboration.subtitle") + " " + L10n.text("welcome.collaboration.later")) {
-                        Toggle(L10n.text("collaboration.codex_for_claude"), isOn: $codexDelegation).labelsHidden().toggleStyle(.switch)
-                    }
-                    .onChange(of: codexDelegation) { _, _ in model.applyCodexDelegationPreferences() }
+                    if ringsBinding.wrappedValue { progressNote.transition(.opacity) }
                 }
                 WelcomeChoiceRow(symbol: SettingsPane.notifications.tileSymbol, tint: SettingsPane.notifications.tint,
-                                 title: L10n.text("settings.system_notifications"), info: L10n.text("main.welcome.notifications_info"),
-                                 problem: notificationPreference.denied ? L10n.text("settings.notification_denied") : nil) {
+                                 titleKey: "settings.system_notifications", info: L10n.text("main.welcome.notifications_info"),
+                                 problem: notificationPreference.denied ? L10n.text("settings.notification_denied") : nil,
+                                 openNote: $openFinishNote) {
                     Toggle(L10n.text("settings.system_notifications"), isOn: Binding(get: { notificationPreference.enabled },
                         set: { notificationPreference.setEnabled($0) })).labelsHidden().toggleStyle(.switch)
                 }
                 WelcomeChoiceRow(symbol: "power", tint: Color(red: 0.2, green: 0.74, blue: 0.4),
-                                 title: L10n.text("settings.open_at_login"), info: L10n.text("main.welcome.login_info"),
-                                 problem: launchAtLogin.failure ?? (launchAtLogin.needsApproval ? L10n.text("settings.login_item_approval") : nil)) {
+                                 titleKey: "settings.open_at_login", info: L10n.text("main.welcome.login_info"),
+                                 problem: launchAtLogin.failure ?? (launchAtLogin.needsApproval ? L10n.text("settings.login_item_approval") : nil),
+                                 openNote: $openFinishNote) {
                     Toggle(L10n.text("settings.open_at_login"), isOn: Binding(get: { launchAtLogin.enabled },
                         set: { launchAtLogin.setEnabled($0) })).labelsHidden().toggleStyle(.switch)
                 }
                 WelcomeChoiceRow(symbol: SettingsPane.layout.tileSymbol, tint: SettingsPane.layout.tint,
-                                 title: L10n.text("welcome.layout.title"), info: L10n.text("main.welcome.layout_info")) {
-                    Button(L10n.text("welcome.go")) { onOpenSettings(.editor(.collapsedBar)) }.buttonStyle(.main)
+                                 titleKey: "welcome.layout.title", info: L10n.text("main.welcome.layout_info"), openNote: $openFinishNote) {
+                    Button(L10n.text("welcome.go")) { onOpenSettings(.editor(.collapsedBar)) }.buttonStyle(MainButtonStyle(height: 26))
                 }
             }
+            .animation(WelcomeMotion.fade, value: ringsBinding.wrappedValue)
         }
-        .padding(.horizontal, 56).padding(.top, codex ? 32 : 44)
+        .frame(width: 600)
+        .padding(.top, 34)
     }
 
     /// The apps that still need the user to trust Pacer's tool, and the way to their page.
@@ -293,19 +284,20 @@ struct WelcomeView: View {
                 ProviderAppIcon(provider: provider, size: 40)
                     .saturation(enabled ? 1 : 0).opacity(enabled ? 1 : 0.5)
                 Spacer()
-                Toggle(provider.settingsTitle, isOn: Binding(get: { enabled }, set: { setModule(provider, enabled: $0) }))
+                Toggle(provider.settingsTitle, isOn: Binding(get: { enabled }, set: { value in withAnimation(WelcomeMotion.fade) { setModule(provider, enabled: value) } }))
                     .labelsHidden().toggleStyle(.switch)
             }
             Text(provider.settingsTitle).font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(enabled ? .primary : .secondary).padding(.top, 12)
-            statusLabel(status).padding(.top, 4)
+            statusLabel(status).id(status.text).transition(.opacity).padding(.top, 4)
             Spacer(minLength: 12)
             // Every card keeps the action's place, so the buttons line up.
-            statusAction(status, provider: provider).frame(height: 26, alignment: .leading)
+            statusAction(status, provider: provider).id(status.action?.title).transition(.opacity).frame(height: 26, alignment: .leading)
         }
         .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 168, alignment: .topLeading)
         .mainCardSurface(radius: 14)
+        .animation(WelcomeMotion.fade, value: status.text)
     }
 
     private func statusLabel(_ status: ModuleStatus) -> some View {
@@ -339,12 +331,12 @@ struct WelcomeView: View {
 
     /// Mirrors the module and Claude account states shown in Settings.
     private func moduleStatus(_ provider: AgentProvider, enabled: Bool) -> ModuleStatus {
-        guard enabled else { return ModuleStatus(text: L10n.text("welcome.module.off", provider.displayName)) }
         let settings: (title: String, connects: Bool, perform: () -> Void) = (L10n.text("welcome.module.settings"), false,
             { onOpenSettings(.page(SettingsPane(provider: provider))) })
         guard model.providerDetected(provider) else {
             return ModuleStatus(text: L10n.moduleText("welcome.module.\(provider.rawValue)_missing", fallback: provider.displayName), action: settings)
         }
+        guard enabled else { return ModuleStatus(text: L10n.text("welcome.module.off", provider.displayName)) }
         let ready = ModuleStatus(text: L10n.text("welcome.module.ready") +
             (modules.mode(for: provider) == .automatic ? " · " + L10n.text("welcome.module.automatic") : ""), ready: true)
         if provider == .deepseek { return deepseekStatus(ready: ready) }
@@ -383,31 +375,35 @@ struct WelcomeView: View {
 
     private var footer: some View {
         HStack(spacing: 10) {
+            // The current dot widens in place as the page fades.
             HStack(spacing: 6) {
                 ForEach(Step.allCases, id: \.self) { index in
                     Capsule().fill(Color.primary.opacity(index == step ? 0.75 : 0.18))
                         .frame(width: index == step ? 16 : 6, height: 6)
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: step)
-            .accessibilityElement().accessibilityLabel(L10n.text("welcome.step_of", step.rawValue + 1, Step.allCases.count))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L10n.text("welcome.step_of", step.rawValue + 1, Step.allCases.count))
             Spacer(minLength: 8)
             if step != .welcome {
-                Button(L10n.text("welcome.back")) { go(-1) }.buttonStyle(MainButtonStyle(height: 32))
+                Button(L10n.text("welcome.back")) { go(-1) }
+                    .buttonStyle(MainButtonStyle(height: 32)).transition(.opacity)
             }
-            Button(L10n.text(step == .finish ? "welcome.done" : "main.welcome.continue")) {
+            Button {
                 if step == .finish { onDone() } else { go(1) }
+            } label: {
+                Text(L10n.text(step == .finish ? "welcome.done" : "main.welcome.continue"))
+                    .contentTransition(.opacity)
             }
             .buttonStyle(MainButtonStyle(prominent: true, height: 32))
             .keyboardShortcut(.defaultAction)
         }
-        .padding(.horizontal, 28).padding(.top, 12).padding(.bottom, 20)
+        .padding(.horizontal, 28).padding(.bottom, 8).frame(height: 64)
     }
 
     private func go(_ offset: Int) {
         guard let next = Step(rawValue: step.rawValue + offset) else { return }
-        forward = offset > 0
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { chosenStep = next }
+        withAnimation(WelcomeMotion.fade) { chosenStep = next }
     }
 }
 
@@ -417,20 +413,22 @@ struct WelcomeView: View {
 private struct WelcomeChoiceRow<Control: View>: View {
     let symbol: String
     let tint: Color
-    let title: String
+    let titleKey: String
     let info: String
     var problem: String? = nil
+    @Binding var openNote: String?
     @ViewBuilder let control: Control
-    @State private var showsInfo = false
 
     var body: some View {
+        let title = L10n.text(titleKey)
+        let showsInfo = Binding(get: { openNote == titleKey }, set: { openNote = $0 ? titleKey : nil })
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 SettingsIconTile(symbol: symbol, tint: tint, size: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(title).font(.system(size: 13))
-                        InfoButton(title: title, isOn: $showsInfo)
+                        InfoButton(title: title, isOn: showsInfo)
                     }
                     if let problem {
                         Text(problem).font(.system(size: 11.5)).foregroundStyle(MainPalette.attention)
@@ -440,135 +438,21 @@ private struct WelcomeChoiceRow<Control: View>: View {
                 Spacer(minLength: 8)
                 control
             }
-            if showsInfo { InfoBox(text: info).padding(.leading, 40) }
+            if showsInfo.wrappedValue { InfoBox(text: info).padding(.leading, 40) }
         }
+        .animation(WelcomeMotion.fade, value: problem)
     }
 }
 
-// MARK: - Island map
-
-/// The collapsed bar hanging from a notched menu bar, with callouts tied to
-/// each part by measured anchors.
-private struct WelcomeIslandMap: View {
-    enum Part: CaseIterable { case task, rate, warning, quota }
-    enum Mark: Hashable { case part(Part), label(Part) }
-    struct Anchors: PreferenceKey {
-        static var defaultValue: [Mark: Anchor<CGRect>] = [:]
-        static func reduce(value: inout [Mark: Anchor<CGRect>], nextValue: () -> [Mark: Anchor<CGRect>]) {
-            value.merge(nextValue()) { $1 }
-        }
-    }
-
-    private static let barHeight: CGFloat = 32
-    private static let wing: CGFloat = 100
-    private static let camera: CGFloat = 130
-    @State private var focus: Part?
+struct WelcomePageTitle: View {
+    let key: String
 
     var body: some View {
-        ZStack(alignment: .top) {
-            Wallpaper()
-            menuBar
-            bar
-            labels.frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 14)
-        }
-        .frame(width: WelcomeView.size.width - 64, height: 196)
-        .overlayPreferenceValue(Anchors.self) { anchors in
-            GeometryReader { proxy in
-                ForEach(Part.allCases, id: \.self) { part in
-                    if let from = anchors[.part(part)], let to = anchors[.label(part)] {
-                        let start = CGPoint(x: proxy[from].midX, y: proxy[from].maxY + 3), end = CGPoint(x: proxy[to].midX, y: proxy[to].minY)
-                        Path { path in path.move(to: start); path.addLine(to: end) }
-                            .stroke(Color.white.opacity(0.55), lineWidth: 1)
-                        Circle().fill(Color.white).frame(width: 4, height: 4).position(start)
-                    }
-                }
-            }
-            .opacity(focus == nil ? 1 : 0.6)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
-        .environment(\.colorScheme, .dark)
-    }
-
-    private var menuBar: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "apple.logo").font(.system(size: 12))
-            ForEach([26, 22], id: \.self) { Capsule().frame(width: CGFloat($0), height: 6).opacity(0.55) }
-            Spacer()
-            ForEach([14, 34], id: \.self) { Capsule().frame(width: CGFloat($0), height: 6).opacity(0.55) }
-        }
-        .foregroundStyle(Color.white.opacity(0.8))
-        .padding(.horizontal, 14)
-        .frame(height: Self.barHeight)
-        .background(Color.black.opacity(0.22))
-        .accessibilityHidden(true)
-    }
-
-    private var bar: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ActivityBadge(activity: .init(core: .count(2), activeCount: 2, orbit: [.codex: 1, .claude: 1])).mark(.task, focus)
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text("42").font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                    Text("t/s").font(.system(size: 9, weight: .medium)).foregroundStyle(PacerPalette.tertiary)
-                }
-                .mark(.rate, focus)
-            }
-            .frame(width: Self.wing)
-            Color.clear.frame(width: Self.camera)
-            // The default bar's order: the warning, then what is left.
-            HStack(spacing: 8) {
-                FiveHourAlertGlyph(alert: .low(12), tint: AgentProvider.codex.tint).mark(.warning, focus)
-                HStack(spacing: 5) {
-                    QuotaRingsGlyph(rings: [.init(tint: AgentProvider.codex.tint, remaining: 58, stale: false),
-                        .init(tint: AgentProvider.claude.tint, remaining: 81, stale: false)])
-                    AlternatingQuotaText(entries: [.init(text: "58%", color: NSColor(AgentProvider.codex.tint)),
-                        .init(text: "81%", color: NSColor(AgentProvider.claude.tint))], animates: true)
-                }
-                .mark(.quota, focus)
-            }
-            .frame(width: Self.wing)
-        }
-        .foregroundStyle(PacerPalette.primary)
-        .frame(height: Self.barHeight)
-        // The bar under the camera is black, as the island draws it at the
-        // notch, unless the island shows light glass's light tone now.
-        .modifier(IslandSurface(appearance: IslandAppearance.stored, attached: true, expanded: false,
-            notchBlack: PacerPalette.light ? 0 : 1))
-        .environment(\.colorScheme, PacerPalette.light ? .light : .dark)
-        .accessibilityHidden(true)
-    }
-
-    private var labels: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            label(.task, L10n.text("welcome.part.task")) { Text(L10n.text("welcome.part.task_detail")) }
-            label(.rate, L10n.text("welcome.part.rate")) { Text(L10n.text("welcome.part.rate_detail")) }
-            Spacer(minLength: 0)
-            label(.warning, L10n.text("welcome.part.warning")) { Text(L10n.text("welcome.part.warning_detail")) }
-            label(.quota, L10n.text("welcome.part.quota")) { Text(L10n.text("welcome.part.quota_detail")) }
-        }
-        .padding(.horizontal, 12)
-    }
-
-    private func label<Detail: View>(_ part: Part, _ title: String, @ViewBuilder detail: () -> Detail) -> some View {
-        VStack(spacing: 2) {
-            Text(title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(.white)
-            detail().font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.75))
-        }
-        .fixedSize()
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Color.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-        .anchorPreference(key: Anchors.self, value: .bounds) { [.label(part): $0] }
-        .onHover { focus = $0 ? part : (focus == part ? nil : focus) }
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private extension View {
-    func mark(_ part: WelcomeIslandMap.Part, _ focus: WelcomeIslandMap.Part?) -> some View {
-        anchorPreference(key: WelcomeIslandMap.Anchors.self, value: .bounds) { [.part(part): $0] }
-            .opacity(focus == nil || focus == part ? 1 : 0.25)
-            .animation(.easeOut(duration: 0.15), value: focus)
+        // The design's title line is taller than the text; the room below it
+        // keeps each page's content where the design puts it.
+        Text(L10n.text(key)).font(.system(size: 26, weight: .bold))
+            .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
+            .padding(.bottom, 7)
     }
 }
 
@@ -750,7 +634,7 @@ struct WelcomeDragScene: View {
 }
 
 /// The standard pointer: white with a black outline.
-private struct WelcomePointer: View {
+struct WelcomePointer: View {
     var body: some View {
         PointerArrow().fill(Color.white).overlay(PointerArrow().stroke(Color.black, lineWidth: 2.5))
     }
