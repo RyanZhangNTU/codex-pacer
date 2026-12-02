@@ -41,11 +41,11 @@ internal sealed class CollaborationIntro : Border
 {
     private readonly UiText ui;
     private readonly bool help;
-    private readonly Grid body = new();
     private readonly StackPanel steps = new();
     private readonly Step on, ask, watch;
     private readonly Button? finish;
     private string? copied;
+    private bool motion = true;
     private readonly DispatcherTimer copyReset = new() { Interval = TimeSpan.FromSeconds(1.5) };
     private CollaborationIntroState? state;
     private string signature = "";
@@ -62,21 +62,24 @@ internal sealed class CollaborationIntro : Border
     {
         this.ui = ui; this.help = help;
         TextElement.SetFontFamily(this, PacerFonts.Interface);
-        CornerRadius = new CornerRadius(14); BorderThickness = new Thickness(1); Padding = new Thickness(16, 16, 16, help ? 18 : 14);
-        SetResourceReference(BackgroundProperty, "SettingsCard"); SetResourceReference(BorderBrushProperty, "SettingsCardBorder");
+        if (!help)
+        {
+            CornerRadius = new CornerRadius(14); BorderThickness = new Thickness(1); Padding = new Thickness(16, 16, 16, 14);
+            SetResourceReference(BackgroundProperty, "SettingsCard"); SetResourceReference(BorderBrushProperty, "SettingsCardBorder");
+        }
         AutomationProperties.SetAutomationId(this, help ? "help.collaboration" : "settings.collaboration.intro");
         AutomationProperties.SetName(this, ui.Text("collab.intro.title"));
         var root = new StackPanel();
 
-        // Claude's icon with Codex's over its corner, as on the pair card, then the title.
-        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 14), LastChildFill = true };
-        var icons = new Canvas { Width = 36, Height = 28, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-        var claude = ProviderIcon.Tile("claude", 22, GuideArt.ProviderSymbol("claude"));
-        var codex = ProviderIcon.Tile("codex", 20, GuideArt.ProviderSymbol("codex")); Canvas.SetLeft(codex, 14); Canvas.SetTop(codex, 7);
-        icons.Children.Add(claude); icons.Children.Add(codex);
-        DockPanel.SetDock(icons, Dock.Left); header.Children.Add(icons);
         if (!help)
         {
+            // Claude's icon with Codex's over its corner, as on the pair card, then the title.
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 14), LastChildFill = true };
+            var icons = new Canvas { Width = 36, Height = 28, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            var claude = ProviderIcon.Tile("claude", 22, GuideArt.ProviderSymbol("claude"));
+            var codex = ProviderIcon.Tile("codex", 20, GuideArt.ProviderSymbol("codex")); Canvas.SetLeft(codex, 14); Canvas.SetTop(codex, 7);
+            icons.Children.Add(claude); icons.Children.Add(codex);
+            DockPanel.SetDock(icons, Dock.Left); header.Children.Add(icons);
             // Settings' button style draws content as text; these buttons hold drawings, so they clear its template.
             var close = new Button { Width = 28, Height = 28, Padding = new Thickness(0), Background = Brushes.Transparent, BorderThickness = new Thickness(0),
                 Cursor = Cursors.Hand, ContentTemplate = null, Content = Glyph("M2.5,2.5 L9.5,9.5 M9.5,2.5 L2.5,9.5", 12, "SettingsSecondary", 1.5) };
@@ -84,27 +87,21 @@ internal sealed class CollaborationIntro : Border
             AutomationProperties.SetAutomationId(close, "settings.collaboration.intro.close"); AutomationProperties.SetName(close, ui.Text("collab.intro.close"));
             close.Click += (_, _) => Dismissed?.Invoke();
             DockPanel.SetDock(close, Dock.Right); header.Children.Add(close);
+            var title = Text(ui.Text("collab.intro.title"), 15, FontWeights.SemiBold); title.VerticalAlignment = VerticalAlignment.Center;
+            title.TextTrimming = TextTrimming.CharacterEllipsis;
+            AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
+            header.Children.Add(title);
+            root.Children.Add(header);
         }
-        var title = Text(ui.Text("collab.intro.title"), 15, FontWeights.SemiBold); title.VerticalAlignment = VerticalAlignment.Center;
-        title.TextTrimming = TextTrimming.CharacterEllipsis;
-        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2);
-        header.Children.Add(title);
-        root.Children.Add(header);
 
         // The demo beside the steps, stacked when the page is narrow.
         Demo = new CollaborationDemo(ui) { VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
-        body.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); body.ColumnDefinitions.Add(new ColumnDefinition());
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.Children.Add(Demo);
-        steps.Margin = new Thickness(Gap, 4, 0, 0);
         AutomationProperties.SetName(steps, ui.Text("collab.intro.title"));
         on = new Step(1, ui.Text(help ? "collab.intro.step.on_help" : "collab.intro.step.on"), ui);
         ask = new Step(2, ui.Text("collab.intro.step.ask"), ui);
         watch = new Step(3, ui.Text("collab.intro.step.watch"), ui);
         steps.Children.Add(on.Root); steps.Children.Add(ask.Root); steps.Children.Add(watch.Root);
-        Grid.SetColumn(steps, 1); body.Children.Add(steps);
-        body.SizeChanged += (_, e) => Arrange(e.NewSize.Width);
-        root.Children.Add(body);
+        root.Children.Add(new GuideColumns(Demo, steps));
 
         if (!help)
         {
@@ -131,12 +128,11 @@ internal sealed class CollaborationIntro : Border
     internal Button? TurnOnButton => on.Trailing.Children.OfType<Button>().FirstOrDefault();
     internal IEnumerable<Button> PhraseButtons => ask.Details.Children.OfType<WrapPanel>().SelectMany(panel => panel.Children.OfType<Button>());
 
-    private void Arrange(double width)
+    internal void SetMotion(bool enabled)
     {
-        bool wide = width >= SideBySide;
-        if (wide == Wide) return;
-        Grid.SetColumn(steps, wide ? 1 : 0); Grid.SetRow(steps, wide ? 0 : 1);
-        steps.Margin = wide ? new Thickness(Gap, 4, 0, 0) : new Thickness(0, 16, 0, 0);
+        motion = enabled;
+        Demo.SetMotion(enabled);
+        if (!enabled) copyReset.Stop();
     }
 
     internal void Update(CollaborationIntroState value) { state = value; Render(); }
@@ -261,7 +257,7 @@ internal sealed class CollaborationIntro : Border
     {
         if (!WriteClipboard(text)) return;
         copied = text; signature = ""; Render();
-        copyReset.Stop(); copyReset.Start();
+        copyReset.Stop(); if (motion) copyReset.Start();
     }
 
     /// "Or type /pacer:codex followed by what to hand over", the command in code type.

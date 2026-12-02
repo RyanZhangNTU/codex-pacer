@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 
 namespace CodexPacer.Windows;
@@ -26,13 +25,14 @@ internal sealed class GuideWindow : Window
     private readonly ISystemAppearanceSource appearance;
     private readonly bool ownsAppearance;
     private readonly HighContrastScope semanticPaint;
-    private DecorativeImage? outgoing;
+    private readonly GuidePageTransition transition;
     private bool closed;
     private int step;
     internal FrameworkElement ClientContent => root;
     internal bool IsWelcome => welcome;
     internal GuideWindow(UiText ui, GuideContent body, GuideCatalog catalog, bool? darkOverride = null, ISystemAppearanceSource? appearanceSource = null)
     {
+        transition = new(root, scroller);
         this.ui = ui; this.body = body; this.catalog = catalog; welcome = catalog.Page == "welcome";
         this.darkOverride = darkOverride;
         appearance = appearanceSource ?? new SystemAppearanceSource(action => Dispatcher.BeginInvoke(action)); ownsAppearance = appearanceSource == null;
@@ -111,43 +111,11 @@ internal sealed class GuideWindow : Window
     private void UpdateMotion()
     {
         if (!welcome) return;
-        body.SetWelcomeMotion(Animations, darkOverride ?? AccentPalette.Dark(body.Preferences.AppTheme, appearance.Current.Dark));
-        if (!Animations) EndPageTransition();
+        body.SetGuideMotion(Animations, darkOverride ?? AccentPalette.Dark(body.Preferences.AppTheme, appearance.Current.Dark));
+        if (!Animations) transition.Finish();
     }
 
-    private void EndPageTransition()
-    {
-        scroller.BeginAnimation(OpacityProperty, null);
-        scroller.Opacity = 1;
-        if (outgoing == null) return;
-        outgoing.BeginAnimation(OpacityProperty, null);
-        root.Children.Remove(outgoing); outgoing = null;
-    }
-
-    private void FadePage()
-    {
-        EndPageTransition();
-        if (!Animations || scroller.ActualWidth <= 0 || scroller.ActualHeight <= 0) return;
-        var dpi = VisualTreeHelper.GetDpi(scroller);
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(scroller.ActualWidth * dpi.DpiScaleX),
-            (int)Math.Ceiling(scroller.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
-        bitmap.Render(scroller); bitmap.Freeze();
-        var picture = new DecorativeImage { Source = bitmap, IsHitTestVisible = false, Stretch = Stretch.Fill };
-        outgoing = picture; Grid.SetRow(picture, Grid.GetRow(scroller)); root.Children.Add(picture);
-        var fadeOutTime = TimeSpan.FromSeconds(0.16);
-        var fadeOut = new DoubleAnimation(1, 0, fadeOutTime) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseIn } };
-        fadeOut.Completed += (_, _) =>
-        {
-            if (outgoing != picture) return;
-            root.Children.Remove(picture); outgoing = null;
-        };
-        picture.BeginAnimation(OpacityProperty, fadeOut);
-        scroller.Opacity = 0;
-        scroller.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.24))
-        {
-            BeginTime = fadeOutTime, EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.HoldEnd
-        });
-    }
+    private void FadePage() => transition.Begin(Animations);
 
     private void AnnouncePage()
     {

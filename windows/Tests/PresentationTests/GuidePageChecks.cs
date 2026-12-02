@@ -369,63 +369,11 @@ internal static class GuidePageChecks
             // Help & Updates is a remembered page; its tabs, links and Support write nothing more.
             Select(Find<RadioButton>(settings, "settings.pane.about")); await Until(() => session.Current.LastSettingsPane == "about" && Has(settings, "settings.about.help"));
             await session.WaitForChangesAsync(); int beforeReadOnly = saved; string beforeBytes = JsonSerializer.Serialize(session.Current);
-            // The app registers each module's colors from the engine, as here, before Help draws them.
-            PacerPalette.RegisterModules(engine.LatestSnapshot?.Modules);
-            Select(Find<RadioButton>(settings, "settings.about.help")); await Until(() => Has(settings, "help.module.codex"));
-            // Help opens on the collapsed bar's marks, one topic at a time, as on the Mac.
-            // Rows that link to Settings are templated with their button, a layout pass later.
-            await Until(() => Has(settings, "help.move"));
-            Check(Find<RadioButton>(settings, "help.topic.collapsed").IsChecked == true && Has(settings, "help.move") && Has(settings, "help.services") && !Has(settings, "help.hover"),
-                "Help opens on the collapsed topic and explains dragging, snapping and reset");
-            // Module colors fold behind one palette row and open to each service's color, as on the Mac.
-            settings.UpdateLayout();
-            var colors = Find<FrameworkElement>(settings, "help.services.codex");
-            Check(!colors.IsVisible, "Module colors start folded behind a single palette");
-            Invoke(Find<Button>(settings, "help.services.toggle")); await Pump(); settings.UpdateLayout();
-            Check(colors.IsVisible && Has(settings, "help.services.claude") && Has(settings, "help.services.deepseek"), "Opening module colors lists each service with its color");
-            settings.CapturePreview(Path.Combine(output, "pages-help-colors-" + language + (dark ? "-dark" : "-light") + ".png"));
-            // On light glass the samples draw on the island's light face in its dark ink.
-            PacerPalette.ApplyTone(true);
-            try
-            {
-                Select(Find<RadioButton>(settings, "help.topic.expanded")); await Pump(); Find<FrameworkElement>(settings, "help.pace").BringIntoView(); await Pump();
-                settings.CapturePreview(Path.Combine(output, "pages-help-expanded-glass-" + language + (dark ? "-dark" : "-light") + ".png"));
-                Select(Find<RadioButton>(settings, "help.topic.collapsed")); await Pump(); Find<FrameworkElement>(settings, "help.move").BringIntoView(); await Pump();
-                settings.CapturePreview(Path.Combine(output, "pages-help-collapsed-glass-" + language + (dark ? "-dark" : "-light") + ".png"));
-            }
-            finally { PacerPalette.ApplyTone(false); }
-            Select(Find<RadioButton>(settings, "help.topic.expanded")); await Pump(); Select(Find<RadioButton>(settings, "help.topic.collapsed")); await Pump();
-            colors = Find<FrameworkElement>(settings, "help.services.codex");
-            Invoke(Find<Button>(settings, "help.services.toggle")); await Pump(); settings.UpdateLayout();
-            Invoke(Find<Button>(settings, "help.services.toggle")); await Pump(); settings.UpdateLayout();
-            Check(!colors.IsVisible, "Module colors fold again");
-            var enable = SelfAndDescendants(settings).OfType<TextBlock>().Single(text => text.Text == ui.Text("help.enable.detail"));
-            Check(enable.Visibility != Visibility.Visible, "The module footer stays hidden on the bar topics");
-            Check(new[] { "help.welcome", "guide.link.manual", "guide.link.issues" }.All(id => Find<Button>(settings, id).Focusable && AutomationProperties.GetHelpText(Find<Button>(settings, id)).Length > 0),
-                "Help's three ways in are keyboard buttons that say where they lead");
-            // Help may already be open from the remembered tab, so let its chips lay out first.
-            await Pump(); settings.UpdateLayout();
-            CheckHelpProviderText(settings, ((SolidColorBrush)settings.Resources["SettingsPrimary"]).Color);
-            Select(Find<RadioButton>(settings, "help.topic.expanded")); await Pump();
-            Check(Has(settings, "help.hover") && !Has(settings, "help.move"), "The expanded topic replaces the collapsed marks");
-            await CheckContextHelp(settings, ui, appearance, Path.Combine(output, "pages-help-expanded-" + language + (dark ? "-dark" : "-light") + ".png"));
-            foreach (string provider in new[] { "claude", "deepseek", "codex" })
-            {
-                Select(Find<RadioButton>(settings, "help.module." + provider)); await Pump();
-                Check(Has(settings, "help." + provider + (provider == "deepseek" ? ".balance" : ".quota")) && !Has(settings, "help.hover") && enable.Visibility == Visibility.Visible,
-                    "Module topics show only their own samples and how to turn modules on or off");
-            }
-            await CheckCollaborationHelp(settings, ui, enable, Path.Combine(output, "pages-help-collaboration-" + language + (dark ? "-dark" : "-light")));
-            Select(Find<RadioButton>(settings, "help.topic.collapsed")); await Pump();
-            appearance.Set(appearance.Current with { HighContrast = true }); await Pump(); settings.UpdateLayout();
-            CheckHelpProviderText(settings, appearance.Current.Colors.Text);
-            appearance.Set(appearance.Current with { HighContrast = false }); await Pump(); settings.UpdateLayout();
-            CheckHelpProviderText(settings, ((SolidColorBrush)settings.Resources["SettingsPrimary"]).Color);
-            Invoke(Find<Button>(settings, "help.welcome")); await Pump(); Check(welcomeActions == 1, "Help can reopen the welcome guide");
+            Select(Find<RadioButton>(settings, "settings.about.help")); await Until(() => Has(settings, "help.bar.picture")); await Pump();
+            await CheckHelp(settings, ui, appearance, output, dark);
+            Invoke(Find<Button>(settings, "help.quick.welcome")); await Pump(); Check(welcomeActions == 1, "Help reopens the welcome guide");
             foreach (string action in new[] { "manual", "issues" }) { Invoke(Find<Button>(settings, "guide.link." + action)); await Pump(); }
             settings.CapturePreview(Path.Combine(output, "pages-help-" + language + (dark ? "-dark" : "-light") + ".png"));
-            Find<Button>(settings, "guide.link.issues").BringIntoView(); await Pump();
-            settings.CapturePreview(Path.Combine(output, "pages-help-end-" + language + (dark ? "-dark" : "-light") + ".png"));
             Select(Find<RadioButton>(settings, "settings.pane.support")); await Until(() => Has(settings, "guide.link.star"));
             foreach (string action in new[] { "star", "feature", "bug", "donate" }) { var button = Find<Button>(settings, "guide.link." + action); Check(button.Focusable, "Support links remain keyboard reachable"); Invoke(button); await Pump(); }
             var copy = Find<Button>(settings, "support.copy"); Invoke(copy); await Pump();
@@ -455,6 +403,7 @@ internal static class GuidePageChecks
             string Version(string value) => ui.Text("whats_new.version").Replace("%@", value, StringComparison.Ordinal);
             // Settings lists history up to the running build, so compare with the same request.
             var shown = await engine.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide = new GuideRequest(typeof(SettingsWindow).Assembly.GetName().Version!.ToString(3), null, 4, language, true, true, false, false) } }, TimeSpan.FromSeconds(3));
+            Check(Has(settings, "settings.update.check"), "The release history includes the update card");
             Check(shown.History.Count > 1 && SelfAndDescendants(settings).OfType<TextBlock>().Any(text => text.Text == Version(shown.History[0].Version)), "What's New heads the newest note with its version");
             var folds = shown.History.Skip(1).Select(release => Find<Expander>(settings, "whats_new.release." + release.Version)).ToList();
             Check(SelfAndDescendants(settings).OfType<Expander>().Count(fold => AutomationProperties.GetAutomationId(fold).StartsWith("whats_new.release.", StringComparison.Ordinal)) == shown.History.Count - 1
@@ -472,17 +421,13 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();
             Check(session.Current.WhatsNewVersion == null, "Settings lists all release history without marking it seen");
             Check(links.Count == 8 && links.All(uri => uri.Scheme == "https"), "All eight requested public links dispatch once without page network access");
-            foreach (var (topic, key, destination) in new[] { ("collapsed", "help.customize.layout", "collapsedBar"),
-                ("collapsed", "help.move.position", "position"), ("expanded", "help.hover.collapse_expand", "collapseExpand") })
+            foreach (var (tab, button, destination) in new[] { ("collaboration", "help.collaboration.open_settings", "collaboration"),
+                ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "collapseExpand") })
             {
                 await settings.NavigateAsync("help");
-                await Until(() => Has(settings, "help.topic." + topic)); Select(Find<RadioButton>(settings, "help.topic." + topic)); await Pump();
-                string row = key[..key.LastIndexOf('.')];
-                Check(SelfAndDescendants(Find<Grid>(settings, row)).OfType<TextBlock>().Any(label => label.Text == ui.Text(key)),
-                    "The help row names its current Settings destination");
-                Invoke(Find<Button>(settings, row + ".link"));
-                await Until(() => session.Current.LastSettingsPane == SettingsWindow.CanonicalPane(destination)
-                    && (destination != "collapsedBar" || session.Current.SettingsLayoutTab == destination));
+                await Until(() => Has(settings, "help.tab." + tab)); Select(Find<RadioButton>(settings, "help.tab." + tab)); await Pump();
+                Invoke(Find<Button>(settings, button));
+                await Until(() => session.Current.LastSettingsPane == destination);
             }
             UIElement escapeTarget = settings;
             if (PresentationInput.Background)
@@ -500,63 +445,121 @@ internal static class GuidePageChecks
         finally { settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");
     }
-    private static async Task CheckContextHelp(SettingsWindow settings, UiText ui, AppearanceFixture appearance, string capture)
+    private static async Task CheckHelp(SettingsWindow window, UiText ui, AppearanceFixture appearance, string output, bool dark)
     {
-        var pace = Find<Grid>(settings, "help.pace"); var row = Find<Grid>(settings, "help.context");
-        Check(((Panel)pace.Parent).Children.OfType<Grid>().TakeLast(2).SequenceEqual([pace, row]), "Context usage follows pace at the end of Expanded Panel help");
-        row.BringIntoView(); await Pump(); settings.UpdateLayout();
-        var labels = SelfAndDescendants(row).OfType<TextBlock>().ToArray();
-        Check(labels.Select(label => label.Text).SequenceEqual([ui.Text("help.context.title"), ui.Text("help.context.detail")]), "The context row shows its localized title and detail");
-        var rowBounds = new Rect(row.RenderSize); rowBounds.Inflate(1, 1);
-        foreach (var label in labels)
-        {
-            var bounds = new Rect(label.RenderSize); bounds.Inflate(1, 1);
-            var end = label.ContentEnd.GetCharacterRect(LogicalDirection.Backward);
-            Check(label.IsVisible && label.TextWrapping == TextWrapping.Wrap && label.TextTrimming == TextTrimming.None && end.Height > 0 && bounds.Contains(end)
-                && rowBounds.Contains(label.TransformToAncestor(row).TransformBounds(new Rect(label.RenderSize))),
-                "The full context label fits its row: " + label.Text);
-        }
-        var icons = SelfAndDescendants(row).OfType<TaskStatusIcon>().ToArray();
-        Check(icons.Select(icon => icon.Face).SequenceEqual(["working:sparkle", "solid:checkmark.circle", "compacting"])
-            && icons.All(icon => icon.IsVisible && icon.ShowsLevel && !icon.Ring.IsVisible
-                && icon.LayoutTransform.TransformBounds(new Rect(icon.RenderSize)).Size == new Size(20, 20)),
-            "The context samples show levels on the working orb, unread disc and compacting orb at task line size");
-        Check(icons[2].Pressing, "The compacting sample presses while animations are on");
+        var body = SelfAndDescendants(window).OfType<GuideContent>().Single();
+        var card = Find<Border>(body, "help.card");
+        var scroller = Find<ScrollViewer>(window, "settings.content");
+        var picture = Find<SampleSummary>(card, "help.bar.picture");
+        string selected = ui.Text("main.panel.selected");
+        bool Picked(string id) => AutomationProperties.GetItemStatus(Find<Button>(body, id)) == selected;
+        void Click(string id) => Find<Button>(body, id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        void Tab(string tab) => Select(Find<RadioButton>(body, "help.tab." + tab));
+        Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < 0.5
+            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < 0.5, "Measure Help at the default client size");
+        Check(Find<RadioButton>(body, "help.tab.bar").IsChecked == true && !Has(window, "settings.update.check"), "Help opens on Reading the Bar");
+        Check(new[] { "help.quick.welcome", "guide.link.manual", "guide.link.issues" }.All(id => Find<Button>(body, id).Focusable
+            && AutomationProperties.GetHelpText(Find<Button>(body, id)).Length > 0), "The quick tiles name their destinations");
+        Check(new[] { "guide.link.manual", "guide.link.issues" }.All(id => SelfAndDescendants(Find<Button>(body, id)).OfType<IconGlyph>()
+            .Any(icon => icon.Symbol == "arrow.up.right")), "Both external links show the arrow");
+        var badges = SelfAndDescendants(picture).OfType<ActivityBadge>().ToArray();
+        var warning = SelfAndDescendants(picture).OfType<WarningMark>().Single();
+        Check(badges.Length == 2 && badges.All(b => b.CoreText == "2" && b.RingMode == "average") && !warning.IsVisible,
+            "The bar and its lens show the two-task average");
+        Check(body.CarouselRunning, "The bar cycles while visible");
+        window.Hide(); await Pump(); Check(!body.CarouselRunning, "Hiding Settings stops the bar");
+        window.Show(); await Pump();
+        await Until(() => Picked("help.legend.tasks") || Picked("help.legend.needs_you"));
+        Click("help.pin.needs_you"); await Pump();
+        Check(!body.CarouselRunning && Picked("help.legend.needs_you") && badges.All(b =>
+            SelfAndDescendants(b).OfType<Border>().Any(border => Equals(border.Background, PacerPalette.Attention))),
+            "Picking a pin stops the cycle and turns both badges amber");
+        Click("help.legend.ended"); await Pump();
+        Check(badges.All(b => b.CoreIsSolid && SelfAndDescendants(b).OfType<IconGlyph>().Any(icon => icon.Symbol == "checkmark")) && !warning.IsVisible,
+            "Ended replaces both counts with the completion mark");
+        Click("help.legend.warning"); await Pump();
+        Check(warning.IsVisible && badges.All(b => b.RingMode == "average"), "Warnings alone shows the five-hour mark");
+        // A fade that starts mid-way ends within rounding of its target, not exactly on it.
+        Click("help.legend.quota"); await Pump(); await Until(() => Math.Abs(badges[0].Opacity - 0.2) < 1e-9);
+        Check(!warning.IsVisible && !body.CarouselRunning, "The faded badge stays dim and the warning disappears");
+
+        Tab("task");
+        var outgoing = SelfAndDescendants(card).OfType<DecorativeImage>().Single();
+        var layers = (Grid)outgoing.Parent; var incoming = layers.Children.OfType<StackPanel>().Single();
+        Check(incoming.Opacity == 0 && !outgoing.IsHitTestVisible, "The new pane waits while the old one fades");
+        await Until(() => incoming.Opacity == 1 && !layers.Children.Contains(outgoing));
+        Check(outgoing.Opacity == 0, "The outgoing picture holds zero opacity at the end of the fade");
         appearance.Set(appearance.Current with { Animations = false }); await Pump();
-        Check(!icons[2].Pressing && icons.Select(icon => icon.LevelHeightShown).SequenceEqual(new[] { 0.35, 0.7, 0.85 }.Select(TaskStatusIcon.LevelHeight)),
-            "With animations off, the samples hold their context levels and the compacting symbol stays still");
-        settings.CapturePreview(capture);
-        appearance.Set(appearance.Current with { Animations = true }); await Pump();
-    }
-    /// Help → Collaboration: the guide's card from Settings, as a plain list beside the same demo,
-    /// with a way to the settings; nothing ticks, and nothing closes it.
-    private static async Task CheckCollaborationHelp(SettingsWindow settings, UiText ui, TextBlock footer, string capture)
-    {
-        Select(Find<RadioButton>(settings, "help.topic.collaboration")); await Pump(); settings.UpdateLayout();
-        var card = SelfAndDescendants(settings).OfType<CollaborationIntro>().Single();
-        Check(AutomationProperties.GetAutomationId(card) == "help.collaboration" && footer.Visibility != Visibility.Visible && !Has(settings, "help.hover") && !Has(settings, "help.move")
-            && card.Finish == null && card.Ticks.All(tick => !tick) && card.TurnOnButton == null && !Has(settings, "settings.collaboration.intro.close"),
-            "Collaboration opens on the guide's card, alone, with nothing to tick or close");
-        Check(Equals(Find<Button>(settings, "help.collaboration.open_settings").Content, ui.Text("collab.intro.open_settings")) && card.PhraseButtons.Count() == 2
-            && SelfAndDescendants(card).OfType<TextBlock>().Any(text => text.Inlines.OfType<System.Windows.Documents.Run>().Any(run => run.Text == "/pacer:codex")),
-            "Its steps lead to the settings, give two phrases to copy and name the command");
-        Check(card.Demo.Caption.Length > 0 && Enumerable.Range(1, 5).All(step => Has(settings, "collaboration.intro.demo.step." + step)), "The same demo plays beside the steps");
-        card.BringIntoView(); await Pump(); settings.UpdateLayout();
-        settings.CapturePreview(capture + ".png");
-    }
-    private static void CheckHelpProviderText(SettingsWindow window, Color expected)
-    {
-        // The chips may have been built in this same pass; read them laid out.
-        window.UpdateLayout();
-        var background = ((SolidColorBrush)window.Resources["SettingsBackground"]).Color;
-        foreach (string provider in new[] { "codex", "claude", "deepseek" })
+        double height = card.ActualHeight;
+        foreach (string tab in new[] { "bar", "task", "everyday", "collaboration", "bar" })
         {
-            var tab = Find<RadioButton>(window, "help.module." + provider); tab.ApplyTemplate();
-            var label = SelfAndDescendants(tab).OfType<TextBlock>().SingleOrDefault();
-            Check(label != null && label.Text == AutomationProperties.GetName(tab), "Help provider names render as the segmented choice's own text");
-            // The caller switches high contrast on and off; matching colors after each switch prove the label follows the theme live.
-            Check(label!.Foreground is SolidColorBrush brush && brush.Color == expected && brush.Color.A == 255
-                && Contrast(brush.Color, background) >= 4.5, "Help provider names remain readable in light, dark and system high-contrast colors");
+            Tab(tab); await Pump(); window.UpdateLayout();
+            var choice = Find<RadioButton>(body, "help.tab." + tab);
+            var peer = UIElementAutomationPeer.CreatePeerForElement(choice);
+            Check(peer.GetName() == ui.Text("help.tab." + tab) && peer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider { IsSelected: true },
+                "Each Help tab exposes its localized name and selection");
+            Check(scroller.ScrollableHeight <= 0.5 && scroller.ComputedVerticalScrollBarVisibility != Visibility.Visible,
+                $"{ui.Language} {tab} exceeds the default window by {scroller.ScrollableHeight} points");
+            Check(card.ActualHeight >= height - 0.5, "The card keeps the tallest visited pane"); height = card.ActualHeight;
+            Check(!body.CarouselRunning, "Static guide pages have no carousel");
+            window.CapturePreview(Path.Combine(output, $"pages-help-{tab}-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+            if (tab == "task")
+            {
+                var sample = Find<SampleSummary>(body, "welcome.task.sample");
+                Check(sample.Padding.Top == 16 && sample.Padding.Bottom == 16 && sample.Child is TaskRow { LayoutTransform: ScaleTransform { ScaleX: 1.4, ScaleY: 1.4 } },
+                    "Reading a Task uses the compact size of the shared task picture");
+                Click("welcome.pin.Speed");
+                Check(body.GuideFocus == TaskGuidePart.Speed, "The task picture and legend share a selection");
+            }
+            if (tab == "everyday")
+            {
+                var sample = Find<SampleSummary>(body, "help.use.demo");
+                var ended = SelfAndDescendants(sample).OfType<TaskRow>().Single(row => ((TaskRowState)row.DataContext).Value.Id == "help-ended");
+                var demoBadge = SelfAndDescendants(sample).OfType<ActivityBadge>().Single();
+                foreach (int step in new[] { 3, 1, 4, 2 })
+                {
+                    Click((step % 2 == 0 ? "help.use.dot." : "help.use.step.") + step);
+                    Check(Picked("help.use.step." + step) && Picked("help.use.dot." + step)
+                        && SelfAndDescendants(body).OfType<TextBlock>().Any(label => label.Text == ui.Text("help.use.caption." + step))
+                        && ended.Opacity == (step >= 3 ? 0 : 1) && demoBadge.HasEndingMarker == (step < 3), "Step jumps update the caption, frame and badge");
+                }
+                appearance.Set(appearance.Current with { Animations = true }); await Pump();
+                Check(body.CarouselRunning, "Everyday Use resumes at the chosen step");
+                Click("help.use.step.4"); await Until(() => Picked("help.use.step.1"));
+                window.Hide(); await Pump(); Check(!body.CarouselRunning, "The hidden everyday demo stops");
+                window.Show(); await Pump(); Check(body.CarouselRunning, "The visible everyday demo resumes");
+                appearance.Set(appearance.Current with { Animations = false }); await Pump();
+            }
+            if (tab == "collaboration")
+            {
+                var intro = SelfAndDescendants(body).OfType<CollaborationIntro>().Single();
+                Check(!intro.Demo.Playing && intro.Finish == null && intro.Ticks.All(tick => !tick) && intro.TurnOnButton == null
+                    && !Has(body, "settings.collaboration.intro.close") && !SelfAndDescendants(intro).OfType<TextBlock>().Any(label => label.Text == ui.Text("collab.intro.title")),
+                    "The static collaboration guide omits the title and setup controls");
+                Check(intro.PhraseButtons.Count() == 2 && intro.Demo.Caption.Length > 0
+                    && SelfAndDescendants(intro).OfType<TextBlock>().Any(label => label.Inlines.OfType<Run>().Any(run => run.Text == "/pacer:codex"))
+                    && Enumerable.Range(1, 5).All(step => Has(body, "collaboration.intro.demo.step." + step)), "Collaboration keeps the demo, phrases and command");
+                appearance.Set(appearance.Current with { Animations = true }); await Pump(); Check(intro.Demo.Playing, "Collaboration resumes");
+                window.Hide(); await Pump(); Check(!intro.Demo.Playing, "Hidden collaboration stops"); window.Show(); await Pump();
+                appearance.Set(appearance.Current with { Animations = false }); await Pump();
+            }
+        }
+        double defaultHeight = window.Height;
+        window.Height = window.MinHeight; await Pump(); window.UpdateLayout();
+        Check(scroller.ScrollableHeight > 0, "The same content can scroll at the minimum height");
+        window.Height = defaultHeight; await Pump(); window.UpdateLayout();
+        Check(scroller.ScrollableHeight <= 0.5, "Returning to the default height fits the card again");
+        foreach (bool contrast in new[] { true, false })
+        {
+            appearance.Set(appearance.Current with { HighContrast = contrast, Animations = true }); await Pump();
+            var background = ((SolidColorBrush)window.Resources["SettingsBackground"]).Color;
+            foreach (string tab in new[] { "bar", "task", "everyday", "collaboration" })
+            {
+                var choice = Find<RadioButton>(body, "help.tab." + tab);
+                var label = SelfAndDescendants(choice).OfType<TextBlock>().Single(text => text.Text == AutomationProperties.GetName(choice));
+                Check(label.Foreground is SolidColorBrush ink && Contrast(ink.Color, background) >= 4.5, "Tab names stay legible when contrast changes");
+            }
+            Check(!body.CarouselRunning, "A picked bar part stays selected across tab and motion changes");
         }
     }
     private static double Contrast(Color first, Color second)

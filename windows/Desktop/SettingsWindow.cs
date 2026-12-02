@@ -144,6 +144,7 @@ internal sealed partial class SettingsWindow : Window
             if (notifications != null) await notifications.RefreshAsync();
         };
         Deactivated += (_, _) => RefreshTheme();
+        StateChanged += (_, _) => guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
         appearance.Changed += OnAppearanceChanged;
         session.Changed += OnPreferencesChanged;
         if (notifications != null) notifications.Changed += OnNotificationsChanged;
@@ -446,7 +447,10 @@ internal sealed partial class SettingsWindow : Window
         try
         {
             if (value is "help" or "whatsNew") aboutTab = value;
-            activePane = ResolvePane(value);
+            string nextPane = ResolvePane(value);
+            if (nextPane == "about" && activePane != "about" && (updater?.CurrentOffer != null || updater?.CheckFailed == true))
+                aboutTab = "whatsNew";
+            activePane = nextPane;
             layoutTab = DesktopPreferences.EditorTab(value) ?? session.Current.SelectedLayoutTab;
             if (layoutTabs != null) layoutTabs.Visibility = activePane == "layout" ? Visibility.Visible : Visibility.Collapsed;
             foreach (UIElement child in form.Children)
@@ -455,6 +459,7 @@ internal sealed partial class SettingsWindow : Window
             login = hideProjects = appButtons = monitorSSH = null; startupStatus = null; startupRow = null;
             SetPaneHeader(defaultHeader); paneSubtitle.Text = ""; paneSubtitle.Visibility = Visibility.Collapsed;
             quotaRows.Clear(); ClearOverview(); form.MaxWidth = headerColumn.MaxWidth = ColumnWidth; language = null; restart = null; restartHint = null;
+            updateRecovery = null;
             automaticUpdates = null; updateCheck = updateNotesButton = updateInstall = updateCancel = updateDownloadPage = null; updateStatus = null; updateProgress = null;
             ClearAppearance(); ClearPosition(); ClearCollapseExpand();
             ClearCodex();
@@ -573,6 +578,7 @@ internal sealed partial class SettingsWindow : Window
         DesktopAppearance.Apply(this, state);
         semanticPaint.Apply(state); bool dark = darkOverride ?? state.Dark;
         SettingsPalette.Apply(Resources, dark, IsActive, state, main: true, AccentPalette.Controls(session.Current.AccentColor, !demo));
+        guideContent?.SetHelpMotion(system.Animations && WindowState != WindowState.Minimized, dark);
         RefreshSurfaceStatus();
         // Drawn parts take the page's tone when they are built; a new tone rebuilds them.
         if (settingsLight != !dark) { settingsLight = !dark; RefreshHarnessPage(); }

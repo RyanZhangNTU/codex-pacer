@@ -13,15 +13,15 @@ namespace CodexPacer.Windows;
 internal sealed partial class GuideContent
 {
     private DispatcherTimer? carousel;
-    private Action<bool>? drawWelcome;
-    private bool welcomeMotion, welcomeDark;
+    private Action<bool>? drawGuide;
+    private bool guideMotion, guideDark;
     internal bool CarouselRunning => carousel?.IsEnabled == true;
 
-    internal void SetWelcomeMotion(bool enabled, bool dark)
+    internal void SetGuideMotion(bool enabled, bool dark)
     {
-        if (enabled == welcomeMotion && dark == welcomeDark) return;
-        welcomeMotion = enabled; welcomeDark = dark;
-        drawWelcome?.Invoke(false);
+        if (enabled == guideMotion && dark == guideDark) return;
+        guideMotion = enabled; guideDark = dark;
+        drawGuide?.Invoke(false);
         if (enabled) carousel?.Start(); else carousel?.Stop();
     }
 
@@ -29,12 +29,12 @@ internal sealed partial class GuideContent
     {
         carousel = new DispatcherTimer { Interval = TimeSpan.FromSeconds(seconds) };
         carousel.Tick += (_, _) => advance();
-        if (welcomeMotion) carousel.Start();
+        if (guideMotion) carousel.Start();
     }
 
-    private void EndWelcomePage()
+    private void EndGuidePage()
     {
-        carousel?.Stop(); carousel = null; drawWelcome = null;
+        carousel?.Stop(); carousel = null; drawGuide = null;
     }
 
     private TextBlock SectionHeading(string key, double top = 14)
@@ -67,9 +67,9 @@ internal sealed partial class GuideContent
         const double barLeft = 122;
         Place(new Border { Width = 396, Height = 32, Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 13, 13) }, barLeft, 0);
         Place(GuideArt.Badge(samples.Badge, 20), barLeft + 14, 6);
-        PlaceLabel(SampleValue("102", " t/s"), barLeft + 44, 16, alignLeft: true);
-        Place(GuideArt.Quota("claude", 20, 64, 0.40), barLeft + 325, 6);
-        PlaceLabel(SampleValue("64", "%", PacerPalette.ProviderShade("claude", false)), barLeft + 369, 16);
+        PlaceLabel(BarSpeed(), barLeft + 44, 16, alignLeft: true);
+        Place(BarQuota(20), barLeft + 325, 6);
+        PlaceLabel(BarPercent(), barLeft + 369, 16);
         foreach (double x in new[] { 146.0, 457 })
             Place(new Ellipse { Width = 26, Height = 26, Stroke = Brushes.White, Opacity = 0.7 }, x - 13, 3);
         Place(new Line { X2 = 15, Y2 = 16, Stroke = Brushes.White, Opacity = 0.6 }, 192, 30);
@@ -79,7 +79,7 @@ internal sealed partial class GuideContent
         Place(Caption(ui.Text("welcome.bar.tasks"), 248), 22, 152);
 
         var pace = new Grid();
-        var onTrack = GuideArt.Quota("claude", 78, 64, 0.40);
+        var onTrack = BarQuota(78);
         var fast = GuideArt.Quota("claude", 78, 30, 0.58);
         pace.Children.Add(onTrack); pace.Children.Add(fast); Place(Lens(pace, 92), 394, 56);
         var legend = new StackPanel();
@@ -152,12 +152,16 @@ internal sealed partial class GuideContent
                     GuideArt.SetOpacity(previews[i].Children[j], cycle % previews[i].Children.Count == j ? 1 : 0, animate);
             }
         }
-        drawWelcome = Draw; Draw(false);
+        drawGuide = Draw; Draw(false);
         StartCarousel(2.2, () => { cycle = (cycle + 1) % 12; Draw(true); });
     }
 
     private static TextBlock WhiteText(string text, double size, bool bold = false) => new() { Text = text, FontSize = size,
         Foreground = Brushes.White, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap };
+
+    private static TextBlock BarSpeed() => SampleValue("102", " t/s");
+    private static TextBlock BarPercent() => SampleValue("64", "%", PacerPalette.ProviderShade("claude", false));
+    private static CompactQuotaGlyph BarQuota(double size) => GuideArt.Quota("claude", size, 64, 0.40);
 
     private static TextBlock SampleValue(string number, string unit, Brush? ink = null)
     {

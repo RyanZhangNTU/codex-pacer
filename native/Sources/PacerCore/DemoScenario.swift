@@ -117,6 +117,13 @@ public enum DemoScenario {
         return activity
     }
 
+    package static func helpFiveHourWarning(at now: Date) -> CompactWarningPresentation.Item? {
+        let window = QuotaWindow(id: "5h", usedPercent: 88, durationMinutes: 300, resetsAt: now.addingTimeInterval(3600))
+        let bucket = QuotaBucket(id: "claude", name: nil, plan: nil, windows: [window], credits: nil)
+        let snapshot = QuotaSnapshot(buckets: [bucket], capturedAt: now, accountScope: nil, resetCredits: nil)
+        return CompactWarningPresentation.items(enabled: [.claude], warnings: [.fiveHour], snapshots: [.claude: snapshot], now: now).first
+    }
+
     /// A Claude task that finished after twelve minutes, beside the welcome
     /// task in Help's demo of clearing ended tasks.
     package static func helpEndedTask(at now: Date) -> SessionActivity {
