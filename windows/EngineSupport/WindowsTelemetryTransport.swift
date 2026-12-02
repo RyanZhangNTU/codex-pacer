@@ -3,6 +3,11 @@ import PacerCore
 import CWindowsSupport
 
 struct WindowsTelemetryTransport: TelemetryTransport {
+    #if os(Windows)
+    func startRequest(_ work: @escaping @Sendable () -> Void) -> Bool {
+        WindowsThread.start(name: "Claude telemetry", work)
+    }
+    #endif
     private final class Accept: @unchecked Sendable {
         let accepted: @Sendable (any TelemetryConnection) -> Void
         init(_ accepted: @escaping @Sendable (any TelemetryConnection) -> Void) { self.accepted = accepted }

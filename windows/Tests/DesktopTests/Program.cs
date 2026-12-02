@@ -9,6 +9,16 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--watchdog-decisions"])
+        { EngineKernelWatchdogChecks.Decisions(); Console.WriteLine("PASS kernel window and rolling restart budget"); return 0; }
+        if (args is ["--watchdog-only", var watchdogEngine, var mode] && mode is "control" or "fixture")
+        {
+            await EngineKernelWatchdogChecks.ClientGate(watchdogEngine);
+            if (mode == "fixture") await EngineKernelWatchdogChecks.EngineGate(watchdogEngine);
+            await EngineKernelWatchdogChecks.Engine(watchdogEngine, mode == "fixture");
+            Console.WriteLine("PASS kernel watchdog " + mode);
+            return 0;
+        }
         if (args is ["--quota-schedule-only"])
         { QuotaScheduleChecks.Run(); Console.WriteLine("PASS quota hold, early/late wake, completed slot and clock-boundary scheduling"); return 0; }
         if (args is ["--serve-update-feed", var updateDirectory, var updateScope, var updateInstaller, var updateArchitecture])
@@ -97,6 +107,11 @@ internal static class Program
         await Test("legacy guide controls coordinate independent embedded-session preferences", GuideControlChecks.Run);
         await Test("Windows platform capabilities fail closed", () => { WindowsPlatformChecks.Run(); return Task.CompletedTask; });
         await Test("an engine that stops after ten minutes restarts with the app, an earlier stop does not", () => { EngineRecoveryChecks.Run(); return Task.CompletedTask; });
+        await Test("kernel watchdog windows and rolling restart budget", () => { EngineKernelWatchdogChecks.Decisions(); return Task.CompletedTask; });
+        await Test("client requires reference inputs for kernel workload", () => EngineKernelWatchdogChecks.ClientGate(engine));
+        await Test("engine requires reference inputs for kernel workload", () => EngineKernelWatchdogChecks.EngineGate(engine));
+        await Test("kernel watchdog with a healthy engine", () => EngineKernelWatchdogChecks.Engine(engine, false));
+        await Test("kernel watchdog with a hot engine", () => EngineKernelWatchdogChecks.Engine(engine, true));
         await Test("engine crash reports: allowed fields, retention, the engine's report, and engines ended from outside or in the middle of a frame", () => EngineCrashLogChecks.Run(engine));
         await Test("engine address guard: command lines, a guarded engine, and an engine without randomized addresses", () => EngineAddressSpaceChecks.Run(engine));
         await Test("opaque fullscreen occlusion respects z-order, transparency, regions and monitor bounds", () => { OcclusionPolicyChecks.Run(); return Task.CompletedTask; });

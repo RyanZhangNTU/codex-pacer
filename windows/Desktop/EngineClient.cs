@@ -70,12 +70,13 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
         callbacks = SynchronizationContext.Current;
         if (referenceFixture && !demo) throw new ArgumentException("Reference fixtures require demo mode.");
+        if (kernelTimeFixture && !referenceFixture) throw new ArgumentException("The kernel time fixture requires offline reference inputs.");
         if (claudeWebFixture && (!demo || !referenceFixture)) throw new ArgumentException("Claude web fixtures require the offline reference mode.");
         if (notificationQa != null && (!demo || !referenceFixture)) throw new ArgumentException("Notification fixtures require offline reference inputs.");
         executable = Path.GetFullPath(executable);
@@ -93,6 +94,7 @@ internal sealed class EngineClient : IAsyncDisposable
         if (demo && demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
         if (demo && demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         if (referenceFixture) start.ArgumentList.Add("--reference-fixture");
+        if (kernelTimeFixture) start.ArgumentList.Add("--kernel-time-fixture");
         if (claudeWebFixture) start.ArgumentList.Add("--claude-web-fixture");
         if (readOnlyDiagnostics) start.ArgumentList.Add("--read-only-diagnostics");
         if (notificationQa is Guid qa) { start.ArgumentList.Add("--notification-qa"); start.ArgumentList.Add(qa.ToString("D")); }

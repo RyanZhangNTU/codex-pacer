@@ -5,7 +5,7 @@ namespace CodexPacer.Windows;
 
 /// Module IDs as the engine's registry spells them: lowercase words joined by
 /// hyphens. Preferences and the engine client share these rules.
-internal static class ModuleIds
+internal static partial class ModuleIds
 {
     /// The modules every engine has supported, including those that predate the registry.
     internal static IReadOnlyList<string> Legacy { get; } = ["codex", "claude", "deepseek"];

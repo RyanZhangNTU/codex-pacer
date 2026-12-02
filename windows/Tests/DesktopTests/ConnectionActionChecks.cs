@@ -5,6 +5,14 @@ internal static class ConnectionActionChecks
 {
     internal static void Run()
     {
+        var empty = new EngineSnapshot(1, "snapshot", 1, true, 0, [], [], [], [], [], 0, 0, null, false);
+        var automatic = new EngineModule("claude", "automatic", true, false);
+        Check(ModuleIds.Enabled(null, "claude") == null && ModuleIds.Enabled(empty, "claude") == null,
+            "Claude startup waits for module information");
+        Check(ModuleIds.Enabled(empty with { Modules = [] }, "claude") == false &&
+            ModuleIds.Enabled(empty with { Modules = [automatic] }, "claude") == false &&
+            ModuleIds.Enabled(empty with { Modules = [automatic with { Enabled = true }] }, "claude") == true,
+            "Claude startup follows the effective module switch, including automatic mode");
         foreach (string source in new[] { "remote-ssh-discovered:fixture", "wsl:fixture" })
         {
             string context = Guid.NewGuid().ToString("D");

@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -46,7 +47,13 @@ public partial class App : Application
     private string engineExecutable = "";
     private readonly TaskCompletionSource engineReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private long engineReadyTicks;
-    private bool restartingAfterEngineExit;
+    private bool restarting;
+    private int pendingPowerChanges;
+    private EngineKernelWatchdog? kernelWatchdog;
+    private readonly Stopwatch kernelClock = new();
+    private System.Windows.Threading.DispatcherTimer? kernelTimer;
+    [DllImport("kernel32.dll")]
+    private static extern long GetTickCount64();
 
     protected override async void OnStartup(StartupEventArgs e)
     {
@@ -112,6 +119,7 @@ public partial class App : Application
         }
         bool referenceFixture = e.Args.Contains("--reference-fixture");
         if (referenceFixture && !demo) throw new ArgumentException("Reference fixtures require demo mode.");
+        bool kernelTimeFixture = referenceFixture && e.Args.Contains("--kernel-time-fixture");
         // Bitmap-only reference exports cannot sample another native HWND.
         // Material acceptance uses protected desktop captures in BackdropTests.
         if (referenceFixture) preferences = preferences with { IslandAppearance = "classic" };
@@ -224,6 +232,13 @@ public partial class App : Application
             Dispatcher, bridgeEnabled: !demo, newSession: async () => settingsSession != null &&
                 await settingsSession.ChangeAsync(value => value with { ClaudeOrganization = "" }) == PreferencesApplyResult.Applied);
         var accounts = harnessAccounts = HarnessAccounts.ForWorkBuddy(ui, demo, Dispatcher);
+        engine.Snapshot += async _ =>
+        {
+            if (quitting || !engineReady.Task.IsCompletedSuccessfully) return;
+            try { await claudeConnection.ModuleChangedAsync(); }
+            catch (Exception error) when (ProviderLoginWindow.Recoverable(error) || error is EngineCommandException)
+            { if (!quitting) island?.SetStatus(ui.Text("windows.connection.refresh_failed")); }
+        };
         engine.Snapshot += snapshot =>
         {
             // Colors come with the registry entry; the island redraws on its next snapshot.
@@ -364,19 +379,34 @@ public partial class App : Application
         try
         {
             string? runtimeRoot = null, codexProgressRuntimeRoot = null;
+            string? watchdogRoot = null;
             EngineCrashLog? crashLog = null;
             if (!demo)
                 try
                 {
                     var identity = WindowsInstallationIdentity.ForApp(AppContext.BaseDirectory);
+                    watchdogRoot = identity.DataRoot;
                     runtimeRoot = Path.Combine(identity.DataRoot, "ClaudeRuntime");
                     codexProgressRuntimeRoot = identity.CodexProgressRuntimeRoot;
                     crashLog = EngineCrashLog.Prepare(Path.Combine(identity.DataRoot, EngineCrashLog.Folder), typeof(App).Assembly.GetName().Version?.ToString() ?? "0.0.0");
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException) { }
+            if (demo && kernelTimeFixture && activationQa != null && demoPreferencesFile != null)
+            {
+                watchdogRoot = Path.GetDirectoryName(demoPreferencesFile);
+                crashLog = EngineCrashLog.Prepare(Path.Combine(watchdogRoot!, EngineCrashLog.Folder), typeof(App).Assembly.GetName().Version?.ToString() ?? "0.0.0");
+            }
+            if (capture < 0 && watchdogRoot != null && crashLog != null)
+            {
+                kernelWatchdog = new(kernelTimeFixture ? EngineKernelThread.Fixture : EngineKernelThread.DispatchManager,
+                    Path.Combine(watchdogRoot, "engine-watchdog.json"), crashLog, Restart, GetTickCount64);
+                kernelTimer = new() { Interval = EngineKernelWindow.Interval };
+                kernelTimer.Tick += (_, _) => SampleKernelTime();
+                engine.Snapshot += StartKernelWatchdog;
+            }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert,
-                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide);
+                demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture);
             ShellProjection.Ready();
             engineReady.TrySetResult();
             engineReadyTicks = Environment.TickCount64;
@@ -487,8 +517,17 @@ public partial class App : Application
 
     private async void Restart()
     {
-        if (quitting || settingsSession == null || ui == null) return;
+        if (quitting || restarting || settingsSession == null || ui == null) return;
+        restarting = true;
+        kernelWatchdog?.Reset();
         await settingsSession.WaitForChangesAsync();
+        if (quitting) return;
+        if (kernelWatchdog?.RestartRequested == true && KernelSamplingPaused)
+        {
+            restarting = false;
+            kernelWatchdog.RestartFailed();
+            return;
+        }
         var start = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = false, WorkingDirectory = AppContext.BaseDirectory };
         start.ArgumentList.Add("--restart-from"); start.ArgumentList.Add(Environment.ProcessId.ToString(CultureInfo.InvariantCulture));
         start.ArgumentList.Add("--engine"); start.ArgumentList.Add(engineExecutable);
@@ -514,7 +553,34 @@ public partial class App : Application
             Quit();
         }
         catch (Exception error) when (error is IOException or System.ComponentModel.Win32Exception or InvalidOperationException)
-        { island?.SetStatus(ui.Text("windows.restart_failed")); }
+        { restarting = false; kernelWatchdog?.RestartFailed(); island?.SetStatus(ui.Text("windows.restart_failed")); }
+    }
+
+    private void StartKernelWatchdog(EngineSnapshot snapshot)
+    {
+        engine!.Snapshot -= StartKernelWatchdog;
+        if (quitting || engine.IsConnectionClosed) return;
+        kernelClock.Start();
+        SampleKernelTime();
+        kernelTimer!.Start();
+    }
+
+    private bool KernelSamplingPaused => sleeping || pendingPowerChanges != 0 ||
+        updates?.Status.Busy == true || engine?.IsConnectionClosed != false;
+
+    private void SampleKernelTime()
+    {
+        if (engine?.IsConnectionClosed != false || engine.ProcessId is not int processId)
+        { StopKernelWatchdog(); return; }
+        if (quitting || restarting || KernelSamplingPaused)
+        { kernelWatchdog?.Reset(); return; }
+        kernelWatchdog?.Sample(kernelClock.Elapsed, processId);
+    }
+
+    private void StopKernelWatchdog()
+    {
+        kernelTimer?.Stop();
+        kernelWatchdog?.Dispose();
     }
 
     // An engine that ran for a while and then stopped restarts with the app, as
@@ -523,9 +589,10 @@ public partial class App : Application
     // progress finishes first.
     private void RestartAfterEngineExit(string status)
     {
-        if (quitting || restartingAfterEngineExit || status is not ("engineStopped" or "engineProtocolFailed") || updates?.Status.Busy == true
+        if (status is not ("engineStopped" or "engineProtocolFailed")) return;
+        StopKernelWatchdog();
+        if (quitting || restarting || updates?.Status.Busy == true
             || !EngineRecovery.ShouldRestart(TimeSpan.FromMilliseconds(Environment.TickCount64 - engineReadyTicks))) return;
-        restartingAfterEngineExit = true;
         Restart();
     }
 
@@ -533,6 +600,7 @@ public partial class App : Application
     {
         if (quitting) return;
         quitting = true;
+        StopKernelWatchdog();
         HarnessGuideFloat.Current?.Close();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;
@@ -564,13 +632,16 @@ public partial class App : Application
         if (method == null) return;
         Dispatcher.BeginInvoke(new Action(async () =>
         {
+            kernelWatchdog?.Reset();
             sleeping = change.Mode == PowerModes.Suspend;
             if (sleeping) HarnessGuideFloat.Current?.Close();
             if (quitting || !engineReady.Task.IsCompletedSuccessfully || engine == null) return;
             foreach (var account in harnessAccounts?.All ?? []) account.SetSleeping(change.Mode == PowerModes.Suspend);
+            pendingPowerChanges++;
             try { await engine.SendAsync(method); }
             catch (Exception error) when (DeepSeekLoginWindow.Recoverable(error) || error is EngineCommandException)
             { if (!quitting && ui != null) island?.SetStatus(ui.Text("windows.connection.refresh_failed")); }
+            finally { pendingPowerChanges--; }
         }));
     }
 

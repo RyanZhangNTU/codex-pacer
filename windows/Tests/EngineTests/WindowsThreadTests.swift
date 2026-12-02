@@ -23,6 +23,57 @@ final class WindowsThreadTests: XCTestCase {
         XCTAssertEqual(value, 42)
     }
 
+    func testPipeAndTelemetryWorkUseNamedPrivateThreads() async throws {
+        let input = EngineInput { Data(Self.threadName().utf8) }
+        let first = try await input.next()
+        let second = try await input.next()
+        XCTAssertEqual(first, Data("Pacer stdin".utf8))
+        XCTAssertEqual(second, first)
+
+        let runtime = EngineRuntime(demo: true, dismissalStore: nil, output: { _ in
+            XCTAssertEqual(Self.threadName(), "Pacer protocol")
+        })
+        await runtime.hello()
+        // WindowsThread sets the description before startRequest returns.
+        let named = DispatchSemaphore(value: 0)
+        let name = await withCheckedContinuation { (done: CheckedContinuation<String, Never>) in
+            let started = WindowsTelemetryTransport().startRequest {
+                _ = named.wait(timeout: .now() + 3)
+                done.resume(returning: Self.threadName())
+            }
+            named.signal()
+            if !started { done.resume(returning: "") }
+        }
+        XCTAssertEqual(name, "Claude telemetry")
+    }
+
+    func testStandaloneCommandRunsWhenWindowsCannotStartItsPrivateThread() async {
+        let executor = WindowsPipeExecutor(name: "Pacer command test", start: { _, _ in false })
+        XCTAssertFalse(executor.hasThread)
+        let command = EngineInput(pipe: executor)
+        let ran = expectation(description: "standalone command completed")
+        ran.assertForOverFulfill = true
+        await command.runBlockingCommand { ran.fulfill() }
+        await fulfillment(of: [ran], timeout: 1)
+    }
+
+    private static func threadName() -> String {
+        var value: UnsafeMutablePointer<UInt16>?
+        guard GetThreadDescription(GetCurrentThread(), &value) >= 0, let value else { return "" }
+        defer { _ = LocalFree(UnsafeMutableRawPointer(value)) }
+        return String(decodingCString: value, as: UTF16.self)
+    }
+
+    func testReleasingInputStopsItsIdleThread() async throws {
+        var input: EngineInput? = EngineInput { Data(String(GetCurrentThreadId()).utf8) }
+        let bytes = try await input?.next()
+        let id = try XCTUnwrap(DWORD(String(decoding: try XCTUnwrap(bytes), as: UTF8.self)))
+        let thread = try XCTUnwrap(OpenThread(DWORD(SYNCHRONIZE), false, id))
+        defer { CloseHandle(thread) }
+        input = nil
+        XCTAssertEqual(WaitForSingleObject(thread, 2_000), DWORD(WAIT_OBJECT_0))
+    }
+
     private func handleCount() -> Int {
         var count: DWORD = 0
         XCTAssertTrue(GetProcessHandleCount(GetCurrentProcess(), &count))

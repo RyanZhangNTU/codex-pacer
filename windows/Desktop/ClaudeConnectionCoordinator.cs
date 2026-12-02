@@ -22,49 +22,80 @@ internal sealed class ClaudeConnectionCoordinator : IAsyncDisposable
     private readonly Queue<string> cancelledOrder = new();
     private readonly Dictionary<string, Task<bool>> connecting = new();
     private bool disposed, started, unsupported;
-    private bool? availability;
+    private bool? availability = false;
+    private bool? moduleEnabled;
+    private int moduleRevision;
+    private CancellationTokenSource? preparing;
     private Task? starting;
     internal string? LastFailure { get; private set; }
     internal bool IsOfflineDemo => !bridgeEnabled;
-    internal bool Available => !disposed && started && (!bridgeEnabled || availability == true) && session.Available;
+    private bool? Enabled => ModuleIds.Enabled(engine.LatestSnapshot, "claude");
+    internal bool Available => !disposed && Enabled == true && started && (!bridgeEnabled || availability == true) && session.Available;
     internal ClaudeConnectionCoordinator(EngineClient engine, IClaudeWebSession session, Dispatcher dispatcher, bool bridgeEnabled = true, Func<Task<bool>>? newSession = null)
     {
         this.engine = engine; this.session = session; this.dispatcher = dispatcher; this.bridgeEnabled = bridgeEnabled;
         this.newSession = newSession ?? (() => Task.FromResult(true));
         engine.ClaudeHostRequest += Receive; engine.Status += EngineStatus;
     }
+    internal Task ModuleChangedAsync() => Enabled == moduleEnabled ? Task.CompletedTask : StartAsync();
+
     internal async Task StartAsync()
     {
+        if (disposed || unsupported || lifetime.IsCancellationRequested) return;
+        var enabled = Enabled;
+        if (moduleEnabled != enabled)
+        {
+            moduleEnabled = enabled;
+            moduleRevision++;
+            started = false;
+            preparing?.Cancel();
+            if (enabled != true)
+                foreach (var read in new List<CancellationTokenSource>(reads.Values)) read.Cancel();
+        }
         if (starting != null) { await starting; return; }
-        var pending = Start(); starting = pending;
+        var pending = ApplyModuleChanges(); starting = pending;
         try { await pending; }
         finally { if (ReferenceEquals(starting, pending)) starting = null; }
     }
-    private async Task Start()
+    private async Task ApplyModuleChanges()
     {
-        if (disposed || unsupported) return;
-        if (!bridgeEnabled) { started = true; return; }
-        bool available = session.Available;
+        int revision;
+        do
+        {
+            revision = moduleRevision;
+            if (moduleEnabled is bool enabled) await Start(enabled, revision);
+        } while (!disposed && !unsupported && !lifetime.IsCancellationRequested && revision != moduleRevision);
+    }
+    private async Task Start(bool enabled, int revision)
+    {
+        if (!bridgeEnabled) { started = enabled; return; }
+        // The engine starts with readiness false. It may have no Claude client until enabled.
+        if (!enabled && availability == false) return;
+        bool available = enabled && session.Available;
         // A profile that never signed in to Claude on the web has no cookies to
         // read: it starts no private browser until a sign-in creates the profile.
-        if (available && availability != true && session.HasProfile)
+        if (available && (!started || availability != true) && session.HasProfile)
         {
-            try { await session.PrepareAsync(lifetime.Token); }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { return; }
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            preparing = cancellation;
+            try { await session.PrepareAsync(cancellation.Token); }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
             catch (Exception error) when (ProviderLoginWindow.Recoverable(error))
             { available = false; LastFailure = "windows.claude.connection_failed"; }
+            finally { preparing = null; }
         }
-        if (disposed || lifetime.IsCancellationRequested) return;
-        started = true; if (availability == available) return;
+        if (disposed || lifetime.IsCancellationRequested || moduleRevision != revision || Enabled != enabled) return;
+        started = enabled; if (availability == available) return;
         availability = available;
         try { await engine.SetClaudeWebHostAsync(available); }
-        catch (EngineCommandException error) when (error.Code is "unknownMethod" or "unavailable") { started = false; unsupported = true; }
+        catch (EngineCommandException error) when (error.Code is "unknownMethod" or "unavailable")
+        { started = false; availability = null; unsupported = error.Code == "unknownMethod"; }
         catch { availability = null; throw; }
     }
     private void EngineStatus(string status)
     { if (!disposed && status is "engineStopped" or "engineProtocolFailed") lifetime.Cancel(); }
-    private bool Current(string context) => !disposed && !engine.IsConnectionClosed && engine.LatestSnapshot?.ClaudeConnection?.Context == context;
-    private bool CurrentCookieScope(string context) => Current(context) || !disposed && !engine.IsConnectionClosed &&
+    private bool Current(string context) => !disposed && Enabled == true && !engine.IsConnectionClosed && engine.LatestSnapshot?.ClaudeConnection?.Context == context;
+    private bool CurrentCookieScope(string context) => Current(context) || !disposed && Enabled == true && !engine.IsConnectionClosed &&
         engine.LatestSnapshot?.ClaudeCloudConnection is { Enabled: true, WebAvailable: true } cloud && cloud.Context == context;
     private void Receive(EngineHostRequest request)
     { if (!disposed && !dispatcher.HasShutdownStarted) _ = dispatcher.InvokeAsync(() => Handle(request)); }
