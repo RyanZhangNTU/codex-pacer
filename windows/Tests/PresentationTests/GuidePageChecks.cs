@@ -429,13 +429,13 @@ internal static class GuidePageChecks
                 Invoke(Find<Button>(settings, button));
                 await Until(() => session.Current.LastSettingsPane == destination);
             }
+            // Settings refuses to close while a page change is still saving, and LastSettingsPane
+            // changes just before that save finishes. The editors come back once it has.
+            var popups = Find<CheckBox>(settings, "settings.collapseExpand.popups");
+            await PresentationWait.UntilAsync(() => popups.IsVisible && popups.IsEnabled, "Collapse & Expand must accept input before Escape");
             UIElement escapeTarget = settings;
             if (PresentationInput.Background)
             {
-                // Settings can still cancel a close after LastSettingsPane changes. Its editors
-                // become available again when navigation finishes.
-                var popups = Find<CheckBox>(settings, "settings.collapseExpand.popups");
-                await PresentationWait.UntilAsync(() => popups.IsVisible && popups.IsEnabled, "Collapse & Expand must accept input before Escape");
                 FocusManager.SetFocusedElement(settings, popups);
                 Check(FocusManager.GetFocusedElement(settings) == popups, "The pop-ups switch must have logical focus before Escape");
                 escapeTarget = popups;
