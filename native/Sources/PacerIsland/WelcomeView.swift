@@ -4,6 +4,11 @@ import SwiftUI
 
 enum WelcomeMotion {
     static let fade = Animation.easeInOut(duration: 0.4)
+    /// A page fades out before the next fades in, so two layouts never show
+    /// through each other.
+    static let page = AnyTransition.asymmetric(
+        insertion: .opacity.animation(.easeOut(duration: 0.24).delay(0.16)),
+        removal: .opacity.animation(.easeIn(duration: 0.16)))
 }
 
 struct WelcomeView: View {
@@ -32,7 +37,7 @@ struct WelcomeView: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                page(step).id(step).transition(.opacity)
+                page(step).id(step).transition(WelcomeMotion.page)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .clipped()
