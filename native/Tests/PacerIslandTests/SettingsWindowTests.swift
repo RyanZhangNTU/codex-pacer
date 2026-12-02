@@ -85,6 +85,11 @@ final class SettingsWindowTests: XCTestCase {
             let spare = try overflow(tab, height: SettingsWindow.defaultContentSize.height)
             XCTAssertLessThanOrEqual(spare, 0.5, "\(tab) in \(L10n.language) must fit the default window without scrolling")
         }
+        let key = IslandExpandMode.defaultsKey, saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(IslandExpandMode.click.rawValue, forKey: key)
+        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        XCTAssertLessThanOrEqual(try overflow(.everyday, height: SettingsWindow.defaultContentSize.height), 0.5,
+                                 "The click wording fits too")
         XCTAssertGreaterThan(try overflow(.bar, height: 560), 0, "At the minimum height the page scrolls")
     }
 

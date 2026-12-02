@@ -164,7 +164,9 @@ final class IslandAlertTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(600))
         XCTAssertTrue(model.expanded)
         inside = false
-        try await Task.sleep(for: .milliseconds(600))
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(model.expanded, "Leaving both starts the usual delay rather than closing at once")
+        try await TestWait.until { !model.expanded }
         XCTAssertFalse(model.expanded, "Leaving the alert's place as well closes the panel")
         XCTAssertFalse(model.alertHandoff)
         await model.shutdown()

@@ -2423,12 +2423,16 @@ final class IslandModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
     }
     /// The hover-out close waits while the pointer is still on the alert that
-    /// opened the panel, so moving from the alert to the panel keeps it open.
-    func closeAfterHover() {
-        guard alertHandoff, pointerInAlertArea() else { setExpanded(false); return }
-        let work = DispatchWorkItem { [weak self] in self?.closeAfterHover() }
+    /// opened the panel, so moving from the alert to the panel keeps it open;
+    /// once it leaves both, the usual 0.4 s close follows.
+    func closeAfterHover(held: Bool = false) {
+        let inside = alertHandoff && pointerInAlertArea()
+        guard inside || held else { setExpanded(false); return }
+        let work = DispatchWorkItem { [weak self] in
+            if inside { self?.closeAfterHover(held: true) } else { self?.setExpanded(false) }
+        }
         hoverWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? 0.1 : 0.4), execute: work)
     }
     func togglePin() {
         guard !interactionSuspended else { return }

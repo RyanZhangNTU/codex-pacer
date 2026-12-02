@@ -114,6 +114,14 @@ final class MainWindowPreferenceTests: XCTestCase {
         XCTAssertEqual(AboutTab.load(from: defaults), .whatsNew, "A chosen tab wins over the old page")
     }
 
+    func testHelpOpenStepFollowsTheExpandSetting() {
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: false), L10n.text("help.use.caption.1"))
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: true), L10n.text("help.use.caption.1.click"))
+        XCTAssertNotEqual(HelpEverydayGuide.caption(0, clicks: true), HelpEverydayGuide.caption(0, clicks: false))
+        XCTAssertNotEqual(L10n.text("help.use.open_detail.click"), L10n.text("help.use.open_detail"))
+        XCTAssertEqual(HelpEverydayGuide.caption(1, clicks: true), L10n.text("help.use.caption.2"), "Only opening differs")
+    }
+
     func testUpdateCheckTurnsHelpToWhatsNew() {
         let release = UpdateFlow.Release(version: "9.0.0", build: "999")
         let idle = UpdateFlow()

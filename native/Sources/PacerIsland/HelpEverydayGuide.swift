@@ -5,9 +5,11 @@ import SwiftUI
 /// demo beside four steps. The pointer opens the panel, clicks a task, marks
 /// everything read and drags the bar away. The current step is ringed;
 /// clicking a step or a dot shows that part. The demo moves only while shown,
-/// and holds one frame per step with Reduce Motion.
+/// and holds one frame per step with Reduce Motion. Opening follows the
+/// Expand setting: hover, or a click on the bar.
 struct HelpEverydayGuide: View {
     let openPane: ((SettingsDestination) -> Void)?
+    @AppStorage(IslandExpandMode.defaultsKey) private var expandMode = IslandExpandMode.hover.rawValue
     @Environment(\.pacerAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var beat = 0
@@ -16,6 +18,12 @@ struct HelpEverydayGuide: View {
     private var moving: Bool { !reduceMotion && shown }
 
     static let beats = 4
+    private var clicks: Bool { expandMode == IslandExpandMode.click.rawValue }
+
+    /// The caption under the demo for a part, matching how the bar opens.
+    static func caption(_ index: Int, clicks: Bool) -> String {
+        L10n.text("help.use.caption.\(index + 1)" + (index == 0 && clicks ? ".click" : ""))
+    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -41,7 +49,7 @@ struct HelpEverydayGuide: View {
     }
 
     private var demo: some View {
-        HelpEverydayDemo(beat: beat, beatStart: beatStart, moving: moving, show: show)
+        HelpEverydayDemo(beat: beat, beatStart: beatStart, moving: moving, clicks: clicks, show: show)
     }
 
     private func show(_ step: Int) {
@@ -51,7 +59,7 @@ struct HelpEverydayGuide: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 16) {
-            step(0, key: "help.use.open") {
+            step(0, key: "help.use.open", detail: clicks ? "help.use.open_detail.click" : nil) {
                 if let openPane {
                     Button(L10n.text("help.use.open.button")) { openPane(.page(.collapseExpand)) }.buttonStyle(.main)
                 }
@@ -69,7 +77,7 @@ struct HelpEverydayGuide: View {
 
     /// One step: its number, ringed in the accent while the demo shows it,
     /// then its title, what to do, and a way to its settings.
-    private func step<Extra: View>(_ index: Int, key: String, @ViewBuilder extra: () -> Extra) -> some View {
+    private func step<Extra: View>(_ index: Int, key: String, detail: String? = nil, @ViewBuilder extra: () -> Extra) -> some View {
         let current = index == beat
         return HStack(alignment: .top, spacing: 12) {
             Button { show(index) } label: {
@@ -89,7 +97,7 @@ struct HelpEverydayGuide: View {
                 Text(L10n.text(key)).font(.system(size: 13.5, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true).frame(minHeight: 24)
                     .accessibilityAddTraits(.isHeader)
-                Text(L10n.text(key + "_detail")).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(2)
+                Text(L10n.text(detail ?? key + "_detail")).font(.system(size: 12)).foregroundStyle(.secondary).lineSpacing(2)
                     .fixedSize(horizontal: false, vertical: true)
                 extra()
             }
@@ -105,6 +113,8 @@ struct HelpEverydayDemo: View {
     let beat: Int
     let beatStart: Date
     let moving: Bool
+    /// The pointer clicks the bar to open it instead of resting on it.
+    var clicks = false
     let show: (Int) -> Void
     @Environment(\.pacerAccent) private var accent
     @State private var now = Date()
@@ -123,7 +133,7 @@ struct HelpEverydayDemo: View {
         VStack(spacing: 0) {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { context in
                 let local = moving ? min(Self.beatLength, max(0, context.date.timeIntervalSince(beatStart))) : Self.stills[beat] - Double(beat) * Self.beatLength
-                scene(Moment(t: Double(beat) * Self.beatLength + local, moving: moving))
+                scene(Moment(t: Double(beat) * Self.beatLength + local, moving: moving, clicks: clicks))
             }
             .frame(width: Self.screen.width, height: Self.screen.height)
             .accessibilityHidden(true)
@@ -143,6 +153,7 @@ struct HelpEverydayDemo: View {
     private struct Moment {
         let t: Double
         let moving: Bool
+        let clicks: Bool
 
         /// 0 before `start`, 1 after `end`, eased between.
         func ease(_ start: Double, _ end: Double) -> Double {
@@ -178,6 +189,7 @@ struct HelpEverydayDemo: View {
 
         /// A click's ring: where it is and how far it has spread, or nil.
         var ripple: (point: CGPoint, progress: Double)? {
+            if clicks, t >= 0.7, t < 1.4 { return (CGPoint(x: 132, y: 12), (t - 0.7) / 0.7) }
             if t >= 3.2, t < 3.9 { return (CGPoint(x: 100, y: 52), (t - 3.2) / 0.7) }
             if t >= 5.75, t < 6.45 { return (CGPoint(x: 190, y: 29), (t - 5.75) / 0.7) }
             return nil
@@ -292,11 +304,11 @@ struct HelpEverydayDemo: View {
                             .padding(.horizontal, 4).frame(height: 20).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text("collab.intro.demo.step", index + 1, L10n.text("help.use.caption.\(index + 1)")))
+                    .accessibilityLabel(L10n.text("collab.intro.demo.step", index + 1, HelpEverydayGuide.caption(index, clicks: clicks)))
                 }
             }
             .padding(.trailing, 6)
-            Text(L10n.text("help.use.caption.\(beat + 1)")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            Text(HelpEverydayGuide.caption(beat, clicks: clicks)).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)
