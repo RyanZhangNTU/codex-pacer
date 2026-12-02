@@ -13,7 +13,7 @@ using CodexPacer.Windows;
 // An independent opaque app window, with no task data or keyboard logging.
 internal static class FullscreenFixture
 {
-    internal static int Run()
+    internal static int Run(bool windowed)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         int result = 1;
@@ -25,7 +25,9 @@ internal static class FullscreenFixture
             {
                 var display = PresentationTestDisplay.Current?.Monitor ?? topology.Current.FirstOrDefault(value => value.Primary) ?? throw new InvalidOperationException("No QA display");
                 var bounds = display.Bounds;
-                window = new Window { WindowStyle = WindowStyle.None, ResizeMode = ResizeMode.NoResize, Topmost = true,
+                if (windowed) bounds = bounds with { Bottom = bounds.Top + (bounds.Bottom - bounds.Top) / 2 };
+                window = new Window { WindowStyle = windowed ? WindowStyle.SingleBorderWindow : WindowStyle.None,
+                    ResizeMode = ResizeMode.NoResize, Topmost = !windowed,
                     ShowActivated = false, ShowInTaskbar = true, Title = "Pacer display QA", Background = new SolidColorBrush(Color.FromRgb(34, 42, 54)),
                     Content = new TextBlock { Text = "Pacer display QA", Foreground = Brushes.White, FontSize = 28,
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
@@ -39,7 +41,7 @@ internal static class FullscreenFixture
                     double scale = VisualTreeHelper.GetDpi(window).DpiScaleX;
                     NativeWindowBounds.Apply(window, new(bounds.Left / scale, bounds.Top / scale,
                         (bounds.Right - bounds.Left) / scale, (bounds.Bottom - bounds.Top) / scale));
-                    _ = NativeWindowBounds.RaiseWithoutActivation(window);
+                    if (!windowed) _ = NativeWindowBounds.RaiseWithoutActivation(window);
                 }
                 Place(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Console.WriteLine(JsonSerializer.Serialize(new { type = "ready", handle = hwnd.ToInt64() }));
@@ -51,6 +53,7 @@ internal static class FullscreenFixture
                     if (command == "quit") break;
                     if (command == "hide") window.Hide();
                     else if (command == "minimize") window.WindowState = WindowState.Minimized;
+                    else if (command == "top" && windowed) SetZOrder(hwnd, IntPtr.Zero); // HWND_TOP
                     else if (command is "show" or "bounds")
                     {
                         if (command == "bounds")
@@ -73,6 +76,12 @@ internal static class FullscreenFixture
         };
         app.Run(); return result;
     }
+    internal static void SetZOrder(IntPtr hwnd, IntPtr after)
+    {
+        if (!SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
+    }
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
 }

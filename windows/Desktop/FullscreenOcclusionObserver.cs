@@ -14,6 +14,7 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private readonly Func<ScreenRectangle> islandBounds;
     private readonly Func<ScreenRectangle> monitorBounds;
     private readonly Action<FullscreenObservation> changed;
+    private readonly Action checkTopmost;
     private readonly DispatcherTimer wake;
     private readonly TrailingRefreshThrottle throttle;
     private readonly WinEvent callback;
@@ -22,9 +23,10 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private bool disposed;
     private FullscreenObservation? previous;
     internal FullscreenOcclusionObserver(IntPtr content, Func<ScreenRectangle> islandBounds, Func<ScreenRectangle> monitorBounds,
-        Action<FullscreenObservation> changed, Dispatcher dispatcher)
+        Action<FullscreenObservation> changed, Action checkTopmost, Dispatcher dispatcher)
     {
         this.content = content; this.islandBounds = islandBounds; this.monitorBounds = monitorBounds; this.changed = changed;
+        this.checkTopmost = checkTopmost;
         long epoch = Stopwatch.GetTimestamp();
         wake = new(DispatcherPriority.ContextIdle, dispatcher);
         throttle = new(() => Stopwatch.GetElapsedTime(epoch), delay =>
@@ -40,6 +42,9 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     }
     private void Event(IntPtr hook, uint kind, IntPtr hwnd, int objectId, int child, uint thread, uint time)
     {
+        // Reordering an owner can change the island's band without moving its HWND.
+        // USER reports a top-level reorder on the desktop's client object.
+        if (kind == 0x8004 && objectId == -4 && child == 0 && hwnd == GetDesktopWindow()) { Request(); return; }
         if (hwnd == IntPtr.Zero || objectId != 0 || child != 0) return;
         // Only top-level windows are enumerated; a child moving inside its window changes nothing.
         if (kind != 0x8001 && GetAncestor(hwnd, 2) is var root && root != IntPtr.Zero && root != hwnd) return;
@@ -82,8 +87,8 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
             }, IntPtr.Zero);
         }
         var result = new FullscreenObservation(application, applicationAbove, covered, monitor);
-        if (previous == result) return;
-        previous = result; changed(result);
+        if (previous != result) { previous = result; changed(result); }
+        checkTopmost();
     }
     private static bool RegionContains(IntPtr window, ScreenRectangle bounds, ScreenRectangle island)
     {
@@ -120,6 +125,7 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowInfo(IntPtr hwnd, ref WindowInfo value);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder value, int capacity);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attribute, out int value, int size);
