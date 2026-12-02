@@ -57,6 +57,12 @@ public enum PacerEngine {
         let quotaDiagnostics = readOnly && CommandLine.arguments.contains("--quota-diagnostics")
         defer { if quotaDiagnostics { QuotaReadDiagnostics.shared.report() } }
         let reference = demo && CommandLine.arguments.contains("--reference-fixture")
+        #if os(Windows)
+        if CommandLine.arguments.contains("--kernel-time-fixture") {
+            guard reference else { return }
+            WindowsKernelTimeFixture.start()
+        }
+        #endif
         let claudeReference = CommandLine.arguments.contains("--claude-web-fixture")
         guard !claudeReference || reference else { return }
         if reference { NSTimeZone.default = TimeZone(secondsFromGMT: 0)! }

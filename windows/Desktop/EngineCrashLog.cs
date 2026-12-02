@@ -50,13 +50,13 @@ internal sealed class EngineCrashLog
     }
 
     /// <summary>Removes empty leftovers and all but the newest reports. Names sort by the time their engine started.</summary>
-    internal void Prune()
+    internal void Prune(bool removeEmpty = true)
     {
         var reports = new DirectoryInfo(Directory).GetFiles(Prefix + "*.txt").OrderByDescending(file => file.Name, StringComparer.Ordinal).ToList();
         int kept = 0;
         foreach (var report in reports)
         {
-            if (report.Length != 0 && kept++ < Kept) continue;
+            if (report.Length == 0 ? !removeEmpty : kept++ < Kept) continue;
             try { report.Delete(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
         }
@@ -71,6 +71,21 @@ internal sealed class EngineCrashLog
         => now.UtcDateTime.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + "-" + Guid.NewGuid().ToString("N")[..8];
 
     internal string ReportPath(string identifier) => Path.Combine(Directory, Prefix + identifier + ".txt");
+
+    internal void RecordWatchdog(TimeSpan duration, double kernelFraction, int count, bool restarting)
+    {
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            string action = restarting ? "restart requested" : count < 0 ? "budget unavailable" : "hourly budget exhausted";
+            string used = count < 0 ? "unknown" : count.ToString(CultureInfo.InvariantCulture);
+            File.WriteAllText(ReportPath(NewIdentifier(now)), FormattableString.Invariant(
+                $"Engine kernel watchdog\nversion: {Version}\ntime: {now:O}\naction: {action}\nkernel fraction of one core: {kernelFraction:F3}\nwindow seconds: {duration.TotalSeconds:F3}\nrestart count: {used}\n"));
+            // An active engine still owns its empty crash-report file.
+            Prune(removeEmpty: false);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
 
     /// <summary>
     /// The source line Swift named when it stopped, or null for any other line.

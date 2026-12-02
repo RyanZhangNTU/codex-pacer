@@ -1,5 +1,7 @@
 """Sample an engine by PID, run an offline fixture, or measure local WCT latency."""
 import argparse
+from bisect import bisect_right
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 import hashlib
@@ -14,7 +16,7 @@ import threading
 import time
 import uuid
 
-from engine_diagnostics import ambient, isolated_environment, open_process, owned, Sampler
+from engine_diagnostics import ambient, isolated_environment, open_process, owned, process_times, Sampler, times
 
 
 PROVIDERS = ("codex", "deepseek", "antigravity", "workbuddy")
@@ -25,7 +27,7 @@ def append(path, value):
         out.write(json.dumps(value, separators=(",", ":")).encode() + b"\n")
 
 
-def fixture(root, stack):
+def fixture(root, stack, heavy):
     # Use the same four provider formats for each run. DeepSeek writes independent zstd frames.
     from compression import zstd
     date = datetime.now(timezone.utc)
@@ -33,12 +35,14 @@ def fixture(root, stack):
     spool = root / "codex/pacer/hooks/events.jsonl"
     day.mkdir(parents=True)
     spool.parent.mkdir(parents=True)
-    for index in range(32):
+    rollouts = []
+    for index in range(256 if heavy else 32):
         session = str(uuid.UUID(int=index + 1))
         rollout = day / f"rollout-{date:%Y-%m-%dT%H-%M-%S}-{session}.jsonl"
         append(rollout, dict(timestamp=date.isoformat(), type="session_meta", payload=dict(id=session)))
         append(spool, dict(v=1, hook=1, at=time.time(), event="UserPromptSubmit", thread=session,
                            transcript=str(rollout), turn=None))
+        rollouts.append((session, rollout))
     log = root / "deepseek/sessions/fixture" / session / "session.v4.jsonl.zstd"
     log.parent.mkdir(parents=True)
 
@@ -63,28 +67,58 @@ def fixture(root, stack):
         stamp = datetime.now(timezone.utc).isoformat()
         ms = int(time.time() * 1000)
         turn = str(uuid.UUID(int=index + 100))
-        append(rollout, dict(timestamp=stamp, type="event_msg", payload=dict(type="task_started", turn_id=turn)))
-        append(spool, dict(v=1, hook=1, at=ms / 1000, event="UserPromptSubmit", thread=session,
-                           transcript=str(rollout), turn=turn))
+        task, path = rollouts[index % len(rollouts)] if heavy else rollouts[-1]
+        append(path, dict(timestamp=stamp, type="event_msg", payload=dict(type="task_started", turn_id=turn)))
+        append(spool, dict(v=1, hook=1, at=ms / 1000, event="UserPromptSubmit", thread=task,
+                           transcript=str(path), turn=turn))
         compressed(dict(type="turn/start", seq=index + 1, time=ms, data=dict(turn=index + 1)))
         with buddy:
             buddy.execute("INSERT OR REPLACE INTO sessions VALUES (?,?,?,?,NULL,'local',NULL,0,0,'fixture')",
-                          (session, session, "working" if index % 2 else "planning", ms))
+                          (task, session, "working" if index % 2 else "planning", ms))
         with gravity:
             gravity.execute("""INSERT OR REPLACE INTO conversation_summaries VALUES
                 (?, 'fixture', ?, ?, 'CASCADE_RUN_STATUS_RUNNING', '', 0, ?, 1, -1, '', NULL)""",
-                            (session, index + 1, stamp, stamp))
-    grow(0)
-    return grow
+                            (task, index + 1, stamp, stamp))
+    seeded = 256 if heavy else 1
+    for index in range(seeded):
+        grow(index)
+    return lambda index: grow(seeded - 1 + index)
 
 
-def measure(pid, start, args, tick=None):
+def rolling_kernel_peaks(samples, lower):
+    """Maxima of the interpolated cumulative counter over complete windows."""
+    stamps, ticks = zip(*samples)
+
+    def counter(at):
+        i = bisect_right(stamps, at) - 1
+        if i == len(stamps) - 1:
+            return ticks[i]
+        return ticks[i] + (ticks[i + 1] - ticks[i]) * (at - stamps[i]) / (stamps[i + 1] - stamps[i])
+
+    peaks = {}
+    for width in (2, 4, 6, 10, 20):
+        # The slope changes when either edge crosses a measured timestamp.
+        lefts = [lower, stamps[-1] - width, *stamps, *(s - width for s in stamps)]
+        deltas = [counter(t + width) - counter(t) for t in lefts if lower <= t <= stamps[-1] - width]
+        peaks[str(width)] = round(max(deltas) / (width * 100_000), 3) if deltas else None
+    return peaks
+
+
+def measure(pid, start, args, tick=None, grow=None):
     rows = []
     with owned(open_process(0x101000, False, pid)) as handle:  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
         sampler = Sampler(pid, handle)
         sampler.sample()
+        growth = 0
+        growth_interval = 0.25 if args.scenario == "heavy" else 3
+        next_growth = time.monotonic() + growth_interval
         while time.monotonic() < start + args.seconds:
             deadline = min(start + args.seconds, time.monotonic() + args.interval)
+            while grow and next_growth < deadline:
+                time.sleep(max(0, next_growth - time.monotonic()))
+                growth += 1
+                grow(growth)
+                next_growth += growth_interval
             time.sleep(max(0, deadline - time.monotonic()))
             row = sampler.sample()
             row["at"] = round(time.monotonic() - start, 3)
@@ -149,7 +183,8 @@ def workload(args):
     with ExitStack() as stack:
         root = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="pacer-census-")))
         env = isolated_environment(root)
-        grow = fixture(root, stack)
+        idle = args.scenario == "idle"
+        grow = None if idle else fixture(root, stack, args.scenario == "heavy")
         params = {p + "Home": str(root / p) for p in ("codex", "deepseek", "claude")}
         params.update(enabledProviders=PROVIDERS, harnessHomes={p: str(root / p) for p in ("antigravity", "workbuddy")},
                       monitorDurable=False, monitorWSL=False, monitorSSH=False, expanded=False,
@@ -161,6 +196,21 @@ def workload(args):
         hello, snapshot = threading.Event(), threading.Event()
         first_task, snapshot_times = {}, []
         errors = shutdown_replies = 0
+        process_handle = stack.enter_context(owned(open_process(0x1000, False, proc.pid)))
+        counters = [(0.0, 0)]  # Zero immediately before CreateProcess.
+        counter_lock = threading.Lock()
+        stop_sampling = threading.Event()
+
+        def sample_counter():
+            with counter_lock:
+                _, kernel, _ = times(process_times, process_handle)
+                at = time.monotonic() - start
+                counters.append((at, kernel))
+                return at
+
+        def sample_process():
+            while not stop_sampling.wait(0.25):
+                sample_counter()
 
         def read():
             nonlocal errors, shutdown_replies
@@ -171,7 +221,7 @@ def workload(args):
                     if kind == "hello":
                         hello.set()
                     elif kind == "snapshot":
-                        at = round(time.monotonic() - start, 4)
+                        at = sample_counter() if not snapshot_times else time.monotonic() - start
                         for task in msg.get("tasks", []):
                             if task.get("provider") in PROVIDERS:
                                 first_task.setdefault(task["provider"], at)
@@ -190,6 +240,8 @@ def workload(args):
             proc.stdin.flush()
 
         reader = threading.Thread(target=read)
+        counter_reader = stack.enter_context(ThreadPoolExecutor(max_workers=1)).submit(sample_process)
+        stack.callback(stop_sampling.set)
         reader.start()
         try:
             if not hello.wait(15):
@@ -199,23 +251,22 @@ def workload(args):
                 raise RuntimeError("No initial projection")
             if args.output:
                 print("Sampling the isolated engine.", flush=True)
-            growth = 0
 
             def tick(row):
-                nonlocal growth
                 if proc.poll() is not None:
                     raise RuntimeError("Engine exited during sampling")
                 row["snapshots"] = len(snapshot_times)
-                if int(row["at"] / 3) > growth:
-                    growth = int(row["at"] / 3)
-                    grow(growth)
 
-            report = measure(proc.pid, start, args, tick)
+            report = measure(proc.pid, start, args, tick, grow)
+            stop_sampling.set()
+            counter_reader.result()
+            sample_counter()
             sent = time.monotonic()
             send("shutdown")
             proc.wait(timeout=3)
             shutdown = time.monotonic() - sent
         finally:
+            stop_sampling.set()
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=5)
@@ -224,7 +275,11 @@ def workload(args):
         boundaries = [args.warmup, *stamps, args.seconds]
         with engine.open("rb") as exe:
             digest = hashlib.file_digest(exe, "sha256").hexdigest()
-        report["summary"].update(engineSha256=digest, firstSnapshotSeconds=snapshot_times[0],
+        report["processKernelSamples"] = [dict(at=round(at, 6), kernelTicks=ticks) for at, ticks in counters]
+        report["summary"].update(engineSha256=digest, scenario=args.scenario, firstSnapshotSeconds=round(snapshot_times[0], 4),
+            processKernelPeakPercent=dict(includingStartup=rolling_kernel_peaks(counters, 0),
+                                          afterFirstSnapshot=rolling_kernel_peaks(counters, snapshot_times[0])),
+            maxCounterGapSeconds=round(max(b[0] - a[0] for a, b in zip(counters, counters[1:])), 3),
             firstTaskSeconds=first_task, snapshotsAfterWarmup=len(stamps),
             longestSnapshotGapSeconds=round(max(b - a for a, b in zip(boundaries, boundaries[1:])), 3),
             protocolErrors=errors, shutdownReplies=shutdown_replies, shutdownSeconds=round(shutdown, 3),
@@ -238,6 +293,7 @@ def main():
     mode.add_argument("--probe", action="store_true", help="Measure ambient WCT on this process")
     mode.add_argument("--pid", type=int, help="Query a running engine without sending commands")
     mode.add_argument("--engine", type=Path, help="Launch an offline synthetic workload (Python 3.14+)")
+    parser.add_argument("--scenario", choices=("idle", "standard", "heavy"), default="standard")
     parser.add_argument("--seconds", type=int, default=660)
     parser.add_argument("--warmup", type=int, default=60)
     parser.add_argument("--interval", type=int, choices=(1, 2), default=1)
@@ -259,9 +315,9 @@ def main():
     if args.engine and (summary["protocolErrors"] or summary["exitCode"] or summary["shutdownReplies"] != 1
                         or summary["shutdownSeconds"] > 1):
         sys.exit("Engine protocol or shutdown check failed")
-    if args.engine and set(summary["firstTaskSeconds"]) != set(PROVIDERS):
+    if args.engine and args.scenario != "idle" and set(summary["firstTaskSeconds"]) != set(PROVIDERS):
         sys.exit("Some fixture providers did not project a task")
-    if args.engine and args.seconds - args.warmup >= 15 and not summary["snapshotsAfterWarmup"]:
+    if args.engine and args.scenario != "idle" and args.seconds - args.warmup >= 15 and not summary["snapshotsAfterWarmup"]:
         sys.exit("No workload snapshots arrived during measurement")
 
 

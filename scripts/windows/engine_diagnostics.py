@@ -201,7 +201,7 @@ def ambient():
             start = time.perf_counter()
             check(query(session, 0, 0, worker.native_id, c.byref(count), nodes, c.byref(cycle)))
             durations.append((time.perf_counter() - start) * 1000)
-        return dict(systemHandles=info.handles, medianWctMs=round(statistics.median(durations), 3))
+        return dict(systemThreads=info.threads, systemHandles=info.handles, medianWctMs=round(statistics.median(durations), 3))
     finally:
         done.set()
         if worker.ident is not None:
