@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "2f8d135347eabf480a2b9de78b8531aaa87449d064e63c0e7a13db0c696fc6d0",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "da3b33b2c9b8a28a4a70195a17835d981b5cabfb550dea891d93bca0a8448e45",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -869,6 +869,7 @@
     "help.use.back": "Back to the conversation",
     "help.use.back_detail": "Click a task to go to its app and conversation.",
     "help.use.caption.1": "Hover to open",
+    "help.use.caption.1.click": "Click to open",
     "help.use.caption.2": "Click a task to go back to it",
     "help.use.caption.3": "Mark all as read",
     "help.use.caption.4": "Drag it where you like",
@@ -881,6 +882,7 @@
     "help.use.open": "Open the panel",
     "help.use.open.button": "Collapse & Expand Settings",
     "help.use.open_detail": "Hover over the bar to open it; move away to close it.",
+    "help.use.open_detail.click": "Click the bar to open it; click anywhere else to close it.",
     "help.use.show_step": "Show step %d",
     "island.collapse": "Collapse island",
     "island.expand": "Expand island",
