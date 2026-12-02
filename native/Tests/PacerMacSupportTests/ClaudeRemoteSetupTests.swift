@@ -309,7 +309,8 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         folder = claude/'shell-snapshots'; folder.mkdir()
         (folder/'snapshot-test.sh').write_text('export PATH='+':'.join(map(str, (npm.parent, node.parent, npm.parent)))+'\n')
         runner = base64.b64encode((home/'runner-source.py').read_bytes()).decode()
-        request = {'home':str(claude), 'hook':'eA==', 'delegation':{'settings':{}, 'runner':runner, 'skill':'eA=='}}
+        request = {'home':str(claude), 'hook':'eA==', 'installationID':str(uuid.uuid4()),
+                   'delegation':{'settings':{}, 'runner':runner, 'skill':'eA=='}}
         assert install(request)['delegation'] == 'ready'
         root = claude/'pacer/codex'
         settings = json.loads((root/'config.json').read_text())
@@ -330,29 +331,63 @@ final class ClaudeRemoteSetupTests: XCTestCase {
                                        'extraKnownMarketplaces':{'pacer':{'source':{'source':'directory','path':str(plugin)}}}}))
         request = {'home':str(claude), 'hook':'eA=='}
         pair = {'settings':{}, 'runner':'eA==', 'skill':'eA=='}
+        first, second, stranger = [str(uuid.uuid4()) for _ in range(3)]
+        def setup(owner, desired):
+            return install(dict(request, installationID=owner, delegation=desired))['delegation']
+        def receipt():
+            return json.loads(manifest.read_text())
         codex_home = os.environ['CODEX_HOME']
         files = {config: b'{"model":"host"}', quota: b'{"remaining":80}', skill: b'host skill', runner: b'host runner'}
         for path, data in files.items(): path.write_bytes(data)
-        for receipt in ({}, {'delegationCodexHome':codex_home, 'sshDelegationOwned':False}):
-            manifest.write_bytes(encoded(receipt))
+        for previous in ({}, {'delegationCodexHome':codex_home, 'sshDelegationOwned':False},
+                         {'delegationCodexHome':codex_home, 'sshDelegationOwners':[]}):
+            manifest.write_bytes(encoded(previous))
             with unittest.mock.patch.dict(globals(), signed_in_codex=unittest.mock.Mock(side_effect=AssertionError('foreign pairing'))):
                 for desired in (None, pair):
-                    assert install(dict(request, delegation=desired))['delegation'] == 'off'
+                    assert setup(first, desired) == 'off'
                     assert all(path.read_bytes() == data for path, data in files.items())
                     assert json.loads(settings.read_text())['enabledPlugins']['pacer@pacer'] is True
         for path in files: path.unlink()
         program('.local/bin/codex')
-        for legacy in (False, True):
-            assert install(dict(request, delegation=pair))['delegation'] == 'ready'
-            record = json.loads(manifest.read_text())
-            assert record['sshDelegationOwned'] is True and record['delegationCodexHome'] == codex_home
-            if legacy:
-                del record['sshDelegationOwned']; manifest.write_bytes(encoded(record))
+        # Start with an SSH-managed plugin so losing its registration is visible too.
+        settings.write_bytes(encoded({}))
+        assert setup(first, pair) == 'ready'
+        other_pair = dict(pair, settings={'model':'second'}, skill=base64.b64encode(b'second skill').decode())
+        assert setup(second, other_pair) == 'ready'
+        assert setup(second, other_pair) == 'ready'
+        assert receipt()['sshDelegationOwners'] == sorted([first, second])
+        assert json.loads(config.read_text())['model'] == 'second' and skill.read_bytes() == b'second skill'
+        quota.write_bytes(b'{}')
+        contents = {p:p.read_bytes() for p in (config, skill, quota, runner, settings, manifest)}
+        assert setup(stranger, None) == 'off'
+        assert all(p.read_bytes() == data for p, data in contents.items())
+        assert setup(second, None) == 'off'
+        assert receipt()['sshDelegationOwners'] == [first]
+        assert all(p.read_bytes() == data for p, data in contents.items() if p != manifest)
+        assert json.loads(settings.read_text())['enabledPlugins']['pacer@pacer'] is True
+        assert setup(first, None) == 'off'
+        assert not any(p.exists() for p in (config, skill, quota)) and runner.is_file()
+        assert not json.loads(settings.read_text()).get('enabledPlugins')
+        assert receipt()['sshDelegationOwners'] == [] and receipt()['delegationCodexHome'] == codex_home
+        for convert, owned_flag in ((True, True), (False, True), (False, False)):
+            assert setup(first, pair) == 'ready'
+            record = receipt()
+            del record['sshDelegationOwners']
+            if owned_flag: record['sshDelegationOwned'] = True
+            manifest.write_bytes(encoded(record))
+            if convert:
+                assert setup(second, other_pair) == 'ready'
+                assert receipt()['sshDelegationOwners'] == [second] and 'sshDelegationOwned' not in receipt()
+                assert setup(first, None) == 'off' and config.exists()
             quota.write_bytes(b'{}')
-            assert install(dict(request, delegation=None))['delegation'] == 'off'
+            assert setup(second, None) == 'off'
             assert not any(path.exists() for path in (config, skill, quota)) and runner.is_file()
             record = json.loads(manifest.read_text())
-            assert record['sshDelegationOwned'] is False and record['delegationCodexHome'] == codex_home
+            assert record['sshDelegationOwners'] == [] and record['delegationCodexHome'] == codex_home
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            assert list(pool.map(lambda owner: setup(owner, pair), (first, second))) == ['ready', 'ready']
+        assert receipt()['sshDelegationOwners'] == sorted([first, second]) and config.is_file()
         """#)
     }
 
@@ -377,7 +412,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
             exec(args[3])
         else:os.execl('/bin/sh','sh','-c',command)
         """)
-        let setup = ClaudeRemoteSetup(executable: program)
+        let setup = ClaudeRemoteSetup(executable: program, installationDirectory: fixture.root)
         let skill = ClaudeCodexDelegation.skillURL(home: home), runner = ClaudeCodexDelegation.runnerURL(home: home)
         let config = ClaudeCodexDelegation.configURL(home: home), manifest = home.appendingPathComponent("pacer/plugin/pacer/.claude-plugin/plugin.json")
         var settings = ClaudeCodexDelegation.Settings(codex: "/local-only", instructions: sentinel, quotaFloor: 20)
@@ -588,7 +623,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
     func testRealSubprocessSuccessAndBoundedOutput() async throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let file = try executable(in: fixture.root, code: "print('\(success)')\n")
-        let setup = ClaudeRemoteSetup(executable: file, timeout: 1)
+        let setup = ClaudeRemoteSetup(executable: file, timeout: 1, installationDirectory: fixture.root)
         let status = try await setup.install(target: target)
         XCTAssertTrue(status.hooksConfigured)
         _ = try executable(in: fixture.root, code: "import sys\nsys.stdout.write('x'*10000)\nsys.stdout.flush()\n")
@@ -615,7 +650,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         // Include a cold interpreter launch in the fixture budget. A 600 ms
         // deadline could kill it before the PID/ignored-SIGTERM marker, testing
         // startup scheduling instead of cleanup of an already hung peer.
-        let setup = ClaudeRemoteSetup(executable: file, timeout: 1.5), started = ProcessInfo.processInfo.systemUptime
+        let setup = ClaudeRemoteSetup(executable: file, timeout: 1.5, installationDirectory: fixture.root), started = ProcessInfo.processInfo.systemUptime
         let timedTask = Task { try await setup.install(target: destination) }
         defer { timedTask.cancel() }
         let timedPID = try await waitForPID(pidFile)
@@ -624,7 +659,7 @@ final class ClaudeRemoteSetupTests: XCTestCase {
         XCTAssertLessThan(ProcessInfo.processInfo.systemUptime - started, 3)
         try await assertExited(timedPID); XCTAssertTrue(unrelated.isRunning)
         try FileManager.default.removeItem(at: pidFile)
-        let cancellable = ClaudeRemoteSetup(executable: file, timeout: 15)
+        let cancellable = ClaudeRemoteSetup(executable: file, timeout: 15, installationDirectory: fixture.root)
         let task = Task { try await cancellable.install(target: destination) }
         defer { task.cancel() }
         let cancelPID = try await waitForPID(pidFile)

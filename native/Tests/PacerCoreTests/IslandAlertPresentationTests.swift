@@ -2,6 +2,58 @@ import XCTest
 @testable import PacerCore
 
 final class IslandAlertPresentationTests: XCTestCase {
+    func testInterruptedAlertUsesOnlyTheCurrentTurnsSpeed() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let thread = "019a0000-0000-7000-8000-000000000001"
+        var task = SessionActivity(id: thread, phaseAwareRate: true)
+        task.applyObservedTurn(.working(.thinking), id: "first", started: start, at: start, live: true)
+        for (offset, total) in [(1, 100), (3, 140)] {
+            task.consumeLive(["method": "thread/tokenUsage/updated", "threadId": thread, "turnId": "first",
+                              "outputTokens": total, "at": start.addingTimeInterval(Double(offset)).timeIntervalSince1970])
+        }
+        task.consumeLive(["method": "turn/completed", "threadId": thread, "turnId": "first", "status": "interrupted",
+                          "at": start.addingTimeInterval(4).timeIntervalSince1970])
+        func speeds(at date: Date) throws -> [String] {
+            let row = ActivityTaskRowPresentation(activity: task, unread: true, at: date)
+            let notice = IslandNotice(id: "stop", kind: .interrupted, title: "", detail: "", taskActivityID: task.id)
+            let item = try XCTUnwrap(IslandAlertPresentation.Item(notice: notice, rows: [row], requests: []))
+            return item.columns.compactMap { column in
+                if case .speed(let text) = column { return text }
+                return nil
+            }
+        }
+        XCTAssertTrue(task.settledResponses.isEmpty)
+        XCTAssertEqual(try speeds(at: start.addingTimeInterval(30)), ["20.0"])
+
+        let next = start.addingTimeInterval(5)
+        task.applyObservedTurn(.interrupted(failed: false), id: "second", started: next, at: next, live: true)
+        XCTAssertEqual(task.displayedOutputEstimate(at: next)?.isFresh, true)
+        XCTAssertTrue(task.settledResponses.isEmpty)
+        XCTAssertEqual(try speeds(at: next), [])
+    }
+
+    func testCurrentCloudReplyRateAtTurnStartGivesWayToSettledResponses() throws {
+        let start = Date(timeIntervalSince1970: 1_800_000_000), now = start.addingTimeInterval(10)
+        let thread = "cmsg_thread1", source = ClaudeCloudProjectState.sourceID
+        var task = SessionActivity(id: AgentProvider.claude.activityID(sessionID: thread, sourceHostID: source),
+                                   sourceHostID: source, provider: .claude, sessionID: thread)
+        task.applyObservedTurn(.working(.working), id: "turn", started: start, at: now, live: true)
+        task.setClaudeCloud(.init(projectID: "chan_project1", projectName: "Project", role: .thread))
+        task.setCloudReplyRate(.init(value: 25, reportedAt: start, isFresh: true))
+        let notice = IslandNotice(id: "request", kind: .waitingForInput, title: "", detail: "", taskActivityID: task.id)
+        func columns() throws -> [IslandAlertPresentation.Item.Column] {
+            let row = ActivityTaskRowPresentation(activity: task, unread: false, at: now)
+            XCTAssertEqual(row.rate?.value, 25)
+            return try XCTUnwrap(IslandAlertPresentation.Item(notice: notice, rows: [row], requests: [])).columns
+        }
+        XCTAssertTrue(try columns().contains(.speed("25.0")))
+        let sample = try XCTUnwrap(ResponsePerformance(responseID: "reply", turnID: "turn", outputTokens: 400,
+            startedAt: start, completedAt: now, source: .requestUsage))
+        try XCTUnwrap(SessionPerformanceUpdate(id: task.id, turnID: "turn", response: sample,
+            firstTokenLatency: nil, firstTokenReportedAt: nil)).apply(to: &task)
+        XCTAssertTrue(try columns().contains(.speed("40.0")))
+    }
+
     func testOnlyACameraNotchChoosesTheWings() {
         XCTAssertEqual(IslandAlertPresentation.Layout(notchWidth: 186), .wings)
         XCTAssertEqual(IslandAlertPresentation.Layout(notchWidth: 0), .centered)

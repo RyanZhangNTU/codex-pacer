@@ -66,7 +66,7 @@ final class ClaudeSourceRecoveryTests: XCTestCase {
         let monitor = ClaudeActivityMonitor(sshExecutable: collector)
         let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
-            claudeMonitor: monitor, claudeRemoteSetup: ClaudeRemoteSetup(executable: installer, timeout: blockingSetup ? 5 : 2))
+            claudeMonitor: monitor, claudeRemoteSetup: ClaudeRemoteSetup(executable: installer, timeout: blockingSetup ? 5 : 2, installationDirectory: root))
         addTeardownBlock {
             await model.shutdown()
             removeTestDefaults(domain)

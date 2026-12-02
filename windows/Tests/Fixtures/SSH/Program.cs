@@ -94,6 +94,22 @@ def fixture_select(readers,writers,errors,timeout=None):
 select.select=fixture_select
 
 """;
+if (setup)
+{
+    shim += """
+# A byte-range lock in the synthetic home stands in for flock on the directory.
+import msvcrt
+os.O_DIRECTORY=0x10000000
+original_open=os.open
+def fixture_open(path,flags,*args,**kwargs):
+    if flags & os.O_DIRECTORY and os.path.abspath(path)==os.path.abspath(os.path.expanduser('~/.claude')):
+        return original_open(os.path.join(path,'.fixture-lock'),os.O_CREAT|os.O_RDWR)
+    return original_open(path,flags,*args,**kwargs)
+os.open=fixture_open
+sys.modules['fcntl']=types.SimpleNamespace(LOCK_EX=msvcrt.LK_LOCK,flock=lambda fd,mode:msvcrt.locking(fd,mode,1))
+
+""";
+}
 // A real remote runs the command in its own shell, where one argument can be
 // 128 KiB. This Windows stand-in hands the arguments over in a file instead,
 // so CreateProcess's 32,767-character command line does not cap the payload.

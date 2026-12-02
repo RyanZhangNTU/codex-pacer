@@ -250,7 +250,7 @@ final class IslandAlertTests: XCTestCase {
         XCTAssertTrue(snapshot.columns.contains(.speed("53.3")))
     }
 
-    func testCameraFallsBackToTheTaskRowSpeedWhenTheTurnHasNoSettledResponses() throws {
+    func testCameraOmitsTheTaskRowsRateFromAnEarlierTurn() throws {
         let now = Date(), start = now.addingTimeInterval(-60)
         var task = request(1).activity
         task.applyObservedTurn(.finished, id: "old", started: start, at: now, live: true)
@@ -264,7 +264,7 @@ final class IslandAlertTests: XCTestCase {
         XCTAssertEqual(row.rateText, "20.0")
         XCTAssertEqual(task.settledResponses, [])
         let item = try XCTUnwrap(IslandAlert.Item(notice: notice, rows: [row], requests: []))
-        XCTAssertEqual(item.columns, [.status, .speed("20.0"), .time(L10n.text("island_alert.time.seconds", 48))])
+        XCTAssertEqual(item.columns, [.status, .time(L10n.text("island_alert.time.seconds", 48))])
     }
 
     func testCameraSummaryOrdersGroupsAndExcludesOwnReadAndChildTasks() throws {

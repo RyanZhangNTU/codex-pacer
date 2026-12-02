@@ -15,7 +15,7 @@ final class CodexDelegationHostTests: XCTestCase {
         let home: URL
         let root: URL
     }
-    private func fixture(codex: ProviderModuleMode = .disabled, remoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup()) throws -> Fixture {
+    private func fixture(codex: ProviderModuleMode = .disabled, ssh: URL = URL(fileURLWithPath: "/usr/bin/ssh")) throws -> Fixture {
         let root = URL(fileURLWithPath: "/private/tmp/pacer-delegation-" + UUID().uuidString)
         let home = root.appendingPathComponent("claude-home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -29,7 +29,7 @@ final class CodexDelegationHostTests: XCTestCase {
         let model = IslandModel(demo: false, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: codex == .enabled, claudeInstalled: true),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")),
-            claudeRemoteSetup: remoteSetup)
+            claudeRemoteSetup: ClaudeRemoteSetup(executable: ssh, installationDirectory: root))
         model.hostApplicationResolver = { _, _, _ in [:] }
         addTeardownBlock {
             await model.shutdown()
@@ -49,7 +49,7 @@ final class CodexDelegationHostTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: program); try? FileManager.default.removeItem(at: calls) }
         try Data(("#!/bin/sh\necho called >> '" + calls.path + "'\necho '{\"delivered\":true}'\n").utf8).write(to: program)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
-        let fixture = try fixture(codex: .enabled, remoteSetup: ClaudeRemoteSetup(executable: program)), model = fixture.model
+        let fixture = try fixture(codex: .enabled, ssh: program), model = fixture.model
         fixture.defaults.set(true, forKey: "monitorSSH")
         let target = RemoteActivityTarget(id: "remote-ssh-discovered:fixture", name: "Fixture", alias: "fixture", home: "~/.claude")
         model.reconcileClaudeRemoteTargets([target])
@@ -90,7 +90,7 @@ final class CodexDelegationHostTests: XCTestCase {
         let status = #"{"hooksConfigured":true,"telemetryConfigured":true,"statusLineConfigured":true,"telemetryConflict":false,"telemetryConflictReason":"none","delegation":"signedOut"}"#
         try Data(("#!/bin/sh\ncat >/dev/null\necho '" + status + "'\n").utf8).write(to: program)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: program.path)
-        let fixture = try fixture(codex: .enabled, remoteSetup: ClaudeRemoteSetup(executable: program)), model = fixture.model
+        let fixture = try fixture(codex: .enabled, ssh: program), model = fixture.model
         fixture.defaults.set(true, forKey: "monitorSSH")
         fixture.defaults.set(true, forKey: CodexDelegationPreferences.enabledKey)
         let target = RemoteActivityTarget(id: ConnectionSource.sshPrefix + "fixture", name: "Fixture", alias: "fixture", home: "~/.claude")

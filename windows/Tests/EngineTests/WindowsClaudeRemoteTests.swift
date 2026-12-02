@@ -87,7 +87,7 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         XCTFail("The synthetic remote setup did not reach its boundary", file: file, line: line); throw ClaudeRemoteSetup.Failure.timedOut
     }
     private func installer(_ exe: URL, env: [String: String], timeout: TimeInterval = 15) -> ClaudeRemoteSetup {
-        .init(executable: exe, timeout: timeout, makeOperation: {
+        .init(executable: exe, timeout: timeout, installationDirectory: env["PACER_SSH_FIXTURE_ROOT"].map { URL(fileURLWithPath: $0) }, makeOperation: {
             WindowsClaudeSetupOperation(executable: $0, arguments: $1, environment: env)
         }, validDestination: { ClaudeSSHRouteResolver.validDestination($0) }, validIdentityFile: { WindowsSSHServices.validIdentity($0) })
     }
@@ -267,7 +267,9 @@ final class WindowsClaudeRemoteTests: XCTestCase {
     }
     func testInstallHandsTheAutomaticFlagToACustomArgumentBuilder() async throws {
         let flags = FlagLog()
-        let setup = ClaudeRemoteSetup(executable: URL(fileURLWithPath: "C:/synthetic/ssh.exe"), makeOperation: { executable, arguments in
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let setup = ClaudeRemoteSetup(executable: URL(fileURLWithPath: "C:/synthetic/ssh.exe"), installationDirectory: directory, makeOperation: { executable, arguments in
             WindowsClaudeSetupOperation(executable: executable, arguments: arguments, environment: [:])
         }, validDestination: { _ in true }, argumentBuilder: { _, _, _, automatic in flags.add(automatic); return ["--pacer-wsl"] })
         for automatic in [false, true] { _ = try? await setup.install(target: target, requireHome: true, automatic: automatic) }
@@ -468,7 +470,7 @@ final class WindowsClaudeRemoteTests: XCTestCase {
         env["CODEX_BIN"] = WindowsCodexExecutableDiscovery.path(cli)
         let desired = ClaudeRemoteSetup.Delegation(settings: .init(trigger: .command, instructions: "PRIVATE sentinel", quotaFloor: 10),
             remoteCodexHome: WindowsCodexExecutableDiscovery.path(root.appendingPathComponent("codex-profile")))
-        let input = try ClaudeRemoteSetup.delegationInput(desired)
+        let input = try ClaudeRemoteSetup.delegationInput(desired, installationID: ClaudeRemoteSetup.installationID(in: root))
         let invocation = try WindowsSSHInvocation(arguments: ClaudeRemoteSetup.arguments(target: target), standardInput: input)
         XCTAssertTrue(invocation.input.suffix(input.count).elementsEqual(input))
         XCTAssertFalse(invocation.arguments.joined().contains("PRIVATE sentinel"))
