@@ -165,6 +165,36 @@ final class IslandMoveTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testFloatingTopCenterAlertGrowsAroundTheBarNotFromAnEdge() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        model.resetIslandPlacement()
+        XCTAssertEqual(IslandDisplayMode.load(from: defaults), .floating)
+        model.close()
+        let screen = TestScreen()
+        var time = 0.0
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { time },
+                                         makeDisplayLink: { _, _, _ in nil }, hardwareCameraFrame: { _ in .zero })
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" && $0.isVisible })
+        XCTAssertFalse(model.isAttached)
+        XCTAssertNil(model.dockedEdge, "Back at the top centre, the bar floats below the top edge")
+        let bar = panel.frame
+        XCTAssertLessThan(bar.maxY, screen.visibleFrame.maxY)
+        model.scheduleAlertWork = { _, _ in }
+        model.observeAttentionRequests([PendingAttentionRequest(id: "latest", threadID: "019a0000-0000-7000-8000-000000000001",
+            sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: model.now)])
+        time = 1
+        controller.advanceMotion(to: time)
+        let size = IslandAlertMotion.size(summary: false)
+        XCTAssertEqual(panel.frame.size, size)
+        XCTAssertEqual(panel.frame.midX, bar.midX)
+        // Grown around the bar and kept on screen, instead of hanging from a top edge it doesn't touch.
+        XCTAssertEqual(panel.frame.maxY, min(screen.visibleFrame.maxY, bar.midY + size.height / 2))
+        XCTAssertGreaterThan(panel.frame.maxY, bar.maxY)
+        await model.shutdown()
+    }
+
     func testHidePreferencesAndAttentionChangeTheBarLive() async throws {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }

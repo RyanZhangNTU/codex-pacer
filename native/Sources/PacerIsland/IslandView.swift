@@ -94,21 +94,28 @@ struct IslandView: View {
         case (true, .right): .bottomTrailing
         }
         let strip = model.stripWidth, inward: CGFloat = side == .left ? 1 : -1
-        return CompactIslandStrip(model: model)
-            .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
-            .opacity(presentation.sample.header)
-            .modifier(IslandMoveGesture(model: model))
-            // An alert shorter than the strip must not stretch the view past its window.
-            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: corner)
-            .overlay(alignment: corner) {
-                if model.expanded || presentation.contentVisibility > 0 {
-                    revealed(IslandExpandedContent(model: model, topInset: 10)
-                        .frame(width: max(0, presentation.canvas.width - strip - 2 * IslandMetrics.edgeInset),
-                               height: max(0, presentation.canvas.height), alignment: dock.isBottom ? .bottom : .top)
-                        .padding(.horizontal, IslandMetrics.edgeInset)
-                        .offset(x: inward * (strip + (1 - presentation.contentVisibility) * 8)))
-                }
+        return ZStack(alignment: corner) {
+            // As at the top: hidden as a line, the strip leaves, so its quotas stop taking turns.
+            if !model.showsHiddenIsland || presentation.sample.header > 0 {
+                CompactIslandStrip(model: model)
+                    .blur(radius: presentation.sample.alert?.headerBlur ?? 0)
+                    .opacity(presentation.sample.header)
+                    .accessibilityHidden(model.showsHiddenIsland)
+                    .allowsHitTesting(!model.showsHiddenIsland)
+                    .modifier(IslandMoveGesture(model: model))
             }
+        }
+        // An alert shorter than the strip must not stretch the view past its window.
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: corner)
+        .overlay(alignment: corner) {
+            if model.expanded || presentation.contentVisibility > 0 {
+                revealed(IslandExpandedContent(model: model, topInset: 10)
+                    .frame(width: max(0, presentation.canvas.width - strip - 2 * IslandMetrics.edgeInset),
+                           height: max(0, presentation.canvas.height), alignment: dock.isBottom ? .bottom : .top)
+                    .padding(.horizontal, IslandMetrics.edgeInset)
+                    .offset(x: inward * (strip + (1 - presentation.contentVisibility) * 8)))
+            }
+        }
     }
 
     private func revealed(_ content: some View) -> some View {

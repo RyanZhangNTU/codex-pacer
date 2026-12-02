@@ -48,6 +48,7 @@ extension IslandModel {
                 guard let self, self.islandPointerInside, let item = self.alert?.latest else { return }
                 self.alertTaskID = item.activity.id
                 self.setExpanded(true)
+                self.alertHandoff = self.expanded
             }
             alertDeadline = work
             scheduleAlertWork(0.4, work)

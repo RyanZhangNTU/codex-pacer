@@ -143,6 +143,18 @@ enum AboutTab: String, CaseIterable, Identifiable {
     }
 
     var title: String { self == .whatsNew ? L10n.text("whats_new.window_title") : L10n.text("settings.pane.help") }
+
+    /// The update card sits on What's New, so a check or download under way,
+    /// a version to install or a failed check opens on it.
+    static func showsUpdate(_ flow: UpdateFlow) -> Bool {
+        flow.isBusy || flow.available != nil || flow.failure != nil
+    }
+
+    /// Turns Help to What's New when a check starts, finds a version or fails,
+    /// including one started from the menu while Help is showing.
+    static func turnsToWhatsNew(from old: UpdateFlow, to new: UpdateFlow) -> Bool {
+        (new.isBusy && !old.isBusy) || (new.available != nil && old.available == nil) || (new.failure != nil && old.failure == nil)
+    }
 }
 
 /// Whether Pacer has a Dock icon: while its window is open (the default),
