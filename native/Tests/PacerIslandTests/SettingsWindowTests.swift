@@ -47,6 +47,47 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(viewport.contains(frame))
     }
 
+    /// Help is one page with no scrolling: at the default window size every
+    /// tab fits under the About header in this launch's language. The window's
+    /// minimum height is the control that shows the measurement sees content.
+    func testEveryHelpTabFitsTheDefaultWindowWithoutScrolling() throws {
+        _ = NSApplication.shared
+        let width = SettingsWindow.defaultContentSize.width - MainWindowSidebar.width - 1
+        func overflow(_ tab: HelpTab, height: CGFloat) throws -> CGFloat {
+            let page = MainPage {
+                PageHeader(title: SettingsPane.about.title)
+                MainSegmented(options: AboutTab.allCases.map { ($0, $0.title) }, selection: .constant(AboutTab.help),
+                              label: SettingsPane.about.title)
+                SettingsHelpPane(onShowWelcome: {}, openPane: { _ in }, tab: tab)
+            }
+            let size = CGSize(width: width, height: height)
+            let host = NSHostingView(rootView: page.frame(width: size.width, height: size.height))
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            // Let the card take its measured height before reading the page.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            host.layoutSubtreeIfNeeded()
+
+            func scrollView(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView { return scroll }
+                return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+            }
+            let scroll = try XCTUnwrap(scrollView(in: host))
+            let document = try XCTUnwrap(scroll.documentView)
+            return document.frame.height - scroll.contentView.bounds.height
+        }
+        for tab in HelpTab.allCases {
+            let spare = try overflow(tab, height: SettingsWindow.defaultContentSize.height)
+            XCTAssertLessThanOrEqual(spare, 0.5, "\(tab) in \(L10n.language) must fit the default window without scrolling")
+        }
+        XCTAssertGreaterThan(try overflow(.bar, height: 560), 0, "At the minimum height the page scrolls")
+    }
+
     private final class ConsumingContentView: NSView {
         var received = 0
         override func performKeyEquivalent(with event: NSEvent) -> Bool { received += 1; return true }

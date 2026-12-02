@@ -117,6 +117,23 @@ public enum DemoScenario {
         return activity
     }
 
+    /// A Claude task that finished after twelve minutes, beside the welcome
+    /// task in Help's demo of clearing ended tasks.
+    package static func helpEndedTask(at now: Date) -> SessionActivity {
+        let turn = "help-turn"
+        var activity = SessionActivity(id: "help-ended", provider: .claude)
+        activity.applyObservedTitle(L10n.text("demo.review_notes"), project: nil)
+        let start = now.addingTimeInterval(-720)
+        activity.applyObservedTurn(.working(.thinking), id: turn, started: start, at: now.addingTimeInterval(-10), live: true,
+                                   model: "claude-opus-5-5", effort: "high")
+        let response = ResponsePerformance(responseID: "help-response", turnID: turn, outputTokens: 416,
+            startedAt: now.addingTimeInterval(-20), completedAt: now.addingTimeInterval(-10), source: .requestUsage)
+        SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+            firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        activity.applyObservedTurn(.finished, id: turn, started: start, at: now, live: true, model: "claude-opus-5-5", effort: "high")
+        return activity
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.

@@ -207,7 +207,7 @@ struct WelcomeOverviewPage: View {
     }
 }
 
-private enum WelcomeBarSample {
+enum WelcomeBarSample {
     static let tasks = HeaderActivity(core: .count(2), activeCount: 2, orbit: [.codex: 2],
         tasks: [.init(provider: .codex, fraction: 0.48), .init(provider: .codex, fraction: 0.76)])
     static let oneTask = HeaderActivity(core: .count(1), activeCount: 1, orbit: [.codex: 1])
@@ -224,7 +224,7 @@ private enum WelcomeBarSample {
     }
 }
 
-private struct WelcomeBarValue: View {
+struct WelcomeBarValue: View {
     let number: String
     var unit: String?
     let scale: Double
@@ -316,7 +316,7 @@ struct WelcomePlacementPreview: View {
 }
 
 /// Desktop backdrop for the collapsed bar and the smaller placement examples.
-private struct WelcomeScreenPreview<Content: View>: View {
+struct WelcomeScreenPreview<Content: View>: View {
     let menuBarHeight: CGFloat
     var radius: CGFloat = 8
     var showsMenuItems = false
@@ -353,7 +353,7 @@ private struct WelcomeScreenPreview<Content: View>: View {
 
 /// The guide's desktop, drawn as the design's soft glows. Gradients instead of
 /// blurred circles keep the glows the same at every size.
-private struct WelcomeWallpaper: View {
+struct WelcomeWallpaper: View {
     private static let blue = Color(red: 77 / 255, green: 140 / 255, blue: 191 / 255).opacity(0.85)
     private static let peach = Color(red: 250 / 255, green: 199 / 255, blue: 140 / 255).opacity(0.9)
 

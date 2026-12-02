@@ -623,7 +623,8 @@ struct SettingsNotificationsPane: View {
     }
 }
 
-/// About Pacer: the version card with updates, then What's New or Help.
+/// About Pacer: What's New under the version card with updates, or Help.
+/// An update to install, or a check that failed, opens What's New.
 struct SettingsAboutPane: View {
     @ObservedObject var updater: AppUpdater
     @Binding var automaticallyChecks: Bool
@@ -634,11 +635,14 @@ struct SettingsAboutPane: View {
     @State private var tab = AboutTab.load()
 
     var body: some View {
-        UpdateSettingsView(updater: updater, automaticallyChecks: $automaticallyChecks)
         MainSegmented(options: AboutTab.allCases.map { ($0, $0.title) }, selection: $tab, label: L10n.text("main.pane.about"))
             .onChange(of: tab) { _, value in UserDefaults.standard.set(value.rawValue, forKey: AboutTab.defaultsKey) }
+            .onAppear { if updater.flow.available != nil || updater.flow.failure != nil { tab = .whatsNew } }
         switch tab {
-        case .whatsNew: SettingsWhatsNewPane(launchAtLogin: launchAtLogin, openPane: openPane)
+        case .whatsNew:
+            // The version and its update check sit with the release notes, so Help fits without scrolling.
+            UpdateSettingsView(updater: updater, automaticallyChecks: $automaticallyChecks)
+            SettingsWhatsNewPane(launchAtLogin: launchAtLogin, openPane: openPane)
         case .help: SettingsHelpPane(onShowWelcome: onShowWelcome, openPane: openPane)
         }
     }
