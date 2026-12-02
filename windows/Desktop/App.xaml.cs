@@ -50,6 +50,7 @@ public partial class App : Application
     private bool restarting;
     private int pendingPowerChanges;
     private EngineKernelWatchdog? kernelWatchdog;
+    private readonly Stopwatch kernelClock = new();
     private System.Windows.Threading.DispatcherTimer? kernelTimer;
     [DllImport("kernel32.dll")]
     private static extern long GetTickCount64();
@@ -393,11 +394,12 @@ public partial class App : Application
             if (demo && kernelTimeFixture && activationQa != null && demoPreferencesFile != null)
             {
                 watchdogRoot = Path.GetDirectoryName(demoPreferencesFile);
-                crashLog = EngineCrashLog.Prepare(Path.Combine(watchdogRoot!, EngineCrashLog.Folder), "fixture");
+                crashLog = EngineCrashLog.Prepare(Path.Combine(watchdogRoot!, EngineCrashLog.Folder), typeof(App).Assembly.GetName().Version?.ToString() ?? "0.0.0");
             }
             if (capture < 0 && watchdogRoot != null && crashLog != null)
             {
-                kernelWatchdog = new(Path.Combine(watchdogRoot, "engine-watchdog.json"), crashLog, Restart);
+                kernelWatchdog = new(kernelTimeFixture ? EngineKernelThread.Fixture : EngineKernelThread.DispatchManager,
+                    Path.Combine(watchdogRoot, "engine-watchdog.json"), crashLog, Restart, GetTickCount64);
                 kernelTimer = new() { Interval = EngineKernelWindow.Interval };
                 kernelTimer.Tick += (_, _) => SampleKernelTime();
                 engine.Snapshot += StartKernelWatchdog;
@@ -517,6 +519,7 @@ public partial class App : Application
     {
         if (quitting || restarting || settingsSession == null || ui == null) return;
         restarting = true;
+        kernelWatchdog?.Reset();
         await settingsSession.WaitForChangesAsync();
         if (quitting) return;
         if (kernelWatchdog?.RestartRequested == true && KernelSamplingPaused)
@@ -557,6 +560,7 @@ public partial class App : Application
     {
         engine!.Snapshot -= StartKernelWatchdog;
         if (quitting || engine.IsConnectionClosed) return;
+        kernelClock.Start();
         SampleKernelTime();
         kernelTimer!.Start();
     }
@@ -566,9 +570,17 @@ public partial class App : Application
 
     private void SampleKernelTime()
     {
+        if (engine?.IsConnectionClosed != false || engine.ProcessId is not int processId)
+        { StopKernelWatchdog(); return; }
         if (quitting || restarting || KernelSamplingPaused)
         { kernelWatchdog?.Reset(); return; }
-        kernelWatchdog?.Sample(Stopwatch.GetElapsedTime(0), engine?.KernelTime(), GetTickCount64());
+        kernelWatchdog?.Sample(kernelClock.Elapsed, processId);
+    }
+
+    private void StopKernelWatchdog()
+    {
+        kernelTimer?.Stop();
+        kernelWatchdog?.Dispose();
     }
 
     // An engine that ran for a while and then stopped restarts with the app, as
@@ -577,7 +589,9 @@ public partial class App : Application
     // progress finishes first.
     private void RestartAfterEngineExit(string status)
     {
-        if (quitting || restarting || status is not ("engineStopped" or "engineProtocolFailed") || updates?.Status.Busy == true
+        if (status is not ("engineStopped" or "engineProtocolFailed")) return;
+        StopKernelWatchdog();
+        if (quitting || restarting || updates?.Status.Busy == true
             || !EngineRecovery.ShouldRestart(TimeSpan.FromMilliseconds(Environment.TickCount64 - engineReadyTicks))) return;
         Restart();
     }
@@ -586,7 +600,7 @@ public partial class App : Application
     {
         if (quitting) return;
         quitting = true;
-        kernelTimer?.Stop();
+        StopKernelWatchdog();
         HarnessGuideFloat.Current?.Close();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         NetworkChange.NetworkAddressChanged -= OnNetworkAddressChanged;

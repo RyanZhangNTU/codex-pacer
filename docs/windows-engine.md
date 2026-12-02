@@ -243,6 +243,8 @@ The workload starts a new engine in read-only diagnostic mode, with a temporary 
 
 The sampler reports one-second intervals. By default the average covers minutes 1 through 11 after launch. CPU percentages use one logical core as the denominator. The Windows 6.4.2 binary runs the manager loop on the user-interactive overcommit root. The sampler attributes its CPU only when one candidate thread survives the whole window. It also recognizes a separately named manager root. `managerKernelMsPerSecond` includes the thread's other kernel work.
 
+`managerEverySecondPeakPercent` gives the highest percentage of one core the manager spent in the kernel in every sample of any 5, 10 or 20 consecutive one-second intervals, including warmup.
+
 With `--engine`, `processKernelPeakPercent` gives the highest process kernel CPU over complete 2, 4, 6, 10 and 20 second windows. The two series start at process launch and receipt of the first snapshot. These peaks include the warmup. The probe reads cumulative kernel time about every 250 ms and at the first snapshot, and interpolates between readings. `processKernelSamples` keeps the readings in 100 ns ticks. A null peak means the run was too short for that window.
 
 The idle scenario starts with empty homes. The heavy scenario seeds 256 Codex rollouts, 256 DeepSeek turn frames and 256 sessions in each SQLite database before launching the engine. It then updates all four providers every 250 ms. The JSON holds counts and timings only.

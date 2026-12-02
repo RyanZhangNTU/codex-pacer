@@ -104,6 +104,27 @@ def rolling_kernel_peaks(samples, lower):
     return peaks
 
 
+def manager_every_second_peaks(rows):
+    widths = (5, 10, 20)
+    peaks = {width: None for width in widths}
+    recent = []
+    for row in rows:
+        seconds, ms = row["seconds"], row["managerKernelMs"]
+        # A missing counter, a late tick or a partial final interval breaks a run.
+        if ms is None or not 1 <= seconds <= 1.5:
+            recent.clear()
+            continue
+        recent.append(ms / (10 * seconds))
+        if len(recent) > max(widths):
+            recent.pop(0)
+        for width in widths:
+            if len(recent) >= width:
+                floor = min(recent[-width:])
+                if peaks[width] is None or floor > peaks[width]:
+                    peaks[width] = floor
+    return {str(width): round(value, 3) if value is not None else None for width, value in peaks.items()}
+
+
 def measure(pid, start, args, tick=None, grow=None):
     rows = []
     with owned(open_process(0x101000, False, pid)) as handle:  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
@@ -151,6 +172,7 @@ def summarize(rows, args):
                    kernelOneCorePercent=round(kernel_ms / duration / 10, 3),
                    userOneCorePercent=round(user_ms / duration / 10, 3),
                    oneCorePercent=round((kernel_ms + user_ms) / duration / 10, 3),
+                   managerEverySecondPeakPercent=manager_every_second_peaks(rows),
                    managerCoverage=0)
     # A persistent manager must appear in every interval on its root. When a
     # second worker briefly shares that root, follow the persistent TID only.

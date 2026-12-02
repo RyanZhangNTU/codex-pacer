@@ -72,15 +72,23 @@ internal sealed class EngineCrashLog
 
     internal string ReportPath(string identifier) => Path.Combine(Directory, Prefix + identifier + ".txt");
 
-    internal void RecordWatchdog(TimeSpan duration, double kernelFraction, int count, bool restarting)
+    internal void RecordWatchdogThreadNotFound() =>
+        WriteWatchdogReport(DateTimeOffset.UtcNow, $"Engine kernel watchdog: thread not found, version: {Version}\n");
+
+    internal void RecordWatchdog(string thread, TimeSpan duration, double kernelFraction, int count, bool restarting)
+    {
+        var now = DateTimeOffset.UtcNow;
+        string action = restarting ? "restart requested" : count < 0 ? "budget unavailable" : "hourly budget exhausted";
+        string used = count < 0 ? "unknown" : count.ToString(CultureInfo.InvariantCulture);
+        WriteWatchdogReport(now, FormattableString.Invariant(
+            $"Engine kernel watchdog\nversion: {Version}\ntime: {now:O}\naction: {action}\nthread: {thread}\nkernel fraction of one core: {kernelFraction:F3}\nwindow seconds: {duration.TotalSeconds:F3}\nrestart count: {used}\n"));
+    }
+
+    private void WriteWatchdogReport(DateTimeOffset now, string report)
     {
         try
         {
-            var now = DateTimeOffset.UtcNow;
-            string action = restarting ? "restart requested" : count < 0 ? "budget unavailable" : "hourly budget exhausted";
-            string used = count < 0 ? "unknown" : count.ToString(CultureInfo.InvariantCulture);
-            File.WriteAllText(ReportPath(NewIdentifier(now)), FormattableString.Invariant(
-                $"Engine kernel watchdog\nversion: {Version}\ntime: {now:O}\naction: {action}\nkernel fraction of one core: {kernelFraction:F3}\nwindow seconds: {duration.TotalSeconds:F3}\nrestart count: {used}\n"));
+            File.WriteAllText(ReportPath(NewIdentifier(now)), report);
             // An active engine still owns its empty crash-report file.
             Prune(removeEmpty: false);
         }

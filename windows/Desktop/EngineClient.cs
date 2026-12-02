@@ -58,12 +58,6 @@ internal sealed class EngineClient : IAsyncDisposable
     /// <summary>True when this engine was started with its low addresses reserved; see <see cref="EngineLaunch"/>.</summary>
     internal bool IsAddressGuarded => launched?.Guarded == true;
     internal bool IsConnectionClosed => disposing || connectionClosed;
-    internal TimeSpan? KernelTime()
-    {
-        if (IsConnectionClosed || LatestSnapshot == null || process is not { } child) return null;
-        try { return child.HasExited ? null : child.PrivilegedProcessorTime; }
-        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
-    }
     internal event Action<EngineSnapshot>? Snapshot;
     internal event Action<string>? Status;
     internal event Action<EngineHostRequest>? HostRequest;
