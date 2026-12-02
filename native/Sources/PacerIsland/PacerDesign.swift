@@ -5,36 +5,59 @@ import PacerCore
 /// Light Liquid Glass, where the neutral inks, the services' shades and every
 /// overlay switch to their light tone together. Settings keep system colors;
 /// only their island previews follow the island's tone.
-enum PacerPalette {
+struct PacerPalette {
+    let isLight: Bool
     /// The island draws its light tone. The model sets it whenever settings
     /// apply or the black notch bar covers or uncovers light glass, before the
     /// island redraws.
     static var light = IslandAppearance.stored.isLight
-    static var primary: Color { light ? Color(red: 29 / 255, green: 29 / 255, blue: 31 / 255) : Color(white: 0.96) }
-    static var secondary: Color { light ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.72) : Color(white: 0.62) }
-    static var tertiary: Color { light ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.47) : Color(white: 0.42) }
+    static var current: Self { .init(isLight: light) }
+    static var primary: Color { current.primary }
+    static var secondary: Color { current.secondary }
+    static var tertiary: Color { current.tertiary }
     static var hairline: Color { overlay(0.08) }
     static var track: Color { overlay(0.08) }
     static var fill: Color { overlay(0.05) }
     static var hover: Color { overlay(0.08) }
-    static var attention: Color { light ? Color(red: 178 / 255, green: 106 / 255, blue: 0) : Color(red: 1.0, green: 0.74, blue: 0.38) }
-    static var danger: Color { light ? Color(red: 211 / 255, green: 58 / 255, blue: 47 / 255) : Color(red: 1.0, green: 0.45, blue: 0.42) }
-    static var paused: Color { light ? Color(red: 140 / 255, green: 109 / 255, blue: 46 / 255) : Color(red: 0.86, green: 0.77, blue: 0.6) }
-    /// A neutral wash over the island: white on the dark tone, black on the light one.
-    static func overlay(_ opacity: Double) -> Color { (light ? Color.black : Color.white).opacity(opacity) }
-    static func overlayInk(_ opacity: Double) -> NSColor { (light ? NSColor.black : NSColor.white).withAlphaComponent(opacity) }
-    /// Marks drawn over arcs, such as the pace tick and the clock hand.
+    static var attention: Color { current.attention }
+    static var danger: Color { current.danger }
+    static var paused: Color { current.paused }
+    static func overlay(_ opacity: Double) -> Color { current.overlay(opacity) }
+    static func overlayInk(_ opacity: Double) -> NSColor { current.overlayInk(opacity) }
     static var tick: Color { light ? primary : .white }
-    static var tickInk: NSColor { light ? NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1) : .white }
-    /// The fine outline that keeps a tick apart from the arc under it.
+    static var tickInk: NSColor { current.tickInk }
     static var tickEdge: Color { (light ? Color.white : Color.black).opacity(0.45) }
-    /// Units beside a value: 60% of the primary ink.
-    static var unit: Color { light ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.72) : Color(red: 235 / 255, green: 235 / 255, blue: 245 / 255).opacity(0.6) }
+    static var unit: Color { current.unit }
+
+    var primary: Color { isLight ? Color(red: 29 / 255, green: 29 / 255, blue: 31 / 255) : Color(white: 0.96) }
+    var secondary: Color { isLight ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.72) : Color(white: 0.62) }
+    var tertiary: Color { isLight ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.47) : Color(white: 0.42) }
+    var attention: Color { isLight ? Color(red: 178 / 255, green: 106 / 255, blue: 0) : Color(red: 1.0, green: 0.74, blue: 0.38) }
+    var danger: Color { isLight ? Color(red: 211 / 255, green: 58 / 255, blue: 47 / 255) : Color(red: 1.0, green: 0.45, blue: 0.42) }
+    var paused: Color { isLight ? Color(red: 140 / 255, green: 109 / 255, blue: 46 / 255) : Color(red: 0.86, green: 0.77, blue: 0.6) }
+    /// A neutral wash over the island: white on the dark tone, black on the light one.
+    func overlay(_ opacity: Double) -> Color { (isLight ? Color.black : Color.white).opacity(opacity) }
+    func overlayInk(_ opacity: Double) -> NSColor { (isLight ? NSColor.black : NSColor.white).withAlphaComponent(opacity) }
+    /// The pace tick and the unit beside a value.
+    var tickInk: NSColor { isLight ? NSColor(srgbRed: 29 / 255, green: 29 / 255, blue: 31 / 255, alpha: 1) : .white }
+    var unit: Color { isLight ? Color(red: 60 / 255, green: 60 / 255, blue: 67 / 255).opacity(0.72) : Color(red: 235 / 255, green: 235 / 255, blue: 245 / 255).opacity(0.6) }
     /// The island's own opaque face in its current tone, for previews of it
     /// elsewhere: black while the notch bar covers light glass.
     static var surface: Color { light ? IslandAppearance.lightFace : face(IslandAppearance.stored.isLight ? .classic : IslandAppearance.stored) }
     static func face(_ appearance: IslandAppearance) -> Color {
         appearance == .graphite ? IslandAppearance.graphiteFace : appearance.isLight ? IslandAppearance.lightFace : .black
+    }
+}
+
+/// Previews choose the tone of the material they show without changing the live island.
+private struct PacerPreviewPaletteKey: EnvironmentKey {
+    static let defaultValue: PacerPalette? = nil
+}
+
+extension EnvironmentValues {
+    var pacerPreviewPalette: PacerPalette? {
+        get { self[PacerPreviewPaletteKey.self] }
+        set { self[PacerPreviewPaletteKey.self] = newValue }
     }
 }
 

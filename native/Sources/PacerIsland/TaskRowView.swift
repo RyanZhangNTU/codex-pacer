@@ -1,6 +1,17 @@
 import SwiftUI
 import PacerCore
 
+enum TaskRowGuidePart: String, CaseIterable {
+    case progress, context, status, speed, time, model
+}
+
+struct TaskRowGuideAnchors: PreferenceKey {
+    static var defaultValue: [TaskRowGuidePart: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [TaskRowGuidePart: Anchor<CGRect>], nextValue: () -> [TaskRowGuidePart: Anchor<CGRect>]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 /// Line one names the task and its speed, line two its state and model, so the
 /// trailing column pairs a rate with the model that produced it. The panel's
 /// choices can leave out readings or keep one line with the name and the
@@ -20,7 +31,14 @@ struct TaskRowView: View {
     var costHelp: String? = nil
     /// The expanded panel's row style and fields; Overview keeps every reading.
     var options = ExpandedPanelOptions()
+    var showsGuideParts = false
+    var guideFocus: TaskRowGuidePart?
+    /// The welcome guide's dark sample row inside a light window. A stored
+    /// value, not the environment, so the row's lines can be built outside a
+    /// view as the layout tests do.
+    var previewPalette: PacerPalette? = nil
     let action: () -> Void
+    private var palette: PacerPalette { previewPalette ?? .current }
     @State private var hovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// A long title stops widening the panel here; a panel that other rows
@@ -47,26 +65,26 @@ struct TaskRowView: View {
         // A cloud run's first output is only known when its turn ends.
         return activity.claudeCloud != nil && phase == .running ? speed : speed + "  ·  " + latencyText
     }
-    private var color: Color { Self.color(presentation) }
-    private var detailColor: Color { Self.detailColor(presentation) }
+    private var color: Color { Self.color(presentation, palette: palette) }
+    private var detailColor: Color { Self.detailColor(presentation, palette: palette) }
     private var face: TaskStatusIconNSView.Face { Self.face(presentation) }
     /// The icon's ink, shared with the Codex for Claude lines under a row.
-    static func color(_ row: ActivityTaskRowPresentation) -> Color {
+    static func color(_ row: ActivityTaskRowPresentation, palette: PacerPalette = .current) -> Color {
         let activity = row.activity
-        if row.attention != nil { return PacerPalette.attention }
-        if activity.turnFailed { return PacerPalette.danger }
-        if activity.codexGoalPause != nil { return PacerPalette.paused }
-        if row.dimmed { return PacerPalette.secondary }
+        if row.attention != nil { return palette.attention }
+        if activity.turnFailed { return palette.danger }
+        if activity.codexGoalPause != nil { return palette.paused }
+        if row.dimmed { return palette.secondary }
         switch row.phase {
-        case .waitingForInput: return PacerPalette.attention
-        case .interrupted: return PacerPalette.paused
-        case .running, .completed: return activity.provider.tint
-        default: return PacerPalette.secondary
+        case .waitingForInput: return palette.attention
+        case .interrupted: return palette.paused
+        case .running, .completed: return activity.provider.shade(light: palette.isLight)
+        default: return palette.secondary
         }
     }
-    static func detailColor(_ row: ActivityTaskRowPresentation) -> Color {
-        if row.attention != nil || row.phase == .waitingForInput { return PacerPalette.attention }
-        return row.activity.turnFailed ? PacerPalette.danger : PacerPalette.secondary
+    static func detailColor(_ row: ActivityTaskRowPresentation, palette: PacerPalette = .current) -> Color {
+        if row.attention != nil || row.phase == .waitingForInput { return palette.attention }
+        return row.activity.turnFailed ? palette.danger : palette.secondary
     }
     /// A working stage shows its glyph over an orb; a request for the user or
     /// an ending fills a disc, greyed once read; an unknown state draws a moon.
@@ -81,6 +99,16 @@ struct TaskRowView: View {
     private var progressRing: TaskProgressRing? { presentation.progressRing }
 
     var body: some View {
+        if showsGuideParts {
+            rowContent(measuring: false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(accessibilityText)
+        } else {
+            taskButton
+        }
+    }
+
+    private var taskButton: some View {
         Button(action: action) {
             rowContent(measuring: false)
             .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(hovered && enabled ? PacerPalette.hover : .clear))
@@ -126,6 +154,16 @@ struct TaskRowView: View {
     /// readings in a one-line row.
     private var statusLeads: Bool { attention != nil || phase == .waitingForInput || activity.turnFailed || presentation.isCompacting }
 
+    @ViewBuilder private func guidePart<Content: View>(_ part: TaskRowGuidePart, anchor: Bool = true, @ViewBuilder content: () -> Content) -> some View {
+        if showsGuideParts {
+            content()
+                .opacity(guideFocus == nil || guideFocus == part ? 1 : 0.16)
+                .anchorPreference(key: TaskRowGuideAnchors.self, value: .bounds) { anchor ? [part: $0] : [:] }
+        } else {
+            content()
+        }
+    }
+
     @ViewBuilder private func rowContent(measuring: Bool) -> some View {
         HStack(spacing: oneLine ? 8 : 10) {
             statusIcon(measuring: measuring)
@@ -138,7 +176,7 @@ struct TaskRowView: View {
         VStack(alignment: .leading, spacing: 3) {
             TaskLineLayout(measuring: measuring, hasModel: false, hasTime: showsTime && !(oneLine && statusLeads)) { _, showTime in
                 HStack(alignment: oneLine ? .center : .firstTextBaseline, spacing: oneLine ? 8 : 16) {
-                    title(measuring: measuring)
+                    guidePart(.status) { title(measuring: measuring) }
                     if oneLine, presentation.delegatedCount > 0 { DelegatedCountChip(text: presentation.delegatedCountText) }
                     if oneLine, showsSubagentDots {
                         SubagentDotsView(presentation: presentation, limit: ActivityTaskRowPresentation.compactSubagentDotLimit)
@@ -151,8 +189,9 @@ struct TaskRowView: View {
             if !oneLine {
                 TaskLineLayout(measuring: measuring, hasModel: options.shows(.model), hasTime: false) { showModel, _ in
                     HStack(alignment: .firstTextBaseline, spacing: 16) {
-                        statusLine.frame(maxWidth: measuring ? nil : .infinity, alignment: .leading)
-                        if showsCost || showModel { modelLine(showModel: showModel) }
+                        guidePart(.status, anchor: false) { statusLine }
+                            .frame(maxWidth: measuring ? nil : .infinity, alignment: .leading)
+                        if showsCost || showModel { guidePart(.model) { modelLine(showModel: showModel) } }
                     }
                 }
             }
@@ -161,7 +200,7 @@ struct TaskRowView: View {
 
     private func title(measuring: Bool) -> some View {
         Text(name).font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(dimmed ? PacerPalette.secondary : PacerPalette.primary).lineLimit(1)
+            .foregroundStyle(dimmed ? palette.secondary : palette.primary).lineLimit(1)
             .truncationMode(.tail)
             .frame(minWidth: 48, maxWidth: measuring ? Self.measuredTitleWidth : .infinity, alignment: .leading)
     }
@@ -176,11 +215,23 @@ struct TaskRowView: View {
         } else {
             TaskStatusIconView(id: activity.id, ring: progressRing, face: face, contextFraction: presentation.contextLevel?.fraction,
                 compactingSince: presentation.compactingSince, color: color, animates: !reduceMotion,
-                completionPulseOnly: activity.provider == .codex)
+                completionPulseOnly: activity.provider == .codex, spotlight: guideIconSpotlight)
                 .frame(width: full, height: full)
                 .scaleEffect(side / full)
                 .frame(width: side, height: side)
                 .accessibilityHidden(true)
+                .anchorPreference(key: TaskRowGuideAnchors.self, value: .bounds) { showsGuideParts ? [.progress: $0, .context: $0] : [:] }
+        }
+    }
+
+    private var guideIconSpotlight: TaskStatusIconView.Spotlight? {
+        guard showsGuideParts else { return nil }
+        switch guideFocus {
+        case nil: return .all
+        case .progress: return .ring
+        case .context: return .context
+        case .status: return .glyph
+        default: return .dimmed
         }
     }
 
@@ -206,7 +257,7 @@ struct TaskRowView: View {
                     Image(systemName: "person.2").font(.system(size: 9, weight: .semibold))
                     Text(presentation.subagentText).monospacedDigit()
                 }
-                .foregroundStyle(PacerPalette.secondary).fixedSize()
+                .foregroundStyle(palette.secondary).fixedSize()
             }
             if let source = sourceName, options.shows(.source) {
                 HStack(spacing: 3) {
@@ -216,7 +267,7 @@ struct TaskRowView: View {
                     }
                     Text(ActivityTaskRowPresentation.middleTruncated(source, limit: 16))
                 }
-                .foregroundStyle(PacerPalette.secondary).lineLimit(1).fixedSize()
+                .foregroundStyle(palette.secondary).lineLimit(1).fixedSize()
             }
         }
         .font(.system(size: 11, weight: .medium))
@@ -226,19 +277,26 @@ struct TaskRowView: View {
         let showsRate = options.shows(.rate)
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
             if showsRate, let rate {
-                Text(presentation.rateText ?? "").font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(rate.isFresh && !dimmed ? PacerPalette.primary : PacerPalette.secondary)
-                Text(" t/s").font(.system(size: 10, weight: .medium)).foregroundStyle(PacerPalette.tertiary)
+                guidePart(.speed) {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        Text(presentation.rateText ?? "").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(rate.isFresh && !dimmed ? palette.primary : palette.secondary)
+                        Text(" t/s").font(.system(size: 10, weight: .medium)).foregroundStyle(palette.tertiary)
+                    }
+                }
             } else if showsRate, activity.claudeCloud == nil, phase == .running {
                 Text(L10n.text("performance.awaiting_usage")).font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(PacerPalette.tertiary)
+                    .foregroundStyle(palette.tertiary)
             }
             if showTime, let turnTime, options.shows(.turnTime) {
                 if showsRate, rate != nil || (activity.claudeCloud == nil && phase == .running) {
-                    Text(" · ").font(.system(size: 11, weight: .medium)).foregroundStyle(PacerPalette.tertiary)
+                    Text(" · ").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.tertiary)
+                        .opacity(guideFocus == nil ? 1 : 0.16)
                 }
-                Text(turnTime).font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(phase == .running ? PacerPalette.primary.opacity(0.78) : PacerPalette.secondary)
+                guidePart(.time) {
+                    Text(turnTime).font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(phase == .running ? palette.primary.opacity(0.78) : palette.secondary)
+                }
             }
         }
         .monospacedDigit().lineLimit(1).fixedSize()
@@ -249,9 +307,9 @@ struct TaskRowView: View {
             if let cost, options.shows(.cost) {
                 HStack(alignment: .center, spacing: 4) {
                     if presentation.peakCost {
-                        Circle().fill(PacerPalette.attention).frame(width: 5, height: 5).accessibilityHidden(true)
+                        Circle().fill(palette.attention).frame(width: 5, height: 5).accessibilityHidden(true)
                     }
-                    Text(cost).foregroundStyle(PacerPalette.primary.opacity(0.86))
+                    Text(cost).foregroundStyle(palette.primary.opacity(0.86))
                 }
                 .padding(.trailing, 3)
             }
@@ -260,7 +318,7 @@ struct TaskRowView: View {
                 if let effortLabel { Text(effortLabel).opacity(0.62) }
             }
         }
-        .font(.system(size: 11, weight: .medium)).foregroundStyle(activity.provider.tint)
+        .font(.system(size: 11, weight: .medium)).foregroundStyle(activity.provider.shade(light: palette.isLight))
         .opacity(dimmed ? 0.7 : 1).lineLimit(1).fixedSize()
     }
 }

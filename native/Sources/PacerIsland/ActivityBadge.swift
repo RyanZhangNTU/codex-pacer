@@ -27,7 +27,7 @@ extension HeaderActivity.Ending {
 /// the ring shows while several run.
 struct ActivityBadgeOptions: Equatable {
     var singlePercent = false
-    var multiRing: CompactComponentOptions.MultiRing = .service
+    var multiRing: CompactComponentOptions.MultiRing = .average
     var multiCore: CompactComponentOptions.MultiCore = .count
     var endMark = true
 }
@@ -38,6 +38,8 @@ struct ActivityBadge: View {
     /// The badge's side; its drawing keeps the 20-point geometry and scales.
     var size: CGFloat = 20
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+    private var palette: PacerPalette { previewPalette ?? .current }
     @Environment(\.islandLayoutProbe) private var layoutProbe
     @State private var ripples = 0
     @State private var blooms = 0
@@ -61,7 +63,7 @@ struct ActivityBadge: View {
     /// The average of several services is drawn in the neutral ink; one service keeps its color.
     private var estimateInk: NSColor? {
         guard average != nil else { return nil }
-        return activity.averageProvider.map { NSColor($0.tint) } ?? PacerPalette.tickInk
+        return activity.averageProvider.map { NSColor($0.shade(light: palette.isLight)) } ?? palette.tickInk
     }
     private var percent: String? {
         func text(_ fraction: Double) -> String { String(Int((min(1, max(0, fraction)) * 100).rounded())) }
@@ -92,17 +94,17 @@ struct ActivityBadge: View {
                     // services' comets, or light along the stretch an estimate has not reached.
                     let helpers = activity.delegatedRunning
                     ActivityOrbit(segments: AgentProvider.allCases.map { provider in
-                        ActivityOrbit.Segment(color: NSColor(provider.tint),
+                        ActivityOrbit.Segment(color: NSColor(provider.shade(light: palette.isLight)),
                             weight: (activity.orbit[provider] ?? 0) + (provider == .codex && estimate == nil ? helpers : 0))
                     }, progress: estimate, helpers: estimate == nil ? 0 : helpers, ink: estimateInk, lineWidth: 2 * k,
-                        light: PacerPalette.light, animates: !reduceMotion && !layoutProbe)
+                        light: palette.isLight, animates: !reduceMotion && !layoutProbe)
                     .transition(.opacity)
                 }
             }
             .background {
                 // A request keeps a faint second ring around the amber disc after its ripples.
                 if activity.attention != nil {
-                    Circle().stroke(PacerPalette.attention, lineWidth: 1.1 * k).frame(width: 21.8 * k, height: 21.8 * k).opacity(0.4)
+                    Circle().stroke(palette.attention, lineWidth: 1.1 * k).frame(width: 21.8 * k, height: 21.8 * k).opacity(0.4)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -150,7 +152,7 @@ struct ActivityBadge: View {
     private var ink: Color {
         if activity.attention != nil { return Self.attentionInk }
         if activity.endingIsCore, activity.ending != nil { return Self.endingInk }
-        return PacerPalette.primary
+        return palette.primary
     }
     @ViewBuilder private var coreView: some View {
         if let percent {
@@ -159,7 +161,7 @@ struct ActivityBadge: View {
         } else {
             switch activity.core {
             case .idle:
-                Circle().fill(PacerPalette.tertiary).frame(width: 5 * k, height: 5 * k)
+                Circle().fill(palette.tertiary).frame(width: 5 * k, height: 5 * k)
             case .symbol(let name):
                 Image(systemName: StatusSymbols.enclosed(name)).font(.system(size: 9 * k, weight: .bold))
                     .foregroundStyle(ink).contentTransition(.symbolEffect(.replace))
@@ -171,14 +173,14 @@ struct ActivityBadge: View {
     }
     @ViewBuilder private var fill: some View {
         if activity.attention != nil {
-            Capsule().fill(PacerPalette.attention)
+            Capsule().fill(palette.attention)
         } else if activity.endingIsCore, let ending = activity.ending {
             // Everything ended: a solid disc in the ending's colour, lit from the top like a row's.
             Capsule().fill(LinearGradient(colors: [Color(nsColor: NSColor(ending.tint).blended(withFraction: 0.28, of: .white) ?? NSColor(ending.tint)), ending.tint], startPoint: .top, endPoint: .bottom))
                 .overlay(Capsule().fill(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0)], startPoint: .top, endPoint: .center)))
         } else if several, showsText {
             // Several tasks: the count sits on a faint disc so it reads steadily over the ring.
-            Capsule().fill(PacerPalette.overlay(18 / 255))
+            Capsule().fill(palette.overlay(18 / 255))
         }
     }
     private var showsText: Bool {
@@ -188,7 +190,7 @@ struct ActivityBadge: View {
     }
     /// Two pings when attention arrives, then a steady solid fill.
     private var ripple: some View {
-        Capsule().stroke(PacerPalette.attention, lineWidth: 1.5 * k)
+        Capsule().stroke(palette.attention, lineWidth: 1.5 * k)
             .keyframeAnimator(initialValue: RippleFrame(), trigger: ripples) { content, frame in
                 content.scaleEffect(frame.scale).opacity(frame.opacity)
             } keyframes: { _ in
@@ -554,7 +556,7 @@ final class ActivityOrbitView: NSView {
         if restyle {
             self.ink = ink; self.lineWidth = lineWidth; self.light = light
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            track.strokeColor = PacerPalette.overlayInk(0.1).cgColor
+            track.strokeColor = PacerPalette(isLight: light).overlayInk(0.1).cgColor
             for shape in [track, ringMask, arc, step] { shape.lineWidth = lineWidth }
             arcGlow.lineWidth = 2 * lineWidth
             CATransaction.commit()

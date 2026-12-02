@@ -17,11 +17,26 @@ struct SettingsCollapseExpandPane: View {
 
     var body: some View {
         MainCard {
-            ForEach(CollapseExpandRow.allCases, id: \.self) { row in control(row) }
+            ForEach(CollapseExpandRow.allCases, id: \.self) { row in
+                if row == .retention {
+                    CardPicker(title: L10n.text(row.rawValue), selection: $retention, options: [
+                        (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
+                        (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
+                        (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
+                } else {
+                    CollapseExpandControl(model: model, row: row, canHide: canHide)
+                }
+            }
         }
     }
+}
 
-    @ViewBuilder private func control(_ row: CollapseExpandRow) -> some View {
+struct CollapseExpandControl: View {
+    @ObservedObject var model: IslandModel
+    let row: CollapseExpandRow
+    let canHide: Bool
+
+    var body: some View {
         let title = L10n.text(row.rawValue)
         switch row {
         case .hide:
@@ -40,10 +55,7 @@ struct SettingsCollapseExpandPane: View {
             CardToggle(title: title, info: L10n.text("show_expand.popups_info"),
                        isOn: $model.islandAlertPopups)
         case .retention:
-            CardPicker(title: title, selection: $retention, options: [
-                (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
-                (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
-                (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
+            EmptyView()
         }
     }
 }
