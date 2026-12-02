@@ -156,7 +156,10 @@ public struct ActivityApplicationState: Sendable {
     /// Ignored Codex threads, and Codex for Claude threads no ledger entry
     /// names any more: their runs were cleaned up, or never filed.
     public var ignoredCodexActivityIDs: Set<String> {
-        excludedCodexActivityIDs.union(knownActivities(for: .codex).filter {
+        ignoredCodexActivityIDs(in: knownActivities(for: .codex))
+    }
+    private func ignoredCodexActivityIDs(in known: [SessionActivity]) -> Set<String> {
+        excludedCodexActivityIDs.union(known.filter {
             $0.isIgnoredCodexSession || ($0.isCodexDelegation && codexDelegation(for: $0) == nil)
         }.map(\.id))
     }
@@ -272,7 +275,7 @@ public struct ActivityApplicationState: Sendable {
         }
     }
     @discardableResult public mutating func reconcile(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate {
-        let ignored = ignoredCodexActivityIDs
+        let knownCodex = knownActivities(for: .codex), ignored = ignoredCodexActivityIDs(in: knownCodex)
         if !ignored.isEmpty { inbox.remove(activityIDs: ignored) }
         let codexSnapshot = codex.snapshot(inbox: inbox)
         var sourceRows = codexSnapshot.activities, sourceRequests = codexSnapshot.requests
@@ -281,17 +284,43 @@ public struct ActivityApplicationState: Sendable {
             sourceRows.append(contentsOf: source.activities)
             sourceRequests.append(contentsOf: source.requests)
         }
-        var notices = observeAttentionRequests(sourceRequests, hiding: sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility, ignoring: ignored))
         let previous = Dictionary(activities.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let merged = sourceRows.compactMap { row -> SessionActivity? in
             guard !ignored.contains(row.id), !row.codexGoalExpired(at: now) else { return nil }
             var row = row
+            if let old = previous[row.id] { row.mergeDisplayMetadata(from: old) }
             if row.provider == .codex { row.codexDelegation = codexDelegation(for: row) }
-            guard let old = previous[row.id] else { return row }
-            row.mergeDisplayMetadata(from: old)
             return row
         }
-        let observed = inbox.observe(Array(ActivityTaskGroup.nodes(in: merged).values), at: now, retention: retention)
+        let nodes = ActivityTaskGroup.nodes(in: merged)
+        var rows = Array(nodes.values)
+        if sourceRequests.contains(where: { $0.provider == .codex }) || rows.contains(where: { $0.provider == .codex && $0.phase == .waitingForInput }) {
+            var delegatedIDs = Set(codexDelegations.keys)
+            delegatedIDs.formUnion(rows.filter(\.isCodexDelegation).map(\.id))
+            // A ledger link can precede origin metadata. Follow spawn headers and status reports
+            // even when a parent is hidden or the child has no rollout yet.
+            var count: Int
+            repeat {
+                count = delegatedIDs.count
+                for row in knownCodex {
+                    if !row.isCodexDelegation && !delegatedIDs.contains(row.id) {
+                        guard let parent = row.parentThreadID,
+                              delegatedIDs.contains(AgentProvider.codex.activityID(sessionID: parent, sourceHostID: row.sourceHostID)) else { continue }
+                    }
+                    delegatedIDs.insert(row.id)
+                    for child in row.subagentStates.keys {
+                        delegatedIDs.insert(AgentProvider.codex.activityID(sessionID: child, sourceHostID: row.sourceHostID))
+                    }
+                }
+            } while delegatedIDs.count > count
+            sourceRequests.removeAll { request in
+                let id = request.activity.id
+                return delegatedIDs.contains(id) || (nodes[id] == nil && previous[id]?.isCodexDelegation == true)
+            }
+            for index in rows.indices where delegatedIDs.contains(rows[index].id) { rows[index].suppressDelegatedInputWait() }
+        }
+        var notices = observeAttentionRequests(sourceRequests, hiding: sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility, ignoring: ignored))
+        let observed = inbox.observe(rows, at: now, retention: retention)
         codex.releaseVisibleEndings(inbox: inbox)
         for ending in inbox.activities where ending.claudeCloud?.readInClaude == true { inbox.dismiss(ending) }
         let hidden = hiddenActivityIDs(visibility, ignoring: ignored)

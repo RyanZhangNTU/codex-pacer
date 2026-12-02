@@ -36,6 +36,10 @@ QUOTA = ROOT / 'quota.json'
 PATCHES = ROOT / 'patches'
 CONFIG = ROOT / 'config.json'
 ORIGINATOR = 'Codex Pacer'
+UNATTENDED_INSTRUCTIONS = """How this run works (set by Codex Pacer):
+You are working unattended for Claude, the AI agent that wrote this brief. Nobody answers while you work: questions asked before your final message, including through request_user_input or request_user_input_async, are never answered. Claude reads only your final message.
+- If something is unclear but a reasonable choice is easy to change later, make it, keep going, and list it under "Assumptions" in your final message.
+- If you are blocked, or a wrong guess would be costly or hard to undo, first finish the work that stays useful whatever the answer, then stop. Start your final message with "Needs an answer:", then give what you finished, each question with its options and the one you recommend, and what you will do once answered. Claude replies by resuming this thread."""
 KNOWN_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 FAST_TIER, STANDARD_TIER = 'priority', 'default'
 MAX_PRINT = 20000
@@ -1273,6 +1277,8 @@ def run_job(o):
         fail('no prompt: pass -f <brief-file> or prompt text')
     if not CONFIG.exists():
         fail('Codex for Claude is turned off in Pacer (Settings → Collaboration).', 3)
+    if o.mode in ('task', 'resume'):
+        prompt += '\n\n' + UNATTENDED_INSTRUCTIONS
     standing = instructions(config())
     if standing:
         prompt = (prompt + '\n\n' if prompt else '') + 'Standing instructions from the user (set in Codex Pacer):\n' + standing

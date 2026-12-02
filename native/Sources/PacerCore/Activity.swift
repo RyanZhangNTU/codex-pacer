@@ -116,6 +116,11 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
     /// A Codex for Claude executor thread or one of its sub-threads, linked or not.
     public var isCodexDelegation: Bool { codexDelegation != nil || codexOrigin?.delegated == true }
+    /// Claude can answer only after the run returns its final message.
+    mutating func suppressDelegatedInputWait() {
+        guard phase == .waitingForInput else { return }
+        phase = .running; waitingForApproval = false; stage = .tool
+    }
     /// Set on tasks that run in a Claude cloud Project.
     public private(set) var claudeCloud: ClaudeCloudContext?
     /// The same place on claude.ai, for when Claude Desktop cannot open it.

@@ -154,6 +154,73 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(state.presentation(at: now).rows.first?.delegations.map(\.activity.threadID), [thread(1)])
     }
 
+    private func input(_ number: Int) -> PendingAttentionRequest {
+        .init(id: "question-\(number)", threadID: thread(number), sourceHostID: nil, sourceName: nil, kind: .input, detectedAt: now)
+    }
+
+    func testDelegatedInputDoesNotInterruptClaudeWaitingForBackgroundWork() throws {
+        var owner = DemoScenario.claudeTask(stage: .thinking, at: now), worker = run(1, delegated: false)
+        owner.waitForBackground(kinds: ["shell"], wakeups: 1, at: now)
+        var state = ActivityApplicationState()
+        state.claudeActivities = [owner]
+        state.codexDelegations[worker.id] = link(to: owner)
+        state.codexLogRequests = [input(1)]
+        let early = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(early.requests.isEmpty); XCTAssertTrue(early.notices.isEmpty, "The ledger already identifies the thread")
+
+        worker.consumeLive(["method": "thread/status/changed", "threadId": thread(1), "status": "active",
+                            "flags": ["waitingOnUserInput"], "at": now.timeIntervalSince1970])
+        XCTAssertEqual(worker.phase, .waitingForInput)
+        // A nested worker can report a wait before its origin or a request arrives.
+        var nested = run(3, parent: 2, delegated: false)
+        nested.consumeLive(["method": "thread/observed", "threadId": thread(3), "status": "active",
+                            "flags": ["waitingOnApproval"], "at": now.timeIntervalSince1970])
+        state.localActivities = [worker, run(2, parent: 1, delegated: false), nested]
+        let update = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(update.requests.isEmpty); XCTAssertTrue(update.notices.isEmpty)
+        XCTAssertEqual(update.activities.first { $0.id == nested.id }?.phase, .running)
+        let row = try XCTUnwrap(state.presentation(at: now).rows.first)
+        XCTAssertEqual(row.activity.id, owner.id); XCTAssertEqual(row.symbol, .background); XCTAssertNil(row.attention)
+        XCTAssertEqual(row.phase, .running)
+        let delegated = try XCTUnwrap(row.delegations.first)
+        XCTAssertEqual(delegated.phase, .running); XCTAssertFalse([.input, .approval].contains(delegated.symbol))
+    }
+
+    func testDelegatedReviewChildSuppressesStreamedAttention() throws {
+        let owner = DemoScenario.claudeTask(stage: .thinking, at: now), parent = run(1)
+        var child = run(2, parent: 1, delegated: false)
+        child.consumeLive(["method": "metadata", "threadId": thread(2), "source": "subAgentReview", "at": now.timeIntervalSince1970])
+        child.consumeLive(["method": "thread/observed", "threadId": thread(2), "status": "active",
+                           "flags": ["waitingOnApproval"], "at": now.timeIntervalSince1970])
+        XCTAssertEqual(child.phase, .waitingForInput); XCTAssertTrue(child.waitingForApproval)
+        var state = ActivityApplicationState()
+        state.claudeActivities = [owner]; state.localActivities = [parent, child]
+        state.codexDelegations[parent.id] = link(to: owner)
+        state.codexReceivedRequests = [input(2), .init(id: "approval", threadID: thread(2), sourceHostID: nil,
+            sourceName: nil, kind: .approval, detectedAt: now)]
+        let update = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(update.requests.isEmpty); XCTAssertTrue(update.notices.isEmpty)
+        let row = try XCTUnwrap(state.presentation(at: now).rows.first)
+        XCTAssertEqual(row.activity.id, owner.id); XCTAssertEqual(row.phase, .running); XCTAssertNil(row.attention)
+        let delegated = try XCTUnwrap(row.delegations.first)
+        XCTAssertEqual(delegated.activity.id, child.id); XCTAssertTrue(delegated.activity.isCodexReviewRun)
+        XCTAssertEqual(delegated.phase, .running); XCTAssertFalse(delegated.activity.waitingForApproval)
+        XCTAssertFalse([.input, .approval].contains(delegated.symbol))
+    }
+
+    func testOrdinaryCodexInputStillNotifies() throws {
+        var worker = run(1, delegated: false), state = ActivityApplicationState()
+        worker.consumeLive(["method": "thread/status/changed", "threadId": thread(1), "status": "active",
+                            "flags": ["waitingOnUserInput"], "at": now.timeIntervalSince1970])
+        let request = input(1)
+        state.localActivities = [worker]; state.codexLogRequests = [request]
+        let update = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertEqual(update.requests, [request]); XCTAssertEqual(update.notices.map(\.taskRequestID), [request.id])
+        XCTAssertEqual(update.notices.first?.kind, .waitingForInput)
+        let row = try XCTUnwrap(state.presentation(at: now).rows.first)
+        XCTAssertEqual(row.phase, .waitingForInput); XCTAssertEqual(row.attention, .input); XCTAssertEqual(row.symbol, .input)
+    }
+
     /// `codex exec review` works in a `review` sub-thread, and Codex's hook names
     /// the run's thread with that sub-thread's rollout. Until the run ends the
     /// ledger knows only the run's thread. The run still shows, once, under Claude.
@@ -353,8 +420,12 @@ final class ClaudeCodexDelegationTests: XCTestCase {
                             "at": now.timeIntervalSince1970, "states": [thread(1): "running"]])
         var state = ActivityApplicationState()
         state.replaceHarness(.claude, with: .init(activities: [owner]))
-        state.localActivities = [worker]; state.codexDelegations[worker.id] = link(to: owner)
-        state.reconcile(at: now, retention: 300, visibility: visible)
+        state.localActivities = [worker]; state.codexReceivedRequests = [input(1)]
+        let unlinked = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(unlinked.requests.isEmpty); XCTAssertFalse(unlinked.notices.contains { $0.kind == .waitingForInput })
+        state.codexDelegations[worker.id] = link(to: owner)
+        let update = state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertTrue(update.requests.isEmpty); XCTAssertTrue(update.notices.isEmpty)
         let group = try XCTUnwrap(state.taskGroups().first)
         XCTAssertEqual(group.members.first { $0.threadID == thread(1) }?.codexDelegation, link(to: owner))
         XCTAssertEqual(group.runningSubagentCount, 0)
@@ -587,6 +658,43 @@ final class ClaudeCodexDelegationTests: XCTestCase {
             turn_end(c)
         wait.assert_called_once()
         assert not ended.exists() and live.exists() and later.exists()
+        """#
+        let process = Process()
+        process.arguments = ["-S", "-c", checks]; process.currentDirectoryURL = root
+        let fixture = try PythonFixture.prepare(process)
+        defer { fixture.remove() }
+        try process.run(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
+    func testRunnerPassesUnattendedInstructionsToTaskAndResumeOnly() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try XCTUnwrap(ClaudeCodexDelegation.runnerScript()).write(to: root.appendingPathComponent("runner.py"))
+        let checks = #"""
+        import json, os, subprocess, sys
+        from pathlib import Path
+        root = Path.cwd()
+        os.environ.update(CLAUDE_PID='', CLAUDE_CODE_SESSION_ID='fixture', CODEX_HOME=str(root / 'codex'))
+        sys.path.insert(0, str(root))
+        import runner as r
+        subprocess.run(['git', 'init', '-q'], check=True)
+        r.CONFIG.write_text(json.dumps(dict(instructions='standing', sandbox='read-only')))
+        thread = '12345678-1234-1234-1234-123456789abc'
+        fake = """import json, sys
+        from pathlib import Path
+        Path('prompt').write_bytes(sys.stdin.buffer.read())
+        print(json.dumps(dict(type='thread.started', thread_id=%r)))
+        """ % thread
+        r.resolve_codex = lambda: [sys.executable, '-c', fake]
+        standing = 'Standing instructions from the user (set in Codex Pacer):\nstanding'
+        for args, brief in [(['task'], 'first brief'), (['resume', thread], 'follow-up')]:
+            assert r.run_job(r.parse(args + [brief])) == 0
+            assert Path('prompt').read_text() == '\n\n'.join([brief, r.UNATTENDED_INSTRUCTIONS, standing])
+        assert r.run_job(r.parse(['review', '--uncommitted', 'review brief'])) == 0
+        review = Path('prompt').read_text()
+        assert 'review brief' in review and r.UNATTENDED_INSTRUCTIONS not in review
         """#
         let process = Process()
         process.arguments = ["-S", "-c", checks]; process.currentDirectoryURL = root
