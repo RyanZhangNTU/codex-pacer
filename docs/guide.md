@@ -81,7 +81,7 @@ The panel is a column of blocks: the task list, a quota block for each service, 
 
 Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity each report how much of your request is done. Pacer draws it as a ring around the task's icon.
 
-The more of its context a conversation uses, the fuller the circle inside the task's ring; an ended task keeps its last reading. While the agent compacts the conversation, the task shows “Compacting context”. To turn off **Context usage**, open **Layout → Expanded Panel** and select **Task List**.
+The more of its context a conversation uses, the fuller the circle inside the task's ring; an ended task keeps its last reading. For Claude Code, a full circle is the auto-compact window, which you can change with `/autocompact`. While the agent compacts the conversation, the task shows “Compacting context”. To turn off **Context usage**, open **Layout → Expanded Panel** and select **Task List**.
 
 Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list.
 
