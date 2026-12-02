@@ -247,7 +247,7 @@ internal static class HiddenIslandChecks
             Prefer(prefs with { IslandHideMode = "always" }); await Rest(true);
             Check(frame.Drawing == line && shell.RenderSize == new Size(line.Width, line.Height) && shell.CornerRadius == new CornerRadius(2.25)
                 && button.RenderSize == shell.RenderSize && button.IsEnabled && !window.Strip.IsHitTestVisible
-                && (!place.Vertical || window.Strip.RenderSize == shell.RenderSize)
+                && (!place.Vertical || window.Strip.Visibility == Visibility.Hidden && window.Strip.RenderSize == shell.RenderSize)
                 && window.DestinationAnchor == anchor && !ScreenNative.IsWindowVisible(window.DecorationWindowHandle),
                 $"{place} must leave only the rounded line and its button");
             var center = new Point(line.Width / 2, line.Height / 2);
@@ -307,6 +307,7 @@ internal static class HiddenIslandChecks
             clock.Stop();
             button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Check(window.IsExpandedForAutomation && window.DestinationAnchor == anchor, $"One click opens {place} around its panel anchor");
+            Check(!place.Vertical || window.Strip.IsVisible, $"{place} shows the strip as soon as the reveal starts");
             spring.RetargetTo(window.LogicalTarget, MotionRest.Panel, 0, position: anchor);
             var expected = spring.At(.035);
             advance += .035;

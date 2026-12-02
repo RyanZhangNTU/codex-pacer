@@ -34,6 +34,9 @@ internal sealed partial class GuideContent
         var numbers = new Border[keys.Length]; var dots = new Border[keys.Length];
         var stepButtons = new Button[keys.Length]; var dotButtons = new Button[keys.Length];
         var captions = new string[keys.Length];
+        string DotName(int index) => ui.Text("collab.intro.demo.step")
+            .Replace("%1$d", (index + 1).ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("%2$@", captions[index], StringComparison.Ordinal);
         var caption = Text("", 12); caption.Margin = new Thickness(6, 0, 0, 0);
         caption.TextWrapping = TextWrapping.NoWrap; caption.TextTrimming = TextTrimming.CharacterEllipsis;
         for (int i = 0; i < keys.Length; i++)
@@ -60,9 +63,27 @@ internal sealed partial class GuideContent
             }
             line.Children.Add(words); steps.Children.Add(line);
             var dot = dots[i] = new Border { Height = 6, CornerRadius = new CornerRadius(3), Margin = new Thickness(3, 0, 3, 0) };
-            var dotButton = dotButtons[i] = JumpButton(dot, "help.use.dot." + digit,
-                ui.Text("collab.intro.demo.step").Replace("%1$d", digit, StringComparison.Ordinal).Replace("%2$@", captions[i], StringComparison.Ordinal), index);
+            var dotButton = dotButtons[i] = JumpButton(dot, "help.use.dot." + digit, DotName(i), index);
             dotButton.Height = 20; footer.Children.Add(dotButton);
+            if (i == 0)
+            {
+                void RefreshOpenMode()
+                {
+                    bool click = Preferences.IslandExpandMode == "click";
+                    if (scene.ClickToOpen == click) return;
+                    scene.ClickToOpen = click;
+                    string suffix = click ? ".click" : "";
+                    detail.Text = ui.Text("help.use.open_detail" + suffix);
+                    captions[0] = ui.Text("help.use.caption.1" + suffix);
+                    AutomationProperties.SetName(dotButton, DotName(0));
+                    if (current == 0)
+                    {
+                        caption.Text = captions[0];
+                        if (!guideMotion) scene.Draw(stills[0], false);
+                    }
+                }
+                RefreshOpenMode(); refresh.Add(RefreshOpenMode);
+            }
         }
         footer.Children.Add(caption);
 
@@ -122,6 +143,7 @@ internal sealed partial class GuideContent
         private readonly Line trail = new() { Y2 = 88, Stroke = Brushes.White, StrokeThickness = 2, StrokeDashArray = [0.5, 4] };
         private readonly HelpSamples samples;
         private bool? wasCleared;
+        internal bool ClickToOpen { get; set; }
 
         internal EverydayScene(UiText ui, EngineTaskRow running, HelpSamples samples)
         {
@@ -189,11 +211,13 @@ internal sealed partial class GuideContent
                 _ => new(grab.X, grab.Y + 116 * drag)
             };
             SetLeft(pointer, tip.X); SetTop(pointer, tip.Y); pointer.Opacity = opacity;
-            double spread = (t - (t < 5.2 ? 3.2 : 5.75)) / 0.7;
+            bool openClick = ClickToOpen && t < 2.6;
+            double clickTime = openClick ? 0.7 : t < 5.2 ? 3.2 : 5.75;
+            double spread = openClick && !moving ? 0.45 : (t - clickTime) / 0.7;
             ripple.Opacity = spread is >= 0 and < 1 ? (1 - spread) * opacity : 0;
             if (ripple.Opacity > 0)
             {
-                Point center = t < 5.2 ? task : read; SetLeft(ripple, center.X - 9); SetTop(ripple, center.Y - 9);
+                Point center = openClick ? bar : t < 5.2 ? task : read; SetLeft(ripple, center.X - 9); SetTop(ripple, center.Y - 9);
                 var scale = (ScaleTransform)ripple.RenderTransform; scale.ScaleX = scale.ScaleY = 0.3 + 1.3 * spread;
             }
             static Point Mix(Point a, Point b, double f) => a + (b - a) * f;

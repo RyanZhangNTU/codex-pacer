@@ -397,7 +397,7 @@ internal static class Program
             var atTop = layout.PlaceAlert(offsetScreen, topTaskbar, true, corner.Target, IslandEdge.Free, 4, 580, 86);
             Check(atTop == new AlertPlacement(new(-1250, -352, 580, 86), 0, FlatSides.Top, false),
                 "An attached Windows alert stays centered on its screen and clears a top taskbar");
-            var fromStrip = layout.PlaceAlert(offsetScreen, topTaskbar, false, corner.Target, corner.AlertEdge, corner.MotionAnchor, 580, 112);
+            var fromStrip = layout.PlaceAlert(offsetScreen, topTaskbar, false, corner.Target, corner.Dock, corner.MotionAnchor, 580, 112);
             Check(fromStrip == new AlertPlacement(new(-580, 518, 580, 112), 4, FlatSides.Right, false),
                 "A saved bottom-right position keeps the strip's corner on a negative-origin display");
             var wide = layout.Measure(new(-1920, -400, 1920, 1080), new(-1872, -400, 1872, 1040), 2, 0, 0, 4, false, 404, 402, 162, 135, 3);

@@ -181,6 +181,18 @@ internal static class TaskAlertPlacementChecks
                     }
                 }
             }
+            // Return to Top Center clears the dragged placement and leaves Free Move selected.
+            island.ApplyPreferences(new DesktopPreferences { DisplayMode = "floating", Position = "center",
+                IslandPlacement = null, PositionChosen = false, IslandExpandMode = "click" });
+            await island.WaitForPresentationAsync();
+            var centerBar = island.LogicalTarget;
+            Check(Math.Abs(centerBar.Y - work.Y - 10) <= .5, "The recentered bar floats ten points below the work area");
+            island.ReceiveSnapshot(many); await island.WaitForPresentationAsync();
+            var floating = bridge.PlaceAlert(screen, work, false, centerBar, IslandEdge.Free, 0, 580, 112);
+            double radius = island.Shell.CornerRadius.BottomRight;
+            Check(island.ShowingAlert && Near(island.LogicalTarget, floating.Frame) && radius > 0 &&
+                island.Shell.CornerRadius == new CornerRadius(radius) && island.RimSides == "tblr",
+                "A recentered alert uses the floating frame, with four round corners and a complete rim");
         }
         finally { island.Close(); }
     }

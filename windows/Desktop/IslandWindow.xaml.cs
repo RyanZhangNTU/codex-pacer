@@ -150,7 +150,12 @@ public partial class IslandWindow : Window
         InitializeCompactBar(); PaceBadges();
         TasksCount.Text = "0"; MarkReadButton.IsEnabled = false;
         // Closing under the pointer can still raise a leave that starts the timer.
-        collapse.Tick += (_, _) => { collapse.Stop(); if (!presentationStopped && !pinned) SetExpanded(false); };
+        collapse.Tick += (_, _) =>
+        {
+            collapse.Stop();
+            if (alertHoverBounds != null && (AlertHoverArea.IsMouseOver || Shell.IsMouseOver)) return;
+            if (!presentationStopped && !pinned) SetExpanded(false);
+        };
         // The open menu holds the pointer, so leaving the island meanwhile raised no leave event.
         MoreButton.ContextMenu.Closed += (_, _) => Dispatcher.BeginInvoke(() =>
         { if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start(); }, DispatcherPriority.Input);
@@ -171,7 +176,7 @@ public partial class IslandWindow : Window
             MoreButton.ContextMenu.IsEnabled = IsVisible;
             if (!IsVisible) MoreButton.ContextMenu.IsOpen = false;
             if (presentationStopped) return;
-            if (!IsVisible) { DismissAlert(); CancelMove(); if (CancelHiddenHover()) Relayout(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
+            if (!IsVisible) { ClearAlertHoverArea(); DismissAlert(); CancelMove(); if (CancelHiddenHover()) Relayout(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
             else { UpdateCompactBar(); StartRendering(); if (lastFrame.Window.Width > 0) UpdateDecoration(lastFrame); }
             RefreshRowMotion();
             SyncBackdrop();
@@ -330,7 +335,7 @@ public partial class IslandWindow : Window
             || compactPreferences.DisplayName != preferences.DisplayName || compactPreferences.DisplayX != preferences.DisplayX || compactPreferences.DisplayY != preferences.DisplayY;
         bool placementChanged = compactPreferences.IslandPlacement != preferences.IslandPlacement ||
             compactPreferences.Position != preferences.Position || compactPreferences.DisplayMode != preferences.DisplayMode;
-        if (screenChanged || placementChanged) CancelMove();
+        if (screenChanged || placementChanged) { CancelMove(); ClearAlertHoverArea(); }
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
         if (preferences.HideProjects && !compactPreferences.HideProjects)
@@ -477,6 +482,7 @@ public partial class IslandWindow : Window
     private void SetPinned(bool value)
     {
         value = value && !updateInputSuspended;
+        if (value) ClearAlertHoverArea();
         pinned = value;
         foregroundBeforeBarClick = null;
         PinButton.Background = value ? PacerPalette.Hover : Brushes.Transparent;
@@ -541,7 +547,7 @@ public partial class IslandWindow : Window
         collapse.Stop();
         bool feedback = CancelHiddenHover();
         if (value == expanded) { if (feedback) Relayout(); return; }
-        if (!value) Keyboard.ClearFocus();
+        if (!value) { ClearAlertHoverArea(); Keyboard.ClearFocus(); }
         if (value) DismissAlert(layoutNow: false);
         if (!value && pageBeforeAlert is { } previousPage)
         {
@@ -585,6 +591,7 @@ public partial class IslandWindow : Window
     {
         if (move?.Active == true && !snap) return;
         var bounds = LayoutBounds();
+        if (alertHoverBounds != null && bounds.Work != alertWorkArea) ClearAlertHoverArea();
         // Never reuse a constrained lane's measured size as its natural width.
         var size = compactSize ?? MeasureCompactBar();
         laidOutCompactSize = size;
@@ -640,7 +647,7 @@ public partial class IslandWindow : Window
         if (rest == MotionRest.Alert)
         {
             alertWorkArea = bounds.Work;
-            alertPlacement = geometry.PlaceAlert(bounds.Screen, bounds.Work, layout.Attached, layout.Target, layout.AlertEdge,
+            alertPlacement = geometry.PlaceAlert(bounds.Screen, bounds.Work, layout.Attached, layout.Target, layout.Dock,
                 layout.MotionAnchor, motion.AlertWidth, AlertHeight);
             target = alertPlacement.Frame;
             motionAnchor = alertPlacement.Anchor;
@@ -664,6 +671,7 @@ public partial class IslandWindow : Window
             motion = new NativeMotion(Path.Combine(AppContext.BaseDirectory, "Engine"), destination, rest, blackHeader, motionAnchor);
             var frame = motion.At(transitionStarted);
             surfaceBounds = hidden ? frame.Window : destination;
+            if (alertHoverBounds is { } hover) surfaceBounds = Union(surfaceBounds, hover);
             NativeWindowBounds.Apply(this, surfaceBounds); ApplyMotion(frame);
             return;
         }
@@ -695,13 +703,15 @@ public partial class IslandWindow : Window
     }
     private void PrepareSurface()
     {
-        MotionBounds canvas = motion.CanvasAt(transitionStarted);
-        var union = Rect.Union(new Rect(surfaceBounds.X, surfaceBounds.Y, surfaceBounds.Width, surfaceBounds.Height),
-            new Rect(canvas.X, canvas.Y, canvas.Width, canvas.Height));
-        surfaceBounds = new(union.X, union.Y, union.Width, union.Height);
+        surfaceBounds = Union(surfaceBounds, motion.CanvasAt(transitionStarted));
         if (PresentationTestDisplay.Current is { } display) surfaceBounds = display.ClipCanvas(surfaceBounds);
         NativeWindowBounds.Apply(this, surfaceBounds);
         PlaceShell(lastFrame.Window.Width > 0 ? lastFrame.Drawing : layout.Target);
+    }
+    private static MotionBounds Union(MotionBounds a, MotionBounds b)
+    {
+        var union = Rect.Union(new Rect(a.X, a.Y, a.Width, a.Height), new Rect(b.X, b.Y, b.Width, b.Height));
+        return new(union.X, union.Y, union.Width, union.Height);
     }
     /// A finished transition trims the canvas grown for the spring. It is
     /// transparent, but a layered window still pushes all of it on every later
@@ -715,12 +725,8 @@ public partial class IslandWindow : Window
     {
         var settled = destination;
         var drawing = frame.Alert.HasAlert ? frame.Drawing : frame.Window;
-        if (drawing.Width > 0 && drawing.Height > 0)
-        {
-            var union = Rect.Union(new Rect(settled.X, settled.Y, settled.Width, settled.Height),
-                new Rect(drawing.X, drawing.Y, drawing.Width, drawing.Height));
-            settled = new(union.X, union.Y, union.Width, union.Height);
-        }
+        if (drawing.Width > 0 && drawing.Height > 0) settled = Union(settled, drawing);
+        if (alertHoverBounds is { } hover) settled = Union(settled, hover);
         // A bottom-corner strip can extend above its shorter alert. Trim the
         // spring canvas at both ends when the alert lands or finishes folding.
         var fitted = alertView != null ? settled : FittedSurface(surfaceBounds, settled);
@@ -744,6 +750,8 @@ public partial class IslandWindow : Window
         // Compensate for the whole-pixel native origin while retaining the
         // original logical geometry within the transparent drawing surface.
         ShellOffset.X = frame.X - Left; ShellOffset.Y = frame.Y - Top;
+        if (alertHoverBounds is { } hover)
+        { AlertHoverOffset.X = hover.X - Left; AlertHoverOffset.Y = hover.Y - Top; }
     }
     private void ApplyPresentationLayout()
     {
@@ -752,7 +760,7 @@ public partial class IslandWindow : Window
         Header.Height = layout.HeaderHeight;
         Header.VerticalAlignment = HeaderBand.VerticalAlignment = layout.OpensUp ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         Header.Visibility = side || ShowsHiddenIsland && lastFrame.Header == 0 ? Visibility.Collapsed : Visibility.Visible;
-        Strip.Visibility = side ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStripVisibility(lastFrame);
         Strip.HorizontalAlignment = left ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         Strip.Width = layout.StripWidth;
         Expanded.Width = Math.Max(1, layout.CanvasWidth - 12 - (side ? layout.StripWidth : 0));
@@ -762,6 +770,11 @@ public partial class IslandWindow : Window
         Expanded.VerticalAlignment = effective is 2 or 4 || (!side && layout.OpensUp) ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         Expanded.Margin = side ? new Thickness(left ? layout.StripWidth + 6 : 6, 0, left ? 6 : layout.StripWidth + 6, 0)
             : layout.OpensUp ? new Thickness(6, 0, 6, layout.HeaderHeight) : new Thickness(6, layout.HeaderHeight, 6, 0);
+    }
+    private void UpdateStripVisibility(MotionFrame frame)
+    {
+        Strip.Visibility = layout.Position == 0 ? Visibility.Collapsed :
+            ShowsHiddenIsland && frame.Hidden == 1 && frame.Header == 0 ? Visibility.Hidden : Visibility.Visible;
     }
     private double Clock() => presentationClock?.Invoke() ?? (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     private void StartRendering()
@@ -834,6 +847,7 @@ public partial class IslandWindow : Window
         UpdateDecoration(frame);
         PaintHandle(frame);
         Header.Opacity = Strip.Opacity = frame.Header;
+        UpdateStripVisibility(frame);
         Strip.MaxHeight = frame.Alert.HasAlert || frame.Hidden > 0 ? drawing.Height : double.PositiveInfinity;
         Strip.MaxWidth = frame.Hidden > 0 ? drawing.Width : double.PositiveInfinity;
         Header.Effect = Strip.Effect = frame.Alert.HeaderBlur > 0 ? new System.Windows.Media.Effects.BlurEffect { Radius = frame.Alert.HeaderBlur } : null;
@@ -878,6 +892,7 @@ public partial class IslandWindow : Window
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
         foregroundBeforeBarClick = null;
         presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
+        ClearAlertHoverArea();
         if (decoration != null) { decoration.Close(); decoration = null; }
         foreach (var clock in pageClocks) clock.Dispose(); pageClocks.Clear();
         DisposeAppearance(); DisposePresence();

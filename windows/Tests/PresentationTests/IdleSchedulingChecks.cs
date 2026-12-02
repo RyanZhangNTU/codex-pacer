@@ -99,6 +99,24 @@ internal static class IdleSchedulingChecks
                 SendMessage(new WindowInteropHelper(window).Handle, 0x031E, IntPtr.Zero, IntPtr.Zero); await Task.Delay(300);
                 Check(badge.RotationScheduling.Composed && !badge.RotationScheduling.FallbackClock, "A compositor notification restores the ring without polling");
             }
+            var side = new DesktopPreferences { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Left, 0, .4),
+                IslandAppearance = "classic", IslandExpandMode = "click",
+                CompactLayout = """{"version":9,"leading":["activity"],"trailing":["quota"]}""" };
+            window.ReceiveSnapshot(engine.LatestSnapshot! with { Requests = [], WaitingCount = 0, Tasks = [], Notices = [] });
+            window.ApplyPreferences(side); await window.WaitForPresentationAsync();
+            var turns = window.StripQuota;
+            await PresentationWait.UntilAsync(() => turns.Scheduling is { Scheduled: true } or { Clocks: > 0 },
+                "The visible side strip must alternate the fixture's quotas");
+            window.ApplyPreferences(side with { IslandHideMode = "always" }); await window.WaitForPresentationAsync();
+            var resting = turns.Scheduling;
+            Check(window.ShowsHiddenIsland && !turns.IsVisible && !resting.Scheduled && resting.Clocks == 0,
+                "A settled side line stops the quota timer and releases its fades");
+            await Task.Delay(TimeSpan.FromSeconds(4.5));
+            Check(turns.Scheduling == resting, "The hidden strip stays asleep through a full quota slot");
+            window.ApplyPreferences(side);
+            Check(window.Strip.IsVisible, "The strip returns as soon as reveal begins");
+            await turns.WaitForNextCycleAsync(PresentationWait.Limit);
+            Check(turns.Scheduling.Wakes > resting.Wakes, "The revealed strip completes its next quota switch");
             Console.WriteLine("PASS idle clocks, deadline-only quota switching, no-op snapshots, hidden scheduling, and composition fallback/recovery");
         }
         finally

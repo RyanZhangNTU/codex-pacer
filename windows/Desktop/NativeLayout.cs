@@ -15,8 +15,6 @@ internal readonly record struct IslandLayout(MotionBounds Target, double CanvasW
     internal int? Anchor { get; init; }
     internal int MotionAnchor => Anchor ?? Position;
     internal IslandEdge? HiddenEdge => Attached ? null : Dock;
-    // The old center position floats below the top. Its alert still opens at the top.
-    internal IslandEdge AlertEdge => !Anchor.HasValue && Position == 0 ? IslandEdge.Top : Dock;
     internal static IslandEdge LegacyDock(int position) => position switch
     {
         1 or 2 => IslandEdge.Left, 3 or 4 => IslandEdge.Right, _ => IslandEdge.Free
