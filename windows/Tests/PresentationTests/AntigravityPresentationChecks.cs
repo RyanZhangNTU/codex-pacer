@@ -138,12 +138,6 @@ internal static class AntigravityPresentationChecks
             await settings.NavigateAsync("modules");
             await Wait(settings, "settings.modules.antigravity");
             Check(Get<RadioButton>(settings, "settings.pane.antigravity").IsVisible, "An installed module belongs in the sidebar");
-            await settings.NavigateAsync("help");
-            await Wait(settings, "help.module.antigravity");
-            Get<RadioButton>(settings, "help.module.antigravity").IsChecked = true;
-            foreach (string topic in new[] { "tasks", "speed", "quota", "progress", "apps" })
-                await Wait(settings, "help.antigravity." + topic);
-
             var catalog = await engine.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide =
                 new GuideRequest("4.7.0", null, 4, language, true, false, true, false) } });
             var missing = sample with { Modules = [Module()! with { ApplicationInstalled = false }] };

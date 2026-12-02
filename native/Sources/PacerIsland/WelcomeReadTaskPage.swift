@@ -2,6 +2,21 @@ import PacerCore
 import SwiftUI
 
 struct WelcomeReadTaskPage: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            WelcomePageTitle(key: "welcome.task.title")
+            TaskRowGuide(style: .welcome).padding(.top, 18)
+        }
+        .frame(width: 640).padding(.top, 34)
+    }
+}
+
+/// A sample task line with its six parts numbered, what each part means, and
+/// the faces its icon takes. The parts light up in turn until one is picked.
+/// The welcome guide shows it as a page; Help shows it a little smaller.
+struct TaskRowGuide: View {
+    enum Style { case welcome, help }
+    let style: Style
     @Environment(\.pacerAccent) private var accent
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,12 +31,10 @@ struct WelcomeReadTaskPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            WelcomePageTitle(key: "welcome.task.title")
-            example.padding(.top, 18)
-            legend.padding(.top, 16)
-            states.padding(.top, 20)
+            example
+            legend.padding(.top, style == .welcome ? 16 : 12)
+            states.padding(.top, style == .welcome ? 20 : 12)
         }
-        .frame(width: 640).padding(.top, 34)
         .task(id: autoplays) {
             guard autoplays else { return }
             var index = 0
@@ -42,7 +55,7 @@ struct WelcomeReadTaskPage: View {
     }
 
     private var example: some View {
-        let scale: CGFloat = 1.55
+        let scale: CGFloat = style == .welcome ? 1.55 : 1.4
         let width: CGFloat = 392
         let height = TaskRowView.height(.twoLine)
         return TaskRowView(presentation: sample(.estimated), group: nil, now: now, enabled: false, accent: accent,
@@ -50,7 +63,7 @@ struct WelcomeReadTaskPage: View {
             .frame(width: width, height: height)
             .scaleEffect(scale)
             .frame(width: width * scale, height: height * scale)
-            .padding(.horizontal, 14).padding(.vertical, 22)
+            .padding(.horizontal, 14).padding(.vertical, style == .welcome ? 22 : 16)
             .background(card, in: RoundedRectangle(cornerRadius: 18))
             .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(.white.opacity(0.12), lineWidth: 0.5) }
             .shadow(color: .black.opacity(0.22), radius: 14, y: 8)
@@ -68,7 +81,7 @@ struct WelcomeReadTaskPage: View {
 
     private func pin(_ part: TaskRowGuidePart, number: Int) -> some View {
         Button { pick(part) } label: {
-            numberBadge(number, active: focus == nil || focus == part, pin: true)
+            GuideNumber(number: number, active: focus == nil || focus == part, onPicture: true)
                 .overlay { Circle().strokeBorder(card, lineWidth: 1) }
         }
         .buttonStyle(.plain)
@@ -87,57 +100,16 @@ struct WelcomeReadTaskPage: View {
     }
 
     private var legend: some View {
-        Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 13) {
-            GridRow {
-                legendItem(.progress, number: 1)
-                legendItem(.context, number: 2)
-                legendItem(.status, number: 3)
-            }
-            GridRow {
-                legendItem(.speed, number: 4)
-                legendItem(.time, number: 5)
-                legendItem(.model, number: 6)
-            }
-        }
-    }
-
-    private func legendItem(_ part: TaskRowGuidePart, number: Int) -> some View {
-        Button { pick(part) } label: {
-            HStack(alignment: .top, spacing: 9) {
-                numberBadge(number, active: focus == part, pin: false)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(L10n.text(titleKey(part))).font(.system(size: 13, weight: .semibold))
-                    Text(L10n.text(titleKey(part) + "_detail")).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .frame(width: (640 - 20) / 3, alignment: .topLeading)
-            .background(MainPalette.fill.opacity(focus == part ? 1 : 0), in: RoundedRectangle(cornerRadius: 10))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(focus == part ? .isSelected : [])
+        GuideLegend(items: parts.map { .init(title: L10n.text(titleKey($0)), detail: L10n.text(titleKey($0) + "_detail")) },
+                    focus: focus.flatMap(parts.firstIndex), columnSpacing: style == .welcome ? 10 : 8,
+                    rowSpacing: style == .welcome ? 13 : 4, itemPadding: style == .welcome ? 8 : 6) { pick(parts[$0]) }
     }
 
     private func titleKey(_ part: TaskRowGuidePart) -> String { "welcome.task." + part.rawValue }
 
-    private func numberBadge(_ number: Int, active: Bool, pin: Bool) -> some View {
-        Text(number.formatted()).font(.system(size: pin ? 11.5 : 11, weight: .bold))
-            .foregroundStyle(active || pin ? Color.white : .primary)
-            .frame(width: 18, height: 18)
-            .background {
-                ZStack {
-                    Circle().fill(pin ? Color.white.opacity(0.18) : MainPalette.button)
-                    Circle().fill(accent).opacity(active ? 1 : 0)
-                }
-            }
-            .accessibilityHidden(true)
-    }
-
     private var states: some View {
         let palette = PacerPalette(isLight: colorScheme == .light)
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: style == .welcome ? 10 : 9) {
             Text(L10n.text("welcome.task.states"))
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 .padding(.leading, 10).accessibilityAddTraits(.isHeader)

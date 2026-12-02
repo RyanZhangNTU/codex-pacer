@@ -16,44 +16,35 @@ internal sealed partial class GuideContent
     private bool pickedPart;
     internal TaskGuidePart? GuideFocus { get; private set; }
 
-    private void WelcomeReadTask(WelcomeSamples samples)
+    private void TaskRowGuide(WelcomeSamples samples, Panel target, bool help)
     {
         var parts = Enum.GetValues<TaskGuidePart>();
         if (!pickedPart) GuideFocus = null;
+        double scale = help ? 1.4 : 1.55, padding = help ? 16 : 22;
         var row = new TaskRow(samples.Tasks.Single(sample => sample.State == "estimated").Row, settled: true, ui: ui)
         {
-            Width = 392, LayoutTransform = new ScaleTransform(1.55, 1.55), IsHitTestVisible = false
+            Width = 392, LayoutTransform = new ScaleTransform(scale, scale), IsHitTestVisible = false
         };
         row.UseGuidePalette();
-        var preview = new Grid();
-        var summary = new SampleSummary { Child = row, Padding = new Thickness(14, 22, 14, 22), CornerRadius = new CornerRadius(18),
+        var preview = new Grid { HorizontalAlignment = help ? HorizontalAlignment.Center : HorizontalAlignment.Stretch };
+        var summary = new SampleSummary { Child = row, Padding = new Thickness(14, padding, 14, padding), CornerRadius = new CornerRadius(18),
             Background = PacerPalette.Ink(14, 14, 14), BorderBrush = PacerPalette.Ink(255, 255, 255, 31), BorderThickness = new Thickness(0.5) };
         Identify(summary, "welcome.task.sample", ((TaskRowState)row.DataContext).AccessibleName); preview.Children.Add(summary);
-        var pins = new Canvas(); preview.Children.Add(pins); Children.Add(preview);
+        var pins = new Canvas(); preview.Children.Add(pins); target.Children.Add(preview);
 
-        var legend = new UniformGrid { Columns = 3, Rows = 2, Margin = new Thickness(0, 16, 0, 0) }; Children.Add(legend);
-        var highlights = new List<(TaskGuidePart Part, Border Pin, Border Number, Border Card, Button Marker, Button Legend)>();
+        Panel legend = help ? GuideLegend(12) : new UniformGrid { Columns = 3, Rows = 2, Margin = new Thickness(0, 16, 0, 0) };
+        target.Children.Add(legend);
+        var highlights = new List<GuidePart>();
         foreach (var part in parts)
         {
-            string number = ((int)part + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-            string key = "welcome.task." + part.ToString().ToLowerInvariant(), name = number + ". " + ui.Text(key);
-            var pin = PartButton("welcome.pin." + part, name, part);
-            pin.Width = pin.Height = 22;
-            pin.Content = Number(number, true, out var pinActive); pins.Children.Add(pin);
-
-            var explanation = PartButton("welcome.legend." + part, name, part);
-            explanation.Margin = (int)part < legend.Columns ? new Thickness(0, 0, 0, 6.5) : new Thickness(0, 6.5, 0, 0);
-            AutomationProperties.SetHelpText(explanation, ui.Text(key + "_detail"));
-            var surface = new Grid();
-            var fill = new Border { CornerRadius = new CornerRadius(10) }; fill.SetResourceReference(Border.BackgroundProperty, "SettingsFill");
-            surface.Children.Add(fill);
-            var line = new DockPanel { Margin = new Thickness(8, 7, 8, 7) };
-            var dot = Number(number, false, out var active);
-            dot.Margin = new Thickness(0, 0, 8, 0); dot.VerticalAlignment = VerticalAlignment.Top; line.Children.Add(dot);
-            var words = new StackPanel(); words.Children.Add(Text(ui.Text(key), 13, true));
-            var detail = Text(ui.Text(key + "_detail"), 11.5); detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
-            line.Children.Add(words); surface.Children.Add(line); explanation.Content = surface; legend.Children.Add(explanation);
-            highlights.Add((part, pinActive, active, fill, pin, explanation));
+            string key = "welcome.task." + part.ToString().ToLowerInvariant();
+            highlights.Add(AddGuidePart(legend, pins, (int)part, key, "welcome.pin." + part, "welcome.legend." + part,
+                help, () =>
+                {
+                    carousel?.Stop(); carousel = null;
+                    GuideFocus = pickedPart && GuideFocus == part ? null : part;
+                    pickedPart = true; Highlight(guideMotion);
+                }));
         }
 
         void PlacePins()
@@ -72,8 +63,8 @@ internal sealed partial class GuideContent
         }
         preview.LayoutUpdated += (_, _) => PlacePins();
 
-        Children.Add(SectionHeading("welcome.task.states", top: 20));
-        var states = new UniformGrid { Columns = samples.Tasks.Count }; Children.Add(states);
+        target.Children.Add(SectionHeading("welcome.task.states", top: help ? 12 : 20));
+        var states = new UniformGrid { Columns = samples.Tasks.Count }; target.Children.Add(states);
         var icons = new List<(TaskStatusIcon Icon, EngineTaskRow Row)>();
         foreach (var sample in samples.Tasks)
         {
@@ -88,28 +79,22 @@ internal sealed partial class GuideContent
         void Highlight(bool animate)
         {
             row.FocusGuidePart(GuideFocus, animate);
-            foreach (var (part, pin, number, card, marker, explanation) in highlights)
-            {
-                bool selected = GuideFocus == part;
-                string status = selected ? ui.Text("main.panel.selected") : "";
-                AutomationProperties.SetItemStatus(marker, status); AutomationProperties.SetItemStatus(explanation, status);
-                GuideArt.SetOpacity(pin, GuideFocus == null || selected ? 1 : 0, animate);
-                GuideArt.SetOpacity(number, selected ? 1 : 0, animate); GuideArt.SetOpacity(card, selected ? 1 : 0, animate);
-            }
+            for (int i = 0; i < highlights.Count; i++)
+                HighlightPart(highlights[i], GuideFocus == parts[i], GuideFocus == null, animate);
         }
         void Draw(bool animate)
         {
-            row.SetAnimations(welcomeMotion);
+            row.SetAnimations(guideMotion);
             foreach (var (icon, state) in icons)
             {
-                var color = state.Phase == "waitingForInput" ? (welcomeDark ? Color.FromRgb(255, 189, 97) : Color.FromRgb(178, 106, 0))
-                    : ((SolidColorBrush)PacerPalette.ProviderShade(state.Provider, !welcomeDark)).Color;
-                icon.Ring.SetPreviewTrack(!welcomeDark);
-                icon.Show(state, color, welcomeMotion);
+                var color = state.Phase == "waitingForInput" ? (guideDark ? Color.FromRgb(255, 189, 97) : Color.FromRgb(178, 106, 0))
+                    : ((SolidColorBrush)PacerPalette.ProviderShade(state.Provider, !guideDark)).Color;
+                icon.Ring.SetPreviewTrack(!guideDark);
+                icon.Show(state, color, guideMotion);
             }
             Highlight(animate);
         }
-        drawWelcome = Draw; Draw(false);
+        drawGuide = Draw; Draw(false);
         row.Loaded += (_, _) => Highlight(false);
         if (!pickedPart) StartCarousel(2.4, () =>
         {
@@ -117,20 +102,59 @@ internal sealed partial class GuideContent
             GuideFocus = index < parts.Length ? parts[index] : null;
             Highlight(true);
         });
+    }
 
-        Button PartButton(string id, string name, TaskGuidePart part)
+    private sealed record GuidePart(Button Marker, Button Legend, Border Pin, Border Number, Border Fill);
+
+    private static Grid GuideLegend(double top)
+    {
+        var grid = new Grid { Margin = new Thickness(0, top, 0, 0) };
+        for (int i = 0; i < 3; i++) grid.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < 2; i++) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        return grid;
+    }
+
+    private GuidePart AddGuidePart(Panel legend, Canvas pins, int index, string key, string pinId, string legendId, bool compact, Action pick)
+    {
+        string digit = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        string name = digit + ". " + ui.Text(key);
+        Button Choice(string id)
         {
             var button = new Button { Style = (Style)FindResource("SettingsSidebarButton"), Height = double.NaN,
-                Padding = new Thickness(0), Margin = new Thickness(0), VerticalContentAlignment = VerticalAlignment.Top };
+                Padding = new Thickness(0), Margin = new Thickness(0), VerticalAlignment = VerticalAlignment.Top };
             Identify(button, id, name);
-            button.Click += (_, _) =>
-            {
-                carousel?.Stop(); carousel = null;
-                GuideFocus = pickedPart && GuideFocus == part ? null : part;
-                pickedPart = true; Highlight(welcomeMotion);
-            };
+            button.Click += (_, _) => pick();
             return button;
         }
+        var marker = Choice(pinId);
+        marker.Width = marker.Height = 22;
+        marker.Content = Number(digit, true, out var pin); pins.Children.Add(marker);
+
+        var button = Choice(legendId);
+        AutomationProperties.SetHelpText(button, ui.Text(key + "_detail"));
+        int column = index % 3;
+        double padding = compact ? 6 : 7;
+        button.Margin = compact ? new Thickness(column == 0 ? 0 : 4, index < 3 ? 0 : 4, column == 2 ? 0 : 4, 0)
+            : new Thickness(0, index < 3 ? 0 : 6.5, 0, index < 3 ? 6.5 : 0);
+        var surface = new Grid();
+        var fill = new Border { CornerRadius = new CornerRadius(10) }; fill.SetResourceReference(Border.BackgroundProperty, "SettingsFill");
+        surface.Children.Add(fill);
+        var line = new DockPanel { Margin = new Thickness(8, padding, 8, padding) };
+        var dot = Number(digit, false, out var active);
+        dot.Margin = new Thickness(0, 0, 8, 0); dot.VerticalAlignment = VerticalAlignment.Top; line.Children.Add(dot);
+        var words = new StackPanel(); words.Children.Add(Text(ui.Text(key), 13, true));
+        var detail = Text(ui.Text(key + "_detail"), 11.5); detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
+        line.Children.Add(words); surface.Children.Add(line); button.Content = surface;
+        Grid.SetColumn(button, column); Grid.SetRow(button, index / 3); legend.Children.Add(button);
+        return new(marker, button, pin, active, fill);
+    }
+
+    private void HighlightPart(GuidePart part, bool selected, bool all, bool animate)
+    {
+        string status = selected ? ui.Text("main.panel.selected") : "";
+        AutomationProperties.SetItemStatus(part.Marker, status); AutomationProperties.SetItemStatus(part.Legend, status);
+        GuideArt.SetOpacity(part.Pin, all || selected ? 1 : 0, animate);
+        GuideArt.SetOpacity(part.Number, selected ? 1 : 0, animate); GuideArt.SetOpacity(part.Fill, selected ? 1 : 0, animate);
     }
 
     private static Grid Number(string text, bool pin, out Border active)

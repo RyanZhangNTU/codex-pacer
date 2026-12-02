@@ -6,6 +6,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace CodexPacer.Windows;
@@ -93,7 +94,7 @@ internal static class GuideArt
     internal static void SetOpacity(UIElement element, double target, bool animate)
     {
         double from = element.Opacity;
-        if (from == target) return;
+        if (from == target && !DependencyPropertyHelper.GetValueSource(element, UIElement.OpacityProperty).IsAnimated) return;
         if (!animate)
         {
             element.BeginAnimation(UIElement.OpacityProperty, null);
@@ -184,6 +185,72 @@ internal static class GuideArt
         }
         Place(desk, Pointer(18), attached ? 198 : 132, 67);
         return new DecorativeBorder { Height = 124, Child = new Viewbox { Child = desk, Stretch = Stretch.Fill } };
+    }
+}
+
+internal sealed class GuideColumns : Grid
+{
+    private readonly FrameworkElement steps;
+
+    internal GuideColumns(FrameworkElement picture, FrameworkElement steps)
+    {
+        this.steps = steps;
+        ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); ColumnDefinitions.Add(new ColumnDefinition());
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Children.Add(picture); Children.Add(steps);
+        SetColumn(steps, 1); steps.Margin = new Thickness(CollaborationIntro.Gap, 4, 0, 0);
+    }
+
+    protected override Size MeasureOverride(Size constraint)
+    {
+        bool wide = constraint.Width >= CollaborationIntro.SideBySide;
+        if (wide != (GetColumn(steps) == 1))
+        {
+            SetColumn(steps, wide ? 1 : 0); SetRow(steps, wide ? 0 : 1);
+            SetColumnSpan(steps, wide ? 1 : 2);
+            steps.Margin = wide ? new Thickness(CollaborationIntro.Gap, 4, 0, 0) : new Thickness(0, 16, 0, 0);
+        }
+        return base.MeasureOverride(constraint);
+    }
+}
+
+internal sealed class GuidePageTransition(Grid root, FrameworkElement page)
+{
+    private DecorativeImage? outgoing;
+
+    internal void Finish()
+    {
+        page.BeginAnimation(UIElement.OpacityProperty, null);
+        page.Opacity = 1;
+        if (outgoing == null) return;
+        outgoing.BeginAnimation(UIElement.OpacityProperty, null);
+        root.Children.Remove(outgoing); outgoing = null;
+    }
+
+    internal void Begin(bool animate)
+    {
+        Finish();
+        if (!animate || page.ActualWidth <= 0 || page.ActualHeight <= 0) return;
+        var dpi = VisualTreeHelper.GetDpi(page);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(page.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(page.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        bitmap.Render(page); bitmap.Freeze();
+        var picture = new DecorativeImage { Source = bitmap, IsHitTestVisible = false, Stretch = Stretch.Fill,
+            Width = page.ActualWidth, Height = page.ActualHeight, VerticalAlignment = VerticalAlignment.Top };
+        outgoing = picture; Grid.SetRow(picture, Grid.GetRow(page)); root.Children.Add(picture);
+        var fadeOutTime = TimeSpan.FromSeconds(0.16);
+        var fadeOut = new DoubleAnimation(1, 0, fadeOutTime) { EasingFunction = new SineEase { EasingMode = EasingMode.EaseIn }, FillBehavior = FillBehavior.HoldEnd };
+        fadeOut.Completed += (_, _) =>
+        {
+            if (outgoing != picture) return;
+            root.Children.Remove(picture); outgoing = null;
+        };
+        picture.BeginAnimation(UIElement.OpacityProperty, fadeOut);
+        page.Opacity = 0;
+        page.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromSeconds(0.24))
+        {
+            BeginTime = fadeOutTime, EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.HoldEnd
+        });
     }
 }
 

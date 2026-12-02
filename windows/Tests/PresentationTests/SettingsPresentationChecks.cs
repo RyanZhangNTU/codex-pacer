@@ -52,7 +52,7 @@ internal static partial class SettingsPresentationChecks
                 "The main window resizes down to the Mac's minimum client size");
             Check(Find<RadioButton>(window, "settings.pane.overview").IsChecked == true && Find<RadioButton>(window, "settings.pane.history").IsEnabled,
                 "The main window opens on Overview, with History beside it, as on the Mac");
-            await window.NavigateAsync("about"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("whatsNew"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check(window.Title == ui.Text("menu.settings_title"), "The system window title must use the shared catalog");
             var update = Find<Button>(window, "settings.update.check");
             var automatic = Find<CheckBox>(window, "settings.update.automatic");

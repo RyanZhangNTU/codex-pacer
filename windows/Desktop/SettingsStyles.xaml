@@ -278,16 +278,15 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
- <!-- Help's topic capsules: the chosen one filled with the accent, as on the Mac. -->
- <Style x:Key="SettingsTopicChip" TargetType="RadioButton">
+ <Style x:Key="SettingsHelpTab" TargetType="RadioButton">
   <Setter Property="FontFamily" Value="pack://application:,,,/CodexPacer;component/Assets/Fonts/#Inter"/>
-  <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{DynamicResource SettingsPrimary}"/><Setter Property="Height" Value="26"/>
+  <Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="{DynamicResource SettingsSecondary}"/><Setter Property="Height" Value="30"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="RadioButton">
-   <Border x:Name="Surface" CornerRadius="13" Padding="12,0" Background="{DynamicResource SettingsSearchFill}" BorderThickness="1" BorderBrush="Transparent">
-    <ContentPresenter VerticalAlignment="Center"/>
+   <Border x:Name="Surface" CornerRadius="8" Padding="8,0" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+    <ContentPresenter VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
    </Border>
    <ControlTemplate.Triggers>
-    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource SettingsAccent}"/><Setter Property="Foreground" Value="{DynamicResource SettingsSelectionText}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
+    <Trigger Property="IsChecked" Value="True"><Setter TargetName="Surface" Property="Background" Value="{DynamicResource SettingsFill}"/><Setter Property="Foreground" Value="{DynamicResource SettingsPrimary}"/><Setter Property="FontWeight" Value="SemiBold"/></Trigger>
     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{DynamicResource SettingsPrimary}"/></Trigger>
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
@@ -296,7 +295,7 @@
  <Style x:Key="SettingsQuickTile" TargetType="Button">
   <Setter Property="FontFamily" Value="pack://application:,,,/CodexPacer;component/Assets/Fonts/#Inter"/><Setter Property="Foreground" Value="{DynamicResource SettingsPrimary}"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
-   <Border x:Name="Surface" CornerRadius="12" Padding="14" Background="{DynamicResource SettingsCard}" BorderThickness="1" BorderBrush="{DynamicResource SettingsCardBorder}">
+   <Border x:Name="Surface" CornerRadius="12" Padding="10,7" Background="{DynamicResource SettingsCard}" BorderThickness="1" BorderBrush="{DynamicResource SettingsCardBorder}">
     <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Top"/>
    </Border>
    <ControlTemplate.Triggers>

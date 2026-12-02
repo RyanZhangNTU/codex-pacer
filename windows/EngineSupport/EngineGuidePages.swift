@@ -13,6 +13,7 @@ enum EngineGuidePages {
         let forceWhatsNew: Bool
         /// The modules that are on, for a note that opens only with its module; nil when unknown.
         var modules: [String]? = nil
+        var help: Bool? = nil
     }
     struct Item: Encodable {
         let symbol: String, title: String, detail: String
@@ -27,16 +28,41 @@ enum EngineGuidePages {
             let state: String
             let row: EngineTaskRow
         }
-        let badge = EngineHeader(HeaderActivity(core: .count(2), activeCount: 2, orbit: [.codex: 2],
-            tasks: [.init(provider: .codex, fraction: 0.48), .init(provider: .codex, fraction: 0.76)]))
+        let badge: EngineHeader
+        let help: HelpSamples?
         let tasks: [Task]
 
-        init(at now: Date) {
+        init(at now: Date, help requested: Bool) {
+            let running = HeaderActivity(core: .count(2), activeCount: 2, orbit: [.codex: 2],
+                tasks: [.init(provider: .codex, fraction: 0.48), .init(provider: .codex, fraction: 0.76)])
+            badge = EngineHeader(running)
+            help = requested ? HelpSamples(running, at: now) : nil
             tasks = DemoScenario.WelcomeTaskState.allCases.map { state in
                 let row = ActivityTaskRowPresentation(activity: DemoScenario.welcomeTask(state, at: now), unread: true,
                     options: .init(progressRingProviders: [.codex]), at: now)
                 return Task(state: state.rawValue, row: EngineTaskRow(row))
             }
+        }
+    }
+    struct HelpSamples: Encodable {
+        let attention, ended, beforeRead, afterRead: EngineHeader
+        let endedTask: EngineTaskRow
+        let warning: CompactWarningPresentation.Item?
+
+        init(_ badge: HeaderActivity, at now: Date) {
+            var needsYou = badge
+            needsYou.attention = .approval
+            attention = EngineHeader(needsYou)
+            ended = EngineHeader(HeaderActivity(core: .symbol(EngineTaskRow.symbol(.completed)), activeCount: 0,
+                orbit: [:], ending: .completed(.codex)))
+            var running = HeaderActivity(core: .count(1), activeCount: 1, orbit: [.codex: 1],
+                tasks: [.init(provider: .codex, fraction: 0.62)])
+            afterRead = EngineHeader(running)
+            running.ending = .completed(.claude)
+            beforeRead = EngineHeader(running)
+            endedTask = EngineTaskRow(ActivityTaskRowPresentation(activity: DemoScenario.helpEndedTask(at: now),
+                unread: true, options: .init(progressRingProviders: [.codex]), at: now))
+            warning = DemoScenario.helpFiveHourWarning(at: now)
         }
     }
     struct Value: Encodable {
@@ -90,7 +116,7 @@ enum EngineGuidePages {
         return Value(page: welcome ? "welcome" : note ? "whatsNew" : nil, major: WelcomeGuide.currentMajor,
             nextSeen: nextSeen, recordLaunch: !input.demo && (welcome || (!input.settings && !note)), recordClose: !input.demo,
             versionTitle: L10n.text("whats_new.version", input.current, language: language),
-            samples: welcome ? Samples(at: Date()) : nil,
+            samples: welcome || input.help == true ? Samples(at: Date(), help: input.help == true) : nil,
             steps: (1...5).map { L10n.text("welcome.step_of", $0, 5, language: language) },
             moduleOff: Dictionary(uniqueKeysWithValues: HarnessRegistry.ids.map { ($0.rawValue, L10n.text("welcome.module.off", $0.displayName, language: language)) }),
             releases: (pending.isEmpty && note ? Array(history.prefix(1)) : pending).map(release),

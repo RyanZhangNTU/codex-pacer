@@ -117,6 +117,30 @@ internal static class AccessibilitySettingsChecks
                     await PresentationWait.UntilAsync(() => Descendants(window).OfType<GuideContent>().Any(value => value.Children.Count > 1), "The guide pane publishes its local catalog");
                 Check(Find<RadioButton>(window, "settings.pane." + pane).IsChecked == true, "Keyboard-accessible navigation selects " + pane);
                 await Audit(window, "settings." + page);
+                if (page == "help")
+                {
+                    foreach (string tab in new[] { "bar", "task", "everyday", "collaboration" })
+                    {
+                        var button = Find<RadioButton>(window, "help.tab." + tab);
+                        ((ISelectionItemProvider)new RadioButtonAutomationPeer(button).GetPattern(PatternInterface.SelectionItem)).Select();
+                        await Drain(); window.UpdateLayout();
+                        string prefix = tab switch { "bar" => "help.pin.", "task" => "welcome.pin.", "everyday" => "help.use.step.", _ => "" };
+                        if (prefix.Length > 0)
+                        {
+                            var markers = Descendants(window).OfType<Button>().Where(value => AutomationProperties.GetAutomationId(value).StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+                            Check(markers.Length == (tab == "everyday" ? 4 : 6) && markers.All(marker =>
+                                marker.Focusable && UIElementAutomationPeer.CreatePeerForElement(marker) is { } peer
+                                && peer.GetName().Length > 0 && peer.GetPattern(PatternInterface.Invoke) != null),
+                                "Each numbered marker is a named keyboard and automation action");
+                        }
+                        foreach (var sample in Descendants(window).OfType<SampleSummary>())
+                        {
+                            var peer = UIElementAutomationPeer.CreatePeerForElement(sample);
+                            Check(peer.GetName().Length > 0 && peer.GetChildren()?.Count is null or 0, "A guide picture reads as one description");
+                        }
+                        await Audit(window, "settings.help." + tab);
+                    }
+                }
                 var choice = Find<RadioButton>(window, "settings.pane." + pane);
                 if (PresentationInput.Background) FocusManager.SetFocusedElement(window, choice);
                 else { window.Activate(); choice.Focus(); }
