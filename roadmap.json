@@ -8,26 +8,32 @@
       "title": "下个版本",
       "subtitle": "Next release",
       "items": [
-        {"title": "Windows：冷启动后不再拖慢整机", "en": "Windows: no PC-wide slowdown after a cold start", "refs": ["#327"], "stage": 5},
-        {"title": "隐藏灵动岛，任务提醒照常弹出", "en": "Hide the island; task alerts still pop up", "refs": ["#322", "#330"], "stage": 5},
-        {"title": "每块屏幕都用同样的宽版提醒", "en": "The same wide task alert on every display", "refs": ["#328"], "stage": 5},
-        {"title": "子代理显示进度和上下文", "en": "Progress and context on subagent rows", "refs": ["#320"], "stage": 5},
-        {"title": "SSH 主机上的 Claude 也能调用 Codex", "en": "Claude on SSH hosts can call Codex too", "refs": ["#325"], "stage": 5},
-        {"title": "Codex for Claude 不再误报待回复", "en": "No false reply prompts from Codex for Claude", "refs": ["#334"], "stage": 5}
+        {"title": "灵动岛空闲时可自动隐藏", "en": "Auto-hide the island when idle", "refs": ["#322"], "stage": 5},
+        {"title": "任务完成时全新动画提醒", "en": "New animated alert when a task finishes", "refs": ["#322", "#328"], "stage": 5}
       ]
     },
     {
       "key": "next",
-      "title": "接下来",
-      "subtitle": "Up next",
+      "title": "接下来 · 新功能",
+      "subtitle": "Up next: features",
       "items": [
+        {"title": "移动端伴侣：手机上实时看 Agent 进度", "en": "Mobile companion: watch agents live on your phone", "refs": [], "stage": 2},
+        {"title": "新增提醒声音", "en": "Alert sounds", "refs": ["#331"], "stage": 1},
         {"title": "更强大的跨 Agent 协作", "en": "Deeper collaboration across your coding agents", "refs": [], "stage": 1},
         {"title": "在灵动岛里直接与对话互动", "en": "Interact with your chats right from the island", "refs": [], "stage": 1},
         {"title": "更精确、更全面的统计与分析", "en": "More precise and complete stats and insights", "refs": [], "stage": 1},
-        {"title": "固定并分组常看的对话", "en": "Pin and group the chats you check often", "refs": ["#257"], "stage": 2},
+        {"title": "固定并分组常看的对话", "en": "Pin and group the chats you check often", "refs": ["#257"], "stage": 2}
+      ]
+    },
+    {
+      "key": "harness",
+      "title": "接下来 · 更多 Harness",
+      "subtitle": "Up next: more harnesses",
+      "items": [
         {"title": "支持 Cursor", "en": "Cursor support", "refs": ["#296"], "stage": 1},
         {"title": "支持豆包", "en": "Doubao support", "refs": ["#301"], "stage": 1},
-        {"title": "Antigravity 命令行与远程任务", "en": "Antigravity CLI, plus tasks over SSH and WSL", "refs": [], "stage": 1}
+        {"title": "支持 Kimi Code", "en": "Kimi Code support", "refs": ["#314"], "stage": 1},
+        {"title": "支持 ZCode", "en": "ZCode support", "refs": ["#314"], "stage": 1}
       ]
     }
   ]

@@ -8,14 +8,14 @@ THEMES = {
     "light": {
         "bg": "#ffffff", "border": "#d0d7de", "text": "#1f2328", "muted": "#59636e",
         "subtle": "#818b98", "track": "#e6eaef", "grid": "#eaeef2", "band": "#f6f8fa",
-        "ship": "#1a7f37", "progress": "#0969da", "next": "#8250df",
-        "ship_soft": "#dafbe1", "progress_soft": "#ddf4ff", "next_soft": "#fbefff",
+        "ship": "#1a7f37", "progress": "#0969da", "next": "#8250df", "harness": "#bc4c00",
+        "ship_soft": "#dafbe1", "progress_soft": "#ddf4ff", "next_soft": "#fbefff", "harness_soft": "#fff1e5",
     },
     "dark": {
         "bg": "#0d1117", "border": "#30363d", "text": "#e6edf3", "muted": "#9198a1",
         "subtle": "#6e7681", "track": "#262c36", "grid": "#1c2129", "band": "#151b23",
-        "ship": "#3fb950", "progress": "#4493f8", "next": "#ab7df8",
-        "ship_soft": "#12261e", "progress_soft": "#121d2f", "next_soft": "#1e1a2e",
+        "ship": "#3fb950", "progress": "#4493f8", "next": "#ab7df8", "harness": "#f0883e",
+        "ship_soft": "#12261e", "progress_soft": "#121d2f", "next_soft": "#1e1a2e", "harness_soft": "#2b1d12",
     },
 }
 
@@ -38,6 +38,11 @@ def text(x, y, s, size, fill, weight=400, anchor="start", family=FONT, extra="")
             f'font-weight="{weight}" fill="{fill}" text-anchor="{anchor}"{extra}>{escape(s)}</text>')
 
 
+def text_width(s, size):
+    """Rough width estimate: CJK glyphs are one em, the rest about 0.62 em."""
+    return sum(size if ord(ch) >= 0x2E80 else size * 0.62 for ch in s)
+
+
 def render(data, theme_name):
     t = THEMES[theme_name]
     stages = data["stages"]
@@ -56,14 +61,13 @@ def render(data, theme_name):
     out.append(f'<text x="{PAD}" y="86" font-family="{FONT}" font-size="30" font-weight="700" fill="{t["text"]}">'
                f'路线图<tspan font-weight="400" fill="{t["subtle"]}" dx="12">Roadmap</tspan></text>')
 
-    stats_x = W - PAD
-    stat_w = 128
-    for idx, g in enumerate(reversed(data["groups"])):
-        x = stats_x - idx * stat_w
+    x = W - PAD
+    for g in reversed(data["groups"]):
         color = t[g["key"]]
         out.append(text(x, 70, str(len(g["items"])), 30, color, 700, "end"))
         out.append(text(x, 92, g["title"], 13, t["text"], 600, "end"))
         out.append(text(x, 109, g["subtitle"], 11, t["muted"], 400, "end"))
+        x -= max(text_width(g["title"], 13), text_width(g["subtitle"], 11)) + 32
 
     y = HEADER_H
     out.append(f'<line x1="0" y1="{y}" x2="{W}" y2="{y}" stroke="{t["border"]}"/>')
