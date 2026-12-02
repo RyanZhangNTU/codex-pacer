@@ -100,9 +100,11 @@ struct WelcomeOverviewPage: View {
     private var collapsedBar: some View {
         ZStack {
             ActivityBadge(activity: WelcomeBarSample.tasks).position(x: 24, y: 16)
-            WelcomeBarValue(number: "102", unit: "t/s", scale: 0.9).position(x: 90, y: 16)
+            // The real bar leaves one gap (about 10 points) after the badge.
+            WelcomeBarValue(number: "102", unit: "t/s", scale: 1).fixedSize()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading).padding(.leading, 44)
             WelcomeBarSample.quota(size: 20, remaining: 64, time: 0.40).position(x: 335, y: 16)
-            WelcomeBarValue(number: "64", unit: "%", scale: 0.9, color: WelcomeBarSample.claude).position(x: 369, y: 16)
+            WelcomeBarValue(number: "64", unit: "%", scale: 1, color: WelcomeBarSample.claude).position(x: 369, y: 16)
         }
         .frame(width: 396, height: 32)
         .modifier(IslandSurface(appearance: .classic, attached: true, expanded: false, collapsedRadius: 13, notchBlack: 1))
