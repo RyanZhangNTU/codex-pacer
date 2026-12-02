@@ -1269,7 +1269,7 @@
 "main.panel.page_size" = "每页任务";
 "main.panel.page_size_help" = "更多任务左右翻页。";
 "main.panel.context_level" = "上下文用量";
-"main.panel.context_level_help" = "对话用掉的上下文越多，任务图标里的圆填得越满。";
+"main.panel.context_level_help" = "对话用掉的上下文越多，任务图标里的圆填得越满。Claude Code 以自动压缩窗口为满。";
 "main.panel.row_style" = "行样式";
 "main.panel.row_two" = "两行";
 "main.panel.row_one" = "一行";

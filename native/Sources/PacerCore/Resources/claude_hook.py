@@ -247,6 +247,63 @@ def statusline(home,value,raw):
         import subprocess
         try:subprocess.run(previous['command'],shell=True,input=raw,stdout=sys.stdout,stderr=subprocess.DEVNULL,timeout=10)
         except subprocess.SubprocessError:pass
+def read_settings(path):
+    # Project and managed settings may be links or owned by an administrator,
+    # so this read-only lookup does not use private_open.
+    try:
+        with open(str(path),'rb') as handle:raw=handle.read(1024*1024+1)
+        value=json.loads(raw) if len(raw)<=1024*1024 else {}
+        return value if isinstance(value,dict) else {}
+    except (OSError,ValueError):return {}
+def window_size(raw):
+    if raw=='auto':return raw
+    return raw if type(raw) is int and 100000<=raw<=10**8 else None
+def compact_window(home,value):
+    # Where Claude Code auto-compacts, for the context ring's full mark: the
+    # window from CLAUDE_CODE_AUTO_COMPACT_WINDOW, else settings (per model,
+    # then top level; a file with a top-level value replaces lower files' per-
+    # model ones), else Claude's auto size. Only sizes and switches are kept.
+    env=os.environ
+    def truthy(name):return (env.get(name) or '').strip().lower() in ('1','true','yes','on')
+    out={}
+    if truthy('DISABLE_AUTO_COMPACT') or truthy('DISABLE_COMPACT'):out['off']=True
+    if truthy('CLAUDE_CODE_DISABLE_1M_CONTEXT'):out['no1m']=True
+    if (env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') or '').strip():out['pct']=True
+    text=(env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW') or '').strip()
+    if text:
+        scale={'k':1000,'m':1000000}.get(text[-1:].lower())
+        try:tokens=float(text[:-1] if scale else text)*(scale or 1)
+        except ValueError:tokens=0
+        # Below 100k counts as 100k. Claude Desktop on Anthropic's API ignores
+        # a size under 200k.
+        if 1<=tokens<=10**8:
+            tokens=max(100000,int(round(tokens)))
+            if not (tokens<200000 and env.get('CLAUDE_CODE_ENTRYPOINT')=='claude-desktop' and not env.get('ANTHROPIC_BASE_URL')):out['env']=tokens
+    project=env.get('CLAUDE_PROJECT_DIR') or value.get('cwd')
+    files=[home/'settings.json']
+    if isinstance(project,str) and 0<len(project)<=4096:
+        files+=[pathlib.Path(project)/'.claude'/'settings.json',pathlib.Path(project)/'.claude'/'settings.local.json']
+    if sys.platform=='darwin':files.append(pathlib.Path('/Library/Application Support/ClaudeCode/managed-settings.json'))
+    elif sys.platform=='win32':files.append(pathlib.Path(env.get('ProgramFiles') or 'C:\\Program Files')/'ClaudeCode'/'managed-settings.json')
+    else:files.append(pathlib.Path('/etc/claude-code/managed-settings.json'))
+    enabled=None;default=None;models={}
+    for path in files:
+        data=read_settings(path)
+        if isinstance(data.get('autoCompactEnabled'),bool):enabled=data['autoCompactEnabled']
+        top=window_size(data.get('autoCompactWindow'))
+        if top is not None:default=top;models={}
+        per=data.get('modelSettings')
+        if isinstance(per,dict):
+            for key,entry in per.items():
+                size=window_size(entry.get('autoCompactWindow')) if isinstance(entry,dict) else None
+                if size is not None and isinstance(key,str) and len(key)<=128 and (key in models or len(models)<32):models[key]=size
+    if enabled is None:
+        config=home.parent/'.claude.json' if home==pathlib.Path(os.path.expanduser('~/.claude')) else home/'.claude.json'
+        enabled=read_settings(config).get('autoCompactEnabled')
+    if enabled is False:out['off']=True
+    if default is not None:out['default']=default
+    if models:out['models']=models
+    return out
 def hook(home,value):
     session=ident(value.get('session_id'));event=value.get('hook_event_name')
     if not session or not isinstance(event,str):return
@@ -296,9 +353,16 @@ def hook(home,value):
         # the Agent SDK use sdk-*. Only that yes/no is recorded.
         entry=os.environ.get('CLAUDE_CODE_ENTRYPOINT')
         if entry:meta['embedded']=entry.startswith('sdk-')
+        # The main conversation's auto-compact window. Settings are reread when a
+        # session starts, at each prompt and before a compaction.
+        if not agent:
+            if event in ('SessionStart','UserPromptSubmit','PreCompact') or not isinstance(state.get('compact'),dict):
+                try:state['compact']=compact_window(home,value)
+                except (OSError,ValueError,TypeError):pass
+            if isinstance(state.get('compact'),dict):meta['compactWindow']=state['compact']
         # Every event row already carries routing; repeat display metadata only
         # when it changes or a new turn begins, halving routine spool writes.
-        signature=json.dumps([meta.get(name) for name in ('project','parentId','model','title','embedded')])
+        signature=json.dumps([meta.get(name) for name in ('project','parentId','model','title','embedded','compactWindow')],sort_keys=True)
         if event in ('SessionStart','UserPromptSubmit','SubagentStart') or state.get('meta')!=signature:
             rows.append(meta);state['meta']=signature
         item=ident(value.get('tool_use_id')) or ident(value.get('elicitation_id')) or 'attention'
