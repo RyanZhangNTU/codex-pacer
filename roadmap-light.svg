@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="744" viewBox="0 0 960 744" role="img" aria-label="Codex Pacer roadmap">
-<rect x="0.5" y="0.5" width="959" height="743" rx="16" fill="#ffffff" stroke="#d0d7de"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="1014" viewBox="0 0 960 1014" role="img" aria-label="Codex Pacer roadmap">
+<rect x="0.5" y="0.5" width="959" height="1013" rx="16" fill="#ffffff" stroke="#d0d7de"/>
 <text x="32.0" y="46.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="600" fill="#59636e" text-anchor="start" letter-spacing="1.6">CODEX PACER</text>
 <text x="32" y="86" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#1f2328">路线图<tspan font-weight="400" fill="#818b98" dx="12">Roadmap</tspan></text>
 <text x="928.0" y="70.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#8250df" text-anchor="end">7</text>
 <text x="928.0" y="92.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="end">接下来</text>
 <text x="928.0" y="109.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#59636e" text-anchor="end">Up next</text>
-<text x="800.0" y="70.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#0969da" text-anchor="end">1</text>
-<text x="800.0" y="92.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="end">正在做</text>
-<text x="800.0" y="109.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#59636e" text-anchor="end">In progress</text>
+<text x="800.0" y="70.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#1a7f37" text-anchor="end">6</text>
+<text x="800.0" y="92.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="end">下个版本</text>
+<text x="800.0" y="109.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#59636e" text-anchor="end">Next release</text>
 <line x1="0" y1="128" x2="960" y2="128" stroke="#d0d7de"/>
 <rect x="1" y="128.5" width="958" height="51.5" fill="#f6f8fa"/>
 <text x="32.0" y="159.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="start">事项</text>
@@ -23,84 +23,90 @@
 <text x="876.4" y="153.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1f2328" text-anchor="middle">发布</text>
 <text x="876.4" y="169.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="11" font-weight="400" fill="#59636e" text-anchor="middle">Ship</text>
 <line x1="0" y1="180" x2="960" y2="180" stroke="#d0d7de"/>
-<line x1="515.2" y1="180" x2="515.2" y2="692" stroke="#eaeef2" stroke-dasharray="3 4"/>
-<line x1="618.4" y1="180" x2="618.4" y2="692" stroke="#eaeef2" stroke-dasharray="3 4"/>
-<line x1="721.6" y1="180" x2="721.6" y2="692" stroke="#eaeef2" stroke-dasharray="3 4"/>
-<line x1="824.8" y1="180" x2="824.8" y2="692" stroke="#eaeef2" stroke-dasharray="3 4"/>
-<rect x="22" y="189" width="916" height="26" rx="7" fill="#ddf4ff"/>
-<circle cx="36" cy="202" r="4" fill="#0969da"/>
-<text x="48" y="206.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#0969da">正在做<tspan font-weight="400" fill="#59636e" font-size="12" dx="8">In progress</tspan></text>
-<text x="32.0" y="244.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">Windows：全屏时灵动岛始终置顶</text>
-<text x="32.0" y="262.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Windows: keep the island above full-screen apps</text>
-<text x="388.0" y="244.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#291</text>
+<line x1="515.2" y1="180" x2="515.2" y2="962" stroke="#eaeef2" stroke-dasharray="3 4"/>
+<line x1="618.4" y1="180" x2="618.4" y2="962" stroke="#eaeef2" stroke-dasharray="3 4"/>
+<line x1="721.6" y1="180" x2="721.6" y2="962" stroke="#eaeef2" stroke-dasharray="3 4"/>
+<line x1="824.8" y1="180" x2="824.8" y2="962" stroke="#eaeef2" stroke-dasharray="3 4"/>
+<rect x="22" y="189" width="916" height="26" rx="7" fill="#dafbe1"/>
+<circle cx="36" cy="202" r="4" fill="#1a7f37"/>
+<text x="48" y="206.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#1a7f37">下个版本<tspan font-weight="400" fill="#59636e" font-size="12" dx="8">Next release</tspan></text>
+<text x="32.0" y="244.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">Windows：冷启动后不再拖慢整机</text>
+<text x="32.0" y="262.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Windows: no PC-wide slowdown after a cold start</text>
+<text x="388.0" y="244.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#327</text>
 <line x1="463.6" y1="250" x2="876.4" y2="250" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<circle cx="566.8" cy="250" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="670.0" cy="250" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="250" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="250" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="463.6" cy="250" r="9" fill="none" stroke="#0969da" stroke-width="2"><animate attributeName="r" values="9;17" dur="1.8s" repeatCount="indefinite"/><animate attributeName="opacity" values="0.6;0" dur="1.8s" repeatCount="indefinite"/></circle>
-<circle cx="463.6" cy="250" r="10" fill="#0969da" stroke="#ffffff" stroke-width="3"/>
-<circle cx="463.6" cy="250" r="3" fill="#ffffff"/>
+<line x1="463.6" y1="250" x2="876.4" y2="250" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="250" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="250" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="250" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="250" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="250" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 250.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
 <line x1="32" y1="274" x2="928" y2="274" stroke="#eaeef2"/>
-<rect x="22" y="283" width="916" height="26" rx="7" fill="#fbefff"/>
-<circle cx="36" cy="296" r="4" fill="#8250df"/>
-<text x="48" y="300.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#8250df">接下来<tspan font-weight="400" fill="#59636e" font-size="12" dx="8">Up next</tspan></text>
-<text x="32.0" y="338.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">更强大的跨 Agent 协作</text>
-<text x="32.0" y="356.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Deeper collaboration across your coding agents</text>
-<line x1="463.6" y1="344" x2="876.4" y2="344" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<circle cx="566.8" cy="344" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="670.0" cy="344" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="344" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="344" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="463.6" cy="344" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
-<circle cx="463.6" cy="344" r="3" fill="#ffffff"/>
-<line x1="32" y1="368" x2="928" y2="368" stroke="#eaeef2"/>
-<text x="32.0" y="392.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">在灵动岛里直接与对话互动</text>
-<text x="32.0" y="410.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Interact with your chats right from the island</text>
-<line x1="463.6" y1="398" x2="876.4" y2="398" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<circle cx="566.8" cy="398" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="670.0" cy="398" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="398" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="398" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="463.6" cy="398" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
-<circle cx="463.6" cy="398" r="3" fill="#ffffff"/>
-<line x1="32" y1="422" x2="928" y2="422" stroke="#eaeef2"/>
-<text x="32.0" y="446.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">更精确、更全面的统计与分析</text>
-<text x="32.0" y="464.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">More precise and complete stats and insights</text>
-<line x1="463.6" y1="452" x2="876.4" y2="452" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<circle cx="566.8" cy="452" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="670.0" cy="452" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="452" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="452" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="463.6" cy="452" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
-<circle cx="463.6" cy="452" r="3" fill="#ffffff"/>
-<line x1="32" y1="476" x2="928" y2="476" stroke="#eaeef2"/>
-<text x="32.0" y="500.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">固定并分组常看的对话</text>
-<text x="32.0" y="518.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Pin and group the chats you check often</text>
-<text x="388.0" y="500.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#257</text>
-<line x1="463.6" y1="506" x2="876.4" y2="506" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<line x1="463.6" y1="506" x2="566.8" y2="506" stroke="#8250df" stroke-width="4" stroke-linecap="round"/>
-<circle cx="463.6" cy="506" r="5" fill="#8250df"/>
-<circle cx="670.0" cy="506" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="506" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="506" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="566.8" cy="506" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
-<circle cx="566.8" cy="506" r="3" fill="#ffffff"/>
-<line x1="32" y1="530" x2="928" y2="530" stroke="#eaeef2"/>
-<text x="32.0" y="554.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">支持 Cursor</text>
-<text x="32.0" y="572.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Cursor support</text>
-<text x="388.0" y="554.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#296</text>
-<line x1="463.6" y1="560" x2="876.4" y2="560" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
-<circle cx="566.8" cy="560" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="670.0" cy="560" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="773.2" cy="560" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="876.4" cy="560" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
-<circle cx="463.6" cy="560" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
-<circle cx="463.6" cy="560" r="3" fill="#ffffff"/>
-<line x1="32" y1="584" x2="928" y2="584" stroke="#eaeef2"/>
-<text x="32.0" y="608.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">支持豆包</text>
-<text x="32.0" y="626.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Doubao support</text>
-<text x="388.0" y="608.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#301</text>
+<text x="32.0" y="298.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">隐藏灵动岛，任务提醒照常弹出</text>
+<text x="32.0" y="316.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Hide the island; task alerts still pop up</text>
+<text x="388.0" y="298.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#322  #330</text>
+<line x1="463.6" y1="304" x2="876.4" y2="304" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="304" x2="876.4" y2="304" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="304" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="304" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="304" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="304" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="304" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 304.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="32" y1="328" x2="928" y2="328" stroke="#eaeef2"/>
+<text x="32.0" y="352.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">每块屏幕都用同样的宽版提醒</text>
+<text x="32.0" y="370.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">The same wide task alert on every display</text>
+<text x="388.0" y="352.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#328</text>
+<line x1="463.6" y1="358" x2="876.4" y2="358" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="358" x2="876.4" y2="358" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="358" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="358" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="358" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="358" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="358" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 358.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="32" y1="382" x2="928" y2="382" stroke="#eaeef2"/>
+<text x="32.0" y="406.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">子代理显示进度和上下文</text>
+<text x="32.0" y="424.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Progress and context on subagent rows</text>
+<text x="388.0" y="406.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#320</text>
+<line x1="463.6" y1="412" x2="876.4" y2="412" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="412" x2="876.4" y2="412" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="412" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="412" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="412" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="412" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="412" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 412.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="32" y1="436" x2="928" y2="436" stroke="#eaeef2"/>
+<text x="32.0" y="460.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">SSH 主机上的 Claude 也能调用 Codex</text>
+<text x="32.0" y="478.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Claude on SSH hosts can call Codex too</text>
+<text x="388.0" y="460.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#325</text>
+<line x1="463.6" y1="466" x2="876.4" y2="466" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="466" x2="876.4" y2="466" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="466" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="466" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="466" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="466" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="466" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 466.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="32" y1="490" x2="928" y2="490" stroke="#eaeef2"/>
+<text x="32.0" y="514.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">Codex for Claude 不再误报待回复</text>
+<text x="32.0" y="532.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">No false reply prompts from Codex for Claude</text>
+<text x="388.0" y="514.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#334</text>
+<line x1="463.6" y1="520" x2="876.4" y2="520" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="520" x2="876.4" y2="520" stroke="#1a7f37" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="520" r="5" fill="#1a7f37"/>
+<circle cx="566.8" cy="520" r="5" fill="#1a7f37"/>
+<circle cx="670.0" cy="520" r="5" fill="#1a7f37"/>
+<circle cx="773.2" cy="520" r="5" fill="#1a7f37"/>
+<circle cx="876.4" cy="520" r="10" fill="#1a7f37" stroke="#ffffff" stroke-width="3"/>
+<path d="M872.2 520.2 l2.9 2.9 l5.6 -5.8" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+<line x1="32" y1="544" x2="928" y2="544" stroke="#eaeef2"/>
+<rect x="22" y="553" width="916" height="26" rx="7" fill="#fbefff"/>
+<circle cx="36" cy="566" r="4" fill="#8250df"/>
+<text x="48" y="570.5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#8250df">接下来<tspan font-weight="400" fill="#59636e" font-size="12" dx="8">Up next</tspan></text>
+<text x="32.0" y="608.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">更强大的跨 Agent 协作</text>
+<text x="32.0" y="626.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Deeper collaboration across your coding agents</text>
 <line x1="463.6" y1="614" x2="876.4" y2="614" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
 <circle cx="566.8" cy="614" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
 <circle cx="670.0" cy="614" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
@@ -109,8 +115,8 @@
 <circle cx="463.6" cy="614" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
 <circle cx="463.6" cy="614" r="3" fill="#ffffff"/>
 <line x1="32" y1="638" x2="928" y2="638" stroke="#eaeef2"/>
-<text x="32.0" y="662.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">Antigravity 命令行与远程任务</text>
-<text x="32.0" y="680.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Antigravity CLI, plus tasks over SSH and WSL</text>
+<text x="32.0" y="662.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">在灵动岛里直接与对话互动</text>
+<text x="32.0" y="680.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Interact with your chats right from the island</text>
 <line x1="463.6" y1="668" x2="876.4" y2="668" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
 <circle cx="566.8" cy="668" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
 <circle cx="670.0" cy="668" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
@@ -119,7 +125,61 @@
 <circle cx="463.6" cy="668" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
 <circle cx="463.6" cy="668" r="3" fill="#ffffff"/>
 <line x1="32" y1="692" x2="928" y2="692" stroke="#eaeef2"/>
-<line x1="0" y1="692" x2="960" y2="692" stroke="#d0d7de"/>
-<text x="32.0" y="724.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">最新版本 4.9.0  ·  更新于 2026-11-30</text>
-<text x="928.0" y="724.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="end">想要哪项先来？在下面评论告诉我们</text>
+<text x="32.0" y="716.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">更精确、更全面的统计与分析</text>
+<text x="32.0" y="734.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">More precise and complete stats and insights</text>
+<line x1="463.6" y1="722" x2="876.4" y2="722" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<circle cx="566.8" cy="722" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="670.0" cy="722" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="773.2" cy="722" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="876.4" cy="722" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="463.6" cy="722" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
+<circle cx="463.6" cy="722" r="3" fill="#ffffff"/>
+<line x1="32" y1="746" x2="928" y2="746" stroke="#eaeef2"/>
+<text x="32.0" y="770.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">固定并分组常看的对话</text>
+<text x="32.0" y="788.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Pin and group the chats you check often</text>
+<text x="388.0" y="770.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#257</text>
+<line x1="463.6" y1="776" x2="876.4" y2="776" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<line x1="463.6" y1="776" x2="566.8" y2="776" stroke="#8250df" stroke-width="4" stroke-linecap="round"/>
+<circle cx="463.6" cy="776" r="5" fill="#8250df"/>
+<circle cx="670.0" cy="776" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="773.2" cy="776" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="876.4" cy="776" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="566.8" cy="776" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
+<circle cx="566.8" cy="776" r="3" fill="#ffffff"/>
+<line x1="32" y1="800" x2="928" y2="800" stroke="#eaeef2"/>
+<text x="32.0" y="824.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">支持 Cursor</text>
+<text x="32.0" y="842.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Cursor support</text>
+<text x="388.0" y="824.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#296</text>
+<line x1="463.6" y1="830" x2="876.4" y2="830" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<circle cx="566.8" cy="830" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="670.0" cy="830" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="773.2" cy="830" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="876.4" cy="830" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="463.6" cy="830" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
+<circle cx="463.6" cy="830" r="3" fill="#ffffff"/>
+<line x1="32" y1="854" x2="928" y2="854" stroke="#eaeef2"/>
+<text x="32.0" y="878.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">支持豆包</text>
+<text x="32.0" y="896.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Doubao support</text>
+<text x="388.0" y="878.0" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12" font-weight="400" fill="#818b98" text-anchor="end">#301</text>
+<line x1="463.6" y1="884" x2="876.4" y2="884" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<circle cx="566.8" cy="884" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="670.0" cy="884" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="773.2" cy="884" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="876.4" cy="884" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="463.6" cy="884" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
+<circle cx="463.6" cy="884" r="3" fill="#ffffff"/>
+<line x1="32" y1="908" x2="928" y2="908" stroke="#eaeef2"/>
+<text x="32.0" y="932.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#1f2328" text-anchor="start">Antigravity 命令行与远程任务</text>
+<text x="32.0" y="950.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">Antigravity CLI, plus tasks over SSH and WSL</text>
+<line x1="463.6" y1="938" x2="876.4" y2="938" stroke="#e6eaef" stroke-width="4" stroke-linecap="round"/>
+<circle cx="566.8" cy="938" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="670.0" cy="938" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="773.2" cy="938" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="876.4" cy="938" r="4.5" fill="#ffffff" stroke="#e6eaef" stroke-width="2"/>
+<circle cx="463.6" cy="938" r="10" fill="#8250df" stroke="#ffffff" stroke-width="3"/>
+<circle cx="463.6" cy="938" r="3" fill="#ffffff"/>
+<line x1="32" y1="962" x2="928" y2="962" stroke="#eaeef2"/>
+<line x1="0" y1="962" x2="960" y2="962" stroke="#d0d7de"/>
+<text x="32.0" y="994.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="start">最新版本 4.9.0  ·  更新于 2026-12-02</text>
+<text x="928.0" y="994.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Helvetica, Arial, sans-serif" font-size="12" font-weight="400" fill="#59636e" text-anchor="end">想要哪项先来？在下面评论告诉我们</text>
 </svg>

@@ -1,14 +1,19 @@
 {
-  "updated": "2026-11-30",
+  "updated": "2026-12-02",
   "release": "4.9.0",
   "stages": [["计划", "Plan"], ["设计", "Design"], ["开发", "Build"], ["测试", "Test"], ["发布", "Ship"]],
   "groups": [
     {
-      "key": "progress",
-      "title": "正在做",
-      "subtitle": "In progress",
+      "key": "ship",
+      "title": "下个版本",
+      "subtitle": "Next release",
       "items": [
-        {"title": "Windows：全屏时灵动岛始终置顶", "en": "Windows: keep the island above full-screen apps", "refs": ["#291"], "stage": 1}
+        {"title": "Windows：冷启动后不再拖慢整机", "en": "Windows: no PC-wide slowdown after a cold start", "refs": ["#327"], "stage": 5},
+        {"title": "隐藏灵动岛，任务提醒照常弹出", "en": "Hide the island; task alerts still pop up", "refs": ["#322", "#330"], "stage": 5},
+        {"title": "每块屏幕都用同样的宽版提醒", "en": "The same wide task alert on every display", "refs": ["#328"], "stage": 5},
+        {"title": "子代理显示进度和上下文", "en": "Progress and context on subagent rows", "refs": ["#320"], "stage": 5},
+        {"title": "SSH 主机上的 Claude 也能调用 Codex", "en": "Claude on SSH hosts can call Codex too", "refs": ["#325"], "stage": 5},
+        {"title": "Codex for Claude 不再误报待回复", "en": "No false reply prompts from Codex for Claude", "refs": ["#334"], "stage": 5}
       ]
     },
     {
