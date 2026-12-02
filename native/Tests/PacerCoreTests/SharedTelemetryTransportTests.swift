@@ -37,6 +37,25 @@ final class SharedTelemetryTransportTests: XCTestCase {
         }
         func deliver(_ client: Client) { lock.lock(); let callback = accepted; lock.unlock(); callback?(client) }
     }
+    func testWorkerStartFailureClosesClientsAndReleasesEverySlot() throws {
+        struct NoWorker: TelemetryTransport {
+            let base: Transport
+            func startRequest(_ work: @escaping @Sendable () -> Void) -> Bool { false }
+            func listen(port: UInt16, backlog: Int, accepted: @escaping @Sendable (any TelemetryConnection) -> Void) throws -> any TelemetryListener {
+                try base.listen(port: port, backlog: backlog, accepted: accepted)
+            }
+        }
+        let transport = Transport()
+        let receiver = ClaudeActivityTelemetry(transport: NoWorker(base: transport)) { _ in XCTFail("No request ran") }
+        try receiver.start(); defer { receiver.stop() }
+        for _ in 0...ClaudeActivityTelemetry.maximumConnections {
+            let closed = expectation(description: "unstarted client closed once")
+            transport.deliver(Client(Data()) { closed.fulfill() })
+            wait(for: [closed], timeout: 1)
+            XCTAssertEqual(receiver.openConnections, 0)
+        }
+        XCTAssertEqual(receiver.counters.rejectedRequests, ClaudeActivityTelemetry.maximumConnections + 1)
+    }
     private func request(_ body: Data, headers: String = "", method: String = "POST", path: String = "/v1/traces", length: String? = nil) -> Data {
         Data("\(method) \(path) HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: \(length ?? String(body.count))\r\n\(headers)\r\n".utf8) + body
     }

@@ -8,7 +8,12 @@ enum EngineDemoAlert: String, Sendable { case completed, interrupted, approval, 
 
 public enum PacerEngine {
     public static func run() async {
-        if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read) { return }
+        if CommandLine.arguments.dropFirst().first == TaskProgressReporter.localHarnessArgument {
+            await EngineInput().runBlockingCommand {
+                TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read)
+            }
+            return
+        }
         #if os(Windows)
         // First, so a failure anywhere below leaves a report.
         WindowsCrashReport.install()
@@ -18,17 +23,19 @@ public enum PacerEngine {
         WindowsResources.configure()
         #if os(Windows)
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--ssh-terminal" {
-            WindowsSSHTerminal.run(CommandLine.arguments[2]); return
+            await EngineInput().runBlockingCommand { WindowsSSHTerminal.run(CommandLine.arguments[2]) }; return
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--wsl-terminal" {
-            WindowsWSLResume.run(CommandLine.arguments[2]); return
+            await EngineInput().runBlockingCommand { WindowsWSLResume.run(CommandLine.arguments[2]) }; return
         }
         #endif
         if CommandLine.arguments.contains("--diagnose-installation") {
-            let found = ProviderInstallationDetection.detect()
-            if let data = try? JSONSerialization.data(withJSONObject: ["codex": found.codexInstalled,
-                "claude": found.claudeInstalled, "deepseek": found.deepseekInstalled], options: .sortedKeys) {
-                try? FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+            await EngineInput().runBlockingCommand {
+                let found = ProviderInstallationDetection.detect()
+                if let data = try? JSONSerialization.data(withJSONObject: ["codex": found.codexInstalled,
+                    "claude": found.claudeInstalled, "deepseek": found.deepseekInstalled], options: .sortedKeys) {
+                    try? FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+                }
             }
             return
         }
@@ -98,8 +105,15 @@ public enum PacerEngine {
             antigravityAppSettings: antigravitySettings,
             demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
+        await serve(runtime, input: EngineInput())
+        WindowsOwnedProcesses.terminateForEngineExit()
+    }
+
+    static func serve(_ runtime: EngineRuntime, input: EngineInput) async {
+        #if os(Windows)
+        guard input.pipe.hasThread, runtime.pipe.hasThread else { return }
+        #endif
         await runtime.hello()
-        let input = EngineInput()
         var framer = EngineFramer()
         do {
             while let bytes = try await input.next() {
@@ -109,12 +123,10 @@ public enum PacerEngine {
                             _ = await runtime.receive(frame)
                             await runtime.stop()
                         }])
-                        WindowsOwnedProcesses.terminateForEngineExit()
                         return
                     }
                     if !(await runtime.enqueue(frame)) {
                         await ShutdownDeadline().perform([{ await runtime.stop() }])
-                        WindowsOwnedProcesses.terminateForEngineExit()
                         return
                     }
                 }
@@ -122,12 +134,29 @@ public enum PacerEngine {
             if let final = try framer.finish() { _ = await runtime.receive(final) }
         } catch { await runtime.failure(id: nil, code: "invalidFrame") }
         await ShutdownDeadline().perform([{ await runtime.stop() }])
-        WindowsOwnedProcesses.terminateForEngineExit()
     }
 }
 
-private final class EngineInput: @unchecked Sendable {
+actor EngineInput {
+    private let readBytes: @Sendable () throws -> Data?
+    #if os(Windows)
+    fileprivate nonisolated let pipe: WindowsPipeExecutor
+    nonisolated var unownedExecutor: UnownedSerialExecutor { pipe.asUnownedSerialExecutor() }
+    init(pipe: WindowsPipeExecutor = WindowsPipeExecutor(name: "Pacer stdin"),
+         read: @escaping @Sendable () throws -> Data? = { try EngineInput.read() }) {
+        self.pipe = pipe
+        self.readBytes = read
+    }
+    #else
     private let queue = DispatchQueue(label: "com.codexpacer.windows.host-input", qos: .utility)
+    init(read: @escaping @Sendable () throws -> Data? = { try EngineInput.read() }) {
+        self.readBytes = read
+    }
+    #endif
+    /// Standalone reporter and console modes own their pipes or child until EOF or exit.
+    func runBlockingCommand(_ body: @Sendable () -> Void) {
+        body()
+    }
     static func read() throws -> Data? {
         #if os(Windows)
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -140,17 +169,30 @@ private final class EngineInput: @unchecked Sendable {
         #endif
     }
     func next() async throws -> Data? {
-        try await withCheckedThrowingContinuation { continuation in
+        #if os(Windows)
+        // Only the protocol loop requests a read. A shutdown frame returns
+        // before another ReadFile starts, even when the host keeps stdin open.
+        guard pipe.hasThread else { throw CocoaError(.fileReadUnknown) }
+        return try readBytes()
+        #else
+        return try await withCheckedThrowingContinuation { [readBytes] continuation in
             queue.async {
                 do {
-                    continuation.resume(returning: try Self.read())
+                    continuation.resume(returning: try readBytes())
                 } catch { continuation.resume(throwing: error) }
             }
         }
+        #endif
     }
 }
 
 actor EngineRuntime {
+    #if os(Windows)
+    // Replies are synchronous and ordered. A full host pipe must never tie
+    // up the cooperative pool, and buffering replies here would defeat backpressure.
+    fileprivate nonisolated let pipe = WindowsPipeExecutor(name: "Pacer protocol")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { pipe.asUnownedSerialExecutor() }
+    #endif
     private let demo: Bool
     private let now: @Sendable () -> Date
     private var stage = DemoTaskStage.thinking

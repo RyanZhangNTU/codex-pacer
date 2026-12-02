@@ -49,6 +49,63 @@ final class WindowsEngineShutdownTests: XCTestCase {
         }
     }
     #if os(Windows)
+    func testShutdownDeadlineDoesNotJoinABlockedReplyWriter() async {
+        let writing = expectation(description: "shutdown reply waiting for host")
+        let returned = expectation(description: "deadline released protocol loop")
+        let drain = DispatchSemaphore(value: 0)
+        defer { drain.signal() }
+        let runtime = EngineRuntime(demo: true, dismissalStore: nil, output: { bytes in
+            if let frame = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+               frame["type"] as? String == "result" {
+                writing.fulfill()
+                _ = drain.wait(timeout: .now() + 5)
+            }
+        })
+        let input = EngineInput { Data(#"{"protocolVersion":1,"id":"finish","method":"shutdown"}"#.utf8) + Data([10]) }
+        Task { await PacerEngine.serve(runtime, input: input); returned.fulfill() }
+        await fulfillment(of: [writing], timeout: 3)
+        await fulfillment(of: [returned], timeout: 1.5)
+    }
+
+    func testFragmentedShutdownWhilePipeReadIsPendingLeavesNoReadAhead() async throws {
+        let pipe = Pipe()
+        let readStarted = expectation(description: "stdin read pending")
+        let firstRead = ShutdownSignal()
+        let input = EngineInput {
+            if !firstRead.isFinished { firstRead.finish(); readStarted.fulfill() }
+            let bytes = try pipe.fileHandleForReading.read(upToCount: 1)
+            return bytes?.isEmpty == false ? bytes : nil
+        }
+        let replied = expectation(description: "shutdown reply")
+        let runtime = EngineRuntime(demo: true, dismissalStore: nil, output: { bytes in
+            if let frame = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+               frame["type"] as? String == "result", frame["id"] as? String == "finish",
+               frame["ok"] as? Bool == true { replied.fulfill() }
+        })
+        let finished = expectation(description: "engine finished with the writer still open")
+        Task { await PacerEngine.serve(runtime, input: input); finished.fulfill() }
+        await fulfillment(of: [readStarted], timeout: 3)
+        try pipe.fileHandleForWriting.write(contentsOf: Data(#"{"protocolVersion":1,"id":"finish","method":"shutdown"}"#.utf8) + Data([10]))
+        await fulfillment(of: [replied, finished], timeout: 3)
+        try pipe.fileHandleForWriting.close()
+    }
+
+    func testClosingWriterDuringReadEndsProtocolAtEOF() async throws {
+        let pipe = Pipe()
+        let entered = expectation(description: "reader waiting on pipe")
+        let input = EngineInput {
+            entered.fulfill()
+            let bytes = try pipe.fileHandleForReading.read(upToCount: 4096)
+            return bytes?.isEmpty == false ? bytes : nil
+        }
+        let finished = expectation(description: "EOF stopped engine")
+        let runtime = EngineRuntime(demo: true, dismissalStore: nil, output: { _ in })
+        Task { await PacerEngine.serve(runtime, input: input); finished.fulfill() }
+        await fulfillment(of: [entered], timeout: 3)
+        try pipe.fileHandleForWriting.close()
+        await fulfillment(of: [finished], timeout: 3)
+    }
+
     func testOwnedProcessWaitIsBoundedWhenItsOutputConsumerIsStuck() async throws {
         let started = expectation(description: "owned child produced output")
         let consumer = StuckOutputConsumer()

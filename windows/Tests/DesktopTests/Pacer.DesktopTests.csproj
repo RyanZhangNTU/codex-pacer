@@ -15,6 +15,7 @@
     <Compile Include="../../Desktop/EngineCommandWriter.cs" Link="EngineCommandWriter.cs"/>
     <Compile Include="../../Desktop/EngineLaunch.cs" Link="EngineLaunch.cs"/>
     <Compile Include="../../Desktop/ModuleIds.cs" Link="ModuleIds.cs"/>
+    <Compile Include="../../Desktop/ModuleIds.Snapshot.cs" Link="ModuleIds.Snapshot.cs"/>
     <Compile Include="../../Desktop/EngineCrashLog.cs" Link="EngineCrashLog.cs"/>
     <Compile Include="../../Desktop/EngineRecovery.cs" Link="EngineRecovery.cs"/>
     <Compile Include="../../Desktop/EngineTimeZone.cs" Link="EngineTimeZone.cs"/>

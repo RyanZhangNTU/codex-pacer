@@ -224,6 +224,13 @@ public partial class App : Application
             Dispatcher, bridgeEnabled: !demo, newSession: async () => settingsSession != null &&
                 await settingsSession.ChangeAsync(value => value with { ClaudeOrganization = "" }) == PreferencesApplyResult.Applied);
         var accounts = harnessAccounts = HarnessAccounts.ForWorkBuddy(ui, demo, Dispatcher);
+        engine.Snapshot += async _ =>
+        {
+            if (quitting || !engineReady.Task.IsCompletedSuccessfully) return;
+            try { await claudeConnection.ModuleChangedAsync(); }
+            catch (Exception error) when (ProviderLoginWindow.Recoverable(error) || error is EngineCommandException)
+            { if (!quitting) island?.SetStatus(ui.Text("windows.connection.refresh_failed")); }
+        };
         engine.Snapshot += snapshot =>
         {
             // Colors come with the registry entry; the island redraws on its next snapshot.
