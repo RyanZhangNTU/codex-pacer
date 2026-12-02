@@ -8,10 +8,12 @@ namespace CodexPacer.Windows;
 
 internal sealed record GuideItem(string Symbol, string Title, string Detail, string? Control);
 internal sealed record GuideRelease(string Version, string Title, IReadOnlyList<GuideItem> Items);
+internal sealed record WelcomeTaskSample(string State, EngineTaskRow Row);
+internal sealed record WelcomeSamples(EngineHeader Badge, IReadOnlyList<WelcomeTaskSample> Tasks);
 internal sealed record GuideCatalog(int SchemaVersion, string? Page, int Major, string NextSeen, bool RecordLaunch, bool RecordClose,
     string VersionTitle, IReadOnlyList<string> Steps, IReadOnlyDictionary<string, string> ModuleOff,
     IReadOnlyList<GuideRelease> Releases, IReadOnlyList<GuideRelease> History, IReadOnlyDictionary<string, string> Links, string? SupportCode,
-    string? QqGroup = null, string? QqCode = null);
+    string? QqGroup = null, string? QqCode = null, WelcomeSamples? Samples = null);
 internal sealed record GuideRequest(
     [property: JsonPropertyName("current")] string Current,
     [property: JsonPropertyName("seen")] string? Seen,

@@ -94,6 +94,7 @@ internal sealed class EstimatePaint : FrameworkElement
     internal Color Ink { get => ink; set { if (ink == value) return; ink = value; InvalidateVisual(); } }
     internal bool Stale { get => stale; set { if (stale == value) return; stale = value; InvalidateVisual(); } }
     internal bool Flowing { get => flowing; set { if (flowing == value) return; flowing = value; InvalidateVisual(); } }
+    internal Color? PreviewTrack { get; set; }
     /// The arc layer also draws the faint full circle under the estimate.
     internal bool Track { get => track; set { if (track == value) return; track = value; InvalidateVisual(); } }
     /// The arc layer also marks its head with a small white dot.
@@ -106,7 +107,7 @@ internal sealed class EstimatePaint : FrameworkElement
         switch (layer)
         {
             case Layer.Arc:
-                if (track) drawing.DrawEllipse(null, Pen(WithAlpha(PacerPalette.Neutral, 0.11), stroke, PenLineCap.Flat), center, radius, radius);
+                if (track) drawing.DrawEllipse(null, Pen(WithAlpha(PreviewTrack ?? PacerPalette.Neutral, 0.11), stroke, PenLineCap.Flat), center, radius, radius);
                 if (f <= 0.0005) return;
                 // The glow goes once the estimate is stale, as on the Mac.
                 if (!stale && glow > 0) drawing.DrawGeometry(null, Pen(WithAlpha(ink, 0.22), glow, PenLineCap.Round), Arc(center, radius, 0, f));
@@ -284,7 +285,8 @@ internal sealed class CometPaint : FrameworkElement
         new FrameworkPropertyMetadata(0.5, FrameworkPropertyMetadataOptions.AffectsRender));
     /// The tail as a share of the circle.
     public double Tail { get => (double)GetValue(TailProperty); set => SetValue(TailProperty, value); }
-    private static Brush TrackInk => PacerPalette.Overlay(20);
+    internal Brush? PreviewTrack { get; set; }
+    private Brush TrackInk => PreviewTrack ?? PacerPalette.Overlay(20);
     private readonly double radius, stroke;
     private Color ink = Colors.White;
     private bool still;

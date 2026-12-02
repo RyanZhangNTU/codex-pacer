@@ -1,7 +1,6 @@
 import Foundation
 import PacerCore
 
-/// Only immutable release metadata and public project links cross this query.
 enum EngineGuidePages {
     struct Request: Decodable {
         let current: String
@@ -23,6 +22,23 @@ enum EngineGuidePages {
         let version: String, title: String
         let items: [Item]
     }
+    struct Samples: Encodable {
+        struct Task: Encodable {
+            let state: String
+            let row: EngineTaskRow
+        }
+        let badge = EngineHeader(HeaderActivity(core: .count(2), activeCount: 2, orbit: [.codex: 2],
+            tasks: [.init(provider: .codex, fraction: 0.48), .init(provider: .codex, fraction: 0.76)]))
+        let tasks: [Task]
+
+        init(at now: Date) {
+            tasks = DemoScenario.WelcomeTaskState.allCases.map { state in
+                let row = ActivityTaskRowPresentation(activity: DemoScenario.welcomeTask(state, at: now), unread: true,
+                    options: .init(progressRingProviders: [.codex]), at: now)
+                return Task(state: state.rawValue, row: EngineTaskRow(row))
+            }
+        }
+    }
     struct Value: Encodable {
         let schemaVersion = 1
         let page: String?
@@ -30,6 +46,7 @@ enum EngineGuidePages {
         let nextSeen: String
         let recordLaunch: Bool, recordClose: Bool
         let versionTitle: String
+        let samples: Samples?
         let steps: [String]
         let moduleOff: [String: String]
         let releases: [Release], history: [Release]
@@ -73,7 +90,8 @@ enum EngineGuidePages {
         return Value(page: welcome ? "welcome" : note ? "whatsNew" : nil, major: WelcomeGuide.currentMajor,
             nextSeen: nextSeen, recordLaunch: !input.demo && (welcome || (!input.settings && !note)), recordClose: !input.demo,
             versionTitle: L10n.text("whats_new.version", input.current, language: language),
-            steps: (1...2).map { L10n.text("welcome.step_of", $0, 2, language: language) },
+            samples: welcome ? Samples(at: Date()) : nil,
+            steps: (1...5).map { L10n.text("welcome.step_of", $0, 5, language: language) },
             moduleOff: Dictionary(uniqueKeysWithValues: HarnessRegistry.ids.map { ($0.rawValue, L10n.text("welcome.module.off", $0.displayName, language: language)) }),
             releases: (pending.isEmpty && note ? Array(history.prefix(1)) : pending).map(release),
             history: history.map(release),

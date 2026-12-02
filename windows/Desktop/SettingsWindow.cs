@@ -176,7 +176,7 @@ internal sealed partial class SettingsWindow : Window
     }
 
     private static string Version => typeof(SettingsWindow).Assembly.GetName().Version?.ToString(3) ?? "";
-    private TextBlock Label(string text, double size = 13, FontWeight? weight = null)
+    private static TextBlock Label(string text, double size = 13, FontWeight? weight = null)
         => new() { Text = text, FontSize = size, FontWeight = weight ?? FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center };
     /// Modules that read account credits; before the first snapshot, the two WorkBuddy builds.
     private string[] QuotaWindowModules() => new[] { "codex", "claude" }.Concat((engine?.LatestSnapshot?.Modules ?? [])

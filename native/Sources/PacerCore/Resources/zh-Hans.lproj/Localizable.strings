@@ -322,7 +322,6 @@
 "main.search.appearance_look" = "主题 材质 玻璃 透明度 强调色 折叠栏大小 样式";
 "help.hover.collapse_expand" = "鼠标移到折叠栏上就展开，移开就收起。可在“设置 → 收起与展开”中改为“点击后展开”。";
 "help.customize.layout" = "在“设置 → 布局 → 折叠栏”选择组件、排列顺序和每个圆环显示的模块。在“通知”里选择要显示的警告。";
-"welcome.mode.position_subtitle" = "之后可以在“设置 → 位置”里更改灵动岛的位置。";
 "help.move.position" = "按住状态栏拖动，靠近屏幕边缘松手就会吸附。想放回原处，可在“设置 → 位置”中点“回到顶部中央”。";
 "appearance.position" = "位置";
 "appearance.theme" = "主题";
@@ -632,29 +631,10 @@
 "connections.host.plugin_conflict" = "请解决这台主机上 Claude 的 Pacer 插件冲突。";
 "connections.host.codex_check" = "请确认 Codex 能在这台主机上运行，然后重试。";
 "welcome.window_title" = "欢迎使用 Codex Pacer";
-"welcome.title" = "欢迎使用 Codex Pacer 4.0";
-"welcome.subtitle" = "同时追踪 Codex、Claude Code、DeepSeek 与 WorkBuddy 的任务、额度、余额和积分。";
 "welcome.layout.title" = "自定义折叠栏";
 "welcome.go" = "前往";
 "welcome.done" = "开始使用";
-"welcome.step.island" = "第 1 步 · 认识灵动岛";
 "welcome.step_of" = "第 %ld 步，共 %ld 步";
-"welcome.part.task" = "任务";
-"welcome.part.task_detail" = "进行中的任务数";
-"welcome.part.rate" = "速度";
-"welcome.part.rate_detail" = "每秒输出";
-"welcome.part.quota" = "剩余";
-"welcome.part.quota_detail" = "额度、余额或积分";
-"welcome.part.warning" = "警告";
-"welcome.part.warning_detail" = "有问题才出现";
-"welcome.gesture.hover" = "悬停";
-"welcome.gesture.expand" = "展开";
-"welcome.gesture.leave" = "移开";
-"welcome.gesture.collapse" = "收起";
-"welcome.gesture.drag" = "拖动状态栏";
-"welcome.gesture.move" = "移动";
-"welcome.gesture.snap" = "靠近屏幕边缘松手会吸附。";
-"welcome.modules_note" = "各模块互不影响，可随时在设置里开启或关闭。";
 "welcome.module.ready" = "已就绪";
 "welcome.module.automatic" = "已自动开启";
 "welcome.module.off" = "已关闭，不追踪 %@";
@@ -1225,13 +1205,8 @@
 "update.route.open" = "打开";
 "main.whats_new.title" = "Pacer %@ 新功能";
 "main.welcome.title" = "欢迎使用 Codex Pacer";
-"main.welcome.mode_title" = "选择显示方式";
-"main.welcome.mode_island" = "灵动岛模式";
-"main.welcome.mode_island_detail" = "贴在屏幕顶部中央，和刘海连在一起。";
-"main.welcome.mode_free" = "自由拖动模式";
 "main.welcome.services_title" = "选择要追踪的服务";
 "main.welcome.finish_title" = "最后几项设置";
-"main.welcome.finish_subtitle" = "之后都可以在设置里修改。";
 "main.welcome.continue" = "继续";
 "main.welcome.ring_info" = "任务图标外会多一圈进度，一眼就能看出这个任务大概做到哪了。";
 "main.welcome.notifications_info" = "任务需要你回复、已经结束或额度快用完时提醒你。";
@@ -1789,9 +1764,6 @@
 "delegation.detail.in" = "输入";
 "delegation.detail.cached" = "缓存 %d%%";
 "delegation.detail.out" = "输出";
-"welcome.collaboration.title" = "Claude 现在能调用 Codex 了";
-"welcome.collaboration.subtitle" = "让 Claude 请 Codex 复核或给第二意见；Pacer 把每次执行显示在对应的 Claude 任务下面，用完自动清理。";
-"welcome.collaboration.later" = "以后可以在设置的协作页里调整。";
 
 /* Settings → Collaboration (pairs) */
 "main.subtitle.collaboration" = "选择一个协作组合，设置它如何运行。";
@@ -1972,18 +1944,3 @@
 "island_alert.summary.completed" = "%ld 个任务已完成";
 "duration.seconds" = "%ld 秒";
 "duration.minutes_seconds" = "%ld 分 %ld 秒";
-
-/* Old welcome guide keys still used by the Windows guide until its port. */
-"welcome.layout.detail" = "选择显示哪些内容";
-"welcome.step.start" = "第 2 步 · 选择要追踪的服务";
-"welcome.badges" = "徽标";
-"welcome.badge.running" = "运行中";
-"welcome.badge.waiting" = "等你回复或审批";
-"welcome.badge.ended" = "已结束";
-"welcome.badge.ended_hint" = "点击查看";
-"welcome.gestures" = "操作";
-"welcome.section.personalize" = "个性化";
-"welcome.notifications_detail" = "需要回复、任务结束或额度不足时";
-"welcome.all_marks" = "全部标识";
-"welcome.login_detail" = "随 Mac 一起启动，灵动岛随时都在";
-"main.welcome.mode_subtitle" = "指针移到灵动岛上就会展开。之后可以在外观设置里更改。";

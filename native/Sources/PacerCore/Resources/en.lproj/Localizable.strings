@@ -322,7 +322,6 @@
 "main.search.appearance_look" = "theme material glass transparency accent color collapsed bar size style";
 "help.hover.collapse_expand" = "Move the pointer onto the bar to expand it, and away to collapse it. Choose On click in Settings → Collapse & Expand to open it with a click.";
 "help.customize.layout" = "In Settings → Layout → Collapsed Bar, choose the components, their order and which module each ring shows. Choose warnings in Notifications.";
-"welcome.mode.position_subtitle" = "You can change where the island sits later in Settings → Position.";
 "help.move.position" = "Drag the status bar and release near an edge to snap. To start over, use Settings → Position → Return to Top Center.";
 "appearance.position" = "Position";
 "appearance.theme" = "Theme";
@@ -632,29 +631,10 @@
 "connections.host.plugin_conflict" = "Resolve the Pacer plugin conflict in Claude on this host.";
 "connections.host.codex_check" = "Check that Codex runs on this host, then retry.";
 "welcome.window_title" = "Welcome to Codex Pacer";
-"welcome.title" = "Welcome to Codex Pacer 4.0";
-"welcome.subtitle" = "Tasks, quota, balance and credits for Codex, Claude Code, DeepSeek and WorkBuddy.";
 "welcome.layout.title" = "Customize the Collapsed Bar";
 "welcome.go" = "Go";
 "welcome.done" = "Start Using Pacer";
-"welcome.step.island" = "Step 1 · Meet the Island";
 "welcome.step_of" = "Step %ld of %ld";
-"welcome.part.task" = "Tasks";
-"welcome.part.task_detail" = "In progress";
-"welcome.part.rate" = "Speed";
-"welcome.part.rate_detail" = "Tokens per sec";
-"welcome.part.quota" = "Remaining";
-"welcome.part.quota_detail" = "Quota, balance or credits";
-"welcome.part.warning" = "Warnings";
-"welcome.part.warning_detail" = "Only if needed";
-"welcome.gesture.hover" = "Hover";
-"welcome.gesture.expand" = "expands";
-"welcome.gesture.leave" = "Move away";
-"welcome.gesture.collapse" = "collapses";
-"welcome.gesture.drag" = "Drag the bar";
-"welcome.gesture.move" = "moves";
-"welcome.gesture.snap" = "Release near a screen edge to snap.";
-"welcome.modules_note" = "Each module works on its own; turn any of them on or off anytime in Settings.";
 "welcome.module.ready" = "Ready";
 "welcome.module.automatic" = "turned on automatically";
 "welcome.module.off" = "Off; %@ isn’t followed";
@@ -1225,13 +1205,8 @@
 "update.route.open" = "Open";
 "main.whats_new.title" = "What’s New in Pacer %@";
 "main.welcome.title" = "Welcome to Codex Pacer";
-"main.welcome.mode_title" = "Choose a Mode";
-"main.welcome.mode_island" = "Island";
-"main.welcome.mode_island_detail" = "Hangs from the top center of the screen, around the notch.";
-"main.welcome.mode_free" = "Free Move";
 "main.welcome.services_title" = "Choose What to Track";
 "main.welcome.finish_title" = "A Few Choices";
-"main.welcome.finish_subtitle" = "You can change any of these in Settings later.";
 "main.welcome.continue" = "Continue";
 "main.welcome.ring_info" = "A ring around each task’s icon shows roughly how far along it is, so you can tell how much is left at a glance.";
 "main.welcome.notifications_info" = "Pacer tells you when a task needs your reply, finishes, or quota runs low.";
@@ -1789,9 +1764,6 @@
 "delegation.detail.in" = "In";
 "delegation.detail.cached" = "%d%% cached";
 "delegation.detail.out" = "out";
-"welcome.collaboration.title" = "Claude can now call Codex";
-"welcome.collaboration.subtitle" = "Ask Claude for a Codex review or a second opinion; Pacer shows every run under its Claude task and cleans up afterwards.";
-"welcome.collaboration.later" = "You can change this in Settings → Collaboration.";
 
 /* Settings → Collaboration (pairs) */
 "main.subtitle.collaboration" = "Pick a pair and set how it runs.";
@@ -1972,18 +1944,3 @@
 "island_alert.summary.completed" = "%ld finished";
 "duration.seconds" = "%ld sec";
 "duration.minutes_seconds" = "%ld min %ld sec";
-
-/* Old welcome guide keys still used by the Windows guide until its port. */
-"welcome.layout.detail" = "Choose what it shows";
-"welcome.step.start" = "Step 2 · Choose What to Follow";
-"welcome.badges" = "Badge";
-"welcome.badge.running" = "Running";
-"welcome.badge.waiting" = "Needs your reply or approval";
-"welcome.badge.ended" = "Ended";
-"welcome.badge.ended_hint" = "click to view";
-"welcome.gestures" = "Gestures";
-"welcome.section.personalize" = "Personalize";
-"welcome.notifications_detail" = "When a task needs you, ends, or quota runs low";
-"welcome.all_marks" = "All Marks";
-"welcome.login_detail" = "Start with your Mac, so the island is always there";
-"main.welcome.mode_subtitle" = "Point at the island to open it. You can change this in Appearance later.";

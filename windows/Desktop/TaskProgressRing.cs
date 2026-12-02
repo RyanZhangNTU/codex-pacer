@@ -106,6 +106,12 @@ public sealed class TaskProgressRing : Grid
         }
     }
 
+    internal void SetPreviewTrack(bool light)
+    {
+        track.Stroke = pending.PreviewTrack = DrawingCache.Solid(EstimatePaint.WithAlpha(light ? Colors.Black : Colors.White, 20.0 / 255));
+        pending.InvalidateVisual();
+    }
+
     public TaskProgressRing()
     {
         Width = Height = Diameter; IsHitTestVisible = false; Visibility = Visibility.Collapsed;

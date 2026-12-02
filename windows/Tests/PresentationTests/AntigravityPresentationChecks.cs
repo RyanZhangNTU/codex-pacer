@@ -152,7 +152,7 @@ internal static class AntigravityPresentationChecks
             var guideWindow = new GuideWindow(ui, welcome, catalog, dark) { ShowActivated = false };
             try
             {
-                guideWindow.Show(); welcome.WelcomeStep(2); welcome.Refresh(); guideWindow.UpdateLayout();
+                guideWindow.Show(); welcome.WelcomeStep(3); welcome.Refresh(); guideWindow.UpdateLayout();
                 var get = Get<Button>(welcome, "welcome.module.antigravity.action");
                 website = null; Click(get);
                 Check(Name(get) == ui.Text("modules.get").Replace("%@", "Antigravity") && website?.AbsoluteUri == "https://antigravity.google/",

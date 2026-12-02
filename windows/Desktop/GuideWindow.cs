@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace CodexPacer.Windows;
 
@@ -24,6 +25,7 @@ internal sealed class GuideWindow : Window
     private readonly ISystemAppearanceSource appearance;
     private readonly bool ownsAppearance;
     private readonly HighContrastScope semanticPaint;
+    private DecorativeImage? outgoing;
     private bool closed;
     private int step;
     internal FrameworkElement ClientContent => root;
@@ -37,34 +39,30 @@ internal sealed class GuideWindow : Window
         WindowRendering.Prepare(this); FontFamily = PacerFonts.Interface; Language = PacerFonts.RenderingLanguage(ui);
         Title = ui.Text(welcome ? "welcome.window_title" : "whats_new.window_title");
         WindowStartupLocation = WindowStartupLocation.CenterScreen; ResizeMode = ResizeMode.NoResize;
-        Width = (welcome ? 640 : 480) + 2 * SystemParameters.FixedFrameVerticalBorderWidth; SizeToContent = SizeToContent.Height;
+        if (welcome) { root.Width = 720; SizeToContent = SizeToContent.WidthAndHeight; }
+        else { Width = 480 + 2 * SystemParameters.FixedFrameVerticalBorderWidth; SizeToContent = SizeToContent.Height; }
         Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("/CodexPacer;component/SettingsStyles.xaml", UriKind.Relative) });
         ApplyAppearance(); SetResourceReference(BackgroundProperty, "SettingsBackground");
         root.SetResourceReference(Panel.BackgroundProperty, "SettingsBackground");
         foreach (var height in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) root.RowDefinitions.Add(new RowDefinition { Height = height });
-        var header = new DockPanel { Margin = welcome ? new Thickness(24, 20, 24, 4) : new Thickness(40, 36, 40, 0) };
-        var icon = new DecorativeImage { Width = welcome ? 52 : 72, Height = welcome ? 52 : 72, Margin = new Thickness(0, 0, 14, 0), Stretch = Stretch.Uniform, VerticalAlignment = VerticalAlignment.Center,
-            Source = System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) };
-        header.Children.Add(icon);
-        // What's New reads like the main window: the icon over one large centered title.
-        if (!welcome) { DockPanel.SetDock(icon, Dock.Top); icon.Margin = new Thickness(0); icon.HorizontalAlignment = HorizontalAlignment.Center; }
-        var titles = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        string version = catalog.Releases.FirstOrDefault()?.Version ?? "";
-        var heading = new TextBlock { Text = welcome ? ui.Text("welcome.title") : ui.Text("main.whats_new.title").Replace("%@", version, StringComparison.Ordinal),
-            FontSize = welcome ? 20 : 24, FontWeight = welcome ? FontWeights.SemiBold : FontWeights.Bold, TextWrapping = TextWrapping.Wrap, TextAlignment = welcome ? TextAlignment.Left : TextAlignment.Center };
-        if (!welcome) { heading.Margin = new Thickness(0, 8, 0, 0); titles.HorizontalAlignment = HorizontalAlignment.Stretch; }
-        heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsPrimary"); titles.Children.Add(heading);
-        var subtitle = new TextBlock { Text = welcome ? ui.Text("welcome.subtitle") : catalog.VersionTitle, FontSize = 12, Margin = new Thickness(0, 4, 0, 0), TextWrapping = TextWrapping.Wrap };
-        subtitle.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); if (welcome) titles.Children.Add(subtitle); header.Children.Add(titles); root.Children.Add(header);
-        // Each welcome page draws its own centered header, as on the Mac.
-        if (welcome) header.Visibility = Visibility.Collapsed;
-        body.Margin = welcome ? new Thickness(32, 40, 32, 8) : new Thickness(40, 26, 40, 8);
+        if (!welcome)
+        {
+            var header = new StackPanel { Margin = new Thickness(40, 36, 40, 0) };
+            header.Children.Add(new DecorativeImage { Width = 72, Height = 72, Stretch = Stretch.Uniform,
+                Source = BitmapFrame.Create(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) });
+            string version = catalog.Releases.FirstOrDefault()?.Version ?? "";
+            var heading = new TextBlock { Text = ui.Text("main.whats_new.title").Replace("%@", version, StringComparison.Ordinal),
+                FontSize = 24, FontWeight = FontWeights.Bold, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
+                Margin = new Thickness(0, 8, 0, 0) };
+            heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsPrimary"); header.Children.Add(heading); root.Children.Add(header);
+        }
+        body.Margin = welcome ? new Thickness(32, 0, 32, 8) : new Thickness(40, 26, 40, 8);
         scroller = new ScrollViewer { Content = body, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-        GuideContent.Identify(scroller, "guide.highlights", ui.Text(welcome ? "welcome.step.island" : "whats_new.title"));
+        GuideContent.Identify(scroller, "guide.highlights", ui.Text(welcome ? "main.welcome.title" : "whats_new.title"));
         var divider = new Border { Height = 1 }; divider.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator");
         DockPanel.SetDock(dots, Dock.Left); DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(dots); footer.Children.Add(actions);
         Grid.SetRow(scroller, 1); root.Children.Add(scroller); Grid.SetRow(divider, 2); root.Children.Add(divider); Grid.SetRow(footer, 3); root.Children.Add(footer); Content = root;
-        if (welcome) { divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
+        if (welcome) { body.WelcomeChanging += FadePage; root.Height = 560; divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
         else
         {
             body.Releases(catalog.Releases, large: true);
@@ -86,15 +84,16 @@ internal sealed class GuideWindow : Window
             notes.SetResourceReference(ForegroundProperty, "SettingsSecondary"); notes.HorizontalAlignment = HorizontalAlignment.Center; notes.Margin = new Thickness(0, 12, 0, 0);
             actions.Children.Add(notes);
         }
-        Loaded += (_, _) => { Fit(); FocusDefault(); };
+        Loaded += (_, _) => { Fit(); FocusDefault(); AnnouncePage(); };
         DpiChanged += (_, _) => Fit(); LocationChanged += (_, _) => { if (IsLoaded) Fit(); };
         KeyDown += (_, args) => { if (args.Key == Key.Escape && Keyboard.Modifiers == ModifierKeys.None) { Close(); args.Handled = true; } };
         appearance.Changed += AppearanceChanged; body.LookChanged += AppearanceChanged;
-        IsVisibleChanged += (_, _) => { body.IsEnabled = footer.IsEnabled = IsVisible && !closed; };
+        StateChanged += (_, _) => UpdateMotion();
+        IsVisibleChanged += (_, _) => { body.IsEnabled = footer.IsEnabled = IsVisible && !closed; UpdateMotion(); };
         Loaded += (_, _) => ApplyAppearance();
         Closed += (_, _) =>
         {
-            closed = true; IsEnabled = false; appearance.Changed -= AppearanceChanged; body.LookChanged -= AppearanceChanged;
+            closed = true; body.WelcomeChanging -= FadePage; UpdateMotion(); IsEnabled = false; appearance.Changed -= AppearanceChanged; body.LookChanged -= AppearanceChanged;
             semanticPaint.Dispose(); if (ownsAppearance) appearance.Dispose();
         };
     }
@@ -105,7 +104,43 @@ internal sealed class GuideWindow : Window
         var system = appearance.Current; var state = system with { Dark = AccentPalette.Dark(body.Preferences.AppTheme, system.Dark) };
         DesktopAppearance.Apply(this, state);
         SettingsPalette.Apply(Resources, darkOverride ?? state.Dark, true, state, main: true, AccentPalette.Controls(body.Preferences.AccentColor, ownsAppearance && darkOverride == null)); semanticPaint.Apply(state);
+        UpdateMotion();
     }
+    private bool Animations => welcome && !closed && IsVisible && WindowState != WindowState.Minimized && appearance.Current.Animations;
+    private void UpdateMotion()
+    {
+        if (!welcome) return;
+        body.SetWelcomeMotion(Animations, darkOverride ?? AccentPalette.Dark(body.Preferences.AppTheme, appearance.Current.Dark));
+        if (!Animations) ClearOutgoing();
+    }
+
+    private void ClearOutgoing()
+    {
+        if (outgoing == null) return;
+        outgoing.BeginAnimation(OpacityProperty, null);
+        root.Children.Remove(outgoing); outgoing = null;
+    }
+
+    private void FadePage()
+    {
+        if (!Animations || root.ActualWidth <= 0 || root.ActualHeight <= 0) return;
+        var dpi = VisualTreeHelper.GetDpi(root);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(root.ActualWidth * dpi.DpiScaleX),
+            (int)Math.Ceiling(root.ActualHeight * dpi.DpiScaleY), dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+        bitmap.Render(root); bitmap.Freeze();
+        ClearOutgoing();
+        var picture = new DecorativeImage { Source = bitmap, IsHitTestVisible = false, Stretch = Stretch.Fill };
+        outgoing = picture; Grid.SetRowSpan(picture, root.RowDefinitions.Count); root.Children.Add(picture);
+        var fade = GuideArt.Fade(1, 0);
+        fade.Completed += (_, _) => { if (outgoing == picture) ClearOutgoing(); };
+        picture.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void AnnouncePage()
+    {
+        if (welcome && IsLoaded) UIElementAutomationPeer.CreatePeerForElement(scroller)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+    }
+
     private Button CreateButton(string key, string id, Action action, bool primary = false)
     {
         var button = new Button { Content = ui.Text(key), IsDefault = primary, Padding = new Thickness(12, 4, 12, 4) };
@@ -119,6 +154,7 @@ internal sealed class GuideWindow : Window
     }
     private void ShowStep()
     {
+        FadePage();
         foreach (UIElement child in actions.Children) PageAccessibility.Retire(child);
         body.WelcomeStep(step); actions.Children.Clear(); dots.Children.Clear();
         string name = StepName(step);
@@ -135,7 +171,9 @@ internal sealed class GuideWindow : Window
         if (last) AddButton("welcome.done", "guide.done", Close, true);
         else AddButton("main.welcome.continue", "welcome.next", () => { step++; ShowStep(); FocusDefault(); }, true);
         foreach (var item in actions.Children) if (item is Button button) button.MinHeight = 32;
-        scroller.ScrollToTop();
+        System.Windows.Automation.AutomationProperties.SetLiveSetting(scroller, System.Windows.Automation.AutomationLiveSetting.Polite);
+        System.Windows.Automation.AutomationProperties.SetHelpText(dots, catalog.Steps.ElementAtOrDefault(step) ?? "");
+        scroller.ScrollToTop(); AnnouncePage();
     }
     /// A page's accessible name is its own title.
     internal string StepName(int index) => ui.Text(GuideContent.WelcomePages[Math.Clamp(index, 0, GuideContent.WelcomePages.Length - 1)]);
@@ -148,8 +186,7 @@ internal sealed class GuideWindow : Window
         double work = screen.WorkingArea.Height / VisualTreeHelper.GetDpi(this).DpiScaleY;
         double chrome = Math.Max(0, ActualHeight - root.ActualHeight);
         double maximum = GuideSession.MaximumNoteHeight(work, chrome);
-        // Windows text runs slightly taller than the Mac guide's 532 points.
-        if (welcome) root.Height = Math.Min(500, maximum);
+        if (welcome) root.Height = Math.Min(560, maximum);
         else
         {
             body.Measure(new Size(400, double.PositiveInfinity));
