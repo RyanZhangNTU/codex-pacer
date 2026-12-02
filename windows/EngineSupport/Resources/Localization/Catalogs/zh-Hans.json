@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "68e2df447a8b184a7c80e4ba0f9ec1d13a99ef00c191ecd2b135b323c8c9ebc8",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "3274de119e66115ee7690d197f9ee458d195759baa8135b5c4cb37fc92a93068",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -1143,7 +1143,7 @@
     "main.panel.codex_resets": "\u91cd\u7f6e\u5238",
     "main.panel.codex_resets_help": "\u5728 Codex \u989d\u5ea6\u4e0b\u65b9\u663e\u793a\u53ef\u7528\u7684\u91cd\u7f6e\u5238\u548c\u6700\u8fd1\u4e00\u5f20\u7684\u5230\u671f\u5012\u8ba1\u65f6\u3002",
     "main.panel.context_level": "\u4e0a\u4e0b\u6587\u7528\u91cf",
-    "main.panel.context_level_help": "\u5bf9\u8bdd\u7528\u6389\u7684\u4e0a\u4e0b\u6587\u8d8a\u591a\uff0c\u4efb\u52a1\u56fe\u6807\u91cc\u7684\u5706\u586b\u5f97\u8d8a\u6ee1\u3002",
+    "main.panel.context_level_help": "\u5bf9\u8bdd\u7528\u6389\u7684\u4e0a\u4e0b\u6587\u8d8a\u591a\uff0c\u4efb\u52a1\u56fe\u6807\u91cc\u7684\u5706\u586b\u5f97\u8d8a\u6ee1\u3002Claude Code \u4ee5\u81ea\u52a8\u538b\u7f29\u7a97\u53e3\u4e3a\u6ee1\u3002",
     "main.panel.custom": "\u5df2\u81ea\u5b9a\u4e49",
     "main.panel.details": "\u65c1\u8fb9\u7684\u8be6\u60c5",
     "main.panel.details_help": "\u5355\u72ec\u4e00\u884c\u65f6\u663e\u793a\u914d\u901f\u3001\u91cd\u7f6e\u548c\u9884\u6d4b\u3002",

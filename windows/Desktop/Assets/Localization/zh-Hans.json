@@ -1139,7 +1139,7 @@
     "main.panel.codex_resets": "重置券",
     "main.panel.codex_resets_help": "在 Codex 额度下方显示可用的重置券和最近一张的到期倒计时。",
     "main.panel.context_level": "上下文用量",
-    "main.panel.context_level_help": "对话用掉的上下文越多，任务图标里的圆填得越满。",
+    "main.panel.context_level_help": "对话用掉的上下文越多，任务图标里的圆填得越满。Claude Code 以自动压缩窗口为满。",
     "main.panel.custom": "已自定义",
     "main.panel.details": "旁边的详情",
     "main.panel.details_help": "单独一行时显示配速、重置和预测。",

@@ -67,6 +67,82 @@ final class TaskContextLevelTests: XCTestCase {
         }
     }
 
+    func testClaudeCompactWindowFollowsEnvironmentThenModelThenDefaultSettings() throws {
+        let opus = "claude-opus-5-5"
+        XCTAssertEqual(ClaudeCompactWindow().window(model: opus, limit: 1_000_000), 400_000)
+        XCTAssertEqual(ClaudeCompactWindow().window(model: "claude-sonnet-4-6", limit: 200_000), 200_000)
+        let settings = try XCTUnwrap(ClaudeCompactWindow(["default": 300_000, "models": [opus: 250_000, "claude-sonnet-5": "auto",
+            "claude-haiku-5-5": 99_999, "claude-fable-5": "200k"]]))
+        for spelling in [opus, "claude-opus-5-5-20261101", "claude-opus-5-5[1m]", "us.anthropic.claude-opus-5-5-v1:0",
+                         "anthropic.claude-opus-5-5-20261101-v2", "claude-opus-5-5@20261101"] {
+            XCTAssertEqual(settings.window(model: spelling, limit: 1_000_000), 250_000, spelling)
+        }
+        XCTAssertEqual(settings.window(model: "claude-sonnet-5", limit: 1_000_000), 400_000, "A model on auto ignores the default")
+        XCTAssertEqual(settings.window(model: "claude-haiku-5-5", limit: 1_000_000), 300_000, "Invalid sizes are ignored")
+        XCTAssertEqual(settings.window(model: "claude-sonnet-4-6", limit: 200_000), 200_000, "Never above the model window")
+        var env = settings; env.env = 350_000
+        XCTAssertEqual(env.window(model: opus, limit: 1_000_000), 350_000)
+        XCTAssertNil(try XCTUnwrap(ClaudeCompactWindow(["off": true, "env": 350_000])).window(model: opus, limit: 1_000_000))
+        XCTAssertNil(ClaudeCompactWindow("off"))
+        XCTAssertEqual(ClaudeCompactWindow(["env": true, "default": 50_000, "no1m": true, "pct": true]),
+                       ClaudeCompactWindow(off: false, no1M: true, lowered: true))
+    }
+
+    func testClaudeRingFillsTowardTheAutoCompactWindow() throws {
+        var state = ClaudeActivityState()
+        let opus = "claude-opus-5-5"
+        func window(_ descriptor: [String: Any], _ seconds: Int) {
+            let row: [String: Any] = ["kind": "metadata", "origin": "hook", "sessionId": session, "promptId": "turn",
+                "compactWindow": descriptor, "at": epoch.addingTimeInterval(Double(seconds)).timeIntervalSince1970]
+            state.consume(ClaudeActivityRecord.encode(row)!, now: epoch.addingTimeInterval(1_000))
+        }
+        func transcript(_ raw: [String: Any], _ seconds: Int) {
+            var row = raw
+            row["timestamp"] = ISO8601DateFormatter().string(from: epoch.addingTimeInterval(Double(seconds)))
+            row["sessionId"] = session
+            for data in ClaudeActivityRecord.transcript(ClaudeActivityRecord.encode(row)!, sessionID: session) {
+                state.consume(data, now: epoch.addingTimeInterval(1_000))
+            }
+        }
+        func usage(_ used: Int, _ seconds: Int, model: String = opus) {
+            transcript(["type": "assistant", "message": ["role": "assistant", "model": model,
+                "usage": ["input_tokens": used, "output_tokens": 0]]], seconds)
+        }
+        func compacted(_ before: Int, _ seconds: Int, trigger: String = "auto", precomputed: Bool = false) {
+            var counts: [String: Any] = ["trigger": trigger, "preTokens": before, "postTokens": 20_000]
+            if precomputed { counts["precomputed"] = true }
+            transcript(["type": "system", "subtype": "compact_boundary", "compactMetadata": counts], seconds)
+        }
+        func capacity() -> Int? { state.activities.first?.contextLevel?.capacityTokens }
+
+        usage(200_000, 1)
+        XCTAssertEqual(state.activities.first?.contextLevel?.fraction, 0.5)
+        window(["models": [opus: 250_000]], 2)
+        XCTAssertEqual(state.activities.first?.contextLevel?.fraction, 0.8, "A setting read later applies to the shown reading")
+        window(["off": true], 3)
+        XCTAssertEqual(capacity(), 1_000_000, "Without auto-compaction the model window is the limit")
+        window(["no1m": true], 4)
+        XCTAssertEqual(capacity(), 200_000)
+        window([:], 5)
+        compacted(367_000, 6)
+        XCTAssertEqual(capacity(), 400_000, "Compacting near 400K confirms the auto window")
+        usage(450_000, 7)
+        XCTAssertEqual(capacity(), 1_000_000, "Grown past the window without compacting there")
+        compacted(480_000, 8)
+        XCTAssertEqual(capacity(), 500_000, "A live auto-compaction shows the window Claude really uses")
+        compacted(250_000, 9, precomputed: true)
+        compacted(150_000, 10, trigger: "manual")
+        XCTAssertEqual(capacity(), 500_000, "Precomputed and manual compactions say nothing about the window")
+        usage(30_000, 11, model: "claude-sonnet-5")
+        XCTAssertEqual(capacity(), 400_000, "A learned window belongs to its model")
+        window(["pct": true], 12)
+        compacted(200_000, 13)
+        XCTAssertEqual(capacity(), 400_000, "A lowered trigger is not a smaller window")
+        window(["env": 300_000], 14)
+        compacted(267_000, 15)
+        XCTAssertEqual(capacity(), 300_000)
+    }
+
     func testClaudeMergesTranscriptAndHooksWithoutChangingLifecycle() throws {
         var state = ClaudeActivityState()
         func hook(_ kind: String, _ seconds: Int, turn: String = "turn", model: String? = nil) {
@@ -93,7 +169,7 @@ final class TaskContextLevelTests: XCTestCase {
         usage("claude-sonnet-4-6", 100, at: 2)
         let first = try XCTUnwrap(state.activities.first?.contextLevel)
         XCTAssertEqual(first.usedTokens, 164)
-        XCTAssertEqual(first.capacityTokens, 1_000_000)
+        XCTAssertEqual(first.capacityTokens, 400_000, "A 1M session fills toward Claude's auto-compact window")
         usage("<synthetic>", 500, at: 3)
         usage("claude-sonnet-5", 900, side: true, at: 4)
         XCTAssertEqual(state.activities.first?.contextLevel, first)
@@ -127,7 +203,7 @@ final class TaskContextLevelTests: XCTestCase {
         hook("metadata", 21, model: "sonnet")
         usage("claude-sonnet-4-6", 200_001, at: 22)
         usage("claude-sonnet-4-6", 42, at: 23)
-        XCTAssertEqual(state.activities.first?.contextLevel?.capacityTokens, 1_000_000)
+        XCTAssertEqual(state.activities.first?.contextLevel?.capacityTokens, 400_000, "Past 200K the session is a 1M one")
     }
 
     func testClaudeManualCompactBetweenTurnsShowsOnTheEndedTask() throws {

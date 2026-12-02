@@ -127,9 +127,14 @@ enum ClaudeActivityRecord {
             if kind == "system", fields["subtype"]?.matchesStringLiteral("compact_boundary") == true {
                 var boundary = base
                 boundary["kind"] = "compactBoundary"
-                let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens"])
+                let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens", "trigger", "precomputed"])
                 if let used = counts?["postTokens"]?.integer(), used >= 0 { boundary["contextUsed"] = used }
                 if let used = counts?["preTokens"]?.integer(), used >= 0 { boundary["preTokens"] = used }
+                // A precomputed summary is installed later, so only a live auto
+                // compaction's count shows where Claude compacts.
+                if counts?["trigger"]?.matchesStringLiteral("auto") == true, counts?["precomputed"]?.boolean() != true {
+                    boundary["autoCompact"] = true
+                }
                 result.append(boundary)
             }
         }
@@ -584,7 +589,8 @@ struct ClaudeActivityState: Sendable {
                 value.context.boundary = max(date, value.context.boundary ?? .distantPast)
                 if let used = TaskContextLevel.count(record["contextUsed"]) {
                     value.context.measureClaude(used: used, model: value.modelName, afterCompaction: true,
-                        preTokens: TaskContextLevel.count(record["preTokens"]), at: date)
+                        preTokens: TaskContextLevel.count(record["preTokens"]),
+                        autoCompact: record["autoCompact"] as? Bool == true, at: date)
                 }
             } else {
                 guard origin == "hook", sessions[key] != nil else { return }
@@ -603,6 +609,9 @@ struct ClaudeActivityState: Sendable {
         if kind == "metadata" {
             if origin == "hook", let model = ModelDisplay.sanitizedModel(record["model"]) {
                 value.context.setClaudeModel(model, at: date)
+            }
+            if origin == "hook", record["parentId"] == nil, let window = ClaudeCompactWindow(record["compactWindow"]) {
+                value.context.setCompactWindow(window, at: date)
             }
             if origin == "transcript", let used = TaskContextLevel.count(record["contextUsed"]) {
                 value.context.measureClaude(used: used, model: record["model"] as? String, at: date)

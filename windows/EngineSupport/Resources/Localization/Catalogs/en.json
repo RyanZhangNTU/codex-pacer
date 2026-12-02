@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "9cfb765e47c5363d474a87f5d38cbf6e983fcabd6ef16f7d0c8029467ddf3277",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "2f8d135347eabf480a2b9de78b8531aaa87449d064e63c0e7a13db0c696fc6d0",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -1143,7 +1143,7 @@
     "main.panel.codex_resets": "Banked resets",
     "main.panel.codex_resets_help": "Shows the available banked resets and a countdown to the next expiry under the Codex quota.",
     "main.panel.context_level": "Context usage",
-    "main.panel.context_level_help": "The more of its context a conversation uses, the fuller the circle in its task icon.",
+    "main.panel.context_level_help": "The more of its context a conversation uses, the fuller the circle in its task icon. For Claude Code, a full circle is its auto-compact window.",
     "main.panel.custom": "Customized",
     "main.panel.details": "Details beside",
     "main.panel.details_help": "Pace, reset and forecast beside a service with its own row.",

@@ -1229,7 +1229,7 @@
 "main.panel.page_size" = "Tasks per page";
 "main.panel.page_size_help" = "More tasks turn pages.";
 "main.panel.context_level" = "Context usage";
-"main.panel.context_level_help" = "The more of its context a conversation uses, the fuller the circle in its task icon.";
+"main.panel.context_level_help" = "The more of its context a conversation uses, the fuller the circle in its task icon. For Claude Code, a full circle is its auto-compact window.";
 "main.panel.row_style" = "Rows";
 "main.panel.row_two" = "Two lines";
 "main.panel.row_one" = "One line";
