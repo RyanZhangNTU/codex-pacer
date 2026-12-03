@@ -42,7 +42,7 @@ internal sealed class SyntheticScene : FrameworkElement
             ShowActivated = false, ShowInTaskbar = false, Topmost = true, Content = canvas, Background = Brushes.White };
         WindowRendering.Prepare(window);
         int clicks = 0;
-        window.PreviewMouseDown += (_, _) => File.WriteAllText(Path.Combine(output, "clicks.json"), JsonSerializer.Serialize(new { count = ++clicks }));
+        window.PreviewMouseDown += (_, _) => Publish(Path.Combine(output, "clicks.json"), JsonSerializer.Serialize(new { count = ++clicks }));
         window.SourceInitialized += (_, _) =>
         {
             var hwnd = new WindowInteropHelper(window).Handle;
@@ -54,9 +54,18 @@ internal sealed class SyntheticScene : FrameworkElement
                 return IntPtr.Zero;
             });
         };
-        window.ContentRendered += (_, _) => File.WriteAllText(Path.Combine(output, "scene.json"), JsonSerializer.Serialize(new { pid = Environment.ProcessId, hwnd = new WindowInteropHelper(window).Handle.ToInt64() }));
+        window.ContentRendered += (_, _) => Publish(Path.Combine(output, "scene.json"), JsonSerializer.Serialize(new { pid = Environment.ProcessId, hwnd = new WindowInteropHelper(window).Handle.ToInt64() }));
         window.Closed += (_, _) => Application.Current.Shutdown();
         PresentationTestDisplay.ShowAtTopCenter(window);
+    }
+
+    // The test process polls these files from another process. A rename in the same
+    // folder is atomic, so a reader never opens one mid-write or reads half of it.
+    private static void Publish(string path, string text)
+    {
+        string temporary = path + ".tmp";
+        File.WriteAllText(temporary, text);
+        File.Move(temporary, path, overwrite: true);
     }
 }
 

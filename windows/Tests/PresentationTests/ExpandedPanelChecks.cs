@@ -83,7 +83,7 @@ internal static class ExpandedPanelChecks
 
             // Moving Codex above the tasks splits it from the other quotas and hands it the buttons.
             int before = configurations;
-            window.SelectPanelBlock("codex"); await Pump();
+            await SelectBlock(window, "codex");
             // The keyboard moves a block in the outline, as dragging does.
             var codex = Find<Button>(window, "panel.editor.codex");
             codex.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(codex), Environment.TickCount,
@@ -106,7 +106,7 @@ internal static class ExpandedPanelChecks
             Check(Descendants(island).OfType<SingleQuotaView>().Any(), "A service with a row to itself shows its details beside the ring");
 
             // The task list: five rows of one line.
-            window.SelectPanelBlock("tasks"); await Pump();
+            await SelectBlock(window, "tasks");
             Select(Find<RadioButton>(window, "panel.option.pageSize.5"));
             await Until(() => engine.LatestSnapshot?.Presentation?.PageSize == 5);
             // The page keeps its choices disabled until the previous one has saved.
@@ -123,7 +123,7 @@ internal static class ExpandedPanelChecks
                 "One line keeps only the speed and turn time to choose");
 
             // Unchecked buttons leave the header for the More menu.
-            window.SelectPanelBlock("actions"); await Pump();
+            await SelectBlock(window, "actions");
             var pinSwitch = Find<CheckBox>(window, "panel.option.action.pin");
             await Until(() => pinSwitch.IsEnabled);
             Toggle(pinSwitch);
@@ -160,7 +160,7 @@ internal static class ExpandedPanelChecks
             await Until(() => recenter.Visibility == Visibility.Visible && !recenter.IsEnabled);
 
             // Removing DeepSeek's balance hides it; the automatic layout returns everything.
-            window.SelectPanelBlock("deepseek"); await Pump();
+            await SelectBlock(window, "deepseek");
             Invoke(Find<Button>(window, "panel.inspector.toggle"));
             // With one row each, DeepSeek alone draws its full dial view.
             await Until(() => !Descendants(island).OfType<DeepSeekQuotaCell>().Any() && !Descendants(island).OfType<DeepSeekSoloView>().Any()
@@ -204,6 +204,15 @@ internal static class ExpandedPanelChecks
     private static void Toggle(CheckBox value) => ((IToggleProvider)new CheckBoxAutomationPeer(value).GetPattern(PatternInterface.Toggle)).Toggle();
     private static void Invoke(Button value) => ((IInvokeProvider)new ButtonAutomationPeer(value).GetPattern(PatternInterface.Invoke)).Invoke();
     private static async Task Pump() => await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+    /// Selects a block as its tile does. The inspector follows only once the page's projection is read back from
+    /// the engine, which a pump does not wait for; until then it holds the last block, and a click on its hidden
+    /// Remove would be dropped.
+    private static async Task SelectBlock(SettingsWindow window, string id)
+    {
+        window.SelectPanelBlock(id); await Pump();
+        await Until(() => Find<TextBlock>(window, "panel.inspector.title").Text == AutomationProperties.GetName(Find<Button>(window, "panel.block." + id)),
+            "The inspector must show the selected block");
+    }
     private static async Task Until(Func<bool> condition, string message = "The expanded panel action must finish")
     {
         var watch = Stopwatch.StartNew();

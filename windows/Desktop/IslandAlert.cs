@@ -21,6 +21,7 @@ public partial class IslandWindow
     private IReadOnlyList<EngineAlertGroup> alertSummary = [];
     private TaskAlertView? alertView;
     private readonly DispatcherTimer alertDeadline = new();
+    internal Action<DispatcherTimer>? AlertDeadlineStarting { get; init; }
     private AnimationLease? oldAlertFade, newAlertFade;
     private bool alertInside, alertLanded;
     private string? scrollToAlertTask;
@@ -175,7 +176,9 @@ public partial class IslandWindow
     {
         alertDeadline.Stop();
         if (!alertInside && demo && HoldsDemoAlert) return;
-        alertDeadline.Interval = TimeSpan.FromSeconds(seconds); alertDeadline.Start();
+        alertDeadline.Interval = TimeSpan.FromSeconds(seconds);
+        AlertDeadlineStarting?.Invoke(alertDeadline);
+        alertDeadline.Start();
     }
     private void AlertDeadlineElapsed(object? sender, EventArgs args)
     {

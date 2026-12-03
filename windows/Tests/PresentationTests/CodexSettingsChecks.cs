@@ -87,8 +87,9 @@ internal static class CodexSettingsChecks
             window.CapturePreview(Path.Combine(output, "context-switch-" + name + ".png"));
             await PresentationWait.CommandSnapshotAsync(engine, "demoStage", new { demoStage = 4 });
             Toggle(context);
-            await Until(() => context.IsEnabled && session.Current.ExpandedPanelOptions?.Contains("\"showContextLevel\":false", StringComparison.Ordinal) == true
-                && engine.LatestSnapshot?.ExpandedPanel?.Options.ShowContextLevel == false, "Disabling the switch persists false and reaches Core");
+            // The switch shows Core's projection of the saved choice, which can land after the save; toggling sooner turns a stale "on" off again.
+            await Until(() => context.IsEnabled && context.IsChecked == false && session.Current.ExpandedPanelOptions?.Contains("\"showContextLevel\":false", StringComparison.Ordinal) == true
+                && engine.LatestSnapshot?.ExpandedPanel?.Options.ShowContextLevel == false, "Disabling the switch persists false, reaches Core and shows off");
             Check(engine.LatestSnapshot?.Presentation?.Rows.Any(row => row.CompactingSince != null && row.ContextLevel == null
                 && row.Status == ui.Text("activity.compacting_context")) == true, "Hiding context keeps the compacting status");
             Toggle(context);

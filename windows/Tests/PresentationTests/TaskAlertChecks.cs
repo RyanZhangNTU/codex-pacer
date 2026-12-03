@@ -94,6 +94,7 @@ internal static class TaskAlertChecks
         using var appearance = new AppearanceFixture();
         using var presence = new DisplayPresence(observe: false);
         var clock = Stopwatch.StartNew(); double advance = 0;
+        var deadlines = new AlertClock();
         var bounds = SceneFrame(scene);
         var sceneScreen = bounds with { Y = bounds.Y + 50, Height = bounds.Height - 100 };
         var display = PresentationTestDisplay.Current;
@@ -101,7 +102,8 @@ internal static class TaskAlertChecks
         string? opened = null;
         var island = new IslandWindow(engine, true, chinese, appearanceSource: appearance, presence: presence, screenGeometry: () => (screen, work),
             presentationClock: () => clock.Elapsed.TotalSeconds + advance, openConversation: (plan, row) =>
-            { opened = row.Id; return Task.FromResult(plan.Context == "link-" + row.Id); }) { AllowClose = true, HoldsDemoAlert = chinese && light };
+            { opened = row.Id; return Task.FromResult(plan.Context == "link-" + row.Id); })
+            { AllowClose = true, HoldsDemoAlert = chinese && light, AlertDeadlineStarting = deadlines.Arm };
         var shell = island.Shell; var ui = UiText.For(chinese);
         if (display != null) shell.IsHitTestVisible = false; // Hover and click are routed explicitly below.
         var prefs = new DesktopPreferences { DisplayMode = "notch", IslandAppearance = light ? "liquidGlassLight" : "graphite",
@@ -116,10 +118,12 @@ internal static class TaskAlertChecks
             return basis with { Id = Guid.NewGuid().ToString("N"), Alert = data };
         }
         MotionFrame frame = default;
-        long landedAt = 0;
+        TimeSpan? delayOnLanding = null;
+        bool armedBeforeLanding = false;
         island.FrameApplied += value =>
         {
-            if (value.Alert.DidLand && !frame.Alert.DidLand) landedAt = Stopwatch.GetTimestamp();
+            if (value.Alert.HasAlert && !value.Alert.DidLand && deadlines.Remaining.HasValue) armedBeforeLanding = true;
+            if (value.Alert.DidLand && !frame.Alert.DidLand) delayOnLanding = deadlines.Remaining;
             frame = value;
         };
         string prefix = ui.Language + "-" + prefs.IslandAppearance + "-";
@@ -230,7 +234,7 @@ internal static class TaskAlertChecks
                     }
                     if (island.HoldsDemoAlert && sample == "completed")
                     {
-                        await Task.Delay(5200);
+                        await deadlines.Advance(5200);
                         Check(island.ShowingAlert, "Demo hold keeps the landed alert up for capture");
                     }
                     if (waiting)
@@ -276,13 +280,21 @@ internal static class TaskAlertChecks
             await Reset(); Snapshot([Row], []); await island.WaitForPresentationAsync();
             var home = island.LogicalTarget;
             target = IslandPlacementGeometry.Clamp(work, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
-            Snapshot([Row], [Notice("completed")]);
+            clock.Stop(); Snapshot([Row], [Notice("completed")]);
+            advance += .32;
+            await PresentationWait.UntilAsync(() => frame.Alert.HasAlert && !frame.Alert.DidLand, "The alert must enter before it lands");
+            await deadlines.Advance(5000);
+            Check(island.ShowingAlert && deadlines.Remaining == null, "The entrance does not start the landed deadline");
+            // Let one landed alert expire on the unmodified WPF interval.
+            deadlines.UseWallClock = true;
+            clock.Start();
             await island.WaitForPresentationAsync();
             Check(Near(island.LogicalTarget, target), "The floating alert grows around its bar");
 
-            // Time the initial deadline from the first landed frame, including the tail of the icon animation.
+            Check(!armedBeforeLanding && delayOnLanding == TimeSpan.FromSeconds(5), "The five-second deadline starts at the first landed frame");
             await PresentationWait.UntilAsync(() => !island.ShowingAlert, "A landed alert must expire without more snapshots");
-            Check(Stopwatch.GetElapsedTime(landedAt).TotalSeconds >= 4.95, "The five-second deadline starts at the first landed frame");
+            Check(Stopwatch.GetElapsedTime(deadlines.StartedAt).TotalSeconds >= 4.95, "The landed alert stays up for five seconds");
+            deadlines.UseWallClock = false;
             await island.WaitForPresentationAsync();
             Snapshot([Row], [Notice("completed")]); await island.WaitForPresentationAsync();
 
@@ -303,15 +315,16 @@ internal static class TaskAlertChecks
             await island.WaitForPresentationAsync();
             Check(shell.ActualHeight == 86 && !Descendants<Border>(activeView).Any(b => b.Name == "AlertSummary"),
                 "Clearing the groups restores the short frame");
+            await deadlines.Advance(2000);
             Snapshot([Row, other], [Notice("completed")]);
-            var elapsed = Stopwatch.StartNew();
-            await Task.Delay(4000);
+            await deadlines.Advance(4000);
             Check(island.ShowingAlert, "A landed replacement gets a fresh five seconds");
             Snapshot([Row, other], [Notice("completed")]);
             Check(View().Alert.TaskId == Row.Id, "The last arrival supplies the conversation");
-            elapsed.Restart();
-            await PresentationWait.UntilAsync(() => !island.ShowingAlert, "The five-second deadline must dismiss");
-            Check(elapsed.Elapsed.TotalSeconds >= 4.95, "A replacement keeps five seconds after landing");
+            await deadlines.Advance(4999);
+            Check(island.ShowingAlert, "A replacement keeps five seconds after landing");
+            await deadlines.Advance(1);
+            Check(!island.ShowingAlert, "The replacement's five-second deadline must dismiss");
             await island.WaitForPresentationAsync();
             Check(island.LogicalTarget == home, "Retraction returns to the saved free placement");
 
@@ -328,21 +341,23 @@ internal static class TaskAlertChecks
             home = island.LogicalTarget;
             target = IslandPlacementGeometry.Clamp(work, new(home.X + (home.Width - 580) / 2, home.Y + (home.Height - 86) / 2, 580, 86));
             Snapshot(rows, [Notice("completed", "7")]); await island.WaitForPresentationAsync();
-            Hover(true); await Task.Delay(150); Hover(false); elapsed.Restart();
-            await PresentationWait.UntilAsync(() => !island.ShowingAlert, "Leaving cancels the dwell");
-            Check(!island.IsExpandedForAutomation && elapsed.Elapsed.TotalSeconds >= 1.45, "Leaving arms the shorter dismissal");
+            Hover(true); Hover(false);
+            await deadlines.Advance(1499);
+            Check(island.ShowingAlert && !island.IsExpandedForAutomation, "Leaving cancels the dwell");
+            await deadlines.Advance(1);
+            Check(!island.ShowingAlert && !island.IsExpandedForAutomation, "Leaving arms the shorter dismissal");
             await island.WaitForPresentationAsync();
             Snapshot(rows, [Notice("completed", "7")]); await island.WaitForPresentationAsync();
             // Enter just before the landed deadline. The dwell crosses it while the pointer stays inside.
             var dwellPoint = shell.PointToScreen(new Point(shell.ActualWidth / 2, 2));
-            var untilEntry = TimeSpan.FromSeconds(4.75) - Stopwatch.GetElapsedTime(landedAt);
-            if (untilEntry > TimeSpan.Zero) await Task.Delay(untilEntry);
-            elapsed.Restart();
+            await deadlines.Advance(4750);
             if (!PresentationInput.Background)
                 System.Windows.Forms.Cursor.Position = new((int)Math.Round(dwellPoint.X), (int)Math.Round(dwellPoint.Y));
             Hover(true);
-            await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "Dwell opens the panel");
-            Check(elapsed.Elapsed.TotalSeconds >= .38, "Hover waits for the 400 ms dwell");
+            await deadlines.Advance(399);
+            Check(island.ShowingAlert && !island.IsExpandedForAutomation, "Hover crosses the landed deadline and waits for the 400 ms dwell");
+            await deadlines.Advance(1);
+            Check(island.IsExpandedForAutomation, "Dwell opens the panel");
             await island.WaitForPresentationAsync();
             Check(island.PageNumber.Text.StartsWith("3 /", StringComparison.Ordinal) && island.LogicalTarget == ordinaryPanel,
                 "Dwell opens the task's page at the same frame as an ordinary Free Move expansion");
@@ -459,6 +474,37 @@ internal static class TaskAlertChecks
             Snapshot(rows, [Notice("completed", "2")]); Check(!island.ShowingAlert, "Stopped presentation stays quiet");
         }
         finally { island.Close(); }
+    }
+
+    // Keep the window's dispatcher timer armed, then deliver its real Tick when the test reaches its deadline.
+    private sealed class AlertClock
+    {
+        private DispatcherTimer? timer;
+        private TimeSpan now, due;
+        internal TimeSpan? Remaining => timer?.IsEnabled == true ? due - now : null;
+        internal bool UseWallClock { get; set; }
+        internal long StartedAt { get; private set; }
+        internal void Arm(DispatcherTimer deadline)
+        {
+            timer = deadline;
+            due = now + deadline.Interval;
+            if (UseWallClock) StartedAt = Stopwatch.GetTimestamp();
+            else deadline.Interval = TimeSpan.FromDays(1);
+        }
+        internal async Task Advance(int milliseconds)
+        {
+            now += TimeSpan.FromMilliseconds(milliseconds);
+            if (timer is not { IsEnabled: true } deadline || now < due) return;
+            var tick = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void Ticked(object? sender, EventArgs args) => tick.TrySetResult();
+            deadline.Tick += Ticked;
+            try
+            {
+                deadline.Interval = TimeSpan.Zero;
+                await tick.Task.WaitAsync(PresentationWait.Limit);
+            }
+            finally { deadline.Tick -= Ticked; }
+        }
     }
 
     private static string Drawn(TextBlock label) => label.Inlines.Count == 0 ? label.Text : string.Concat(label.Inlines.OfType<Run>().Select(run => run.Text));
