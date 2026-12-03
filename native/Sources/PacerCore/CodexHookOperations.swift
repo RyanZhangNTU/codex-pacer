@@ -289,6 +289,9 @@ struct CodexHookOperations: Sendable {
     private func repairPlugin(_ client: (any CodexHookRPC)?, support: Bool?, update: Bool) async throws {
         try Task.checkCancellation()
         try validateOwnedPaths()
+        stage.enter(.localVerify)
+        try await platform.prepareForRepair(home: home)
+        try Task.checkCancellation()
         let written = try CodexHookSetup.writePlugin(home: home, launcher: platform.launcher, storage: platform.storage,
                                                      supportsCompaction: support, update: update)
         var local = observe().local

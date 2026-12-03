@@ -33,13 +33,15 @@ public struct CodexHookHostFacts: Sendable {
     public let launcherUsable: Bool
     public let runtimeAvailable: Bool
     public let programSHA256: String?
+    public let programCurrent: Bool
     public let policySnapshot: Data
 
-    public init(launcherSHA256: String?, launcherUsable: Bool, runtimeAvailable: Bool, programSHA256: String?, policySnapshot: Data) {
+    public init(launcherSHA256: String?, launcherUsable: Bool, runtimeAvailable: Bool, programSHA256: String?, policySnapshot: Data, programCurrent: Bool = true) {
         self.launcherSHA256 = launcherSHA256
         self.launcherUsable = launcherUsable
         self.runtimeAvailable = runtimeAvailable
         self.programSHA256 = programSHA256
+        self.programCurrent = programCurrent
         self.policySnapshot = policySnapshot
     }
 }
@@ -165,7 +167,7 @@ public struct CodexHookLocalInspector: Sendable {
             guard host.launcherUsable, let launcher = host.launcherSHA256?.lowercased() else { throw CodexHookRepairReason.missingLauncher }
             guard let executable else { throw CodexHookUncertainty.unreadableInput }
             guard host.runtimeAvailable else { throw CodexHookRepairReason.missingRuntime }
-            guard let program = host.programSHA256?.lowercased() else { throw CodexHookRepairReason.missingProgram }
+            guard host.programCurrent, let program = host.programSHA256?.lowercased() else { throw CodexHookRepairReason.missingProgram }
             let config = try configResult.get()
             guard CodexHookFingerprint.isDigest(launcher), CodexHookFingerprint.isDigest(program),
                   !executable.normalizedPath.isEmpty else { throw CodexHookUncertainty.unsupportedInput }
@@ -200,7 +202,8 @@ public struct CodexHookLocalInspector: Sendable {
             }
         }
         fields += [cacheState.rawValue, configDigest, String(config?.hasPlugin == true), String(config?.hasMarketplace == true),
-                   executable?.changeTicks.map { String($0) } ?? "-", host.map { String($0.launcherUsable) } ?? "-"]
+                   executable?.changeTicks.map { String($0) } ?? "-", host.map { String($0.launcherUsable) } ?? "-",
+                   host.map { String($0.programCurrent) } ?? "-"]
         return .init(key: CompletionDismissalStore.digest(fields), stored: stored, check: check, candidate: candidate, installed: installed,
                      config: config, ownsMarket: ownsMarket, cache: cacheState)
     }

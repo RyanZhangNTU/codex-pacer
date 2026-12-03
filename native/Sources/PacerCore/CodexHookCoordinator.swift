@@ -20,6 +20,7 @@ public actor CodexHookCoordinator {
     private let platform: any CodexHookPlatform
     private let clock: Clock
     private let sleeper: Sleeper
+    private let removalDeadline: TimeInterval?
     private let factory: CodexHookClientFactory
     private var binding: Binding?
     private var cleanup: [Binding] = []
@@ -41,8 +42,19 @@ public actor CodexHookCoordinator {
                   factory: { platform.makeClient(home: $0, executable: $1, timeout: CodexClient.setupReplyTimeout) })
     }
 
+    /// Installer cleanup shares its remaining process budget across all RPCs.
+    package init(removingWith platform: any CodexHookPlatform, deadline: TimeInterval) {
+        self.init(platform: platform, clock: { ProcessInfo.processInfo.systemUptime },
+                  sleeper: { try await Task.sleep(for: .seconds($0)) }, removalDeadline: deadline,
+                  factory: { home, cli in
+                      let remaining = deadline - ProcessInfo.processInfo.systemUptime
+                      return platform.makeClient(home: home, executable: cli, timeout: max(0.01, min(remaining, CodexClient.setupReplyTimeout)))
+                  })
+    }
+
     init(platform: any CodexHookPlatform, clock: @escaping Clock, sleeper: @escaping Sleeper,
-         factory: @escaping CodexHookClientFactory) {
+         removalDeadline: TimeInterval? = nil, factory: @escaping CodexHookClientFactory) {
+        self.removalDeadline = removalDeadline
         self.platform = platform
         self.clock = clock
         self.sleeper = sleeper
@@ -50,7 +62,7 @@ public actor CodexHookCoordinator {
     }
 
     public func reconcile(target: CodexHookTarget, trigger: CodexHookTrigger) async -> CodexHookUpdate? {
-        guard !stopped else { return nil }
+        guard !stopped, !Task.isCancelled else { return nil }
         let old = binding
         let selected = platform.executable(for: target)
         let sameHome = old.map { platform.paths.matches($0.target.home.path, target.home) } == true
@@ -65,7 +77,7 @@ public actor CodexHookCoordinator {
         case .startup, .wake, .codexLaunched, .trustFileChanged: joinsFlight = flightKey == observed.key
         case .targetChanged, .retry, .update: joinsFlight = false
         }
-        if old?.target == target, joinsFlight, let flight {
+        if old?.target == target, joinsFlight, let flight, !flight.isCancelled {
             let ticket = revision
             let result = await flight.value
             return ticket == revision ? result : nil
@@ -109,12 +121,19 @@ public actor CodexHookCoordinator {
 
     public func shutdown() async {
         stopped = true
+        await cancelPending()
+    }
+
+    /// Sleep cancels the writer but retains its binding, cleanup obligations and last confirmed status.
+    public func cancelPending() async {
         diagnostics.removeAll()
         revision += 1
+        let ticket = revision
         let previous = flight
         previous?.cancel()
-        _ = await previous?.value
         flightKey = nil
+        _ = await previous?.value
+        guard revision == ticket else { return }
         flight = nil
     }
 
@@ -133,7 +152,7 @@ public actor CodexHookCoordinator {
 
     private func reconcile(_ binding: Binding, initial: CodexHookObservation, trigger: CodexHookTrigger,
                            ticket: UInt64) async -> CodexHookUpdate? {
-        let deadline = clock() + 120
+        let deadline = removalDeadline ?? (clock() + 120)
         let work = operations(binding)
         var observation = initial
         while let old = cleanup.first {
@@ -231,7 +250,7 @@ public actor CodexHookCoordinator {
     private func round(_ work: CodexHookOperations, initial: CodexHookObservation, remove: Bool, trigger: CodexHookTrigger,
                        deadline: TimeInterval, ticket: UInt64) async -> CodexHookAttempt {
         var snapshot = initial
-        let attempts = trigger == .trustFileChanged && !remove ? 1 : 3
+        let attempts = removalDeadline != nil || (trigger == .trustFileChanged && !remove) ? 1 : 3
         for number in 1...attempts {
             let remaining = deadline - clock()
             guard current(ticket) else { return .init(outcome: .cancelled) }

@@ -50,7 +50,7 @@ extension DeepSeekAPIKeyStore {
     @discardableResult public static func remove() -> Bool { WindowsCredentialStore().removeChecked() }
 }
 
-public struct WindowsFileSystem: PlatformFileSystem {
+public struct WindowsFileSystem: CodexHookInspectionFiles {
     public init() {}
     public func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
         guard url.isFileURL else { return nil }
@@ -65,29 +65,88 @@ public struct WindowsFileSystem: PlatformFileSystem {
         try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])
     }
     public func entries(in directory: URL, maximum: Int) throws -> [URL] {
+        var files: [URL] = []
+        var visited = 0
+        try enumerate(directory) { name, attributes in
+            guard visited < maximum else { throw CocoaError(.fileReadTooLarge) }
+            visited += 1
+            if attributes & DWORD(FILE_ATTRIBUTE_HIDDEN) == 0, !name.hasPrefix(".") {
+                files.append(directory.appendingPathComponent(name, isDirectory: attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0))
+            }
+            return true
+        }
+        return files
+    }
+
+    public func namesIncludingHidden(in directory: URL, limit: Int) throws -> Set<String> {
+        var names = Set<String>()
+        guard let attributes = try Self.attributes(directory) else { throw CocoaError(.fileReadNoSuchFile) }
+        guard attributes & DWORD(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == DWORD(FILE_ATTRIBUTE_DIRECTORY) else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        if limit > 0 {
+            try enumerate(directory) { name, _ in
+                names.insert(name)
+                return names.count < limit
+            }
+        }
+        return names
+    }
+
+    static func attributes(_ url: URL) throws -> DWORD? {
+        let attributes = GetFileAttributesW(WindowsFiles.wide(url))
+        if attributes != INVALID_FILE_ATTRIBUTES { return attributes }
+        let error = GetLastError()
+        if error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND { return nil }
+        throw CocoaError(.fileReadUnknown)
+    }
+
+    private func enumerate(_ directory: URL, visit: (String, DWORD) throws -> Bool) throws {
         var entry = WIN32_FIND_DATAW()
         let pattern = directory.appendingPathComponent("*", isDirectory: false)
         let search = FindFirstFileW(WindowsFiles.wide(pattern), &entry)
         guard search != INVALID_HANDLE_VALUE else {
-            if GetLastError() == ERROR_FILE_NOT_FOUND { return [] }
+            let error = GetLastError()
+            if error == ERROR_FILE_NOT_FOUND { return } // Empty directory.
+            if error == ERROR_PATH_NOT_FOUND { throw CocoaError(.fileReadNoSuchFile) }
             throw CocoaError(.fileReadUnknown)
         }
         defer { FindClose(search) }
-        var files: [URL] = []
-        var visited = 0
         repeat {
-            let name = withUnsafeBytes(of: &entry.cFileName) { bytes in
-                String(decoding: bytes.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
+            let name = withUnsafeBytes(of: &entry.cFileName) {
+                String(decoding: $0.bindMemory(to: UInt16.self).prefix { $0 != 0 }, as: UTF16.self)
             }
-            guard name != "." && name != ".." else { continue }
-            guard visited < maximum else { throw CocoaError(.fileReadTooLarge) }
-            visited += 1
-            guard entry.dwFileAttributes & DWORD(FILE_ATTRIBUTE_HIDDEN) == 0, !name.hasPrefix(".") else { continue }
-            files.append(directory.appendingPathComponent(name, isDirectory: entry.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0))
+            if name != ".", name != "..", try !visit(name, entry.dwFileAttributes) { return }
         } while FindNextFileW(search, &entry)
         guard GetLastError() == ERROR_NO_MORE_FILES else { throw CocoaError(.fileReadUnknown) }
-        return files
     }
+
+    public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        let file = CreateFileW(WindowsFiles.wide(url), DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_DELETE),
+            nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS), nil)
+        guard let file, file != INVALID_HANDLE_VALUE else {
+            let error = GetLastError()
+            if error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND { throw CocoaError(.fileReadNoSuchFile) }
+            throw CocoaError(.fileReadUnknown)
+        }
+        defer { CloseHandle(file) }
+        var info = BY_HANDLE_FILE_INFORMATION()
+        guard GetFileType(file) == FILE_TYPE_DISK, GetFileInformationByHandle(file, &info),
+              info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0 else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let size = UInt64(info.nFileSizeHigh) << 32 | UInt64(info.nFileSizeLow)
+        guard maximumBytes >= 0, size <= UInt64(maximumBytes), let count = DWORD(exactly: size) else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        if count == 0 { return Data() }
+        var bytes = Data(count: Int(count)), received: DWORD = 0
+        guard bytes.withUnsafeMutableBytes({ ReadFile(file, $0.baseAddress, count, &received, nil) }), received == count else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        return bytes
+    }
+
     public func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data {
         let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: WindowsFiles.extendedPath(WindowsCodexExecutableDiscovery.path(url))))
         defer { try? handle.close() }

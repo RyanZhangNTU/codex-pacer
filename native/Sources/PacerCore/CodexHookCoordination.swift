@@ -140,6 +140,7 @@ public protocol CodexHookPlatform: Sendable {
     var launcher: any CodexHookLauncher { get }
     var executables: any ExecutablePlatform { get }
     func executable(for target: CodexHookTarget) -> URL?
+    func prepareForRepair(home: URL) async throws
     func hostFacts(home: URL) -> CodexHookHostFacts?
     func makeClient(home: URL, executable: URL, timeout: TimeInterval) -> CodexClient
     func trustFileStamp(home: URL) -> CodexHookTrustFileStamp?
@@ -147,6 +148,8 @@ public protocol CodexHookPlatform: Sendable {
 }
 
 public extension CodexHookPlatform {
+    func prepareForRepair(home: URL) async throws {}
+
     func trustFileStamp(home: URL) -> CodexHookTrustFileStamp? {
         files.metadata(CodexHookTrustWatch.trustFile(home: home)).map { .init(modified: $0.modified, size: $0.size) }
     }

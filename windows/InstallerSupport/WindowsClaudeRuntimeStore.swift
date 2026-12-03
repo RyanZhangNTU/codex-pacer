@@ -7,6 +7,8 @@ import WinSDK
 public struct WindowsPythonPin: Decodable, Sendable {
     public let version: String, architecture: String, url: String, sha256: String, signer: String
     public var identifier: String { version + "-" + sha256.prefix(12) }
+    func reporterIdentifier(sha256: String) -> String { identifier + "-" + sha256.prefix(12) }
+
     public static func load() throws -> Self {
         #if arch(arm64)
         let resource = "python-runtime-lock-arm64"
@@ -145,7 +147,7 @@ public struct WindowsClaudeRuntimeStore {
             // WorkBuddy instead trusts a command by its path and arguments, so its
             // reporter keeps one path and is replaced in place. Python reads the
             // script and closes it before running, so a running reporter allows it.
-            if !stablePath { identifier += "-" + file.sha256.prefix(12) }
+            if !stablePath { identifier = pin.reporterIdentifier(sha256: file.sha256) }
         }
         try createDirectory(root)
         let marker = root.appendingPathComponent(Self.marker)
