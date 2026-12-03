@@ -266,6 +266,7 @@ internal static partial class SettingsPresentationChecks
             window.SelectPanelBlock("tasks");
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"
                 && value is { IsVisible: true, IsEnabled: true, IsChecked: true }), "The tasks inspector shows Context usage enabled");
+            await CheckExpandedPanelTabSwitch(window, session);
             var context = Find<CheckBox>(window, "panel.option.showContextLevel");
             var savedOptions = session.Current.ExpandedPanelOptions;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -303,6 +304,36 @@ internal static partial class SettingsPresentationChecks
         }
         finally { window.AllowClose = true; window.Close(); CultureInfo.CurrentUICulture = previousCulture; }
     }
+
+    private static async Task CheckExpandedPanelTabSwitch(SettingsWindow window, PreferencesSession session)
+    {
+        var page = Find<ScrollViewer>(window, "settings.content");
+        CheckBox[] VisibleOptions() => Descendants(page).OfType<CheckBox>().Where(check => check.IsVisible
+            && AutomationProperties.GetAutomationId(check).StartsWith("panel.option.", StringComparison.Ordinal)).ToArray();
+        window.UpdateLayout();
+        var taskOptions = VisibleOptions().Select(AutomationProperties.GetAutomationId).ToArray();
+        double settledHeight = page.ExtentHeight, firstHeight = 0;
+        await window.NavigateAsync("layout", "collapsedBar");
+
+        // Changed runs after the window rebuilds and before the tab save releases the editor.
+        void CheckFirstLayout(DesktopPreferences _)
+        {
+            window.UpdateLayout();
+            firstHeight = page.ExtentHeight;
+            var options = VisibleOptions();
+            Check(options.Select(AutomationProperties.GetAutomationId).SequenceEqual(taskOptions) && options.All(check => !check.IsEnabled),
+                "The first layout should show only the selected task inspector with its controls disabled");
+            Check(Find<Border>(page, "panel.editor").Child is StackPanel { IsEnabled: false, Children.Count: > 0 }
+                && Find<CheckBox>(page, "panel.option.showContextLevel").IsChecked == true,
+                "The new editor must draw the outline and the saved switch while the tab save is pending");
+        }
+        session.Changed += CheckFirstLayout;
+        try { await window.NavigateAsync("layout", "expandedPanel"); }
+        finally { session.Changed -= CheckFirstLayout; }
+        Check(firstHeight > 0 && Math.Abs(firstHeight - settledHeight) < 1,
+            $"The first Expanded panel layout measured {firstHeight} DIPs, expected {settledHeight}");
+    }
+
     private static T Find<T>(DependencyObject root, string id) where T : FrameworkElement
         => Descendants(root).OfType<T>().Single(value => AutomationProperties.GetAutomationId(value) == id);
     private static void Toggle(CheckBox check) => ((IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)).Toggle();
