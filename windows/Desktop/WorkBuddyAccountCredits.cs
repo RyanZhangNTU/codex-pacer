@@ -149,7 +149,8 @@ internal sealed class WorkBuddyAccountSession : ProviderWebSession, IHarnessAcco
         if (ProfileChanging) throw new OperationCanceledException();
         if (fixture != null || !NativeAccountHttp.Available) return BrowserCredits(cancellation);
         return NativeSession.ReadAsync(Extract, (profile, save, token) => NativeAccountHttp.ReadAsync(definition, profile, save, token),
-            BrowserCredits, reply => reply.State == "ready", result => result.Credits is { } credits ? HarnessAccountReply.FromPage(credits) :
+            BrowserCredits, reply => reply.State == "ready", reply => reply.State == "signIn",
+            result => result.Credits is { } credits ? HarnessAccountReply.FromPage(credits) :
                 new HarnessAccountReply(result.State == "unauthorized" ? "signIn" : "unavailable"), cancellation);
     }
 

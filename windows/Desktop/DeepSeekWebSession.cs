@@ -44,7 +44,8 @@ internal sealed class DeepSeekWebSession : ProviderWebSession, IDeepSeekWebSessi
         if (ProfileChanging) throw new OperationCanceledException();
         if (fixture != null || !NativeAccountHttp.Available) return BrowserBalance(cancellation);
         return NativeSession.ReadAsync(Extract, (profile, save, token) =>
-            NativeAccountHttp.ReadAsync(ProviderWebDefinition.DeepSeek, profile, save, token), BrowserBalance, reply => reply.State == "ok",
+            NativeAccountHttp.ReadAsync(ProviderWebDefinition.DeepSeek, profile, save, token),
+            BrowserBalance, reply => reply.State == "ok", reply => reply.State == "signedOut",
             result => result.Wallet is { } wallet ? DeepSeekWebReply.FromPage(wallet) :
                 new DeepSeekWebReply(result.State switch { "unauthorized" => "signedOut", "offline" => "offline", _ => "invalid" }), cancellation);
     }

@@ -115,8 +115,8 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
 
     internal async Task<T> ReadAsync<T>(Func<CancellationToken, Task<AccountProfileCredential?>> extract,
         Func<AccountProfileCredential, Action, CancellationToken, Task<NativeAccountStep>> request,
-        Func<CancellationToken, Task<T>> browser, Func<T, bool> browserSucceeded, Func<NativeAccountStep, T> project,
-        CancellationToken cancellation)
+        Func<CancellationToken, Task<T>> browser, Func<T, bool> browserSucceeded, Func<T, bool> browserSignedOut,
+        Func<NativeAccountStep, T> project, CancellationToken cancellation)
     {
         int owner = generation;
         using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -124,6 +124,13 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
         {
             read.Token.ThrowIfCancellationRequested();
             if (generation != owner) throw new OperationCanceledException();
+        }
+        async Task<T> ReadInBrowser()
+        {
+            var reply = await browser(read.Token);
+            Check();
+            if (browserSignedOut(reply)) store.Clear();
+            return reply;
         }
         await gate.WaitAsync(read.Token);
         try
@@ -133,7 +140,7 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
             bool probingExpiredFallback = false;
             if (credential is { BrowserOnly: true })
             {
-                if (credential.BrowserUntil > now()) return await browser(read.Token);
+                if (credential.BrowserUntil > now()) return await ReadInBrowser();
                 probingExpiredFallback = true;
                 // Extraction restores an outstanding cookie rotation if the previous
                 // browser read was interrupted. It then replaces the expired record.
@@ -156,7 +163,7 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
                 if (result.State == "browser")
                 {
                     UseBrowser(current.Rotated ? current : new());
-                    return await browser(read.Token);
+                    return await ReadInBrowser();
                 }
                 if (result.State != "unauthorized") return project(result);
                 store.Clear();
