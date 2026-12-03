@@ -79,6 +79,55 @@ final class CodexHookConfigReaderTests: XCTestCase {
         ] { assertUnsupported(document) }
     }
 
+    func testUnrelatedDottedKeysAndValuesKeepTheProjection() throws {
+        let document = """
+        model = "fixture"
+        tools.web_search = true
+        [features]
+        context_management.experimental_mode = "auto"
+        "context_management".limits.max = 3
+        hooks = true
+        plugins = true
+        [mcp_servers.fixture]
+        command = "fixture"
+        env = { FIXTURE_TOKEN_NAME = "x", nested = { list = [1, 2] } }
+        args = ['''
+        multi
+        ''', "two"]
+        [profiles.quiet]
+        features.hooks = false
+        [model_providers.fixture]
+        base_url = "http://localhost:1"
+        [[skills.config]]
+        name = "a"
+        [[skills.config]]
+        name = "b"
+        [plugins]
+        "other@market".enabled = false
+        [plugins."pacer-hooks@codex-pacer-hooks"]
+        enabled = true
+        [marketplaces.codex-pacer-hooks]
+        source_type = "local"
+        source = "/home/u/.codex/pacer/codex-hooks/marketplace"
+        [hooks.state."\(stop)"]
+        trusted_hash = "a"
+        trusted_content_hash = "b"
+        """
+        let config = try parse(document)
+        XCTAssertEqual(config.hooks, true)
+        XCTAssertEqual(config.plugins, true)
+        XCTAssertEqual(config.pluginEnabled, true)
+        XCTAssertEqual(config.sourceType, "local")
+        XCTAssertEqual(config.trust[stop]?.trustedHash, "a")
+        XCTAssertEqual(config.trust[stop]?.trustedContentHash, "b")
+        for reserved in ["hooks", "codex_hooks", "plugins"] {
+            assertUnsupported("[features]\n\(reserved).sub = true")
+            assertUnsupported("features.\(reserved).sub = true")
+        }
+        assertUnsupported("[features]\nhooks = true\n[other]\n[plugins]\n'pacer-hooks@codex-pacer-hooks'.enabled = false")
+        assertUnsupported("hooks.state.'\(stop)'.enabled = false")
+    }
+
     func testBoundAndUTF8AreCheckedBeforeReturningMissingFields() throws {
         let limit = CodexHookConfigReader.maximumBytes
         var document = Data(repeating: 0x20, count: limit)

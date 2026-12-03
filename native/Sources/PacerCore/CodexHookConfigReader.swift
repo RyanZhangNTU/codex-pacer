@@ -155,13 +155,17 @@ private struct Parser {
         let key = keys[0]
         switch table {
         case .unrelated, .ancestor:
-            // Assigning an ancestor seals it, even when the value is an empty inline table.
-            if path.isEmpty || table == .ancestor {
-                guard try Table.scope(path + [key]) == .unrelated else { throw invalid }
-            }
+            // The full dotted path decides: a key that reaches a projected table, or
+            // assigns an ancestor (even an empty inline table), seals it and is rejected.
+            guard try Table.scope(path + keys) == .unrelated else { throw invalid }
             if table == .ancestor, keys.count == 1, !definedFields.insert(key).inserted { throw invalid }
         case .features:
-            guard keys.count == 1, definedFields.insert(key).inserted else { throw invalid }
+            // Other features may use dotted keys; only the hook and plugin switches are projected.
+            if keys.count > 1 {
+                guard try Table.scope(path + keys) == .unrelated else { throw invalid }
+                return
+            }
+            guard definedFields.insert(key).inserted else { throw invalid }
             if key == "hooks" || key == "codex_hooks" {
                 let enabled = try value.boolean()
                 guard config.hooks == nil || config.hooks == enabled else { throw invalid }

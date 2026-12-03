@@ -24,7 +24,9 @@ extension PlatformFileSystem {
             throw CocoaError(.fileReadTooLarge)
         }
         let data = try read(url, offset: 0, maximumBytes: Int(before.size) + 1)
-        guard data.count == Int(before.size), metadata(url) == before else { throw CocoaError(.fileReadUnknown) }
+        // Stricter than the stamp comparison: any status change across the read rejects it.
+        guard data.count == Int(before.size), let after = metadata(url), after == before,
+              after.changeTicks == before.changeTicks else { throw CocoaError(.fileReadUnknown) }
         return data
     }
 
@@ -54,6 +56,14 @@ public struct PlatformFileMetadata: Equatable, Sendable {
         self.identity = identity; self.size = size; self.modified = modified
         self.changeTicks = changeTicks
         self.created = created; self.isRegularFile = isRegularFile; self.isDirectory = isDirectory
+    }
+
+    /// Readers compare metadata as a change stamp of identity, size and dates. The change
+    /// time stays out: it moves on attribute edits too, and only `CodexExecutableIdentity`
+    /// opts into it.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity && lhs.size == rhs.size && lhs.modified == rhs.modified && lhs.created == rhs.created
+            && lhs.isRegularFile == rhs.isRegularFile && lhs.isDirectory == rhs.isDirectory
     }
 }
 
