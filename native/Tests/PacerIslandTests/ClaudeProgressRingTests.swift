@@ -84,6 +84,7 @@ final class ClaudeProgressRingTests: XCTestCase {
         let fixture = try fixture(demoArguments: ["--demo", "--demo-claude", "--demo-cloud"], demo: true), model = fixture.model
         func rows() -> [ActivityTaskRowPresentation] { model.taskPresentation.rows.filter { $0.activity.provider == .claude } }
         func local() throws -> TaskProgressRing? { try XCTUnwrap(rows().first { $0.activity.claudeCloud == nil }).progressRing }
+        fixture.defaults.set(true, forKey: IslandModel.showsClaudeCloudProjectsKey)
         fixture.defaults.set(false, forKey: IslandModel.claudeProgressRingKey)
         model.applySettings(sourceChanged: false)
         model.setDemoStage(.tool)
