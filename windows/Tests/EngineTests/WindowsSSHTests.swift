@@ -250,7 +250,8 @@ final class WindowsSSHTests: XCTestCase {
             ["kind":"status","connected":true,"claudeHome":true],
             ["kind":"claudeBatch","records":[["kind":"prompt","origin":"hook","sessionId":"owner","promptId":"turn","at":at]]],
             ["kind":"delegationLedger","removed":[],"runs":[["run":String(repeating:"a",count:64),"session":"owner","thread":thread,
-                "mode":"task","status":"running","childThreads":[],"created":at,"worktree":false,"write":false] as [String: Any]]],
+                "mode":"task","status":"running","childThreads":[],"created":at,"worktree":false,"write":false,
+                "label":"Fix\tthe  SSH\nrow"] as [String: Any]]],
             ["kind":"delegationThreads","threads":[thread]],
             ["kind":"delegationActivity","thread":thread,"reset":true,"records":[
                 ["type":"session_meta","timestamp":stamp,"payload":["id":thread,"embedded":true,"ignoredSession":false,"delegated":true] as [String: Any]],
@@ -281,6 +282,7 @@ final class WindowsSSHTests: XCTestCase {
         let rowsOn = try XCTUnwrap(capture.snapshot()?.presentation.rows)
         XCTAssertEqual(rowsOn.count, 1); XCTAssertEqual(rowsOn[0].delegations?.first?.parentID, rowsOn[0].id)
         let run = try XCTUnwrap(rowsOn[0].delegations?.first)
+        XCTAssertEqual(run.title, "Fix the SSH row")
         XCTAssertEqual(run.canStop, true)
         _ = await runtime.receive(try command("stopDelegation", ["activityID":run.id, "context":"retired-source"]))
         let stale = await stops.calls; XCTAssertTrue(stale.isEmpty)
