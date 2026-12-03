@@ -6,10 +6,11 @@ final class CodexHookReportTests: XCTestCase {
     private let cwd = FileManager.default.temporaryDirectory.appendingPathComponent("fixture-home", isDirectory: true)
     private var paths: CodexHookPathRule { HookProfile(home: cwd, set: .legacy).paths }
 
-    private var rows: [[String: Any]] {
-        CodexHookSet.legacy.stateKeys.map { ["pluginId": CodexHookPlugin.id, "key": $0, "enabled": true,
-                                           "currentHash": "fixture", "trustStatus": "trusted"] }
+    private func row(_ key: String, trust: String = "trusted") -> [String: Any] {
+        ["pluginId": CodexHookPlugin.id, "key": key, "enabled": true, "currentHash": "fixture", "trustStatus": trust]
     }
+
+    private var rows: [[String: Any]] { CodexHookSet.legacy.stateKeys.map { row($0) } }
 
     private func scope(_ hooks: [[String: Any]], errors: [Any] = []) -> [String: Any] {
         ["cwd": cwd.path, "hooks": hooks, "errors": errors]
@@ -25,9 +26,9 @@ final class CodexHookReportTests: XCTestCase {
         foreign["pluginId"] = "another-plugin"
         foreign["key"] = "another-key"
         let report = try decode([["cwd": "/other"], ["cwd": "/elsewhere", "hooks": [], "errors": ["other"]],
-                                 scope([foreign] + rows)])
+                                 scope([foreign] + Array(rows.reversed()))])
         XCTAssertTrue(report.scopeFound)
-        XCTAssertEqual(report.rows.map(\.key), CodexHookSet.legacy.stateKeys)
+        XCTAssertEqual(report.rows.map(\.key), Array(CodexHookSet.legacy.stateKeys.reversed()))
         XCTAssertEqual(report.rows.first?.currentHash, "fixture")
         XCTAssertEqual(report.errorCount, 0)
         XCTAssertEqual(report.classify(expected: .legacy), .running)
@@ -45,6 +46,7 @@ final class CodexHookReportTests: XCTestCase {
         XCTAssertEqual(try decode([scope(partial, errors: [1])]).classify(expected: .legacy), .inconclusive)
         XCTAssertEqual(try decode([scope(partial)]).classify(expected: .legacy), .missing)
         XCTAssertEqual(try decode([scope(rows + [rows[0]])]).classify(expected: .legacy), .inconclusive)
+        XCTAssertEqual(try decode([scope(partial + [rows[0]])]).classify(expected: .legacy), .inconclusive)
         XCTAssertEqual(try decode([scope(rows), scope([])]).classify(expected: .legacy), .inconclusive)
         XCTAssertEqual(try decode([scope(rows)], truncated: true).classify(expected: .legacy), .inconclusive)
         XCTAssertEqual(try decode([["cwd": cwd.path, "hooks": rows]]).classify(expected: .legacy), .inconclusive)
@@ -64,6 +66,13 @@ final class CodexHookReportTests: XCTestCase {
         }
         pending[3]["trustStatus"] = "managed"
         XCTAssertEqual(try decode([scope(pending)]).classify(expected: .legacy), .inconclusive)
+    }
+
+    func testPendingCompactionHooksCountOnlyForTheFullSet() throws {
+        let keys = CodexHookSet.full.stateKeys.filter { !CodexHookSet.legacy.stateKeys.contains($0) }
+        let report = try decode([scope(keys.map { row($0, trust: "modified") } + rows)])
+        XCTAssertEqual(report.classify(expected: .full), .needsApproval(count: 2))
+        XCTAssertEqual(report.classify(expected: .legacy), .running)
     }
 
     func testFailureEncodingHasSixFieldsAndOnlyWhitelistedMethodsAndCodes() throws {

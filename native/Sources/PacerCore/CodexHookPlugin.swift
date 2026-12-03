@@ -145,42 +145,14 @@ public enum CodexHookStatus: Equatable, Sendable {
     case off
     /// Pacer has not yet confirmed the hook status.
     case checking
-    /// Still being set up: not installed, or installed while Codex has not reported its hooks' trust.
+    /// Hook setup needs a local Codex installation.
     case notInstalled
-    /// Installed; the user still has to allow this many of Pacer's hooks in Codex.
+    /// The user still needs to allow this many of Pacer's hooks in Codex.
     case needsApproval(count: Int)
     case running
-    /// Trusted, but Codex ran turns recently and the spool stayed silent.
-    case notRunning
     /// The Codex CLI is too old to have hooks.
     case needsCodexUpdate
     case installFailed
-
-    /// Derives the status from what Pacer can observe.
-    /// - Parameters:
-    ///   - trust: `hooks/list` trust states of Pacer's plugin hooks, nil when unknown;
-    ///     unknown trust is not running yet, and the host asks for it again.
-    ///   - lastHookEvent: the newest spool row written by the current hook program.
-    ///   - lastCodexTurn: the newest rollout change no open hook turn explains
-    ///     (`LocalActivityReader.hookEvidence`).
-    ///   - trustedAt: when Pacer saw the user allow the hooks; turns before it ran without them.
-    public static func evaluate(enabled: Bool, supportsHooks: Bool?, installed: Bool?, hookSet: CodexHookSet, trust: [CodexHookTrust]?,
-                                lastHookEvent: Date?, lastCodexTurn: Date?, trustedAt: Date? = nil, now: Date,
-                                silence: TimeInterval = 300) -> CodexHookStatus {
-        guard enabled else { return .off }
-        if supportsHooks == false { return .needsCodexUpdate }
-        guard let installed else { return .installFailed }
-        guard installed, let trust else { return .notInstalled }
-        let required = hookSet.events
-        guard trust.count == required.count, Set(trust.map(\.event)) == Set(required) else { return .installFailed }
-        let pending = trust.filter { $0.state != "trusted" }.count
-        if pending > 0 { return .needsApproval(count: pending) }
-        if let turn = lastCodexTurn, now.timeIntervalSince(turn) < silence, turn > trustedAt ?? .distantPast,
-           turn.timeIntervalSince(lastHookEvent ?? .distantPast) > silence {
-            return .notRunning
-        }
-        return .running
-    }
 }
 
 /// The hook program and the POSIX launcher shared by macOS, Linux hosts and WSL.

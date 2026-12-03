@@ -5,7 +5,7 @@ import Foundation
 /// actions, so the pages read alike; only what feeds them differs.
 public struct ModuleMonitoring: Equatable, Sendable {
     public enum State: String, Equatable, Sendable {
-        case on, checking, settingUp, waiting, needsApproval, needsUpdate, silent, failed, notFound, unreadable
+        case on, checking, settingUp, waiting, needsApproval, needsUpdate, failed, notFound, unreadable
     }
     public enum Tone: String, Equatable, Sendable { case positive, neutral, attention }
     /// At most one button per row.
@@ -33,7 +33,7 @@ public struct ModuleMonitoring: Equatable, Sendable {
         switch state {
         case .on: .positive
         case .checking, .settingUp, .waiting: .neutral
-        case .needsApproval, .needsUpdate, .silent, .failed, .notFound, .unreadable: .attention
+        case .needsApproval, .needsUpdate, .failed, .notFound, .unreadable: .attention
         }
     }
 
@@ -64,7 +64,6 @@ public struct ModuleMonitoring: Equatable, Sendable {
         case .waiting: "waiting"
         case .needsApproval: "needs_approval"
         case .needsUpdate: "needs_update"
-        case .silent: "silent"
         case .failed: "failed"
         case .notFound: "not_found"
         case .unreadable: "unreadable"
@@ -83,7 +82,6 @@ public struct ModuleMonitoring: Equatable, Sendable {
             return opensCodex ? .init(.needsApproval, action: .openCodex)
                 : .init(.needsApproval, detail: L10n.text("whats_new.codex_setup.allow_manual"))
         case .running: return .init(.on, sessions: sessions)
-        case .notRunning: return .init(.silent, detail: L10n.text("codex.hooks.not_running"), action: .retry)
         case .needsCodexUpdate: return .init(.needsUpdate, detail: L10n.text("codex.hooks.needs_update"))
         case .installFailed: return .init(.failed, action: .retry)
         }

@@ -4,16 +4,16 @@ import XCTest
 
 final class CodexHookCoordinatorTests: XCTestCase {
     func testVerifiedStartupAndThreeClockTicksUseOnlyLocalFiles() async throws {
-        for set in [CodexHookSet.legacy, .full] {
+        for (set, supportsCompaction) in [(CodexHookSet.legacy, true), (.legacy, false), (.full, true)] {
             let f = try HookCoordinatorFixture(self, set: set)
             try f.attest()
-            try f.profile.store.save(supportsCompaction: true, for: f.identity)
+            try f.profile.store.save(supportsCompaction: supportsCompaction, for: f.identity)
             var previous: UInt64 = 0
             for trigger in [CodexHookTrigger.startup, .clock, .clock, .clock] {
                 let update = await f.run(trigger)
                 XCTAssertEqual(update?.status, .running)
                 XCTAssertEqual(update?.hookCount, set.events.count)
-                XCTAssertEqual(update?.updateAvailable, set == .legacy)
+                XCTAssertEqual(update?.updateAvailable, set == .legacy && supportsCompaction)
                 XCTAssertGreaterThan(update?.revision ?? 0, previous)
                 previous = update?.revision ?? 0
             }
@@ -74,13 +74,16 @@ final class CodexHookCoordinatorTests: XCTestCase {
     }
 
     func testRequiredMethodAndServerErrorsDependOnStage() async throws {
-        let f = try HookCoordinatorFixture(self)
+        let f = try HookCoordinatorFixture(self, set: .legacy)
+        try f.profile.store.save(supportsCompaction: true, for: f.identity)
         await f.server.fail(.hooksList, .server(method: "hooks/list", code: -32603, message: "fixture"))
         let unrelated = await f.run(.startup)
         XCTAssertEqual(unrelated?.status, .checking)
+        XCTAssertEqual(unrelated?.updateAvailable, false)
         await f.server.fail(.hooksList, .server(method: "hooks/list", code: -32601, message: "fixture"))
         let old = await f.run(.retry)
         XCTAssertEqual(old?.status, .needsCodexUpdate)
+        XCTAssertEqual(old?.updateAvailable, false)
         XCTAssertEqual(f.platform.failures.last?.code, .methodNotFound)
         XCTAssertEqual(f.platform.failures.count, 4)
 
@@ -96,13 +99,15 @@ final class CodexHookCoordinatorTests: XCTestCase {
     }
 
     func testMissingKeysFailOnlyAfterRepairAndNeverReinstallOnTrustChange() async throws {
-        let f = try HookCoordinatorFixture(self)
+        let f = try HookCoordinatorFixture(self, set: .legacy)
+        try f.profile.store.save(supportsCompaction: true, for: f.identity)
         await f.server.setMissing(true)
         let pending = await f.run(.trustFileChanged)
         XCTAssertEqual(pending?.status, .checking)
         XCTAssertEqual(f.platform.prepareCount, 0)
         let failed = await f.run(.retry)
         XCTAssertEqual(failed?.status, .installFailed)
+        XCTAssertEqual(failed?.updateAvailable, false)
         XCTAssertEqual(f.platform.failures.last?.category, .missing)
         let stages = await f.server.calls.map(\.stage)
         XCTAssertEqual(stages, [.hooksList, .hooksList, .configRead, .hooksList])
@@ -178,6 +183,7 @@ final class CodexHookCoordinatorTests: XCTestCase {
         XCTAssertNil(superseded)
         XCTAssertEqual(off?.status, .off)
         XCTAssertEqual(off?.hookCount, 0)
+        XCTAssertEqual(off?.updateAvailable, false)
         XCTAssertTrue(f.platform.failures.isEmpty)
         XCTAssertEqual(f.platform.removed.map(\.path), [f.profile.home.path])
         XCTAssertFalse(f.platform.storage.exists(f.profile.layout.root))
@@ -321,6 +327,7 @@ final class CodexHookCoordinatorTests: XCTestCase {
         await f.server.setPending(1)
         let pending = await f.run(.startup)
         XCTAssertEqual(pending?.status, .needsApproval(count: 1))
+        XCTAssertEqual(pending?.updateAvailable, false)
         let key = try XCTUnwrap(CodexHookSet.full.stateKeys.first { !CodexHookSet.legacy.stateKeys.contains($0) })
         let text = f.profile.tables.joined(separator: "\n") + "\n[hooks.state.'\(key)']\nenabled = false"
         try f.profile.write(Data(text.utf8), f.profile.config)

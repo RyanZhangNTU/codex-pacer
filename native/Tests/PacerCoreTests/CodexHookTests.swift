@@ -119,88 +119,11 @@ final class CodexHookTests: XCTestCase {
         XCTAssertNotNil(CodexHookProgram.source)
     }
 
-    func testHooksListReadsEventNameAndEffectiveTrustForPacersPlugin() throws {
-        let plugin = CodexHookPlugin.id
-        let hooks: [[String: Any]] = [
-            ["pluginId": plugin, "eventName": "postCompact", "trustStatus": "modified"],
-            ["pluginId": "other", "eventName": "stop", "trustStatus": "untrusted"],
-            ["pluginId": plugin, "eventName": "userPromptSubmit", "trustStatus": "trusted", "enabled": true],
-            ["pluginId": plugin, "eventName": "preCompact", "trustStatus": "trusted", "enabled": false],
-            ["pluginId": plugin, "eventName": "stop"]
-        ]
-        let bytes = try line(["data": [["hooks": hooks], ["hooks": hooks]]])
-        XCTAssertEqual(try CodexClient.decodeHookTrust(bytes, pluginID: plugin), [
-            .init(event: .postCompact, state: "modified"), .init(event: .userPromptSubmit, state: "trusted"),
-            .init(event: .preCompact, state: "disabled"), .init(event: .stop, state: "unknown")
-        ])
-    }
-
-    func testStatusNeedsEveryInstalledHookTrustedAndNoticesASilentHook() {
-        let now = Date(), all = CodexHookEvent.Kind.allCases.map { CodexHookTrust(event: $0, state: "trusted") }
-        func status(_ set: CodexHookSet = .full, enabled: Bool = true, supports: Bool? = true, installed: Bool? = true, trust: [CodexHookTrust]? = all,
-                    hook: Date? = nil, turn: Date? = nil) -> CodexHookStatus {
-            CodexHookStatus.evaluate(enabled: enabled, supportsHooks: supports, installed: installed, hookSet: set, trust: trust,
-                                     lastHookEvent: hook, lastCodexTurn: turn, now: now)
-        }
-        XCTAssertEqual(status(enabled: false), .off)
-        XCTAssertEqual(status(supports: false), .needsCodexUpdate)
-        XCTAssertEqual(status(installed: nil), .installFailed)
-        XCTAssertEqual(status(installed: false), .notInstalled)
-        let core = all.filter { !$0.event.isCompaction }
-        let compact = [CodexHookTrust(event: .postCompact, state: "modified"), .init(event: .preCompact, state: "untrusted")]
-        XCTAssertEqual(status(.legacy, trust: core), .running)
-        XCTAssertEqual(status(.legacy, trust: all), .installFailed)
-        XCTAssertEqual(status(trust: core), .installFailed, "Seven trusted rows cannot approve an installed nine-event file")
-        XCTAssertEqual(status(trust: compact + core), .needsApproval(count: 2))
-        let mixed = compact + core.dropFirst() + [.init(event: core[0].event, state: "disabled")]
-        XCTAssertEqual(status(trust: mixed), .needsApproval(count: 3))
-        XCTAssertEqual(status(.legacy, trust: [.init(event: core[0].event, state: "untrusted"), .init(event: core[1].event, state: "modified")]
-                              + core.dropFirst(2)), .needsApproval(count: 2))
-        XCTAssertEqual(status(trust: Array(mixed.dropLast())), .installFailed)
-        XCTAssertEqual(status(.legacy, trust: core.dropFirst() + [core[1]]), .installFailed, "A duplicate cannot stand in for a missing event")
-        XCTAssertEqual(status(trust: nil), .notInstalled, "Installed hooks whose trust Codex did not report are not running yet")
-        XCTAssertTrue(CodexHookSetupResult(supportsHooks: true, installed: true, trust: nil).awaitsTrust)
-        XCTAssertFalse(CodexHookSetupResult(supportsHooks: true, installed: true, trust: all).awaitsTrust)
-        XCTAssertFalse(CodexHookSetupResult(supportsHooks: false, installed: true, trust: nil).awaitsTrust)
-        XCTAssertFalse(CodexHookSetupResult(supportsHooks: nil, installed: nil, trust: nil).awaitsTrust)
-        XCTAssertEqual(status(), .running)
-        XCTAssertEqual(status(turn: now.addingTimeInterval(-30)), .notRunning, "Codex ran a turn and no hook wrote a row")
-        XCTAssertEqual(status(hook: now.addingTimeInterval(-40), turn: now.addingTimeInterval(-30)), .running)
-        XCTAssertEqual(status(turn: now.addingTimeInterval(-3600)), .running, "Old Codex activity proves nothing")
-        XCTAssertEqual(CodexHookStatus.evaluate(enabled: true, supportsHooks: true, installed: true, hookSet: .full, trust: all, lastHookEvent: nil,
-                                                lastCodexTurn: now.addingTimeInterval(-30), trustedAt: now.addingTimeInterval(-20), now: now),
-                       .running, "A turn before the user allowed the hooks ran without them")
-        XCTAssertEqual(CodexHookStatus.evaluate(enabled: true, supportsHooks: true, installed: true, hookSet: .full, trust: all, lastHookEvent: nil,
-                                                lastCodexTurn: now.addingTimeInterval(-10), trustedAt: now.addingTimeInterval(-20), now: now),
-                       .notRunning)
-    }
-
-    func testTrustIsAskedWhenCodexConfigChangesOrOnceAMinuteForAnHour() {
-        let start = Date(timeIntervalSince1970: 1_000_000), stamp = start.addingTimeInterval(-500)
-        var watch = CodexHookTrustWatch(stamp: stamp, now: start)
-        XCTAssertFalse(watch.shouldCheck(stamp: stamp, now: start.addingTimeInterval(2)), "An unchanged config asks nothing")
-        XCTAssertTrue(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: start.addingTimeInterval(4)), "Codex wrote its config")
-        XCTAssertFalse(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: start.addingTimeInterval(6)), "Once per change")
-        XCTAssertFalse(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: start.addingTimeInterval(63)))
-        XCTAssertTrue(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: start.addingTimeInterval(64)), "A minute later it asks anyway")
-        var later = start.addingTimeInterval(64)
-        for _ in 1..<CodexHookTrustWatch.fallbackLimit {
-            later += CodexHookTrustWatch.fallback
-            XCTAssertTrue(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: later))
-        }
-        XCTAssertFalse(watch.shouldCheck(stamp: start.addingTimeInterval(3), now: later + 3600), "The fallback gives up after an hour")
-        XCTAssertTrue(watch.shouldCheck(stamp: nil, now: later + 3601), "A config change still asks")
-
-        var retry = CodexHookTrustWatch(stamp: stamp, now: start, due: true)
-        XCTAssertTrue(retry.shouldCheck(stamp: stamp, now: start.addingTimeInterval(2)), "A trust read that failed is asked again at once")
-        XCTAssertFalse(retry.shouldCheck(stamp: stamp, now: start.addingTimeInterval(4)), "and then like any other wait")
-        XCTAssertTrue(retry.shouldCheck(stamp: stamp, now: start.addingTimeInterval(62)))
-
-        var missing = CodexHookTrustWatch(stamp: nil, now: start)
-        XCTAssertFalse(missing.shouldCheck(stamp: nil, now: start.addingTimeInterval(2)))
-        XCTAssertTrue(missing.shouldCheck(stamp: start, now: start.addingTimeInterval(4)), "Codex created its config")
-        XCTAssertEqual(CodexHookTrustWatch.trustFile(home: URL(fileURLWithPath: "/h/.codex")).path, "/h/.codex/config.toml")
+    func testApprovalUsesCodexSettingsAndWatchesTheSelectedHomesConfig() {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("codex-home")
+        XCTAssertEqual(CodexHookTrustWatch.trustFile(home: home), home.appendingPathComponent("config.toml"))
         XCTAssertEqual(CodexHookTrustWatch.settingsURL.absoluteString, "codex://settings")
+        XCTAssertEqual(CodexHookTrustWatch.interval, 2)
     }
 
     func testCodexClientRefusesMethodsThatCouldStartOrSteerATurn() {
@@ -305,8 +228,8 @@ final class CodexHookReaderTests: XCTestCase {
         return home
     }
     /// A rollout that opens turn `t1` at `start`.
-    private func rollout(_ home: URL, _ id: String, day: String = "2026/11/21", start: Date) throws -> URL {
-        let folder = home.appendingPathComponent("sessions/" + day, isDirectory: true)
+    private func rollout(_ home: URL, _ id: String, start: Date) throws -> URL {
+        let folder = home.appendingPathComponent("sessions/2026/11/21", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("rollout-2026-11-21T10-00-00-\(id).jsonl")
         try (record("session_meta", ["id": id, "originator": "Codex Desktop", "cwd": "/fixture"], at: start)
@@ -497,52 +420,6 @@ final class CodexHookReaderTests: XCTestCase {
         let next = await reader.read(home: home, now: start.addingTimeInterval(10))
         XCTAssertEqual(phase(next.activities, thread), .running)
         XCTAssertEqual(next.requests.filter { $0.kind == .input }.count, 1, "The next turn's question shows")
-    }
-
-    /// A long turn keeps writing its rollout with no other hook event; that is no
-    /// silent hook. A turn Codex ran without the hooks writes a rollout that no
-    /// open turn explains, in another conversation or after its own turn ended.
-    func testALongTurnIsNoSilentHookButATurnWithoutItsHookIs() async throws {
-        let now = Date(), formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy/MM/dd"
-        let day = formatter.string(from: now), all = CodexHookEvent.Kind.allCases.map { CodexHookTrust(event: $0, state: "trusted") }
-        func touch(_ file: URL) throws { try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-10)], ofItemAtPath: file.path) }
-        func status(_ reader: LocalActivityReader, _ home: URL, trustedAt: Date? = nil) async -> CodexHookStatus {
-            let evidence = await reader.hookEvidence(home: home, now: now)
-            return CodexHookStatus.evaluate(enabled: true, supportsHooks: true, installed: true, hookSet: .full, trust: all, lastHookEvent: evidence.lastHookEvent,
-                                            lastCodexTurn: evidence.lastCodexTurn, trustedAt: trustedAt, now: now)
-        }
-
-        let home = temporaryHome("pacer-hook-silence-"), start = now.addingTimeInterval(-4 * 3600)
-        let long = "019a0000-0000-7000-8000-000000000041", file = try rollout(home, long, day: day, start: start)
-        try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
-        let reader = LocalActivityReader()
-        _ = await reader.read(home: home, now: start)
-        for second in stride(from: 600, through: 4 * 3600, by: 600) {
-            try append(file, record("event_msg", ["type": "token_count", "turn_id": "t1"], at: start.addingTimeInterval(TimeInterval(second))))
-            _ = await reader.read(home: home, now: start.addingTimeInterval(TimeInterval(second)))
-        }
-        try touch(file)
-        let longTurn = await status(reader, home)
-        XCTAssertEqual(longTurn, .running, "The same turn still writes after its quiet-hook allowance expires")
-
-        let other = try rollout(home, "019a0000-0000-7000-8000-000000000042", day: day, start: now.addingTimeInterval(-20))
-        try touch(other)
-        let missed = await status(reader, home)
-        XCTAssertEqual(missed, .notRunning, "Another conversation ran a turn that no hook announced")
-        let earlier = await status(reader, home, trustedAt: now.addingTimeInterval(-5))
-        XCTAssertEqual(earlier, .running, "Turns before the user allowed the hooks ran without them")
-
-        // The same conversation's next turn, long after its hook said the last one stopped.
-        let ended = temporaryHome("pacer-hook-ended-"), endedFile = try rollout(ended, long, day: day, start: now.addingTimeInterval(-20 * 60))
-        try CodexHookFixture.announce([endedFile], home: ended, turn: "t1", at: now.addingTimeInterval(-20 * 60))
-        try CodexHookFixture.announce([endedFile], home: ended, event: "Stop", turn: "t1", at: now.addingTimeInterval(-15 * 60))
-        try append(endedFile, record("event_msg", ["type": "task_started", "turn_id": "t2"], at: now.addingTimeInterval(-20)))
-        try touch(endedFile)
-        let endedReader = LocalActivityReader()
-        _ = await endedReader.read(home: ended, now: now)
-        let unannounced = await status(endedReader, ended)
-        XCTAssertEqual(unannounced, .notRunning, "A new turn in a conversation whose turn had ended, without its hook")
     }
 
     func testPermissionRequestsWaitUntilTheLogMovesOnAndSessionEndStopsARunningTurn() async throws {

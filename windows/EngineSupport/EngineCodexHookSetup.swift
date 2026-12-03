@@ -3,7 +3,7 @@ import PacerCore
 
 /// Codex task tracking as Settings and the collapsed bar show it (`CodexHookStatus`).
 struct EngineCodexHooks: Codable, Equatable, Sendable {
-    /// `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `notRunning`, `needsCodexUpdate` or `installFailed`.
+    /// `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `needsCodexUpdate` or `installFailed`.
     let state: String
     /// For `needsApproval`: how many installed hooks still need approval.
     var pending: Int?
@@ -23,7 +23,6 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
         case .notInstalled: self.init(state: "notInstalled")
         case .needsApproval(let count): self.init(state: "needsApproval", pending: count)
         case .running: self.init(state: "running")
-        case .notRunning: self.init(state: "notRunning")
         case .needsCodexUpdate: self.init(state: "needsCodexUpdate")
         case .installFailed: self.init(state: "installFailed")
         }
