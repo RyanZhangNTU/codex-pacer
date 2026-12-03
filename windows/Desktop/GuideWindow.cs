@@ -19,7 +19,7 @@ internal sealed class GuideWindow : Window
     private readonly DockPanel footer = new() { LastChildFill = false, Margin = new Thickness(20, 12, 20, 12) };
     private readonly StackPanel actions = new() { Orientation = Orientation.Horizontal };
     private readonly StackPanel dots = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-    private readonly ScrollViewer scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    private readonly ScrollViewer scroller = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0) };
     private readonly bool welcome;
     private readonly bool? darkOverride;
     private readonly ISystemAppearanceSource appearance;
@@ -36,6 +36,7 @@ internal sealed class GuideWindow : Window
         this.ui = ui; this.body = body; this.catalog = catalog; welcome = catalog.Page == "welcome";
         this.darkOverride = darkOverride;
         appearance = appearanceSource ?? new SystemAppearanceSource(action => Dispatcher.BeginInvoke(action)); ownsAppearance = appearanceSource == null;
+        Resources[typeof(ISystemAppearanceSource)] = appearance;
         semanticPaint = new(this);
         WindowRendering.Prepare(this); FontFamily = PacerFonts.Interface; Language = PacerFonts.RenderingLanguage(ui);
         Title = ui.Text(welcome ? "welcome.window_title" : "whats_new.window_title");

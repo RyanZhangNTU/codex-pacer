@@ -33,14 +33,102 @@ struct MainPage<Content: View>: View {
     @ViewBuilder let content: Content
 
     var body: some View {
-        ScrollView {
+        CueScrollView(fade: .into(MainPalette.page)) {
             VStack(alignment: .leading, spacing: 22) { content }
                 .frame(maxWidth: maxWidth, alignment: .leading)
                 .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
                 .frame(maxWidth: .infinity)
         }
-        .scrollIndicators(.automatic)
         .background(MainPalette.page)
+    }
+}
+
+/// A vertical scroll view that shows when more lies below, since a trackpad
+/// hides the scroller and the first screen can end right between two cards.
+/// While more than a point is below, its bottom 36 points fade; when it
+/// appears taller than its frame, its scroll indicator flashes once. A page
+/// is a new view each time it opens; the sidebar only with the window.
+struct CueScrollView<Content: View>: View {
+    enum Fade {
+        /// Over a solid background: the bottom blends into that color, clear of the scroller.
+        case into(Color)
+        /// Over a translucent one: the content itself fades out.
+        case clear
+    }
+    let fade: Fade
+    @ViewBuilder let content: Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var contentBottom: CGFloat = 0
+    @State private var viewport: CGFloat = 0
+    @State private var flashes = 0
+    static var fadeHeight: CGFloat { 36 }
+    private static var space: String { "CueScrollView" }
+
+    /// More than a point of the content is still below the visible part.
+    static func hasMoreBelow(contentBottom: CGFloat, viewport: CGFloat) -> Bool { contentBottom - viewport > 1 }
+
+    var body: some View {
+        let more = Self.hasMoreBelow(contentBottom: contentBottom, viewport: viewport)
+        let motion: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
+        ScrollView {
+            content
+                .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { contentBottom = $0 }
+                .background {
+                    if #available(macOS 15, *) { EmptyView() } else { ScrollerFlash(trigger: flashes) }
+                }
+        }
+        .coordinateSpace(.named(Self.space))
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewport = $0 }
+        .scrollIndicators(.automatic)
+        .modifier(IndicatorFlash(trigger: flashes))
+        .overlay(alignment: .bottom) {
+            if case let .into(color) = fade {
+                LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fadeHeight)
+                    .padding(.trailing, 16)
+                    .opacity(more ? 1 : 0)
+                    .animation(motion, value: more)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .mask {
+            if case .clear = fade {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(more ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                        .animation(motion, value: more)
+                }
+            } else {
+                Color.black
+            }
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if Self.hasMoreBelow(contentBottom: contentBottom, viewport: viewport) { flashes += 1 }
+        }
+    }
+}
+
+private struct IndicatorFlash: ViewModifier {
+    let trigger: Int
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) { content.scrollIndicatorsFlash(trigger: trigger) } else { content }
+    }
+}
+
+/// macOS 14 has no SwiftUI flash; this sits inside the content and flashes
+/// the scroll view around it.
+private struct ScrollerFlash: NSViewRepresentable {
+    let trigger: Int
+    final class Coordinator { var shown = 0 }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        guard trigger != context.coordinator.shown else { return }
+        context.coordinator.shown = trigger
+        DispatchQueue.main.async { view.enclosingScrollView?.flashScrollers() }
     }
 }
 

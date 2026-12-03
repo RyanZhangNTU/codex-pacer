@@ -442,7 +442,7 @@
     </ToggleButton>
     <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom" AllowsTransparency="True" Focusable="False" PopupAnimation="None">
      <Border Background="{DynamicResource SettingsPopup}" BorderBrush="{DynamicResource SettingsSeparator}" BorderThickness="1" CornerRadius="7" Padding="4" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}">
-      <ScrollViewer AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="280" CanContentScroll="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
+      <ScrollViewer AutomationProperties.Name="{Binding (AutomationProperties.Name), RelativeSource={RelativeSource TemplatedParent}}" MaxHeight="280" VerticalScrollBarVisibility="Auto" CanContentScroll="True"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/></ScrollViewer>
      </Border>
     </Popup>
    </Grid>
@@ -472,25 +472,35 @@
   <Setter Property="Foreground" Value="{DynamicResource SettingsPrimary}"/><Setter Property="CaretBrush" Value="{DynamicResource SettingsPrimary}"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox"><Border Background="Transparent"><ScrollViewer x:Name="PART_ContentHost" VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter>
  </Style>
- <Style x:Key="SettingsScrollBar" TargetType="ScrollBar">
+ <Style x:Key="SettingsScrollBar" TargetType="local:SettingsScrollBar">
   <Setter Property="local:ScrollAccessibility.Action" Value="position"/>
-  <Setter Property="Width" Value="6"/>
+  <Setter Property="Width" Value="16"/>
+  <!-- The theme's MinWidth is the system scroll bar width, wider than the 16 DIP edge zone. -->
+  <Setter Property="MinWidth" Value="0"/>
+  <Setter Property="Focusable" Value="False"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
    <Track x:Name="PART_Track" IsDirectionReversed="True">
     <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" local:ScrollAccessibility.Action="pageUp"/></Track.DecreaseRepeatButton>
-    <Track.Thumb><Thumb local:ScrollAccessibility.Action="position"><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="{DynamicResource SettingsSecondary}" CornerRadius="3"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+    <Track.Thumb><Thumb local:ScrollAccessibility.Action="position"><Thumb.Template><ControlTemplate TargetType="Thumb">
+     <Grid Background="Transparent"><Rectangle x:Name="Indicator" HorizontalAlignment="Right" Width="{Binding IndicatorWidth, RelativeSource={RelativeSource AncestorType=local:SettingsScrollBar}}" Margin="0,0,2,0" Fill="{DynamicResource SettingsSecondary}" RadiusX="4" RadiusY="4"/></Grid>
+    </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
     <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" local:ScrollAccessibility.Action="pageDown"/></Track.IncreaseRepeatButton>
    </Track>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
  <Style TargetType="ScrollViewer">
+  <Setter Property="Padding" Value="0,0,16,0"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollViewer">
    <Grid>
-    <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" CanContentScroll="{TemplateBinding CanContentScroll}"/>
-    <ScrollBar x:Name="PART_VerticalScrollBar" Style="{StaticResource SettingsScrollBar}" HorizontalAlignment="Right" Margin="2" Minimum="0" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" Opacity="0"/>
+    <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Margin="{TemplateBinding Padding}" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" CanContentScroll="{TemplateBinding CanContentScroll}"/>
+    <ContentPresenter ContentSource="" Content="{TemplateBinding local:SettingsScrollBar.BottomFade}" VerticalAlignment="Bottom" IsHitTestVisible="False" Focusable="False"/>
+    <local:SettingsScrollBar x:Name="PART_VerticalScrollBar" Style="{StaticResource SettingsScrollBar}" HorizontalAlignment="Right" Minimum="0" Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}" Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}" Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" Opacity="0"/>
    </Grid>
-   <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="PART_VerticalScrollBar" Property="Opacity" Value="0.7"/></Trigger></ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
+  <Style.Triggers>
+   <Trigger Property="VerticalScrollBarVisibility" Value="Hidden"><Setter Property="Padding" Value="0"/></Trigger>
+   <Trigger Property="VerticalScrollBarVisibility" Value="Disabled"><Setter Property="Padding" Value="0"/></Trigger>
+  </Style.Triggers>
  </Style>
  <Style x:Key="SettingsSecretInput" TargetType="PasswordBox">
   <Setter Property="FontFamily" Value="pack://application:,,,/CodexPacer;component/Assets/Fonts/#Inter"/><Setter Property="FontSize" Value="13"/>

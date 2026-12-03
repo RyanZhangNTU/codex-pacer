@@ -33,7 +33,7 @@ internal sealed partial class SettingsWindow
                 if (synchronizing || aboutTab == tab) return;
                 aboutTab = tab;
                 // Rebuild after the click finishes; the choice itself is replaced.
-                Dispatcher.BeginInvoke(() => { if (!sourceClosed && activePane == "about" && aboutTab == tab) RebuildPane("about"); });
+                Dispatcher.BeginInvoke(() => { if (!sourceClosed && activePane == "about" && aboutTab == tab) RebuildPane("about", scrollToTop: true); });
             };
             tabs.Children.Add(choice);
         }
