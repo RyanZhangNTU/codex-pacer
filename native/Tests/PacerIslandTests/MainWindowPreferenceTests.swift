@@ -1,6 +1,7 @@
 import XCTest
 import PacerCore
 @testable import PacerIsland
+import SwiftUI
 import PacerTestSupport
 
 final class MainWindowPreferenceTests: XCTestCase {
@@ -120,6 +121,17 @@ final class MainWindowPreferenceTests: XCTestCase {
         XCTAssertNotEqual(HelpEverydayGuide.caption(0, clicks: true), HelpEverydayGuide.caption(0, clicks: false))
         XCTAssertNotEqual(L10n.text("help.use.open_detail.click"), L10n.text("help.use.open_detail"))
         XCTAssertEqual(HelpEverydayGuide.caption(1, clicks: true), L10n.text("help.use.caption.2"), "Only opening differs")
+    }
+
+    func testPageFadesOnlyWhileMoreThanAPointIsBelow() {
+        typealias Page = MainPage<EmptyView>
+        XCTAssertTrue(Page.hasMoreBelow(contentBottom: 1200, viewport: 660))
+        XCTAssertTrue(Page.hasMoreBelow(contentBottom: 661.5, viewport: 660))
+        // Scrolled to the end, or a page shorter than the window.
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 661, viewport: 660))
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 660, viewport: 660))
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 420, viewport: 660))
+        XCTAssertEqual(Page.fadeHeight, 36)
     }
 
     func testUpdateCheckTurnsHelpToWhatsNew() {
