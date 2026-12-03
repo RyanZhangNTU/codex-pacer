@@ -63,6 +63,9 @@ public enum CodexClientError: Error, LocalizedError {
 /// setup uses the versioned config write, and only Pacer's own local plugins
 /// are installed or removed.
 public actor CodexClient {
+    /// Per-request timeout for hooks, progress, and Dot setup. The first request can include a cold start or a Codex network call.
+    public static let setupReplyTimeout: TimeInterval = 30
+
     /// Read-only account, thread and hook queries, plus the plugin and config
     /// changes Pacer's own setup makes. Nothing here starts, resumes or steers a turn.
     static let allowedMethods: Set<String> = [

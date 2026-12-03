@@ -43,6 +43,8 @@ for line in sys.stdin.buffer:
             send({'id':identifier,'error':{'code':-32600,'message':'invalid type: map, expected unit'}});continue
         if mode=='error':
             send({'id':identifier,'error':{'code':401,'message':'email=private@fixture.invalid access_token=sk-proj-ABCDEFGHIJKLMN'}});continue
+        if mode=='network':
+            send({'id':identifier,'error':{'code':-32603,'message':'failed to fetch codex rate limits: error sending request for url (https://example.invalid/usage)'}});continue
         send({'id':identifier,'result':{'fixture':'中文','accountId':'different' if mode=='mismatch' else 'fixture',
              'rateLimits':{'primary':{'usedPercent':25,'windowDurationMins':300}}}})
 """#
@@ -116,6 +118,16 @@ for line in sys.stdin.buffer:
         catch CodexClientError.server(let method, let code, let message) {
             XCTAssertEqual(method, "account/rateLimits/read"); XCTAssertEqual(code, 401)
             XCTAssertFalse(message.contains("private@fixture.invalid")); XCTAssertFalse(message.contains("sk-proj-ABCDEFGHIJKLMN"))
+        } catch { XCTFail("Unexpected error: \(error)") }
+        await client.shutdown()
+    }
+    func testRateLimitTransportErrorIsTransient() async throws {
+        let (client, root) = try fixture("network")
+        defer { try? FileManager.default.removeItem(at: root) }
+        do { _ = try await client.readQuota(); XCTFail("Expected a rate limit request failure") }
+        catch let error as CodexClientError {
+            XCTAssertTrue(error.isNetworkFailure)
+            XCTAssertTrue(error.isTransient)
         } catch { XCTFail("Unexpected error: \(error)") }
         await client.shutdown()
     }
