@@ -607,12 +607,12 @@ final class ClaudeCodexDelegationTests: XCTestCase {
                        hookAdditionalContext=[], preventedContinuation=False)
         def line(value):
             return (json.dumps(value) + '\n').encode()
-        def cursor():
+        def cursor(at=None):
             prior = line(summary)
             path.write_bytes(prior)
             info = path.stat()
             return dict(offset=len(prior), ino=info.st_ino, dev=info.st_dev,
-                        tail=hashlib.sha256(prior[-64:]).hexdigest(), at=time.time())
+                        tail=hashlib.sha256(prior[-64:]).hexdigest(), at=time.time() if at is None else at)
         def append(data):
             with path.open('ab') as handle: handle.write(data)
         def attachment(kind, stop='stop'):
@@ -620,12 +620,14 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         blocking = attachment('hook_blocking_error')
         failure = attachment('hook_non_blocking_error')
         r.CONFIG.write_text(json.dumps(dict(records='turn')))
+        r.resolve_codex = lambda: None
         def run(name, created, **meta):
             folder = r.session_dir('owner') / name
             folder.mkdir(parents=True)
             r.save(dict(dir=str(folder), created=created, **meta))
             return folder
         ended = run('finished', time.time()-120, status='ok')
+        question = run('question', time.time()-90, status='ok', awaitingAnswer=True, thread='waiting-thread')
         live = run('live', time.time()-60, status='running', runner=dict(pid=os.getpid()))
         later = run('next-turn', time.time()+60, status='ok')
         def turn_end(c):
@@ -658,6 +660,23 @@ final class ClaudeCodexDelegationTests: XCTestCase {
             turn_end(c)
         wait.assert_called_once()
         assert not ended.exists() and live.exists() and later.exists()
+        assert question.is_dir()
+        turn_end(c)
+        assert question.is_dir(), 'replaying the same Stop cannot spend the next turn'
+        c = cursor(at=c['at'] + 1)
+        append(line(summary))
+        with patch.object(r,'delete_thread',return_value=True) as delete:
+            turn_end(c)
+            delete.assert_called_once_with(None, 'waiting-thread')
+        assert not question.exists() and live.exists() and later.exists()
+        for why in ('gone', 'now'):
+            question = run('question', time.time()-90, status='ok', awaitingAnswer=True, thread='waiting-thread')
+            with patch.object(r,'delete_thread',return_value=True) as delete:
+                r.clean_session('owner', None, 'turn', stopped_at=time.time())
+                assert question.exists() and not delete.called
+                r.clean_session('owner', None, why)
+                delete.assert_called_once_with(None, 'waiting-thread')
+            assert not question.exists()
         """#
         let process = Process()
         process.arguments = ["-S", "-c", checks]; process.currentDirectoryURL = root
@@ -673,7 +692,9 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         try XCTUnwrap(ClaudeCodexDelegation.runnerScript()).write(to: root.appendingPathComponent("runner.py"))
         let checks = #"""
-        import json, os, subprocess, sys
+        import json, os, subprocess, sys, time
+        from contextlib import redirect_stdout
+        from io import StringIO
         from pathlib import Path
         root = Path.cwd()
         os.environ.update(CLAUDE_PID='', CLAUDE_CODE_SESSION_ID='fixture', CODEX_HOME=str(root / 'codex'))
@@ -685,13 +706,27 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         fake = """import json, sys
         from pathlib import Path
         Path('prompt').write_bytes(sys.stdin.buffer.read())
+        if 'delete' in sys.argv:
+            Path('deleted').write_text(sys.argv[-1])
+            sys.exit(0)
+        final = 'Done.' if 'resume' in sys.argv else 'Needs an answer: Which option?'
+        Path(sys.argv[sys.argv.index('-o')+1]).write_text(final)
         print(json.dumps(dict(type='thread.started', thread_id=%r)))
         """ % thread
         r.resolve_codex = lambda: [sys.executable, '-c', fake]
         standing = 'Standing instructions from the user (set in Codex Pacer):\nstanding'
         for args, brief in [(['task'], 'first brief'), (['resume', thread], 'follow-up')]:
-            assert r.run_job(r.parse(args + [brief])) == 0
+            with redirect_stdout(StringIO()) as output:
+                assert r.run_job(r.parse(args + [brief])) == 0
             assert Path('prompt').read_text() == '\n\n'.join([brief, r.UNATTENDED_INSTRUCTIONS, standing])
+            header = next(line for line in output.getvalue().splitlines() if line.startswith('output:'))
+            assert r.find_run(thread)['awaitingAnswer'] == (args[0] == 'task')
+            assert ('next Claude turn' in header) == (args[0] == 'task')
+            r.clean_session(r.SESSION, r.resolve_codex(), 'turn', stopped_at=time.time())
+            if args[0] == 'task':
+                assert r.find_run(thread) and not Path('deleted').exists()
+            else:
+                assert not r.find_run(thread) and Path('deleted').read_text() == thread
         assert r.run_job(r.parse(['review', '--uncommitted', 'review brief'])) == 0
         review = Path('prompt').read_text()
         assert 'review brief' in review and r.UNATTENDED_INSTRUCTIONS not in review

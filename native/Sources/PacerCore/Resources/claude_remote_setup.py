@@ -480,11 +480,35 @@ def remove_file(path):
         pass
 
 
-def disable_delegation(directory, manifest):
-    remove_file(directory / 'codex/config.json')
-    remove_file(directory / 'plugin/pacer/skills/codex/SKILL.md')
-    remove_file(directory / 'codex/quota.json')
-    manifest['sshDelegationOwned'] = False
+def valid_installation_id(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}', value) is not None
+
+
+def delegation_owners(manifest, installation):
+    if 'sshDelegationOwners' not in manifest:
+        # An SSH setup can claim or disable an unassigned legacy pairing.
+        legacy = manifest.get('sshDelegationOwned', bool(manifest.get('delegationCodexHome')))
+        return {installation} if legacy is True else set()
+    owners = manifest['sshDelegationOwners']
+    if not isinstance(owners, list) or not all(valid_installation_id(item) for item in owners):
+        raise Failure('invalidSettings')
+    return set(owners)
+
+
+def record_owners(manifest, owners):
+    manifest['sshDelegationOwners'] = sorted(owners)
+    manifest.pop('sshDelegationOwned', None)
+
+
+def release_delegation(directory, manifest, owners, installation):
+    if installation not in owners:
+        return
+    owners.remove(installation)
+    record_owners(manifest, owners)
+    if not owners:
+        remove_file(directory / 'codex/config.json')
+        remove_file(directory / 'plugin/pacer/skills/codex/SKILL.md')
+        remove_file(directory / 'codex/quota.json')
 
 
 def snapshot_path(home):
@@ -642,13 +666,13 @@ def delegation_files(request, home):
     return 'ready', (settings, runner, skill)
 
 
-def apply_plugin(home, directory, ring, server_bytes, delegation):
+def apply_plugin(home, directory, ring, server_bytes, delegation, pairing_enabled):
     flag = directory / 'progress-ring'
     root = directory / 'plugin'
     plugin = root / 'pacer'
     codex = directory / 'codex'
     skill = plugin / 'skills/codex/SKILL.md'
-    if ring or delegation:
+    if ring or pairing_enabled:
         for folder in (root, root / '.claude-plugin', plugin, plugin / '.claude-plugin'):
             ensure_folder(folder)
         for path, raw in plugin_files(home, root, server_bytes):
@@ -675,6 +699,8 @@ def install(payload):
         raise Failure('invalidPayload')
     if not isinstance(progress_ring, bool) or (progress_ring and (not isinstance(server, str) or len(server) > LIMIT)):
         raise Failure('invalidPayload')
+    if 'delegation' in payload and not valid_installation_id(payload.get('installationID')):
+        raise Failure('invalidPayload')
     server_bytes = b''
     if progress_ring:
         try:
@@ -695,8 +721,20 @@ def install(payload):
     # A host without Claude is skipped rather than given a new Claude home.
     if require_home and not home.is_dir():
         raise Failure('missingHome')
-    safe(home, directory=True)
     safe(home.parent, directory=True)
+    ensure_folder(home)
+    # Two SSH clients can update the same owner set. Lock the directory since
+    # atomic replacement gives the manifest itself a new inode on each write.
+    import fcntl
+    fd = os.open(str(home), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        return install_in_home(payload, home, progress_ring, server_bytes, hook_bytes, automatic)
+    finally:
+        os.close(fd)
+
+
+def install_in_home(payload, home, progress_ring, server_bytes, hook_bytes, automatic):
     directory = home / 'pacer'
     settings_path = home / 'settings.json'
     manifest_path = directory / 'installation.json'
@@ -706,15 +744,14 @@ def install(payload):
     original_manifest = read_bytes(manifest_path)
     manifest = object_bytes(original_manifest)
     manage_delegation = 'delegation' in payload
+    installation = payload.get('installationID')
     config_path = directory / 'codex/config.json'
-    # A retained home from a disabled install is for the reader only. Older
-    # SSH installs recorded the home without an explicit ownership key.
-    owns_delegation = manifest.get('sshDelegationOwned', bool(manifest.get('delegationCodexHome'))) is True
-    foreign_delegation = not owns_delegation and os.path.lexists(str(config_path))
+    owners = delegation_owners(manifest, installation)
+    foreign_delegation = not owners and os.path.lexists(str(config_path))
     delegation_status, delegation = ('off', None) if foreign_delegation else delegation_files(payload.get('delegation'), home)
-    if manage_delegation and owns_delegation and delegation is None:
+    if manage_delegation and delegation is None:
         # A cached skill must stop admitting work even if the ring or hooks cannot be repaired.
-        disable_delegation(directory, manifest)
+        release_delegation(directory, manifest, owners, installation)
     original_settings = read_bytes(settings_path)
     value = object_bytes(original_settings)
     hooks = value.get('hooks', {})
@@ -762,23 +799,25 @@ def install(payload):
     else:
         hooks.pop(DISPLAY_EVENT, None)
     value['hooks'] = hooks
+    pairing_enabled = bool(owners or delegation)
     try:
-        set_plugin(value, manifest, progress_ring or delegation is not None or foreign_delegation, directory / 'plugin', progress_ring)
+        set_plugin(value, manifest, progress_ring or pairing_enabled or foreign_delegation, directory / 'plugin', progress_ring)
     except Failure:
-        if payload.get('delegation') is None and not foreign_delegation:
+        if payload.get('delegation') is None and not (foreign_delegation or pairing_enabled):
             raise
         # A requested skill and ring share this namespace. A collision blocks
         # both plugin features, but leaves the independent Claude hooks usable.
         if delegation is not None:
             delegation_status = 'pluginConflict'
-            if owns_delegation:
-                disable_delegation(directory, manifest)
+            release_delegation(directory, manifest, owners, installation)
         progress_ring, delegation = False, None
-        if not foreign_delegation:
+        pairing_enabled = False
+        if not (foreign_delegation or owners):
             set_plugin(value, manifest, False, directory / 'plugin', False)
     if delegation is not None:
         # The activity helper and reporter setup can use this exact home.
-        manifest['sshDelegationOwned'] = True
+        owners.add(installation)
+        record_owners(manifest, owners)
         manifest['delegationCodexHome'] = delegation[0]['codexHome']
     previous_line = value.get('statusLine')
     if 'statusLine' in value and (not isinstance(previous_line, dict) or previous_line.get('type') != 'command' or not isinstance(previous_line.get('command'), str)):
@@ -791,9 +830,6 @@ def install(payload):
         wrapper.update(type='command', command=line_command)
         value['statusLine'] = wrapper
     manifest['version'] = 1
-    if not home.exists():
-        os.mkdir(str(home), 0o700)
-    safe(home, directory=True)
     if not directory.exists():
         os.mkdir(str(directory), 0o700)
     safe(directory, directory=True)
@@ -803,7 +839,7 @@ def install(payload):
     # the user's files, their formatting and modification times alone.
     if read_bytes(script_path) != hook_bytes:
         atomic_bytes(script_path, hook_bytes, 0o700)
-    apply_plugin(home, directory, progress_ring, server_bytes, delegation)
+    apply_plugin(home, directory, progress_ring, server_bytes, delegation, pairing_enabled)
     if read_bytes(settings_path) != original_settings or read_bytes(manifest_path) != original_manifest:
         raise Failure('changedSettings')
     manifest_changed = original_manifest is None or manifest != object_bytes(original_manifest)
@@ -855,9 +891,12 @@ def main():
         if len(private) != size or stream.read(1):
             raise Failure('invalidPayload')
         try:
-            payload['delegation'] = json.loads(private.decode('utf-8'), parse_constant=invalid_constant, object_pairs_hook=unique_object)
+            envelope = json.loads(private.decode('utf-8'), parse_constant=invalid_constant, object_pairs_hook=unique_object)
         except (ValueError, UnicodeError):
             raise Failure('invalidPayload')
+        if not isinstance(envelope, dict) or set(envelope) != {'installationID', 'delegation'}:
+            raise Failure('invalidPayload')
+        payload.update(envelope)
     return install(payload)
 
 

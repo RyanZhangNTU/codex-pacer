@@ -60,9 +60,12 @@ public struct IslandAlertPresentation: Identifiable, Sendable {
             // A waiting task reports its turn so far: the speed of its settled
             // responses and the time until it asked.
             let responses = activity.settledResponses
-            let speed = responses.isEmpty ? row.rate?.value
-                : responses.reduce(0.0) { $0 + Double($1.outputTokens) } / responses.reduce(0.0) { $0 + $1.duration }
-            if let speed { columns.append(.speed(ActivityTaskRowPresentation.rateText(speed))) }
+            if !responses.isEmpty {
+                let speed = responses.reduce(0.0) { $0 + Double($1.outputTokens) } / responses.reduce(0.0) { $0 + $1.duration }
+                columns.append(.speed(ActivityTaskRowPresentation.rateText(speed)))
+            } else if let start = activity.turnStartedAt, let rate = row.rate, rate.reportedAt >= start {
+                columns.append(.speed(ActivityTaskRowPresentation.rateText(rate.value)))
+            }
             let end = kind == .waiting ? date : activity.phaseChangedAt
             if let start = activity.turnStartedAt, let end, let time = Self.duration(end.timeIntervalSince(start)) {
                 columns.append(.time(time))

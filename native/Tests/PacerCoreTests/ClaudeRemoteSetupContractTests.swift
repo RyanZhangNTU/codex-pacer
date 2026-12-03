@@ -159,11 +159,22 @@ final class ClaudeRemoteSetupContractTests: XCTestCase {
         XCTAssertNotEqual(desired().digest(adapter: base), digest)
         var oversized = settings
         oversized.model = String(repeating: "a", count: 1 << 20)
-        XCTAssertThrowsError(try ClaudeRemoteSetup.delegationInput(.init(settings: oversized, remoteCodexHome: nil)))
-        let privateData = try ClaudeRemoteSetup.delegationInput(original)
-        let newline = try XCTUnwrap(privateData.firstIndex(of: 10)), body = privateData.suffix(from: newline + 1)
-        XCTAssertEqual(Int(String(decoding: privateData.prefix(upTo: newline), as: UTF8.self)), body.count)
-        let privateFields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let owner = try ClaudeRemoteSetup.installationID(in: directory)
+        XCTAssertEqual(try ClaudeRemoteSetup.installationID(in: directory), owner)
+        XCTAssertNotEqual(try ClaudeRemoteSetup.installationID(in: directory.appendingPathComponent("other")), owner)
+        XCTAssertThrowsError(try ClaudeRemoteSetup.delegationInput(.init(settings: oversized, remoteCodexHome: nil), installationID: owner))
+        func envelope(_ desired: ClaudeRemoteSetup.Delegation?) throws -> [String: Any] {
+            let input = try ClaudeRemoteSetup.delegationInput(desired, installationID: owner)
+            let newline = try XCTUnwrap(input.firstIndex(of: 10)), body = input.suffix(from: newline + 1)
+            XCTAssertEqual(Int(String(decoding: input.prefix(upTo: newline), as: UTF8.self)), body.count)
+            let fields = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            XCTAssertEqual(fields["installationID"] as? String, owner.uuidString.lowercased())
+            return fields
+        }
+        XCTAssertTrue(try envelope(nil)["delegation"] is NSNull)
+        let privateFields = try XCTUnwrap(try envelope(original)["delegation"] as? [String: Any])
         XCTAssertEqual((privateFields["runner"] as? String).flatMap { Data(base64Encoded: $0) }, ClaudeCodexDelegation.runnerScript())
         let options = try XCTUnwrap(privateFields["settings"] as? [String: Any])
         XCTAssertEqual(options["instructions"] as? String, "PRIVATE sentinel")

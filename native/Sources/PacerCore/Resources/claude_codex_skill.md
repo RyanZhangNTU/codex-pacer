@@ -30,7 +30,7 @@ EOF
 A header (status, time, model, effort, sandbox; thread, tokens; `changed files`; `output:` with how long the thread stays), then Codex's final message.
 
 - `worktree:` the changes exist only there: `{{RUN}} apply <thread>` copies them into the working tree, `{{RUN}} discard <thread>` drops them; unapplied changes are saved as a patch when the session ends.
-- If Codex's final message starts with `Needs an answer:`, it stopped early on a question. Answer what this conversation or the code can settle and continue with `{{RUN}} resume <thread> -f -`; ask the user only what is theirs to decide.
+- If Codex's final message starts with `Needs an answer:`, answer what you can from the conversation or code and continue with `{{RUN}} resume <thread> -f -`. If the user needs to decide, ask them and end your turn. With the default record setting, you can resume that thread with their answer on the next turn. For other settings, check the `output:` line.
 - `{{RUN}} stop <thread>` stops a run; "stopped by the user in Pacer" means the user did.
 
 ## Failures

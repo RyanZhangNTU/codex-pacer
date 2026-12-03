@@ -61,6 +61,7 @@ public actor ClaudeRemoteSetup {
     }
 
     private let executable: URL
+    private let installationDirectory: URL
     private let timeout: TimeInterval
     private let validDestination: @Sendable (String) -> Bool
     private let validIdentityFile: (@Sendable (String) -> Bool)?
@@ -73,13 +74,15 @@ public actor ClaudeRemoteSetup {
     private let makeOperation: @Sendable (URL, [String]) -> any ClaudeRemoteSetupOperation
     private var operations: [UUID: any ClaudeRemoteSetupOperation] = [:]
 
-    public init(executable: URL, timeout: TimeInterval = 15,
+    public init(executable: URL, timeout: TimeInterval = 15, installationDirectory: URL? = nil,
                 makeOperation: @escaping @Sendable (URL, [String]) -> any ClaudeRemoteSetupOperation,
                 validDestination: @escaping @Sendable (String) -> Bool,
                 validIdentityFile: (@Sendable (String) -> Bool)? = nil,
                 argumentBuilder: (@Sendable (RemoteActivityTarget, Bool, Bool, Bool) throws -> [String])? = nil,
                 commandBuilder: (@Sendable (RemoteActivityTarget, String) throws -> [String])? = nil) {
         self.executable = executable
+        self.installationDirectory = installationDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CodexPacerIsland", isDirectory: true)
         self.timeout = timeout.isFinite ? min(15, max(0.05, timeout)) : 15
         self.makeOperation = makeOperation
         self.validDestination = validDestination
@@ -103,7 +106,8 @@ public actor ClaudeRemoteSetup {
         if target.id.hasPrefix(ConnectionSource.wslPrefix) {
             result = try await run(arguments)
         } else {
-            result = try await run(arguments, input: Self.delegationInput(delegation))
+            let owner = try Self.installationID(in: installationDirectory)
+            result = try await run(arguments, input: Self.delegationInput(delegation, installationID: owner))
         }
         return try Self.status(data: result.data, exitStatus: result.exitStatus)
     }
@@ -196,16 +200,39 @@ public actor ClaudeRemoteSetup {
         return Data(SHA256.hash(data: data))
     }()
 
+    /// SSH pairings use a random ID shared by every Claude home on this installation.
+    static func installationID(in directory: URL) throws -> UUID {
+        let file = directory.appendingPathComponent("ssh-delegation-id")
+        func read() -> UUID? {
+            (try? String(contentsOf: file, encoding: .utf8)).flatMap { UUID(uuidString: $0) }
+        }
+        if let saved = read() { return saved }
+        let id = UUID()
+        let temporary = directory.appendingPathComponent(".ssh-delegation-id-" + id.uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(id.uuidString.utf8).write(to: temporary, options: .withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            // Publish the complete ID. A move to an existing file fails.
+            try FileManager.default.moveItem(at: temporary, to: file)
+            return id
+        } catch {
+            // Another setup may have created the ID first.
+            guard let saved = read() else { throw Failure.setupFailed }
+            return saved
+        }
+    }
+
     /// The SSH process receives EOF after this document. A truncated or oversized
     /// document is an error, never an instruction to disable the skill.
-    static func delegationInput(_ delegation: Delegation?) throws -> Data {
-        let body: Data
+    static func delegationInput(_ delegation: Delegation?, installationID: UUID) throws -> Data {
+        var envelope: [String: Any] = ["installationID": installationID.uuidString.lowercased(), "delegation": NSNull()]
         if let delegation {
             guard let runner, let skillTemplate else { throw Failure.unavailableResources }
             let settings = try JSONSerialization.jsonObject(with: delegation.settings.data())
-            body = try JSONSerialization.data(withJSONObject: ["settings": settings, "runner": runner.base64EncodedString(),
-                                                                "skill": skillTemplate.base64EncodedString()], options: [.sortedKeys])
-        } else { body = Data("null".utf8) }
+            envelope["delegation"] = ["settings": settings, "runner": runner.base64EncodedString(), "skill": skillTemplate.base64EncodedString()]
+        }
+        let body = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
         let length = Data("\(body.count)\n".utf8)
         guard length.count + body.count <= 1 << 20 else { throw Failure.invalidSettings }
         return length + body

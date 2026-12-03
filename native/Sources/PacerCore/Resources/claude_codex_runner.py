@@ -9,7 +9,8 @@ ledger to show each run under its Claude task.
 
 How long a run's Codex threads stay is the user's choice in Pacer (config.json
 `records`): `turn` deletes finished runs after a Stop with no background work
-and a confirming transcript summary. The detached `turn-end` waits for that
+and a confirming transcript summary. A thread waiting for an answer stays
+through the next Claude turn. The detached `turn-end` waits for that
 summary. With `timed`, the next run start or confirmed turn end in the session
 deletes records past `recordsHours`. With `keep`, threads stay in Codex's
 history. Deleting a run removes its thread and sub-threads
@@ -928,6 +929,14 @@ def clean_session(session, codex, why, stopped_at=None):
             if later_turn or any(is_running(run) for run in group):
                 kept += len(group)
                 continue
+            if keep == 'turn' and why == 'turn' and latest.get('awaitingAnswer'):
+                turn_end = stopped_at if stopped_at is not None else time.time()
+                if 'firstTurnEnd' not in latest:
+                    latest['firstTurnEnd'] = turn_end
+                    save(latest)
+                if turn_end <= latest['firstTurnEnd']:
+                    kept += len(group)
+                    continue
             expired = (latest.get('ended') or latest.get('created') or 0) + hours * 3600 <= time.time()
             delete = why == 'now' or (keep == 'turn' and why in ('turn', 'gone')) or (keep == 'timed' and expired)
             if why == 'gone' or delete:
@@ -1299,7 +1308,7 @@ def run_job(o):
     if o.mode == 'resume':
         origin = find_run(o.target)
         if not origin:
-            fail('thread %s was not started in this Claude session (threads are deleted when a turn ends; start a fresh run with the earlier result in the brief)' % o.target)
+            fail('thread %s is unavailable in this Claude session. Start a fresh run with the earlier result in the brief.' % o.target)
         if is_running(origin):
             fail('that thread is still running; wait for it to finish')
         record_worktree(origin, persist=False)  # the resumed run records the path at admission
@@ -1499,6 +1508,7 @@ def run_job(o):
         meta.update(status=status, exitCode=exit_code, seconds=round(seconds, 1), ended=round(time.time(), 3), model=model, effort=effort,
                     fast=o.fast if o.fast is not None else (defaults.get('service_tier') == FAST_TIER if 'service_tier' in defaults else None),
                     usage=events.usage, commands=events.commands, changedFiles=len(changed), reason=reason,
+                    awaitingAnswer=final.startswith('Needs an answer:'),
                     stoppedBy=(by if by in ('pacer', 'claude', 'sweep') else 'claude') if stopped else None,
                     childThreads=sorted(child_threads(meta['thread'], index)) if meta.get('thread') else [])
         save(meta)
@@ -1519,7 +1529,9 @@ def run_job(o):
     if o.write or meta.get('worktree'):
         print('changed files (%d): %s' % (len(changed), ', '.join(changed)) if changed else 'changed files: none')
     keep, hours = records(settings)
-    print('output: %s (%s)' % (run_dir, {'turn': 'deleted with the thread when this Claude turn ends',
+    turn_retention = ('available to resume until the next Claude turn ends' if meta['awaitingAnswer']
+                      else 'deleted with the thread when this Claude turn ends')
+    print('output: %s (%s)' % (run_dir, {'turn': turn_retention,
                                          'timed': 'deleted with the thread %d h after the run' % hours,
                                          'keep': 'the thread stays in Codex history'}[keep]))
     if meta.get('thread'):
