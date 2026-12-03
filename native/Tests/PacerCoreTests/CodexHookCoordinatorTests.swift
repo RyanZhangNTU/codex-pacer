@@ -73,6 +73,24 @@ final class CodexHookCoordinatorTests: XCTestCase {
         XCTAssertEqual(f.platform.failures.last?.category, .disconnected)
     }
 
+    func testExhaustedRoundSchedulesOneRetryWithoutAHostClock() async throws {
+        let f = try HookCoordinatorFixture(self)
+        await f.server.fail(.hooksList, .disconnected)
+        let coordinator = f.coordinator, target = f.target
+        _ = await coordinator.reconcile(target: target, trigger: .startup) {
+            _ = await coordinator.reconcile(target: target, trigger: .scheduledRetry)
+        }
+        let waiting = try await TestWait.until { f.clock.waiting }
+        XCTAssertTrue(waiting)
+        await f.server.fail(.hooksList, nil)
+        f.clock.advance(599)
+        XCTAssertEqual(f.platform.failures.count, 3)
+        f.clock.advance(1)
+        let finished = try await TestWait.until { (try? f.profile.store.load()) != nil }
+        XCTAssertTrue(finished)
+        await f.coordinator.shutdown()
+    }
+
     func testRequiredMethodAndServerErrorsDependOnStage() async throws {
         let f = try HookCoordinatorFixture(self, set: .legacy)
         try f.profile.store.save(supportsCompaction: true, for: f.identity)
@@ -198,7 +216,13 @@ final class CodexHookCoordinatorTests: XCTestCase {
         let running = await a.run(.startup)
         XCTAssertEqual(running?.status, .running)
         await a.server.fail(.pluginUninstall, .disconnected)
-        let waiting = await a.run(.targetChanged, target: b.target)
+        let retried = expectation(description: "cleanup retries the original home")
+        let coordinator = a.coordinator, nextTarget = b.target
+        let waiting = await coordinator.reconcile(target: nextTarget, trigger: .targetChanged) {
+            let update = await coordinator.reconcile(target: nextTarget, trigger: .scheduledRetry)
+            XCTAssertEqual(update?.status, .needsApproval(count: 1))
+            retried.fulfill()
+        }
         XCTAssertEqual(waiting?.target, b.target)
         XCTAssertEqual(waiting?.status, .checking)
         let failed = await a.server.calls
@@ -206,8 +230,10 @@ final class CodexHookCoordinatorTests: XCTestCase {
         XCTAssertNotNil(try a.profile.store.load())
         await a.server.fail(.pluginUninstall, nil)
         await a.server.setPending(1)
-        let next = await a.run(.retry, target: b.target)
-        XCTAssertEqual(next?.status, .needsApproval(count: 1))
+        let timerArmed = try await TestWait.until { a.clock.waiting }
+        XCTAssertTrue(timerArmed)
+        a.clock.advance(600)
+        await fulfillment(of: [retried], timeout: TestWait.limit)
         XCTAssertNil(try a.profile.store.load())
         let calls = await a.server.calls
         XCTAssertEqual(calls.last?.home.path, b.profile.home.path)

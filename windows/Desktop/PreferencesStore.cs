@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -19,7 +20,7 @@ internal sealed class PreferencesStore
     private string? recoveryFileName;
     internal bool HasFutureVersion { get; private set; }
     internal string? TakeRecoveryFileName() { lock (gate) { string? name = recoveryFileName; recoveryFileName = null; return name; } }
-    private static (DesktopPreferences Value, bool Unavailable) Unavailable() => (new() { HideProjects = true }, true);
+    private static (DesktopPreferences Value, bool Unavailable) Unavailable() => (new() { HideProjects = true, ShowClaudeCloudProjects = true }, true);
     internal static string DefaultFile => Path.GetFullPath(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "CodexPacer", "preferences-v1.json"));
     internal PreferencesStore(string? file = null, bool recoverDamagedFiles = true)
     {
@@ -50,7 +51,15 @@ internal sealed class PreferencesStore
         catch (FileNotFoundException) { return null; }
         catch (DirectoryNotFoundException) { return null; }
     }
-    internal (DesktopPreferences Value, bool Unavailable) Load(bool migrateOptIns = false, Func<string, bool>? durableEvidence = null)
+    private bool? RegisteredCloudDefault()
+    {
+        if (!string.Equals(file, DefaultFile, StringComparison.OrdinalIgnoreCase)) return null;
+        var identity = WindowsInstallationIdentity.ForApp(AppContext.BaseDirectory);
+        return new WindowsInstallationOperations(identity).KeepsExistingCloudDefault();
+    }
+
+    internal (DesktopPreferences Value, bool Unavailable) Load(bool migrateOptIns = false, Func<string, bool>? durableEvidence = null,
+        Func<bool?>? registeredCloudDefault = null)
     {
         lock (gate)
         {
@@ -63,28 +72,35 @@ internal sealed class PreferencesStore
                 try
                 {
                     basis = Read(); loaded = true; HasFutureVersion = Future(basis);
-                    if (basis == null) return (new(), false);
+                    if (basis == null)
+                    {
+                        string directory = Path.GetDirectoryName(file)!;
+                        bool existing = (registeredCloudDefault ?? RegisteredCloudDefault)() ??
+                            (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any());
+                        var settings = new DesktopPreferences { ShowClaudeCloudProjects = existing };
+                        if (migrateOptIns) CommitMigration(settings);
+                        return (settings, false);
+                    }
                     if (HasFutureVersion) return Unavailable();
                     try
                     {
                         var settings = Decode(basis);
-                        if (migrateOptIns && (!settings.WslOptInMigrated || !settings.DurableOptInMigrated))
+                        using var document = JsonDocument.Parse(basis);
+                        if (migrateOptIns && (!settings.WslOptInMigrated || !settings.DurableOptInMigrated ||
+                            !document.RootElement.TryGetProperty("showClaudeCloudProjects", out _)))
                         {
                             if (!settings.WslOptInMigrated) settings = settings with { MonitorWSL = false, WslOptInMigrated = true };
                             // Profiles that already used Dot keep it; others start off.
                             if (!settings.DurableOptInMigrated)
                                 settings = settings with { MonitorDurable = (durableEvidence ?? DurableUsageEvidence.HasReceipts)(settings.CodexHome), DurableOptInMigrated = true };
-                            string temporary = file + ".tmp-" + Guid.NewGuid().ToString("N");
-                            try { Commit(PreferencesCodec.Encode(settings, basis), temporary); }
-                            catch (Exception error) when (Recoverable(error)) { }
-                            finally { DeleteTemporary(temporary); }
+                            CommitMigration(settings);
                         }
                         return (settings, false);
                     }
                     catch (Exception error) when (Recoverable(error) && recoverDamagedFiles)
                     {
                         recoveryFileName = FileQuarantine.Move(file); basis = null;
-                        return (new(), false);
+                        return (new() { ShowClaudeCloudProjects = true }, false);
                     }
                 }
                 finally { mutex.ReleaseMutex(); }
@@ -139,6 +155,13 @@ internal sealed class PreferencesStore
                 DeleteTemporary(temporary);
             }
         }
+    }
+    private void CommitMigration(DesktopPreferences settings)
+    {
+        string temporary = file + ".tmp-" + Guid.NewGuid().ToString("N");
+        try { Commit(PreferencesCodec.Encode(settings, basis ?? []), temporary); }
+        catch (Exception error) when (Recoverable(error)) { }
+        finally { DeleteTemporary(temporary); }
     }
     private void Commit(byte[] bytes, string temporary)
     {

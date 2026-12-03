@@ -215,7 +215,7 @@ actor EngineRuntime {
     private let codexHookServices: EngineCodexHookServices?
     private let codexHookCoordinator: CodexHookCoordinator?
     private static let codexHookKey = ApplicationWorkRegistry.Key(.setup, provider: .codex, identifier: "codex-hooks")
-    private static let codexHookClockKey = ApplicationWorkRegistry.Key(.setup, provider: .codex, identifier: "codex-hooks-clock")
+    private var pendingHookCheck: CodexHookTrigger?
     private static let codexTrustKey = ApplicationWorkRegistry.Key(.setup, provider: .codex, identifier: "codex-hooks-trust")
     private var codexHookTarget: CodexHookTarget?
     private(set) var codexHookUpdate: CodexHookUpdate?
@@ -1026,6 +1026,8 @@ actor EngineRuntime {
             guard active, !demo, codexHookUpdateAvailable else { failure(id: command.id, code: "codexHooksUnavailable"); return true }
             scheduleCodexHooks(.update)
             publish(notices: [])
+        case "codexHookSettingsOpened":
+            if active, enabled.contains(.codex) { scheduleCodexHooks(.settingsOpened) }
         case "retryCodexHooks":
             guard active, codexHookServices != nil, enabled.contains(.codex) else { failure(id: command.id, code: "codexHooksUnavailable"); return true }
             scheduleCodexHooks(.retry)
@@ -1099,6 +1101,7 @@ actor EngineRuntime {
             scheduleConnectionRetry()
         case "reconnectSSH":
             // A network change or the user's return; ignored while asleep or off.
+            if command.params?.networkChanged != false { await sshServices?.discovery.invalidateRoutes() }
             scheduleSSHReconnect()
         case "readConnectionQuota":
             guard let source = command.params?.sourceID, let name = command.params?.provider,
@@ -1952,20 +1955,26 @@ actor EngineRuntime {
         let target = CodexHookTarget(home: codexHome, enabled: enabled.contains(.codex), customExecutable: codexExecutable)
         if trigger == .targetChanged, target == codexHookTarget { return }
         if target != codexHookTarget {
-            ownedWork.cancel(Self.codexHookClockKey)
+            pendingHookCheck = nil
             ownedWork.cancel(Self.codexTrustKey)
             codexHookUpdate = nil
             codexExecutableFound = nil
             codexHooksOpenSettings = false
             codexHookTarget = target
         }
-        // A minute tick can await the same flight as a user command. Give its
-        // waiter a separate registry slot so it never cancels the command.
-        let key = trigger == .clock ? Self.codexHookClockKey : Self.codexHookKey
-        let owner = ownedWork.begin(key, version: lifecycle.version(.codex))
+        if target.enabled { watchCodexHookFiles(home: target.home, services: services) }
+        // Coalesce file changes during install or update until the writer finishes.
+        if trigger == .filesChanged || trigger == .trustFileChanged || trigger == .settingsOpened,
+           ownedWork.task(Self.codexHookKey) != nil {
+            if pendingHookCheck != .filesChanged { pendingHookCheck = trigger }
+            return
+        }
+        let owner = ownedWork.begin(Self.codexHookKey, version: lifecycle.version(.codex))
         let task = Task.detached(priority: .utility) { [weak self] in
             guard !Task.isCancelled else { return }
-            guard let update = await coordinator.reconcile(target: target, trigger: trigger), !Task.isCancelled else {
+            guard let update = await coordinator.reconcile(target: target, trigger: trigger, retryDue: { [weak self] in
+                await self?.retryCodexHooksIfCurrent(target)
+            }), !Task.isCancelled else {
                 await self?.finishOwnedWork(owner)
                 return
             }
@@ -1978,15 +1987,14 @@ actor EngineRuntime {
 
     private func receiveCodexHookUpdate(_ update: CodexHookUpdate, found: Bool, opensSettings: Bool,
                                         owner: ApplicationWorkRegistry.Ticket) {
-        guard ownedWork.finish(owner), let services = codexHookServices, update.target == codexHookTarget,
+        guard ownedWork.finish(owner), update.target == codexHookTarget,
               codexHookUpdate.map({ $0.revision < update.revision }) ?? true else { return }
         codexHookUpdate = update
         codexExecutableFound = found
         codexHooksOpenSettings = opensSettings
-        if case .needsApproval = codexHookStatus {
-            watchCodexHookTrust(home: update.target.home, services: services)
-        } else {
-            ownedWork.cancel(Self.codexTrustKey)
+        if let trigger = pendingHookCheck {
+            pendingHookCheck = nil
+            scheduleCodexHooks(trigger)
         }
         if initialized { publish(notices: codexHooksNotice()) }
     }
@@ -2009,27 +2017,25 @@ actor EngineRuntime {
         return false
     }
 
-    private func watchCodexHookTrust(home: URL, services: EngineCodexHookServices) {
+    private func retryCodexHooksIfCurrent(_ target: CodexHookTarget) {
+        if codexHookTarget == target { scheduleCodexHooks(.scheduledRetry) }
+    }
+
+    private func watchCodexHookFiles(home: URL, services: EngineCodexHookServices) {
         guard ownedWork.task(Self.codexTrustKey) == nil else { return }
         let owner = ownedWork.begin(Self.codexTrustKey, version: lifecycle.version(.codex))
-        let initial = services.platform.trustFileStamp(home: home)
-        let task = Task { [weak self] in
-            var stamp = initial
-            while !Task.isCancelled {
-                do { try await services.watchSleep(CodexHookTrustWatch.interval) } catch { return }
+        let changes = services.fileChanges(home)
+        let task = Task.detached(priority: .utility) { [weak self] in
+            for await trigger in changes {
                 guard !Task.isCancelled else { return }
-                let next = services.platform.trustFileStamp(home: home)
-                if next != stamp {
-                    stamp = next
-                    await self?.codexTrustFileChanged(owner: owner)
-                }
+                await self?.codexHookFilesChanged(trigger, owner: owner)
             }
         }
         ownedWork.attach(task, to: owner)
     }
 
-    private func codexTrustFileChanged(owner: ApplicationWorkRegistry.Ticket) {
-        if ownedWork.owns(owner) { scheduleCodexHooks(.trustFileChanged) }
+    private func codexHookFilesChanged(_ trigger: CodexHookTrigger, owner: ApplicationWorkRegistry.Ticket) {
+        if ownedWork.owns(owner) { scheduleCodexHooks(trigger == .trustFileChanged && !codexHooksNeedUser ? .filesChanged : trigger) }
     }
 
     private var codexHookUpdateAvailable: Bool {
@@ -2436,7 +2442,6 @@ actor EngineRuntime {
                 await performLifecycle(plan)
             }
         }
-        scheduleCodexHooks(.clock)
         await performLifecycle(lifecycle.tick(lifecycleTick))
         if projectionReady { publish(notices: []) }
     }
@@ -3784,6 +3789,8 @@ actor EngineRuntime {
     func resumeAfterSleep() async {
         guard lifecycle.isSleeping else { return }
         let plan = lifecycle.resume()
+        await sshServices?.discovery.invalidateRoutes()
+        guard lifecycle.acceptsObservedWork else { return }
         // A reattached source may report the same rows as before sleep.
         // Send the first rebuilt projection so the host can leave its sleep UI.
         snapshotEmission = .init()

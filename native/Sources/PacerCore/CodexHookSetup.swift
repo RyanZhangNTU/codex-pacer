@@ -30,8 +30,15 @@ public enum CodexHookSetup {
 }
 
 /// Users allow Pacer's hooks in Codex Settings under Hooks.
-/// While approval is pending, both hosts check `config.toml` every two seconds.
 public enum CodexHookTrustWatch {
+    public static func inputs(home: URL, launcher: URL) -> [URL] {
+        let layout = CodexHookPlugin.Layout(home: home)
+        let cachedVersion = layout.cachedHooks.deletingLastPathComponent().deletingLastPathComponent()
+        return [trustFile(home: home), home.appendingPathComponent("hooks.json"), layout.owner, layout.marketplace,
+                layout.hooks, layout.manifest, layout.cachedHooks, cachedVersion.appendingPathComponent(".codex-plugin/plugin.json"),
+                launcher, CodexHookProgram.script(home: home)]
+    }
+
     public static let settingsURL = URL(string: "codex://settings")!
     public static let interval: TimeInterval = 2
     public static func trustFile(home: URL) -> URL { home.appendingPathComponent("config.toml") }

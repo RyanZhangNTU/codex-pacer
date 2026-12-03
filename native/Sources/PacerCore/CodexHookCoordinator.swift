@@ -29,6 +29,7 @@ public actor CodexHookCoordinator {
     private var revision: UInt64 = 0
     private var flight: Task<CodexHookUpdate?, Never>?
     private var flightKey: String?
+    private var retryTimer: Task<Void, Never>?
     private var stopped = false
     private var diagnostics: [CodexHookFailure] = []
     private var confirmed: [String: Status] = [:]
@@ -61,7 +62,8 @@ public actor CodexHookCoordinator {
         self.factory = factory
     }
 
-    public func reconcile(target: CodexHookTarget, trigger: CodexHookTrigger) async -> CodexHookUpdate? {
+    public func reconcile(target: CodexHookTarget, trigger: CodexHookTrigger,
+                          retryDue: (@Sendable () async -> Void)? = nil) async -> CodexHookUpdate? {
         guard !stopped, !Task.isCancelled else { return nil }
         let old = binding
         let selected = platform.executable(for: target)
@@ -73,8 +75,8 @@ public actor CodexHookCoordinator {
         let observed = operations(next).observe()
         let joinsFlight: Bool
         switch trigger {
-        case .clock: joinsFlight = true
-        case .startup, .wake, .codexLaunched, .trustFileChanged: joinsFlight = flightKey == observed.key
+        case .clock, .settingsOpened, .scheduledRetry: joinsFlight = true
+        case .startup, .wake, .codexLaunched, .trustFileChanged, .filesChanged: joinsFlight = flightKey == observed.key
         case .targetChanged, .retry, .update: joinsFlight = false
         }
         if old?.target == target, joinsFlight, let flight, !flight.isCancelled {
@@ -91,6 +93,7 @@ public actor CodexHookCoordinator {
             if old?.target != target { history = nil }
             exhausted = nil
         }
+        retryTimer?.cancel(); retryTimer = nil
         binding = next
         // Chain even cancelled tasks. A superseding writer must wait for a late
         // reply, child shutdown and any synchronous file write to finish.
@@ -103,7 +106,7 @@ public actor CodexHookCoordinator {
             _ = await previous?.value
             guard current(ticket) else { return nil }
             let initial = previous == nil ? observed : operations(next).observe()
-            let result = await reconcile(next, initial: initial, trigger: changed && trigger == .clock ? .targetChanged : trigger, ticket: ticket)
+            let result = await reconcile(next, initial: initial, trigger: changed && trigger == .clock ? .targetChanged : trigger, ticket: ticket, schedulesRetry: retryDue != nil)
             guard current(ticket) else { return nil }
             if result != nil {
                 for failure in diagnostics { platform.record(failure) }
@@ -111,12 +114,29 @@ public actor CodexHookCoordinator {
             diagnostics.removeAll(keepingCapacity: true)
             flightKey = nil
             flight = nil
+            if let retryDue, let exhausted, removalDeadline == nil {
+                scheduleRetry(at: exhausted.next, ticket: ticket, retryDue: retryDue)
+            }
             return result
         }
         flightKey = observed.key
         flight = task
         let result = await task.value
         return revision == ticket ? result : nil
+    }
+
+    private func scheduleRetry(at deadline: TimeInterval, ticket: UInt64, retryDue: @escaping @Sendable () async -> Void) {
+        retryTimer = Task { [weak self, sleeper, clock] in
+            do { try await sleeper(max(0, deadline - clock())) } catch { return }
+            guard !Task.isCancelled, await self?.consumeRetry(ticket) == true else { return }
+            await retryDue()
+        }
+    }
+
+    private func consumeRetry(_ ticket: UInt64) -> Bool {
+        guard current(ticket) else { return false }
+        retryTimer = nil
+        return true
     }
 
     public func shutdown() async {
@@ -126,6 +146,7 @@ public actor CodexHookCoordinator {
 
     /// Sleep cancels the writer but retains its binding, cleanup obligations and last confirmed status.
     public func cancelPending() async {
+        retryTimer?.cancel(); retryTimer = nil
         diagnostics.removeAll()
         revision += 1
         let ticket = revision
@@ -147,11 +168,11 @@ public actor CodexHookCoordinator {
     private func mayStart(key: String, trigger: CodexHookTrigger) -> Bool {
         guard trigger != .retry, trigger != .update, trigger != .targetChanged,
               let exhausted, exhausted.key == key else { return true }
-        return trigger == .clock && clock() >= exhausted.next
+        return clock() >= exhausted.next
     }
 
     private func reconcile(_ binding: Binding, initial: CodexHookObservation, trigger: CodexHookTrigger,
-                           ticket: UInt64) async -> CodexHookUpdate? {
+                           ticket: UInt64, schedulesRetry: Bool) async -> CodexHookUpdate? {
         let deadline = removalDeadline ?? (clock() + 120)
         let work = operations(binding)
         var observation = initial
@@ -187,7 +208,8 @@ public actor CodexHookCoordinator {
                             key: nil, binding: binding, ticket: ticket, observation: observation)
         }
         let force = trigger == .retry || trigger == .targetChanged || trigger == .update
-        if !force, let cached = confirmed[observation.key] {
+        if !force, exhausted?.key != observation.key, let cached = confirmed[observation.key] {
+            exhausted = nil
             history = cached
             return update(binding, ticket: ticket, observation: observation)
         }
@@ -226,8 +248,14 @@ public actor CodexHookCoordinator {
                 } else { cacheKey = nil }
             }
             if cacheKey == nil { confirmed.removeValue(forKey: after.key) }
-            return remember(.init(status: status, identity: before.identity, set: set, support: support), key: cacheKey,
-                            binding: binding, ticket: ticket, observation: after)
+            let update = remember(.init(status: status, identity: before.identity, set: set, support: support), key: cacheKey,
+                                  binding: binding, ticket: ticket, observation: after)
+            if !enabled || (schedulesRetry && (cacheKey == nil || status == .installFailed)) {
+                // Failed removal or attestation still needs another pass without a file event.
+                confirmed.removeValue(forKey: after.key)
+                exhausted = (after.key, clock() + 600)
+            }
+            return update
         }
     }
 

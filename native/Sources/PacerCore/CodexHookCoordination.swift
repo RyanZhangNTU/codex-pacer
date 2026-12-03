@@ -13,7 +13,7 @@ public struct CodexHookTarget: Hashable, Sendable {
 }
 
 public enum CodexHookTrigger: Sendable {
-    case startup, targetChanged, clock, trustFileChanged, retry, update, codexLaunched, wake
+    case startup, targetChanged, clock, scheduledRetry, settingsOpened, filesChanged, trustFileChanged, retry, update, codexLaunched, wake
 }
 
 public struct CodexHookUpdate: Equatable, Sendable {

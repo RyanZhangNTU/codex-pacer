@@ -8,6 +8,7 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
     /// For `needsApproval`: how many installed hooks still need approval.
     var pending: Int?
     /// A healthy seven-hook installation can be updated from Settings.
+    var checksOnSettingsOpen: Bool? = true
     var updateAvailable = false
     /// How many hooks the installed plugin holds (7 legacy, 9 with compaction), for the approval guide.
     var hookCount: Int?
@@ -37,7 +38,7 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
 struct EngineCodexHookServices: Sendable {
     let platform: any CodexHookPlatform
     var makeCoordinator: @Sendable (any CodexHookPlatform) -> CodexHookCoordinator = { CodexHookCoordinator(platform: $0) }
-    var watchSleep: CodexHookCoordinator.Sleeper = { try await Task.sleep(for: .seconds($0)) }
+    var fileChanges: @Sendable (URL) -> AsyncStream<CodexHookTrigger> = { WindowsHookFileEvents.changes(home: $0) }
     /// Marks the one notice asking to allow Pacer's hooks in Codex as sent; nil sends none.
     /// The Mac keeps the same fact in its `codexHooksApprovalNotified` preference.
     var noticeMarker: URL? = nil
@@ -48,7 +49,9 @@ struct EngineCodexHookServices: Sendable {
     var findsExecutable: @Sendable (_ executable: String) -> Bool = { _ in true }
 
     static func live(platform: any CodexHookPlatform) -> Self {
-        Self(platform: platform, noticeMarker: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        Self(platform: platform, fileChanges: { home in
+            WindowsHookFileEvents.changes(home: home, policy: (platform as? WindowsCodexHookPlatform)?.policyFilesForWatching() ?? [])
+        }, noticeMarker: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexPacer/Notifications/codex-hooks-approval-v1"),
         opensSettings: { !WindowsCodexExecutableDiscovery.packageLocations().isEmpty },
         findsExecutable: { WindowsCodexExecutableDiscovery.hookExecutable(customPath: $0) != nil })

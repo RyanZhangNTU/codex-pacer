@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -107,9 +108,11 @@ internal sealed class WorkBuddyAccountSession : ProviderWebSession, IHarnessAcco
         : base(ui, definition, profile, fixture, dark)
     {
         this.definition = definition;
+        NativeSession = new(new AccountCredentialStore(profile, definition.ID));
         connectionReceipt = Path.Combine(Path.GetFullPath(profile), "pacer-account-connected");
     }
 
+    protected override NativeAccountSession NativeSession { get; }
     public bool IsConnected => File.Exists(connectionReceipt);
 
     private void RemoveConnectionReceipt()
@@ -128,8 +131,8 @@ internal sealed class WorkBuddyAccountSession : ProviderWebSession, IHarnessAcco
 
     async Task IHarnessAccountSession.ClearAsync(CancellationToken cancellation)
     {
-        RemoveConnectionReceipt();
         await ClearAsync(cancellation);
+        RemoveConnectionReceipt();
     }
 
     protected override ProviderLoginWindow CreateLogin(Task<CoreWebView2Environment> environment, CancellationToken lifetime)
@@ -137,13 +140,75 @@ internal sealed class WorkBuddyAccountSession : ProviderWebSession, IHarnessAcco
 
     protected override async Task<string?> ReadFingerprintAsync(CancellationToken cancellation)
     {
-        var result = await ReadCreditsAsync(cancellation);
+        var result = await BrowserCredits(cancellation);
         return result.State == "ready" ? "ready" : null;
     }
 
-    public Task<HarnessAccountReply> ReadCreditsAsync(CancellationToken cancellation) => base.ReadAsync(async (page, token) =>
+    public Task<HarnessAccountReply> ReadCreditsAsync(CancellationToken cancellation)
+    {
+        if (ProfileChanging) throw new OperationCanceledException();
+        if (fixture != null || !NativeAccountHttp.Available) return BrowserCredits(cancellation);
+        return NativeSession.ReadAsync(Extract, (profile, save, token) => NativeAccountHttp.ReadAsync(definition, profile, save, token),
+            BrowserCredits, result => result.Credits is { } credits ? HarnessAccountReply.FromPage(credits) :
+                new HarnessAccountReply(result.State == "unauthorized" ? "signIn" : "unavailable"), cancellation);
+    }
+
+    private Task<AccountProfileCredential?> Extract(CancellationToken cancellation) => base.ReadAsync(async (page, token) =>
     {
         await page.NavigateReader(new Uri(definition.Origin, ".codex-pacer/credits/" + Guid.NewGuid().ToString("N")), token);
+        await RestoreRotatedCookies(page.Core, token);
+        var selected = await page.Evaluate("return localStorage.getItem('CODEBUDDY_IDE_SELECTED_ACCOUNT_ID');", token);
+        var cookies = await ProfileCookies(page.Core, token);
+        return cookies.Count == 0 ? null : new AccountProfileCredential
+        {
+            SelectedAccount = selected.ValueKind == JsonValueKind.String ? selected.GetString() : null,
+            Cookies = cookies.Values.Select(cookie => new AccountCookie
+            {
+                Name = cookie.Name, Value = cookie.Value, Domain = cookie.Domain, Path = cookie.Path,
+                Expires = cookie.IsSession ? null : cookie.Expires.ToUniversalTime(),
+                Secure = cookie.IsSecure, HttpOnly = cookie.IsHttpOnly
+            }).ToArray()
+        };
+    }, cancellation);
+
+    private async Task<Dictionary<(string, string, string), CoreWebView2Cookie>> ProfileCookies(CoreWebView2 core, CancellationToken token)
+    {
+        var cookies = new Dictionary<(string, string, string), CoreWebView2Cookie>();
+        foreach (string endpoint in definition.ReaderRequests!)
+        {
+            var uri = new Uri(definition.Origin, endpoint.Split(' ')[1]);
+            foreach (var cookie in await core.CookieManager.GetCookiesAsync(uri.AbsoluteUri).WaitAsync(token))
+                cookies[(cookie.Domain, cookie.Path, cookie.Name)] = cookie;
+        }
+        return cookies;
+    }
+
+    // A server can revoke the old cookie when it rotates it. Give the fallback
+    // reader the last native jar once, then let the browser own future rotations.
+    private async Task RestoreRotatedCookies(CoreWebView2 core, CancellationToken token)
+    {
+        if (NativeSession.BrowserCookieUpdate() is not { } update) return;
+        var previous = await ProfileCookies(core, token);
+        token.ThrowIfCancellationRequested();
+        var manager = core.CookieManager;
+        foreach (var saved in update.Cookies)
+        {
+            var key = (saved.Domain, saved.Path, saved.Name);
+            previous.Remove(key, out var old);
+            var cookie = manager.CreateCookie(saved.Name, saved.Value, saved.Domain, saved.Path);
+            cookie.IsSecure = saved.Secure; cookie.IsHttpOnly = saved.HttpOnly;
+            cookie.SameSite = old?.SameSite ?? CoreWebView2CookieSameSiteKind.Strict;
+            if (saved.Expires is DateTime expiry) cookie.Expires = expiry;
+            manager.AddOrUpdateCookie(cookie);
+        }
+        foreach (var removed in previous.Values) manager.DeleteCookie(removed);
+        NativeSession.BrowserCookiesUpdated(update);
+    }
+
+    private Task<HarnessAccountReply> BrowserCredits(CancellationToken cancellation) => base.ReadAsync(async (page, token) =>
+    {
+        await page.NavigateReader(new Uri(definition.Origin, ".codex-pacer/credits/" + Guid.NewGuid().ToString("N")), token);
+        await RestoreRotatedCookies(page.Core, token);
         return HarnessAccountReply.FromPage(await page.Evaluate(Script.Value, token));
     }, cancellation);
 }
@@ -271,7 +336,7 @@ internal sealed class HarnessAccountConnection : IAsyncDisposable
         State = result.State;
         if (result.State != "unavailable") { Reading = result.Reading; source = result.Source; }
         // Failures back off, 5 then 10, 20 and at most 30 minutes, as DeepSeek's
-        // balance does; each read starts a browser (11/16 review).
+        // balance does.
         failures = State == "unavailable" ? Math.Min(failures + 1, 4) : 0;
         StopTimer();
         if (State != "signIn" && enabled && !sleeping && session.IsConnected)
