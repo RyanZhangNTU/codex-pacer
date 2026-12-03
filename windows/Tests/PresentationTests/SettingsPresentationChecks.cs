@@ -266,7 +266,7 @@ internal static partial class SettingsPresentationChecks
             window.SelectPanelBlock("tasks");
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"
                 && value is { IsVisible: true, IsEnabled: true, IsChecked: true }), "The tasks inspector shows Context usage enabled");
-            await CheckExpandedPanelTabSwitch(window, session);
+            await CheckExpandedPanelTabSwitch(window, session, scenario);
             var context = Find<CheckBox>(window, "panel.option.showContextLevel");
             var savedOptions = session.Current.ExpandedPanelOptions;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -305,33 +305,66 @@ internal static partial class SettingsPresentationChecks
         finally { window.AllowClose = true; window.Close(); CultureInfo.CurrentUICulture = previousCulture; }
     }
 
-    private static async Task CheckExpandedPanelTabSwitch(SettingsWindow window, PreferencesSession session)
+    private static async Task CheckExpandedPanelTabSwitch(SettingsWindow window, PreferencesSession session, string scenario)
     {
         var page = Find<ScrollViewer>(window, "settings.content");
         CheckBox[] VisibleOptions() => Descendants(page).OfType<CheckBox>().Where(check => check.IsVisible
             && AutomationProperties.GetAutomationId(check).StartsWith("panel.option.", StringComparison.Ordinal)).ToArray();
+        Border? PanelEditor() => Descendants(page).OfType<Border>()
+            .SingleOrDefault(border => AutomationProperties.GetAutomationId(border) == "panel.editor");
+        static string DescribeLayout(DesktopPreferences preferences, Border? editor, CheckBox[] options)
+        {
+            var states = options.Select(check => $"{AutomationProperties.GetAutomationId(check)} (IsEnabled={check.IsEnabled})");
+            return $"LastSettingsPane={preferences.LastSettingsPane}, SelectedLayoutTab={preferences.SelectedLayoutTab}, "
+                + $"panel.editor={editor != null}, visible panel.option checkboxes=[{string.Join(", ", states)}]";
+        }
         window.UpdateLayout();
         var taskOptions = VisibleOptions().Select(AutomationProperties.GetAutomationId).ToArray();
         double settledHeight = page.ExtentHeight, firstHeight = 0;
         await window.NavigateAsync("layout", "collapsedBar");
 
-        // Changed runs after the window rebuilds and before the tab save releases the editor.
-        void CheckFirstLayout(DesktopPreferences _)
+        var previous = session.Current;
+        int firstLayouts = 0;
+        var changes = new List<string>();
+        void CheckFirstLayout(DesktopPreferences preferences)
         {
-            window.UpdateLayout();
-            firstHeight = page.ExtentHeight;
+            var before = previous;
+            previous = preferences;
+            // Match the tab transition even if another save finishes first.
+            bool switchedTab = before.SelectedLayoutTab == "collapsedBar" && preferences.SelectedLayoutTab == "expandedPanel"
+                && preferences == (before with { LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel" });
+            if (switchedTab) window.UpdateLayout();
             var options = VisibleOptions();
+            var editor = PanelEditor();
+            string layout = DescribeLayout(preferences, editor, options);
+            if (!switchedTab)
+            {
+                var fields = typeof(DesktopPreferences).GetProperties()
+                    .Where(property => !Equals(property.GetValue(before), property.GetValue(preferences)))
+                    .Select(property => property.Name);
+                changes.Add($"{layout}, changed preferences=[{string.Join(", ", fields)}]");
+                return;
+            }
+
+            changes.Add(layout);
+            firstLayouts++;
+            firstHeight = page.ExtentHeight;
+            string details = $"Changed events [{string.Join(" | ", changes)}]";
             Check(options.Select(AutomationProperties.GetAutomationId).SequenceEqual(taskOptions) && options.All(check => !check.IsEnabled),
-                "The first layout should show only the selected task inspector with its controls disabled");
-            Check(Find<Border>(page, "panel.editor").Child is StackPanel { IsEnabled: false, Children.Count: > 0 }
-                && Find<CheckBox>(page, "panel.option.showContextLevel").IsChecked == true,
-                "The new editor must draw the outline and the saved switch while the tab save is pending");
+                $"The first layout should show only the selected task inspector with its controls disabled. Expected [{string.Join(", ", taskOptions)}]. {details}");
+            Check(editor?.Child is StackPanel { IsEnabled: false, Children.Count: > 0 }
+                && options.Any(check => AutomationProperties.GetAutomationId(check) == "panel.option.showContextLevel" && check.IsChecked == true),
+                $"The new editor must draw the outline and the saved switch while the tab save is pending. {details}");
         }
         session.Changed += CheckFirstLayout;
         try { await window.NavigateAsync("layout", "expandedPanel"); }
         finally { session.Changed -= CheckFirstLayout; }
+        string observed = $"Changed events [{string.Join(" | ", changes)}]";
+        Check(firstLayouts == 1, $"Expected one Expanded panel tab save, observed {firstLayouts}. {observed}. "
+            + $"Current layout {DescribeLayout(session.Current, PanelEditor(), VisibleOptions())}");
         Check(firstHeight > 0 && Math.Abs(firstHeight - settledHeight) < 1,
-            $"The first Expanded panel layout measured {firstHeight} DIPs, expected {settledHeight}");
+            $"The first Expanded panel layout measured {firstHeight} DIPs, expected {settledHeight}. {observed}");
+        if (changes.Count > firstLayouts) Console.WriteLine($"Additional saves during Expanded panel navigation ({scenario}). {observed}");
     }
 
     private static T Find<T>(DependencyObject root, string id) where T : FrameworkElement
