@@ -66,7 +66,7 @@ import SwiftUI
     /// and Settings says what to do.
     static func phase(_ status: CodexHookStatus) -> Phase {
         switch status {
-        case .needsApproval, .notInstalled: .steps
+        case .needsApproval, .checking, .notInstalled: .steps
         case .running, .notRunning: .done
         case .off, .needsCodexUpdate, .installFailed: .gone
         }

@@ -48,6 +48,14 @@ public enum CodexHookPlugin {
             manifest = pluginRoot.appendingPathComponent(".codex-plugin/plugin.json")
             hooks = pluginRoot.appendingPathComponent("hooks/hooks.json")
         }
+        var cacheDirectories: [URL] {
+            let hooks = cachedHooks.deletingLastPathComponent()
+            let version = hooks.deletingLastPathComponent()
+            let plugin = version.deletingLastPathComponent()
+            let market = plugin.deletingLastPathComponent()
+            let cache = market.deletingLastPathComponent()
+            return [cache.deletingLastPathComponent(), cache, market, plugin, version, hooks, version.appendingPathComponent(".codex-plugin")]
+        }
         /// Directories in creation order.
         public var directories: [URL] {
             [root, root.appendingPathComponent(".agents", isDirectory: true), marketplace.deletingLastPathComponent(),
@@ -135,6 +143,8 @@ public extension CodexHookLauncher {
 public enum CodexHookStatus: Equatable, Sendable {
     /// The Codex module is off.
     case off
+    /// Pacer has not yet confirmed the hook status.
+    case checking
     /// Still being set up: not installed, or installed while Codex has not reported its hooks' trust.
     case notInstalled
     /// Installed; the user still has to allow this many of Pacer's hooks in Codex.

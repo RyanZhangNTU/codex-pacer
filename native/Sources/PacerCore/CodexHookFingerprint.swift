@@ -18,13 +18,16 @@ public struct CodexExecutableIdentity: Codable, Hashable, Sendable {
     public let size: UInt64
     /// 100-nanosecond ticks since the Unix epoch, at the precision of the file port.
     public let modifiedTicks: Int64
+    /// File status change time at the port's native tick precision. Older records omit it.
+    public let changeTicks: Int64?
     public let fileIdentity: String?
     public let version: String?
 
-    public init(normalizedPath: String, size: UInt64, modifiedTicks: Int64, fileIdentity: String?, version: String?) {
+    public init(normalizedPath: String, size: UInt64, modifiedTicks: Int64, changeTicks: Int64? = nil, fileIdentity: String?, version: String?) {
         self.normalizedPath = normalizedPath
         self.size = size
         self.modifiedTicks = modifiedTicks
+        self.changeTicks = changeTicks
         self.fileIdentity = fileIdentity
         self.version = version
     }
@@ -40,7 +43,7 @@ public struct CodexExecutableIdentity: Codable, Hashable, Sendable {
         let (ticks, overflow) = whole.addingReportingOverflow(fraction)
         let path = platform.executableIdentity(url)
         guard !overflow, !path.isEmpty else { return nil }
-        return Self(normalizedPath: path, size: info.size, modifiedTicks: ticks,
+        return Self(normalizedPath: path, size: info.size, modifiedTicks: ticks, changeTicks: info.changeTicks,
                     fileIdentity: info.identity.isEmpty ? nil : info.identity, version: nil)
     }
 }
@@ -73,10 +76,6 @@ public struct CodexHookFingerprint: Codable, Equatable, Sendable {
 
 enum CodexHookBytes {
     static func read(_ url: URL, files: any PlatformFileSystem, maximum: Int) throws -> Data {
-        guard let info = files.metadata(url), info.isRegularFile else { throw CocoaError(.fileReadUnknown) }
-        guard info.size <= UInt64(maximum) else { throw CocoaError(.fileReadTooLarge) }
-        let data = try files.read(url, offset: 0, maximumBytes: Int(info.size) + 1)
-        guard data.count == Int(info.size), files.metadata(url) == info else { throw CocoaError(.fileReadUnknown) }
-        return data
+        try files.readRegularFile(url, maximumBytes: maximum)
     }
 }

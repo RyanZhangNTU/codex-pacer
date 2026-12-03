@@ -78,7 +78,7 @@ public struct ModuleMonitoring: Equatable, Sendable {
         if executableFound == false { return .init(.notFound, detail: executableIssue, action: .rescan) }
         guard executableFound == true, let hooks else { return .init(.checking) }
         switch hooks {
-        case .off, .notInstalled: return .init(.settingUp)
+        case .off, .checking, .notInstalled: return .init(.settingUp)
         case .needsApproval:
             return opensCodex ? .init(.needsApproval, action: .openCodex)
                 : .init(.needsApproval, detail: L10n.text("whats_new.codex_setup.allow_manual"))

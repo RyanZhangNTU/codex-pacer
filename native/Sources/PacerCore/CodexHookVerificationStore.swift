@@ -68,6 +68,7 @@ public struct CodexHookVerificationStore: Sendable {
         try storage.validate(directory.deletingLastPathComponent())
         try storage.validate(directory)
         try storage.validate(url)
+        guard !storage.isDirectory(url) else { throw ClaudeHookInstaller.Failure.unsafePath }
     }
 
     private func read(_ url: URL) throws -> Data? {

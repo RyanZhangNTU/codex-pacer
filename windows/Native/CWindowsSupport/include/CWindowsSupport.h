@@ -6,6 +6,7 @@ int pacer_sha256(const uint8_t *bytes, size_t count, uint8_t output[32]);
 int pacer_replace_file(const uint16_t *source, const uint16_t *destination);
 typedef struct {
     uint64_t volume, file_low, file_high, size, modified, created;
+    int64_t changed;
     int regular, directory;
 } pacer_file_metadata;
 int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_metadata *metadata);

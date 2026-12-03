@@ -9,17 +9,19 @@ public struct CodexHookConfig: Equatable, Sendable {
 
     public fileprivate(set) var hooks: Bool?
     public fileprivate(set) var plugins: Bool?
+    var hasPlugin = false
+    var hasMarketplace = false
     public fileprivate(set) var pluginEnabled: Bool?
     public fileprivate(set) var sourceType: String?
     public fileprivate(set) var source: String?
     public fileprivate(set) var autoUpdate: Bool?
     public fileprivate(set) var trust: [String: Trust] = [:]
 
-    var digest: String {
+    func digest(for set: CodexHookSet) -> String {
         func flag(_ value: Bool?) -> String { value.map { $0 ? "true" : "false" } ?? "-" }
         func string(_ value: String?) -> String { value.map { "+" + $0 } ?? "-" }
         var fields = [flag(hooks), flag(plugins), flag(pluginEnabled), string(sourceType), string(source), flag(autoUpdate)]
-        for key in trust.keys.sorted() {
+        for key in set.stateKeys.sorted() {
             guard let entry = trust[key] else { continue }
             fields += [key, string(entry.trustedHash), string(entry.trustedContentHash), flag(entry.enabled)]
         }
@@ -55,21 +57,24 @@ private enum Table: Equatable {
 
     static func scope(_ path: [String]) throws -> Self {
         switch path.first {
+        case "profile": throw CodexHookUncertainty.unsupportedConfig
         case "features":
             if path.count == 1 { return .features }
-            guard path[1] != "hooks", path[1] != "plugins" else { throw CodexHookUncertainty.unsupportedConfig }
+            guard !["hooks", "codex_hooks", "plugins"].contains(path[1]) else { throw CodexHookUncertainty.unsupportedConfig }
         case "plugins", "marketplaces":
             if path.count == 1 { return .ancestor }
             let plugin = path[0] == "plugins"
-            if path[1] == (plugin ? CodexHookPlugin.id : CodexHookPlugin.market) {
-                guard path.count == 2 else { throw CodexHookUncertainty.unsupportedConfig }
+            let name = plugin ? CodexHookPlugin.id : CodexHookPlugin.market
+            if path[1].trimmingCharacters(in: .whitespacesAndNewlines) == name {
+                guard path[1] == name, path.count == 2 else { throw CodexHookUncertainty.unsupportedConfig }
                 return plugin ? .plugin : .marketplace
             }
         case "hooks":
             if path.count == 1 || path == ["hooks", "state"] { return .ancestor }
             if path[1] == "state", path.count >= 3 {
                 let key = path[2]
-                if key == CodexHookPlugin.id || key.hasPrefix(CodexHookPlugin.id + ":") {
+                let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed == CodexHookPlugin.id || trimmed.hasPrefix(CodexHookPlugin.id + ":") {
                     guard path.count == 3, keys.contains(key) else { throw CodexHookUncertainty.unsupportedConfig }
                     return .trust(key)
                 }
@@ -80,12 +85,37 @@ private enum Table: Equatable {
     }
 }
 
+/// Explicit table headers are unique within their enclosing array element.
+private final class TableHeaders {
+    private enum Kind { case implicit, table, array }
+    private var kind = Kind.implicit
+    private var children: [String: TableHeaders] = [:]
+
+    func declare(_ path: [String], array: Bool) throws {
+        var node = self
+        for component in path {
+            if let child = node.children[component] { node = child }
+            else {
+                let child = TableHeaders()
+                node.children[component] = child
+                node = child
+            }
+        }
+        if array, node.kind == .array {
+            node.children.removeAll()
+            return
+        }
+        guard node.kind == .implicit, !array || node.children.isEmpty else { throw CodexHookUncertainty.unsupportedConfig }
+        node.kind = array ? .array : .table
+    }
+}
+
 private struct Parser {
     var tokens: CodexHookTOML
     var config = CodexHookConfig()
     var table = Table.unrelated
     var path: [String] = []
-    var definedTables: Set<[String]> = []
+    let headers = TableHeaders()
     var definedFields: Set<String> = []
 
     init(_ text: String) { tokens = CodexHookTOML(text) }
@@ -98,9 +128,12 @@ private struct Parser {
                 path = try tokens.keyPath()
                 try tokens.require("]")
                 if array { try tokens.require("]") }
+                try headers.declare(path, array: array)
                 table = try Table.scope(path)
+                if table == .plugin { config.hasPlugin = true }
+                if table == .marketplace { config.hasMarketplace = true }
                 if table != .unrelated {
-                    guard !array, definedTables.insert(path).inserted else { throw CodexHookUncertainty.unsupportedConfig }
+                    guard !array else { throw CodexHookUncertainty.unsupportedConfig }
                     if case .trust(let key) = table { config.trust[key] = .init() }
                 }
                 definedFields.removeAll(keepingCapacity: true)
@@ -129,7 +162,11 @@ private struct Parser {
             if table == .ancestor, keys.count == 1, !definedFields.insert(key).inserted { throw invalid }
         case .features:
             guard keys.count == 1, definedFields.insert(key).inserted else { throw invalid }
-            if key == "hooks" { config.hooks = try value.boolean() }
+            if key == "hooks" || key == "codex_hooks" {
+                let enabled = try value.boolean()
+                guard config.hooks == nil || config.hooks == enabled else { throw invalid }
+                config.hooks = enabled
+            }
             if key == "plugins" { config.plugins = try value.boolean() }
         case .plugin, .marketplace, .trust:
             guard keys.count == 1, definedFields.insert(key).inserted else { throw invalid }

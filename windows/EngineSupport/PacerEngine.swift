@@ -2045,7 +2045,7 @@ actor EngineRuntime {
         case .running?, .notRunning?:
             // Just allowed: the turns so far ran without the hooks, so their silence says nothing.
             if codexHooksAwaitingApproval { codexHooksAwaitingApproval = false; codexHooksTrustedAt = now() }
-        case nil: break
+        case nil, .checking?: break
         case .notInstalled? where awaitsTrust: break // The trust is unknown, not changed.
         default: codexHooksAwaitingApproval = false
         }

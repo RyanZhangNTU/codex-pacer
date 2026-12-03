@@ -19,6 +19,7 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
     init(_ status: CodexHookStatus, updateAvailable: Bool, opensSettings: Bool, hookCount: Int? = nil) {
         switch status {
         case .off: self.init(state: "off")
+        case .checking: self.init(state: "settingUp")
         case .notInstalled: self.init(state: "notInstalled")
         case .needsApproval(let count): self.init(state: "needsApproval", pending: count)
         case .running: self.init(state: "running")

@@ -285,6 +285,14 @@ public actor CodexClient {
     /// Inspect this exact executable's protocol offline. hooks/list in a user's
     /// home only reports installed events, so seven rows cannot establish capability.
     func supportsCompactionHooks() async -> Bool? {
+        await supportsCompactionHooks(missingSchema: false)
+    }
+
+    func probeHookCapability() async -> Bool? {
+        await supportsCompactionHooks(missingSchema: nil)
+    }
+
+    private func supportsCompactionHooks(missingSchema: Bool?) async -> Bool? {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-hook-schema-" + UUID().uuidString)
         let schema = scratch.appendingPathComponent("schema")
         do {
@@ -308,7 +316,7 @@ public actor CodexClient {
                 return nil
             }
             let response = schema.appendingPathComponent("v2/HooksListResponse.json")
-            guard files.metadata(response) != nil else { return false }
+            guard files.metadata(response) != nil else { return missingSchema }
             return try Self.compactionSupport(in: files.read(response, offset: 0, maximumBytes: 256 * 1024))
         } catch { return nil }
     }
@@ -317,8 +325,32 @@ public actor CodexClient {
         let definitions = try JSONFieldView.document(schema).fields(["definitions"])["definitions"]
         let event = try definitions?.fields(["HookEventName"])["HookEventName"]
         guard let names = try event?.fields(["enum"])["enum"], names.isArray else { throw CodexClientError.invalidResponse }
-        let values = try names.elements(maximumCount: 256).compactMap { $0.string() }
+        let values = try names.elements(maximumCount: 256).map { element in
+            guard let name = element.string(), !name.isEmpty else { throw CodexClientError.invalidResponse }
+            return name
+        }
+        let known = CodexHookSet.full.events.map { $0.rawValue.prefix(1).lowercased() + $0.rawValue.dropFirst() }
+        guard !Set(values).isDisjoint(with: known) else { throw CodexClientError.invalidResponse }
         return values.contains("preCompact") && values.contains("postCompact")
+    }
+
+    public func hookReport(paths: CodexHookPathRule) async throws -> CodexHookReport {
+        try Self.decodeHookReport(await hookRequest(.hooksList(home)), home: home, paths: paths)
+    }
+
+    func hookRequest(_ operation: CodexHookRequest) async throws -> Data {
+        try await prepareReadConnection()
+        try Task.checkCancellation()
+        let params: [String: Any]
+        switch operation {
+        case .configRead: params = ["includeLayers": true]
+        case .marketplaceAdd(let root): params = ["source": root.path]
+        case .pluginInstall(let manifest): params = ["pluginName": CodexHookPlugin.plugin, "marketplacePath": manifest.path]
+        case .pluginUninstall: params = ["pluginId": CodexHookPlugin.id]
+        case .marketplaceRemove: params = ["marketplaceName": CodexHookPlugin.market]
+        case .hooksList(let cwd): params = ["cwds": [cwd.path]]
+        }
+        return try await request(operation.stage.method.rawValue, params: params)
     }
 
     /// Pacer's hook events and their effective trust states in Codex's display order.

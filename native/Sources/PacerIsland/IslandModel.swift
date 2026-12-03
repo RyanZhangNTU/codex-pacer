@@ -685,6 +685,7 @@ final class IslandModel: ObservableObject {
             // Just allowed: the turns so far ran without the hooks, so their silence says nothing.
             if codexHooksAwaitingApproval { codexHooksAwaitingApproval = false; codexHooksTrustedAt = now; status = .running }
         case .notInstalled where awaitsTrust: break // The trust is unknown, not changed.
+        case .checking: break
         default: codexHooksAwaitingApproval = false
         }
         if codexHookStatus != status { codexHookStatus = status }

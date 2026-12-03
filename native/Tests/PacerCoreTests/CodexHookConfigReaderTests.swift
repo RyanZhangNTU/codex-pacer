@@ -92,10 +92,33 @@ final class CodexHookConfigReaderTests: XCTestCase {
         let market = "[marketplaces.codex-pacer-hooks]\n"
         let first = try parse(market + "source_type = 'a+'\nsource = 'b'")
         let second = try parse(market + "source_type = 'a'\nsource = '+b'")
-        XCTAssertNotEqual(first.digest, second.digest)
-        XCTAssertNotEqual(try parse("").digest, try parse(market + "source = ''").digest)
-        XCTAssertNotEqual(try parse("").digest, try parse("[features]\nplugins = false").digest)
-        XCTAssertNotEqual(try parse("").digest, try parse(market + "auto_update = false").digest)
+        XCTAssertNotEqual(first.digest(for: .legacy), second.digest(for: .legacy))
+        XCTAssertNotEqual(try parse("").digest(for: .legacy), try parse(market + "source = ''").digest(for: .legacy))
+        XCTAssertNotEqual(try parse("").digest(for: .legacy), try parse("[features]\nplugins = false").digest(for: .legacy))
+        XCTAssertNotEqual(try parse("").digest(for: .legacy), try parse(market + "auto_update = false").digest(for: .legacy))
+    }
+
+    func testPaddedStateAndRegistrationKeysCannotBeProjected() {
+        for padded in [" \(stop)", "\(stop)\t", "\u{2003}\(stop)"] {
+            assertUnsupported("[hooks.state.'\(stop)']\nenabled = true\n[hooks.state.'\(padded)']\nenabled = false")
+            assertUnsupported("[hooks.state]\n'\(padded)'.enabled = false")
+        }
+        assertUnsupported("[plugins.' \(CodexHookPlugin.id)']\nenabled = false")
+        assertUnsupported("[marketplaces.'\(CodexHookPlugin.market) ']\nsource_type = 'local'")
+    }
+
+    func testRootProfileIsRejectedButNestedProfileKeysAreUnrelated() throws {
+        assertUnsupported("model = 'fixture'\n'profile' = 'quiet'\n[profiles.quiet.features]\nhooks = false")
+        assertUnsupported("profile.name = 'quiet'")
+        XCTAssertTrue(try parse("[other]\nprofile = 'quiet'\n[features]\nhooks = true").hooks == true)
+    }
+
+    func testDuplicateHeadersOutsideTheProjectionInvalidateTheDocument() throws {
+        assertUnsupported("[other.child]\na = 1\n[features]\nhooks = true\n[other.'child']\nb = 2")
+        assertUnsupported("[[item]]\n[item.options]\n[item.options]")
+        assertUnsupported("[other]\n[[other]]")
+        _ = try parse("[[item]]\n[item.options]\na = 1\n[[item]]\n[item.options]\na = 2")
+        _ = try parse("[other.child]\n[other]")
     }
 
     func testOnlyLocalDrivePathsMatchWindowsMarketplace() {

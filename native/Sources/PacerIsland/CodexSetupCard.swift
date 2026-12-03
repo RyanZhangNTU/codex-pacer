@@ -19,7 +19,7 @@ struct CodexSetupSteps: Equatable {
         case .needsApproval: (update, allow) = (.ready, opensSettings ? .open : .manual)
         case .running, .notRunning: (update, allow) = (.ready, .done)
         case .installFailed: (update, allow) = (.ready, .failed)
-        case .off, .notInstalled: (update, allow) = (.checking, .waiting)
+        case .off, .checking, .notInstalled: (update, allow) = (.checking, .waiting)
         }
     }
 }

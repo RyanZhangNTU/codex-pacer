@@ -3,20 +3,22 @@ import XCTest
 @testable import PacerCore
 #if canImport(PacerMacSupport)
 import PacerMacSupport
-private typealias HookStorage = MacClaudeHookStorage
+typealias HookStorage = MacClaudeHookStorage
 #else
 import PacerEngineSupport
-private typealias HookStorage = WindowsLocalProfileStorage
+typealias HookStorage = WindowsLocalProfileStorage
 #endif
 
-private struct InspectionFiles: CodexHookInspectionFiles {
+struct InspectionFiles: CodexHookInspectionFiles {
     let base = TestFileSystem()
     var denyListing = false
+    var denyConfigRead = false
     func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? {
         base.metadata(url, followingSymbolicLinks: followingSymbolicLinks)
     }
     func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data {
-        try base.read(url, offset: offset, maximumBytes: maximumBytes)
+        if denyConfigRead, url.lastPathComponent == "config.toml" { throw CocoaError(.fileReadNoPermission) }
+        return try base.read(url, offset: offset, maximumBytes: maximumBytes)
     }
     func entries(in directory: URL) throws -> [URL] { try base.entries(in: directory) }
     func replace(_ url: URL, with data: Data) -> Bool { base.replace(url, with: data) }
@@ -26,11 +28,11 @@ private struct InspectionFiles: CodexHookInspectionFiles {
     }
 }
 
-private struct HookProfile {
+struct HookProfile: Sendable {
     let home: URL
     let set: CodexHookSet
     let executable = CodexExecutableIdentity(normalizedPath: "fixture/codex", size: 10, modifiedTicks: 17, fileIdentity: "1", version: nil)
-    let facts = CodexHookHostFacts(launcherSHA256: String(repeating: "a", count: 64), runtimeAvailable: true,
+    let facts = CodexHookHostFacts(launcherSHA256: String(repeating: "a", count: 64), launcherUsable: true, runtimeAvailable: true,
                                   programSHA256: String(repeating: "b", count: 64), policySnapshot: Data())
     let files = InspectionFiles()
     #if os(Windows)
@@ -110,6 +112,53 @@ final class CodexHookLocalInspectorTests: XCTestCase {
             XCTAssertEqual(p.check(fingerprint), .verified(fingerprint))
             XCTAssertFalse(FileManager.default.fileExists(atPath: p.home.appendingPathComponent("pacer/codex-hooks/verified-v1.json").path))
         }
+    }
+
+    func testLegacyHookFeatureAliasUsesTheSameEffectiveValueAndRejectsConflicts() throws {
+        let p = try profile(), baseline = try p.candidate()
+        let document = p.tables.joined(separator: "\n")
+        let cases: [(String, CodexHookLocalCheck)] = [
+            ("codex_hooks = true", .verified(baseline)),
+            ("codex_hooks = false", .needsVerification(.fingerprintChanged)),
+            ("codex_hooks = true\nhooks = true", .verified(baseline)),
+            ("hooks = false\ncodex_hooks = false", .needsVerification(.fingerprintChanged)),
+            ("hooks = true\ncodex_hooks = false", .cannotConfirm(.unsupportedConfig)),
+            ("codex_hooks = false\nhooks = true", .cannotConfirm(.unsupportedConfig))
+        ]
+        for (features, expected) in cases {
+            try p.write(Data(document.replacingOccurrences(of: "hooks = true", with: features).utf8), p.config)
+            XCTAssertEqual(p.check(baseline), expected, features)
+        }
+    }
+
+    func testUnusableLauncherWithMatchingBytesRequiresRepair() throws {
+        let p = try profile(), baseline = try p.candidate()
+        let unusable = CodexHookHostFacts(launcherSHA256: p.facts.launcherSHA256, launcherUsable: false, runtimeAvailable: true,
+                                         programSHA256: p.facts.programSHA256, policySnapshot: p.facts.policySnapshot)
+        func capture(_ host: CodexHookHostFacts) -> CodexHookLocalSnapshot {
+            p.inspector.capture(home: p.home, executable: p.executable, stored: baseline, host: host)
+        }
+        XCTAssertEqual(capture(unusable).check, .needsRepair(.missingLauncher))
+        XCTAssertNil(capture(unusable).candidate)
+        XCTAssertNotEqual(capture(unusable).key, capture(p.facts).key)
+    }
+
+    func testOnlyInstalledStateKeysContributeToTheFingerprint() throws {
+        let legacy = try profile(.legacy), full = try profile(.full)
+        let baseline = try legacy.candidate(), fullBaseline = try full.candidate()
+        let compaction = Set(CodexHookSet.full.stateKeys).subtracting(CodexHookSet.legacy.stateKeys)
+        let extra = full.tables.filter { table in compaction.contains { table.hasPrefix("[hooks.state.'\($0)']") } }
+        XCTAssertEqual(extra.count, 2)
+        let legacyWithCompaction = (legacy.tables + extra).joined(separator: "\n")
+        for document in [legacyWithCompaction, legacyWithCompaction + "\nenabled = false"] {
+            try legacy.write(Data(document.utf8), legacy.config)
+            XCTAssertEqual(legacy.check(baseline), .verified(baseline))
+        }
+        try full.write(Data((full.tables.joined(separator: "\n") + "\nenabled = false").utf8), full.config)
+        XCTAssertEqual(full.check(fullBaseline), .needsVerification(.trustIncomplete))
+        let unknown = "[hooks.state.'\(CodexHookPlugin.id):hooks/hooks.json:future_event:0:0']"
+        try legacy.write(Data((legacyWithCompaction + "\n" + unknown).utf8), legacy.config)
+        XCTAssertEqual(legacy.check(baseline), .cannotConfirm(.unsupportedConfig))
     }
 
     func testMissingAndDisabledTrustAndPluginDiscoveryFlags() throws {
@@ -205,7 +254,7 @@ final class CodexHookLocalInspectorTests: XCTestCase {
     func testHostFactsPolicyAndUnreadableFiles() throws {
         let p = try profile(), fingerprint = try p.candidate()
         func check(_ launcher: String?, _ runtime: Bool, _ program: String?, policy: Data = Data()) -> CodexHookLocalCheck {
-            let facts = CodexHookHostFacts(launcherSHA256: launcher, runtimeAvailable: runtime, programSHA256: program, policySnapshot: policy)
+            let facts = CodexHookHostFacts(launcherSHA256: launcher, launcherUsable: launcher != nil, runtimeAvailable: runtime, programSHA256: program, policySnapshot: policy)
             return p.inspector.check(home: p.home, executable: p.executable, hookSet: p.set, stored: fingerprint, host: facts)
         }
         XCTAssertEqual(check(nil, true, fingerprint.programSHA256), .needsRepair(.missingLauncher))
@@ -268,6 +317,9 @@ final class CodexHookLocalInspectorTests: XCTestCase {
         try setDate(date)
         let original = try identity()
         XCTAssertNil(original.version)
+        #if os(Windows)
+        XCTAssertNotNil(original.changeTicks)
+        #endif
         XCTAssertEqual(original.normalizedPath, url.path)
         try p.write(Data([0, 1]), url)
         try setDate(date)
@@ -282,12 +334,12 @@ final class CodexHookLocalInspectorTests: XCTestCase {
     }
 }
 
-private struct FixtureExecutablePlatform: ExecutablePlatform {
+struct FixtureExecutablePlatform: ExecutablePlatform {
     func executableIdentity(_ url: URL) -> String { url.path }
     func normalize(_ input: String, userHome: URL) -> String { input }
     func isAbsolutePath(_ path: String) -> Bool { false }
     func searchPaths(environment: [String: String], userHome: URL, applicationURLs: [URL]?, systemBinDirectories: [String]?) -> [ExecutableSearchPath] { [] }
-    func isExecutableFile(_ url: URL) -> Bool { false }
+    func isExecutableFile(_ url: URL) -> Bool { TestFileSystem().metadata(url, followingSymbolicLinks: true)?.isRegularFile == true }
     func selectionKind(_ url: URL) -> ExecutableSelectionKind? { nil }
     func selectionURLs(_ url: URL, isDirectory: Bool) -> [URL] { [] }
     func launchEnvironment(for executable: URL, inherited: [String: String], userHome: URL) -> [String: String] { [:] }
