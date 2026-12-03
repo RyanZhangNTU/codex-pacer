@@ -17,19 +17,24 @@ final class CodexHookHostFixture: ChildProcessLauncher, @unchecked Sendable {
     private var requests: [Call] = []
     private var failures: [Int] = []
     private var failUninstall = false
-    private var wait: AsyncStream<Void>.Continuation?
+    private var waits: [UUID: (delay: TimeInterval, continuation: AsyncStream<Void>.Continuation)] = [:]
     private var uptime: TimeInterval = 0
     private var pendingInstall = false
 
     var selectionCount: Int { lock.withLock { selections } }
     var clientLaunches: [ChildProcessRequest] { lock.withLock { launches } }
     var calls: [Call] { lock.withLock { requests } }
-    var retryWaiting: Bool { lock.withLock { wait != nil } }
+    var retryWaiting: Bool { lock.withLock { waits.values.contains { $0.delay == 2 || $0.delay == 10 } } }
+    var scheduledRetryWaiting: Bool { lock.withLock { waits.values.contains { $0.delay == 600 } } }
     func advance(_ seconds: TimeInterval) { lock.withLock { uptime += seconds } }
     func failHookReads(_ codes: [Int]) { lock.withLock { failures = codes } }
     func failNextUninstall() { lock.withLock { failUninstall = true } }
     func awaitApprovalOnInstall() { lock.withLock { pendingInstall = true } }
-    func releaseBackoff() { lock.withLock { wait?.finish() } }
+    func releaseScheduledRetry() {
+        lock.withLock {
+            for wait in waits.values where wait.delay == 600 { wait.continuation.finish() }
+        }
+    }
 
     var dependencies: CodexHookHostDependencies {
         .init(makePlatform: { Platform(mac: MacCodexHookPlatform(launcher: $0), fixture: self) },
@@ -37,11 +42,12 @@ final class CodexHookHostFixture: ChildProcessLauncher, @unchecked Sendable {
     }
 
     private func sleep(_ delay: TimeInterval) async throws {
-        guard delay == 2 || delay == 10 else { try await Task.sleep(for: .seconds(delay)); return }
+        guard delay == 2 || delay == 10 || delay == 600 else { try await Task.sleep(for: .seconds(delay)); return }
+        let id = UUID()
         let channel = AsyncStream<Void>.makeStream()
-        lock.withLock { wait = channel.continuation }
+        lock.withLock { waits[id] = (delay, channel.continuation) }
         for await _ in channel.stream {}
-        lock.withLock { wait = nil }
+        lock.withLock { waits[id] = nil }
         try Task.checkCancellation()
     }
 

@@ -68,12 +68,21 @@ enum PacerMain {
             Task.detached { await diagnose(); exit(0) }
             dispatchMain()
         }
+        let defaults = UserDefaults.standard
+        let appData = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CodexPacerIsland", isDirectory: true)
+        let cloudProjectsDefault = ClaudeCloudProjectsPreference.initialValue(
+            releaseDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.releaseDomain) ?? [:],
+            previewDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:],
+            hasPriorData: {
+                ClaudeCloudProjectsPreference.hasPriorData(appData: appData, userHome: FileManager.default.homeDirectoryForCurrentUser,
+                                                           environment: ProcessInfo.processInfo.environment)
+            })
         // AppKit owns the main run loop. An async MainActor.run closure around
         // app.run() would hold the actor job and block all refresh tasks.
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let lockURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("CodexPacerIsland/instance.lock")
+        let lockURL = appData.appendingPathComponent("instance.lock")
         let instance: IslandInstanceLock
         do { instance = try IslandInstanceLock(at: lockURL) }
         catch {
@@ -87,6 +96,11 @@ enum PacerMain {
             DistributedNotificationCenter.default().postNotificationName(showExistingIsland,
                 object: nil, userInfo: nil, deliverImmediately: true)
             return
+        }
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        let key = IslandModel.showsClaudeCloudProjectsKey
+        if let cloudProjectsDefault, defaults.persistentDomain(forName: domain)?[key] == nil {
+            defaults.set(cloudProjectsDefault, forKey: key)
         }
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -261,7 +275,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         PreferencesMigration.migrate(to: .standard, from:
-            UserDefaults.standard.persistentDomain(forName: "com.codexpacer.island.preview") ?? [:])
+            UserDefaults.standard.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:])
         UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false,
             "compactMetric": "remaining", "quotaWindowID": QuotaWindowSelection.weekly.rawValue])
         AppTheme(defaults: .standard).apply()
@@ -521,6 +535,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     @objc private func showSettings() { showSettingsPane(nil) }
 
     private func showSettingsPane(_ destination: SettingsDestination?) {
+        if model.isModuleEnabled(.codex) { model.syncCodexHooks(.settingsOpened) }
         var navigation = SettingsSelection()
         if let destination {
             navigation.open(destination)

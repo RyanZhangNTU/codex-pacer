@@ -52,7 +52,7 @@ struct SettingsView: View {
     /// Shared with the update note, which can change them while this is open.
     @AppStorage(IslandModel.showsEmbeddedClaudeSessionsKey) private var showEmbeddedClaudeSessions = true
     @AppStorage(IslandModel.showsEmbeddedCodexSessionsKey) private var showEmbeddedCodexSessions = true
-    @AppStorage(IslandModel.showsClaudeCloudProjectsKey) private var showClaudeCloudProjects = true
+    @AppStorage(IslandModel.showsClaudeCloudProjectsKey) private var showClaudeCloudProjects = false
     @AppStorage(IslandModel.claudeProgressRingKey) private var claudeProgressRing = true
     @AppStorage(IslandModel.codexProgressRingKey) private var codexProgressRing = true
     @AppStorage(IslandModel.deepseekProgressRingKey) private var deepseekProgressRing = true

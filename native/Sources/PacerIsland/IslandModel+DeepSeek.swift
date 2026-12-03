@@ -358,7 +358,7 @@ extension IslandModel {
             present(deepseekBalanceAttention.balanceNotices(deepseekWallet, low: compactLayout.shownWarnings.contains(.lowBalance)))
             presentDeepSeekSpendNotices()
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 
     /// Settings and the dial's "Sign in" both lead here.
@@ -413,7 +413,7 @@ extension IslandModel {
             if self.deepseekBalanceRequestID == request { self.deepseekBalanceStarting = false }
             self.receiveDeepSeekBalance(await coordinator.currentState(), owner: owner)
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 
     /// Another sign-in or key may be another account, so earlier readings no longer compare.

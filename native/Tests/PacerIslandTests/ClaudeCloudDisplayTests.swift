@@ -24,6 +24,7 @@ final class ClaudeCloudDisplayTests: XCTestCase {
         defaults.set(directory.path, forKey: "codexHome")
         defaults.set(directory.appendingPathComponent("claude-home").path, forKey: "claudeHome")
         defaults.set(false, forKey: "monitorSSH")
+        defaults.set(true, forKey: IslandModel.showsClaudeCloudProjectsKey)
         ProviderModules(codexMode: .disabled, claudeMode: .enabled).save(to: defaults)
         let store = directory.appendingPathComponent("dismissals.json")
         return Fixture(model: model(defaults, store), defaults: defaults, store: store)

@@ -23,14 +23,12 @@ final class RateDisplayTests: XCTestCase {
         XCTAssertFalse(model.expanded)
         XCTAssertEqual(model.rate, 10)
         XCTAssertTrue(model.rateIsFresh)
-        let stale = expectation(description: "retained rate becomes stale without polling")
-        model.onStatusChange = { if !model.rateIsFresh { stale.fulfill() } }
         // Deliberately never call start(): no quota, file, SSH or periodic-clock work.
-        await fulfillment(of: [stale], timeout: TestWait.limit)
+        let stale = try await TestWait.until { !model.rateIsFresh }
+        XCTAssertTrue(stale)
         XCTAssertEqual(model.rate, 10, "Freshness expiry must retain the last measured speed")
         XCTAssertFalse(model.rateIsFresh)
         XCTAssertEqual(model.running.count, 1, "Freshness expiry must not change task lifecycle")
-        model.onStatusChange = nil
         await model.shutdown()
     }
     func testNewReportReplacesThePendingExpiryAndCompletionRemovesRateFromActiveTotal() async throws {
@@ -38,13 +36,11 @@ final class RateDisplayTests: XCTestCase {
         let now = Date()
         model.now = now
         model.activities = [try activity(at: now.addingTimeInterval(-14.5))]
-        let noOldExpiry = expectation(description: "old estimate deadline is cancelled")
-        noOldExpiry.isInverted = true
-        model.onStatusChange = { noOldExpiry.fulfill() }
         // Production stamps UI time after decoding epoch timestamps. Keep the
         // fixture behind that clock too, avoiding sub-microsecond Date rounding.
         model.activities = [try activity(at: now.addingTimeInterval(-1))]
-        await fulfillment(of: [noOldExpiry], timeout: 0.8)
+        try await Task.sleep(for: .milliseconds(800))
+        XCTAssertEqual(model.now, now, "The replaced deadline must not advance the display clock")
         XCTAssertEqual(model.rate, 10)
         XCTAssertTrue(model.rateIsFresh)
         var ended = try activity(at: now.addingTimeInterval(-1))
@@ -55,7 +51,6 @@ final class RateDisplayTests: XCTestCase {
         XCTAssertEqual(ended.displayedOutputEstimate(at: model.now)?.value, 10, "The completion card retains its measured rate")
         model.activities = []
         XCTAssertNil(model.rate)
-        model.onStatusChange = nil
         await model.shutdown()
     }
 }
