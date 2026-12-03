@@ -44,7 +44,7 @@ final class RequestLogProbeTests: XCTestCase {
         stamp=datetime.datetime.now(datetime.timezone.utc).isoformat()
         config=root/'config.json';config.write_text(json.dumps({'codexHome':str(link),'instructions':seed}))
         meta=dict(session='fixture',mode='review',created=time.time()-10,status='running',runner={'pid':os.getpid()},
-                  label=seed,cwd=seed,worktree=seed)
+                  label=' Review\n login\x07  changes '+'x'*80,cwd=seed,worktree=seed)
         def save():
             temp=folder/'tmp';temp.write_text(json.dumps(meta));temp.replace(folder/'meta.json')
         save()
@@ -66,6 +66,8 @@ final class RequestLogProbeTests: XCTestCase {
         try:
             d.tick(0,.1,{'fixture'})
             assert frames[0]['kind']=='delegationLedger' and 'thread' not in frames[0]['runs'][0]
+            # Claude's label crosses on one line, capped like the local reader's.
+            assert frames[0]['runs'][0]['label']==('Review login changes '+'x'*80)[:60],frames[0]['runs'][0]
             assert not d.threads
             path=write_thread(parent,15);write_thread(review,47,'review');write_thread(worker,98,{'other':seed})
             unsafe=write_thread(escaped,99);outside=codex.with_name(unsafe.name)

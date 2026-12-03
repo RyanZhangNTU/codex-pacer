@@ -29,7 +29,7 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         let other = RemoteActivityTarget(id: "remote-ssh-discovered:b", name: "B", alias: "b", home: "~/.claude")
         let basename = String(repeating: "a", count: 64), at = now.timeIntervalSince1970
         var entry: [String: Any] = ["run": basename, "session": session, "mode": "review", "status": "running",
-            "write": false, "worktree": false, "childThreads": [], "created": at - 20, "label": "PRIVATE"]
+            "write": false, "worktree": false, "childThreads": [], "created": at - 20, "label": " Review\n login\u{7} changes "]
         var a = ClaudeSSHDelegationState(), b = ClaudeSSHDelegationState()
         func ledger(_ rows: [[String: Any]]) -> [String: Any] { ["kind": "delegationLedger", "runs": rows, "removed": []] }
         a.consume(ledger([entry]), target: host)
@@ -64,7 +64,9 @@ final class ClaudeCodexDelegationTests: XCTestCase {
                            AgentProvider.claude.activityID(sessionID: session, sourceHostID: source))
         }
         XCTAssertEqual(snapshot.runs[0].reference, .ssh(sourceID: host.id, session: session, run: basename))
-        XCTAssertNil(snapshot.runs[0].label)
+        // The host's label names the run like a local one, cleaned the same way.
+        XCTAssertEqual(snapshot.runs[0].label, "Review login changes")
+        XCTAssertEqual(links[AgentProvider.codex.activityID(sessionID: tid, sourceHostID: host.id)]?.label, "Review login changes")
         var owner = SessionActivity(id: AgentProvider.claude.activityID(sessionID: session, sourceHostID: host.id),
             sourceHost: host.name, sourceHostID: host.id, provider: .claude, sessionID: session)
         owner.consumeLive(["method": "turn/started", "threadId": session, "turnId": "owner", "at": at - 20])
@@ -80,12 +82,14 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         state.reconcile(at: now, retention: 300, visibility: visible)
         let row = try XCTUnwrap(state.presentation(at: now, options: .init(progressRingProviders: [.codex])).rows.first)
         XCTAssertEqual(row.activity.id, owner.id); XCTAssertEqual(row.delegations.count, 1)
-        XCTAssertEqual(row.delegations.first?.title, L10n.text("delegation.mode.review"))
+        XCTAssertEqual(row.delegations.first?.title, "Review login changes")
+        XCTAssertEqual(row.delegations.first?.modeTag, L10n.text("delegation.mode.review"))
         XCTAssertEqual(row.delegations.first?.progressRing?.percent, 47)
         XCTAssertEqual(row.delegations.first?.rate?.value, 60)
         XCTAssertEqual(row.delegations.first?.canStopDelegation, true)
         entry["childThreads"] = [reviewer]; a.consume(ledger([entry]), target: host)
         entry["run"] = String(repeating: "b", count: 64); entry["mode"] = "resume"; entry["created"] = at; entry["childThreads"] = []
+        entry["label"] = " \n "  // nothing left after cleaning: the mode names the run
         a.consume(ledger([entry]), target: host)
         state.codexDelegations = ClaudeCodexDelegation.links(try XCTUnwrap(a.snapshot(host)).runs, activities: snapshot.activities)
         XCTAssertEqual(state.codexDelegations[host.id + ":" + tid]?.mode, .resume)

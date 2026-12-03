@@ -217,6 +217,14 @@ public enum ClaudeCodexDelegation {
         return result.sorted { $0.created < $1.created || ($0.created == $1.created && $0.reference.localPath < $1.reference.localPath) }
     }
 
+    /// Claude's few words for a run on one line, or nil when nothing is left.
+    static func label(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let scalars = raw.unicodeScalars.prefix(1024).map { CharacterSet.controlCharacters.contains($0) ? " " : Character($0) }
+        let text = String(String(scalars).split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60))
+        return text.isEmpty ? nil : text
+    }
+
     static func run(_ data: Data, session: String, directory: URL, runnerExited: (Int) -> Bool) -> Run? {
         guard let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
         func thread(_ raw: Any?) -> String? { (raw as? String).flatMap(AgentProvider.codex.validatedSessionID) }
@@ -225,7 +233,7 @@ public enum ClaudeCodexDelegation {
             return Date(timeIntervalSince1970: seconds)
         }
         guard let created = date(value["created"]) else { return nil }
-        let label = (value["label"] as? String).map { String($0.split(whereSeparator: \.isWhitespace).joined(separator: " ").prefix(60)) }
+
         func count(_ raw: Any?) -> Int? { (raw as? Int).flatMap { $0 >= 0 ? $0 : nil } }
         var status = (value["status"] as? String).flatMap(Status.init) ?? .running
         var ended = date(value["ended"])
@@ -239,7 +247,7 @@ public enum ClaudeCodexDelegation {
         var run = Run(session: session, thread: thread(value["thread"]),
             childThreads: ((value["childThreads"] as? [Any]) ?? []).prefix(32).compactMap(thread),
             mode: (value["mode"] as? String).flatMap(Mode.init) ?? .task,
-            label: label?.isEmpty == false ? label : nil,
+            label: label(value["label"] as? String),
             write: value["write"] as? Bool == true, worktree: value["worktree"] is String,
             status: status,
             created: created, ended: ended, reference: .local(directory))
