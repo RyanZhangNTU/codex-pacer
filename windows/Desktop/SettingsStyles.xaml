@@ -475,6 +475,8 @@
  <Style x:Key="SettingsScrollBar" TargetType="local:SettingsScrollBar">
   <Setter Property="local:ScrollAccessibility.Action" Value="position"/>
   <Setter Property="Width" Value="16"/>
+  <!-- The theme's MinWidth is the system scroll bar width, wider than the 16 DIP edge zone. -->
+  <Setter Property="MinWidth" Value="0"/>
   <Setter Property="Focusable" Value="False"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
    <Track x:Name="PART_Track" IsDirectionReversed="True">
