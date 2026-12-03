@@ -91,6 +91,35 @@ final class MacFileSystemTests: XCTestCase {
         await fulfillment(of: [rejected], timeout: 1)
     }
 
+    @MainActor
+    func testHookWatchFollowsAReplacedPluginVersionDirectory() async throws {
+        let home = fixture(), files = FileManager.default
+        let hooks = CodexHookPlugin.Layout(home: home).cachedHooks
+        let version = hooks.deletingLastPathComponent().deletingLastPathComponent()
+        let relativeHooks = hooks.path.dropFirst(version.path.count + 1)
+        let replacement = home.appendingPathComponent("replacement", isDirectory: true)
+        let replacementHooks = replacement.appendingPathComponent(String(relativeHooks))
+        XCTAssertTrue(MacFileSystem().replace(hooks, with: Data("original".utf8)))
+        XCTAssertTrue(MacFileSystem().replace(replacementHooks, with: Data("replacement".utf8)))
+        var changes: [Set<URL>] = []
+        let watch = MacCodexHookFileWatch(home: home, inputs: [hooks]) { changes.append($0) }
+        defer { withExtendedLifetime(watch) {} }
+
+        try files.moveItem(at: version, to: home.appendingPathComponent("old-version"))
+        try files.moveItem(at: replacement, to: version)
+        let replaced = try await TestWait.until { changes.count == 1 }
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(changes.first, [hooks])
+
+        let handle = try FileHandle(forWritingTo: hooks)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([10]))
+        try handle.close()
+        let edited = try await TestWait.until { changes.count == 2 }
+        XCTAssertTrue(edited)
+        XCTAssertEqual(changes.last, [hooks])
+    }
+
     func testChangeTicksTrackStatusChangesIndependentlyOfModificationTime() throws {
         let directory = fixture(), files = MacFileSystem()
         let cli = directory.appendingPathComponent("codex")

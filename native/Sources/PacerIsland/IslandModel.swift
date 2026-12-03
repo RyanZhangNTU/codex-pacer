@@ -27,7 +27,7 @@ struct ClaudeQuotaReadDependencies {
 }
 
 struct CodexHookHostDependencies {
-    let makePlatform: (MacCodexHookLauncher) -> any CodexHookPlatform
+    let makePlatform: (MacCodexHookLauncher, @escaping MacCodexHookPlatform.ExecutableSelectionObserver) -> any CodexHookPlatform
     let clock: CodexHookCoordinator.Clock
     let sleeper: CodexHookCoordinator.Sleeper
 }
@@ -561,7 +561,17 @@ final class IslandModel: ObservableObject {
     private lazy var codexHookPlatform: any CodexHookPlatform = {
         let record = codexHookManagedHome
         let launcher = MacCodexHookLauncher { record.preparing($0) }
-        return codexHookDependencies?.makePlatform(launcher) ?? MacCodexHookPlatform(launcher: launcher)
+        let selected: MacCodexHookPlatform.ExecutableSelectionObserver = { [weak self] target, executable in
+            // A CLI can disappear briefly while a package manager replaces it.
+            guard let executable else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, target.enabled, self.codexHookRequestedTarget == target,
+                      self.ownsCodexHookTarget(target, generation: self.codexHookGeneration) else { return }
+                self.watchCodexHookFiles(target, generation: self.codexHookGeneration, executable: executable)
+            }
+        }
+        return codexHookDependencies?.makePlatform(launcher, selected)
+            ?? MacCodexHookPlatform(launcher: launcher, didSelectExecutable: selected)
     }()
     private lazy var codexHookCoordinator: CodexHookCoordinator = {
         if let dependencies = codexHookDependencies {
@@ -574,6 +584,7 @@ final class IslandModel: ObservableObject {
     private var codexHookRevision: UInt64 = 0
     private var codexHookCoordinatorBound = false
     private var codexHookFileWatch: MacCodexHookFileWatch?
+    private var codexHookSleepCancellation: Task<Void, Never>?
     private var codexHookReconciliations = 0
     private var pendingCodexHookFileTrigger: CodexHookTrigger?
     private(set) lazy var codexHooksGuideFloat = CodexHooksGuideFloat(model: self)
@@ -739,12 +750,22 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    private func watchCodexHookFiles(_ target: CodexHookTarget, generation: UInt64) {
+    private func watchCodexHookFiles(_ target: CodexHookTarget, generation: UInt64, executable: URL? = nil) {
         let trustFile = CodexHookTrustWatch.trustFile(home: target.home)
-        let inputs = CodexHookTrustWatch.inputs(home: target.home, launcher: CodexHookProgram.launcher(home: target.home))
-        codexHookFileWatch = MacCodexHookFileWatch(inputs: inputs + MacCodexHookPlatform.policyFiles) { [weak self] paths in
+        var inputs = CodexHookTrustWatch.inputs(home: target.home, launcher: CodexHookProgram.launcher(home: target.home))
+            + MacCodexHookPlatform.policyFiles
+        if let executable {
+            inputs.append(executable)
+            let resolved = executable.resolvingSymlinksInPath()
+            if resolved.path != executable.path { inputs.append(resolved) }
+        }
+        if let codexHookFileWatch {
+            codexHookFileWatch.replaceInputs(inputs)
+            return
+        }
+        codexHookFileWatch = MacCodexHookFileWatch(home: target.home, inputs: inputs) { [weak self] paths in
             guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
-            let trigger: CodexHookTrigger = paths == [trustFile] ? .trustFileChanged : .filesChanged
+            let trigger: CodexHookTrigger = paths == [trustFile] && self.codexHooksNeedUser ? .trustFileChanged : .filesChanged
             // Setup writes some of these inputs. Let the current reconciliation finish before checking again.
             if self.codexHookReconciliations == 0 {
                 self.syncCodexHooks(trigger)
@@ -2012,6 +2033,7 @@ final class IslandModel: ObservableObject {
         set { activityState.inbox = newValue }
     }
     private var clock: Timer?
+    private var sleepGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>? { ownedWork.task(.init(.quota, provider: .codex)) }
     private var localTask: Task<Void, Never>? { ownedWork.task(.init(.activity, provider: .codex)) }
     private var hoverWork: DispatchWorkItem?
@@ -2348,12 +2370,17 @@ final class IslandModel: ObservableObject {
     func prepareForSleep() async {
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
+        sleepGeneration += 1
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
         dismissAlert()
         clock?.invalidate(); clock = nil
         stopCodexHookWatch()
         codexHookGeneration += 1
-        let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
+        let hookCancellation = codexHookRequestedTarget.map { _ in
+            let coordinator = codexHookCoordinator
+            return Task { await coordinator.cancelPending() }
+        }
+        codexHookSleepCancellation = hookCancellation
         harnessAccounts.values.forEach { $0.suspend() }
         performLifecycle(plan)
         navigation.cancel(); clearNavigationError()
@@ -2367,12 +2394,16 @@ final class IslandModel: ObservableObject {
             .codexQuota: { await quota?.stop() }, .claudeQuota: { await claudeQuota?.stop() },
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.suspend() }, .balance: { await balance?.stop() }
-        ], activity: [{ await hookCoordinator?.cancelPending() }] +
+        ], activity: [{ await hookCancellation?.value }] +
             activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
     }
     func resumeAfterSleep() async {
         guard !stopped else { return }
+        let generation = sleepGeneration, cancellation = codexHookSleepCancellation
         await ClaudeSSHDiscovery.shared.invalidateRoutes()
+        await cancellation?.value
+        guard generation == sleepGeneration || !sleeping else { return }
+        codexHookSleepCancellation = nil
         let plan = lifecycle.resume()
         guard !plan.actions.isEmpty else { return }
         configureHarnessAccounts()

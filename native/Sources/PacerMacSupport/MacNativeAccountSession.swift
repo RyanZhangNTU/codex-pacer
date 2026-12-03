@@ -143,7 +143,15 @@ public final class MacNativeAccountSession<Value: Sendable> {
             store.remove()
             credential = nil
         }
-        if credential == nil { credential = try await extractCredential(extract, owner: owner) }
+        if credential == nil {
+            do {
+                credential = try await extractCredential(extract, owner: owner)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try check(owner)
+            }
+        }
         // An empty profile or an unreadable credential can still be checked by the
         // browser. Only a native rejection followed by a valid browser read starts a cooldown.
         guard var current = credential else { return try await readInBrowser(browser, owner: owner) }

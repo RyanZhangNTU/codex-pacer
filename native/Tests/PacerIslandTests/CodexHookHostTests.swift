@@ -254,7 +254,7 @@ final class CodexHookHostTests: XCTestCase {
         XCTAssertTrue(hooks.clientLaunches.isEmpty)
     }
 
-    func testTransientTrustReadRetainsRunningUntilScheduledRetry() async throws {
+    func testTransientConfigRecheckRetainsRunningUntilScheduledRetry() async throws {
         let home = try temporaryHome("codex-transient"), hooks = CodexHookHostFixture()
         let model = try model(home: home, hooks: hooks)
         try CodexHookHostFixture.seed(home: home)
@@ -262,23 +262,51 @@ final class CodexHookHostTests: XCTestCase {
         try await TestWait.until { model.codexHookStatus == .running }
         let verified = try XCTUnwrap(store(home).load())
 
-        hooks.failHookReads([-32603])
+        hooks.failHookReads([-32603, -32603, -32603])
         try CodexHookHostFixture.writeConfig(home: home, set: .full, hash: "changed")
+        for (attempt, delay) in [2.0, 10.0].enumerated() {
+            let waiting = try await TestWait.until {
+                hooks.retryWaiting && hooks.calls.filter { $0.method == "hooks/list" }.count == attempt + 2
+            }
+            XCTAssertTrue(waiting)
+            XCTAssertEqual(model.codexHookStatus, .running)
+            hooks.releaseRetry(after: delay)
+        }
         let waiting = try await TestWait.until { hooks.scheduledRetryWaiting }
-        XCTAssertTrue(waiting, "A trust change verifies once and schedules a quiet retry on failure")
+        XCTAssertTrue(waiting)
         XCTAssertEqual(model.codexHookStatus, .running)
-        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 2)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 4)
 
         hooks.advance(600)
-        hooks.releaseScheduledRetry()
+        hooks.releaseRetry(after: 600)
         let recovered = try await TestWait.until {
             guard let current = try self.store(home).load() else { return false }
             return current.configSHA256 != verified.configSHA256
         }
         XCTAssertTrue(recovered)
         XCTAssertEqual(model.codexHookStatus, .running)
-        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 3)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 5)
         XCTAssertFalse(model.codexHooksNeedUser)
+    }
+
+    func testRemovingRegistrationFromConfigWhileRunningRepairsIt() async throws {
+        let home = try temporaryHome("codex-config-repair"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        try CodexHookHostFixture.seed(home: home)
+        model.syncCodexHooks(.startup)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(model.codexHookStatus, .running)
+
+        let config = CodexHookTrustWatch.trustFile(home: home)
+        let registered = try Data(contentsOf: config)
+        try CodexHookHostFixture.writeConfig(home: home, set: nil)
+        let repaired = try await TestWait.until {
+            guard hooks.calls.filter({ $0.method == "hooks/list" }).count >= 2 else { return false }
+            return try Data(contentsOf: config) == registered
+        }
+        XCTAssertTrue(repaired)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "plugin/install" }.count, 1)
+        XCTAssertEqual(model.codexHookStatus, .running)
     }
 
     func testConfirmedSetupFailureRecoversWhenTheMarketplaceDirectoryIsDeleted() async throws {
@@ -390,6 +418,51 @@ final class CodexHookHostTests: XCTestCase {
         XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 2)
     }
 
+    func testSelectedCLIUpgradeRechecksHooksWithoutAnAppLaunch() async throws {
+        let home = try temporaryHome("codex-cli-upgrade"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        let cli = try CodexHookHostFixture.executable(in: home.deletingLastPathComponent())
+        hooks.selectExecutable(cli)
+        try CodexHookHostFixture.seed(home: home)
+        hooks.failHookReads([-32601])
+        model.syncCodexHooks(.startup)
+        try await TestWait.until { model.codexHookStatus == .needsCodexUpdate }
+        XCTAssertEqual(model.codexHookStatus, .needsCodexUpdate)
+
+        try append(Data("# upgraded\n".utf8), to: cli)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(model.codexHookStatus, .running)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 2)
+    }
+
+    func testSymlinkRetargetingMovesTheCLIWatchToTheNewDestination() async throws {
+        let home = try temporaryHome("codex-cli-link"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        let root = home.deletingLastPathComponent()
+        let first = try CodexHookHostFixture.executable(in: root.appendingPathComponent("first"))
+        let second = try CodexHookHostFixture.executable(in: root.appendingPathComponent("second"))
+        let cli = root.appendingPathComponent("codex")
+        try FileManager.default.createSymbolicLink(at: cli, withDestinationURL: first)
+        hooks.selectExecutable(cli)
+        try CodexHookHostFixture.seed(home: home)
+        model.syncCodexHooks(.startup)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(model.codexHookStatus, .running)
+
+        hooks.failHookReads([-32601])
+        let replacement = root.appendingPathComponent("new-codex")
+        try FileManager.default.createSymbolicLink(at: replacement, withDestinationURL: second)
+        try FileManager.default.removeItem(at: cli)
+        try FileManager.default.moveItem(at: replacement, to: cli)
+        try await TestWait.until { model.codexHookStatus == .needsCodexUpdate }
+        XCTAssertEqual(model.codexHookStatus, .needsCodexUpdate)
+
+        try append(Data("# upgraded\n".utf8), to: second)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(model.codexHookStatus, .running)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 3)
+    }
+
     func testPendingApprovalWaitsForATrustFileEventAndReattachesAfterReplacement() async throws {
         let home = try temporaryHome("codex-pending"), hooks = CodexHookHostFixture()
         let model = try model(home: home, hooks: hooks)
@@ -417,6 +490,21 @@ final class CodexHookHostTests: XCTestCase {
         try handle.close()
         try await TestWait.until { hooks.calls.filter { $0.method == "hooks/list" }.count == 3 }
         XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 3, "The replacement file is watched for in-place writes")
+    }
+
+    func testRemovingRegistrationFromConfigWhileApprovalIsPendingOnlyVerifies() async throws {
+        let home = try temporaryHome("codex-config-approval"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        try CodexHookHostFixture.seed(home: home, trusted: false)
+        model.syncCodexHooks(.startup)
+        try await TestWait.until { model.codexHookStatus == .needsApproval(count: 9) }
+        XCTAssertEqual(model.codexHookStatus, .needsApproval(count: 9))
+
+        try CodexHookHostFixture.writeConfig(home: home, set: nil)
+        let verified = try await TestWait.until { hooks.calls.filter { $0.method == "hooks/list" }.count == 2 }
+        XCTAssertTrue(verified)
+        XCTAssertEqual(hooks.calls.filter { $0.method != "initialize" }.map(\.method), ["hooks/list", "hooks/list"])
+        XCTAssertEqual(model.codexHookStatus, .needsApproval(count: 9))
     }
 
     func testSleepCancelsScheduledRetryAndWakeRearmsTheWatch() async throws {
@@ -448,12 +536,46 @@ final class CodexHookHostTests: XCTestCase {
         XCTAssertEqual(model.codexHookStatus, .needsApproval(count: 9))
     }
 
+    func testImmediateWakeWaitsForSleepCancellationAndCompletesReconciliation() async throws {
+        let home = try temporaryHome("codex-quick-wake"), hooks = CodexHookHostFixture()
+        let model = try model(home: home, hooks: hooks)
+        try CodexHookHostFixture.seed(home: home)
+        let replacement = try CodexHookHostFixture.executable(in: home, named: "wake-codex")
+        hooks.failHookReads([-32603])
+        model.syncCodexHooks(.startup)
+        let waiting = try await TestWait.until { hooks.retryWaiting }
+        XCTAssertTrue(waiting)
+        hooks.holdRetryCancellation()
+        defer { hooks.releaseRetryCancellation() }
+
+        let sleep = Task { await model.prepareForSleep() }
+        let started = try await TestWait.until { model.sleeping }
+        XCTAssertTrue(started)
+        let wake = Task { await model.resumeAfterSleep() }
+        await sleep.value
+        XCTAssertTrue(hooks.retryCancellationWaiting)
+        XCTAssertTrue(model.sleeping)
+        XCTAssertEqual(hooks.selectionCount, 1)
+        model.defaults.set(replacement.path, forKey: "codexExecutable")
+        model.syncCodexHooks()
+        hooks.releaseRetryCancellation()
+        await wake.value
+
+        XCTAssertFalse(model.sleeping)
+        try await TestWait.until { model.codexHookStatus == .running }
+        XCTAssertEqual(model.codexHookStatus, .running)
+        XCTAssertEqual(hooks.clientLaunches.last?.executable, replacement)
+        XCTAssertFalse(hooks.retryWaiting)
+        XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 2)
+    }
+
     func testScheduledRetryForAReplacedTargetDoesNotStartAnotherCheck() async throws {
         let old = try temporaryHome("codex-retry-old"), new = try temporaryHome("codex-retry-new"), hooks = CodexHookHostFixture()
         let model = try model(home: old, hooks: hooks)
-        try CodexHookHostFixture.seed(home: old)
+        try CodexHookHostFixture.seed(home: old, trusted: false)
         model.syncCodexHooks(.startup)
-        try await TestWait.until { model.codexHookStatus == .running }
+        try await TestWait.until { model.codexHookStatus == .needsApproval(count: 9) }
+        XCTAssertEqual(model.codexHookStatus, .needsApproval(count: 9))
 
         hooks.failHookReads([-32603])
         try CodexHookHostFixture.writeConfig(home: old, set: .full, hash: "changed")
@@ -461,7 +583,7 @@ final class CodexHookHostTests: XCTestCase {
         XCTAssertTrue(waiting)
         model.defaults.set(new.path, forKey: "codexHome")
         hooks.advance(600)
-        hooks.releaseScheduledRetry()
+        hooks.releaseRetry(after: 600)
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(hooks.selectionCount, 2)
         XCTAssertEqual(hooks.calls.filter { $0.method == "hooks/list" }.count, 2)

@@ -5,19 +5,31 @@ import os
 import PacerCore
 
 public struct MacCodexHookPlatform: CodexHookPlatform {
+    package typealias ExecutableSelectionObserver = @Sendable (CodexHookTarget, URL?) -> Void
+
     private static let log = Logger(subsystem: "com.codexpacer.app", category: "CodexHooks")
     private static let maximumInputBytes = 4 * 1024 * 1024
     private let fileSystem = MacFileSystem()
+    private let didSelectExecutable: ExecutableSelectionObserver?
     public let launcher: any CodexHookLauncher
     public let paths: CodexHookPathRule = .macOS
     public let storage: any ClaudeHookStorage = MacClaudeHookStorage()
     public let executables: any ExecutablePlatform = MacExecutablePlatform()
     public var files: any CodexHookInspectionFiles { fileSystem }
 
-    public init(launcher: MacCodexHookLauncher = .init()) { self.launcher = launcher }
+    public init(launcher: MacCodexHookLauncher = .init()) {
+        self.init(launcher: launcher, didSelectExecutable: nil)
+    }
+
+    package init(launcher: MacCodexHookLauncher, didSelectExecutable: ExecutableSelectionObserver?) {
+        self.launcher = launcher
+        self.didSelectExecutable = didSelectExecutable
+    }
 
     public func executable(for target: CodexHookTarget) -> URL? {
-        MacCodexHookSetup.discover(customExecutable: target.customExecutable).selected?.url
+        let executable = MacCodexHookSetup.discover(customExecutable: target.customExecutable).selected?.url
+        didSelectExecutable?(target, executable)
+        return executable
     }
 
     public func makeClient(home: URL, executable: URL, timeout: TimeInterval) -> CodexClient {

@@ -20,24 +20,38 @@ final class CodexHookHostFixture: ChildProcessLauncher, @unchecked Sendable {
     private var waits: [UUID: (delay: TimeInterval, continuation: AsyncStream<Void>.Continuation)] = [:]
     private var uptime: TimeInterval = 0
     private var pendingInstall = false
+    private var selectedExecutable: URL?
+    private var holdsRetryCancellation = false
+    private var retryCancellation: CheckedContinuation<Void, Never>?
 
     var selectionCount: Int { lock.withLock { selections } }
     var clientLaunches: [ChildProcessRequest] { lock.withLock { launches } }
     var calls: [Call] { lock.withLock { requests } }
     var retryWaiting: Bool { lock.withLock { waits.values.contains { $0.delay == 2 || $0.delay == 10 } } }
+    var retryCancellationWaiting: Bool { lock.withLock { retryCancellation != nil } }
     var scheduledRetryWaiting: Bool { lock.withLock { waits.values.contains { $0.delay == 600 } } }
     func advance(_ seconds: TimeInterval) { lock.withLock { uptime += seconds } }
     func failHookReads(_ codes: [Int]) { lock.withLock { failures = codes } }
     func failNextUninstall() { lock.withLock { failUninstall = true } }
     func awaitApprovalOnInstall() { lock.withLock { pendingInstall = true } }
-    func releaseScheduledRetry() {
+    func selectExecutable(_ url: URL) { lock.withLock { selectedExecutable = url } }
+    func holdRetryCancellation() { lock.withLock { holdsRetryCancellation = true } }
+    func releaseRetryCancellation() {
+        let continuation = lock.withLock {
+            holdsRetryCancellation = false
+            defer { retryCancellation = nil }
+            return retryCancellation
+        }
+        continuation?.resume()
+    }
+    func releaseRetry(after delay: TimeInterval) {
         lock.withLock {
-            for wait in waits.values where wait.delay == 600 { wait.continuation.finish() }
+            for wait in waits.values where wait.delay == delay { wait.continuation.finish() }
         }
     }
 
     var dependencies: CodexHookHostDependencies {
-        .init(makePlatform: { Platform(mac: MacCodexHookPlatform(launcher: $0), fixture: self) },
+        .init(makePlatform: { Platform(mac: MacCodexHookPlatform(launcher: $0), fixture: self, didSelectExecutable: $1) },
               clock: { self.lock.withLock { self.uptime } }, sleeper: { try await self.sleep($0) })
     }
 
@@ -48,20 +62,33 @@ final class CodexHookHostFixture: ChildProcessLauncher, @unchecked Sendable {
         lock.withLock { waits[id] = (delay, channel.continuation) }
         for await _ in channel.stream {}
         lock.withLock { waits[id] = nil }
+        if Task.isCancelled, delay == 2 || delay == 10 {
+            await withCheckedContinuation { continuation in
+                lock.withLock {
+                    if holdsRetryCancellation { retryCancellation = continuation }
+                    else { continuation.resume() }
+                }
+            }
+        }
         try Task.checkCancellation()
     }
 
     private struct Platform: CodexHookPlatform {
         let mac: MacCodexHookPlatform
         let fixture: CodexHookHostFixture
+        let didSelectExecutable: MacCodexHookPlatform.ExecutableSelectionObserver
         var files: any CodexHookInspectionFiles { mac.files }
         var paths: CodexHookPathRule { mac.paths }
         var storage: any ClaudeHookStorage { mac.storage }
         var launcher: any CodexHookLauncher { mac.launcher }
         var executables: any ExecutablePlatform { mac.executables }
         func executable(for target: CodexHookTarget) -> URL? {
-            fixture.lock.withLock { fixture.selections += 1 }
-            return URL(fileURLWithPath: target.customExecutable)
+            let executable = fixture.lock.withLock {
+                fixture.selections += 1
+                return fixture.selectedExecutable ?? URL(fileURLWithPath: target.customExecutable)
+            }
+            didSelectExecutable(target, executable)
+            return executable
         }
         func hostFacts(home: URL) -> CodexHookHostFacts? { mac.hostFacts(home: home) }
         func makeClient(home: URL, executable: URL, timeout: TimeInterval) -> CodexClient {

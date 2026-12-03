@@ -74,10 +74,7 @@ enum PacerMain {
         let cloudProjectsDefault = ClaudeCloudProjectsPreference.initialValue(
             releaseDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.releaseDomain) ?? [:],
             previewDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:],
-            hasPriorData: {
-                ClaudeCloudProjectsPreference.hasPriorData(appData: appData, userHome: FileManager.default.homeDirectoryForCurrentUser,
-                                                           environment: ProcessInfo.processInfo.environment)
-            })
+            hasPriorData: { ClaudeCloudProjectsPreference.hasPriorData(appData: appData) })
         // AppKit owns the main run loop. An async MainActor.run closure around
         // app.run() would hold the actor job and block all refresh tasks.
         let app = NSApplication.shared

@@ -37,6 +37,27 @@ final class MacNativeAccountSessionTests: XCTestCase {
         XCTAssertEqual(requests.map { $0.value(forHTTPHeaderField: "Authorization") }, ["Bearer fixture-old", "Bearer fixture-new"])
     }
 
+    func testInitialExtractionErrorFallsBackWithoutSavingBrowserMode() async throws {
+        let fixture = try Fixture(replies: [])
+        let result = try await fixture.read(extractionError: CocoaError(.fileReadUnknown))
+        XCTAssertEqual(result.total, 24)
+        XCTAssertEqual(fixture.extractions, 1)
+        XCTAssertEqual(fixture.browserReasons, [.fallback])
+        XCTAssertNil(fixture.store.read())
+        let requests = await fixture.transport.requests
+        XCTAssertTrue(requests.isEmpty)
+    }
+
+    func testInitialExtractionCancellationSkipsBrowserFallback() async throws {
+        let fixture = try Fixture(replies: [])
+        do {
+            _ = try await fixture.read(extractionError: CancellationError())
+            XCTFail("Expected extraction cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(fixture.extractions, 1)
+        XCTAssertTrue(fixture.browserReasons.isEmpty)
+    }
+
     func testTwoUnauthorizedRepliesAreConfirmedInBrowserAndStartCooldown() async throws {
         let fixture = try Fixture(replies: [.unauthorized, .unauthorized])
         let result = try await fixture.read()
@@ -270,10 +291,11 @@ final class MacNativeAccountSessionTests: XCTestCase {
             session = Session(deepSeekStore: store, transport: { try await transport.fetch($0) }, now: { [clock] in clock.now })
         }
 
-        func readState() async throws -> Session.Reading {
+        func readState(extractionError: Error? = nil) async throws -> Session.Reading {
             try await session.read(extract: {
                 self.extractions += 1
                 XCTAssertNil(self.store.credential)
+                if let extractionError { throw extractionError }
                 return .init(token: "fixture-new")
             }, browser: { reason in
                 self.browserReasons.append(reason)
@@ -281,8 +303,8 @@ final class MacNativeAccountSessionTests: XCTestCase {
             })
         }
 
-        func read() async throws -> DeepSeekBalance {
-            guard case let .ready(balance) = try await readState() else { throw URLError(.badServerResponse) }
+        func read(extractionError: Error? = nil) async throws -> DeepSeekBalance {
+            guard case let .ready(balance) = try await readState(extractionError: extractionError) else { throw URLError(.badServerResponse) }
             return balance
         }
     }

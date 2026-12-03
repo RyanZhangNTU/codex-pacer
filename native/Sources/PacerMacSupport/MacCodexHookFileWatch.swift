@@ -9,7 +9,8 @@ package final class MacCodexHookFileWatch {
         let source: any ActivityFileWatch
     }
 
-    private let inputs: [URL]
+    private let home: URL
+    private var inputs: [URL]
     private let changed: (Set<URL>) -> Void
     private let files = MacFileSystem()
     private let events = MacActivityFileEvents(includingAttributes: true)
@@ -17,10 +18,20 @@ package final class MacCodexHookFileWatch {
     private var stamps: [URL: PlatformFileMetadata] = [:]
     private var pending: Task<Void, Never>?
 
-    package init(inputs: [URL], changed: @escaping (Set<URL>) -> Void) {
+    package init(home: URL, inputs: [URL], changed: @escaping (Set<URL>) -> Void) {
+        self.home = home
         self.inputs = inputs
         self.changed = changed
         _ = refresh()
+    }
+
+    package func replaceInputs(_ inputs: [URL]) {
+        guard self.inputs != inputs else { return }
+        let retained = Set(self.inputs).intersection(inputs)
+        self.inputs = inputs
+        stamps = stamps.filter { retained.contains($0.key) }
+        let paths = refresh().intersection(retained)
+        if !paths.isEmpty { changed(paths) }
     }
 
     private func watch(_ url: URL, metadata: PlatformFileMetadata) {
@@ -50,15 +61,25 @@ package final class MacCodexHookFileWatch {
         var needed: Set<URL> = []
         var changed: Set<URL> = []
         for input in inputs {
-            // A parent catches atomic replacement and the creation of missing files.
-            // If the immediate parent is missing, follow the nearest existing one.
+            // Watch directories that can replace an entire branch of the hook
+            // layout. Outside the hook and policy trees, the nearest parent
+            // catches atomic replacement of the selected executable.
             var parent = input.deletingLastPathComponent()
+            let boundary: URL?
+            if parent.path == "/etc/codex" {
+                boundary = URL(fileURLWithPath: "/etc", isDirectory: true)
+            } else if home.path == "/" || input.path.hasPrefix(home.path + "/") {
+                boundary = home
+            } else {
+                boundary = nil
+            }
             while !parent.path.isEmpty {
-                if let metadata = files.metadata(parent, followingSymbolicLinks: true), metadata.isDirectory {
+                if !needed.contains(parent),
+                   let metadata = files.metadata(parent, followingSymbolicLinks: true), metadata.isDirectory {
                     watch(parent, metadata: metadata)
                     needed.insert(parent)
-                    break
                 }
+                if boundary?.path == parent.path || (boundary == nil && needed.contains(parent)) { break }
                 let ancestor = parent.deletingLastPathComponent()
                 guard ancestor != parent else { break }
                 parent = ancestor

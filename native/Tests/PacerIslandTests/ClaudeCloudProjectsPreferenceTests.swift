@@ -25,18 +25,20 @@ final class ClaudeCloudProjectsPreferenceTests: XCTestCase {
             releaseDefaults: [:], previewDefaults: [key: false], hasPriorData: { true }), false)
     }
 
-    func testPriorDataWithoutDefaultsKeepsCloudProjectsOn() throws {
+    func testOnlyAppSupportCountsAsPriorDataWithoutDefaults() throws {
         let files = FileManager.default
         let home = files.temporaryDirectory.appendingPathComponent("pacer-cloud-migration-" + UUID().uuidString)
         defer { try? files.removeItem(at: home) }
         let appData = home.appendingPathComponent("Library/Application Support/CodexPacerIsland")
-        let codexHome = home.appendingPathComponent(".codex")
-        try files.createDirectory(at: codexHome, withIntermediateDirectories: true)
         func priorData() -> Bool {
-            ClaudeCloudProjectsPreference.hasPriorData(appData: appData, userHome: home, environment: [:])
+            ClaudeCloudProjectsPreference.hasPriorData(appData: appData)
         }
-        XCTAssertFalse(priorData())
-        try files.createDirectory(at: codexHome.appendingPathComponent("pacer"), withIntermediateDirectories: true)
+        for harness in [".codex", ".claude"] {
+            try files.createDirectory(at: home.appendingPathComponent(harness + "/pacer"), withIntermediateDirectories: true)
+        }
+        XCTAssertEqual(ClaudeCloudProjectsPreference.initialValue(
+            releaseDefaults: [:], previewDefaults: [:], hasPriorData: priorData), false)
+        try files.createDirectory(at: appData, withIntermediateDirectories: true)
         XCTAssertEqual(ClaudeCloudProjectsPreference.initialValue(
             releaseDefaults: [:], previewDefaults: [:], hasPriorData: priorData), true)
     }
