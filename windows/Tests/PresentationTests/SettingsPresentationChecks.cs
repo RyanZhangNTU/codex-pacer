@@ -28,7 +28,13 @@ internal static partial class SettingsPresentationChecks
         engine.Snapshot += value => latest = value;
         var saved = new List<DesktopPreferences>(); bool rejectSave = false;
         int configureCalls = 0;
-        var session = new PreferencesSession(new(), async value => { configureCalls++; await engine.SendAsync("configure", value); }, value =>
+        Task configureAcknowledgement = Task.CompletedTask;
+        var session = new PreferencesSession(new(), async value =>
+        {
+            configureCalls++;
+            await engine.SendAsync("configure", value);
+            await configureAcknowledgement;
+        }, value =>
         {
             if (rejectSave) { rejectSave = false; return false; }
             saved.Add(value); return true;
@@ -256,6 +262,24 @@ internal static partial class SettingsPresentationChecks
             string connectionsImage = Path.Combine(output, "settings-" + scenario + "-connections.png");
             window.CapturePreview(connectionsImage); CheckOpaque(connectionsImage, window);
             await CheckCategories(window, session, ui, scenario, output);
+            await window.NavigateAsync("layout", "expandedPanel");
+            window.SelectPanelBlock("tasks");
+            await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"
+                && value is { IsVisible: true, IsEnabled: true, IsChecked: true }), "The tasks inspector shows Context usage enabled");
+            var context = Find<CheckBox>(window, "panel.option.showContextLevel");
+            var savedOptions = session.Current.ExpandedPanelOptions;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            configureAcknowledgement = release.Task;
+            try
+            {
+                Toggle(context);
+                await Until(() => latest?.ExpandedPanel?.Options.ShowContextLevel == false, "Core publishes the context edit while its save is pending");
+                Check(session.Current.ExpandedPanelOptions == savedOptions && !context.IsEnabled && context.IsChecked == false,
+                    "A snapshot during the save must leave the context switch where the user set it");
+            }
+            finally { release.TrySetResult(); }
+            await Until(() => session.Current.ExpandedPanelOptions != savedOptions && context.IsEnabled && context.IsChecked == false,
+                "The saved context switch becomes editable again");
             Select(Find<RadioButton>(window, "settings.pane.position"));
             await Until(() => session.Current.LastSettingsPane == "position", "Position can be reopened after Connections");
             Invoke(Find<Button>(window, "settings.quit")); await Until(() => quitRequests == 1, "Quit must use the application lifecycle callback");

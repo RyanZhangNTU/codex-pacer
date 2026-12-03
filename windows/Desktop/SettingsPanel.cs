@@ -364,11 +364,12 @@ internal sealed partial class SettingsWindow
     private void RefreshExpandedPanel()
     {
         if (panelEditor == null || !ExpandedEditorOpen) return;
-        var projection = ReadPanel();
+        // A snapshot can arrive before the edited preferences are acknowledged.
+        var projection = busy ? null : ReadPanel();
         if (projection == null) { panelEditor.IsEnabled = false; return; }
         if (QuotaWindowModules().Any(id => !panelInspectorPanels.ContainsKey(id)))
         { RebuildPane("layout"); RefreshValues(); return; }
-        panelProjection = projection; panelEditor.IsEnabled = !busy && !session.RequiresRestart;
+        panelProjection = projection; panelEditor.IsEnabled = !session.RequiresRestart;
         var preferences = session.Current; var options = projection.Options;
         var catalog = projection.Catalog.ToDictionary(value => value.Id);
         string selected = panelSelected is { } chosen && (chosen == ActionsBlock || catalog.ContainsKey(chosen)) ? chosen
