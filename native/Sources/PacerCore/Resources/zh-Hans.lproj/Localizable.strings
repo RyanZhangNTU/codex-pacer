@@ -593,6 +593,7 @@
 "help.use.show_step" = "演示第 %d 步";
 "help.use.open" = "展开面板";
 "help.use.open_detail" = "鼠标移到折叠栏上就展开，移开就收起。";
+"help.use.open_detail.click" = "点一下折叠栏就展开，点别处就收起。";
 "help.use.open.button" = "收起与展开设置";
 "help.use.back" = "回到对话";
 "help.use.back_detail" = "点一下任务，跳到它所在的应用和对话。";
@@ -602,6 +603,7 @@
 "help.use.move_detail" = "在“位置”里选“自由拖动”，就能按住折叠栏拖到别处，靠近屏幕边缘会吸附。";
 "help.use.move.button" = "位置设置";
 "help.use.caption.1" = "鼠标移上去就展开";
+"help.use.caption.1.click" = "点一下就展开";
 "help.use.caption.2" = "点任务回到它的对话";
 "help.use.caption.3" = "全部标为已读";
 "help.use.caption.4" = "拖到你想放的地方";

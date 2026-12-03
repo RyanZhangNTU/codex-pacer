@@ -426,6 +426,24 @@ internal static class GuidePageChecks
             {
                 await settings.NavigateAsync("help");
                 await Until(() => Has(settings, "help.tab." + tab)); Select(Find<RadioButton>(settings, "help.tab." + tab)); await Pump();
+                if (button == "help.use.open.button")
+                {
+                    appearance.Set(appearance.Current with { Animations = false }); await Pump();
+                    var demo = Find<SampleSummary>(settings, "help.use.demo").Child as Canvas
+                        ?? throw new InvalidOperationException("Expected the Everyday Use demo");
+                    var ripple = demo.Children.OfType<System.Windows.Shapes.Ellipse>().Single();
+                    Find<Button>(settings, "help.use.step.1").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    foreach (string mode in new[] { "hover", "click" })
+                    {
+                        await session.ChangeAsync(p => p with { IslandExpandMode = mode });
+                        string suffix = mode == "click" ? ".click" : "";
+                        string caption = ui.Text("help.use.caption.1" + suffix);
+                        bool Shows(string text) => SelfAndDescendants(settings).OfType<TextBlock>().Any(t => t.IsVisible && t.Text == text);
+                        await PresentationWait.UntilAsync(() => Shows(ui.Text("help.use.open_detail" + suffix)) && Shows(caption)
+                            && AutomationProperties.GetName(Find<Button>(settings, "help.use.dot.1")).Contains(caption)
+                            && (ripple.Opacity > 0) == (mode == "click"), "Open Help must follow the current expand mode");
+                    }
+                }
                 Invoke(Find<Button>(settings, button));
                 await Until(() => session.Current.LastSettingsPane == destination);
             }
@@ -519,8 +537,9 @@ internal static class GuidePageChecks
                 foreach (int step in new[] { 3, 1, 4, 2 })
                 {
                     Click((step % 2 == 0 ? "help.use.dot." : "help.use.step.") + step);
+                    string suffix = step == 1 && body.Preferences.IslandExpandMode == "click" ? ".click" : "";
                     Check(Picked("help.use.step." + step) && Picked("help.use.dot." + step)
-                        && SelfAndDescendants(body).OfType<TextBlock>().Any(label => label.Text == ui.Text("help.use.caption." + step))
+                        && SelfAndDescendants(body).OfType<TextBlock>().Any(label => label.Text == ui.Text("help.use.caption." + step + suffix))
                         && ended.Opacity == (step >= 3 ? 0 : 1) && demoBadge.HasEndingMarker == (step < 3), "Step jumps update the caption, frame and badge");
                 }
                 appearance.Set(appearance.Current with { Animations = true }); await Pump();

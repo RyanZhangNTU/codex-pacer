@@ -71,12 +71,12 @@ struct WelcomeView: View {
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
 
                 MainCard {
-                    CollapseExpandControl(model: model, row: .hide, canHide: attachesNow)
-                    CollapseExpandControl(model: model, row: .expand, canHide: attachesNow)
-                    CollapseExpandControl(model: model, row: .popups, canHide: attachesNow)
+                    CollapseExpandControl(model: model, row: .hide, canHide: canHide)
+                    CollapseExpandControl(model: model, row: .expand, canHide: canHide)
+                    CollapseExpandControl(model: model, row: .popups, canHide: canHide)
                 }
                 .padding(.top, 14)
-                .animation(WelcomeMotion.fade, value: attachesNow)
+                .animation(WelcomeMotion.fade, value: canHide)
                 .animation(WelcomeMotion.fade, value: model.islandHideMode)
                 .animation(WelcomeMotion.fade, value: model.expandMode)
             }
@@ -95,6 +95,9 @@ struct WelcomeView: View {
         return IslandDisplayMode.load().layout(safeAreaTop: model.screenNotchSize.height,
                                                hardwareNotchWidth: model.screenNotchSize.width, size: CompactBarSize.load()).attached
     }
+
+    /// As in Settings: the top centre, or a moved island resting against a screen edge.
+    private var canHide: Bool { attachesNow || model.dockedEdge != nil }
 
     private func chooseMode(attached: Bool) {
         if attached {

@@ -66,7 +66,7 @@ internal sealed partial class GuideContent
                 helpTransition.Begin(guideMotion && pane.Children.Count > 0);
                 SetGuideMotion(false, helpDark); EndGuidePage();
                 foreach (UIElement child in pane.Children) PageAccessibility.Retire(child);
-                pane.Children.Clear();
+                pane.Children.Clear(); refresh.Clear();
                 if (tab == "collaboration")
                 {
                     var intro = new CollaborationIntro(ui, help: true);

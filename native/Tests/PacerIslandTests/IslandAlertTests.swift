@@ -133,6 +133,66 @@ final class IslandAlertTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testDwellOpenedPanelStaysWhileThePointerIsOnTheAlertsPlace() async throws {
+        defer { removeTestDefaults(defaultsName) }
+        let model = model()
+        model.close()
+        var inside = true
+        model.pointerInAlertArea = { inside }
+        var dwells: [DispatchWorkItem] = []
+        model.scheduleAlertWork = { _, work in dwells.append(work) }
+        model.observeAttentionRequests([request(1)])
+        model.hover(true)
+        try XCTUnwrap(dwells.last).perform()
+        XCTAssertTrue(model.expanded)
+        XCTAssertTrue(model.alertHandoff)
+        // The panel is narrower than the alert, so it opens out from under the pointer.
+        model.hover(false)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(model.expanded, "Still on the alert's place, the pointer is still on the island")
+        model.hover(true)
+        XCTAssertFalse(model.alertHandoff, "Reaching the panel ends the hand-off")
+        model.hover(false)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertFalse(model.expanded, "Leaving the panel closes it as usual")
+
+        model.observeAttentionRequests([request(1), request(2)])
+        model.hover(true)
+        try XCTUnwrap(dwells.last).perform()
+        XCTAssertTrue(model.expanded)
+        model.hover(false)
+        try await Task.sleep(for: .milliseconds(600))
+        XCTAssertTrue(model.expanded)
+        inside = false
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(model.expanded, "Leaving both starts the usual delay rather than closing at once")
+        try await TestWait.until { !model.expanded }
+        XCTAssertFalse(model.expanded, "Leaving the alert's place as well closes the panel")
+        XCTAssertFalse(model.alertHandoff)
+        await model.shutdown()
+    }
+
+    func testHidingProjectNamesTakesDownAnAlertThatNamesOne() async throws {
+        defer { removeTestDefaults(defaultsName) }
+        let model = model()
+        model.close()
+        model.observeAttentionRequests([request(1)])
+        let shown = try XCTUnwrap(model.alert)
+        XCTAssertNotEqual(shown.latest.name, L10n.text("activity.hidden_name"))
+        model.applySettings(sourceChanged: false)
+        XCTAssertNotNil(model.alert, "Other settings leave the alert up")
+
+        model.defaults.set(true, forKey: "hideProjects")
+        model.applySettings(sourceChanged: false)
+        XCTAssertNil(model.alert, "The project name leaves the screen at once, as on Windows")
+
+        model.observeAttentionRequests([request(1), request(2)])
+        XCTAssertEqual(try XCTUnwrap(model.alert).latest.name, L10n.text("activity.hidden_name"))
+        model.applySettings(sourceChanged: false)
+        XCTAssertNotNil(model.alert, "An alert that already hides its name stays")
+        await model.shutdown()
+    }
+
     func testLandingHoverExitAndAttentionRestUseSingleDeadlines() async throws {
         defer { removeTestDefaults(defaultsName) }
         let model = model()

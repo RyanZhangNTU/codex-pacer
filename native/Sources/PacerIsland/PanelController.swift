@@ -82,6 +82,9 @@ final class PanelController: NSObject {
             self.panel.makeKey()
         }
         model.onBeginMove = { [weak self] grab in self?.beginMove(grab: grab) }
+        model.pointerInAlertArea = { [weak self] in
+            self?.presentation.alertPlacement?.frame.contains(NSEvent.mouseLocation) == true
+        }
         model.onEndMoveGesture = { [weak self] in self?.finishMove() }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.layout(animated: false) }
@@ -240,9 +243,10 @@ final class PanelController: NSObject {
             let side = position.side == nil ? nil : position
             anchor = position.anchor; dock = side; opensUp = false
             edge = position.side.map { $0 == .left ? .left : .right }
+            // The floating top centre sits below the menu bar, against no edge.
             alertOrigin = { bar in
                 layout.attached ? .topCenter(notch: camera.isEmpty ? nil : camera)
-                    : .island(bar, edge: edge ?? .top, anchor: position.anchor)
+                    : .island(bar, edge: edge ?? .free, anchor: position.anchor)
             }
             islandFrame = { expanded in
                 if let side {

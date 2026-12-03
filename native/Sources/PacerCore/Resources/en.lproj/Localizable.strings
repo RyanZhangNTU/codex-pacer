@@ -593,6 +593,7 @@
 "help.use.show_step" = "Show step %d";
 "help.use.open" = "Open the panel";
 "help.use.open_detail" = "Hover over the bar to open it; move away to close it.";
+"help.use.open_detail.click" = "Click the bar to open it; click anywhere else to close it.";
 "help.use.open.button" = "Collapse & Expand Settings";
 "help.use.back" = "Back to the conversation";
 "help.use.back_detail" = "Click a task to go to its app and conversation.";
@@ -602,6 +603,7 @@
 "help.use.move_detail" = "Choose Free Move in Position, then drag the bar anywhere; it snaps near screen edges.";
 "help.use.move.button" = "Position Settings";
 "help.use.caption.1" = "Hover to open";
+"help.use.caption.1.click" = "Click to open";
 "help.use.caption.2" = "Click a task to go back to it";
 "help.use.caption.3" = "Mark all as read";
 "help.use.caption.4" = "Drag it where you like";

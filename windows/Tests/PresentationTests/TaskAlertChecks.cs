@@ -334,9 +334,13 @@ internal static class TaskAlertChecks
             await island.WaitForPresentationAsync();
             Snapshot(rows, [Notice("completed", "7")]); await island.WaitForPresentationAsync();
             // Enter just before the landed deadline. The dwell crosses it while the pointer stays inside.
+            var dwellPoint = shell.PointToScreen(new Point(shell.ActualWidth / 2, 2));
             var untilEntry = TimeSpan.FromSeconds(4.75) - Stopwatch.GetElapsedTime(landedAt);
             if (untilEntry > TimeSpan.Zero) await Task.Delay(untilEntry);
-            Hover(true); elapsed.Restart();
+            elapsed.Restart();
+            if (!PresentationInput.Background)
+                System.Windows.Forms.Cursor.Position = new((int)Math.Round(dwellPoint.X), (int)Math.Round(dwellPoint.Y));
+            Hover(true);
             await PresentationWait.UntilAsync(() => island.IsExpandedForAutomation, "Dwell opens the panel");
             Check(elapsed.Elapsed.TotalSeconds >= .38, "Hover waits for the 400 ms dwell");
             await island.WaitForPresentationAsync();
@@ -346,7 +350,24 @@ internal static class TaskAlertChecks
             var taskRow = Descendants<TaskRow>(island.TaskPages).Single(row => ((TaskRowState)row.DataContext).Value.Id == "7");
             var top = taskRow.TranslatePoint(new Point(), island.ExpandedScroll).Y;
             Check(top >= -.5 && top + taskRow.ActualHeight <= island.ExpandedScroll.ActualHeight + .5, "The selected row is in view");
-            island.CollapseForAutomation(); await island.WaitForPresentationAsync();
+            Check(!island.VisibleScreenBounds.Contains(dwellPoint) &&
+                island.InputHitTest(island.PointFromScreen(dwellPoint)) == island.AlertHoverArea,
+                "The top of the alert remains a hover target above the open panel");
+            var dwellPixel = new ScreenNative.Point { X = (int)Math.Round(dwellPoint.X), Y = (int)Math.Round(dwellPoint.Y) };
+            var islandHandle = new WindowInteropHelper(island).Handle;
+            await PresentationWait.UntilAsync(() => ScreenNative.WindowFromPoint(dwellPixel) == islandHandle,
+                "Windows must still deliver pointer input at the dwell point");
+            Hover(false);
+            if (PresentationInput.Background)
+                island.AlertHoverArea.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseEnterEvent });
+            await Task.Delay(700);
+            Check(island.IsExpandedForAutomation, "A stationary pointer holds the panel past its collapse deadline");
+            if (PresentationInput.Background)
+                island.AlertHoverArea.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice, Environment.TickCount) { RoutedEvent = Mouse.MouseLeaveEvent });
+            else
+                System.Windows.Forms.Cursor.Position = new(scene.Bounds.Left + 2, scene.Bounds.Bottom - 2);
+            await PresentationWait.UntilAsync(() => !island.IsExpandedForAutomation, "Leaving the old alert and the panel must collapse the island");
+            await island.WaitForPresentationAsync();
             Check(island.LogicalTarget == home, "Closing the alert's panel restores Free Move");
 
             appearance.Set(appearance.Current with { Animations = false });
@@ -396,6 +417,44 @@ internal static class TaskAlertChecks
             await PresentationWait.UntilAsync(() => opened == "2" && !island.ShowingAlert, "Click opens the alert's row");
             var click = await engine.QueryAsync<JsonElement>("alertOpenRequests");
             Check(click.GetProperty("prepared").GetString() == "link-2", "The engine receives the clicked row's open request");
+            await island.WaitForPresentationAsync();
+
+            async Task DropWithNotices(bool replaceDuringSave, bool taskStillEligible)
+            {
+                var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                island.SaveIslandPlacement = async edit =>
+                {
+                    await saved.Task.WaitAsync(PresentationWait.Limit);
+                    prefs = edit(prefs); island.ApplyPreferences(prefs);
+                    return PreferencesApplyResult.Applied;
+                };
+                var start = shell.PointToScreen(new Point(shell.ActualWidth / 2, shell.ActualHeight / 2));
+                double x = prefs.IslandPlacement?.X < .5 ? .62 : .38;
+                var inside = new Point(work.X + work.Width * x, work.Y + work.Height * .3);
+                // Route screen coordinates through the drag without taking the desktop pointer.
+                var drop = island.PointToScreen(new Point(inside.X - island.Left, inside.Y - island.Top));
+                island.BeginMoveGesture(start, new Point(.5, .5), island.Header);
+                Check(island.MovePointerTo(drop), "The synthetic drag must cross the move threshold");
+                Snapshot(rows, [Notice("completed", "1")]);
+                Snapshot(rows, [Notice("completed", "2")]);
+                Check(!island.ShowingAlert, "Alerts wait while the bar is moving");
+                var finish = island.FinishMoveAsync();
+                Check(!finish.IsCompleted, "The placement save must still be pending");
+                string newest = replaceDuringSave ? "3" : "2";
+                if (replaceDuringSave) Snapshot(rows, [Notice("completed", newest)]);
+                Snapshot(taskStillEligible ? rows : rows.Where(r => r.Id != newest).ToArray(), []);
+                Check(!island.ShowingAlert, "Saving the placement still holds the newest arrival");
+                saved.SetResult(); await finish.WaitAsync(PresentationWait.Limit);
+                if (taskStillEligible)
+                    await PresentationWait.UntilAsync(() => island.ShowingAlert, "The deferred alert must open after the save");
+                await island.WaitForPresentationAsync();
+                Check(island.ShowingAlert == taskStillEligible && (!taskStillEligible || View().Alert.TaskId == newest),
+                    "The settled placement shows only the newest arrival whose task is still eligible");
+                await Reset();
+            }
+            await DropWithNotices(replaceDuringSave: false, taskStillEligible: true);
+            await DropWithNotices(replaceDuringSave: true, taskStillEligible: true);
+            await DropWithNotices(replaceDuringSave: true, taskStillEligible: false);
             island.StopPresentation();
             Snapshot(rows, [Notice("completed", "2")]); Check(!island.ShowingAlert, "Stopped presentation stays quiet");
         }
@@ -492,5 +551,5 @@ internal static class TaskAlertChecks
     }
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("dwmapi.dll")] private static extern int DwmFlush();
-    private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
+    internal static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
 }

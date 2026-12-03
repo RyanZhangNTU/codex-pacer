@@ -114,6 +114,42 @@ final class MainWindowPreferenceTests: XCTestCase {
         XCTAssertEqual(AboutTab.load(from: defaults), .whatsNew, "A chosen tab wins over the old page")
     }
 
+    func testHelpOpenStepFollowsTheExpandSetting() {
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: false), L10n.text("help.use.caption.1"))
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: true), L10n.text("help.use.caption.1.click"))
+        XCTAssertNotEqual(HelpEverydayGuide.caption(0, clicks: true), HelpEverydayGuide.caption(0, clicks: false))
+        XCTAssertNotEqual(L10n.text("help.use.open_detail.click"), L10n.text("help.use.open_detail"))
+        XCTAssertEqual(HelpEverydayGuide.caption(1, clicks: true), L10n.text("help.use.caption.2"), "Only opening differs")
+    }
+
+    func testUpdateCheckTurnsHelpToWhatsNew() {
+        let release = UpdateFlow.Release(version: "9.0.0", build: "999")
+        let idle = UpdateFlow()
+        XCTAssertFalse(AboutTab.showsUpdate(idle))
+        var checking = idle
+        checking.begin(.check)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: idle, to: checking), "A check from the menu shows its progress")
+        XCTAssertTrue(AboutTab.showsUpdate(checking), "Opening the page during a check shows it")
+
+        var found = checking
+        _ = found.found(release, installable: true)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: checking, to: found))
+        var failed = checking
+        failed.failed("offline")
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: checking, to: failed))
+
+        var upToDate = checking
+        upToDate.notFound()
+        XCTAssertFalse(AboutTab.turnsToWhatsNew(from: checking, to: upToDate), "Help can be chosen again after the check")
+        var stillFound = found
+        stillFound.dismissed()
+        XCTAssertFalse(AboutTab.turnsToWhatsNew(from: found, to: stillFound), "A version already shown doesn't pull the tab back")
+
+        var scheduled = idle
+        _ = scheduled.found(release, installable: true)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: idle, to: scheduled), "A scheduled check that finds a version shows it")
+    }
+
     func testHighlightLinksOpenThePageTheyIntroduce() {
         let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsDestination.map { (item.titleKey, $0) } }
         XCTAssertEqual(links.map(\.0), ["whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",

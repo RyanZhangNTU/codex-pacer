@@ -1407,6 +1407,12 @@ final class IslandModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
     private(set) var islandPointerInside = false
+    /// After a dwell on an alert opens the panel, the alert's place still
+    /// counts as the island until the pointer reaches the panel: the panel is
+    /// narrower, and a free bar's panel opens past one side of the alert.
+    var alertHandoff = false
+    /// Whether the pointer is where the last alert was; the window controller knows.
+    var pointerInAlertArea: () -> Bool = { false }
     var onAlertAnnouncement: ((String) -> Void)?
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
@@ -2369,6 +2375,7 @@ final class IslandModel: ObservableObject {
         let hadFeedback = hiddenHoverFeedback || alert != nil
         dismissAlert(layout: false)
         if !value, alertTaskID != nil { alertTaskID = nil }
+        if !value { alertHandoff = false }
         cancelHover()
         guard expanded != value else {
             if hadFeedback { onLayoutChange?() }
@@ -2398,6 +2405,7 @@ final class IslandModel: ObservableObject {
         hoverWork?.cancel()
         let work: DispatchWorkItem
         if entered {
+            if expanded { alertHandoff = false }
             guard expandMode == .hover, !expanded else { return }
             guard showsHiddenIsland else { setExpanded(true); return }
             hiddenHoverFeedback = true
@@ -2409,10 +2417,22 @@ final class IslandModel: ObservableObject {
                 onLayoutChange?()
             }
             guard expanded, !pinned else { return }
-            work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
+            work = DispatchWorkItem { [weak self] in self?.closeAfterHover() }
         }
         hoverWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+    /// The hover-out close waits while the pointer is still on the alert that
+    /// opened the panel, so moving from the alert to the panel keeps it open;
+    /// once it leaves both, the usual 0.4 s close follows.
+    func closeAfterHover(held: Bool = false) {
+        let inside = alertHandoff && pointerInAlertArea()
+        guard inside || held else { setExpanded(false); return }
+        let work = DispatchWorkItem { [weak self] in
+            if inside { self?.closeAfterHover(held: true) } else { self?.setExpanded(false) }
+        }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? 0.1 : 0.4), execute: work)
     }
     func togglePin() {
         guard !interactionSuspended else { return }
@@ -3275,6 +3295,9 @@ final class IslandModel: ObservableObject {
         // stays: clearing it would leave the bar at the wider estimate after any setting.
         compactLayout = .load(from: defaults); settingsRevision += 1
         savedPanelLayout = .load(from: defaults); panelOptions = .load(from: defaults)
+        // Hide Project Names takes down an alert that names a project, as on Windows.
+        if hideProjects, let item = alert?.latest,
+           item.name != ActivityTaskRowPresentation.title(item.activity, hideProjects: true) { dismissAlert() }
         // A place chosen in Settings belongs to the display the island is on.
         rememberDisplayPlace()
         if clock != nil { scheduleClock() }
