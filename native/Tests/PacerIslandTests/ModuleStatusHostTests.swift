@@ -9,7 +9,7 @@ import PacerTestSupport
 final class ModuleStatusHostTests: XCTestCase {
     private let epoch = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func model() throws -> IslandModel {
+    private func model(hooks: CodexHookHostFixture? = nil) throws -> IslandModel {
         let domain = testDefaultsName("ModuleStatusHostTests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         addTeardownBlock { removeTestDefaults(domain) }
@@ -19,8 +19,9 @@ final class ModuleStatusHostTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
         defaults.set(home.path, forKey: "codexHome"); defaults.set(false, forKey: "monitorSSH")
         defaults.set(false, forKey: "systemNotifications")
+        if hooks != nil { defaults.set(try CodexHookHostFixture.executable(in: home).path, forKey: "codexExecutable") }
         let model = IslandModel(demo: false, defaults: defaults, installation: .init(codexInstalled: true, claudeInstalled: false),
-            completionDismissalStore: CompletionDismissalStore(fileURL: home.appendingPathComponent("dismissals.json")))
+            completionDismissalStore: CompletionDismissalStore(fileURL: home.appendingPathComponent("dismissals.json")), codexHooks: hooks?.dependencies)
         addTeardownBlock { await model.shutdown() }
         return model
     }
@@ -50,12 +51,15 @@ final class ModuleStatusHostTests: XCTestCase {
     }
 
     func testRemoteCountsOnlyHostsAndTheHooksAreCodexsOwn() async throws {
-        let model = try model(), count = CodexHookEvent.Kind.coreEvents.count
-        model.codexHookSetupOverride = { _, _, enabled, _ in
-            .init(supportsHooks: true, installed: enabled, trust: CodexHookEvent.Kind.coreEvents.map { CodexHookTrust(event: $0, state: "untrusted") })
-        }
-        model.syncCodexHooks()
-        try await TestWait.until { model.codexHookStatus == .needsApproval(count: count) }
+        let hooks = CodexHookHostFixture(), model = try model(hooks: hooks)
+        try CodexHookHostFixture.seed(home: model.home, set: .legacy, trusted: false)
+        model.syncCodexHooks(.startup)
+        XCTAssertEqual(model.codexHookStatus, .checking)
+        let checking = ModuleMonitoring.codex(executableFound: true, hooks: model.codexHookStatus, sessions: 0, opensCodex: true)
+        XCTAssertEqual(checking, ModuleMonitoring.codex(executableFound: true, hooks: .notInstalled, sessions: 0, opensCodex: true))
+        XCTAssertFalse(model.codexHooksNeedUser)
+        XCTAssertFalse(model.defaults.bool(forKey: IslandModel.codexHooksApprovalNotifiedKey))
+        try await TestWait.until { model.codexHookStatus == .needsApproval(count: 7) }
         XCTAssertTrue(model.codexHooksNeedUser)
         XCTAssertNil(CodexCompactionHint(model: model, pane: .overview))
         XCTAssertNil(CodexCompactionHint(model: model, pane: .codex))
