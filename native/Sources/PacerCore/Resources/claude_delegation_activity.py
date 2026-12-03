@@ -54,6 +54,13 @@ def run_count(value):
     return value if type(value) is int and 0 <= value <= 2**63-1 else None
 
 
+def run_label(value):
+    # Claude's few words for the run, on one line, as the local reader shows it.
+    if not isinstance(value, str): return None
+    text = ' '.join(''.join(c if c.isprintable() else ' ' for c in value[:1024]).split())[:60]
+    return text or None
+
+
 def project_run(meta, folder):
     session, name = folder.parent.name, folder.name
     created, ended = run_time(meta.get('created')), run_time(meta.get('ended'))
@@ -70,6 +77,8 @@ def project_run(meta, folder):
     if thread: row['thread'] = thread
     if ended: row['ended'] = ended
     if type(meta.get('fast')) is bool: row['fast'] = meta['fast']
+    label = run_label(meta.get('label'))
+    if label: row['label'] = label
     if meta.get('reason') in ('login','quota','model','timeout','stopped','other'): row['reason'] = meta['reason']
     for key in ('commands','changedFiles'):
         if run_count(meta.get(key)) is not None: row[key] = meta[key]

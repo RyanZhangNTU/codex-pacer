@@ -34,8 +34,9 @@ extension ClaudeCodexDelegation {
     }
 }
 
-/// Per-connection decoder. The peer supplies identifiers within a run; the
-/// connection supplies the host identity. No remote path becomes a local URL.
+/// Per-connection decoder. The peer supplies identifiers and Claude's label
+/// within a run; the connection supplies the host identity. No remote path
+/// becomes a local URL.
 struct ClaudeSSHDelegationState {
     typealias Run = ClaudeCodexDelegation.Run
     typealias Reference = ClaudeCodexDelegation.RunReference
@@ -97,7 +98,7 @@ struct ClaudeSSHDelegationState {
         let thread: String?, childThreads: [String]
         let created: Double, ended: Double?
         let write, worktree: Bool
-        let fast: Bool?, reason: String?, commands, changedFiles: Int?
+        let fast: Bool?, reason, label: String?, commands, changedFiles: Int?
         struct Usage: Decodable { let input_tokens, output_tokens: Int; let cached_input_tokens: Int? }
         let usage: Usage?
 
@@ -108,7 +109,7 @@ struct ClaudeSSHDelegationState {
                   childThreads.count <= 32, created > 0, created <= 253402300799,
                   ended.map({ $0 > 0 && $0 <= 253402300799 }) ?? true else { return nil }
             var result = Run(session: sessionID, thread: thread.flatMap(AgentProvider.codex.validatedSessionID),
-                childThreads: childThreads.compactMap(AgentProvider.codex.validatedSessionID), mode: mode, label: nil, write: write,
+                childThreads: childThreads.compactMap(AgentProvider.codex.validatedSessionID), mode: mode, label: ClaudeCodexDelegation.label(label), write: write,
                 worktree: worktree, status: status, created: Date(timeIntervalSince1970: created),
                 ended: ended.map(Date.init(timeIntervalSince1970:)), reference: .ssh(sourceID: target.id, session: session, run: run))
             result.sshTarget = target
