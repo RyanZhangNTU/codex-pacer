@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CodexHookSet: Sendable {
+public enum CodexHookSet: String, Codable, Sendable {
     case legacy, full
 
     public var events: [CodexHookEvent.Kind] {
