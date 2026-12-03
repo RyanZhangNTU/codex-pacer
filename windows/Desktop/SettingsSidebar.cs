@@ -259,6 +259,8 @@ internal sealed partial class SettingsWindow
         foreach (UIElement child in searchResults.Children) PageAccessibility.Retire(child);
         searchResults.Children.Clear();
         bool searching = search.Text.Trim().Length > 0;
+        // A new list starts at its top, where the best match is, instead of reviving an older scroll target.
+        if (searching || searchResults.Visibility == Visibility.Visible) sidebarScroller.ScrollToTop();
         paneGroups.Visibility = searching ? Visibility.Collapsed : Visibility.Visible;
         searchResults.Visibility = searching ? Visibility.Visible : Visibility.Collapsed;
         if (!searching) return;

@@ -62,10 +62,8 @@ internal sealed class SettingsScrollBar : ScrollBar
         if (viewer == null || args.OriginalSource != viewer) return;
         bool resized = args.ExtentHeightChange != 0 || args.ViewportHeightChange != 0;
         if (resized) RefreshAvailability();
-        // A shorter page can clamp its old offset during layout.
-        if (args.VerticalChange != 0 && (!resized
-            || args.VerticalOffset != Math.Clamp(args.VerticalOffset - args.VerticalChange, 0, viewer.ScrollableHeight)))
-            Flash();
+        // Only a scroll over unchanged content reveals the bar; replaced or resized content moves its offset without one.
+        else if (args.VerticalChange != 0) Flash();
     }
 
     private void RefreshAvailability()
