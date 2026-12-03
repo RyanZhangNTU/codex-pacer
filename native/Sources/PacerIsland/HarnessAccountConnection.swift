@@ -1,12 +1,11 @@
 import AppKit
 import CryptoKit
 import PacerCore
+import PacerMacSupport
 import SwiftUI
 import WebKit
 
-/// One module's account credits, read from its bill through Pacer's own web
-/// profile for the chosen site. The registry describes the sites, the sign-in
-/// page and the summary script; nothing here names a service.
+/// One module's account credits, with a separate sign-in profile for each site.
 @MainActor final class HarnessAccountConnection: ObservableObject {
     let provider: AgentProvider
     /// The last bill read, kept through a failed refresh so the bar dims it.
@@ -23,8 +22,10 @@ import WebKit
     private let definition: HarnessAccountCreditsDefinition
     private var enabled = false
     private let site: HarnessAccountCreditsDefinition.Site
+    private let nativeSession: MacNativeAccountSession<HarnessAccountCredits>?
     private var operation: Task<Void, Never>?
     private var scheduled: Task<Void, Never>?
+    private var profileClear: Task<Void, Never>?
     private var login: HarnessAccountLogin?
     private var revision = 0
     private let defaults: UserDefaults
@@ -33,6 +34,12 @@ import WebKit
     init(provider: AgentProvider, definition: HarnessAccountCreditsDefinition, defaults: UserDefaults) {
         self.provider = provider; self.definition = definition; self.defaults = defaults
         site = definition.sites[0]
+        if provider == .workbuddy || provider == .workbuddyAI {
+            nativeSession = MacNativeAccountSession(
+                workBuddyStore: MacCredentialStore.nativeAccount(provider: provider, site: site.id), china: provider == .workbuddy)
+        } else {
+            nativeSession = nil
+        }
     }
 
     var siteHost: String { site.url.host ?? "" }
@@ -58,12 +65,57 @@ import WebKit
 
     func refresh() {
         guard enabled, !busy, defaults.bool(forKey: key) else { return }
-        let origin = site.url, script = definition.summaryScript, store = dataStore
         begin { [weak self] current in
             guard let self else { return }
-            let result = await HarnessAccountBrowserRead().read(origin: origin, script: script, store: store)
+            let result = try? await readCredits()
             guard revision == current, !Task.isCancelled else { return }
             apply(result)
+        }
+    }
+
+    private func readCredits() async throws -> HarnessAccountCredits? {
+        let origin = site.url
+        let browserRead = { @MainActor in
+            await HarnessAccountBrowserRead().read(origin: origin, script: self.definition.summaryScript, store: self.dataStore)
+        }
+        guard let nativeSession else { return await browserRead() }
+        return switch try await nativeSession.read(extract: { try await Self.extractCredential(origin: origin, store: self.dataStore) },
+            browser: { _ in
+                guard let credits = await browserRead() else { return .offline }
+                if credits.state == .signIn { return .signedOut }
+                return credits.reading() == nil ? .invalid : .ready(credits)
+            }, restoreCookies: { try await Self.restoreCookies($0, origin: origin, store: self.dataStore) }) {
+        case .ready(let credits): credits
+        case .signedOut: HarnessAccountCredits(state: .signIn, remaining: nil, total: nil, reserved: nil,
+                                               plan: nil, cycle: nil, expiration: nil)
+        case .offline, .invalid: nil
+        }
+    }
+
+    private static func extractCredential(origin: URL, store: WKWebsiteDataStore) async throws -> MacAccountCredential? {
+        let cookies = await store.httpCookieStore.allCookies().map(MacAccountCookie.init).filter { $0.belongs(to: origin) }
+        try Task.checkCancellation()
+        guard !cookies.isEmpty else { return nil }
+        let selected = try await HarnessAccountBrowserRead().selectedAccount(origin: origin, store: store)
+        return MacAccountCredential(selectedAccount: selected, cookies: cookies)
+    }
+
+    private static func restoreCookies(_ cookies: [MacAccountCookie], origin: URL, store: WKWebsiteDataStore) async throws {
+        let jar = store.httpCookieStore
+        let existing = await jar.allCookies()
+        let replacement = Dictionary(cookies.filter { $0.belongs(to: origin) }.map { ($0.key, $0) },
+                                     uniquingKeysWith: { _, last in last })
+        var unchanged: Set<MacAccountCookie.Key> = []
+        for cookie in existing {
+            try Task.checkCancellation()
+            let saved = MacAccountCookie(cookie)
+            guard saved.belongs(to: origin) else { continue }
+            if saved == replacement[saved.key] { unchanged.insert(saved.key) }
+            else if replacement[saved.key] == nil { await jar.deleteCookie(cookie) }
+        }
+        for (key, saved) in replacement where !unchanged.contains(key) {
+            try Task.checkCancellation()
+            if let cookie = saved.httpCookie { await jar.setCookie(cookie) }
         }
     }
 
@@ -71,9 +123,10 @@ import WebKit
     /// accounts signs the current one out first, or it would read at once.
     func connect(switching: Bool = false) {
         guard enabled else { return }
-        // Already signing in: bring that window forward instead of ignoring the click.
-        guard !busy else { login?.front(); return }
-        scheduled?.cancel(); scheduled = nil
+        if let login { login.front(); return }
+        guard switching || !busy else { return }
+        halt()
+        nativeSession?.clear()
         defaults.removeObject(forKey: key)
         update(nil, .signIn)
         if switching { onAccountReset?() }
@@ -84,29 +137,43 @@ import WebKit
         begin { [weak self] current in
             guard let self else { return }
             if switching {
-                await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
-                guard revision == current, !Task.isCancelled else { return }
+                await clearProfile(store)
+            } else {
+                await profileClear?.value
             }
+            guard revision == current, !Task.isCancelled else { return }
             let result = await panel.signIn()
             guard revision == current, !Task.isCancelled else { return }
             login = nil
             if let result {
+                let origin = site.url
                 defaults.set(true, forKey: key)
                 apply(result)
+                try? await nativeSession?.capture { try await Self.extractCredential(origin: origin, store: store) }
             }
         }
     }
 
     func disconnect() {
-        guard enabled, !busy else { return }
-        scheduled?.cancel(); scheduled = nil
+        guard enabled, profileClear == nil else { return }
+        halt()
+        nativeSession?.clear()
         defaults.removeObject(forKey: key)
         update(nil, .signIn)
         onAccountReset?()
         let store = dataStore
-        begin { _ in
+        begin { [weak self] _ in await self?.clearProfile(store) }
+    }
+
+    private func clearProfile(_ store: WKWebsiteDataStore) async {
+        if let profileClear { await profileClear.value; return }
+        let task = Task { @MainActor [nativeSession] in
+            await nativeSession?.waitForRead()
             await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
         }
+        profileClear = task
+        await task.value
+        profileClear = nil
     }
 
     func stop() {
@@ -123,6 +190,7 @@ import WebKit
 
     private func halt() {
         revision &+= 1
+        nativeSession?.cancel()
         operation?.cancel(); operation = nil
         scheduled?.cancel(); scheduled = nil
         login?.close(); login = nil
@@ -196,16 +264,30 @@ import WebKit
     }
 }
 
-/// Same-origin blank reader, in an isolated content world. The site gets the
-/// cookie set by the login window; native code gets just the credit reading.
+/// Same-origin blank reader in an isolated content world.
 @MainActor private final class HarnessAccountBrowserRead: NSObject, WKNavigationDelegate {
     private var view: WKWebView?
     private var origin = URL(fileURLWithPath: "/")
     private var script = ""
-    private var reply: CheckedContinuation<HarnessAccountCredits?, Never>?
+    private var reply: CheckedContinuation<Any?, Never>?
     private var deadline: Task<Void, Never>?
 
     func read(origin: URL, script: String, store: WKWebsiteDataStore) async -> HarnessAccountCredits? {
+        guard let value = await evaluate(origin: origin, script: script, store: store), JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value) else { return nil }
+        return try? JSONDecoder().decode(HarnessAccountCredits.self, from: data)
+    }
+
+    func selectedAccount(origin: URL, store: WKWebsiteDataStore) async throws -> String? {
+        let script = "return { selected: localStorage.getItem('CODEBUDDY_IDE_SELECTED_ACCOUNT_ID') };"
+        let value = await evaluate(origin: origin, script: script, store: store)
+        try Task.checkCancellation()
+        guard let fields = value as? [String: Any] else { throw URLError(.cannotParseResponse) }
+        return fields["selected"] as? String
+    }
+
+    private func evaluate(origin: URL, script: String, store: WKWebsiteDataStore) async -> Any? {
+        guard !Task.isCancelled else { return nil }
         self.origin = origin; self.script = script
         let config = WKWebViewConfiguration(); config.websiteDataStore = store
         config.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -229,14 +311,7 @@ import WebKit
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webView.callAsyncJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
-            MainActor.assumeIsolated {
-                guard let value = try? result.get(), JSONSerialization.isValidJSONObject(value),
-                      let data = try? JSONSerialization.data(withJSONObject: value),
-                      let credits = try? JSONDecoder().decode(HarnessAccountCredits.self, from: data) else {
-                    self?.finish(nil); return
-                }
-                self?.finish(credits)
-            }
+            MainActor.assumeIsolated { self?.finish(try? result.get()) }
         }
     }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) { finish(nil) }
@@ -246,10 +321,10 @@ import WebKit
         let url = navigationAction.request.url
         decisionHandler(url == origin || url?.absoluteString == "about:blank" ? .allow : .cancel)
     }
-    private func finish(_ credits: HarnessAccountCredits?) {
+    private func finish(_ value: Any?) {
         deadline?.cancel(); deadline = nil
         view?.navigationDelegate = nil; view?.stopLoading(); view = nil
-        reply?.resume(returning: credits); reply = nil
+        reply?.resume(returning: value); reply = nil
     }
 }
 

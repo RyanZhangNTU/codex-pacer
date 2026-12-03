@@ -14,9 +14,16 @@ extension DeepSeekBalanceSelection {
 
 @MainActor
 struct DeepSeekBalanceReadDependencies {
-    var web: @MainActor () async throws -> DeepSeekBalance = { try await DeepSeekWebBalanceReader().read() }
+    var web: (@MainActor () async throws -> DeepSeekBalance)?
     var apiKey: @MainActor () -> String? = { DeepSeekAPIKeyStore.read() }
     var api: @MainActor (String) async throws -> DeepSeekBalance = { try await DeepSeekAPIBalanceClient.read(key: $0) }
+
+    func readWeb() async throws -> DeepSeekBalance {
+        if let web { return try await web() }
+        return try await DeepSeekWebSessionStore.readBalance()
+    }
+    func cancelWeb() { if web == nil { DeepSeekWebSessionStore.cancelRead() } }
+    func clearWebCredential() { if web == nil { DeepSeekWebSessionStore.clearCredential() } }
 }
 
 typealias DeepSeekBalanceAttention = DeepSeekNoticePolicy
@@ -78,6 +85,7 @@ extension IslandModel {
     /// Cancellation alone cannot stop a WebKit read from returning late.
     @discardableResult func cancelDeepSeekBalanceRead(stop: Bool = true) -> DeepSeekBalanceCoordinator? {
         flushDeepSeekHistory()
+        deepseekBalanceReads.cancelWeb()
         let previous = deepseekBalanceCoordinator; previous?.invalidateSource()
         deepseekBalanceCoordinator = nil; deepseekBalanceCoordinatorID = UUID(); deepseekCredentialInput = nil
         deepseekBalanceRequestID = nil
@@ -286,6 +294,7 @@ extension IslandModel {
         guard deepseekBalanceTask == nil, !deepseekRefreshing, force || deepseekBalanceError?.needsConnection != true else { return }
         // Until Harness's billing is known, an automatic source reads through web sign-in (#308).
         let mode = deepseekBalanceBinding?.readMode ?? .account
+        guard mode == .apiKey || (!DeepSeekWebLogin.isVisible && !DeepSeekWebSessionStore.signingOut) else { return }
         let key = mode == .apiKey ? deepseekBalanceReads.apiKey() : nil
         let inputError = DeepSeekBalanceCoordinator.credentialError(mode: mode, key: key, webAvailable: true)
         guard inputError == nil else { deepseekBalanceError = inputError; return }
@@ -329,7 +338,7 @@ extension IslandModel {
                 saveKey: { let saved = DeepSeekAPIKeyStore.save($0); if saved { credentials.update($0) }; return saved },
                 removeKey: { DeepSeekAPIKeyStore.remove(); credentials.update(nil); return !DeepSeekAPIKeyStore.exists },
                 readAPI: { @MainActor key in try await reads.api(key) },
-                fingerprint: { fingerprints.fingerprint(source: $0, identity: $1) }, readWeb: { @MainActor _ in try await reads.web() },
+                fingerprint: { fingerprints.fingerprint(source: $0, identity: $1) }, readWeb: { @MainActor _ in try await reads.readWeb() },
                 loadHistory: { initialHistory }, saveHistory: { @MainActor [weak self] history, _ in
                     guard let self, self.deepseekBalanceCoordinatorID == owner, self.deepseekGeneration == generation, !self.stopped else { return }
                     self.saveDeepSeekHistory(history)
@@ -366,6 +375,8 @@ extension IslandModel {
         switch deepseekBalanceMode {
         case .apiKey: openSettings(for: .deepseek)
         default:
+            guard !DeepSeekWebSessionStore.signingOut else { return }
+            if !DeepSeekWebLogin.isVisible { cancelDeepSeekBalanceRead() }
             DeepSeekWebLogin.open { [weak self] newSession in
                 self?.completeDeepSeekSignIn(newSession: newSession)
             }
@@ -376,6 +387,7 @@ extension IslandModel {
         // its completion. Only a new token discards the account's history.
         if DeepSeekBalanceBinding.sessionHistory(deepseekHistory, newSession: newSession) != deepseekHistory { forgetDeepSeekHistory() }
         clearDeepSeekBalance()
+        deepseekBalanceReads.clearWebCredential()
         refreshDeepSeekBalance(force: true, signedIn: newSession)
     }
     func saveDeepSeekAPIKey(_ raw: String) -> Bool {
@@ -425,6 +437,7 @@ extension IslandModel {
 
     func resetDeepSeekSource() {
         deepseekActivityTask?.cancel(); cancelOwnedWork(.init(.activity, provider: .deepseek))
+        if !isModuleEnabled(.deepseek) { DeepSeekWebLogin.close() }
         clearDeepSeekBalance(); deepseekBalanceBinding = nil
         deepseekActivityAttention = AttentionPolicy(); deepseekBalanceAttention = DeepSeekBalanceAttention()
         completionInbox.remove(provider: .deepseek)
