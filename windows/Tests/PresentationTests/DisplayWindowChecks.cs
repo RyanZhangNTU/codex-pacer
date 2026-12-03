@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using CodexPacer.Windows;
 using Microsoft.Win32;
 
@@ -52,8 +53,7 @@ internal static class DisplayWindowChecks
                 Check(WindowFromPoint(new((int)(visible.X + visible.Width / 2), (int)(visible.Y + visible.Height / 2))) == new WindowInteropHelper(window).Handle,
                     "The visible island retains its input surface");
                 Check(WindowFromPoint(new((int)visible.Right + 8, (int)visible.Top + 6)) == fixture.Handle, "Outside the island still hits the synthetic fullscreen app");
-                await fixture.Send("show");
-                await Until(() => Above(Surfaces(window), fixture.Handle), "A later fullscreen raise restores the configured island order");
+                await CheckFullscreenRetake(window, fixture, hwnd);
                 window.ApplyPreferences(preference);
                 await Until(() => !window.IsVisible, "Turning the option off hides an already visible island");
                 await fixture.Send("minimize");
@@ -76,6 +76,40 @@ internal static class DisplayWindowChecks
         { syntheticOnly = true, physicalMonitorCount = PresentationTestDisplay.Current == null ? native.Current.Count : System.Windows.Forms.Screen.AllScreens.Length,
             fullscreen = "borderless", styles = measured, injectedTopology = true, windowsClosed = true }, new JsonSerializerOptions { WriteIndented = true }));
         Console.WriteLine("PASS display windows: target topology, disconnect/reconnect, fullscreen off/on, all-surface order, nonactivation, outside hit and restoration");
+    }
+
+    private static async Task CheckFullscreenRetake(IslandWindow window, Fixture fixture, IntPtr hwnd)
+    {
+        int raises = window.FullscreenRaiseAttempts, checks = window.TopmostChecks;
+        DispatcherOperation? retake = null;
+        void Retake(object? sender, DispatcherHookEventArgs args)
+        {
+            if (retake != null || window.FullscreenRaiseAttempts == raises || !Above(Surfaces(window), fixture.Handle)) return;
+            // Run before the next ContextIdle observation, even on a slow runner.
+            retake = window.Dispatcher.InvokeAsync(() =>
+            {
+                FullscreenFixture.SetZOrder(fixture.Handle, new(-1)); // HWND_TOPMOST
+                Check(!Above([hwnd], fixture.Handle), "The fullscreen fixture must retake the lead");
+            }, DispatcherPriority.Normal);
+        }
+        string Detail()
+        {
+            string Order(IntPtr surface) => !IsWindowVisible(surface) ? "hidden" : Above([surface], fixture.Handle) ? "above" : "below";
+            var surfaces = Surfaces(window);
+            return $"retake={retake?.Status.ToString() ?? "waiting"}, FullscreenRaiseFailed={window.FullscreenRaiseFailed}, fullscreenRaises={window.FullscreenRaiseAttempts - raises}, "
+                + $"topmostChecks={window.TopmostChecks - checks}, topmostRaises={window.TopmostRaiseAttempts}, topmost={NativeWindowBounds.IsTopmost(hwnd)}, fixtureVisible={IsWindowVisible(fixture.Handle)}, "
+                + $"content={Order(hwnd)}, backdrop={Order(surfaces[1])}, badge={Order(surfaces[2])}, stripBadge={Order(surfaces[3])}";
+        }
+        window.Dispatcher.Hooks.OperationCompleted += Retake;
+        try
+        {
+            await fixture.Send("show");
+            await Until(() => retake != null, "A later fullscreen raise restores the configured island order", Detail);
+            await retake!.Task;
+            await Until(() => window.FullscreenRaiseAttempts >= raises + 2 && window.IsVisible && Above(Surfaces(window), fixture.Handle),
+                "The island recovers when fullscreen retakes the lead before verification", Detail);
+        }
+        finally { window.Dispatcher.Hooks.OperationCompleted -= Retake; }
     }
 
     private static async Task CheckTopmost(DisplayMonitor display)
@@ -338,8 +372,16 @@ internal static class DisplayWindowChecks
         EnumWindows((hwnd, _) => { if (hwnd == fixture) seen = true; if (seen && surfaces.Contains(hwnd) && IsWindowVisible(hwnd)) valid = false; return true; }, IntPtr.Zero);
         return seen && valid;
     }
-    private static async Task Until(Func<bool> ready, string message)
-    { var clock = Stopwatch.StartNew(); while (!ready() && clock.Elapsed.TotalSeconds < PresentationWait.Limit.TotalSeconds) await Task.Delay(20); Check(ready(), message); }
+    private static async Task Until(Func<bool> ready, string message, Func<string>? detail = null)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (clock.Elapsed >= PresentationWait.Limit)
+                throw new InvalidOperationException(detail == null ? message : $"{message} ({detail()})");
+            await Task.Delay(20);
+        }
+    }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private sealed class Fixture : IAsyncDisposable
     {

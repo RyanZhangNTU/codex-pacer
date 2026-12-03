@@ -16,7 +16,11 @@ public partial class IslandWindow
     internal bool FullscreenSuppressed => visibleRequested && !IsVisible && FullscreenOnTarget;
     internal bool FullscreenRaiseFailed { get; private set; }
     private const int TopmostRepairLimit = 3;
+    private const double RepairWindowSeconds = 10;
     private readonly Queue<double> topmostAttempts = new(TopmostRepairLimit);
+    private readonly Queue<double> fullscreenAttempts = new(TopmostRepairLimit);
+    private bool fullscreenRaisePaused;
+    internal int FullscreenRaiseAttempts { get; private set; }
     internal int TopmostChecks { get; private set; }
     internal int TopmostRaiseAttempts { get; private set; }
     private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
@@ -37,7 +41,7 @@ public partial class IslandWindow
     {
         if (presentationStopped) return;
         if (!presence.Present) { DismissAlert(); FinishPageTransition(); }
-        else { topmostAttempts.Clear(); occlusion?.Request(); }
+        else { topmostAttempts.Clear(); ResetFullscreenRaises(); occlusion?.Request(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -62,10 +66,11 @@ public partial class IslandWindow
                     (int)Math.Ceiling(bounds.Right), (int)Math.Ceiling(bounds.Bottom));
             }, TargetMonitorBounds, value =>
             {
+                if (value.Application != fullscreen.Application || value.Monitor != fullscreen.Monitor) ResetFullscreenRaises();
                 fullscreen = value; decorationsOccluded = value.Occluded;
                 if (value.Occluded) FinishPageTransition();
                 ApplyFullscreenVisibility(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
-            }, () => CheckTopmost(hwnd), Dispatcher);
+            }, () => { CheckFullscreenOrder(); CheckTopmost(hwnd); }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => occlusion?.Request();
@@ -89,9 +94,30 @@ public partial class IslandWindow
             try { if (visible) Show(); else Hide(); }
             finally { applyingPolicyVisibility = false; }
         }
-        if (visible && present && compactPreferences.ShowInFullscreen && fullscreen.AboveContent)
-        { FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this); SyncBackdrop(force: true); occlusion?.Request(); }
-        else if (!present || !compactPreferences.ShowInFullscreen) FullscreenRaiseFailed = false;
+        if (!visible || !present || !compactPreferences.ShowInFullscreen) ResetFullscreenRaises();
+    }
+    private void ResetFullscreenRaises()
+    {
+        fullscreenAttempts.Clear(); fullscreenRaisePaused = false; FullscreenRaiseFailed = false;
+    }
+    private void CheckFullscreenOrder()
+    {
+        if (!fullscreen.AboveContent)
+        {
+            fullscreenRaisePaused = false; FullscreenRaiseFailed = false;
+            return;
+        }
+        if (presentationStopped || !presence.Present || !visibleRequested || !IsVisible || WindowState == WindowState.Minimized
+            || !compactPreferences.ShowInFullscreen || !FullscreenOnTarget || fullscreenRaisePaused) return;
+
+        double now = Clock();
+        while (fullscreenAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) fullscreenAttempts.Dequeue();
+        if (fullscreenAttempts.Count == TopmostRepairLimit) { fullscreenRaisePaused = true; return; }
+        fullscreenAttempts.Enqueue(now); FullscreenRaiseAttempts++;
+        FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this);
+        SyncBackdrop(force: true);
+        // A failed SetWindowPos may produce no WinEvent.
+        occlusion?.Request();
     }
     private void CheckTopmost(IntPtr hwnd)
     {
@@ -102,7 +128,7 @@ public partial class IslandWindow
 
         // A full queue stays latched until presence returns or topology changes.
         double now = Clock();
-        while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= 10) topmostAttempts.Dequeue();
+        while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) topmostAttempts.Dequeue();
         topmostAttempts.Enqueue(now);
         TopmostRaiseAttempts++;
         if (!NativeWindowBounds.RestoreTopmost(hwnd)) return;
