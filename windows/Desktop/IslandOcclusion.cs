@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace CodexPacer.Windows;
 
@@ -19,8 +20,9 @@ public partial class IslandWindow
     private const double RepairWindowSeconds = 10;
     private readonly Queue<double> topmostAttempts = new(TopmostRepairLimit);
     private readonly Queue<double> fullscreenAttempts = new(TopmostRepairLimit);
-    private bool fullscreenRaisePaused;
+    private readonly DispatcherTimer fullscreenRaiseRetry = new(DispatcherPriority.ContextIdle);
     internal int FullscreenRaiseAttempts { get; private set; }
+    internal double LastFullscreenRaiseAt { get; private set; }
     internal int TopmostChecks { get; private set; }
     internal int TopmostRaiseAttempts { get; private set; }
     private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
@@ -40,7 +42,7 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        if (!presence.Present) { DismissAlert(); FinishPageTransition(); }
+        if (!presence.Present) { fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
         else { topmostAttempts.Clear(); ResetFullscreenRaises(); occlusion?.Request(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
@@ -55,6 +57,7 @@ public partial class IslandWindow
     }
     private void InitializeOcclusion()
     {
+        fullscreenRaiseRetry.Tick += RetryFullscreenRaise;
         SourceInitialized += (_, _) =>
         {
             if (presentationStopped) return;
@@ -98,22 +101,39 @@ public partial class IslandWindow
     }
     private void ResetFullscreenRaises()
     {
-        fullscreenAttempts.Clear(); fullscreenRaisePaused = false; FullscreenRaiseFailed = false;
+        fullscreenRaiseRetry.Stop();
+        fullscreenAttempts.Clear(); FullscreenRaiseFailed = false;
+    }
+    private void RetryFullscreenRaise(object? sender, EventArgs args)
+    {
+        fullscreenRaiseRetry.Stop();
+        occlusion?.Request();
     }
     private void CheckFullscreenOrder()
     {
-        if (!fullscreen.AboveContent)
+        if (!fullscreen.AboveContent) FullscreenRaiseFailed = false;
+        if (!fullscreen.AboveContent || presentationStopped || !presence.Present || !visibleRequested || !IsVisible
+            || WindowState == WindowState.Minimized || !compactPreferences.ShowInFullscreen || !FullscreenOnTarget)
         {
-            fullscreenRaisePaused = false; FullscreenRaiseFailed = false;
+            fullscreenRaiseRetry.Stop();
             return;
         }
-        if (presentationStopped || !presence.Present || !visibleRequested || !IsVisible || WindowState == WindowState.Minimized
-            || !compactPreferences.ShowInFullscreen || !FullscreenOnTarget || fullscreenRaisePaused) return;
 
         double now = Clock();
         while (fullscreenAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) fullscreenAttempts.Dequeue();
-        if (fullscreenAttempts.Count == TopmostRepairLimit) { fullscreenRaisePaused = true; return; }
-        fullscreenAttempts.Enqueue(now); FullscreenRaiseAttempts++;
+        if (fullscreenAttempts.Count == TopmostRepairLimit)
+        {
+            // Reorders during back-off must leave the first retry deadline in place.
+            if (!fullscreenRaiseRetry.IsEnabled)
+            {
+                double remaining = RepairWindowSeconds - (now - fullscreenAttempts.Peek());
+                fullscreenRaiseRetry.Interval = TimeSpan.FromMilliseconds(Math.Ceiling(remaining * 1000));
+                fullscreenRaiseRetry.Start();
+            }
+            return;
+        }
+        fullscreenRaiseRetry.Stop();
+        fullscreenAttempts.Enqueue(now); FullscreenRaiseAttempts++; LastFullscreenRaiseAt = now;
         FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this);
         SyncBackdrop(force: true);
         // A failed SetWindowPos may produce no WinEvent.
@@ -146,6 +166,7 @@ public partial class IslandWindow
     }
     private void DisposeOcclusion()
     {
+        ResetFullscreenRaises(); fullscreenRaiseRetry.Tick -= RetryFullscreenRaise;
         occlusion?.Dispose(); occlusion = null;
         if (occlusionSource is { IsDisposed: false }) occlusionSource.RemoveHook(OcclusionMessage);
         occlusionSource = null;

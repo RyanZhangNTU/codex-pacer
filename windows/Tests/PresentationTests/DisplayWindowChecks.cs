@@ -54,7 +54,7 @@ internal static class DisplayWindowChecks
                 Check(WindowFromPoint(new((int)(visible.X + visible.Width / 2), (int)(visible.Y + visible.Height / 2))) == new WindowInteropHelper(window).Handle,
                     "The visible island retains its input surface");
                 Check(WindowFromPoint(new((int)visible.Right + 8, (int)visible.Top + 6)) == fixture.Handle, "Outside the island still hits the synthetic fullscreen app");
-                await CheckFullscreenRetake(window, fixture, hwnd);
+                await CheckFullscreenRetake(window, fixture, hwnd, preference, checkBackoff: appearance == "liquidGlass");
                 window.ApplyPreferences(preference);
                 await Until(() => !window.IsVisible, "Turning the option off hides an already visible island");
                 await fixture.Send("minimize");
@@ -79,21 +79,32 @@ internal static class DisplayWindowChecks
         Console.WriteLine("PASS display windows: target topology, disconnect/reconnect, fullscreen off/on, all-surface order, nonactivation, outside hit and restoration");
     }
 
-    private static async Task CheckFullscreenRetake(IslandWindow window, Fixture fixture, IntPtr hwnd)
+    private static async Task CheckFullscreenRetake(IslandWindow window, Fixture fixture, IntPtr hwnd,
+        DesktopPreferences preference, bool checkBackoff)
     {
+        // Start with a fresh budget through the same policy change Settings uses.
+        window.ApplyPreferences(preference with { ShowInFullscreen = false });
+        window.ApplyPreferences(preference with { ShowInFullscreen = true });
         int raises = window.FullscreenRaiseAttempts, checks = window.TopmostChecks;
         int raisesAtRetake = raises;
+        double firstRaiseAt = window.LastFullscreenRaiseAt;
         DispatcherOperation? retake = null;
+        bool IslandAbove() => window.IsVisible && Above([.. Surfaces(window), window.DecorationWindowHandle], fixture.Handle);
+        bool FixtureAbove() => IsWindowVisible(fixture.Handle) && IsWindowVisible(hwnd) && Above([fixture.Handle], hwnd);
+        void RetakeLead()
+        {
+            Check(FullscreenFixture.RequestRetake(fixture.Handle), "The fullscreen fixture must acknowledge its native raise", Detail);
+            Check(FixtureAbove(), "The fullscreen fixture must retake the lead", Detail);
+        }
         void Retake(object? sender, DispatcherHookEventArgs args)
         {
-            if (retake != null || window.FullscreenRaiseAttempts == raises || !Above(Surfaces(window), fixture.Handle)) return;
+            if (retake != null || window.FullscreenRaiseAttempts == raises || !IslandAbove()) return;
             window.Dispatcher.Hooks.OperationCompleted -= Retake;
             // Run before the next ContextIdle observation, even on a slow runner.
             retake = window.Dispatcher.InvokeAsync(() =>
             {
-                Check(FullscreenFixture.RequestRetake(fixture.Handle), "The fullscreen fixture must acknowledge its native raise", Detail);
-                Check(IsWindowVisible(fixture.Handle) && IsWindowVisible(hwnd) && Above([fixture.Handle], hwnd),
-                    "The fullscreen fixture must retake the lead", Detail);
+                RetakeLead();
+                firstRaiseAt = window.LastFullscreenRaiseAt;
                 raisesAtRetake = window.FullscreenRaiseAttempts;
             }, DispatcherPriority.Normal);
         }
@@ -102,17 +113,34 @@ internal static class DisplayWindowChecks
             string Order(IntPtr surface) => !IsWindowVisible(surface) ? "hidden" : Above([surface], fixture.Handle) ? "above" : "below";
             var surfaces = Surfaces(window);
             return $"retake={retake?.Status.ToString() ?? "waiting"}, FullscreenRaiseFailed={window.FullscreenRaiseFailed}, fullscreenRaises={window.FullscreenRaiseAttempts - raises}, "
+                + $"raiseWindowAge={window.LastFullscreenRaiseAt - firstRaiseAt:0.000}s, "
                 + $"topmostChecks={window.TopmostChecks - checks}, topmostRaises={window.TopmostRaiseAttempts}, topmost={NativeWindowBounds.IsTopmost(hwnd)}, fixtureVisible={IsWindowVisible(fixture.Handle)}, "
-                + $"content={Order(hwnd)}, backdrop={Order(surfaces[1])}, badge={Order(surfaces[2])}, stripBadge={Order(surfaces[3])}";
+                + $"content={Order(hwnd)}, backdrop={Order(surfaces[1])}, badge={Order(surfaces[2])}, stripBadge={Order(surfaces[3])}, decoration={Order(window.DecorationWindowHandle)}";
         }
         window.Dispatcher.Hooks.OperationCompleted += Retake;
         try
         {
-            await fixture.Send("show", Detail);
+            RetakeLead();
             await Until(() => retake != null, "A later fullscreen raise restores the configured island order", Detail);
             await Wait(retake!.Task, "The fullscreen retake dispatcher operation must finish", Detail);
-            await Until(() => window.FullscreenRaiseAttempts > raisesAtRetake && window.IsVisible && Above(Surfaces(window), fixture.Handle),
+            await Until(() => window.FullscreenRaiseAttempts > raisesAtRetake && IslandAbove(),
                 "The island recovers when fullscreen retakes the lead before verification", Detail);
+
+            if (!checkBackoff) return;
+            Check(window.FullscreenRaiseAttempts == raises + 2, "The first two fixture retakes each need one raise", Detail);
+            RetakeLead();
+            await Until(() => window.FullscreenRaiseAttempts >= raises + 3 && IslandAbove(),
+                "The third fullscreen raise restores all island surfaces", Detail);
+            int checksBeforeBackoff = window.TopmostChecks;
+            RetakeLead();
+            await Until(() => window.TopmostChecks > checksBeforeBackoff, "The fourth retake must reach an occlusion check", Detail);
+            Check(window.FullscreenRaiseAttempts == raises + 3 && FixtureAbove(), "A full budget leaves fullscreen in the lead", Detail);
+
+            // Leave the fixture in front so recovery needs a check without another retake.
+            await Until(() => window.FullscreenRaiseAttempts > raises + 3 && IslandAbove(),
+                "All island surfaces recover when the oldest fullscreen raise ages out", Detail);
+            Check(window.FullscreenRaiseAttempts == raises + 4 && window.LastFullscreenRaiseAt - firstRaiseAt >= 10,
+                "The fourth raise must wait at least ten seconds from the first", Detail);
         }
         catch { fixture.Abort(); throw; }
         finally { window.Dispatcher.Hooks.OperationCompleted -= Retake; retake?.Abort(); }
