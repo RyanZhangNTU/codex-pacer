@@ -63,6 +63,7 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 Settings is the main window, as on the Mac. Windows-specific points:
 
 - It opens at 980 × 660 and resizes down to 860 × 560. Help & Updates, Support & Feedback and Quit sit in the sidebar footer, because Windows has no app menu. There is no Dock icon setting.
+- The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
 - The open page is saved in `settingsPane`. An unknown value opens Overview; old values open where their content moved: `reminders` opens Notifications, `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.

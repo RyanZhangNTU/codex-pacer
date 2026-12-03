@@ -8,7 +8,7 @@ using Microsoft.Win32;
 namespace CodexPacer.Windows;
 
 internal sealed record SystemSemanticColors(Color Window, Color Text, Color Control, Color ControlText, Color Highlight, Color HighlightText, Color Disabled);
-internal sealed record SystemAppearance(bool Dark, bool Animations, bool HighContrast, bool Transparency, int Build, bool Available, SystemSemanticColors Colors);
+internal sealed record SystemAppearance(bool Dark, bool Animations, bool HighContrast, bool Transparency, int Build, bool Available, SystemSemanticColors Colors, bool AlwaysShowScrollBars = false);
 internal interface ISystemAppearanceSource : IDisposable
 {
     SystemAppearance Current { get; }
@@ -49,7 +49,16 @@ internal sealed class SystemAppearanceSource : ISystemAppearanceSource
         return new(SettingsWindow.IsSystemDark(), SystemParameters.ClientAreaAnimation, SystemParameters.HighContrast || value.HighContrast,
             value.Transparency, value.Build, value.Available,
             new(SystemColors.WindowColor, SystemColors.WindowTextColor, SystemColors.ControlColor, SystemColors.ControlTextColor,
-                SystemColors.HighlightColor, SystemColors.HighlightTextColor, SystemColors.GrayTextColor));
+                SystemColors.HighlightColor, SystemColors.HighlightTextColor, SystemColors.GrayTextColor), ReadAlwaysShowScrollBars());
+    }
+    private static bool ReadAlwaysShowScrollBars()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Accessibility");
+            return key?.GetValue("DynamicScrollbars") is 0;
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
     }
     public void Dispose()
     {

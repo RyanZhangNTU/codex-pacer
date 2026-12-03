@@ -23,6 +23,10 @@ internal sealed partial class SettingsWindow
     private readonly Dictionary<string, TextBlock> moduleOff = new();
     private readonly Dictionary<string, Ellipse> attentionDots = new();
     private readonly StackPanel paneGroups = new(), searchResults = new() { Visibility = Visibility.Collapsed };
+    private readonly ScrollViewer sidebarScroller = new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false
+    };
     private readonly StackPanel harnessRows = new();
     private (string Provider, string Title, string Symbol)[] harnessPages = [];
     private TextBox? search;
@@ -128,9 +132,12 @@ internal sealed partial class SettingsWindow
         }
         SyncHarnessNavigation();
         var lists = new StackPanel(); lists.Children.Add(paneGroups); lists.Children.Add(searchResults);
-        var scroller = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = lists, Focusable = false };
-        Identify(scroller, "settings.sidebar", ui.Text("common.settings"));
-        dock.Children.Add(scroller);
+        // Let the scrollbar gutter reach the sidebar seam past the dock's right margin.
+        sidebarScroller.Content = lists;
+        sidebarScroller.Margin = new Thickness(0, 0, -dock.Margin.Right, 0);
+        Identify(sidebarScroller, "settings.sidebar", ui.Text("common.settings"));
+        AddBottomFade(sidebarScroller, "SettingsSidebar");
+        dock.Children.Add(sidebarScroller);
         return surface;
     }
 
