@@ -93,7 +93,8 @@
       "kind": "testTarget",
       "dependencies": [
         "PacerCore",
-        "PacerMacSupport"
+        "PacerMacSupport",
+        "PacerTestSupport"
       ]
     }
   }

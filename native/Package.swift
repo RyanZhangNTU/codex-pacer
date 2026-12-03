@@ -23,7 +23,7 @@ let package = Package(
         // Shared test helpers; never linked into the app.
         .target(name: "PacerTestSupport", path: "Tests/PacerTestSupport"),
         .testTarget(name: "PacerCoreTests", dependencies: ["PacerCore", "PacerMacSupport", "PacerTestSupport"], resources: [.copy("CodexHookFixtures")]),
-        .testTarget(name: "PacerMacSupportTests", dependencies: ["PacerCore", "PacerMacSupport"]),
+        .testTarget(name: "PacerMacSupportTests", dependencies: ["PacerCore", "PacerMacSupport", "PacerTestSupport"]),
         .testTarget(name: "PacerIslandTests", dependencies: ["PacerIsland", "PacerCore", "PacerMacSupport", "PacerTestSupport"])
     ]
 )

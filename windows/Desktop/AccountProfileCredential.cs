@@ -106,9 +106,17 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
     internal void Cancel() { generation++; active?.Cancel(); }
     internal void Clear() { Cancel(); store.Clear(); }
 
+    private void UseBrowser(AccountProfileCredential fallback)
+    {
+        fallback.BrowserOnly = true;
+        fallback.BrowserUntil = now().AddHours(24);
+        store.Save(fallback);
+    }
+
     internal async Task<T> ReadAsync<T>(Func<CancellationToken, Task<AccountProfileCredential?>> extract,
         Func<AccountProfileCredential, Action, CancellationToken, Task<NativeAccountStep>> request,
-        Func<CancellationToken, Task<T>> browser, Func<NativeAccountStep, T> project, CancellationToken cancellation)
+        Func<CancellationToken, Task<T>> browser, Func<T, bool> browserSucceeded, Func<NativeAccountStep, T> project,
+        CancellationToken cancellation)
     {
         int owner = generation;
         using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -147,15 +155,18 @@ internal sealed class NativeAccountSession(AccountCredentialStore store, Func<Da
                 Check();
                 if (result.State == "browser")
                 {
-                    var fallback = current.Rotated ? current : new AccountProfileCredential();
-                    fallback.BrowserOnly = true;
-                    fallback.BrowserUntil = now().AddHours(24);
-                    store.Save(fallback);
+                    UseBrowser(current.Rotated ? current : new());
                     return await browser(read.Token);
                 }
                 if (result.State != "unauthorized") return project(result);
                 store.Clear();
-                if (attempt == 1 || probingExpiredFallback) break;
+                if (attempt == 1 || probingExpiredFallback)
+                {
+                    var confirmation = await browser(read.Token);
+                    Check();
+                    if (browserSucceeded(confirmation)) UseBrowser(new());
+                    return confirmation;
+                }
                 try { credential = await Extract(); }
                 catch (Exception error) when (ProviderLoginWindow.Recoverable(error) && !read.IsCancellationRequested)
                 { Check(); break; }

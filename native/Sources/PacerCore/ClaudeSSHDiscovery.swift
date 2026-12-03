@@ -12,9 +12,9 @@ public actor ClaudeSSHDiscovery {
         let identity: String?
     }
     private let files = FileSignatureCache<[Configuration]>()
-    private struct RouteKey: Hashable { let host: String; let port: Int?; let inputs: [URL] }
+    private struct RouteKey: Hashable { let host: String; let port: Int?; let userHome: String }
     private struct CachedRoute { let route: ClaudeSSHRoute?; let signature: String?; let resolvedAt: TimeInterval }
-    private let configurationSignature = SSHConfigurationSignature()
+    private let configurationSignature: SSHConfigurationSignature
     private var networkGeneration: UInt64 = 0
 
     public func invalidateRoutes() {
@@ -32,11 +32,13 @@ public actor ClaudeSSHDiscovery {
     public init(uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 resolve: @escaping @Sendable (String, Int?) async -> ClaudeSSHRoute?,
                 validDestination: @escaping @Sendable (String) -> Bool,
-                validIdentityFile: (@Sendable (String) -> Bool)? = nil, sshConfigFiles: [URL]? = nil) {
+                validIdentityFile: (@Sendable (String) -> Bool)? = nil, sshConfigFiles: [URL]? = nil,
+                pathRules: SSHPathRules = .posix) {
         self.resolve = resolve; self.validDestination = validDestination
         self.validIdentityFile = validIdentityFile ?? { RemoteActivityTarget.validIdentityFile($0) }
         self.sshConfigFiles = sshConfigFiles
         self.uptime = uptime
+        configurationSignature = SSHConfigurationSignature(rules: pathRules)
     }
 
     public func configured(codexHome: URL, claudeHome: URL, userHome: URL, desktopFile: URL? = nil) async -> [RemoteActivityTarget] {
@@ -53,16 +55,15 @@ public actor ClaudeSSHDiscovery {
         let overridden = Set(settings.map(\.id))
         let saved = (settings + desktop.filter { !overridden.contains($0.id) }).prefix(32)
         guard !codex.isEmpty || !saved.isEmpty else { return [] }
-        let inputs = [codexHome.appendingPathComponent(".codex-global-state.json"), settingsFile, desktopFile]
-        let signature = sshSignature(userHome: userHome, inputs: inputs)
+        let signature = sshSignature(userHome: userHome)
         var result: [RemoteActivityTarget] = [], keys: [String: Int] = [:]
         for target in codex {
-            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, inputs: [userHome] + inputs, signature: signature)
+            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
             if keys[key] == nil { keys[key] = result.count; result.append(target) }
         }
         for config in saved {
-            let key = await routeKey(host: config.host, port: config.port, inputs: [userHome] + inputs, signature: signature)
+            let key = await routeKey(host: config.host, port: config.port, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
             if let index = keys[key] {
                 // Preserve the existing Codex source identity and its SSH alias.
@@ -113,9 +114,8 @@ public actor ClaudeSSHDiscovery {
         }
     }
 
-    private func routeKey(host: String, port: Int?, inputs: [URL], signature: String?) async -> String {
-        // With an opaque Include, Codex and Claude can share the same timed route for this user home.
-        let key = RouteKey(host: host, port: port, inputs: signature == nil ? Array(inputs.prefix(1)) : inputs)
+    private func routeKey(host: String, port: Int?, userHome: URL, signature: String?) async -> String {
+        let key = RouteKey(host: host, port: port, userHome: userHome.path)
         let generation = networkGeneration
         let route: ClaudeSSHRoute?
         if let cached = routes[key], cached.signature == signature,
@@ -142,19 +142,18 @@ public actor ClaudeSSHDiscovery {
     public func configuredCodex(home: URL, userHome: URL) async -> [RemoteActivityTarget] {
         let targets = RemoteActivityTarget.configured(home: home)
         guard !targets.isEmpty else { return [] }
-        let inputs = [home.appendingPathComponent(".codex-global-state.json")]
-        let signature = sshSignature(userHome: userHome, inputs: inputs)
+        let signature = sshSignature(userHome: userHome)
         var keys: [String: Int] = [:], result: [RemoteActivityTarget] = []
         for target in targets {
-            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, inputs: [userHome] + inputs, signature: signature)
+            let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
             guard !Task.isCancelled else { return [] }
             if let index = keys[key] { result[index].sameMachineIDs.append(target.id); continue }
             keys[key] = result.count; result.append(target)
         }
         return result
     }
-    private func sshSignature(userHome: URL, inputs: [URL]) -> String? {
+    private func sshSignature(userHome: URL) -> String? {
         configurationSignature.signature(roots: sshConfigFiles ?? [userHome.appendingPathComponent(".ssh/config"),
-            URL(fileURLWithPath: "/etc/ssh/ssh_config")], hostLists: inputs, userHome: userHome)
+            URL(fileURLWithPath: "/etc/ssh/ssh_config")], userHome: userHome)
     }
 }

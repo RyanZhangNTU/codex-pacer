@@ -25,7 +25,8 @@ struct WindowsSSHServices: Sendable {
         let programData = WindowsEnvironment.value("PROGRAMDATA", in: environment) ?? "C:/ProgramData"
         discovery = ClaudeSSHDiscovery(resolve: resolve ?? { await ClaudeSSHRouteResolver.resolve(host: $0, port: $1, executable: ssh) },
             validDestination: { ClaudeSSHRouteResolver.validDestination($0) }, validIdentityFile: { Self.validIdentity($0) },
-            sshConfigFiles: [userHome.appendingPathComponent(".ssh/config"), URL(fileURLWithPath: programData).appendingPathComponent("ssh/ssh_config")])
+            sshConfigFiles: [userHome.appendingPathComponent(".ssh/config"), URL(fileURLWithPath: programData).appendingPathComponent("ssh/ssh_config")],
+            pathRules: .windows)
     }
     func codexTargets(home: URL) async -> [RemoteActivityTarget] {
         await discovery.configuredCodex(home: home, userHome: userHome)

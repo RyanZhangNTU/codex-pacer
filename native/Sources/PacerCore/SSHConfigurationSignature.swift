@@ -1,11 +1,24 @@
 import Foundation
 
+/// How the host's OpenSSH spells and compares Include paths.
+public struct SSHPathRules: Sendable {
+    /// A backslash separates path components instead of escaping.
+    public let backslashSeparates: Bool
+    public let caseInsensitiveNames: Bool
+    public init(backslashSeparates: Bool, caseInsensitiveNames: Bool) {
+        self.backslashSeparates = backslashSeparates; self.caseInsensitiveNames = caseInsensitiveNames
+    }
+    public static let posix = Self(backslashSeparates: false, caseInsensitiveNames: false)
+}
+
 /// Include paths in a user file are relative to ~/.ssh, even in a nested Include.
 struct SSHConfigurationSignature {
     private let includes = FileSignatureCache<[String]?>(maximumEntries: 256)
+    let rules: SSHPathRules
+    init(rules: SSHPathRules = .posix) { self.rules = rules }
 
-    func signature(roots: [URL], hostLists: [URL], userHome: URL) -> String? {
-        var fields = hostLists.map(Self.stamp)
+    func signature(roots: [URL], userHome: URL) -> String? {
+        var fields: [String] = []
         var visited = Set<URL>()
         func visit(_ url: URL, base: URL, depth: Int) -> Bool {
             let file = url.resolvingSymlinksInPath().standardizedFileURL
@@ -20,11 +33,7 @@ struct SSHConfigurationSignature {
                 return config.split(whereSeparator: \.isNewline).flatMap(Self.includeArguments)
             }) else { return false }
             for input in patterns {
-                #if os(Windows)
-                let spelling = input.replacingOccurrences(of: "\\", with: "/")
-                #else
-                let spelling = input
-                #endif
+                let spelling = rules.backslashSeparates ? input.replacingOccurrences(of: "\\", with: "/") : input
                 guard let pattern = Self.expandEnvironment(spelling.replacingOccurrences(of: "%d", with: userHome.path)) else { return false }
                 // Host-dependent tokens must be expanded by OpenSSH.
                 guard !pattern.contains("%") else { return false }
@@ -32,7 +41,7 @@ struct SSHConfigurationSignature {
                     (pattern as NSString).expandingTildeInPath
                 guard !path.hasPrefix("~") else { return false }
                 let target = (path as NSString).isAbsolutePath ? URL(fileURLWithPath: path) : base.appendingPathComponent(path)
-                guard let matches = Self.matches(target) else { return false }
+                guard let matches = Self.matches(target, caseInsensitive: rules.caseInsensitiveNames) else { return false }
                 for match in matches where !visit(match, base: base, depth: depth + 1) { return false }
             }
             return true
@@ -86,7 +95,7 @@ struct SSHConfigurationSignature {
     }
 
     /// Expand a component at a time so adding the first file to an empty glob changes the signature.
-    private static func matches(_ path: URL) -> [URL]? {
+    private static func matches(_ path: URL, caseInsensitive: Bool) -> [URL]? {
         let components = path.standardizedFileURL.pathComponents
         guard let start = components.firstIndex(where: { $0.contains { "*?[".contains($0) } }) else { return [path] }
         var prefix = path.standardizedFileURL
@@ -108,11 +117,7 @@ struct SSHConfigurationSignature {
                     chars = chars[chars.index(after: close)...]
                 } else { pattern += NSRegularExpression.escapedPattern(for: String(c)) }
             }
-            #if os(Windows)
-            let options: NSRegularExpression.Options = [.caseInsensitive]
-            #else
-            let options: NSRegularExpression.Options = []
-            #endif
+            let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
             guard let regex = try? NSRegularExpression(pattern: "^" + pattern + "\\z", options: options) else { return nil }
             var next: [URL] = []
             for dir in matches {

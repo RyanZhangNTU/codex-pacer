@@ -29,7 +29,7 @@ internal static class NativeAccountChecks
             string result = rejectOnce ? "unauthorized" : state;
             rejectOnce = false;
             return Task.FromResult(new NativeAccountStep { State = result });
-        }, token => { browsers++; return Task.FromResult("browser"); }, step => step.State, CancellationToken.None);
+        }, token => { browsers++; return Task.FromResult("browser"); }, reply => reply == "browser", step => step.State, CancellationToken.None);
         try
         {
             Check(await Read() == "ready" && extracts == 1 && reads == 1, "The upgrade reads the existing profile once");
@@ -41,9 +41,6 @@ internal static class NativeAccountChecks
             rejectOnce = true;
             Check(await Read() == "ready" && extracts == 2 && reads == 4 && browsers == 0,
                 "A renewed profile succeeds on the one native retry");
-            state = "unauthorized";
-            Check(await Read() == "unauthorized" && extracts == 3 && reads == 6 && browsers == 0 && store.Read() == null,
-                "An unauthorized read re-extracts once and releases the rejected token");
             state = "browser";
             Check(await Read() == "browser" && browsers == 1 && store.Read()?.BrowserOnly == true, "A block selects the browser immediately");
             int afterBlock = reads, beforeProbe = extracts;
@@ -67,13 +64,6 @@ internal static class NativeAccountChecks
             Check(await Read() == "ready" && extracts == beforeProbe + 3, "Signing in clears the fallback and takes the new credential");
             store.Save(new() { BrowserOnly = true });
             Check(await Read() == "ready" && extracts == beforeProbe + 4, "A legacy marker without a deadline retries on the next read");
-            store.Save(new() { BrowserOnly = true, BrowserUntil = now });
-            state = "unauthorized";
-            int beforeUnauthorized = reads;
-            Check(await Read() == "unauthorized" && reads == beforeUnauthorized + 1 && extracts == beforeProbe + 5 &&
-                store.Read() == null, "An expired fallback tries its freshly extracted credential once");
-            state = "ready";
-            Check(await Read() == "ready", "The fixture signs in before the disconnect");
 
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -83,15 +73,59 @@ internal static class NativeAccountChecks
                 await release.Task;
                 save();
                 return new NativeAccountStep { State = "ready" };
-            }, _ => Task.FromResult("browser"), step => step.State, CancellationToken.None);
+            }, _ => Task.FromResult("browser"), reply => reply == "browser", step => step.State, CancellationToken.None);
             await started.Task;
             session.Clear(); release.SetResult();
             try { await late; throw new InvalidOperationException("A disconnected read published"); }
             catch (OperationCanceledException) { }
             Check(store.Read() == null, "A late response cannot restore a disconnected credential");
+            await ConfirmUnauthorized(root, "deepseek", new DeepSeekWebReply("ok", ["10"], []),
+                new DeepSeekWebReply("signedOut"), new DeepSeekWebReply("offline"), reply => reply.State == "ok");
+            await ConfirmUnauthorized(root, "workbuddy", new HarnessAccountReply("ready", new(75, 100, 0, null, null, null)),
+                new HarnessAccountReply("signIn"), new HarnessAccountReply("unavailable"), reply => reply.State == "ready");
             await Rotation(root);
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+    }
+
+    private static async Task ConfirmUnauthorized<T>(string root, string provider, T success, T signedOut, T failure,
+        Func<T, bool> browserSucceeded) where T : class
+    {
+        var store = new AccountCredentialStore(Path.Combine(root, provider), provider);
+        var now = new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero);
+        foreach (bool expired in new[] { false, true })
+        {
+            foreach (var expected in new[] { success, signedOut, failure })
+            {
+                store.Save(expired ? new() { BrowserOnly = true, BrowserUntil = now } : new() { Token = "fixture-cached" });
+                var session = new NativeAccountSession(store, () => now);
+                int extracts = 0, requests = 0, confirmations = 0;
+                var actual = await session.ReadAsync(_ =>
+                {
+                    extracts++;
+                    return Task.FromResult<AccountProfileCredential?>(new() { Token = "fixture-extracted" });
+                }, (credential, save, token) =>
+                {
+                    requests++;
+                    Check(credential.Token == (expired || requests == 2 ? "fixture-extracted" : "fixture-cached"),
+                        "The final native attempt uses the extracted credential");
+                    return Task.FromResult(new NativeAccountStep { State = "unauthorized" });
+                }, _ =>
+                {
+                    confirmations++;
+                    Check(store.Read() == null, "The rejected credential is cleared before the browser confirms");
+                    return Task.FromResult(expected);
+                }, browserSucceeded, _ => throw new InvalidOperationException("The native rejection replaced the browser reply"),
+                    CancellationToken.None);
+                Check(ReferenceEquals(actual, expected) && confirmations == 1 && extracts == 1 && requests == (expired ? 1 : 2),
+                    "One browser read supplies the final result on both authentication paths");
+                var saved = store.Read();
+                if (ReferenceEquals(expected, success))
+                    Check(saved is { BrowserOnly: true, Token: null, Cookies.Length: 0 } && saved.BrowserUntil == now.AddHours(24),
+                        "A confirmed browser session starts a new fallback period");
+                else Check(saved == null, "Signed-out and failed browser reads leave the credential cleared");
+            }
+        }
     }
 
     private sealed class MeterTransport : HttpMessageHandler
@@ -161,7 +195,8 @@ internal static class NativeAccountChecks
             restarted.BrowserCookiesUpdated(update);
             return Task.FromResult<AccountProfileCredential?>(new() { Cookies = update.Cookies, SelectedAccount = update.SelectedAccount });
         }, (value, save, token) => Task.FromResult(new NativeAccountStep { State = "ready" }),
-            _ => throw new InvalidOperationException("The expired marker skipped the probe"), step => step.State, CancellationToken.None);
+            _ => throw new InvalidOperationException("The expired marker skipped the probe"), reply => reply == "ready",
+            step => step.State, CancellationToken.None);
         Check(probed == "ready" && store.Read() is { BrowserOnly: false, BrowserUntil: null }, "The fresh binding replaces the expired marker");
         store.Clear();
         Check(store.Read() == null, "Disconnect removes both cookies and the selected account");
