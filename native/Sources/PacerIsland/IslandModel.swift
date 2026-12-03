@@ -907,7 +907,7 @@ final class IslandModel: ObservableObject {
         }) {
             // Setup also runs at login beside the other Codex readers, so it
             // allows a cold start as long as the realtime collector does.
-            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: 8) }
+            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout) }
         }
         if !enabled || status == .ready {
             // The Dot plugin is best effort: a failed install leaves local

@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "6bd301b9a83d23a66186457ce2da0a17233a48998d08ea518c46a8839a458d66",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "e14e9137a5e9620a6d65d8d27b73081fd63dfdfb1520766fddef8a2d04196eff",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -255,6 +255,7 @@
     "cli.missing_node": "\u672a\u627e\u5230 Node.js\u3002\u8bf7\u9009\u62e9 Codex.app \u5185\u7f6e CLI\uff0c\u6216\u4fee\u590d Node.js \u5b89\u88c5\u540e\u91cd\u8bd5\u3002",
     "cli.missing_result": "\u54cd\u5e94\u7f3a\u5c11\u6709\u6548\u7684 result \u5bf9\u8c61\u3002",
     "cli.missing_short": "\u672a\u627e\u5230 Codex CLI\u3002",
+    "cli.network_recovery": "\u8bf7\u68c0\u67e5\u7f51\u7edc\u8fde\u63a5\u6216\u4ee3\u7406\u8bbe\u7f6e\uff0c\u7136\u540e\u91cd\u8bd5\u3002",
     "cli.no_detail": "\u670d\u52a1\u672a\u63d0\u4f9b\u8fdb\u4e00\u6b65\u8bf4\u660e\u3002",
     "cli.no_openai_auth": "\u65e0\u9700 OpenAI \u767b\u5f55\u7684\u670d\u52a1",
     "cli.no_stderr": "CLI \u5173\u95ed\u4e86\u8fde\u63a5\uff0c\u672a\u63d0\u4f9b\u9519\u8bef\u8f93\u51fa\u3002",

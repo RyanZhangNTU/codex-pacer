@@ -66,6 +66,6 @@ public enum MacCodexHookSetup {
         guard let cli = application.flatMap(MacDurableExecutor.verifiedCLI(in:)) ?? CodexClient.findExecutable(customPath: customExecutable) else {
             return nil
         }
-        return CodexClient(executable: cli, home: home, timeout: 8)
+        return CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
     }
 }

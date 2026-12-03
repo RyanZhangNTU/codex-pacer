@@ -49,12 +49,19 @@ public enum CodexClientError: Error, LocalizedError {
                 recovery = L10n.text("cli.unsupported_method")
             } else if reason.lowercased().contains("unauthorized") || reason.contains("401") {
                 recovery = L10n.text("cli.expired_auth")
+            } else if isNetworkFailure {
+                recovery = L10n.text("cli.network_recovery")
             } else {
                 recovery = L10n.text("cli.retry_recovery")
             }
             return L10n.text("cli.server_failed", CodexDiagnosticText.stage(method), method, number,
                 reason.isEmpty ? L10n.text("cli.no_detail") : reason, recovery)
         }
+    }
+
+    var isQuotaNetworkFailure: Bool {
+        guard case .server(let method, _, _) = self, method == "account/read" || method == "account/rateLimits/read" else { return false }
+        return isNetworkFailure
     }
 }
 
@@ -204,7 +211,12 @@ public actor CodexClient {
             snapshot.accountScope = verifiedAccountScope
             return snapshot
         } catch {
-            if case CodexClientError.timeout = error {
+            let networkFailure = (error as? CodexClientError)?.isQuotaNetworkFailure == true
+            let canKeepAccount = switch error {
+            case CodexClientError.timeout: true
+            default: networkFailure
+            }
+            if canKeepAccount {
                 // The auth file can change after account/read verified the account.
                 let currentFingerprint = Self.authenticationFingerprint(home: home, files: files)
                 if currentFingerprint != authFingerprint {
@@ -214,14 +226,16 @@ public actor CodexClient {
                     verifiedAccountScope = lastVerified.scope
                 }
             }
-            disconnect()
+            if !networkFailure || verifiedAccountScope == nil { disconnect() }
             throw error
         }
     }
     private func prepareReadConnection() async throws {
         guard !shutdownRequested.isFinished, !Task.isCancelled else { throw CodexClientError.disconnected }
         let fingerprint = Self.authenticationFingerprint(home: home, files: files)
-        if fingerprint != authFingerprint { disconnect(); authFingerprint = fingerprint }
+        if fingerprint != authFingerprint {
+            disconnect(); authFingerprint = fingerprint; lastVerified = nil
+        }
         if !ready {
             try start()
             _ = try await request("initialize", params: ["clientInfo": ["name": "codex-pacer-island", "version": clientVersion], "capabilities": ["experimentalApi": true]])

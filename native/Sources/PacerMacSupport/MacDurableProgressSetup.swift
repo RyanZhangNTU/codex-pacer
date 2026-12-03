@@ -70,7 +70,7 @@ public enum MacDurableProgressSetup {
                 try storage.validate(cache)
                 matches = (try? storage.read(cache)) == server
             }
-            let client = CodexClient(executable: executable, home: home, timeout: 8)
+            let client = CodexClient(executable: executable, home: home, timeout: CodexClient.setupReplyTimeout)
             let changed: Bool
             do {
                 changed = try await client.setDurableProgressPlugin(market: market, plugin: plugin, source: root,

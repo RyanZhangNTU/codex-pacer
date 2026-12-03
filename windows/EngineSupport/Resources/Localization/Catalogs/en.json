@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "da3b33b2c9b8a28a4a70195a17835d981b5cabfb550dea891d93bca0a8448e45",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "6e91369a2fee91b4b96a28f27ff9ff726baa0598759cfe76137fa4cebf4166aa",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -255,6 +255,7 @@
     "cli.missing_node": "Node.js was not found. Choose the CLI bundled with Codex.app, or repair your Node.js installation and retry.",
     "cli.missing_result": "The response has no valid result object.",
     "cli.missing_short": "Codex CLI was not found.",
+    "cli.network_recovery": "Check your internet connection or proxy settings, then try again.",
     "cli.no_detail": "The service provided no additional details.",
     "cli.no_openai_auth": "a provider that does not require OpenAI sign-in",
     "cli.no_stderr": "The CLI closed the connection without providing an error message.",
