@@ -26,8 +26,8 @@ private actor QuotaTestConnection: CodexQuotaConnection {
         return try result.get()
     }
     func currentAccountScope() -> String? { scope }
-    func set(_ result: Result<QuotaSnapshot, CodexClientError>, scope: String?) {
-        self.result = result; self.scope = scope
+    func set(_ result: Result<QuotaSnapshot, CodexClientError>, scope: String?, blocked: Bool = false) {
+        self.result = result; self.scope = scope; self.blocked = blocked
     }
     func release() {
         blocked = false
@@ -139,6 +139,112 @@ final class CodexQuotaMonitorTests: XCTestCase {
         XCTAssertEqual((0...4).map { CodexQuotaMonitor.refreshInterval(expanded: true, failures: $0) }, [30, 60, 120, 240, 480])
         XCTAssertEqual((0...4).map { CodexQuotaMonitor.refreshInterval(expanded: false, failures: $0) }, [120, 240, 480, 600, 600])
         await monitor.stop()
+    }
+
+    func testNetworkFailureKeepsVerifiedReadingHistoryAndPollInterval() async throws {
+        for expanded in [true, false] {
+            let clock = QuotaTestClock(), first = try reading(clock)
+            let connection = QuotaTestConnection(.success(first), scope: first.accountScope)
+            let monitor = monitor(QuotaTestFactory([connection]), clock: clock)
+            await configure(monitor)
+            func refresh() async -> CodexQuotaState {
+                await monitor.refreshIfDue(expanded: expanded)
+                await monitor.waitForRefresh()
+                return await monitor.currentState()
+            }
+            let baseline = await refresh()
+            let interval: TimeInterval = expanded ? 30 : 120
+            clock.advance(interval)
+            let method = "account/rateLimits/read"
+            await connection.set(.failure(.server(method: method, code: -32603, message: "error sending request for url")),
+                                 scope: first.accountScope)
+            let missed = await refresh()
+            XCTAssertEqual(missed.snapshot, first); XCTAssertEqual(missed.history, baseline.history)
+            XCTAssertEqual(missed.successCount, 1); XCTAssertEqual(missed.failureCount, 0)
+            XCTAssertNil(missed.error); XCTAssertNil(missed.failure)
+
+            clock.advance(interval - 1)
+            _ = await refresh()
+            let reads = await connection.reads
+            XCTAssertEqual(reads, 2)
+            clock.advance(1)
+            let ordinary = CodexClientError.server(method: method, code: -32603, message: "internal service error")
+            await connection.set(.failure(ordinary), scope: first.accountScope)
+            let failed = await refresh()
+            XCTAssertEqual(failed.snapshot, first); XCTAssertEqual(failed.failureCount, 1)
+            XCTAssertEqual(failed.failure, CodexQuotaFailure(ordinary))
+            XCTAssertTrue(try XCTUnwrap(failed.error).hasSuffix(L10n.text("cli.retry_recovery")))
+            await monitor.stop()
+        }
+    }
+
+    func testEngineShowsNetworkRecoveryOnAColdReadAndKeepsTheCardAfterSuccess() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-quota-network-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let clock = QuotaTestClock(), capture = QuotaEngineCapture()
+        let first = try reading(clock)
+        let failure = CodexClientError.server(method: "account/rateLimits/read", code: -32603, message: "error sending request for url")
+        let connection = QuotaTestConnection(.success(first), scope: first.accountScope)
+        let factory = QuotaTestFactory([QuotaTestConnection(.failure(failure), scope: first.accountScope), connection])
+        let runtime = EngineRuntime(demo: false, now: { clock.date() }, dismissalStore: nil,
+            quotaServices: .init(makeClient: { try await factory.make($0, $1) }, history: nil),
+            installationDetection: { .init(installed: [.codex]) }, output: { capture.append($0) })
+        let params: [String: Any] = ["providerModes": ["codex": "enabled", "claude": "disabled", "deepseek": "disabled"],
+                                     "codexHome": home.withUnsafeFileSystemRepresentation { String(cString: $0!) }]
+        let start = try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": "start", "method": "initialize", "params": params])
+        let retry = Data(#"{"protocolVersion":1,"id":"retry","method":"retryQuota","params":{"provider":"codex"}}"#.utf8)
+        func card() -> EngineQuotaDashboard.Provider? { capture.last()?.quotaDashboard?.providers.first { $0.provider == .codex } }
+
+        _ = await runtime.receive(start)
+        try await until { card()?.status?.state == .error && card()?.history?.refreshing == false }
+        XCTAssertTrue(capture.last()?.quota.isEmpty == true)
+        let message = try XCTUnwrap(card()?.status?.message)
+        XCTAssertTrue(message.hasSuffix(L10n.text("cli.network_recovery")))
+
+        _ = await runtime.receive(retry)
+        try await until { card()?.weekly.availability == .available && card()?.history?.refreshing == false }
+        let account = try XCTUnwrap(capture.last()?.modules?.first { $0.provider == "codex" }?.account)
+        XCTAssertEqual(account.state, "signedIn")
+        await connection.set(.failure(failure), scope: first.accountScope, blocked: true)
+        clock.advance(QuotaSnapshot.staleInterval + 1)
+        _ = await runtime.receive(retry)
+        try await until { await connection.reads == 2 }
+        await connection.release()
+        try await until { card()?.history?.refreshing == false }
+        let kept = try XCTUnwrap(card())
+        XCTAssertEqual(kept.weekly.availability, .stale)
+        XCTAssertEqual(kept.weekly.remainingPercent, 80)
+        XCTAssertEqual(kept.weekly.capturedAt, first.capturedAt.timeIntervalSince1970)
+        XCTAssertEqual(kept.usageSummary, [L10n.text("main.quota.left_7d", "80"), L10n.text("quota.age", 10)].joined(separator: " · "))
+        XCTAssertEqual(kept.status?.state, .hidden); XCTAssertNil(kept.status?.message)
+        XCTAssertEqual(capture.last()?.modules?.first { $0.provider == "codex" }?.account, account)
+        await runtime.stop()
+    }
+
+    func testSettingsUsageShowsTheAgeOfTheCodexSnapshotWithItsValues() throws {
+        let clock = QuotaTestClock(), now = clock.date()
+        let data = Data("""
+            {"rateLimits":{
+                "primary":{"usedPercent":25,"windowDurationMins":300,"resetsAt":\(Int(now.timeIntervalSince1970) + 1)},
+                "secondary":{"usedPercent":40,"windowDurationMins":10080}
+            }}
+            """.utf8)
+        let snapshot = try QuotaSnapshot.decode(data, capturedAt: now)
+        let values = [L10n.text("main.quota.left_5h", "75"), L10n.text("main.quota.left_7d", "60")]
+        func row(_ provider: AgentProvider, snapshot: QuotaSnapshot?) throws -> EngineQuotaDashboard.Provider {
+            try XCTUnwrap(EngineQuotaDashboard(enabled: [provider], snapshots: snapshot.map { [provider: $0] } ?? [:], at: clock.date()).providers.first)
+        }
+        clock.advance(30)
+        let fresh = try row(.codex, snapshot: snapshot)
+        XCTAssertEqual(fresh.fiveHour.freshnessText, L10n.text("quota.expired"))
+        XCTAssertEqual(fresh.weekly.availability, .available)
+        XCTAssertEqual(fresh.usageSummary, (values + [L10n.text("quota.seconds_ago", 30)]).joined(separator: " · "))
+        XCTAssertEqual(try row(.claude, snapshot: snapshot).usageSummary, values.joined(separator: " · "))
+
+        let noValue = try QuotaSnapshot.decode(Data(#"{"rateLimits":{"primary":{"windowDurationMins":300,"resetsAt":0}}}"#.utf8), capturedAt: now)
+        XCTAssertEqual(try row(.codex, snapshot: noValue).usageSummary, L10n.text("quota.expired"))
+        XCTAssertEqual(try row(.codex, snapshot: nil).usageSummary, L10n.text("quota.not_read"))
     }
 
     func testSourceAndExecutableChangesRevokeLateResultsAndDisableStopsRefresh() async throws {

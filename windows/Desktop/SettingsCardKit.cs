@@ -288,15 +288,21 @@ internal sealed partial class SettingsWindow
         }
         else
         {
-            var parts = new System.Collections.Generic.List<string>();
-            foreach (var (reading, key) in new[] { (dashboard?.FiveHour, "main.quota.left_5h"), (dashboard?.Weekly, "main.quota.left_7d") })
-                if (reading?.RemainingPercent != null)
-                    parts.Add(ui.Text(key).Replace("%@", reading.ValueText, StringComparison.Ordinal).Replace("%%", "%", StringComparison.Ordinal));
-            row.Summary.Text = parts.Count > 0 ? string.Join(" · ", parts) : dashboard?.FiveHour.FreshnessText is { Length: > 0 } fresh ? fresh : ui.Text("provider.state.searching");
+            row.Summary.Text = dashboard?.UsageSummary is { Length: > 0 } summary ? summary : LegacyQuotaSummary(dashboard);
             row.Summary.ToolTip = null; row.Summary.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
             row.Trend.Visibility = Visibility.Visible; row.Retry.Visibility = Visibility.Collapsed;
         }
         AutomationProperties.SetName(row.Summary, row.Summary.Text);
+    }
+
+    // Older protocol 1 engines send the readings without a Settings summary.
+    private string LegacyQuotaSummary(DashboardProvider? dashboard)
+    {
+        var parts = new List<string>();
+        foreach (var (reading, key) in new[] { (dashboard?.FiveHour, "main.quota.left_5h"), (dashboard?.Weekly, "main.quota.left_7d") })
+            if (reading?.RemainingPercent != null)
+                parts.Add(ui.Text(key).Replace("%@", reading.ValueText, StringComparison.Ordinal).Replace("%%", "%", StringComparison.Ordinal));
+        return parts.Count > 0 ? string.Join(" · ", parts) : dashboard?.FiveHour.FreshnessText is { Length: > 0 } fresh ? fresh : ui.Text("provider.state.searching");
     }
 
     /// Replaces the plain page title with a page's own header.

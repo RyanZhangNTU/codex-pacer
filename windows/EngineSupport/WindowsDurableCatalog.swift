@@ -41,7 +41,7 @@ enum WindowsDurableCatalog {
                 if connection?.binding != binding || (connection?.expires ?? .distantPast) <= Date() {
                     connection?.reader.close()
                     connection = nil
-                    let client = CodexClient(executable: executor.packagedCLI, home: home, timeout: 8)
+                    let client = CodexClient(executable: executor.packagedCLI, home: home, timeout: CodexClient.setupReplyTimeout)
                     let credentials: (request: URLRequest, scope: String)
                     do { credentials = try await client.durableCatalogCredentials() }
                     catch { await client.shutdown(); throw error }
