@@ -221,7 +221,7 @@ struct MainWindowSidebar: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             searchField.padding(.bottom, 12)
-            ScrollView {
+            CueScrollView(fade: .clear) {
                 VStack(alignment: .leading, spacing: 2) {
                     if trimmedQuery.isEmpty {
                         ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
@@ -240,7 +240,6 @@ struct MainWindowSidebar: View {
                     }
                 }
             }
-            .scrollIndicators(.never)
             Divider().padding(.vertical, 8)
             footer
         }

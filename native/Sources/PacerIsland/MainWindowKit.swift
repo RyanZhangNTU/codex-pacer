@@ -27,29 +27,51 @@ enum MainPalette {
     static let attention = PacerPalette.attention
 }
 
-/// A scrolling page with its content in one centered column. While more of
-/// the page lies below, its bottom edge fades into the page, and a page
-/// that opens taller than the window flashes its scroll indicator, since a
-/// trackpad hides it and the first screen can end between two cards.
+/// A scrolling page with its content in one centered column.
 struct MainPage<Content: View>: View {
     var maxWidth: CGFloat = 640
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        CueScrollView(fade: .into(MainPalette.page)) {
+            VStack(alignment: .leading, spacing: 22) { content }
+                .frame(maxWidth: maxWidth, alignment: .leading)
+                .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
+        }
+        .background(MainPalette.page)
+    }
+}
+
+/// A vertical scroll view that shows when more lies below, since a trackpad
+/// hides the scroller and the first screen can end right between two cards.
+/// While more than a point is below, its bottom 36 points fade; when it
+/// appears taller than its frame, its scroll indicator flashes once. A page
+/// is a new view each time it opens; the sidebar only with the window.
+struct CueScrollView<Content: View>: View {
+    enum Fade {
+        /// Over a solid background: the bottom blends into that color, clear of the scroller.
+        case into(Color)
+        /// Over a translucent one: the content itself fades out.
+        case clear
+    }
+    let fade: Fade
     @ViewBuilder let content: Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var contentBottom: CGFloat = 0
     @State private var viewport: CGFloat = 0
     @State private var flashes = 0
     static var fadeHeight: CGFloat { 36 }
-    private static var space: String { "MainPage" }
+    private static var space: String { "CueScrollView" }
 
-    /// More than a point of the page is still below the visible part.
+    /// More than a point of the content is still below the visible part.
     static func hasMoreBelow(contentBottom: CGFloat, viewport: CGFloat) -> Bool { contentBottom - viewport > 1 }
 
     var body: some View {
+        let more = Self.hasMoreBelow(contentBottom: contentBottom, viewport: viewport)
+        let motion: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.2)
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) { content }
-                .frame(maxWidth: maxWidth, alignment: .leading)
-                .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
-                .frame(maxWidth: .infinity)
+            content
                 .onGeometryChange(for: CGFloat.self) { $0.frame(in: .named(Self.space)).maxY } action: { contentBottom = $0 }
                 .background {
                     if #available(macOS 15, *) { EmptyView() } else { ScrollerFlash(trigger: flashes) }
@@ -60,19 +82,29 @@ struct MainPage<Content: View>: View {
         .scrollIndicators(.automatic)
         .modifier(IndicatorFlash(trigger: flashes))
         .overlay(alignment: .bottom) {
-            let more = Self.hasMoreBelow(contentBottom: contentBottom, viewport: viewport)
-            LinearGradient(colors: [MainPalette.page.opacity(0), MainPalette.page], startPoint: .top, endPoint: .bottom)
-                .frame(height: Self.fadeHeight)
-                // Clear of the scroller, which stays crisp to its end.
-                .padding(.trailing, 16)
-                .opacity(more ? 1 : 0)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: more)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
+            if case let .into(color) = fade {
+                LinearGradient(colors: [color.opacity(0), color], startPoint: .top, endPoint: .bottom)
+                    .frame(height: Self.fadeHeight)
+                    .padding(.trailing, 16)
+                    .opacity(more ? 1 : 0)
+                    .animation(motion, value: more)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
         }
-        .background(MainPalette.page)
+        .mask {
+            if case .clear = fade {
+                VStack(spacing: 0) {
+                    Color.black
+                    LinearGradient(colors: [.black, .black.opacity(more ? 0 : 1)], startPoint: .top, endPoint: .bottom)
+                        .frame(height: Self.fadeHeight)
+                        .animation(motion, value: more)
+                }
+            } else {
+                Color.black
+            }
+        }
         .task {
-            // Each page is a new MainPage, so this runs when a page or the window opens, once laid out.
             try? await Task.sleep(nanoseconds: 150_000_000)
             if Self.hasMoreBelow(contentBottom: contentBottom, viewport: viewport) { flashes += 1 }
         }
@@ -86,8 +118,8 @@ private struct IndicatorFlash: ViewModifier {
     }
 }
 
-/// macOS 14 has no SwiftUI flash; this sits inside the page and flashes the
-/// scroll view around it.
+/// macOS 14 has no SwiftUI flash; this sits inside the content and flashes
+/// the scroll view around it.
 private struct ScrollerFlash: NSViewRepresentable {
     let trigger: Int
     final class Coordinator { var shown = 0 }

@@ -124,7 +124,7 @@ final class MainWindowPreferenceTests: XCTestCase {
     }
 
     func testPageFadesOnlyWhileMoreThanAPointIsBelow() {
-        typealias Page = MainPage<EmptyView>
+        typealias Page = CueScrollView<EmptyView>
         XCTAssertTrue(Page.hasMoreBelow(contentBottom: 1200, viewport: 660))
         XCTAssertTrue(Page.hasMoreBelow(contentBottom: 661.5, viewport: 660))
         // Scrolled to the end, or a page shorter than the window.
