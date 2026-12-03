@@ -19,7 +19,9 @@ final class MacChildProcessShutdownTests: XCTestCase {
         let stalledReader = ShutdownSignal(), started = Date()
         child.close()
         await ShutdownDeadline().finish(readers: [stalledReader], children: [child])
-        XCTAssertLessThan(Date().timeIntervalSince(started), 0.9)
+        // The deadline is 0.65 s against a child that would sleep for 60; a loaded
+        // runner took 1.0 s once, so the bound only has to show it was cut short.
+        XCTAssertLessThan(Date().timeIntervalSince(started), 3)
         let exited = await child.waitForExit()
         XCTAssertTrue(exited)
         XCTAssertFalse(child.isRunning)

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace CodexPacer.Windows;
 
@@ -16,7 +17,12 @@ public partial class IslandWindow
     internal bool FullscreenSuppressed => visibleRequested && !IsVisible && FullscreenOnTarget;
     internal bool FullscreenRaiseFailed { get; private set; }
     private const int TopmostRepairLimit = 3;
+    private const double RepairWindowSeconds = 10;
     private readonly Queue<double> topmostAttempts = new(TopmostRepairLimit);
+    private readonly Queue<double> fullscreenAttempts = new(TopmostRepairLimit);
+    private readonly DispatcherTimer fullscreenRaiseRetry = new(DispatcherPriority.ContextIdle);
+    internal int FullscreenRaiseAttempts { get; private set; }
+    internal double LastFullscreenRaiseAt { get; private set; }
     internal int TopmostChecks { get; private set; }
     internal int TopmostRaiseAttempts { get; private set; }
     private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
@@ -36,8 +42,8 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        if (!presence.Present) { DismissAlert(); FinishPageTransition(); }
-        else { topmostAttempts.Clear(); occlusion?.Request(); }
+        if (!presence.Present) { fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
+        else { topmostAttempts.Clear(); ResetFullscreenRaises(); occlusion?.Request(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -51,6 +57,7 @@ public partial class IslandWindow
     }
     private void InitializeOcclusion()
     {
+        fullscreenRaiseRetry.Tick += RetryFullscreenRaise;
         SourceInitialized += (_, _) =>
         {
             if (presentationStopped) return;
@@ -62,10 +69,11 @@ public partial class IslandWindow
                     (int)Math.Ceiling(bounds.Right), (int)Math.Ceiling(bounds.Bottom));
             }, TargetMonitorBounds, value =>
             {
+                if (value.Application != fullscreen.Application || value.Monitor != fullscreen.Monitor) ResetFullscreenRaises();
                 fullscreen = value; decorationsOccluded = value.Occluded;
                 if (value.Occluded) FinishPageTransition();
                 ApplyFullscreenVisibility(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
-            }, () => CheckTopmost(hwnd), Dispatcher);
+            }, () => { CheckFullscreenOrder(); CheckTopmost(hwnd); }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => occlusion?.Request();
@@ -89,9 +97,47 @@ public partial class IslandWindow
             try { if (visible) Show(); else Hide(); }
             finally { applyingPolicyVisibility = false; }
         }
-        if (visible && present && compactPreferences.ShowInFullscreen && fullscreen.AboveContent)
-        { FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this); SyncBackdrop(force: true); occlusion?.Request(); }
-        else if (!present || !compactPreferences.ShowInFullscreen) FullscreenRaiseFailed = false;
+        if (!visible || !present || !compactPreferences.ShowInFullscreen) ResetFullscreenRaises();
+    }
+    private void ResetFullscreenRaises()
+    {
+        fullscreenRaiseRetry.Stop();
+        fullscreenAttempts.Clear(); FullscreenRaiseFailed = false;
+    }
+    private void RetryFullscreenRaise(object? sender, EventArgs args)
+    {
+        fullscreenRaiseRetry.Stop();
+        occlusion?.Request();
+    }
+    private void CheckFullscreenOrder()
+    {
+        if (!fullscreen.AboveContent) FullscreenRaiseFailed = false;
+        if (!fullscreen.AboveContent || presentationStopped || !presence.Present || !visibleRequested || !IsVisible
+            || WindowState == WindowState.Minimized || !compactPreferences.ShowInFullscreen || !FullscreenOnTarget)
+        {
+            fullscreenRaiseRetry.Stop();
+            return;
+        }
+
+        double now = Clock();
+        while (fullscreenAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) fullscreenAttempts.Dequeue();
+        if (fullscreenAttempts.Count == TopmostRepairLimit)
+        {
+            // Reorders during back-off must leave the first retry deadline in place.
+            if (!fullscreenRaiseRetry.IsEnabled)
+            {
+                double remaining = RepairWindowSeconds - (now - fullscreenAttempts.Peek());
+                fullscreenRaiseRetry.Interval = TimeSpan.FromMilliseconds(Math.Ceiling(remaining * 1000));
+                fullscreenRaiseRetry.Start();
+            }
+            return;
+        }
+        fullscreenRaiseRetry.Stop();
+        fullscreenAttempts.Enqueue(now); FullscreenRaiseAttempts++; LastFullscreenRaiseAt = now;
+        FullscreenRaiseFailed = !NativeWindowBounds.RaiseWithoutActivation(this);
+        SyncBackdrop(force: true);
+        // A failed SetWindowPos may produce no WinEvent.
+        occlusion?.Request();
     }
     private void CheckTopmost(IntPtr hwnd)
     {
@@ -102,7 +148,7 @@ public partial class IslandWindow
 
         // A full queue stays latched until presence returns or topology changes.
         double now = Clock();
-        while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= 10) topmostAttempts.Dequeue();
+        while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) topmostAttempts.Dequeue();
         topmostAttempts.Enqueue(now);
         TopmostRaiseAttempts++;
         if (!NativeWindowBounds.RestoreTopmost(hwnd)) return;
@@ -120,6 +166,7 @@ public partial class IslandWindow
     }
     private void DisposeOcclusion()
     {
+        ResetFullscreenRaises(); fullscreenRaiseRetry.Tick -= RetryFullscreenRaise;
         occlusion?.Dispose(); occlusion = null;
         if (occlusionSource is { IsDisposed: false }) occlusionSource.RemoveHook(OcclusionMessage);
         occlusionSource = null;

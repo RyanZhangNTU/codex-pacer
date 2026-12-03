@@ -5,11 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Threading;
 using CodexPacer.Windows;
 using Microsoft.Win32;
 
@@ -22,15 +24,15 @@ internal static class DisplayWindowChecks
         var measured = new List<object>();
         foreach (string appearance in new[] { "classic", "liquidGlass" })
         {
-            await using var engine = new EngineClient();
-            var window = new IslandWindow(engine, true, false, animationOverride: true) { ShowActivated = false };
+            await using var engine = new DisplayEngine();
+            var window = new IslandWindow(engine.Client, true, false, animationOverride: true) { ShowActivated = false };
             try
             {
                 var preference = new DesktopPreferences { IslandAppearance = appearance, DisplayMode = "floating" };
                 window.ApplyPreferences(preference); window.Show();
-                await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
-                window.Reveal(); await window.WaitForPresentationAsync();
-                ulong sequence = engine.LatestSnapshot!.Sequence;
+                await engine.Start();
+                window.Reveal(); await Settle(window, $"Revealing the {appearance} island before fullscreen");
+                ulong sequence = engine.Client.LatestSnapshot!.Sequence;
                 await using var fixture = await Fixture.Start();
                 await Until(() => window.FullscreenSuppressed && !window.IsVisible, "Fullscreen-off must hide the island");
                 Check(Surfaces(window).All(value => !IsWindowVisible(value)), "Fullscreen-off hides every native decoration");
@@ -42,7 +44,7 @@ internal static class DisplayWindowChecks
                 Check(window.FullscreenSuppressed && !IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == false
                     && window.TopmostRaiseAttempts == raises, "A topmost check must leave a fullscreen-hidden island down");
                 await Task.Delay(600);
-                Check(!window.IsVisible && window.IsExpandedForAutomation && engine.LatestSnapshot!.Sequence == sequence,
+                Check(!window.IsVisible && window.IsExpandedForAutomation && engine.Client.LatestSnapshot!.Sequence == sequence,
                     "Detection continues while hidden without flashing, collapsing or reconfiguring the engine");
                 window.ApplyPreferences(preference with { ShowInFullscreen = true });
                 await Until(() => window.IsVisible && Above(Surfaces(window), fixture.Handle), "Fullscreen-on must lift all island surfaces above the application");
@@ -52,8 +54,7 @@ internal static class DisplayWindowChecks
                 Check(WindowFromPoint(new((int)(visible.X + visible.Width / 2), (int)(visible.Y + visible.Height / 2))) == new WindowInteropHelper(window).Handle,
                     "The visible island retains its input surface");
                 Check(WindowFromPoint(new((int)visible.Right + 8, (int)visible.Top + 6)) == fixture.Handle, "Outside the island still hits the synthetic fullscreen app");
-                await fixture.Send("show");
-                await Until(() => Above(Surfaces(window), fixture.Handle), "A later fullscreen raise restores the configured island order");
+                await CheckFullscreenRetake(window, fixture, hwnd, preference, checkBackoff: appearance == "liquidGlass");
                 window.ApplyPreferences(preference);
                 await Until(() => !window.IsVisible, "Turning the option off hides an already visible island");
                 await fixture.Send("minimize");
@@ -78,6 +79,73 @@ internal static class DisplayWindowChecks
         Console.WriteLine("PASS display windows: target topology, disconnect/reconnect, fullscreen off/on, all-surface order, nonactivation, outside hit and restoration");
     }
 
+    private static async Task CheckFullscreenRetake(IslandWindow window, Fixture fixture, IntPtr hwnd,
+        DesktopPreferences preference, bool checkBackoff)
+    {
+        // Start with a fresh budget through the same policy change Settings uses.
+        window.ApplyPreferences(preference with { ShowInFullscreen = false });
+        window.ApplyPreferences(preference with { ShowInFullscreen = true });
+        int raises = window.FullscreenRaiseAttempts, checks = window.TopmostChecks;
+        int raisesAtRetake = raises;
+        double firstRaiseAt = window.LastFullscreenRaiseAt;
+        DispatcherOperation? retake = null;
+        bool IslandAbove() => window.IsVisible && Above([.. Surfaces(window), window.DecorationWindowHandle], fixture.Handle);
+        bool FixtureAbove() => IsWindowVisible(fixture.Handle) && IsWindowVisible(hwnd) && Above([fixture.Handle], hwnd);
+        void RetakeLead()
+        {
+            Check(FullscreenFixture.RequestRetake(fixture.Handle), "The fullscreen fixture must acknowledge its native raise", Detail);
+            Check(FixtureAbove(), "The fullscreen fixture must retake the lead", Detail);
+        }
+        void Retake(object? sender, DispatcherHookEventArgs args)
+        {
+            if (retake != null || window.FullscreenRaiseAttempts == raises || !IslandAbove()) return;
+            window.Dispatcher.Hooks.OperationCompleted -= Retake;
+            // Run before the next ContextIdle observation, even on a slow runner.
+            retake = window.Dispatcher.InvokeAsync(() =>
+            {
+                RetakeLead();
+                firstRaiseAt = window.LastFullscreenRaiseAt;
+                raisesAtRetake = window.FullscreenRaiseAttempts;
+            }, DispatcherPriority.Normal);
+        }
+        string Detail()
+        {
+            string Order(IntPtr surface) => !IsWindowVisible(surface) ? "hidden" : Above([surface], fixture.Handle) ? "above" : "below";
+            var surfaces = Surfaces(window);
+            return $"retake={retake?.Status.ToString() ?? "waiting"}, FullscreenRaiseFailed={window.FullscreenRaiseFailed}, fullscreenRaises={window.FullscreenRaiseAttempts - raises}, "
+                + $"raiseWindowAge={window.LastFullscreenRaiseAt - firstRaiseAt:0.000}s, "
+                + $"topmostChecks={window.TopmostChecks - checks}, topmostRaises={window.TopmostRaiseAttempts}, topmost={NativeWindowBounds.IsTopmost(hwnd)}, fixtureVisible={IsWindowVisible(fixture.Handle)}, "
+                + $"content={Order(hwnd)}, backdrop={Order(surfaces[1])}, badge={Order(surfaces[2])}, stripBadge={Order(surfaces[3])}, decoration={Order(window.DecorationWindowHandle)}";
+        }
+        window.Dispatcher.Hooks.OperationCompleted += Retake;
+        try
+        {
+            RetakeLead();
+            await Until(() => retake != null, "A later fullscreen raise restores the configured island order", Detail);
+            await Wait(retake!.Task, "The fullscreen retake dispatcher operation must finish", Detail);
+            await Until(() => window.FullscreenRaiseAttempts > raisesAtRetake && IslandAbove(),
+                "The island recovers when fullscreen retakes the lead before verification", Detail);
+
+            if (!checkBackoff) return;
+            Check(window.FullscreenRaiseAttempts == raises + 2, "The first two fixture retakes each need one raise", Detail);
+            RetakeLead();
+            await Until(() => window.FullscreenRaiseAttempts >= raises + 3 && IslandAbove(),
+                "The third fullscreen raise restores all island surfaces", Detail);
+            int checksBeforeBackoff = window.TopmostChecks;
+            RetakeLead();
+            await Until(() => window.TopmostChecks > checksBeforeBackoff, "The fourth retake must reach an occlusion check", Detail);
+            Check(window.FullscreenRaiseAttempts == raises + 3 && FixtureAbove(), "A full budget leaves fullscreen in the lead", Detail);
+
+            // Leave the fixture in front so recovery needs a check without another retake.
+            await Until(() => window.FullscreenRaiseAttempts > raises + 3 && IslandAbove(),
+                "All island surfaces recover when the oldest fullscreen raise ages out", Detail);
+            Check(window.FullscreenRaiseAttempts == raises + 4 && window.LastFullscreenRaiseAt - firstRaiseAt >= 10,
+                "The fourth raise must wait at least ten seconds from the first", Detail);
+        }
+        catch { fixture.Abort(); throw; }
+        finally { window.Dispatcher.Hooks.OperationCompleted -= Retake; retake?.Abort(); }
+    }
+
     private static async Task CheckTopmost(DisplayMonitor display)
     {
         await using var fixture = await Fixture.Start(windowed: true);
@@ -87,16 +155,16 @@ internal static class DisplayWindowChecks
             "The ordinary cover must have a title bar and belong to the non-topmost band");
         foreach (string appearance in new[] { "classic", "liquidGlass" })
         {
-            await using var engine = new EngineClient();
+            await using var engine = new DisplayEngine();
             using var presence = new DisplayPresence(observe: false);
             var topology = new MutableDisplayTopology(display);
             double now = 1;
-            var window = new IslandWindow(engine, true, false, animationOverride: false, presence: presence,
+            var window = new IslandWindow(engine.Client, true, false, animationOverride: false, presence: presence,
                 displayTopologyFactory: () => topology, presentationClock: () => now) { IsHitTestVisible = false, AllowClose = true };
             try
             {
                 window.ApplyPreferences(new() { IslandAppearance = appearance, IslandExpandMode = "click" });
-                window.Show(); await window.WaitForPresentationAsync();
+                window.Show(); await Settle(window, $"Showing the {appearance} island before topmost repair");
                 var hwnd = new WindowInteropHelper(window).Handle;
                 var owner = GetWindow(hwnd, 4); // GW_OWNER
                 uint ownerThread = GetWindowThreadProcessId(owner, out uint process);
@@ -175,8 +243,8 @@ internal static class DisplayWindowChecks
         var work = new MotionBounds(origin.X, origin.Y, 960, 700);
         foreach (var edge in new[] { IslandEdge.Free, IslandEdge.Left, IslandEdge.Right })
         {
-            await using var engine = new EngineClient();
-            var window = new IslandWindow(engine, true, false, animationOverride: true, screenGeometry: () => (work, work))
+            await using var engine = new DisplayEngine();
+            var window = new IslandWindow(engine.Client, true, false, animationOverride: true, screenGeometry: () => (work, work))
                 { ShowActivated = false, IsHitTestVisible = false };
             try
             {
@@ -188,13 +256,13 @@ internal static class DisplayWindowChecks
                 window.ReceiveSnapshot(Snapshot(1, 3));
                 window.Show();
                 window.Reveal();
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Opening the {edge} island with three rows");
                 var tall = window.LogicalTarget;
                 var frames = new List<MotionBounds>();
                 window.FrameApplied += frame => frames.Add(frame.Window);
 
                 window.ReceiveSnapshot(Snapshot(2, 0));
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Removing rows from the upward {edge} panel");
                 var shortPanel = window.LogicalTarget;
                 double bottom = tall.Y + tall.Height;
                 Check(shortPanel.Height < tall.Height && Math.Abs(shortPanel.Y + shortPanel.Height - bottom) <= 1
@@ -202,15 +270,15 @@ internal static class DisplayWindowChecks
                     $"The {edge} island must keep its bottom anchor when an upward panel loses rows ({bottom} to {shortPanel.Y + shortPanel.Height})");
 
                 window.CollapseForAutomation();
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Collapsing the {edge} panel");
                 // Higher up, an empty panel opens downward and three rows no longer fit below the bar.
                 window.ApplyPreferences(new DesktopPreferences { IslandAppearance = "classic", DisplayMode = "floating", IslandPlacement = new(edge, .5, .7) });
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Moving the collapsed {edge} island");
                 window.Reveal();
                 double top = window.LogicalTarget.Y;
                 frames.Clear();
                 window.ReceiveSnapshot(Snapshot(3, 3));
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Adding rows to the downward {edge} panel");
                 var grown = window.LogicalTarget;
                 Check(Math.Abs(grown.Height - tall.Height) <= 1 && grown.Y + grown.Height <= work.Y + work.Height
                     && grown.Y <= top + 1 && frames.All(frame => frame.Y <= top + 1)
@@ -219,7 +287,7 @@ internal static class DisplayWindowChecks
 
                 frames.Clear();
                 window.ReceiveSnapshot(Snapshot(4, 0));
-                await window.WaitForPresentationAsync();
+                await Settle(window, $"Removing rows from the downward {edge} panel");
                 Check(Math.Abs(window.LogicalTarget.Y - grown.Y) <= 1 && frames.All(frame => Math.Abs(frame.Y - grown.Y) <= 1),
                     $"The {edge} island must stay where it moved to fit when the rows disappear again");
             }
@@ -245,24 +313,24 @@ internal static class DisplayWindowChecks
         var left = new DisplayMonitor(physical.Handle, "qa-left", "QA Left", "QA1", lb, Work(lb), true);
         var right = new DisplayMonitor(physical.Handle, "qa-right", "QA Right", "QA2", rb, Work(rb), false);
         var topology = new MutableDisplayTopology(left, right);
-        await using var engine = new EngineClient();
-        var window = new IslandWindow(engine, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
+        await using var engine = new DisplayEngine();
+        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
         try
         {
             var preference = right.Choose(new() { IslandAppearance = "classic", DisplayMode = "floating" });
             window.ApplyPreferences(preference); window.Show();
-            await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
-            window.Reveal(); await window.WaitForPresentationAsync(); CheckLocation(right);
+            await engine.Start();
+            window.Reveal(); await Settle(window, "Opening on the selected display"); CheckLocation(right);
             preference = preference with { IslandPlacement = new(IslandEdge.Bottom, .65, 1) };
             window.ApplyPreferences(preference);
-            await window.WaitForPresentationAsync(); CheckLocation(right);
-            topology.Set(left); await window.WaitForPresentationAsync();
+            await Settle(window, "Applying the saved bottom edge"); CheckLocation(right);
+            topology.Set(left); await Settle(window, "Disconnecting the selected display");
             Check(window.SelectedDisplay.FellBack, "Disconnect reports a temporary fallback"); CheckLocation(left);
-            topology.Set(left, right); await window.WaitForPresentationAsync();
+            topology.Set(left, right); await Settle(window, "Reconnecting the selected display");
             Check(!window.SelectedDisplay.FellBack && window.SelectedDisplay.Display?.DevicePath == preference.DisplayID, "Reconnect restores the retained identity"); CheckLocation(right);
             var smallerBounds = rb with { Right = rb.Right - (rb.Right - rb.Left) / 4 };
             var resized = right with { Bounds = smallerBounds, Work = Work(smallerBounds) };
-            topology.Set(left, resized); await window.WaitForPresentationAsync(); CheckLocation(resized);
+            topology.Set(left, resized); await Settle(window, "Resizing the selected display"); CheckLocation(resized);
             topology.Set(left, right);
             await using var fixture = await Fixture.Start(); await fixture.Bounds(lb);
             await Task.Delay(600);
@@ -271,7 +339,7 @@ internal static class DisplayWindowChecks
             await Until(() => !window.IsVisible, "Switching to the fullscreen target applies the off policy");
             window.ApplyPreferences(right.Choose(preference));
             await Until(() => window.IsVisible, "Switching away restores the island on its new target");
-            await window.WaitForPresentationAsync(); CheckLocation(right);
+            await Settle(window, "Returning to the uncovered display"); CheckLocation(right);
             Check(!window.IsActive, "Topology changes never activate the island");
             void CheckLocation(DisplayMonitor expected)
             {
@@ -296,8 +364,8 @@ internal static class DisplayWindowChecks
         var left = new DisplayMonitor(physical.Handle, "qa-places-left", "QA Left", "QA1", lb, Work(lb), true);
         var right = new DisplayMonitor(physical.Handle, "qa-places-right", "QA Right", "QA2", rb, Work(rb), false);
         var topology = new MutableDisplayTopology(left, right);
-        await using var engine = new EngineClient();
-        var window = new IslandWindow(engine, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
+        await using var engine = new DisplayEngine();
+        var window = new IslandWindow(engine.Client, true, false, animationOverride: false, displayTopologyFactory: () => topology) { IsHitTestVisible = false, ShowActivated = false };
         IslandPlacement bottom = new(IslandEdge.Bottom, .3, 1), top = new(IslandEdge.Top, .7, 0);
         var current = left.Choose(new() { IslandAppearance = "classic", DisplayMode = "floating", IslandPlacement = bottom });
         // The app saves through its preferences session; here the edit applies at once.
@@ -306,8 +374,8 @@ internal static class DisplayWindowChecks
         try
         {
             window.ApplyPreferences(current); window.Show();
-            await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
-            window.Reveal(); await window.WaitForPresentationAsync();
+            await engine.Start();
+            window.Reveal(); await Settle(window, "Opening at the first display's saved place");
             await Until(() => window.PlaceDisplayKey == left.DevicePath && Saved(left.DevicePath) == bottom, "Arriving records the first display's place");
             Check(current.IslandPlacement == bottom, "A first display moves nothing");
             current = right.Choose(current); window.ApplyPreferences(current);
@@ -317,14 +385,14 @@ internal static class DisplayWindowChecks
             await Until(() => Saved(right.DevicePath) == top && Saved(left.DevicePath) == bottom, "A change is recorded for the display shown only");
             current = left.Choose(current); window.ApplyPreferences(current);
             await Until(() => current.IslandPlacement == bottom, "Returning restores the first display's own place");
-            await window.WaitForPresentationAsync();
+            await Settle(window, "Restoring the first display's saved place");
             Check(Math.Abs(window.VisibleScreenBounds.Bottom - left.Work.Bottom) <= 2, "The island shows at the restored place");
             current = right.Choose(current); window.ApplyPreferences(current);
             await Until(() => current.IslandPlacement == top, "The other display's place comes back");
             // Off, every display shares one place and the records stay for later.
             current = current with { IslandPositionPerDisplay = false }; window.ApplyPreferences(current);
             current = left.Choose(current); window.ApplyPreferences(current);
-            await window.WaitForPresentationAsync(); await Task.Delay(300);
+            await Settle(window, "Sharing the island position across displays"); await Task.Delay(300);
             Check(current.IslandPlacement == top && window.PlaceDisplayKey == null && IslandScreenMemory.Load(current.IslandDisplayPlaces).Count == 2,
                 "Turned off, the displays share one place and keep their records");
         }
@@ -338,14 +406,39 @@ internal static class DisplayWindowChecks
         EnumWindows((hwnd, _) => { if (hwnd == fixture) seen = true; if (seen && surfaces.Contains(hwnd) && IsWindowVisible(hwnd)) valid = false; return true; }, IntPtr.Zero);
         return seen && valid;
     }
-    private static async Task Until(Func<bool> ready, string message)
-    { var clock = Stopwatch.StartNew(); while (!ready() && clock.Elapsed.TotalSeconds < PresentationWait.Limit.TotalSeconds) await Task.Delay(20); Check(ready(), message); }
-    private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
+    private static async Task Until(Func<bool> ready, string message, Func<string>? detail = null)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (clock.Elapsed >= PresentationWait.Limit)
+                throw new TimeoutException(WithDetail(message, detail));
+            await Task.Delay(20);
+        }
+    }
+    private static string WithDetail(string message, Func<string>? detail) => detail == null ? message : $"{message} ({detail()})";
+    private static void Check(bool condition, string message, Func<string>? detail = null)
+    { if (!condition) throw new InvalidOperationException(WithDetail(message, detail)); }
+    private static async Task Wait(Task task, string message, Func<string>? detail = null)
+    {
+        try { await task.WaitAsync(PresentationWait.Limit); }
+        catch (TimeoutException error) { throw new TimeoutException(WithDetail(message, detail), error); }
+    }
+    private static Task Settle(IslandWindow window, string message)
+        => Wait(window.WaitForPresentationAsync(), message, () => window.PresentationDiagnostics);
+    private sealed class DisplayEngine : IAsyncDisposable
+    {
+        internal readonly EngineClient Client = new();
+        internal Task Start() => Wait(Client.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"),
+            true, "en", referenceFixture: true), "Starting the display check engine");
+        public ValueTask DisposeAsync() => new(Wait(Client.DisposeAsync().AsTask(), "Stopping the display check engine"));
+    }
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly OwnedJob job = new();
         private readonly Process process = new();
         private Task<string>? errors;
+        private bool aborted;
         internal IntPtr Handle;
         internal static async Task<Fixture> Start(bool windowed = false)
         {
@@ -359,34 +452,60 @@ internal static class DisplayWindowChecks
                 PresentationTestDisplay.ConfigureChild(value.process.StartInfo);
                 value.process.Start(); value.job.Attach(value.process);
                 value.errors = value.process.StandardError.ReadToEndAsync();
-                using var data = await value.Read();
+                using var data = await value.Reply(windowed ? "windowed fixture ready" : "fullscreen fixture ready");
                 Check(data.RootElement.GetProperty("type").GetString() == "ready", "Fullscreen fixture must initialize");
                 value.Handle = new(data.RootElement.GetProperty("handle").GetInt64()); return value;
             }
             catch { await value.DisposeAsync(); throw; }
         }
-        private async Task<JsonDocument> Read()
+        private async Task<JsonDocument> Reply(string expected, object? command = null, Func<string>? detail = null)
         {
-            string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(PresentationWait.Limit);
-            if (line == null || line.Length > 2048) throw new InvalidOperationException("Fullscreen fixture ended without a bounded reply");
-            return JsonDocument.Parse(line);
-        }
-        internal async Task Send(string command) => await Command(new { command });
-        internal async Task Bounds(ScreenRectangle value) => await Command(new { command = "bounds", left = value.Left, top = value.Top, right = value.Right, bottom = value.Bottom });
-        private async Task Command(object command)
-        { await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command)); using var reply = await Read(); Check(reply.RootElement.GetProperty("type").GetString() == "ack", "Fullscreen fixture must acknowledge commands"); }
-        public async ValueTask DisposeAsync()
-        {
+            using var deadline = new CancellationTokenSource(PresentationWait.Limit);
             try
             {
-                if (!process.HasExited) { await process.StandardInput.WriteLineAsync("{\"command\":\"quit\"}"); await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
-                if (PresentationTestDisplay.Current != null && process.ExitCode != 0 && errors != null)
-                    throw new InvalidDataException("Fullscreen fixture failed: " + await errors);
+                if (command != null)
+                    await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(command)).WaitAsync(deadline.Token);
+                string? line = await process.StandardOutput.ReadLineAsync().WaitAsync(deadline.Token);
+                if (line == null || line.Length > 2048) throw new InvalidOperationException(WithDetail($"Missing or oversized {expected} reply", detail));
+                return JsonDocument.Parse(line);
             }
-            catch (Exception error) when ((PresentationTestDisplay.Current == null || errors == null) && error is InvalidOperationException or IOException or TimeoutException) { }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
+            {
+                string message = WithDetail($"Timed out waiting for {expected}", detail);
+                Abort();
+                throw new TimeoutException(message, error);
+            }
+        }
+        internal Task Send(string command, Func<string>? detail = null) => Command(command, new { command }, detail);
+        internal Task Bounds(ScreenRectangle value) => Command("bounds", new { command = "bounds", left = value.Left, top = value.Top, right = value.Right, bottom = value.Bottom });
+        private async Task Command(string command, object payload, Func<string>? detail = null)
+        {
+            using var reply = await Reply($"fixture '{command}' acknowledgement", payload, detail);
+            Check(reply.RootElement.GetProperty("type").GetString() == "ack", $"The fixture must acknowledge '{command}'", detail);
+        }
+        internal void Abort() { aborted = true; job.Dispose(); }
+        public async ValueTask DisposeAsync()
+        {
+            using var deadline = new CancellationTokenSource(PresentationWait.Limit);
+            try
+            {
+                if (aborted) return;
+                if (!process.HasExited)
+                {
+                    await process.StandardInput.WriteLineAsync("{\"command\":\"quit\"}").WaitAsync(deadline.Token);
+                    await process.WaitForExitAsync(deadline.Token);
+                }
+                if (errors != null)
+                {
+                    string stderr = await errors.WaitAsync(deadline.Token);
+                    if (PresentationTestDisplay.Current != null && process.ExitCode != 0)
+                        throw new InvalidDataException("Fullscreen fixture failed: " + stderr);
+                }
+            }
+            catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
+            { throw new TimeoutException($"Fixture 'quit' timed out (exited={process.HasExited}, stderr={errors?.Status})", error); }
+            catch (Exception error) when ((PresentationTestDisplay.Current == null || errors == null) && error is InvalidOperationException or IOException) { }
             finally { job.Dispose(); process.Dispose(); }
-            if (errors != null)
-                try { await errors; } catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         }
     }
     [StructLayout(LayoutKind.Sequential)] private readonly record struct Point(int X, int Y);

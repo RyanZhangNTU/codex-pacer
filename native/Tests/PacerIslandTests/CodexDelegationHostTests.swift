@@ -9,9 +9,17 @@ import PacerMacSupport
 /// adds, and the runs shown under their Claude task. Synthetic data only.
 @MainActor
 final class CodexDelegationHostTests: XCTestCase {
+    private final class FixtureDefaults: UserDefaults {
+        var onTriggerRead: ((String?) -> Void)?
+        override func string(forKey key: String) -> String? {
+            let value = super.string(forKey: key)
+            if key == CodexDelegationPreferences.triggerKey { onTriggerRead?(value) }
+            return value
+        }
+    }
     private struct Fixture {
         let model: IslandModel
-        let defaults: UserDefaults
+        let defaults: FixtureDefaults
         let home: URL
         let root: URL
     }
@@ -20,7 +28,7 @@ final class CodexDelegationHostTests: XCTestCase {
         let home = root.appendingPathComponent("claude-home")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         let domain = testDefaultsName("codex-delegation-tests")
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let defaults = try XCTUnwrap(FixtureDefaults(suiteName: domain))
         defaults.set(root.path, forKey: "codexHome")
         defaults.set(home.path, forKey: "claudeHome")
         defaults.set(false, forKey: "monitorSSH")
@@ -160,11 +168,20 @@ final class CodexDelegationHostTests: XCTestCase {
     func testChangingTheTriggerBringsTheSkillCurrent() throws {
         let fixture = try fixture(codex: .enabled), model = fixture.model, home = fixture.home
         try FileManager.default.createDirectory(at: home.appendingPathComponent("pacer"), withIntermediateDirectories: true)
+        // Keep executable discovery out of the switch-file check.
+        fixture.defaults.set("/usr/bin/true", forKey: "codexExecutable")
         var chosen = CodexDelegationPreferences(); chosen.enabled = true; chosen.save(to: fixture.defaults)
+        // Flush the baseline only. The changed trigger must be visible immediately.
+        fixture.defaults.synchronize()
         XCTAssertTrue(model.applyCodexDelegationSwitch(home: home))
+        XCTAssertEqual(try stored(home).trigger, .ask)
         XCTAssertFalse(model.applyCodexDelegationSwitch(home: home))
         chosen.trigger = .command; chosen.save(to: fixture.defaults)
+        var observed: String?
+        fixture.defaults.onTriggerRead = { observed = $0 }
         XCTAssertTrue(model.applyCodexDelegationSwitch(home: home), "The trigger is written into the skill, so the hooks are brought current")
+        fixture.defaults.onTriggerRead = nil
+        XCTAssertEqual(observed, "command", "The trigger the model read from the suite")
         XCTAssertEqual(try stored(home).trigger, .command)
     }
 

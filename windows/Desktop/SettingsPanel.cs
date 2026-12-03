@@ -88,6 +88,7 @@ internal sealed partial class SettingsWindow
         panelRestore.Click += async (_, _) => { if (ExpandedEditorOpen && panelRestore is { IsVisible: true, IsEnabled: true }) await EditPanel(new("restore")); };
         AddEditorHint("main.panel.subtitle", panelRestore);
         var columns = new Grid();
+        editors.Add(columns);
         columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(270) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(20) });
         columns.ColumnDefinitions.Add(new ColumnDefinition());
         var left = new StackPanel();
@@ -364,7 +365,8 @@ internal sealed partial class SettingsWindow
     private void RefreshExpandedPanel()
     {
         if (panelEditor == null || !ExpandedEditorOpen) return;
-        var projection = ReadPanel();
+        // Only a populated editor can contain an unacknowledged switch edit.
+        var projection = busy && panelEditor.Children.Count > 0 ? null : ReadPanel();
         if (projection == null) { panelEditor.IsEnabled = false; return; }
         if (QuotaWindowModules().Any(id => !panelInspectorPanels.ContainsKey(id)))
         { RebuildPane("layout"); RefreshValues(); return; }

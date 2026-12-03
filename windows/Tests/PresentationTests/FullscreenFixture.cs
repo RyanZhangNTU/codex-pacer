@@ -13,6 +13,8 @@ using CodexPacer.Windows;
 // An independent opaque app window, with no task data or keyboard logging.
 internal static class FullscreenFixture
 {
+    private const int RetakeMessage = 0x8001; // WM_APP + 1
+
     internal static int Run(bool windowed)
     {
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -33,6 +35,7 @@ internal static class FullscreenFixture
                         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center } };
                 WindowRendering.Prepare(window); window.Show();
                 IntPtr hwnd = new WindowInteropHelper(window).Handle;
+                if (!windowed) HwndSource.FromHwnd(hwnd)!.AddHook(Retake);
                 long style = GetWindowLongPtr(hwnd, -20).ToInt64();
                 long appWindow = PresentationTestDisplay.Current == null ? 0x40000L : 0;
                 SetWindowLongPtr(hwnd, -20, new IntPtr((style | 0x08000000L | appWindow) & ~0x80L));
@@ -45,7 +48,8 @@ internal static class FullscreenFixture
                 }
                 Place(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                 Console.WriteLine(JsonSerializer.Serialize(new { type = "ready", handle = hwnd.ToInt64() }));
-                while (await Console.In.ReadLineAsync() is string line)
+                // Console.In reads synchronously, even through ReadLineAsync. Keep the HWND pumping.
+                while (await Task.Run(() => Console.In.ReadLine()) is string line)
                 {
                     if (line.Length > 2048) throw new InvalidOperationException("Oversized QA command");
                     using var data = JsonDocument.Parse(line);
@@ -76,11 +80,27 @@ internal static class FullscreenFixture
         };
         app.Run(); return result;
     }
+    internal static bool RequestRetake(IntPtr hwnd)
+    {
+        // Bound the raise itself and keep the caller's next observation behind its reply.
+        const uint block = 0x1, abortIfHung = 0x2, errorOnExit = 0x20;
+        return SendMessageTimeoutW(hwnd, RetakeMessage, IntPtr.Zero, IntPtr.Zero, block | abortIfHung | errorOnExit,
+            (uint)PresentationWait.Limit.TotalMilliseconds, out var raised) != IntPtr.Zero && raised == new IntPtr(1);
+    }
+    private static IntPtr Retake(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
+    {
+        if (message != RetakeMessage) return IntPtr.Zero;
+        handled = true;
+        return TrySetZOrder(hwnd, new(-1)) ? new IntPtr(1) : IntPtr.Zero; // HWND_TOPMOST
+    }
     internal static void SetZOrder(IntPtr hwnd, IntPtr after)
     {
-        if (!SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010))
+        if (!TrySetZOrder(hwnd, after))
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastPInvokeError());
     }
+    private static bool TrySetZOrder(IntPtr hwnd, IntPtr after)
+        => SetWindowPos(hwnd, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010);
+    [DllImport("user32.dll", ExactSpelling = true)] private static extern IntPtr SendMessageTimeoutW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);

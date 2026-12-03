@@ -6,15 +6,14 @@ using System.Windows.Threading;
 
 namespace CodexPacer.Windows;
 
-// WinEvents coalesce onto the UI dispatcher. No timer or foreground polling
-// runs while the desktop and island geometry are unchanged.
+// WinEvents and post-raise checks share one trailing dispatcher callback.
 internal sealed class FullscreenOcclusionObserver : IDisposable
 {
     private readonly IntPtr content;
     private readonly Func<ScreenRectangle> islandBounds;
     private readonly Func<ScreenRectangle> monitorBounds;
     private readonly Action<FullscreenObservation> changed;
-    private readonly Action checkTopmost;
+    private readonly Action checkWindowOrder;
     private readonly DispatcherTimer wake;
     private readonly TrailingRefreshThrottle throttle;
     private readonly WinEvent callback;
@@ -23,10 +22,10 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private bool disposed;
     private FullscreenObservation? previous;
     internal FullscreenOcclusionObserver(IntPtr content, Func<ScreenRectangle> islandBounds, Func<ScreenRectangle> monitorBounds,
-        Action<FullscreenObservation> changed, Action checkTopmost, Dispatcher dispatcher)
+        Action<FullscreenObservation> changed, Action checkWindowOrder, Dispatcher dispatcher)
     {
         this.content = content; this.islandBounds = islandBounds; this.monitorBounds = monitorBounds; this.changed = changed;
-        this.checkTopmost = checkTopmost;
+        this.checkWindowOrder = checkWindowOrder;
         long epoch = Stopwatch.GetTimestamp();
         wake = new(DispatcherPriority.ContextIdle, dispatcher);
         throttle = new(() => Stopwatch.GetElapsedTime(epoch), delay =>
@@ -88,7 +87,8 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
         }
         var result = new FullscreenObservation(application, applicationAbove, covered, monitor);
         if (previous != result) { previous = result; changed(result); }
-        checkTopmost();
+        // The same app can retake the same position between samples.
+        checkWindowOrder();
     }
     private static bool RegionContains(IntPtr window, ScreenRectangle bounds, ScreenRectangle island)
     {

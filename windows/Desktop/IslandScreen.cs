@@ -54,7 +54,7 @@ public partial class IslandWindow
     internal DisplayResolution SelectedDisplay => DisplaySelection.Resolve(displays.Current, displayedPlacement ?? compactPreferences);
     private IslandScreen.Context? currentDisplay;
     private bool displayRefreshPending, displayRefreshAgain, displayForce;
-    private void DisplayTopologyChanged() { topmostAttempts.Clear(); CancelMove(); QueueDisplayRefresh(force: true); }
+    private void DisplayTopologyChanged() { topmostAttempts.Clear(); ResetFullscreenRaises(); CancelMove(); QueueDisplayRefresh(force: true); }
     /// The display whose place the island preferences hold, while each display keeps its own.
     private (string Key, string Name)? placeDisplay;
     internal string? PlaceDisplayKey => placeDisplay?.Key;
