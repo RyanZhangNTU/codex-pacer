@@ -34,8 +34,10 @@ private final class ModuleSnapshots: @unchecked Sendable {
 
 final class EngineModuleTests: XCTestCase {
     private let automatic = ["codex": "automatic", "claude": "automatic", "deepseek": "automatic"]
-    private func command(_ method: String, _ parameters: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": parameters])
+    private func command(_ method: String, _ parameters: [String: Any], supportsHarnessModules: Bool = false) throws -> Data {
+        var frame: [String: Any] = ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": parameters]
+        if supportsHarnessModules { frame["supportsHarnessModules"] = true }
+        return try JSONSerialization.data(withJSONObject: frame)
     }
     private func homes(_ root: URL) -> [String: Any] {
         func path(_ name: String) -> String { root.appendingPathComponent(name).withUnsafeFileSystemRepresentation { String(cString: $0!) } }
@@ -89,6 +91,85 @@ final class EngineModuleTests: XCTestCase {
         let reads = await detector.reads; XCTAssertEqual(reads, 2)
         await runtime.stop()
     }
+    func testMaintenanceRetriesOnlyFailedCodexAndWorkBuddyProgressSetupsAfterTenMinutes() async throws {
+        actor ReporterPreparation {
+            private(set) var attempts: [String: Int] = [:]
+            private var waiting: [CheckedContinuation<Void, Never>] = []
+            private var released = false
+
+            func prepare(home: URL, paths: WindowsCodexProgressPaths) async -> CodexProgressCommand? {
+                let name = home.lastPathComponent
+                attempts[name, default: 0] += 1
+                switch attempts[name] {
+                case 1:
+                    if !released { await withCheckedContinuation { waiting.append($0) } }
+                    return nil
+                case 2:
+                    return paths.command(python: paths.root.appendingPathComponent("3.14.0-0123456789ab/python.exe"), home: home)
+                default:
+                    XCTFail("Unexpected reporter setup for \(name)")
+                    return nil
+                }
+            }
+
+            func failFirstAttempts() {
+                released = true
+                for continuation in waiting { continuation.resume() }
+                waiting.removeAll()
+            }
+        }
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let codex = root.appendingPathComponent("codex"), workbuddy = root.appendingPathComponent("workbuddy")
+        for home in [codex, workbuddy] { try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true) }
+        let clock = ModuleClock(), capture = ModuleSnapshots(), preparation = ReporterPreparation()
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            managesCodexProgress: true, managesLocalHarnessProgress: true, codexProgressPaths: .init(root: root.appendingPathComponent("runtime")),
+            prepareReporter: { home, paths, _ in await preparation.prepare(home: home, paths: paths) }, allowsStorageRecovery: false,
+            localHarnessDefinitions: HarnessRegistry.localHarnesses.filter { $0.descriptor.id == .workbuddy },
+            installationDetection: { .init(installed: [.codex, .workbuddy]) }, output: { capture.append($0) })
+        addTeardownBlock {
+            await preparation.failFirstAttempts()
+            await runtime.stop()
+            try? FileManager.default.removeItem(at: root)
+        }
+
+        var parameters = homes(root)
+        parameters["harnessHomes"] = ["workbuddy": EngineCodexSourceReport.path(workbuddy)]
+        parameters["codexExecutable"] = EngineCodexSourceReport.path(root.appendingPathComponent("missing.exe"))
+        parameters["codexProgressRing"] = true
+        parameters["monitorDurable"] = false
+        _ = await runtime.receive(try command("initialize", parameters, supportsHarnessModules: true))
+        func hasStatuses(_ codex: CodexProgressSetupStatus, _ workbuddy: LocalHarnessProgressStatus) -> Bool {
+            let snapshot = capture.snapshot()
+            return snapshot?.codexProgressSetup == codex && snapshot?.modules?.first { $0.provider == "workbuddy" }?.progressSetup == workbuddy
+        }
+
+        // Start the retry interval while both initial setups are still in flight.
+        let started = try await TestWait.until {
+            let attempts = await preparation.attempts
+            return attempts == ["codex": 1, "workbuddy": 1] && hasStatuses(.settingUp, .settingUp)
+        }
+        guard started else { return XCTFail("Codex and WorkBuddy did not start reporter setup") }
+        await runtime.maintenanceRefresh()
+        await preparation.failFirstAttempts()
+        let failed = try await TestWait.until { hasStatuses(.failed, .failed) }
+        guard failed else { return XCTFail("The engine did not publish both setup failures") }
+        clock.advance(599)
+        await runtime.maintenanceRefresh()
+        XCTAssertTrue(hasStatuses(.failed, .failed))
+
+        clock.advance(1)
+        await runtime.maintenanceRefresh()
+        let retried = try await TestWait.until { hasStatuses(.missingCLI, .configured) }
+        guard retried else { return XCTFail("The ten-minute check did not retry both setups") }
+        clock.advance(600)
+        await runtime.maintenanceRefresh()
+        XCTAssertTrue(hasStatuses(.missingCLI, .configured))
+        let attempts = await preparation.attempts
+        XCTAssertEqual(attempts, ["codex": 2, "workbuddy": 2])
+    }
+
     func testInvalidModesAreAtomicAndDemoNeverUsesInstalledProviders() async throws {
         let capture = ModuleSnapshots()
         let runtime = EngineRuntime(demo: true, now: { Date(timeIntervalSince1970: 1_800_000_000) },

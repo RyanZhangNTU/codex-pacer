@@ -36,7 +36,7 @@ public struct WindowsCodexProgressRuntime {
                 paths.owns($0, home: home) || $0.isNative(named: "PacerEngine.exe", home: home)
             }) {
                 (CodexClient.findExecutable(customPath: executable) ?? CodexClient.findExecutable()).map {
-                    CodexClient(executable: $0, home: home, timeout: 3)
+                    CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout)
                 }
             }
             let removedDurable = await WindowsDurableProgressSetup.apply(home: home, reporter: nil, checkOnly: checkOnly, fallbackExecutable: executable)
@@ -61,7 +61,7 @@ public struct WindowsCodexProgressRuntime {
             return true
         }
         guard let cli = CodexClient.findExecutable(customPath: executable) ?? CodexClient.findExecutable() else { return false }
-        let client = CodexClient(executable: cli, home: home, timeout: 10)
+        let client = CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
         let result = await CodexHookSetup.apply(home: home, enabled: false, launcher: WindowsCodexHookLauncher(), storage: storage, client: client)
         await client.shutdown()
         return result.installed == false

@@ -352,6 +352,8 @@ actor EngineRuntime {
     private var deepseekProgressSetup: DeepSeekProgressSetupStatus?
     private let managesCodexProgress: Bool
     private let codexProgressPaths: WindowsCodexProgressPaths
+    typealias PrepareProgressReporter = @Sendable (_ home: URL, _ paths: WindowsCodexProgressPaths, _ stablePath: Bool) async -> CodexProgressCommand?
+    private let prepareReporter: PrepareProgressReporter
     private var codexProgressQueue = ProgressSetupQueue<CodexProgressSetup.Target>()
     private var codexProgressSetup: CodexProgressSetupStatus?
     private var lastFailedSetupRetry = Date.distantPast
@@ -623,6 +625,7 @@ actor EngineRuntime {
          managesDeepSeekProgress: Bool = false,
          managesLocalHarnessProgress: Bool = false,
          codexProgressPaths: WindowsCodexProgressPaths = .init(root: WindowsCodexProgressPaths.defaultRoot),
+         prepareReporter: @escaping PrepareProgressReporter = EngineRuntime.prepareProgressReporter,
          allowsStorageRecovery: Bool = true,
          sourceSettings: CodexSourceSettingsServices = .live,
          localHarnessDefinitions: [LocalHarnessDefinition] = HarnessRegistry.localHarnesses,
@@ -655,6 +658,7 @@ actor EngineRuntime {
         self.claudeHookServices = claudeHookServices
         self.codexHookServices = codexHookServices
         self.managesCodexProgress = managesCodexProgress; self.codexProgressPaths = codexProgressPaths
+        self.prepareReporter = prepareReporter
         self.managesDeepSeekProgress = managesDeepSeekProgress
         self.managesLocalHarnessProgress = managesLocalHarnessProgress
         self.detectInstallation = installationDetection
@@ -1877,14 +1881,14 @@ actor EngineRuntime {
         let reportAt = harnessActivities[provider]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
         guard let ticket = localProgressQueues[provider, default: .init()].request(target, force: force || inspectOnly) else { return }
         if !inspectOnly { localProgressStatuses[provider] = wanted ? .init(.settingUp) : nil }
-        let paths = codexProgressPaths
+        let paths = codexProgressPaths, prepare = prepareReporter
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 let storage: any ClaudeHookStorage = definition.installsProgressPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
                 return await LocalHarnessProgressSetup.sync(ticket, storage: storage,
                     connection: definition.progressConnection, inspectOnly: inspectOnly, reportAt: reportAt, prepare: { home in
                     // WorkBuddy trusts a command by its path, so its reporter keeps one.
-                    guard let command = await Self.prepareProgressReporter(home: home, paths: paths, stablePath: true) else { return nil }
+                    guard let command = await prepare(home, paths, true) else { return nil }
                     return paths.localHarnessCommand(command, home: home)
                 }, owns: { paths.ownsLocalHarness($0, arguments: $1, home: $2) })
             }.value
@@ -1894,7 +1898,7 @@ actor EngineRuntime {
         localProgressTasks[provider] = task
     }
 
-    private static func prepareProgressReporter(home: URL, paths: WindowsCodexProgressPaths, stablePath: Bool = false) async -> CodexProgressCommand? {
+    @Sendable private static func prepareProgressReporter(home: URL, paths: WindowsCodexProgressPaths, stablePath: Bool) async -> CodexProgressCommand? {
         guard let data = await EngineInstallerHooks.run([stablePath ? "--prepare-local-harness-progress" : "--prepare-codex-progress", paths.root.path, home.path],
                                                         runtimeRoot: paths.root),
               let command = try? JSONDecoder().decode(CodexProgressCommand.self, from: data), paths.owns(command, home: home) else { return nil }
@@ -2149,7 +2153,7 @@ actor EngineRuntime {
     private func scheduleCodexProgressSetup(force: Bool = false) {
         guard managesCodexProgress, let ticket = codexProgressQueue.request(
             .init(home: codexHome, executable: codexExecutable, enabled: codexProgressRing && enabled.contains(.codex)), force: force) else { return }
-        let paths = codexProgressPaths, target = ticket.target, durable = monitorDurable
+        let paths = codexProgressPaths, prepare = prepareReporter, target = ticket.target, durable = monitorDurable
         // Turning reporting off, or leaving a home, takes effect at once: an
         // earlier setup may still be waiting for Codex, and Pacer may exit
         // before the registration itself is removed.
@@ -2159,10 +2163,10 @@ actor EngineRuntime {
         codexProgressQueue.track(Task { [weak self] in
             await ticket.waitForPrevious()
             if let previous = ticket.previous, previous.home != target.home {
-                _ = await Self.configureCodexReporter(home: previous.home, executable: previous.executable, enabled: false, paths: paths)
+                _ = await Self.configureCodexReporter(home: previous.home, executable: previous.executable, enabled: false, paths: paths, prepare: prepare)
             }
             let status = await Self.configureCodexReporter(home: target.home, executable: target.executable, enabled: target.enabled, paths: paths,
-                                                           durable: durable, gate: gate, request: generation)
+                                                           prepare: prepare, durable: durable, gate: gate, request: generation)
             await self?.receiveCodexProgressSetup(status, ticket: ticket)
         })
     }
@@ -2174,19 +2178,21 @@ actor EngineRuntime {
     }
 
     private static func configureCodexReporter(home: URL, executable: String, enabled: Bool, paths: WindowsCodexProgressPaths,
-                                              durable: Bool = false, gate: CodexProgressSwitchGate? = nil,
+                                              prepare: PrepareProgressReporter, durable: Bool = false, gate: CodexProgressSwitchGate? = nil,
                                               request: Int = 0) async -> CodexProgressSetupStatus? {
         guard enabled || CodexProgressSetup.wasConfigured(in: home) || WindowsDurableProgressSetup.wasConfigured(in: home) else { return nil }
         let reporter: CodexProgressCommand?
         if enabled {
-            guard let command = await prepareProgressReporter(home: home, paths: paths) else { return .failed }
+            guard let command = await prepare(home, paths, false) else { return .failed }
             reporter = command
         } else { reporter = nil }
         let status = await CodexProgressSetup.apply(home: home, reporter: reporter, storage: WindowsLocalProfileStorage(),
                                               gate: gate, request: request, owns: {
             paths.owns($0, home: home) || $0.isNative(named: "PacerEngine.exe", home: home)
         }) {
-            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: 3) }
+            CodexClient.findExecutable(customPath: executable).map {
+                CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout)
+            }
         }
         if !enabled || status == .ready, durable || WindowsDurableProgressSetup.wasConfigured(in: home) {
             // The Dot plugin is best effort: a failed install leaves local
@@ -2485,9 +2491,9 @@ actor EngineRuntime {
         if now().timeIntervalSince(lastFailedSetupRetry) >= 600 {
             lastFailedSetupRetry = now()
             for definition in localHarnesses.definitions where localProgressStatuses[definition.descriptor.id]?.setup == .failed {
-                scheduleLocalHarnessProgress(definition)
+                scheduleLocalHarnessProgress(definition, force: true)
             }
-            if codexProgressSetup == .failed { scheduleCodexProgressSetup() }
+            if codexProgressSetup == .failed { scheduleCodexProgressSetup(force: true) }
         }
         // Automatic modules notice a new or removed app within ten minutes;
         // Settings and source changes detect at once through configure.

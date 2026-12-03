@@ -101,6 +101,7 @@ Helper commands run through swift-subprocess 1.0.2; launching a task's host appl
 - Short commands (WSL list and probes, SSH probes, Codex progress setup, Claude hook setup) use `WindowsSubprocess.capture`. It bounds stdout and gives the child two `NUL` descriptors that the engine opens once.
 - Do not pass `.none` input or `.discarded` output on Windows. swift-subprocess then opens `NUL` through the C runtime on every run and never releases the descriptor; the 30-second WSL discovery once exhausted the runtime's 8,192 descriptors in about 15 hours and stopped the engine. `WindowsSubprocessTests` checks that captures keep no descriptors.
 - Long-running helpers (Codex app-server, SSH and WSL helpers) stream `.sequence` output through `WindowsCodexProcess`.
+- Codex hook setup and trust checks, progress reporter registration, and Dot plugin setup allow 30 seconds for each app-server reply. The first request can include a cold start or a network call.
 
 ### WSL discovery
 
@@ -177,7 +178,9 @@ The package ships the official CPython embeddable runtime for its architecture, 
 - For Codex, the folder name also carries the first 12 hex digits of the reporter's SHA-256. Store Codex can prefer a private AppData copy at the previous path, so a reporter change needs a new path.
 - WorkBuddy trusts a command by its path and arguments, so its reporter lives in the Python-only folder and is replaced in place. Python reads the script and closes it before it runs, so a running reporter doesn't block the replacement. A Pacer update then keeps WorkBuddy's trust; only a new Python pin changes the command.
 
-**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled. Locks are a Windows mutex with a 30-second wait: Codex's and WorkBuddy's reporters prepare the runtime together on the first start after an update, and a setup that still fails is retried every ten minutes.
+**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled.
+
+Codex and WorkBuddy can prepare the runtime at the same time after an update. The Windows mutex has a 30-second timeout. The engine gives the helper eight seconds to prepare a reporter. Every ten minutes the engine retries Codex and local harness progress setups that still have a `failed` status.
 
 **Hook command.** Claude Code runs hooks through Git Bash, or PowerShell when Git Bash is missing, so the command is chosen in this order:
 

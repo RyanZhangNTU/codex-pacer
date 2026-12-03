@@ -59,14 +59,14 @@ struct EngineCodexHookServices: Sendable {
                       WindowsCodexHookLauncher.samePath(path, WindowsCodexHookLauncher.launcher(home: home)) else { return unknown }
             }
             guard let cli = CodexClient.findExecutable(customPath: executable) else { return unknown }
-            let client = CodexClient(executable: cli, home: home, timeout: 10)
+            let client = CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
             let result = await CodexHookSetup.apply(home: home, enabled: enabled, update: update, launcher: WindowsCodexHookLauncher(),
                                                     storage: WindowsLocalProfileStorage(), client: client)
             await client.shutdown()
             return result
         }, trust: { home, executable in
             guard let cli = CodexClient.findExecutable(customPath: executable) else { return nil }
-            let client = CodexClient(executable: cli, home: home, timeout: 10)
+            let client = CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
             let trust = await CodexHookSetup.trust(client: client)
             await client.shutdown()
             return trust

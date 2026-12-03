@@ -113,7 +113,7 @@ package enum WindowsDurableProgressSetup {
             var removeSource = !enabled
             if enabled || storage.exists(config) {
                 guard let cli else { return false }
-                let client = CodexClient(executable: cli, home: home, timeout: 3)
+                let client = CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
                 do {
                     _ = try await client.setDurableProgressPlugin(market: market, plugin: plugin, source: root,
                         enabled: enabled, cachedManifestMatches: matches, checkOnly: checkOnly, pathsMatch: samePath)
