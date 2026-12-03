@@ -56,7 +56,7 @@ public actor LocalActivityReader {
     public func reset() { cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll(); hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil }
     /// The next time a running cursor needs a read even if its file stays quiet.
     public private(set) var nextRunningExpiry: Date?
-    /// The newest hook row, for telling a silent hook from an idle Codex.
+    /// The timestamp of the newest hook row the reader has seen.
     public var lastHookRow: Date? { hooks.lastRowAt }
 
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
@@ -320,20 +320,6 @@ public actor LocalActivityReader {
                   now.timeIntervalSince(value.lastObserved ?? .distantPast) < Self.quietLimit else { return nil }
             return value.threadID
         })
-    }
-
-    /// What `CodexHookStatus.evaluate` needs to tell a silent hook from a long turn:
-    /// the newest hook row, and the newest rollout change in today's or yesterday's
-    /// folder that no turn the hooks hold open explains. An open turn keeps writing
-    /// its own and its subagents' rollouts with no other hook event; a turn Codex ran
-    /// without the hooks writes another rollout, or one whose turn had ended.
-    public func hookEvidence(home: URL, now: Date = Date()) async -> (lastHookEvent: Date?, lastCodexTurn: Date?) {
-        let explained = hooks.openThreads(now: now, limit: Self.hookOpenLimit).union(recentlyActiveHookThreads(at: now))
-        let last = hooks.lastRowAt
-        let turn = await Task.detached(priority: .utility) {
-            CodexHookSpool.latestRollout(home: home, now: now, excludingThreads: explained)
-        }.value
-        return (last, turn)
     }
 
     /// Codex closed the thread (usually by quitting) after the log's last word on

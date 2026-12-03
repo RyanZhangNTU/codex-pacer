@@ -507,7 +507,7 @@ internal sealed partial class GuideContent : StackPanel
     {
         "needsCodexUpdate" => ("needed", "waiting"),
         "needsApproval" => ("ready", hooks.OpensSettings == true ? "open" : "manual"),
-        "running" or "notRunning" => ("ready", "done"),
+        "running" => ("ready", "done"),
         "installFailed" => ("ready", "failed"),
         _ => ("checking", "waiting")
     };

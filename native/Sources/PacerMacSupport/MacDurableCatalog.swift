@@ -29,7 +29,7 @@ enum MacDurableCatalog {
                     connection?.close()
                     connection = nil
                     guard let cli = MacDurableExecutor.verifiedCLI(in: executor.application) else { throw CodexClientError.disconnected }
-                    let client = CodexClient(executable: cli, home: home, timeout: 8)
+                    let client = CodexClient(executable: cli, home: home, timeout: CodexClient.setupReplyTimeout)
                     let credentials: (request: URLRequest, scope: String)
                     do {
                         credentials = try await client.durableCatalogCredentials()

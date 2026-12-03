@@ -236,7 +236,7 @@ internal static class CodexSettingsChecks
             foreach (string pane in new[] { "overview", "codex" })
             {
                 await window.NavigateAsync(pane);
-                foreach (string state in new[] { "running", "notRunning", "needsApproval", "settingUp", "off", "installFailed", "needsCodexUpdate", "notInstalled" })
+                foreach (string state in new[] { "running", "needsApproval", "settingUp", "off", "installFailed", "needsCodexUpdate", "notInstalled" })
                 {
                     await Publish(new { state, updateAvailable = false });
                     Check(Hint() == null, $"No hook update on {pane} while {state}");

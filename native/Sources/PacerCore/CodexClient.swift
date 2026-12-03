@@ -49,12 +49,19 @@ public enum CodexClientError: Error, LocalizedError {
                 recovery = L10n.text("cli.unsupported_method")
             } else if reason.lowercased().contains("unauthorized") || reason.contains("401") {
                 recovery = L10n.text("cli.expired_auth")
+            } else if isNetworkFailure {
+                recovery = L10n.text("cli.network_recovery")
             } else {
                 recovery = L10n.text("cli.retry_recovery")
             }
             return L10n.text("cli.server_failed", CodexDiagnosticText.stage(method), method, number,
                 reason.isEmpty ? L10n.text("cli.no_detail") : reason, recovery)
         }
+    }
+
+    var isQuotaNetworkFailure: Bool {
+        guard case .server(let method, _, _) = self, method == "account/read" || method == "account/rateLimits/read" else { return false }
+        return isNetworkFailure
     }
 }
 
@@ -63,6 +70,9 @@ public enum CodexClientError: Error, LocalizedError {
 /// setup uses the versioned config write, and only Pacer's own local plugins
 /// are installed or removed.
 public actor CodexClient {
+    /// Per-request timeout for hooks, progress, and Dot setup. The first request can include a cold start or a Codex network call.
+    public static let setupReplyTimeout: TimeInterval = 30
+
     /// Read-only account, thread and hook queries, plus the plugin and config
     /// changes Pacer's own setup makes. Nothing here starts, resumes or steers a turn.
     static let allowedMethods: Set<String> = [
@@ -201,7 +211,12 @@ public actor CodexClient {
             snapshot.accountScope = verifiedAccountScope
             return snapshot
         } catch {
-            if case CodexClientError.timeout = error {
+            let networkFailure = (error as? CodexClientError)?.isQuotaNetworkFailure == true
+            let canKeepAccount = switch error {
+            case CodexClientError.timeout: true
+            default: networkFailure
+            }
+            if canKeepAccount {
                 // The auth file can change after account/read verified the account.
                 let currentFingerprint = Self.authenticationFingerprint(home: home, files: files)
                 if currentFingerprint != authFingerprint {
@@ -211,14 +226,16 @@ public actor CodexClient {
                     verifiedAccountScope = lastVerified.scope
                 }
             }
-            disconnect()
+            if !networkFailure || verifiedAccountScope == nil { disconnect() }
             throw error
         }
     }
     private func prepareReadConnection() async throws {
         guard !shutdownRequested.isFinished, !Task.isCancelled else { throw CodexClientError.disconnected }
         let fingerprint = Self.authenticationFingerprint(home: home, files: files)
-        if fingerprint != authFingerprint { disconnect(); authFingerprint = fingerprint }
+        if fingerprint != authFingerprint {
+            disconnect(); authFingerprint = fingerprint; lastVerified = nil
+        }
         if !ready {
             try start()
             _ = try await request("initialize", params: ["clientInfo": ["name": "codex-pacer-island", "version": clientVersion], "capabilities": ["experimentalApi": true]])
@@ -267,7 +284,11 @@ public actor CodexClient {
 
     /// Inspect this exact executable's protocol offline. hooks/list in a user's
     /// home only reports installed events, so seven rows cannot establish capability.
-    func supportsCompactionHooks() async -> Bool? {
+    func probeHookCapability() async -> Bool? {
+        await supportsCompactionHooks(missingSchema: nil)
+    }
+
+    private func supportsCompactionHooks(missingSchema: Bool?) async -> Bool? {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-hook-schema-" + UUID().uuidString)
         let schema = scratch.appendingPathComponent("schema")
         do {
@@ -291,7 +312,7 @@ public actor CodexClient {
                 return nil
             }
             let response = schema.appendingPathComponent("v2/HooksListResponse.json")
-            guard files.metadata(response) != nil else { return false }
+            guard files.metadata(response) != nil else { return missingSchema }
             return try Self.compactionSupport(in: files.read(response, offset: 0, maximumBytes: 256 * 1024))
         } catch { return nil }
     }
@@ -300,35 +321,32 @@ public actor CodexClient {
         let definitions = try JSONFieldView.document(schema).fields(["definitions"])["definitions"]
         let event = try definitions?.fields(["HookEventName"])["HookEventName"]
         guard let names = try event?.fields(["enum"])["enum"], names.isArray else { throw CodexClientError.invalidResponse }
-        let values = try names.elements(maximumCount: 256).compactMap { $0.string() }
+        let values = try names.elements(maximumCount: 256).map { element in
+            guard let name = element.string(), !name.isEmpty else { throw CodexClientError.invalidResponse }
+            return name
+        }
+        let known = CodexHookSet.full.events.map { $0.rawValue.prefix(1).lowercased() + $0.rawValue.dropFirst() }
+        guard !Set(values).isDisjoint(with: known) else { throw CodexClientError.invalidResponse }
         return values.contains("preCompact") && values.contains("postCompact")
     }
 
-    /// Pacer's hook events and their effective trust states in Codex's display order.
-    public func pluginHookTrust(pluginID: String) async throws -> [CodexHookTrust] {
-        try await prepareReadConnection()
-        let bytes = try await request("hooks/list", params: ["cwds": [home.path]])
-        return try Self.decodeHookTrust(bytes, pluginID: pluginID)
+    public func hookReport(paths: CodexHookPathRule) async throws -> CodexHookReport {
+        try Self.decodeHookReport(await hookRequest(.hooksList(home)), home: home, paths: paths)
     }
 
-    static func decodeHookTrust(_ bytes: Data, pluginID: String) throws -> [CodexHookTrust] {
-        let fields = try JSONFieldView.document(bytes).fields(["data"])
-        guard let data = fields["data"], data.isArray else { throw CodexClientError.invalidResponse }
-        var states: [CodexHookTrust] = []
-        for scope in try data.elements(maximumCount: 8) {
-            guard let hooks = try scope.fields(["hooks"])["hooks"], hooks.isArray else { continue }
-            for hook in try hooks.elements(maximumCount: 512) {
-                let row = try hook.fields(["pluginId", "eventName", "trustStatus", "enabled"])
-                // HookMetadata.eventName is lower camel case; hook inputs use the same name with an initial capital.
-                guard row["pluginId"]?.string() == pluginID, let name = row["eventName"]?.string(),
-                      let event = CodexHookEvent.Kind(rawValue: name.prefix(1).uppercased() + name.dropFirst()) else { continue }
-                let state = row["enabled"]?.boolean() == false ? "disabled" : row["trustStatus"]?.string() ?? "unknown"
-                states.append(.init(event: event, state: state))
-            }
-            // Plugin hooks are user-level, so every cwd lists the same ones.
-            break
+    func hookRequest(_ operation: CodexHookRequest) async throws -> Data {
+        try await prepareReadConnection()
+        try Task.checkCancellation()
+        let params: [String: Any]
+        switch operation {
+        case .configRead: params = ["includeLayers": true]
+        case .marketplaceAdd(let root): params = ["source": root.path]
+        case .pluginInstall(let manifest): params = ["pluginName": CodexHookPlugin.plugin, "marketplacePath": manifest.path]
+        case .pluginUninstall: params = ["pluginId": CodexHookPlugin.id]
+        case .marketplaceRemove: params = ["marketplaceName": CodexHookPlugin.market]
+        case .hooksList(let cwd): params = ["cwds": [cwd.path]]
         }
-        return states
+        return try await request(operation.stage.method.rawValue, params: params)
     }
 
     /// Install, refresh or remove one of Pacer's local plugins. The marketplace

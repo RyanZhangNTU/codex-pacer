@@ -33,7 +33,7 @@ struct CodexHookState: Sendable {
 
     private(set) var threads: [String: Thread] = [:]
     private(set) var children: [String: Child] = [:]
-    /// The newest row of any kind, for the "hook not running" check.
+    /// The newest event timestamp in the spool.
     private(set) var lastRowAt: Date?
     private var cursors: [String: (identity: String, offset: UInt64, fragment: Data)] = [:]
 
@@ -162,14 +162,6 @@ struct CodexHookState: Sendable {
             if child.stoppedAt == nil || now.timeIntervalSince(child.stoppedAt!) < recent { values.append((url, max(parent.lastAt, child.startedAt))) }
         }
         return values.sorted { $0.1 > $1.1 }.map { (url: $0.0, at: $0.1) }
-    }
-
-    /// Threads, lowercased, whose turn a hook opened and that wrote a row within
-    /// `limit`, with their subagents: their rollouts change as those turns go on.
-    func openThreads(now: Date, limit: TimeInterval) -> Set<String> {
-        var values = Set(threads.filter { $0.value.openTurn != nil && now.timeIntervalSince($0.value.lastAt) < limit }.keys.map { $0.lowercased() })
-        for (agent, child) in children where values.contains(child.parent.lowercased()) { values.insert(agent.lowercased()) }
-        return values
     }
 
     @discardableResult

@@ -34,10 +34,9 @@ internal sealed record CodexDelegationStatus(bool Enabled, bool SkillInstalled, 
     bool? SeenRun = null, bool? SeenEnded = null);
 /// A model from Codex's catalog, with the efforts it supports and its own default effort.
 internal sealed record CodexModelChoice(string Slug, string Name, IReadOnlyList<string>? Efforts = null, string? DefaultEffort = null);
-/// Codex task tracking through Pacer's hooks: `off`, `settingUp`, `notInstalled`,
-/// `needsApproval` (Pending of Pacer's hooks still to allow in Codex), `running`,
-/// `notRunning`, `needsCodexUpdate` or `installFailed`. UpdateAvailable offers the compaction hooks to a
-/// seven-hook plugin; HookCount is how many hooks the installed plugin holds.
+/// State is `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `needsCodexUpdate` or `installFailed`.
+/// HookCount is the number of installed hooks. Pending counts those the user still needs to allow in Codex.
+/// UpdateAvailable offers compaction hooks for a running seven-hook installation.
 internal sealed record CodexHooks(string State, int? Pending = null, bool? OpensSettings = null, bool UpdateAvailable = false, int? HookCount = null);
 /// A module's account credits as the engine knows them, with what the bill
 /// service reported; drawn the same way in Settings, Overview and the island.
@@ -187,7 +186,7 @@ internal sealed record LegacyQuotaWindow(string Id, string Label, double? Remain
     double? PacePercent, string ValueText, string Countdown, string ResetDate, string PaceText, string AccessibilityLabel);
 internal sealed record DashboardLayout(string Kind, IReadOnlyList<DashboardSlot> Slots, int? Columns = null);
 internal sealed record DashboardSlot(string Provider, string? Period, bool IdentifiesProvider, string Id, string Title);
-internal sealed record DashboardProvider(string Provider, DashboardReading FiveHour, DashboardReading Weekly, QuotaConnectionStatus? Status = null, QuotaHistoryPresentation? History = null, IReadOnlyList<GroupWeek>? GroupWeeks = null);
+internal sealed record DashboardProvider(string Provider, DashboardReading FiveHour, DashboardReading Weekly, QuotaConnectionStatus? Status = null, QuotaHistoryPresentation? History = null, IReadOnlyList<GroupWeek>? GroupWeeks = null, string? UsageSummary = null);
 internal sealed record GroupWeek(string Id, string Title, string Remaining, QuotaChartPresentation? Chart);
 internal sealed record QuotaHistoryPresentation(string Title, string? SourceText, string FreshnessText, bool NotUpdated, string? ErrorText, string? Placeholder,
     QuotaChartPresentation? Chart, IReadOnlyList<LegacyQuotaBucket> Buckets, QuotaAccountPresentation? Account, string? Warning, string RefreshTitle, bool Refreshing);

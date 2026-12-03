@@ -332,6 +332,134 @@ final class CodexConnectionFailureTests: XCTestCase {
         XCTAssertEqual(ProviderQuotaRefreshPolicy.replyTimeout, 30)
     }
 
+    private static let networkMessage = "error sending request for url (https://chatgpt.com/backend-api/wham/usage)"
+    private static let networkReply = #""error":{"code":-32603,"message":"\#(networkMessage)"}"#
+    private static let accountReply = #""result":{"account":{"type":"chatgpt","planType":"pro"},"workspaceRouting":{"chatgptAccountId":"fixture","backendOrigin":"test"}}"#
+
+    private func usageReply(used: Int = 25) -> String {
+        let reset = Int(Date().timeIntervalSince1970) + 3600
+        return #""result":{"accountId":"fixture","rateLimits":{"planType":"pro","primary":{"usedPercent":\#(used),"windowDurationMins":300,"resetsAt":\#(reset)},"secondary":{"usedPercent":30,"windowDurationMins":10080,"resetsAt":\#(reset + 86400)},"credits":{"hasCredits":true,"unlimited":false,"balance":"42"}},"rateLimitResetCredits":{"availableCount":1,"credits":[{"id":"fixture-reset","status":"available","grantedAt":\#(reset - 7200),"expiresAt":\#(reset + 86400)}]}}"#
+    }
+
+    private func quotaFixture() throws -> CodexClient {
+        _ = try write("auth.json", #"{"synthetic":"first"}"#)
+        _ = try write("account-response", Self.accountReply)
+        _ = try write("usage-response", usageReply())
+        return try client(#"""
+        cd '\#(root.path)' || exit 1
+        while IFS= read -r line; do
+          id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+          [ -n "$id" ] || continue
+          case "$line" in
+            *initialize*) printf 'start\n' >> starts; printf '{"id":%s,"result":{}}\n' "$id" ;;
+            *account/read*) printf '{"id":%s,%s}\n' "$id" "$(cat account-response)" ;;
+            *account/rateLimits/read*)
+              if [ -f next-auth ]; then mv next-auth auth.json; fi
+              printf '{"id":%s,%s}\n' "$id" "$(cat usage-response)" ;;
+          esac
+        done
+        """#, timeout: 3)
+    }
+
+    private func quotaCoordinator(_ client: CodexClient, store: QuotaHistoryStore? = nil) async -> CodexQuotaCoordinator {
+        let quota = CodexQuotaCoordinator(services: .init(makeClient: { _, _ in client }, history: store), output: { _ in })
+        await quota.configure(home: root, customPath: "", enabled: true, context: 1)
+        return quota
+    }
+
+    private func poll(_ quota: CodexQuotaCoordinator) async -> CodexQuotaState {
+        await quota.refreshIfDue(expanded: true, force: true)
+        await quota.waitForRefresh()
+        return await quota.currentState()
+    }
+
+    private func connection(_ state: CodexQuotaState) -> QuotaConnectionPresentation {
+        .init(provider: .codex, snapshot: state.snapshot, error: state.error, refreshing: state.refreshing)
+    }
+
+    func testCodexNetworkFailuresKeepTheAccountAndQuotaUntilTheNextSuccess() async throws {
+        let client = try quotaFixture(), quota = await quotaCoordinator(client)
+        let baseline = await poll(quota), reading = try XCTUnwrap(baseline.snapshot)
+        XCTAssertNotNil(reading.accountScope)
+        XCTAssertEqual(reading.windows.compactMap(\.remainingPercent), [75, 70])
+        XCTAssertEqual(reading.windows.compactMap(\.resetsAt).count, 2)
+        XCTAssertEqual(reading.credits?.balance, "42")
+        XCTAssertEqual(reading.resetCredits?.availableCount, 1)
+
+        for response in ["usage-response", "account-response"] {
+            _ = try write(response, Self.networkReply)
+            let state = await poll(quota)
+            XCTAssertEqual(state.snapshot, reading, "Scope, percentages, reset dates, credits and capture time stay intact")
+            XCTAssertEqual(state.history, baseline.history)
+            XCTAssertNil(state.error); XCTAssertNil(state.failure)
+            XCTAssertEqual(state.failureCount, 0); XCTAssertEqual(state.successCount, baseline.successCount)
+            XCTAssertEqual(CodexAccountState(quota: state.snapshot, error: state.error), .signedIn(plan: "pro"))
+            XCTAssertEqual(connection(state).state, .hidden)
+            XCTAssertTrue(connection(state).actions.isEmpty)
+        }
+        let retained = await quota.currentState()
+        let afterTenMinutes = reading.capturedAt.addingTimeInterval(QuotaSnapshot.staleInterval + 1)
+        XCTAssertEqual(QuotaDashboardPresentation.Reading(provider: .codex, period: .weekly, snapshot: retained.snapshot,
+            failed: retained.error != nil, now: afterTenMinutes).availability, .stale)
+
+        _ = try write("account-response", Self.accountReply)
+        _ = try write("usage-response", usageReply(used: 40))
+        let recovered = await poll(quota)
+        XCTAssertEqual(recovered.snapshot?.windows.first?.remainingPercent, 60)
+        XCTAssertNil(recovered.error); XCTAssertNil(recovered.failure)
+        XCTAssertEqual(recovered.successCount, baseline.successCount + 1)
+        XCTAssertEqual(connection(recovered).state, .hidden)
+        XCTAssertEqual(QuotaDashboardPresentation.Reading(provider: .codex, period: .weekly, snapshot: recovered.snapshot,
+            failed: recovered.error != nil, now: Date()).availability, .available)
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent("starts"), encoding: .utf8), "start\n")
+        await quota.stop()
+    }
+
+    func testCodexNetworkFailureUsesOnlyTheVerifiedAccountsDiskCache() async throws {
+        let store = QuotaHistoryStore(directory: root.appendingPathComponent("cache"))
+        let original = await quotaCoordinator(try quotaFixture(), store: store)
+        let saved = await poll(original)
+        XCTAssertNotNil(saved.snapshot?.accountScope)
+        await original.stop()
+
+        let client = try quotaFixture()
+        let reloaded = await quotaCoordinator(client, store: QuotaHistoryStore(directory: root.appendingPathComponent("cache")))
+        _ = try write("usage-response", Self.networkReply)
+        let restored = await poll(reloaded)
+        XCTAssertEqual(restored.snapshot, saved.snapshot); XCTAssertEqual(restored.history, saved.history)
+        XCTAssertEqual(restored.successCount, 0); XCTAssertEqual(restored.failureCount, 0)
+        XCTAssertNil(restored.error); XCTAssertNil(restored.failure)
+        XCTAssertEqual(connection(restored).state, .hidden)
+        await reloaded.stop()
+    }
+
+    func testColdCodexNetworkFailureShowsNetworkRecovery() async throws {
+        let quota = await quotaCoordinator(try quotaFixture())
+        _ = try write("usage-response", Self.networkReply)
+        let state = await poll(quota), status = connection(state)
+        XCTAssertNil(state.snapshot); XCTAssertEqual(state.failureCount, 1)
+        XCTAssertEqual(status.state, .error)
+        let message = try XCTUnwrap(status.message)
+        XCTAssertTrue(message.hasSuffix(L10n.text("cli.network_recovery")))
+        XCTAssertFalse(message.contains(L10n.text("cli.retry_recovery")))
+        await quota.stop()
+    }
+
+    func testCodexNetworkFailureClearsTheReadingWhenAuthChangesDuringTheRequest() async throws {
+        let client = try quotaFixture()
+        let quota = await quotaCoordinator(client, store: QuotaHistoryStore(directory: root.appendingPathComponent("cache")))
+        let baseline = await poll(quota)
+        XCTAssertNotNil(baseline.snapshot?.accountScope)
+        _ = try write("next-auth", #"{"synthetic":"changed during quota read"}"#)
+        _ = try write("usage-response", Self.networkReply)
+        let state = await poll(quota), scope = await client.currentAccountScope()
+        XCTAssertNil(scope); XCTAssertNil(state.snapshot); XCTAssertEqual(state.history, QuotaCycleHistory())
+        XCTAssertEqual(CodexAccountState(quota: state.snapshot, error: state.error), .unavailable)
+        XCTAssertEqual(connection(state).state, .error)
+        XCTAssertEqual(state.failureCount, 1)
+        await quota.stop()
+    }
+
     func testNonRunnableBinaryReportsLaunchFailureAndPath() async throws {
         let cli = try write("bad-architecture/codex", "not an executable image\n", executable: true)
         let client = CodexClient(executable: cli, home: root, timeout: 1)

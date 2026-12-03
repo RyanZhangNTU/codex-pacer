@@ -26,6 +26,55 @@ struct ClaudeQuotaReadDependencies {
     var organizations: @MainActor (ClaudeWebQuotaClient) async -> [ClaudeWebOrganization] = { await $0.organizations() }
 }
 
+struct CodexHookHostDependencies {
+    let makePlatform: (MacCodexHookLauncher) -> any CodexHookPlatform
+    let clock: CodexHookCoordinator.Clock
+    let sleeper: CodexHookCoordinator.Sleeper
+}
+
+/// UserDefaults is thread-safe. The lock pairs the requested executable with
+/// the home the coordinator is about to write, even across a Settings change.
+private final class CodexHookManagedHome: @unchecked Sendable {
+    private static let key = "codexHookManagedHome"
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var executables: [URL: String] = [:]
+
+    init(defaults: UserDefaults) { self.defaults = defaults }
+
+    var removalTarget: CodexHookTarget? {
+        guard let record = defaults.dictionary(forKey: Self.key), let path = record["home"] as? String,
+              path.hasPrefix("/") else { return nil }
+        return .init(home: URL(fileURLWithPath: path, isDirectory: true), enabled: false,
+                     customExecutable: record["executable"] as? String ?? "")
+    }
+
+    func expect(_ target: CodexHookTarget) {
+        lock.withLock { executables[target.home] = target.customExecutable }
+    }
+
+    func preparing(_ home: URL) {
+        lock.withLock {
+            guard let executable = executables[home] else { return }
+            defaults.set(["home": home.path, "executable": executable], forKey: Self.key)
+        }
+    }
+
+    func confirm(_ target: CodexHookTarget) {
+        lock.withLock {
+            let current = removalTarget
+            if target.enabled {
+                if current?.home != target.home || current?.customExecutable != target.customExecutable {
+                    defaults.set(["home": target.home.path, "executable": target.customExecutable], forKey: Self.key)
+                }
+            } else if current != nil {
+                defaults.removeObject(forKey: Self.key)
+            }
+            executables = [target.home: target.customExecutable]
+        }
+    }
+}
+
 @MainActor
 final class IslandModel: ObservableObject {
     @Published private var codexQuota: QuotaSnapshot? {
@@ -503,92 +552,96 @@ final class IslandModel: ObservableObject {
     @Published private(set) var codexProgressSetup: CodexProgressSetupStatus?
     private var codexProgressQueue = ProgressSetupQueue<CodexProgressSetup.Target>()
     private var codexProgressFlagTask: Task<Int, Never>?
-    /// Whether Pacer's Codex hooks are installed, allowed in Codex and writing events.
     @Published private(set) var codexHookStatus: CodexHookStatus = .off
     @Published private(set) var codexHookUpdateAvailable = false
-    var codexInstalledHookCount: Int { (codexHookResult?.hookSet ?? .legacy).events.count }
-    private var codexHookResult: CodexHookSetupResult?
-    /// Setup passes run one at a time; each knows the home the previous one used.
-    private var codexHookQueue = ProgressSetupQueue<CodexHookTarget>()
-    private static let codexHookHomeKey = "codexHookManagedHome"
-    struct CodexHookTarget: Equatable, Sendable {
-        let home: URL
-        let executable: String
-        let enabled: Bool
-    }
-    typealias CodexHookSetupCall = @Sendable (_ home: URL, _ executable: String, _ enabled: Bool, _ update: Bool) async -> CodexHookSetupResult
-    /// Tests replace the installer and the trust read. Without them, a model given its installation never touches a Codex home.
-    var codexHookSetupOverride: CodexHookSetupCall?
-    var codexHookTrustOverride: (@Sendable (_ home: URL, _ executable: String) async -> [CodexHookTrust]?)?
-    private var codexHookStatusCheckedAt = Date.distantPast
-    /// The rollout folders are listed at most this often for the status.
-    static let codexHookStatusInterval: TimeInterval = 60
-    /// While the user still has to allow the hooks in Codex: when to ask Codex again.
-    private var codexTrustWatch: CodexHookTrustWatch?
+    @Published private(set) var codexInstalledHookCount = 0
+    private let codexHookDependencies: CodexHookHostDependencies?
+    private lazy var codexHookManagedHome = CodexHookManagedHome(defaults: defaults)
+    private lazy var codexHookPlatform: any CodexHookPlatform = {
+        let record = codexHookManagedHome
+        let launcher = MacCodexHookLauncher { record.preparing($0) }
+        return codexHookDependencies?.makePlatform(launcher) ?? MacCodexHookPlatform(launcher: launcher)
+    }()
+    private lazy var codexHookCoordinator: CodexHookCoordinator = {
+        if let dependencies = codexHookDependencies {
+            return .init(platform: codexHookPlatform, clock: dependencies.clock, sleeper: dependencies.sleeper)
+        }
+        return .init(platform: codexHookPlatform)
+    }()
+    private var codexHookRequestedTarget: CodexHookTarget?
+    private var codexHookGeneration: UInt64 = 0
+    private var codexHookRevision: UInt64 = 0
+    private var codexHookCoordinatorBound = false
+    private var codexHookClockCheckedAt: TimeInterval = -.infinity
+    private var codexTrustStamp: CodexHookTrustFileStamp?
     private var codexTrustTimer: Timer?
-    private var codexTrustCheck: Task<Void, Never>?
-    /// When Pacer saw the hooks become allowed; earlier turns ran without them.
-    private var codexHooksTrustedAt: Date?
-    /// The small floating guide beside Codex while the user allows the hooks.
     private(set) lazy var codexHooksGuideFloat = CodexHooksGuideFloat(model: self)
 
+    private var codexHookTarget: CodexHookTarget {
+        .init(home: home, enabled: isModuleEnabled(.codex), customExecutable: defaults.string(forKey: "codexExecutable") ?? "")
+    }
+
     func updateCodexHooks() {
-        guard codexHookUpdateAvailable, codexHookQueue.target?.home == home,
-              codexHookQueue.target?.executable == (defaults.string(forKey: "codexExecutable") ?? ""),
-              isModuleEnabled(.codex), !stopped else { return }
-        syncCodexHooks(force: true, update: true)
+        guard codexHookUpdateAvailable, codexHookRequestedTarget == codexHookTarget else { return }
+        syncCodexHooks(.update)
     }
 
-    /// Installs Pacer's Codex hooks while the Codex module is on and removes them
-    /// when it is off. Setup is idempotent: an unchanged plugin is not reinstalled.
-    /// Moving to another Codex home first removes them from the one Pacer leaves,
-    /// and passes run in order, so a quick series of switches ends with the hooks
-    /// in the last home only. `force` runs an unchanged target again (Retry).
-    func syncCodexHooks(force: Bool = false, update: Bool = false) {
-        guard !demo, installationOverride == nil || codexHookSetupOverride != nil,
-              let ticket = codexHookQueue.request(.init(home: home, executable: defaults.string(forKey: "codexExecutable") ?? "",
-                                                         enabled: isModuleEnabled(.codex) && !stopped), force: force) else { return }
-        codexHookResult = nil
-        codexHookUpdateAvailable = false
-        codexTrustCheck?.cancel()
-        watchCodexHookTrust(false)
-        let target = ticket.target
-        let setup: CodexHookSetupCall = codexHookSetupOverride ?? { home, executable, enabled, update in
-            await MacCodexHookSetup.apply(home: home, customExecutable: executable, enabled: enabled, update: update)
+    func syncCodexHooks(_ trigger: CodexHookTrigger = .targetChanged) {
+        guard !demo, !sleeping, !stopped, installationOverride == nil || codexHookDependencies != nil else { return }
+        let target = codexHookTarget
+        let changed = codexHookRequestedTarget != target
+        guard trigger != .targetChanged || changed else { return }
+        guard target.enabled || codexHookCoordinatorBound || codexHookManagedHome.removalTarget != nil else { return }
+        if changed {
+            codexHookRequestedTarget = target
+            codexHookGeneration += 1
+            watchCodexHookTrust(false)
+            publishCodexHooks(status: target.enabled ? .checking : .off, count: 0, updateAvailable: false)
         }
-        let task = Task { [weak self] in
-            await ticket.waitForPrevious()
-            guard let self else { return }
-            let result = await self.applyCodexHooks(target, update: update, using: setup)
-            guard self.codexHookQueue.finish(ticket) else { return }
-            self.codexHookResult = result
-            await self.updateCodexHookStatus(force: true)
+        let generation = codexHookGeneration
+        Task(priority: .utility) { [weak self] in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            await self.reconcileCodexHooks(target, trigger: trigger, generation: generation)
         }
-        codexHookQueue.track(task)
     }
 
-    private func applyCodexHooks(_ target: CodexHookTarget, update: Bool, using setup: CodexHookSetupCall) async -> CodexHookSetupResult {
-        if let previous = defaults.dictionary(forKey: Self.codexHookHomeKey) as? [String: String],
-           let path = previous["home"], path != target.home.path {
-            let removed = await setup(URL(fileURLWithPath: path, isDirectory: true), previous["executable"] ?? "", false, false)
-            guard removed.installed == false else { return removed }
-            defaults.removeObject(forKey: Self.codexHookHomeKey)
-        }
-        // Installation can write only part of the plugin before failing or quitting.
-        // Keep its home until Codex confirms removal, including across a restart.
-        if target.enabled {
-            defaults.set(["home": target.home.path, "executable": target.executable], forKey: Self.codexHookHomeKey)
-        }
-        let result = await setup(target.home, target.executable, target.enabled, update)
-        if !target.enabled, result.installed == false { defaults.removeObject(forKey: Self.codexHookHomeKey) }
-        return result
+    private func ownsCodexHookTarget(_ target: CodexHookTarget, generation: UInt64) -> Bool {
+        generation == codexHookGeneration && target == codexHookTarget && !sleeping && !stopped
     }
 
-    /// A Codex too old for hooks updates itself and starts again: its launch is
-    /// when to set the hooks up again, so the status follows without Retry.
+    private func reconcileCodexHooks(_ target: CodexHookTarget, trigger: CodexHookTrigger, generation: UInt64) async {
+        // The coordinator removes the previous binding on live moves. Only a
+        // freshly launched host needs to recover a home from the saved record.
+        if !codexHookCoordinatorBound, let old = codexHookManagedHome.removalTarget,
+           !CodexHookPathRule.macOS.matches(old.home.path, target.home) {
+            guard let update = await codexHookCoordinator.reconcile(target: old, trigger: trigger),
+                  ownsCodexHookTarget(target, generation: generation), !codexHookCoordinatorBound,
+                  update.revision > codexHookRevision else { return }
+            codexHookRevision = update.revision
+            guard update.status == .off else {
+                publishCodexHooks(status: update.status, count: 0, updateAvailable: false)
+                return
+            }
+            codexHookManagedHome.confirm(old)
+        }
+        codexHookCoordinatorBound = true
+        codexHookManagedHome.expect(target)
+        guard let update = await codexHookCoordinator.reconcile(target: target, trigger: trigger),
+              update.target == target, ownsCodexHookTarget(target, generation: generation),
+              update.revision > codexHookRevision else { return }
+        codexHookRevision = update.revision
+        switch update.status {
+        case .off, .running, .needsApproval:
+            codexHookManagedHome.confirm(target)
+        default: break
+        }
+        publishCodexHooks(status: update.status, count: update.hookCount, updateAvailable: update.updateAvailable)
+        watchCodexHookTrust(target.enabled && codexHooksNeedUser)
+    }
+
     func codexApplicationDidLaunch(_ bundleIdentifier: String?) {
-        guard bundleIdentifier == "com.openai.codex", codexHookStatus == .needsCodexUpdate else { return }
-        syncCodexHooks(force: true)
+        guard bundleIdentifier == "com.openai.codex", isModuleEnabled(.codex) else { return }
+        syncCodexHooks(.codexLaunched)
     }
 
     /// Running tasks this computer reads for `provider`, not those of other hosts, Dot or the cloud, counted as on Windows.
@@ -628,12 +681,9 @@ final class IslandModel: ObservableObject {
         NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    /// The user has to act in Codex before local Codex tasks can show.
     var codexHooksNeedUser: Bool {
-        switch codexHookStatus {
-        case .needsApproval, .notRunning: return true
-        default: return false
-        }
+        if case .needsApproval = codexHookStatus { return true }
+        return false
     }
     private func postCodexHooksNotice() {
         present([IslandNotice(id: Self.codexHooksNoticeID, kind: .waitingForInput,
@@ -667,70 +717,34 @@ final class IslandModel: ObservableObject {
     /// Shared with Windows: the one notice asking to allow Pacer's hooks in Codex was sent.
     static let codexHooksApprovalNotifiedKey = "codexHooksApprovalNotified"
 
-    /// Recomputes the status; the rollout folders are listed at most once a minute.
-    func updateCodexHookStatus(force: Bool = false, now: Date = Date()) async {
-        guard force || now.timeIntervalSince(codexHookStatusCheckedAt) >= Self.codexHookStatusInterval else { return }
-        codexHookStatusCheckedAt = now
-        let evidence = await reader.hookEvidence(home: self.home, now: now)
-        codexHookEvaluatedRow = evidence.lastHookEvent
-        let result = codexHookResult, awaitsTrust = result?.awaitsTrust == true
-        var status = CodexHookStatus.evaluate(enabled: isModuleEnabled(.codex) && !demo, supportsHooks: result?.supportsHooks,
-            installed: result == nil ? false : result?.installed, hookSet: result?.hookSet ?? .legacy, trust: result?.trust,
-            lastHookEvent: evidence.lastHookEvent, lastCodexTurn: evidence.lastCodexTurn, trustedAt: codexHooksTrustedAt, now: now)
-        let waiting: Bool
-        if case .needsApproval = status { waiting = true } else { waiting = false }
-        switch status {
-        case .needsApproval: codexHooksAwaitingApproval = true
-        case .running, .notRunning:
-            // Just allowed: the turns so far ran without the hooks, so their silence says nothing.
-            if codexHooksAwaitingApproval { codexHooksAwaitingApproval = false; codexHooksTrustedAt = now; status = .running }
-        case .notInstalled where awaitsTrust: break // The trust is unknown, not changed.
-        default: codexHooksAwaitingApproval = false
-        }
-        if codexHookStatus != status { codexHookStatus = status }
-        let updateAvailable = result?.updateAvailable(status: status) == true
+    private func publishCodexHooks(status: CodexHookStatus, count: Int, updateAvailable: Bool) {
+        if codexInstalledHookCount != count { codexInstalledHookCount = count }
         if codexHookUpdateAvailable != updateAvailable { codexHookUpdateAvailable = updateAvailable }
-        if waiting, !defaults.bool(forKey: Self.codexHooksApprovalNotifiedKey) {
+        if codexHookStatus != status { codexHookStatus = status }
+        if codexHooksNeedUser, !defaults.bool(forKey: Self.codexHooksApprovalNotifiedKey) {
             defaults.set(true, forKey: Self.codexHooksApprovalNotifiedKey)
             postCodexHooksNotice()
         }
-        // While the user approves, and after Codex failed to report the trust, which is asked again at once.
-        watchCodexHookTrust(waiting || awaitsTrust, due: awaitsTrust)
-    }
-    /// The hooks waited for approval; kept while a failed trust read leaves it unknown.
-    private var codexHooksAwaitingApproval = false
-
-    /// The newest hook row the last status saw.
-    private var codexHookEvaluatedRow: Date?
-
-    /// Once the hooks are installed, only activity tells a silent hook from an idle
-    /// Codex. The clock asks at most once a minute (the status's own limit), so a
-    /// silence shows within about a minute while Codex works and costs one listing
-    /// of two day folders a minute otherwise.
-    func refreshCodexHookStatusOnClock(now: Date = Date()) {
-        guard codexHookResult?.installed == true, !demo, !sleeping, !stopped else { return }
-        Task { [weak self] in await self?.updateCodexHookStatus(now: now) }
     }
 
-    /// A read that brought a new hook row while the hooks are reported silent
-    /// recomputes at once, so the notice clears by itself without Retry.
-    private func refreshCodexHookStatusAfterRead() {
-        guard codexHookStatus == .notRunning else { return }
-        Task { [weak self] in
-            guard let self, let row = await self.reader.lastHookRow, row != self.codexHookEvaluatedRow else { return }
-            await self.updateCodexHookStatus(force: true)
-        }
+    func refreshCodexHookStatusOnClock() {
+        guard !demo, !sleeping, !stopped, installationOverride == nil || codexHookDependencies != nil,
+              isModuleEnabled(.codex) || codexHookManagedHome.removalTarget != nil else { return }
+        let uptime = codexHookDependencies?.clock() ?? ProcessInfo.processInfo.systemUptime
+        guard uptime - codexHookClockCheckedAt >= 60 else { return }
+        codexHookClockCheckedAt = uptime
+        syncCodexHooks(.clock)
     }
 
-    /// While the hooks wait for the user, a change to Codex's config is the cue
-    /// to ask Codex for their trust, which only the trust call does; the plugin stays as it is.
-    private func watchCodexHookTrust(_ on: Bool, due: Bool = false) {
+    private func watchCodexHookTrust(_ on: Bool) {
         guard on else {
-            codexTrustTimer?.invalidate(); codexTrustTimer = nil; codexTrustWatch = nil
+            codexTrustTimer?.invalidate()
+            codexTrustTimer = nil
+            codexTrustStamp = nil
             return
         }
         guard codexTrustTimer == nil else { return }
-        codexTrustWatch = CodexHookTrustWatch(stamp: Self.modified(CodexHookTrustWatch.trustFile(home: home)), now: Date(), due: due)
+        codexTrustStamp = codexHookPlatform.trustFileStamp(home: home)
         let timer = Timer(timeInterval: CodexHookTrustWatch.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkCodexHookTrust() }
         }
@@ -739,27 +753,14 @@ final class IslandModel: ObservableObject {
         codexTrustTimer = timer
     }
 
-    private func checkCodexHookTrust() {
-        guard codexTrustCheck == nil, var watch = codexTrustWatch,
-              watch.shouldCheck(stamp: Self.modified(CodexHookTrustWatch.trustFile(home: home)), now: Date()) else { return }
-        codexTrustWatch = watch
-        let home = self.home, executable = defaults.string(forKey: "codexExecutable") ?? ""
-        let read = codexHookTrustOverride ?? { home, executable in await MacCodexHookSetup.trust(home: home, customExecutable: executable) }
-        codexTrustCheck = Task { [weak self] in
-            let trust = await Task.detached(priority: .utility) { await read(home, executable) }.value
-            guard let self else { return }
-            self.codexTrustCheck = nil
-            guard !Task.isCancelled, self.home == home, let trust, self.codexHookResult?.installed == true else { return }
-            self.codexHookResult?.trust = trust
-            await self.updateCodexHookStatus(force: true)
-        }
+    func checkCodexHookTrust() {
+        guard codexTrustTimer != nil, !sleeping, !stopped, codexHookRequestedTarget == codexHookTarget else { return }
+        let stamp = codexHookPlatform.trustFileStamp(home: home)
+        guard stamp != codexTrustStamp else { return }
+        codexTrustStamp = stamp
+        syncCodexHooks(.trustFileChanged)
     }
 
-    private static func modified(_ file: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
-    }
-
-    /// Codex Desktop can open its settings, where the user allows the hooks.
     var canOpenCodexSettings: Bool { NSWorkspace.shared.urlForApplication(toOpen: CodexHookTrustWatch.settingsURL) != nil }
 
     /// Opens Codex's settings with the floating guide beside it on `screen`, the one Settings is on.
@@ -907,7 +908,7 @@ final class IslandModel: ObservableObject {
         }) {
             // Setup also runs at login beside the other Codex readers, so it
             // allows a cold start as long as the realtime collector does.
-            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: 8) }
+            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout) }
         }
         if !enabled || status == .ready {
             // The Dot plugin is best effort: a failed install leaves local
@@ -2238,8 +2239,10 @@ final class IslandModel: ObservableObject {
          claudeMonitor: ClaudeActivityMonitor = ClaudeActivityMonitor(),
          claudeRemoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup(),
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
-         durableMonitor: MacDurableMonitor = MacDurableMonitor()) {
+         durableMonitor: MacDurableMonitor = MacDurableMonitor(),
+         codexHooks: CodexHookHostDependencies? = nil) {
         self.defaults = defaults
+        self.codexHookDependencies = codexHooks
         self.antigravityAppSettings = antigravityAppSettings
         sshMonitoring = SSHHostMonitoring(defaults: defaults)
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
@@ -2302,7 +2305,7 @@ final class IslandModel: ObservableObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.popDemoAlert(sample) }
         }
         syncCodexProgressSwitch()
-        syncCodexHooks()
+        syncCodexHooks(.startup)
         syncDeepSeekProgressSwitch()
         syncLocalHarnessProgress()
         configureHarnessAccounts()
@@ -2347,6 +2350,9 @@ final class IslandModel: ObservableObject {
         guard plan.actions.contains(.suspendSources) else { return }
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
         dismissAlert()
+        clock?.invalidate(); clock = nil
+        watchCodexHookTrust(false)
+        codexHookGeneration += 1
         harnessAccounts.values.forEach { $0.suspend() }
         performLifecycle(plan)
         navigation.cancel(); clearNavigationError()
@@ -2367,6 +2373,8 @@ final class IslandModel: ObservableObject {
         guard !plan.actions.isEmpty else { return }
         configureHarnessAccounts()
         redrawClock(); performLifecycle(plan)
+        scheduleClock()
+        syncCodexHooks(.wake)
     }
     /// Elapsed times, countdowns and rate expiry change with time alone.
     func redrawClock(_ date: Date = Date()) { now = date; objectWillChange.send() }
@@ -3014,7 +3022,6 @@ final class IslandModel: ObservableObject {
             self.codexRunningExpiry = expiry
             self.receiveLocalUpdate(result.activities, requests: result.requests, excludedIDs: result.excludedIDs)
             self.scheduleRateExpiry()
-            self.refreshCodexHookStatusAfterRead()
             self.onStatusChange?()
         }
     }
@@ -3423,7 +3430,9 @@ final class IslandModel: ObservableObject {
         guard plan.actions.contains(.stopSources) else { return }
         harnessAccounts.values.forEach { $0.stop() }
         desktopApplicationScan?.cancel()
-        dismissAlert(); clock?.invalidate(); cancelHover()
+        dismissAlert(); clock?.invalidate(); clock = nil; cancelHover()
+        watchCodexHookTrust(false)
+        let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
         performLifecycle(plan)
@@ -3442,7 +3451,8 @@ final class IslandModel: ObservableObject {
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.stop() }, .remoteSetup: { await setup.shutdown() }, .balance: { await balance?.stop() },
             .harnesses: { for task in localProgress { await task.value } }
-        ], activity: activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
+        ], activity: [{ await hookCoordinator?.shutdown() }] +
+            activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }
 
@@ -3486,6 +3496,7 @@ final class IslandModel: ObservableObject {
 
     private func scheduleClock() {
         clock?.invalidate()
+        guard !sleeping, !stopped else { return }
         let interval: TimeInterval = !visiblyExpanded ? 30 : 2
         clock = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }

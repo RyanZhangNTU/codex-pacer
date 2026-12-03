@@ -8,6 +8,7 @@ struct EngineQuotaDashboard: Codable, Equatable {
         let provider: AgentProvider
         let fiveHour: QuotaDashboardPresentation.Reading
         let weekly: QuotaDashboardPresentation.Reading
+        let usageSummary: String?
         let status: QuotaConnectionPresentation?
         let history: QuotaHistoryPresentation?
         let groupWeeks: [EngineQuotaHistory.GroupWeek]?
@@ -39,7 +40,16 @@ struct EngineQuotaDashboard: Codable, Equatable {
                 .init(provider: provider, period: period, snapshot: snapshots[provider], failed: failed.contains(provider),
                     refreshing: refreshing.contains(provider), sourceText: sourceText[provider], now: now)
             }
-            return Provider(provider: provider, fiveHour: reading(.fiveHour), weekly: reading(.weekly),
+            let fiveHour = reading(.fiveHour), weekly = reading(.weekly)
+            var parts = [fiveHour, weekly].compactMap { reading -> String? in
+                guard reading.fraction != nil else { return nil }
+                return L10n.text(reading.period == .fiveHour ? "main.quota.left_5h" : "main.quota.left_7d", reading.valueText)
+            }
+            if provider == .codex && !parts.isEmpty {
+                parts.append(QuotaDashboardPresentation.freshness(snapshot: snapshots[provider], window: nil, now: now))
+            }
+            return Provider(provider: provider, fiveHour: fiveHour, weekly: weekly,
+                usageSummary: parts.isEmpty ? fiveHour.freshnessText : parts.joined(separator: " · "),
                 status: provider == .deepseek ? nil : QuotaConnectionPresentation(provider: provider,
                     snapshot: snapshots[provider], error: errorText[provider], refreshing: refreshing.contains(provider)), history: history[provider], groupWeeks: groupWeeks[provider])
         }

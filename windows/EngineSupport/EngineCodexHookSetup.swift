@@ -3,7 +3,7 @@ import PacerCore
 
 /// Codex task tracking as Settings and the collapsed bar show it (`CodexHookStatus`).
 struct EngineCodexHooks: Codable, Equatable, Sendable {
-    /// `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `notRunning`, `needsCodexUpdate` or `installFailed`.
+    /// `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `needsCodexUpdate` or `installFailed`.
     let state: String
     /// For `needsApproval`: how many installed hooks still need approval.
     var pending: Int?
@@ -19,10 +19,10 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
     init(_ status: CodexHookStatus, updateAvailable: Bool, opensSettings: Bool, hookCount: Int? = nil) {
         switch status {
         case .off: self.init(state: "off")
+        case .checking: self.init(state: "settingUp")
         case .notInstalled: self.init(state: "notInstalled")
         case .needsApproval(let count): self.init(state: "needsApproval", pending: count)
         case .running: self.init(state: "running")
-        case .notRunning: self.init(state: "notRunning")
         case .needsCodexUpdate: self.init(state: "needsCodexUpdate")
         case .installFailed: self.init(state: "installFailed")
         }
@@ -34,13 +34,10 @@ struct EngineCodexHooks: Codable, Equatable, Sendable {
     }
 }
 
-/// Installs, refreshes or removes Pacer's Codex hooks for one Codex home:
-/// PacerInstallerHooks prepares the bundled Python, the wrapped program and the
-/// fixed launcher; `CodexHookSetup` installs the plugin through Codex itself.
 struct EngineCodexHookServices: Sendable {
-    var apply: @Sendable (_ home: URL, _ executable: String, _ enabled: Bool, _ update: Bool) async -> CodexHookSetupResult
-    /// The trust state alone, while the user approves Pacer's hooks in Codex.
-    var trust: @Sendable (_ home: URL, _ executable: String) async -> [CodexHookTrust]?
+    let platform: any CodexHookPlatform
+    var makeCoordinator: @Sendable (any CodexHookPlatform) -> CodexHookCoordinator = { CodexHookCoordinator(platform: $0) }
+    var watchSleep: CodexHookCoordinator.Sleeper = { try await Task.sleep(for: .seconds($0)) }
     /// Marks the one notice asking to allow Pacer's hooks in Codex as sent; nil sends none.
     /// The Mac keeps the same fact in its `codexHooksApprovalNotified` preference.
     var noticeMarker: URL? = nil
@@ -50,35 +47,16 @@ struct EngineCodexHookServices: Sendable {
     /// Status row says Not Found with Rescan otherwise.
     var findsExecutable: @Sendable (_ executable: String) -> Bool = { _ in true }
 
-    static func live(runtimeRoot: URL) -> Self {
-        Self(apply: { home, executable, enabled, update in
-            let unknown = CodexHookSetupResult(supportsHooks: nil, installed: nil, trust: nil)
-            if enabled {
-                guard let data = await EngineInstallerHooks.run(["--prepare-codex-hook", runtimeRoot.path, home.path], runtimeRoot: runtimeRoot),
-                      let reply = try? JSONDecoder().decode([String: String].self, from: data), let path = reply["launcher"],
-                      WindowsCodexHookLauncher.samePath(path, WindowsCodexHookLauncher.launcher(home: home)) else { return unknown }
-            }
-            guard let cli = CodexClient.findExecutable(customPath: executable) else { return unknown }
-            let client = CodexClient(executable: cli, home: home, timeout: 10)
-            let result = await CodexHookSetup.apply(home: home, enabled: enabled, update: update, launcher: WindowsCodexHookLauncher(),
-                                                    storage: WindowsLocalProfileStorage(), client: client)
-            await client.shutdown()
-            return result
-        }, trust: { home, executable in
-            guard let cli = CodexClient.findExecutable(customPath: executable) else { return nil }
-            let client = CodexClient(executable: cli, home: home, timeout: 10)
-            let trust = await CodexHookSetup.trust(client: client)
-            await client.shutdown()
-            return trust
-        }, noticeMarker: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    static func live(platform: any CodexHookPlatform) -> Self {
+        Self(platform: platform, noticeMarker: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexPacer/Notifications/codex-hooks-approval-v1"),
         opensSettings: { !WindowsCodexExecutableDiscovery.packageLocations().isEmpty },
-        findsExecutable: { CodexClient.findExecutable(customPath: $0) != nil })
+        findsExecutable: { WindowsCodexExecutableDiscovery.hookExecutable(customPath: $0) != nil })
     }
 }
 
 /// Runs PacerInstallerHooks next to the engine, which owns the bundled Python
-/// runtime and the Windows hook bootstrap the engine cannot load itself.
+/// runtime and writes the Windows hook bootstrap during installation or repair.
 enum EngineInstallerHooks {
     /// Refuses a runtime root inside the installation, which an update replaces.
     static func run(_ arguments: [String], runtimeRoot: URL, timeout: Double = 8) async -> Data? {

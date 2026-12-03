@@ -25,6 +25,7 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 
 - Never save live protocol bodies: they carry task display metadata. Diagnostics and acceptance records exclude credentials, account identity and private task content.
 - The optional `hello.harnessModules` lists extra module IDs supported by the engine. A host that understands them sets `supportsHarnessModules` on `initialize`. Without that exchange, both sides keep the original three modules on protocol 1.
+- At startup, on wake and once a minute, Windows compares the local hook installation with its last verified fingerprint. A match reports `running` without starting Codex or the installer helper. A transient error keeps the last confirmed state for that target. With no confirmed state, the engine sends `settingUp`. While approval is pending, the engine checks the trust file every two seconds and asks the coordinator to verify a change. Spool and rollout events update tasks independently of hook status. Each failed or inconclusive attempt adds one line to `Diagnostics\codex-hook-failures.jsonl` beside the host's `CrashLogs` folder, capped at 64 KB. A line holds only the time, stage, category, JSON-RPC code, attempt and elapsed milliseconds.
 - `codexHooks.updateAvailable` is true only while a seven-hook installation is running and the installed Codex supports both compaction events. Codex trusts the whole hook file, so ordinary setup and `retryCodexHooks` preserve those seven hooks. Send `updateCodexHooks` with no parameters to install all nine. The engine rejects the command when the update is unavailable. After the update, `codexHooks.pending` counts every installed hook awaiting approval. See [Codex hooks](development.md#codex-hooks) for capability detection and first setup.
 - While configuration suspends task projection, the engine holds at most four DeepSeek browser requests. Cancellation, a new binding, sleep and shutdown clear them.
 
@@ -101,6 +102,7 @@ Helper commands run through swift-subprocess 1.0.2; launching a task's host appl
 - Short commands (WSL list and probes, SSH probes, Codex progress setup, Claude hook setup) use `WindowsSubprocess.capture`. It bounds stdout and gives the child two `NUL` descriptors that the engine opens once.
 - Do not pass `.none` input or `.discarded` output on Windows. swift-subprocess then opens `NUL` through the C runtime on every run and never releases the descriptor; the 30-second WSL discovery once exhausted the runtime's 8,192 descriptors in about 15 hours and stopped the engine. `WindowsSubprocessTests` checks that captures keep no descriptors.
 - Long-running helpers (Codex app-server, SSH and WSL helpers) stream `.sequence` output through `WindowsCodexProcess`.
+- Codex hook setup and trust checks, progress reporter registration, and Dot plugin setup allow 30 seconds for each app-server reply. The first request can include a cold start or a network call.
 
 ### WSL discovery
 
@@ -177,7 +179,9 @@ The package ships the official CPython embeddable runtime for its architecture, 
 - For Codex, the folder name also carries the first 12 hex digits of the reporter's SHA-256. Store Codex can prefer a private AppData copy at the previous path, so a reporter change needs a new path.
 - WorkBuddy trusts a command by its path and arguments, so its reporter lives in the Python-only folder and is replaced in place. Python reads the script and closes it before it runs, so a running reporter doesn't block the replacement. A Pacer update then keeps WorkBuddy's trust; only a new Python pin changes the command.
 
-**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled. Locks are a Windows mutex with a 30-second wait: Codex's and WorkBuddy's reporters prepare the runtime together on the first start after an update, and a setup that still fails is retried every ten minutes.
+**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled.
+
+Codex and WorkBuddy can prepare the runtime at the same time after an update. The Windows mutex has a 30-second timeout. The engine gives the helper eight seconds to prepare a reporter. Every ten minutes the engine retries Codex and local harness progress setups that still have a `failed` status.
 
 **Hook command.** Claude Code runs hooks through Git Bash, or PowerShell when Git Bash is missing, so the command is chosen in this order:
 

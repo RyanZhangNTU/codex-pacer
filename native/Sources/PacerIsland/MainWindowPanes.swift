@@ -399,12 +399,16 @@ struct ProviderQuotaRow: View {
     }
 
     private var summary: String {
-        let parts = [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period -> String? in
+        var parts = [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period -> String? in
             let reading = model.dashboardQuota(provider: provider, period: period).at(model.now)
             guard reading.fraction != nil else { return nil }
             return L10n.text(period == .fiveHour ? "main.quota.left_5h" : "main.quota.left_7d", reading.valueText)
         }
-        return parts.isEmpty ? model.providerFreshnessText(provider) : parts.joined(separator: " · ")
+        if parts.isEmpty { return model.providerFreshnessText(provider) }
+        if provider == .codex {
+            parts.append(QuotaDashboardPresentation.freshness(snapshot: model.providerQuota(provider), window: nil, now: model.now))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

@@ -21,7 +21,6 @@ final class ModuleStatusTests: XCTestCase {
         XCTAssertEqual(running.text, L10n.text("monitoring.on") + " · " + L10n.text("connections.sessions", 2))
         XCTAssertEqual(ModuleMonitoring.codex(executableFound: true, hooks: .running, sessions: 0, opensCodex: true).text, L10n.text("monitoring.on"),
                        "No sessions, no count")
-        XCTAssertEqual(ModuleMonitoring.codex(executableFound: true, hooks: .notRunning, sessions: 0, opensCodex: true).action, .retry)
         XCTAssertEqual(ModuleMonitoring.codex(executableFound: true, hooks: .needsCodexUpdate, sessions: 0, opensCodex: true).state, .needsUpdate)
         XCTAssertEqual(ModuleMonitoring.codex(executableFound: true, hooks: .installFailed, sessions: 0, opensCodex: true), .init(.failed, action: .retry))
     }

@@ -170,6 +170,7 @@
 "cli.missing_node" = "未找到 Node.js。请选择 Codex.app 内置 CLI，或修复 Node.js 安装后重试。";
 "cli.missing_result" = "响应缺少有效的 result 对象。";
 "cli.missing_short" = "未找到 Codex CLI。";
+"cli.network_recovery" = "请检查网络连接或代理设置，然后重试。";
 "cli.no_detail" = "服务未提供进一步说明。";
 "cli.no_openai_auth" = "无需 OpenAI 登录的服务";
 "cli.no_stderr" = "CLI 关闭了连接，未提供错误输出。";
@@ -1631,7 +1632,6 @@
 "codex.hooks.setting_up" = "正在设置 Codex 任务跟踪…";
 "codex.hooks.needs_approval" = "请在 Codex 中允许 Codex Pacer 的 hook，才能跟踪任务。";
 "codex.hooks.running" = "Codex 任务跟踪已开启。";
-"codex.hooks.not_running" = "Pacer 的 hook 没有上报 Codex 最近的任务。请在 Codex 的“设置 → 钩子”中检查。";
 "codex.hooks.needs_update" = "请更新 Codex，才能跟踪任务。";
 "codex.hooks.failed" = "未能设置 Codex 任务跟踪。";
 "codex.hooks.info" = "Codex 会在运行 hook 前请你审核。点“打开 Codex”，在“设置 → 钩子”里信任 Codex Pacer；也可以在对话输入框旁点“审查钩子”。只需一次，之后 Pacer 更新不用再允许。";
@@ -1667,7 +1667,6 @@
 "monitoring.waiting" = "还没有数据";
 "monitoring.needs_approval" = "等你在 Codex 里允许";
 "monitoring.needs_update" = "需要更新 Codex";
-"monitoring.silent" = "没收到最近的任务";
 "monitoring.failed" = "设置失败";
 "monitoring.not_found" = "未找到";
 "monitoring.unreadable" = "无法读取";

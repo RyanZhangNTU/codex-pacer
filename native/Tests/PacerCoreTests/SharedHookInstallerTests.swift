@@ -73,19 +73,6 @@ final class SharedHookInstallerTests: XCTestCase {
         XCTAssertEqual(try write(true).set, .legacy, "Repair keeps a damaged installation on the smaller set")
     }
 
-    func testCodexOffersTheUpdateOnlyForHealthySupportedLegacyTracking() {
-        for installed in [false, true] {
-            for supports in [false, true] {
-                for set in [CodexHookSet.legacy, .full] {
-                    let result = CodexHookSetupResult(supportsHooks: true, installed: installed, trust: nil, hookSet: set, supportsCompaction: supports)
-                    for status in [CodexHookStatus.running, .notRunning, .needsApproval(count: 7), .notInstalled, .installFailed, .needsCodexUpdate, .off] {
-                        XCTAssertEqual(result.updateAvailable(status: status), installed && supports && set == .legacy && status == .running)
-                    }
-                }
-            }
-        }
-    }
-
     func testClaudeInstallsBothCompactionHooks() throws {
         let (home, storage, installer) = fixture()
         _ = try installer.install(home: home)

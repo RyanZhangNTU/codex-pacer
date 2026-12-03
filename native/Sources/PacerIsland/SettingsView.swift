@@ -65,7 +65,7 @@ struct SettingsView: View {
     @FocusState private var focusedText: TextSetting?
     @State private var applyTask: Task<Void, Never>?
     @State private var automaticUpdateChecks = true
-    @State private var cliReport: CodexExecutableResolver.Report?
+    @State private var cliReport: (selected: CodexExecutableResolver.Candidate?, discovery: CodexExecutableResolver.Report)?
     @State private var cliScanRevision = 0
     /// Custom locations stay folded away unless one is already set.
     @State private var expandedLocations: Set<AgentProvider> = {
@@ -124,7 +124,7 @@ struct SettingsView: View {
             cliReport = nil
             let path = executable
             let report = await Task.detached(priority: .utility) {
-                CodexExecutableResolver.discover(customPath: path)
+                MacCodexHookSetup.discover(customExecutable: path, includingAlternatives: true)
             }.value
             guard !Task.isCancelled else { return }
             cliReport = report
@@ -232,7 +232,7 @@ struct SettingsView: View {
 
     /// Codex: its CLI first, then the hooks it runs.
     private var codexMonitoring: ModuleMonitoring {
-        .codex(executableFound: cliReport.map { $0.selected != nil }, executableIssue: cliReport?.issue, hooks: model.codexHookStatus,
+        .codex(executableFound: cliReport.map { $0.selected != nil }, executableIssue: cliReport?.discovery.issue, hooks: model.codexHookStatus,
                sessions: model.localRunningSessions(.codex), opensCodex: model.canOpenCodexSettings)
     }
 
@@ -434,7 +434,7 @@ struct SettingsView: View {
                 if provider == .codex {
                     ModuleMonitoringRow(monitoring: codexMonitoring, info: L10n.text("codex.hooks.info"), help: cliReport?.selected?.url.path,
                         openCodex: { model.openCodexHooksGuide(screen: NSApp.keyWindow?.screen) },
-                        retry: { model.syncCodexHooks(force: true) }, rescan: { cliScanRevision += 1 })
+                        retry: { model.syncCodexHooks(.retry) }, rescan: { cliScanRevision += 1 })
                     if let hint = CodexCompactionHint(model: model, pane: pane) { hint }
                     codexAccountRow
                 } else {
@@ -545,7 +545,7 @@ struct SettingsView: View {
     @ViewBuilder private var codexLocations: some View {
         CardPathField(title: L10n.text("settings.cli_path"), text: $executable, prompt: L10n.text("settings.auto_discovery"),
             issue: textIssues[.cli], focus: $focusedText, field: .cli, commit: { commit(.cli) }, choose: { choose(directory: false) },
-            extra: cliReport.flatMap { report in
+            extra: cliReport.map(\.discovery).flatMap { report in
                 report.candidates.count > 1 ? AnyView(Menu(L10n.text("settings.other_locations")) {
                     ForEach(report.candidates) { candidate in
                         Button(L10n.text("settings.cli_candidate", candidate.source, candidate.url.path)) {

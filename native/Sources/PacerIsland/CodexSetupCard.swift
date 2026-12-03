@@ -17,9 +17,9 @@ struct CodexSetupSteps: Equatable {
         switch status {
         case .needsCodexUpdate: (update, allow) = (.needed, .waiting)
         case .needsApproval: (update, allow) = (.ready, opensSettings ? .open : .manual)
-        case .running, .notRunning: (update, allow) = (.ready, .done)
+        case .running: (update, allow) = (.ready, .done)
         case .installFailed: (update, allow) = (.ready, .failed)
-        case .off, .notInstalled: (update, allow) = (.checking, .waiting)
+        default: (update, allow) = (.checking, .waiting)
         }
     }
 }
@@ -88,7 +88,7 @@ struct CodexSetupCard: View {
                 Button(L10n.text("codex.hooks.open")) { model.openCodexHooksGuide(screen: NSApp.keyWindow?.screen) }
                     .buttonStyle(MainButtonStyle(prominent: true, height: welcome ? 26 : 28)).fixedSize()
             case .failed:
-                Button(L10n.text("connections.retry")) { model.syncCodexHooks(force: true) }
+                Button(L10n.text("connections.retry")) { model.syncCodexHooks(.retry) }
                     .buttonStyle(MainButtonStyle(height: welcome ? 26 : 28)).fixedSize()
             case .waiting, .manual, .done:
                 EmptyView()

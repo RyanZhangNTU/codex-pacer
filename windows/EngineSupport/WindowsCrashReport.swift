@@ -64,6 +64,12 @@ enum WindowsCrashReport {
         UnsafeMutablePointer<UInt8>(bitPattern: address)?.pointee = 1
     }
 
+    /// The folder that holds the host's diagnostics, beside the crash reports; nil without a host.
+    static func diagnosticsDirectory(_ arguments: [String] = CommandLine.arguments) -> URL? {
+        guard let path = value(directoryFlag, in: arguments), path.utf16.count < 1000, WindowsCodexExecutableDiscovery.absolute(path) else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true).deletingLastPathComponent().appendingPathComponent("Diagnostics", isDirectory: true)
+    }
+
     private static func value(_ flag: String, in arguments: [String]) -> String? {
         guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
         return arguments[index + 1]

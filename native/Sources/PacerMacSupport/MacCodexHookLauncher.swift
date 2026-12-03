@@ -5,13 +5,17 @@ import PacerCore
 /// The Mac's fixed hook entry point, `<home>/pacer/bin/codex-hook`.
 public struct MacCodexHookLauncher: CodexHookLauncher {
     private let storage = MacClaudeHookStorage()
-    public init() {}
+    private let willPrepare: @Sendable (URL) -> Void
+    public init(willPrepare: @escaping @Sendable (URL) -> Void = { _ in }) {
+        self.willPrepare = willPrepare
+    }
 
     public func command(home: URL) -> String? { CodexHookProgram.posixCommand(home: home) }
     public func commandWindows(home: URL) -> String? { nil }
 
     public func prepare(home: URL) throws {
         guard let source = CodexHookProgram.source else { throw CocoaError(.fileReadNoSuchFile) }
+        willPrepare(home)
         let pacer = home.appendingPathComponent("pacer", isDirectory: true)
         let directories = [pacer, pacer.appendingPathComponent("bin", isDirectory: true), CodexHookSpool.folder(home: home)]
         for directory in directories {
@@ -34,38 +38,24 @@ public struct MacCodexHookLauncher: CodexHookLauncher {
 
     private func write(_ bytes: Data, to path: URL, permissions: UInt16) throws {
         try storage.validate(path)
-        if (try? storage.read(path)) != bytes { try storage.replace(path, with: bytes, permissions: permissions) }
+        var info = stat()
+        if lstat(path.path, &info) == 0, info.st_mode & 0o777 == permissions, (try? storage.read(path)) == bytes { return }
+        try storage.replace(path, with: bytes, permissions: permissions)
     }
 }
 
-/// Pacer's Codex hooks on this Mac.
+/// The CLI that runs Desktop's turns takes priority over a standalone CLI.
 public enum MacCodexHookSetup {
-    /// Installs or removes the hooks with the CLI that Codex Desktop bundles, so the
-    /// plugin is registered by the same engine that runs Desktop's turns; a separately
-    /// installed CLI is the fallback.
-    public static func apply(home: URL, customExecutable: String, enabled: Bool, update: Bool = false) async -> CodexHookSetupResult {
-        guard let client = client(home: home, customExecutable: customExecutable) else {
-            return .init(supportsHooks: nil, installed: nil, trust: nil)
+    public static func discover(customExecutable: String, includingAlternatives: Bool = false)
+        -> (selected: CodexExecutableResolver.Candidate?, discovery: CodexExecutableResolver.Report) {
+        let running = MacDurableExecutor.findRunning().flatMap { MacDurableExecutor.verifiedCLI(in: $0.application) }
+        if let bundled = running ?? CodexApplicationResolver.find().flatMap(MacDurableExecutor.verifiedCLI(in:)) {
+            let report = CodexExecutableResolver.discover(customPath: bundled.path)
+            if let selected = report.selected {
+                return (selected, includingAlternatives ? CodexExecutableResolver.discover(customPath: customExecutable) : report)
+            }
         }
-        let result = await CodexHookSetup.apply(home: home, enabled: enabled, update: update, launcher: MacCodexHookLauncher(),
-                                                storage: MacClaudeHookStorage(), client: client)
-        await client.shutdown()
-        return result
-    }
-
-    /// The hooks' trust alone, while the user allows them in Codex.
-    public static func trust(home: URL, customExecutable: String) async -> [CodexHookTrust]? {
-        guard let client = client(home: home, customExecutable: customExecutable) else { return nil }
-        let trust = await CodexHookSetup.trust(client: client)
-        await client.shutdown()
-        return trust
-    }
-
-    private static func client(home: URL, customExecutable: String) -> CodexClient? {
-        let application = MacDurableExecutor.findRunning()?.application ?? CodexApplicationResolver.find()
-        guard let cli = application.flatMap(MacDurableExecutor.verifiedCLI(in:)) ?? CodexClient.findExecutable(customPath: customExecutable) else {
-            return nil
-        }
-        return CodexClient(executable: cli, home: home, timeout: 8)
+        let report = CodexExecutableResolver.discover(customPath: customExecutable)
+        return (report.selected, report)
     }
 }

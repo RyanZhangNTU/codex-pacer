@@ -13,9 +13,9 @@ int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_
     HANDLE file = CreateFileW((LPCWSTR)path, FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, flags, NULL);
     if (file == INVALID_HANDLE_VALUE) return 0;
-    FILE_ID_INFO identity;
-    FILE_STANDARD_INFO standard;
-    FILE_BASIC_INFO basic;
+    FILE_ID_INFO identity = {0};
+    FILE_STANDARD_INFO standard = {0};
+    FILE_BASIC_INFO basic = {0};
     int valid = GetFileType(file) == FILE_TYPE_DISK &&
         GetFileInformationByHandleEx(file, FileIdInfo, &identity, sizeof(identity)) &&
         GetFileInformationByHandleEx(file, FileStandardInfo, &standard, sizeof(standard)) &&
@@ -26,6 +26,7 @@ int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_
         memcpy(&metadata->file_low, identity.FileId.Identifier, 8);
         memcpy(&metadata->file_high, identity.FileId.Identifier + 8, 8);
         metadata->size = (uint64_t)standard.EndOfFile.QuadPart;
+        metadata->changed = basic.ChangeTime.QuadPart;
         metadata->modified = (uint64_t)basic.LastWriteTime.QuadPart;
         metadata->created = (uint64_t)basic.CreationTime.QuadPart;
         int link = !follow_links && (basic.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
