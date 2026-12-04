@@ -10,7 +10,7 @@ public enum WhatsNew {
         /// A switch for the setting the item introduces, or a link to the page that holds it.
         public enum Control: Equatable, Sendable {
             case openAtLogin, showEmbeddedSessions, showAppButtons
-            case openExpandedPanel, openCollapsedBar, openAppearance, openModules, openCollaboration
+            case openExpandedPanel, openCollapsedBar, openAppearance, openModules, openCollaboration, openCollapseExpand
             /// The update note shows the item's detail and two steps that follow the
             /// hooks' live status: update Codex, then allow Pacer's hooks in Codex.
             /// Help & Updates lists it as an ordinary item.
@@ -36,6 +36,13 @@ public enum WhatsNew {
     /// Newest first. Add a version's highlights while preparing its release;
     /// both Localizable.strings catalogs need every key.
     public static let releases = [
+        Release(version: "4.10.0", items: [
+            Item(symbol: "rectangle.topthird.inset.filled", titleKey: "whats_new.hide_island", detailKey: "whats_new.hide_island_detail",
+                 control: .openCollapseExpand),
+            Item(symbol: "bell.badge", titleKey: "whats_new.task_alerts", detailKey: "whats_new.task_alerts_detail", control: .openCollapseExpand),
+            Item(symbol: "person.2", titleKey: "whats_new.subagent_progress", detailKey: "whats_new.subagent_progress_detail"),
+            Item(symbol: "gearshape", titleKey: "whats_new.settings_pages", detailKey: "whats_new.settings_pages_detail")
+        ]),
         Release(version: "4.9.0", items: [
             Item(symbol: "circle.bottomhalf.filled", titleKey: "whats_new.context_usage", detailKey: "whats_new.context_usage_detail",
                  control: .openExpandedPanel)

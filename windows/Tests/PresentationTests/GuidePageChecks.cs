@@ -359,6 +359,31 @@ internal static class GuidePageChecks
             Capture(contextWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.9-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { contextWindow.Close(); }
+        // 4.10: hiding the island and pop-up alerts link to Collapse & Expand; subagent progress and the rearranged Settings need no link.
+        var quiet = await Query("4.9.0", current: "4.10.0"); var quietBody = Body(quiet);
+        var quietWindow = new GuideWindow(ui, quietBody, quiet, dark) { ShowActivated = false, IsHitTestVisible = false };
+        try
+        {
+            quietWindow.Show(); await Pump();
+            var highlights = quiet.Releases.FirstOrDefault()?.Items ?? [];
+            var titles = new[] { "whats_new.hide_island", "whats_new.task_alerts", "whats_new.subagent_progress", "whats_new.settings_pages" };
+            Check(quiet.Releases is [{ Version: "4.10.0" }] && highlights.Select(item => item.Title).SequenceEqual(titles.Select(ui.Text))
+                && highlights.Select(item => item.Control).SequenceEqual(["openCollapseExpand", "openCollapseExpand", null, null])
+                && titles.All(key => SelfAndDescendants(quietBody).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key))),
+                "The 4.10 note shows its four localized highlights: " + string.Join(",", quiet.Releases.Select(release => release.Version)));
+            var drawn = SelfAndDescendants(quietBody).OfType<IconGlyph>().Where(glyph => glyph.IsVisible && glyph.ActualWidth > 0).Select(glyph => glyph.Symbol).ToArray();
+            Check(highlights.Select(item => item.Symbol).SequenceEqual(["rectangle.topthird.inset.filled", "bell.badge", "person.2", "gearshape"])
+                && highlights.All(item => IconGlyph.Has(item.Symbol) && drawn.Contains(item.Symbol)), "Each 4.10 highlight draws its own icon");
+            var paneLinks = SelfAndDescendants(quietBody).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button) == "guide.control.openCollapseExpand").ToArray();
+            int before = settingsActions.Count;
+            foreach (var link in paneLinks) { Invoke(link); await Pump(); }
+            Check(paneLinks.Length == 2 && settingsActions.Skip(before).SequenceEqual(["collapseExpand", "collapseExpand"]),
+                "Hiding the island and pop-up alerts open Collapse & Expand");
+            Check(SelfAndDescendants(quietBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
+                "Only those two highlights carry a link");
+            Capture(quietWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.10-" + language + (dark ? "-dark" : "-light") + ".png"));
+        }
+        finally { quietWindow.Close(); }
         string? copied = null;
         using var appearance = new AppearanceFixture();
         var settings = new SettingsWindow(ui, session, startup, true, dark, engine, notifications: notifications, guideLinkLauncher: uri => { links.Add(uri); return true; }, guideCopyLink: value => copied = value, appearanceSource: appearance) { ShowActivated = false, IsHitTestVisible = false };

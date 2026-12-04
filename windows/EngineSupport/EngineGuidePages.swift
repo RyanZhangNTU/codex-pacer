@@ -104,6 +104,7 @@ enum EngineGuidePages {
                     case .openAppearance: control = "openAppearance"
                     case .openModules: control = "openModules"
                     case .openCollaboration: control = "openCollaboration"
+                    case .openCollapseExpand: control = "openCollapseExpand"
                     case .codexHooksSetup: control = "codexHooksSetup"
                     case nil: control = nil
                     }
