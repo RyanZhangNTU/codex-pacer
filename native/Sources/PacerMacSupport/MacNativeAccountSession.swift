@@ -6,16 +6,25 @@ public struct MacAccountCredential: Codable, Sendable {
     public var alertBound: String?
     public var selectedAccount: String?
     public var cookies: [MacAccountCookie]
+    public let userAgent: String?
     var rotated = false
     var browserOnly = false
     var browserUntil: Date?
 
     public init(token: String? = nil, alertBound: String? = nil, selectedAccount: String? = nil,
-                cookies: [MacAccountCookie] = []) {
+                cookies: [MacAccountCookie] = [], userAgent: String? = nil) {
         self.token = token
         self.alertBound = alertBound
         self.selectedAccount = selectedAccount
         self.cookies = cookies
+        self.userAgent = Self.validatedUserAgent(userAgent)
+    }
+
+    static func validatedUserAgent(_ value: String?) -> String? {
+        guard let value, (1...512).contains(value.utf8.count),
+              value.utf8.allSatisfy({ (0x20...0x7E).contains($0) }),
+              !value.hasPrefix(" "), !value.hasSuffix(" ") else { return nil }
+        return value
     }
 }
 
@@ -72,7 +81,8 @@ public final class MacNativeAccountSession<Value: Sendable> {
                             transport: @escaping ClaudeWebQuotaClient.Transport = MacNativeAccountHTTP.transport,
                             now: @escaping () -> Date = { Date() }) where Value == HarnessAccountCredits {
         self.init(store: store, transport: transport, now: now, sendsCookies: true, makeRead: { credential, date in
-            NativeAccountRead(workBuddyChina: china, selectedAccount: credential.selectedAccount, now: date)
+            NativeAccountRead(workBuddyChina: china, selectedAccount: credential.selectedAccount,
+                              userAgent: credential.userAgent, now: date)
         }, project: { step, date in
             guard let credits = step.credits, credits.reading(at: date) != nil else { return .invalid }
             return .ready(credits)

@@ -101,7 +101,12 @@ final class MacAccountCookieJar {
     }
 
     func receive(_ response: HTTPURLResponse, for request: URLRequest, at now: Date) -> Bool {
-        guard let url = request.url, url.host == origin.host, url.scheme == origin.scheme, url.port == origin.port,
+        // Login redirects and rejections can replace or expire the browser's session cookies.
+        guard response.statusCode == 200,
+              response.mimeType?.lowercased().contains("application/json") == true,
+              response.value(forHTTPHeaderField: "x-amzn-waf-action") == nil,
+              response.value(forHTTPHeaderField: "cf-mitigated")?.lowercased() != "challenge",
+              let url = request.url, url.host == origin.host, url.scheme == origin.scheme, url.port == origin.port,
               let header = response.value(forHTTPHeaderField: "Set-Cookie") else { return false }
         let rotations = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": header], for: url)
             .map(MacAccountCookie.init).filter { $0.belongs(to: origin) }
