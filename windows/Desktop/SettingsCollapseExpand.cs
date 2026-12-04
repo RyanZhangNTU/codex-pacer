@@ -11,13 +11,20 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     private CollapseExpandControls? collapseControls;
+    private CollapseExpandPreview? collapsePreview;
     private ComboBox? retention;
 
-    private void ClearCollapseExpand() { collapseControls = null; retention = null; }
+    private void ClearCollapseExpand()
+    {
+        collapsePreview?.Dispose(); collapsePreview = null; collapseControls = null; retention = null;
+    }
+    private void UpdateCollapseExpandMotion() =>
+        collapsePreview?.SetMotion(IsVisible && WindowState != WindowState.Minimized, appearance.Current.Animations);
 
     private void BuildCollapseExpand()
     {
         SetSubtitle("collapse_expand.subtitle");
+        collapsePreview = new() { Margin = new Thickness(0, 0, 0, 22) }; form.Children.Add(collapsePreview);
         collapseControls = new(ui, "settings.collapseExpand", editors, () => !synchronizing && !busy, edit => Change(edit));
         var picker = new ComboBox { SelectedValuePath = "Tag" };
         retention = picker; Identify(picker, "settings.collapseExpand.retention", ui.Text("reminders.retention")); editors.Add(picker);
@@ -30,11 +37,34 @@ internal sealed partial class SettingsWindow
         };
         var card = Card([.. collapseControls.Rows, InfoRow(ui.Text("reminders.retention"), picker)]);
         Identify(card, "settings.collapseExpand.card", PaneTitle("collapseExpand")); form.Children.Add(card);
+        RefreshCollapseExpand(); UpdateCollapseExpandMotion();
+        _ = LoadCollapseExpandAlert(guideRevision);
     }
 
+    private async Task LoadCollapseExpandAlert(int revision)
+    {
+        bool Current() => !sourceClosed && revision == guideRevision && activePane == "collapseExpand";
+        GuideCatalog catalog;
+        try
+        {
+            var timeout = TimeSpan.FromSeconds(20);
+            await sourceReady.WaitAsync(timeout);
+            if (!Current() || (engine ?? ShellProjection.Client) is not { } client) return;
+            var request = new GuideRequest(Version, session.Current.WhatsNewVersion, session.Current.WelcomeGuideVersion,
+                ui.Language, demo, true, false, false, CollapseExpand: true);
+            catalog = await client.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide = request } }, timeout);
+        }
+        catch (Exception error) when (error is EngineCommandException or IOException or InvalidDataException or OperationCanceledException or TimeoutException or ObjectDisposedException)
+        { return; }
+        if (Current() && catalog is { CollapseExpandAlert: { } alert, AlertPalette: { } palette }) collapsePreview?.SetSample(alert, palette);
+    }
     private void RefreshCollapseExpand()
     {
-        collapseControls?.Refresh(session.Current);
+        if (collapseControls != null)
+        {
+            bool canHide = collapseControls.Refresh(session.Current);
+            collapsePreview?.Refresh(session.Current, canHide);
+        }
         if (retention != null) retention.SelectedValue = session.Current.RetentionMinutes;
     }
 }
@@ -74,7 +104,7 @@ internal sealed class CollapseExpandControls
             SettingsWindow.InfoRow(ui, ui.Text("show_expand.popups"), popups, ui.Text("show_expand.popups_info"), id: popupId)];
     }
 
-    internal void Refresh(DesktopPreferences p)
+    internal bool Refresh(DesktopPreferences p)
     {
         var dock = p.IslandPlacement?.Edge ?? IslandLayout.LegacyDock(p.PositionIndex);
         bool canHide = geometry.CanHide(p.DisplayMode == "notch" ? null : dock);
@@ -83,5 +113,6 @@ internal sealed class CollapseExpandControls
         foreach (var (mode, choice) in hideModes) choice.IsChecked = mode == p.IslandHideMode;
         foreach (var (mode, choice) in expandModes) choice.IsChecked = mode == p.IslandExpandMode;
         popups.IsChecked = p.IslandAlertPopups;
+        return canHide;
     }
 }

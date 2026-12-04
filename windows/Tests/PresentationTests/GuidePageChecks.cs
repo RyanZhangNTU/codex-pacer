@@ -361,11 +361,13 @@ internal static class GuidePageChecks
         finally { contextWindow.Close(); }
         string? copied = null;
         using var appearance = new AppearanceFixture();
-        var settings = new SettingsWindow(ui, session, startup, true, dark, engine, notifications: notifications, guideLinkLauncher: uri => { links.Add(uri); return true; }, guideCopyLink: value => copied = value, appearanceSource: appearance) { ShowActivated = false, IsHitTestVisible = false };
+        var sourceReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settings = new SettingsWindow(ui, session, startup, true, dark, engine, sourceReady.Task, notifications: notifications, guideLinkLauncher: uri => { links.Add(uri); return true; }, guideCopyLink: value => copied = value, appearanceSource: appearance) { ShowActivated = false, IsHitTestVisible = false };
         settings.WelcomeRequested += () => welcomeActions++;
         try
         {
             settings.Show(); await Pump();
+            await CheckCollapseExpand(settings, session, ui, appearance, sourceReady, output, dark);
             // Help & Updates is a remembered page; its tabs, links and Support write nothing more.
             Select(Find<RadioButton>(settings, "settings.pane.about")); await Until(() => session.Current.LastSettingsPane == "about" && Has(settings, "settings.about.help"));
             await session.WaitForChangesAsync(); int beforeReadOnly = saved; string beforeBytes = JsonSerializer.Serialize(session.Current);
@@ -458,10 +460,86 @@ internal static class GuidePageChecks
                 Check(FocusManager.GetFocusedElement(settings) == popups, "The pop-ups switch must have logical focus before Escape");
                 escapeTarget = popups;
             }
-            Escape(escapeTarget); Check(!settings.IsVisible, "Escape closes the auxiliary settings pages");
+            var closingPreview = Descendants(settings).OfType<CollapseExpandPreview>().Single();
+            appearance.Set(appearance.Current with { Animations = true }); await Until(() => closingPreview.Running);
+            Escape(escapeTarget); Check(!settings.IsVisible && !closingPreview.Running, "Escape closes Settings and stops the preview");
         }
-        finally { settings.AllowClose = true; settings.Close(); }
+        finally { sourceReady.TrySetResult(); settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");
+    }
+    private static async Task CheckCollapseExpand(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
+        TaskCompletionSource sourceReady, string output, bool dark)
+    {
+        await window.NavigateAsync("collapseExpand"); await Pump();
+        var preview = Descendants(window).OfType<CollapseExpandPreview>().Single();
+        var card = Find<Border>(window, "settings.collapseExpand.card");
+        var subtitle = Find<TextBlock>(window, "settings.subtitle");
+        var scroller = Find<ScrollViewer>(window, "settings.content");
+        var corner = preview.TranslatePoint(new Point(), window);
+        var cardCorner = card.TranslatePoint(new Point(), window);
+        Check(subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), window).Y <= corner.Y
+            && Math.Abs(cardCorner.Y - corner.Y - preview.ActualHeight - 22) < .5, "The preview sits below the subtitle and 22 points above the card");
+        Check(Math.Abs(cardCorner.X - corner.X) < .5 && Math.Abs(card.ActualWidth - preview.ActualWidth) < .5
+            && Math.Abs(preview.ActualHeight - preview.ActualWidth * 190 / 640) < .5, "The preview scales uniformly across the card width");
+        Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < .5
+            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < .5 && scroller.ScrollableHeight <= .5,
+            "Collapse & Expand fits the default window");
+
+        await Until(() => preview.Running);
+        appearance.Set(appearance.Current with { Animations = false }); await Pump();
+        await session.ChangeAsync(p => p with { DisplayMode = "notch", IslandHideMode = "idle", IslandAlertPopups = true,
+            IslandAppearance = dark ? "liquidGlass" : "liquidGlassLight" });
+        var island = Descendants(preview).OfType<Grid>().Single(grid => grid.Name == "PreviewIsland");
+        MotionBounds Drawn() => new(Canvas.GetLeft(island), Canvas.GetTop(island), island.ActualWidth, island.ActualHeight);
+        var bar = new MotionBounds(170, 0, 300, 32);
+        string directory = Path.Combine(AppContext.BaseDirectory, "Engine");
+        var line = new NativeLayout(directory).HiddenFrame(bar, edge: null, feedback: false)!.Value;
+        window.UpdateLayout();
+        Check(!preview.Running && Drawn() == line && !Descendants(island).OfType<TaskAlertView>().Any(),
+            "Before the requested alert arrives, reduced motion shows the idle line");
+        sourceReady.SetResult();
+        using var motion = new NativeMotion(directory, bar);
+        var settled = new MotionBounds((640 - motion.AlertWidth) / 2, 0, motion.AlertWidth, motion.AlertHeight);
+        await PresentationWait.UntilAsync(() => Drawn() == settled && Descendants(island).OfType<TaskAlertView>().Any(view => view.IsVisible),
+            "Reduced motion must show the settled sample alert");
+        var view = Descendants(island).OfType<TaskAlertView>().Single();
+        var header = Descendants(island).OfType<Grid>().Single(grid => grid.Name == "PreviewHeader");
+        Check(!header.IsVisible && island.Clip.FillContains(new Point(1, 1)), "The attached alert has flat top corners and hides the bar header");
+        var peer = UIElementAutomationPeer.CreatePeerForElement(preview);
+        Check(!preview.Running && view.Alert.Name == ui.Text("demo.review_notes")
+            && Descendants(view).OfType<TextBlock>().Any(label => label.Text == view.Alert.Name && label.IsVisible),
+            "The static alert draws the localized task");
+        Check(!peer.IsControlElement() && !peer.IsContentElement() && peer.GetChildren() is not { Count: > 0 },
+            "The decorative preview exposes neither a UIA control nor the task underneath it");
+        window.CapturePreview(Path.Combine(output, $"pages-collapse-expand-preview-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+
+        await session.ChangeAsync(p => p with { IslandAlertPopups = false }); await Pump();
+        Check(!preview.Running && Drawn() == line && !Descendants(island).OfType<TaskAlertView>().Any()
+            && !island.Clip.FillContains(new Point(.2, .2)) && island.Clip.FillContains(new Point(line.Width / 2, line.Height / 2)),
+            "With pop-ups off, the idle island rests at Core's thin line with rounded ends like the island's");
+        await session.ChangeAsync(p => p with { DisplayMode = "floating", IslandPlacement = new(IslandEdge.Free, .5, .5) });
+        window.UpdateLayout();
+        Check(Drawn() == bar && !island.Clip.FillContains(new Point(1, 1)), "A freely placed idle island shows the bar with rounded top corners");
+        var marks = header.Children.OfType<Border>().ToArray();
+        Check(header.IsVisible && header.Opacity == 1 && header.ActualWidth == bar.Width && header.ActualHeight == bar.Height
+            && marks is [{ Width: 26, Height: 5, Opacity: .55 }, { Width: 34, Height: 5, Opacity: .38 }]
+            && marks.All(mark => ((SolidColorBrush)mark.Background).Color == (dark ? Colors.White : Colors.Black)),
+            "The resting bar shows both capsules in the material's overlay ink");
+        appearance.Set(appearance.Current with { Animations = true }); await Until(() => preview.Running);
+        window.Hide(); await Pump(); Check(!preview.Running, "Hiding Settings stops the preview");
+        window.Show(); await Until(() => preview.Running);
+        window.WindowState = WindowState.Minimized; await Pump(); Check(!preview.Running, "Minimizing Settings stops the preview");
+        window.WindowState = WindowState.Normal; await Until(() => preview.Running);
+        await PresentationWait.UntilAsync(() => Drawn().Height > 150, "The panel must still open with alerts off");
+        var panel = Descendants(island).OfType<Viewbox>().Single();
+        var shades = new[] { "codex", "claude" }.Select(provider => ((SolidColorBrush)PacerPalette.ProviderShade(provider, !dark)).Color).ToArray();
+        var pieces = Descendants(panel).OfType<Border>().ToArray();
+        Check(pieces.Where(piece => piece.Width == 10).Select(piece => ((SolidColorBrush)piece.Background).Color).SequenceEqual(shades)
+            && Descendants(panel).OfType<System.Windows.Shapes.Path>().Select(ring => ((SolidColorBrush)ring.Stroke).Color).SequenceEqual(shades)
+            && pieces.Where(piece => piece.Width is 42 or 28).All(piece => ((SolidColorBrush)piece.Background).Color.R == (dark ? 255 : 0)),
+            "The panel draws its rows and rings in the material's capsule and provider colors");
+        await window.NavigateAsync("general"); await Pump();
+        Check(!preview.Running && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Leaving Collapse & Expand retires its preview");
     }
     private static async Task CheckHelp(SettingsWindow window, UiText ui, AppearanceFixture appearance, string output, bool dark)
     {
