@@ -359,6 +359,31 @@ internal static class GuidePageChecks
             Capture(contextWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.9-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { contextWindow.Close(); }
+        // 4.10: hiding the island when idle and pop-up alerts, both linking to Collapse & Expand.
+        var quiet = await Query("4.9.0", current: "4.10.0"); var quietBody = Body(quiet);
+        var quietWindow = new GuideWindow(ui, quietBody, quiet, dark) { ShowActivated = false, IsHitTestVisible = false };
+        try
+        {
+            quietWindow.Show(); await Pump();
+            var highlights = quiet.Releases.FirstOrDefault()?.Items ?? [];
+            var titles = new[] { "whats_new.hide_island", "whats_new.task_alerts" };
+            Check(quiet.Releases is [{ Version: "4.10.0" }] && highlights.Select(item => item.Title).SequenceEqual(titles.Select(ui.Text))
+                && highlights.All(item => item.Control == "openCollapseExpand")
+                && titles.All(key => SelfAndDescendants(quietBody).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key))),
+                "The 4.10 note shows its two localized highlights: " + string.Join(",", quiet.Releases.Select(release => release.Version)));
+            var drawn = SelfAndDescendants(quietBody).OfType<IconGlyph>().Where(glyph => glyph.IsVisible && glyph.ActualWidth > 0).Select(glyph => glyph.Symbol).ToArray();
+            Check(highlights.Select(item => item.Symbol).SequenceEqual(["rectangle.topthird.inset.filled", "bell.badge"])
+                && highlights.All(item => IconGlyph.Has(item.Symbol) && drawn.Contains(item.Symbol)), "Each 4.10 highlight draws its own icon");
+            var paneLinks = SelfAndDescendants(quietBody).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button) == "guide.control.openCollapseExpand").ToArray();
+            int before = settingsActions.Count;
+            foreach (var link in paneLinks) { Invoke(link); await Pump(); }
+            Check(paneLinks.Length == 2 && settingsActions.Skip(before).SequenceEqual(["collapseExpand", "collapseExpand"]),
+                "Hiding the island and pop-up alerts open Collapse & Expand");
+            Check(SelfAndDescendants(quietBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
+                "Each highlight carries one link");
+            Capture(quietWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.10-" + language + (dark ? "-dark" : "-light") + ".png"));
+        }
+        finally { quietWindow.Close(); }
         string? copied = null;
         using var appearance = new AppearanceFixture();
         var sourceReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.9: Context usage.** The circle in each task icon fills as its conversation uses up its context, with its own animation while the context is compacted. [See how tasks show](#features).
+> **New in 4.10: the island can hide itself when idle**, tucking into a Mac’s notch or shrinking to a thin line. **The island pops up alerts** when a task ends or needs you. [See how it works](#features).
 
 ## Why Pacer
 

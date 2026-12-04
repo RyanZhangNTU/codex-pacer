@@ -1853,6 +1853,10 @@
 "antigravity.quota.low" = "%@ 的短期额度快用完了。";
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
+"whats_new.hide_island" = "空闲时自动隐藏灵动岛";
+"whats_new.hide_island_detail" = "把“收起后隐藏”设为“空闲时”，没有任务在跑时，灵动岛会藏进 Mac 的刘海或缩成一条细线；有任务需要你时，完整的折叠栏会回来。";
+"whats_new.task_alerts" = "灵动岛自动弹出提醒";
+"whats_new.task_alerts_detail" = "任务结束或等你批准、回复时，灵动岛会短暂弹出提醒，显示状态、模型、速度和用时。点一下提醒就能打开对话。";
 "whats_new.context_usage" = "看到每个对话用了多少上下文";
 "whats_new.context_usage_detail" = "任务图标里的圆会随着对话用掉的上下文越填越满，压缩上下文时会显示单独的动画。不需要的话，可以在“布局 → 展开面板”里关掉。";
 "whats_new.antigravity" = "支持 Antigravity";

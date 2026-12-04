@@ -193,7 +193,7 @@ struct WhatsNewItemRow: View {
                 set: { showsEmbeddedClaudeSessions = $0; showsEmbeddedCodexSessions = $0 })).labelsHidden().toggleStyle(.switch)
         case .showAppButtons:
             Toggle(L10n.text(item.titleKey), isOn: $showsAppButtons).labelsHidden().toggleStyle(.switch)
-        case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration, nil:
+        case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration, .openCollapseExpand, nil:
             item.settingsDestination.map(pageLink)
         case .codexHooksSetup:
             EmptyView()
@@ -237,6 +237,7 @@ extension WhatsNew.Item.Control {
         case .openAppearance: .page(.appearance)
         case .openModules: .page(.modules)
         case .openCollaboration: .page(.collaboration)
+        case .openCollapseExpand: .page(.collapseExpand)
         case .openAtLogin, .showEmbeddedSessions, .showAppButtons, .codexHooksSetup: nil
         }
     }

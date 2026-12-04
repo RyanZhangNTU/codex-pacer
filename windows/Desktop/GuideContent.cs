@@ -694,7 +694,7 @@ internal sealed partial class GuideContent : StackPanel
         {
             "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "collapseExpand",
             "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
-            "openModules" => "modules", "openCollaboration" => "collaboration",
+            "openModules" => "modules", "openCollaboration" => "collaboration", "openCollapseExpand" => "collapseExpand",
             null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
             _ => null
         };

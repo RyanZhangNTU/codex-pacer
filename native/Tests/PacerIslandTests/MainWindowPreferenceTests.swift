@@ -164,11 +164,11 @@ final class MainWindowPreferenceTests: XCTestCase {
 
     func testHighlightLinksOpenThePageTheyIntroduce() {
         let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsDestination.map { (item.titleKey, $0) } }
-        XCTAssertEqual(links.map(\.0), ["whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
+        XCTAssertEqual(links.map(\.0), ["whats_new.hide_island", "whats_new.task_alerts", "whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
                                         "whats_new.return_top_center", "whats_new.module_library",
                                         "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look",
                                         "whats_new.free_move", "whats_new.screen_position"])
-        XCTAssertEqual(links.map(\.1), [.editor(.expandedPanel), .page(.modules), .page(.collapseExpand), .page(.collaboration),
+        XCTAssertEqual(links.map(\.1), [.page(.collapseExpand), .page(.collapseExpand), .editor(.expandedPanel), .page(.modules), .page(.collapseExpand), .page(.collaboration),
                                        .editor(.expandedPanel), .page(.modules), .editor(.expandedPanel), .editor(.collapsedBar),
                                        .page(.appearance), .page(.position), .page(.position)])
         for control: WhatsNew.Item.Control in [.openAtLogin, .showEmbeddedSessions, .showAppButtons] {
