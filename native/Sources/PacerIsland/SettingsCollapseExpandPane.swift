@@ -13,18 +13,23 @@ struct SettingsCollapseExpandPane: View {
     let attachesHere: Bool
     @Binding var retention: Int
     /// The top centre, or a moved island resting against a screen edge.
-    private var canHide: Bool { attachesHere || model.dockedEdge != nil }
+    private var canHide: Bool { IslandHiddenGeometry.canHide(attached: attachesHere, edge: model.dockedEdge) }
 
     var body: some View {
-        MainCard {
-            ForEach(CollapseExpandRow.allCases, id: \.self) { row in
-                if row == .retention {
-                    CardPicker(title: L10n.text(row.rawValue), selection: $retention, options: [
-                        (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
-                        (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
-                        (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
-                } else {
-                    CollapseExpandControl(model: model, row: row, canHide: canHide)
+        VStack(alignment: .leading, spacing: 22) {
+            CollapseExpandPreview(settings: .init(hideMode: model.islandHideMode, canHide: canHide,
+                notch: model.atHardwareNotch ? model.screenNotchSize : .zero,
+                alerts: model.islandAlertPopups, expandMode: model.expandMode), appearance: model.appearance)
+            MainCard {
+                ForEach(CollapseExpandRow.allCases, id: \.self) { row in
+                    if row == .retention {
+                        CardPicker(title: L10n.text(row.rawValue), selection: $retention, options: [
+                            (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
+                            (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
+                            (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
+                    } else {
+                        CollapseExpandControl(model: model, row: row, canHide: canHide)
+                    }
                 }
             }
         }
