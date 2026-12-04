@@ -14,6 +14,7 @@ enum EngineGuidePages {
         /// The modules that are on, for a note that opens only with its module; nil when unknown.
         var modules: [String]? = nil
         var help: Bool? = nil
+        var collapseExpand: Bool? = nil
     }
     struct Item: Encodable {
         let symbol: String, title: String, detail: String
@@ -73,6 +74,8 @@ enum EngineGuidePages {
         let recordLaunch: Bool, recordClose: Bool
         let versionTitle: String
         let samples: Samples?
+        let collapseExpandAlert: EngineTaskAlert?
+        let alertPalette: EngineAlertPalette?
         let steps: [String]
         let moduleOff: [String: String]
         let releases: [Release], history: [Release]
@@ -117,6 +120,8 @@ enum EngineGuidePages {
             nextSeen: nextSeen, recordLaunch: !input.demo && (welcome || (!input.settings && !note)), recordClose: !input.demo,
             versionTitle: L10n.text("whats_new.version", input.current, language: language),
             samples: welcome || input.help == true ? Samples(at: Date(), help: input.help == true) : nil,
+            collapseExpandAlert: input.collapseExpand == true ? collapseExpandAlert() : nil,
+            alertPalette: input.collapseExpand == true ? .shared : nil,
             steps: (1...5).map { L10n.text("welcome.step_of", $0, 5, language: language) },
             moduleOff: Dictionary(uniqueKeysWithValues: HarnessRegistry.ids.map { ($0.rawValue, L10n.text("welcome.module.off", $0.displayName, language: language)) }),
             releases: (pending.isEmpty && note ? Array(history.prefix(1)) : pending).map(release),
@@ -128,6 +133,15 @@ enum EngineGuidePages {
                 "issues": repository + "/issues", "releaseNotes": repository + "/releases/tag/v" + input.current],
             supportCode: ProjectSupport.codes().first?.image.lastPathComponent,
             qqGroup: ProjectSupport.qqGroupNumber, qqCode: ProjectSupport.qqGroupCode()?.image.lastPathComponent)
+    }
+    private static func collapseExpandAlert() -> EngineTaskAlert? {
+        let now = Date(timeIntervalSinceReferenceDate: 0)
+        let task = DemoScenario.collapseExpandAlertTask(at: now)
+        let row = ActivityTaskRowPresentation(activity: task, unread: true, at: now)
+        let notice = IslandNotice(id: task.id, kind: .completed, title: "", detail: "", taskActivityID: task.id)
+        guard let item = IslandAlertPresentation.Item(notice: notice, rows: [row], requests: []),
+              let presentation = IslandAlertPresentation(arrivals: [item]) else { return nil }
+        return EngineTaskAlert(presentation, hideProjects: false, notchWidth: 0)
     }
     private static func validVersion(_ value: String) -> Bool {
         let parts = value.split(separator: ".", omittingEmptySubsequences: false)

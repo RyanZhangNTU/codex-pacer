@@ -5,9 +5,10 @@ import XCTest
 
 final class EngineGuidePagesTests: XCTestCase {
     private func plan(_ current: String = "4.2.0", seen: String? = nil, welcomed: Int = 4, demo: Bool = false,
-                      settings: Bool = false, welcome: Bool = false, note: Bool = false, help: Bool = false, language: String = "en") throws -> EngineGuidePages.Value {
+                      settings: Bool = false, welcome: Bool = false, note: Bool = false, help: Bool = false,
+                      collapseExpand: Bool? = nil, language: String = "en") throws -> EngineGuidePages.Value {
         try XCTUnwrap(EngineGuidePages.project(.init(current: current, seen: seen, welcomed: welcomed, language: language,
-            demo: demo, settings: settings, forceWelcome: welcome, forceWhatsNew: note, help: help)))
+            demo: demo, settings: settings, forceWelcome: welcome, forceWhatsNew: note, help: help, collapseExpand: collapseExpand)))
     }
     func testFreshInstallAndMajorUpgradePreferWelcomeAndRecordOnlyTheNoteAtLaunch() throws {
         for old in [0, 3] {
@@ -133,6 +134,29 @@ final class EngineGuidePagesTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(extra.warning).help.contains("12%"))
         XCTAssertNil(try plan(note: true).samples)
         XCTAssertNil(try plan(settings: true).samples)
+    }
+
+    func testCollapseExpandAlertIsOptInAndUsesTheLaunchLanguage() throws {
+        for flag in [nil, false] as [Bool?] {
+            let data = try JSONEncoder().encode(plan(settings: true, help: true, collapseExpand: flag))
+            let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertNil(wire["collapseExpandAlert"]); XCTAssertNil(wire["alertPalette"])
+        }
+        let value = try plan(settings: true, collapseExpand: true, language: L10n.language.rawValue)
+        let alert = try XCTUnwrap(value.collapseExpandAlert)
+        XCTAssertEqual(value.alertPalette, .shared)
+        XCTAssertEqual(alert.kind, "completed"); XCTAssertEqual(alert.app, "claude")
+        XCTAssertEqual(alert.date, Date(timeIntervalSinceReferenceDate: 0).timeIntervalSince1970)
+        XCTAssertEqual(alert.layout, "centered"); XCTAssertEqual(alert.notchWidth, 0); XCTAssertFalse(alert.projectsHidden)
+        XCTAssertEqual(alert.columns.map(\.kind), ["status", "model", "speed", "time"])
+        XCTAssertEqual(alert.name, L10n.text("demo.review_notes")); XCTAssertNotEqual(alert.name, "demo.review_notes")
+        XCTAssertEqual(alert.status, L10n.text("island_alert.completed"))
+        let model = try XCTUnwrap(alert.columns.first { $0.kind == "model" })
+        XCTAssertEqual(model.text, "Opus 5.5"); XCTAssertEqual(model.effort, ModelDisplay.effortLabel("high"))
+        XCTAssertEqual(alert.columns.first { $0.kind == "speed" }?.text, "41.6")
+        let time = L10n.text("island_alert.time.minutes", 12)
+        XCTAssertEqual(alert.columns.last?.text, time)
+        XCTAssertTrue(alert.announcement.contains(L10n.text("island_alert.duration", time)))
     }
 
     func testPublicLinksAndPackagedQRCodeUseProjectSupport() throws {

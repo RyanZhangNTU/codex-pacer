@@ -868,7 +868,7 @@ public partial class IslandWindow : Window
         if (interactive) ScrollToAlertRow();
         FrameApplied?.Invoke(frame);
     }
-    private static Geometry ClipShape(double width, double height, CornerRadius corners)
+    internal static Geometry ClipShape(double width, double height, CornerRadius corners)
     {
         var path = new StreamGeometry();
         using (var geometry = path.Open())

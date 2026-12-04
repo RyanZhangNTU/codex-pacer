@@ -461,8 +461,8 @@ struct WelcomePageTitle: View {
 
 // MARK: - Mode scenes
 
-/// Both mode cards draw a small screen in the same points, then scale it.
-private enum WelcomeScreen {
+/// The mode scenes draw a small desktop in points before scaling it.
+enum WelcomeScreen {
     static let size = CGSize(width: 528, height: 352)
     static let menuBar: CGFloat = 32
 
@@ -471,7 +471,9 @@ private enum WelcomeScreen {
         return clamped * clamped * (3 - 2 * clamped)
     }
 
-    static var desk: some View {
+    static var desk: some View { desk(size: size) }
+
+    static func desk(size: CGSize) -> some View {
         ZStack(alignment: .top) {
             Wallpaper().frame(width: size.width, height: size.height)
             Rectangle().fill(Color.black.opacity(0.22)).frame(width: size.width, height: menuBar)
@@ -511,37 +513,13 @@ struct WelcomeHoverScene: View {
         let frame = sample.frame
         return ZStack(alignment: .topLeading) {
             WelcomeScreen.desk
-            panelContent.opacity(sample.content)
+            WelcomePanelContent().opacity(sample.content)
                 .frame(width: frame.width, height: frame.height, alignment: .top)
                 .modifier(IslandSurface(appearance: .classic, attached: true, expanded: false, progress: sample.expansion))
                 .offset(x: frame.minX, y: Self.screen.height - frame.maxY)
             WelcomePointer().frame(width: 26, height: 42).offset(pointerPosition(at: time))
         }
         .frame(width: Self.screen.width, height: Self.screen.height, alignment: .topLeading)
-    }
-
-    /// Rows and rings in the expanded panel's places, without real data.
-    private var panelContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            ForEach([AgentProvider.codex, .claude], id: \.self) { provider in
-                HStack(spacing: 16) {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(provider.tint.opacity(0.35)).frame(width: 40, height: 40)
-                    VStack(alignment: .leading, spacing: 9) {
-                        Capsule().fill(Color.white.opacity(0.7)).frame(width: 170, height: 11)
-                        Capsule().fill(Color.white.opacity(0.3)).frame(width: 110, height: 9)
-                    }
-                }
-            }
-            HStack(spacing: 70) {
-                ForEach([AgentProvider.codex, .claude], id: \.self) { provider in
-                    Circle().trim(from: 0, to: provider == .codex ? 0.58 : 0.81)
-                        .stroke(provider.tint, style: StrokeStyle(lineWidth: 9, lineCap: .round))
-                        .rotationEffect(.degrees(-90)).frame(width: 54, height: 54)
-                }
-            }
-            .padding(.leading, 60)
-        }
-        .padding(.top, 50).padding(.horizontal, 30)
     }
 
     /// The pointer rests below the open panel, travels onto the bar, then leaves.
@@ -557,6 +535,40 @@ struct WelcomeHoverScene: View {
         default: fraction = 0
         }
         return CGSize(width: away.width + (over.width - away.width) * fraction, height: away.height + (over.height - away.height) * fraction)
+    }
+}
+
+/// Rows and rings in the expanded panel's places, without real data.
+struct WelcomePanelContent: View {
+    var light: Bool? = nil
+
+    private func tint(_ provider: AgentProvider) -> Color {
+        light.map { provider.shade(light: $0) } ?? provider.tint
+    }
+
+    var body: some View {
+        let palette = PacerPalette(isLight: light ?? false)
+        VStack(alignment: .leading, spacing: 16) {
+            ForEach([AgentProvider.codex, .claude], id: \.self) { provider in
+                HStack(spacing: 16) {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(tint(provider).opacity(0.35)).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 9) {
+                        Capsule().fill(palette.overlay(0.7)).frame(width: 170, height: 11)
+                        Capsule().fill(palette.overlay(0.3)).frame(width: 110, height: 9)
+                    }
+                }
+            }
+            HStack(spacing: 70) {
+                ForEach([AgentProvider.codex, .claude], id: \.self) { provider in
+                    Circle().trim(from: 0, to: provider == .codex ? 0.58 : 0.81)
+                        .stroke(tint(provider), style: StrokeStyle(lineWidth: 9, lineCap: .round))
+                        .rotationEffect(.degrees(-90)).frame(width: 54, height: 54)
+                }
+            }
+            .padding(.leading, 60)
+        }
+        .padding(.top, 50).padding(.horizontal, 30)
     }
 }
 

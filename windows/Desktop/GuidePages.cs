@@ -15,7 +15,8 @@ internal sealed record WelcomeSamples(EngineHeader Badge, IReadOnlyList<WelcomeT
 internal sealed record GuideCatalog(int SchemaVersion, string? Page, int Major, string NextSeen, bool RecordLaunch, bool RecordClose,
     string VersionTitle, IReadOnlyList<string> Steps, IReadOnlyDictionary<string, string> ModuleOff,
     IReadOnlyList<GuideRelease> Releases, IReadOnlyList<GuideRelease> History, IReadOnlyDictionary<string, string> Links, string? SupportCode,
-    string? QqGroup = null, string? QqCode = null, WelcomeSamples? Samples = null);
+    string? QqGroup = null, string? QqCode = null, WelcomeSamples? Samples = null,
+    EngineTaskAlert? CollapseExpandAlert = null, EngineAlertPalette? AlertPalette = null);
 internal sealed record GuideRequest(
     [property: JsonPropertyName("current")] string Current,
     [property: JsonPropertyName("seen")] string? Seen,
@@ -26,7 +27,8 @@ internal sealed record GuideRequest(
     [property: JsonPropertyName("forceWelcome")] bool ForceWelcome,
     [property: JsonPropertyName("forceWhatsNew")] bool ForceWhatsNew,
     [property: JsonPropertyName("modules")] IReadOnlyList<string>? Modules = null,
-    [property: JsonPropertyName("help")] bool? Help = null);
+    [property: JsonPropertyName("help")] bool? Help = null,
+    [property: JsonPropertyName("collapseExpand")] bool? CollapseExpand = null);
 
 /// The engine supplies Mac's release selection and monotonic version decision.
 /// <param name="modules">The modules that are on, so a note for a module that is off stays closed; null when unknown.</param>
