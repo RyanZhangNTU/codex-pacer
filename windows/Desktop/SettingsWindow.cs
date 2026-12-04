@@ -152,7 +152,12 @@ internal sealed partial class SettingsWindow : Window
             if (notifications != null) await notifications.RefreshAsync();
         };
         Deactivated += (_, _) => RefreshTheme();
-        StateChanged += (_, _) => guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
+        StateChanged += (_, _) =>
+        {
+            guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
+            UpdateCollapseExpandMotion();
+        };
+        IsVisibleChanged += (_, _) => UpdateCollapseExpandMotion();
         appearance.Changed += OnAppearanceChanged;
         session.Changed += OnPreferencesChanged;
         if (notifications != null) notifications.Changed += OnNotificationsChanged;
@@ -164,7 +169,7 @@ internal sealed partial class SettingsWindow : Window
         Closing += (_, e) => { if (busy && !AllowClose) e.Cancel = true; };
         Closed += (_, _) =>
         {
-            sourceClosed = true; inlineDownload?.Cancel(); IsEnabled = false; sourceInspectionRevision++; ClearProviderHome();
+            sourceClosed = true; inlineDownload?.Cancel(); IsEnabled = false; sourceInspectionRevision++; ClearProviderHome(); ClearCollapseExpand();
             appearance.Changed -= OnAppearanceChanged; semanticPaint.Dispose(); if (ownsAppearance) appearance.Dispose(); session.Changed -= OnPreferencesChanged;
             if (notifications != null) notifications.Changed -= OnNotificationsChanged;
             if (surfaceWindow != null) surfaceWindow.SurfaceChanged -= RefreshSurfaceStatus;
@@ -642,6 +647,7 @@ internal sealed partial class SettingsWindow : Window
         semanticPaint.Apply(state); bool dark = darkOverride ?? state.Dark;
         SettingsPalette.Apply(Resources, dark, IsActive, state, main: true, AccentPalette.Controls(session.Current.AccentColor, !demo));
         guideContent?.SetHelpMotion(system.Animations && WindowState != WindowState.Minimized, dark);
+        UpdateCollapseExpandMotion();
         RefreshSurfaceStatus();
         // Drawn parts take the page's tone when they are built; a new tone rebuilds them.
         if (settingsLight != !dark) { settingsLight = !dark; RefreshHarnessPage(); }

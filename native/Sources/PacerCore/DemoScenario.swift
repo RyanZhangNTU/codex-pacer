@@ -141,6 +141,18 @@ public enum DemoScenario {
         return activity
     }
 
+    /// Both Collapse & Expand previews show the same completed task and settled response.
+    package static func collapseExpandAlertTask(at now: Date) -> SessionActivity {
+        var activity = helpEndedTask(at: now).canonicalized()
+        if let turn = activity.turnID {
+            let response = ResponsePerformance(responseID: "preview-response", turnID: turn, outputTokens: 416,
+                startedAt: now.addingTimeInterval(-20), completedAt: now.addingTimeInterval(-10), source: .requestUsage)
+            SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        }
+        return activity
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.

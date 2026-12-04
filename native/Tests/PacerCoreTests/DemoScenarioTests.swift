@@ -2,6 +2,25 @@ import XCTest
 @testable import PacerCore
 
 final class DemoScenarioTests: XCTestCase {
+    func testCollapseExpandAlertTaskKeepsItsSampleReadings() throws {
+        let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        let task = DemoScenario.collapseExpandAlertTask(at: now)
+        XCTAssertEqual(task.provider, .claude)
+        XCTAssertEqual(task.phase, .completed)
+        XCTAssertEqual(task.title, L10n.text("demo.review_notes"))
+        XCTAssertEqual(task.modelName, "claude-opus-5-5")
+        XCTAssertEqual(task.reasoningEffort, "high")
+        XCTAssertEqual(task.turnStartedAt, now.addingTimeInterval(-720))
+        XCTAssertEqual(task.phaseChangedAt, now)
+
+        XCTAssertEqual(task.settledResponses.count, 1)
+        let response = try XCTUnwrap(task.settledResponses.first)
+        XCTAssertEqual(response.outputTokens, 416)
+        XCTAssertEqual(response.startedAt, now.addingTimeInterval(-20))
+        XCTAssertEqual(response.completedAt, now.addingTimeInterval(-10))
+        XCTAssertEqual(response.tokensPerSecond, 41.6, accuracy: 0.0001)
+    }
+
     func testSubagentRatesSurviveEpochRoundingAtLaunch() throws {
         let base = 815_800_000.0
         let boundary = Date(timeIntervalSinceReferenceDate: base.nextUp.nextUp.nextUp)

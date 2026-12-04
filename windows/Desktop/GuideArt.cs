@@ -134,6 +134,12 @@ internal static class GuideArt
     private static TextBlock Value(string text, Brush ink) => new() { Text = text, FontSize = 9,
         FontWeight = FontWeights.SemiBold, Foreground = ink, VerticalAlignment = VerticalAlignment.Center };
 
+    internal static Brush IslandFill(string appearance) => appearance switch
+    {
+        "graphite" => PacerPalette.Ink(49, 49, 54), "liquidGlass" => PacerPalette.Ink(30, 30, 34, 195),
+        "liquidGlassLight" => PacerPalette.Ink(247, 247, 250, 219), _ => Brushes.Black
+    };
+
     internal static Border MiniBar(EngineHeader header, int material = 0, int content = 0, bool attached = true, string? status = null)
     {
         bool light = material == 3;
@@ -164,8 +170,7 @@ internal static class GuideArt
             Add(Quota("codex", 10, 58, light: light), Dock.Right);
         }
         return new Border { Width = content == 0 ? 121 : 145, Height = 18, Child = line,
-            Background = material switch { 1 => PacerPalette.Ink(49, 49, 54), 2 => PacerPalette.Ink(30, 30, 34, 195),
-                3 => PacerPalette.Ink(247, 247, 250, 219), _ => Brushes.Black },
+            Background = IslandFill(material switch { 1 => "graphite", 2 => "liquidGlass", 3 => "liquidGlassLight", _ => "classic" }),
             CornerRadius = attached ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(9) };
     }
 
@@ -295,22 +300,31 @@ internal sealed class WelcomeGestureScene : Grid
         Children.Add(new Border { Background = GuideArt.Wallpaper(Width, Height) });
         Children.Add(new Border { Height = 8, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
         var panel = new Border { Width = 101, Height = 58, VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Center,
-            Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 9, 9) };
+            Background = Brushes.Black, CornerRadius = new CornerRadius(0, 0, 9, 9), Child = PanelContent() };
+        Children.Add(panel);
+        var pointer = GuideArt.Pointer(16); pointer.HorizontalAlignment = HorizontalAlignment.Left; pointer.VerticalAlignment = VerticalAlignment.Top; pointer.Margin = new Thickness(76, 4, 0, 0);
+        Children.Add(pointer);
+    }
+    internal static Grid PanelContent(bool? light = null)
+    {
+        var codex = light.HasValue ? PacerPalette.ProviderShade("codex", light.Value) : PacerPalette.Codex;
+        var claude = light.HasValue ? PacerPalette.ProviderShade("claude", light.Value) : PacerPalette.Claude;
+        byte ink = light == true ? (byte)0 : (byte)255;
+        var primary = PacerPalette.Ink(ink, ink, ink, 178); var secondary = PacerPalette.Ink(ink, ink, ink, 77);
         var content = new StackPanel { Margin = new Thickness(8, 12, 8, 0) };
-        foreach (var tint in new[] { PacerPalette.Codex, PacerPalette.Claude })
+        foreach (var tint in new[] { codex, claude })
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-            row.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(2.5), Background = tint, Opacity = 0.45 });
+            row.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(2.5), Background = tint, Opacity = light.HasValue ? .35 : .45 });
             var lines = new StackPanel { Margin = new Thickness(4, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-            lines.Children.Add(new Border { Width = 42, Height = 3, CornerRadius = new CornerRadius(1.5), Background = new SolidColorBrush(Color.FromArgb(178, 255, 255, 255)), Margin = new Thickness(0, 0, 0, 2) });
-            lines.Children.Add(new Border { Width = 28, Height = 2, CornerRadius = new CornerRadius(1), Background = new SolidColorBrush(Color.FromArgb(77, 255, 255, 255)), HorizontalAlignment = HorizontalAlignment.Left });
+            lines.Children.Add(new Border { Width = 42, Height = 3, CornerRadius = new CornerRadius(1.5), Background = primary, Margin = new Thickness(0, 0, 0, 2) });
+            lines.Children.Add(new Border { Width = 28, Height = 2, CornerRadius = new CornerRadius(1), Background = secondary, HorizontalAlignment = HorizontalAlignment.Left });
             row.Children.Add(lines); content.Children.Add(row);
         }
         var ringRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(18, 1, 0, 0) };
-        foreach (var (tint, fraction) in new[] { (PacerPalette.Codex, 0.58), (PacerPalette.Claude, 0.81) }) ringRow.Children.Add(Ring(tint, fraction));
-        content.Children.Add(ringRow); panel.Child = content; Children.Add(panel);
-        var pointer = GuideArt.Pointer(16); pointer.HorizontalAlignment = HorizontalAlignment.Left; pointer.VerticalAlignment = VerticalAlignment.Top; pointer.Margin = new Thickness(76, 4, 0, 0);
-        Children.Add(pointer);
+        foreach (var (tint, fraction) in new[] { (codex, 0.58), (claude, 0.81) }) ringRow.Children.Add(Ring(tint, fraction));
+        content.Children.Add(ringRow);
+        return new Grid { Width = 101, Height = 58, Children = { content } };
     }
     private static Path Ring(Brush tint, double fraction)
     {
