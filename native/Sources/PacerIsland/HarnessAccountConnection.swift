@@ -96,8 +96,8 @@ import WebKit
         let cookies = await store.httpCookieStore.allCookies().map(MacAccountCookie.init).filter { $0.belongs(to: origin) }
         try Task.checkCancellation()
         guard !cookies.isEmpty else { return nil }
-        let selected = try await HarnessAccountBrowserRead().selectedAccount(origin: origin, store: store)
-        return MacAccountCredential(selectedAccount: selected, cookies: cookies)
+        let (selected, userAgent) = try await HarnessAccountBrowserRead().accountContext(origin: origin, store: store)
+        return MacAccountCredential(selectedAccount: selected, cookies: cookies, userAgent: userAgent)
     }
 
     private static func restoreCookies(_ cookies: [MacAccountCookie], origin: URL, store: WKWebsiteDataStore) async throws {
@@ -278,12 +278,14 @@ import WebKit
         return try? JSONDecoder().decode(HarnessAccountCredits.self, from: data)
     }
 
-    func selectedAccount(origin: URL, store: WKWebsiteDataStore) async throws -> String? {
-        let script = "return { selected: localStorage.getItem('CODEBUDDY_IDE_SELECTED_ACCOUNT_ID') };"
+    func accountContext(origin: URL, store: WKWebsiteDataStore) async throws -> (selected: String?, userAgent: String?) {
+        let script = """
+        return { selected: localStorage.getItem('CODEBUDDY_IDE_SELECTED_ACCOUNT_ID'), userAgent: navigator.userAgent };
+        """
         let value = await evaluate(origin: origin, script: script, store: store)
         try Task.checkCancellation()
         guard let fields = value as? [String: Any] else { throw URLError(.cannotParseResponse) }
-        return fields["selected"] as? String
+        return (fields["selected"] as? String, fields["userAgent"] as? String)
     }
 
     private func evaluate(origin: URL, script: String, store: WKWebsiteDataStore) async -> Any? {

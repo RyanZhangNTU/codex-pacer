@@ -160,9 +160,13 @@ internal sealed class WorkBuddyAccountSession : ProviderWebSession, IHarnessAcco
         await RestoreRotatedCookies(page.Core, token);
         var selected = await page.Evaluate("return localStorage.getItem('CODEBUDDY_IDE_SELECTED_ACCOUNT_ID');", token);
         var cookies = await ProfileCookies(page.Core, token);
+        string? agent = page.Core.Settings.UserAgent;
+        if (string.IsNullOrEmpty(agent) || agent.Length > 512 || agent.Any(c => c is < ' ' or > '~') ||
+            agent[0] == ' ' || agent[^1] == ' ') agent = null;
         return cookies.Count == 0 ? null : new AccountProfileCredential
         {
             SelectedAccount = selected.ValueKind == JsonValueKind.String ? selected.GetString() : null,
+            UserAgent = agent,
             Cookies = cookies.Values.Select(cookie => new AccountCookie
             {
                 Name = cookie.Name, Value = cookie.Value, Domain = cookie.Domain, Path = cookie.Path,

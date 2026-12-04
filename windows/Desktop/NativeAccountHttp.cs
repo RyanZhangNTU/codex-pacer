@@ -110,7 +110,7 @@ internal static class NativeAccountHttp
     {
         var bridge = Shared.Value ?? throw new InvalidDataException();
         byte[] binding = JsonSerializer.SerializeToUtf8Bytes(new { provider = provider.ID, token = profile.Token,
-            alertBound = profile.AlertBound, selectedAccount = profile.SelectedAccount });
+            alertBound = profile.AlertBound, selectedAccount = profile.SelectedAccount, userAgent = profile.UserAgent });
         IntPtr handle;
         try
         {
@@ -129,6 +129,8 @@ internal static class NativeAccountHttp
         }
         try
         {
+            var step = Next();
+            if (step.State != "request") return step;
             CookieContainer jar;
             try { jar = Jar(profile, provider.Origin); }
             catch (CookieException) { return new() { State = "browser" }; }
@@ -147,12 +149,18 @@ internal static class NativeAccountHttp
                 string cookies = jar.GetCookieHeader(uri);
                 if (cookies.Any(char.IsControl)) return new(403, []);
                 if (cookies.Length > 0) request.Headers.TryAddWithoutValidation("Cookie", cookies);
-                foreach (var header in item.Headers ?? []) request.Headers.Add(header.Key, header.Value);
+                foreach (var header in item.Headers ?? []) request.Headers.TryAddWithoutValidation(header.Key, header.Value);
                 if (item.Body != null) request.Content = new StringContent(item.Body, Encoding.UTF8, "application/json");
                 try
                 {
                     using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
-                    if (response.Headers.TryGetValues("Set-Cookie", out var rotations))
+                    int status = (int)response.StatusCode;
+                    bool json = response.Content.Headers.ContentType?.MediaType?.Contains("application/json", StringComparison.OrdinalIgnoreCase) == true;
+                    bool waf = response.Headers.Contains("x-amzn-waf-action") ||
+                        response.Headers.TryGetValues("cf-mitigated", out var mitigation) && mitigation.Contains("challenge", StringComparer.OrdinalIgnoreCase);
+                    byte[] body = (status is 200 or 403) && !waf ? await ReadBody(response.Content, token) : [];
+                    // Login redirects and rejections can replace or expire the browser's session cookies.
+                    if (status == 200 && json && !waf && response.Headers.TryGetValues("Set-Cookie", out var rotations))
                     {
                         foreach (string field in rotations)
                         {
@@ -160,17 +168,11 @@ internal static class NativeAccountHttp
                         }
                         SaveRotation(jar, profile, save);
                     }
-                    int status = (int)response.StatusCode;
-                    bool waf = response.Headers.Contains("x-amzn-waf-action") ||
-                        response.Headers.TryGetValues("cf-mitigated", out var mitigation) && mitigation.Contains("challenge", StringComparer.OrdinalIgnoreCase);
-                    byte[] body = (status is 200 or 403) && !waf ? await ReadBody(response.Content, token) : [];
-                    return new(status, body, response.Content.Headers.ContentType?.MediaType?.Contains("application/json",
-                        StringComparison.OrdinalIgnoreCase) == true, waf, response.Headers.WwwAuthenticate.Any());
+                    return new(status, body, json, waf, response.Headers.WwwAuthenticate.Any());
                 }
                 catch (Exception error) when ((error is HttpRequestException or OperationCanceledException) && !cancellation.IsCancellationRequested)
                 { return new(-1, []); }
             }
-            var step = Next();
             while (step.State == "request")
             {
                 bool detail = step.Path?.EndsWith("-packages", StringComparison.Ordinal) == true;

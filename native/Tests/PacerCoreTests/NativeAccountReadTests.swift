@@ -7,6 +7,7 @@ import XCTest
 
 final class NativeAccountReadTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
+    private let userAgent = "Fixture/1.0 (reader)"
     private func reply(_ read: NativeAccountRead, _ body: String, status: Int = 200, challenge: Bool = false) {
         read.receive(status: status, contentType: "application/json", challenge: challenge, authenticate: false, data: Data(body.utf8))
     }
@@ -66,7 +67,7 @@ final class NativeAccountReadTests: XCTestCase {
                     let wallet = NativeAccountRead(deepSeekToken: "fixture-token", alertBound: nil)
                     reply(wallet, body, status: status, challenge: challenge)
                     XCTAssertEqual(wallet.step.state, .offline, "HTTP \(status)")
-                    let credits = NativeAccountRead(workBuddyChina: true, selectedAccount: nil)
+                    let credits = NativeAccountRead(workBuddyChina: true, selectedAccount: nil, userAgent: userAgent)
                     reply(credits, body, status: status, challenge: challenge)
                     XCTAssertEqual(credits.step.path, "/billing/meter/get-user-resource-summary")
                     reply(credits, body, status: status, challenge: challenge)
@@ -76,12 +77,28 @@ final class NativeAccountReadTests: XCTestCase {
         }
     }
 
+    func testWorkBuddyRequiresTheExactPrintableBrowserUserAgent() {
+        let invalid: [String?] = [nil, "", "a\tb", "a\u{7f}", "a\u{e9}", " a", "a ", String(repeating: "a", count: 513)]
+        for agent in invalid {
+            let read = NativeAccountRead(workBuddyChina: true, selectedAccount: nil, userAgent: agent)
+            XCTAssertEqual(read.step.state, .browser)
+            XCTAssertNil(read.step.path)
+        }
+        for agent in ["~", String(repeating: "a", count: 512)] {
+            let read = NativeAccountRead(workBuddyChina: true, selectedAccount: nil, userAgent: agent)
+            XCTAssertEqual(read.step.state, .request)
+            XCTAssertTrue(read.step.headers?["User-Agent"] == agent)
+        }
+    }
+
     func testPersonalBillChoosesHighestPlanAndReconcilesBothDetailPages() throws {
-        let read = NativeAccountRead(workBuddyChina: false, selectedAccount: "personal", now: now)
+        let read = NativeAccountRead(workBuddyChina: false, selectedAccount: "personal", userAgent: userAgent, now: now)
         XCTAssertEqual(read.origin.host, "www.workbuddy.ai")
         XCTAssertEqual(read.step.path, "/console/accounts")
+        XCTAssertTrue(read.step.headers?["User-Agent"] == userAgent)
         reply(read, #"{"data":{"accounts":[{"type":"enterprise","enterpriseId":"team","lastLogin":"today"},{"type":"personal","uid":"personal"}]}}"#)
         XCTAssertEqual(read.step.path, "/billing/meter/get-user-resource-summary")
+        XCTAssertTrue(read.step.headers?["User-Agent"] == userAgent)
         reply(read, """
         {"code":0,"data":{"IsPaidUser":true,"SubscriptionPackageCode":"TCACA_code_043_base","SubscriptionPackageName":"Plan","Packages":[
         {"CapacityUnit":"credits","PackageCode":"TCACA_code_002_basic","CycleRemainCapacity":100,"CycleTotalCapacity":100},
@@ -90,12 +107,15 @@ final class NativeAccountReadTests: XCTestCase {
         """)
         XCTAssertEqual(read.step.path, "/billing/meter/get-user-resource-paid-packages")
         XCTAssertEqual(read.step.parallelDetail?.path, "/billing/meter/get-user-resource-free-packages")
+        XCTAssertTrue(read.step.headers?["User-Agent"] == userAgent)
+        XCTAssertTrue(read.step.parallelDetail?.headers["User-Agent"] == userAgent)
         reply(read, """
         {"code":0,"data":{"TotalCount":2,"Accounts":[
         {"PackageCode":"TCACA_code_043_base","CycleEndTime":1800000600000},
         {"ResourceId":"same","PackageCode":"TCACA_code_009_extra","CycleCapacityRemainPrecise":20,"DeductionEndTime":1800001200000}]}}
         """)
         XCTAssertEqual(read.step.path, "/billing/meter/get-user-resource-free-packages")
+        XCTAssertTrue(read.step.headers?["User-Agent"] == userAgent)
         reply(read, #"{"code":0,"data":{"Accounts":[{"ResourceId":"same","PackageCode":"TCACA_code_009_extra","CycleCapacityRemainPrecise":20,"DeductionEndTime":1800001200000}]}}"#)
         let credits = try XCTUnwrap(read.step.credits)
         XCTAssertEqual(credits.remaining, 80)
@@ -108,13 +128,31 @@ final class NativeAccountReadTests: XCTestCase {
         XCTAssertEqual(credits.groups?.map(\.kind), [.planBase, .topUp])
     }
 
+    func testParallelDetailTransportSendsTheBrowserUserAgent() async throws {
+        let read = NativeAccountRead(workBuddyChina: true, selectedAccount: nil, userAgent: userAgent)
+        reply(read, "{}")
+        reply(read, """
+        {"code":0,"data":{"Packages":[{"CapacityUnit":"credits","PackageCode":"TCACA_code_009_extra","CycleRemainCapacity":1,"CycleTotalCapacity":1}]}}
+        """)
+        XCTAssertNotNil(read.step.parallelDetail?.path)
+        let result = try await read.read { [userAgent] request in
+            XCTAssertTrue(request.value(forHTTPHeaderField: "User-Agent") == userAgent)
+            let url = try XCTUnwrap(request.url)
+            let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                                         headerFields: ["Content-Type": "application/json"]))
+            return (Data("{}".utf8), response)
+        }
+        XCTAssertEqual(result.state, .ready)
+    }
+
     func testEnterpriseUsesSelectedOrLastLoginAndKeepsARejectedBillOutOfPersonalCredits() throws {
         let list = #"{"data":{"accounts":[{"type":"personal","uid":"one"},{"enterpriseId":"team","lastLogin":"2026-11-16 09:00:00"}]}}"#
         for selected in ["team", nil] as [String?] {
-            let read = NativeAccountRead(workBuddyChina: true, selectedAccount: selected, now: now)
+            let read = NativeAccountRead(workBuddyChina: true, selectedAccount: selected, userAgent: userAgent, now: now)
             XCTAssertEqual(read.origin.host, "www.workbuddy.cn")
             reply(read, list)
             XCTAssertEqual(read.step.headers?["X-Enterprise-Id"], "team")
+            XCTAssertTrue(read.step.headers?["User-Agent"] == userAgent)
             XCTAssertEqual(read.step.path, "/billing/meter/get-enterprise-user-usage")
             reply(read, #"{"code":0,"data":{"credit":250,"limitNum":1000,"exclusiveGift":{"hasGift":true,"usedCredits":50,"totalCredits":200},"cycleEndTime":"2030-01-01 00:00:00"}}"#)
             let credits = try XCTUnwrap(read.step.credits)
@@ -123,7 +161,7 @@ final class NativeAccountReadTests: XCTestCase {
             XCTAssertEqual(credits.cycle?.reset, 1_893_427_201)
             XCTAssertEqual(credits.groups?.map(\.kind), [.planBase, .planBonus])
         }
-        let read = NativeAccountRead(workBuddyChina: true, selectedAccount: "team")
+        let read = NativeAccountRead(workBuddyChina: true, selectedAccount: "team", userAgent: userAgent)
         reply(read, list)
         reply(read, #"{"code":"401"}"#)
         XCTAssertEqual(read.step.state, .unauthorized)
