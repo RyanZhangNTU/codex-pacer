@@ -36,7 +36,7 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
     /// Warnings shown before the rest fold into one "+N" mark; zero shows all.
     public static let warningLimits: ClosedRange<Int> = 0...6
 
-    public var multiRing: MultiRing = .service
+    public var multiRing: MultiRing = .average
     public var multiCore: MultiCore = .count
     /// The small mark that keeps an unread ending visible beside running work.
     public var endMark = true

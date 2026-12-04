@@ -11,7 +11,7 @@ internal static class PreferencesRecoveryChecks
             byte[] broken = Encoding.UTF8.GetBytes(index % 2 == 0 ? "{synthetic-damage-" + index : new string('x', PreferencesStore.MaximumBytes + 1));
             File.WriteAllBytes(file, broken);
             var store = new PreferencesStore(file); var loaded = store.Load();
-            Check(!loaded.Unavailable && System.Text.Json.JsonSerializer.Serialize(loaded.Value) == System.Text.Json.JsonSerializer.Serialize(new DesktopPreferences()), "Damaged preferences recover the normal defaults");
+            Check(!loaded.Unavailable && System.Text.Json.JsonSerializer.Serialize(loaded.Value) == System.Text.Json.JsonSerializer.Serialize(new DesktopPreferences { ShowClaudeCloudProjects = true }), "Damaged preferences recover the normal defaults");
             string name = store.TakeRecoveryFileName() ?? throw new InvalidOperationException("Missing recovery notice");
             Check(name == Path.GetFileName(name) && name.StartsWith(Path.GetFileName(file) + ".damaged-") && name.Contains('Z'), "The notice exposes only a UTC backup filename");
             Check(store.TakeRecoveryFileName() == null, "The recovery notice is consumed once");

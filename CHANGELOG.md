@@ -1,5 +1,29 @@
 # Changelog
 
+## 4.10.0
+
+- Mac and Windows: **Hide when collapsed**, in **Settings → Collapse & Expand**. With the island at the top center or against a screen edge, it tucks into a Mac’s notch or shrinks to a thin line. **When idle** keeps the bar while a task runs or a result is unread; **Always** hides it even then. The full bar comes back while a task needs your approval or reply. Rest the pointer on the line to open the panel, or click it if you use **On click**.
+- Mac and Windows: Pop-up alerts. When a task ends or needs your approval, reply or decision, the island briefly shows the task, its app, status, model, thinking level, speed and time, wherever the island sits. Point at the alert to pause it, rest on it to see the task in the panel, or click it to open the conversation. Turn alerts off in **Collapse & Expand** ([#321](https://github.com/RyanZhangNTU/codex-pacer/issues/321)).
+- Mac and Windows: Settings has new **Position**, **Collapse & Expand** and **Layout** pages. **Layout** switches between the collapsed bar and the expanded panel and remembers the one you used last.
+- Mac and Windows: **Collapse & Expand** opens with a short preview of what its settings do: where the island rests, how an alert pops up and how the panel opens. It follows your current settings.
+- Mac and Windows: When a Settings page or the sidebar continues below the window, its bottom edge fades and the scroll bar shows briefly. On Windows, Settings uses a Windows 11 style scroll bar that no longer covers the page.
+- Mac and Windows: A redesigned welcome guide shows how to read the collapsed bar and a task, then where the island sits and how it opens. Help is one card with four tabs: Reading the Bar, Reading a Task, Everyday Use and Claude Calls Codex. The version and the update check are under **What's New**.
+- Mac and Windows: Codex, Claude Code and Antigravity subagents show their own progress ring and context usage in the two-line task list.
+- Mac and Windows: Claude Code's context circle is full where Claude Code compacts the conversation, which you can change with `/autocompact`.
+- Mac and Windows: Codex for Claude also works for Claude Code on a monitored SSH host: install Codex there, sign in, and restart Claude Code. Several computers can use it on the same host, and the Remote page says when a host can't use it.
+- Mac and Windows: The task badge's ring shows average progress by default. A choice you already made is kept.
+- Mac and Windows: **Settings → Codex** shows when the usage was last read.
+- Mac and Windows: Claude cloud Projects start off on new installs. Existing settings are kept.
+- Mac and Windows: A slow or briefly unavailable network no longer shows a Codex quota error or dims its ring, and Codex task monitoring no longer shows "Setup failed" when nothing is wrong.
+- Mac and Windows: Pacer does less in the background when nothing changes. Reading the DeepSeek account balance or WorkBuddy credits no longer opens a hidden browser each time.
+- Mac and Windows: **Mark All as Read** also clears ended tasks that came back after Pacer restarted.
+- Mac and Windows: A Codex for Claude run with a question no longer shows "Reply needed" or sends a notification; the question goes to Claude.
+- Mac: A Codex task that stopped quietly no longer keeps showing as running while Codex runs in the background.
+- Windows: The island no longer falls behind other windows after the PC sits idle ([#291](https://github.com/RyanZhangNTU/codex-pacer/issues/291)).
+- Windows: The island no longer gets stuck under some full-screen apps.
+- Windows: Pacer no longer keeps a processor core busy after it starts on some PCs ([#327](https://github.com/RyanZhangNTU/codex-pacer/issues/327)).
+- Windows: Switches in the expanded panel's settings no longer flip back while a change is saved.
+
 ## 4.9.0
 
 - Mac and Windows: Context usage. The circle in each task's icon fills as its conversation uses up its context, for Claude Code, Codex, DeepSeek, WorkBuddy and Antigravity, and ended tasks keep their last level. Turn it off in **Settings → Expanded Panel → Task List → Context usage**.

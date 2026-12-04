@@ -5,7 +5,12 @@ import Foundation
 enum RequestLogProbe {
     static let library = #"""
     class RequestLogTailer:
-        def __init__(self):
+        def __init__(self,root=None,publish=None,private_thread=None,open_log=None,seed_header=None):
+            self.seed_header=seed_header or (lambda f,tid:header(f))
+            self.open_log=open_log or (lambda path:path.open('rb'))
+            self.root=root if root is not None else home
+            self.publish=publish if publish is not None else lambda frame:emit(frame)
+            self.private_thread=private_thread if private_thread is not None else lambda tid:origin_by_thread.get(tid,{}).get('delegated') is True
             self.entries={};self.watches={};self.dirty=set();self.fd=-1;self.next_poll=0;self.due=None
             if sys.platform.startswith('linux'):
                 try:
@@ -16,9 +21,9 @@ enum RequestLogProbe {
         def sync(self,paths,now,interval):
             desired={}
             for tid,(raw,expiry) in list(paths.items())[:64]:
-                if expiry<now or not valid_id(tid) or not isinstance(raw,str) or len(raw)>4096:continue
+                if expiry<now or not delegation_uuid(tid) or not isinstance(raw,str) or len(raw)>4096:continue
                 try:
-                    path=pathlib.Path(raw).resolve();path.relative_to((home/'sessions').resolve())
+                    path=pathlib.Path(raw).resolve();path.relative_to((self.root/'sessions').resolve())
                     if path.suffix!='.jsonl' or rollout_thread(path.stem)!=tid.lower():continue
                     desired[tid]=path
                 except (ValueError,OSError):continue
@@ -73,9 +78,9 @@ enum RequestLogProbe {
                     stat=entry['path'].stat();old=entry['cursor'];reset=old is None or old[0]!=stat.st_ino or old[1]>stat.st_size
                     offset=0 if reset else old[1];fragment=b'' if reset else old[2]
                     budget=512*1024 if reset else 128*1024;gap=stat.st_size-offset>budget;records=[]
-                    with entry['path'].open('rb') as f:
+                    with self.open_log(entry['path']) as f:
                         if gap:
-                            meta=header(f)
+                            meta=self.seed_header(f,tid)
                             if meta:records.append(meta)
                             seed=anchor(f,stat.st_size,tid)
                             if seed:records.append(seed)
@@ -91,11 +96,17 @@ enum RequestLogProbe {
                         if value:records.append(value)
                     if len(fragment)>1024*1024:fragment=b''
                     entry['cursor']=(stat.st_ino,offset,fragment)
+                    if self.private_thread(tid) or any(r['type']=='session_meta' and r['payload'].get('id','').lower()==tid and r['payload'].get('delegated') is True for r in records):
+                        entry['delegated']=True
+                    if entry.get('delegated'):
+                        projected=[delegated_record(r) for r in records]
+                        prelude=sum(r is not None for r in projected[:prelude])
+                        records=[r for r in projected if r is not None]
                     for start in range(0,len(records),512):
-                        emit({'kind':'performance','sessions':[{'threadId':tid,'reset':reset and start==0,
-                            'partial':gap,'preludeCount':prelude if start==0 else 0,'records':records[start:start+512]}]})
+                        self.publish({'kind':'performance','sessions':[{'threadId':tid,'reset':reset and start==0,
+                            'partial':gap and start==0,'preludeCount':prelude if start==0 else 0,'records':records[start:start+512]}]})
                     if offset<stat.st_size:self.dirty.add(tid)
-                except OSError:continue
+                except (OSError,ValueError,RuntimeError,RecursionError):continue
             if self.dirty:self.due=now+interval
         def close(self):
             if self.fd>=0:os.close(self.fd);self.fd=-1

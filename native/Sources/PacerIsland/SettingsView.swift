@@ -52,7 +52,7 @@ struct SettingsView: View {
     /// Shared with the update note, which can change them while this is open.
     @AppStorage(IslandModel.showsEmbeddedClaudeSessionsKey) private var showEmbeddedClaudeSessions = true
     @AppStorage(IslandModel.showsEmbeddedCodexSessionsKey) private var showEmbeddedCodexSessions = true
-    @AppStorage(IslandModel.showsClaudeCloudProjectsKey) private var showClaudeCloudProjects = true
+    @AppStorage(IslandModel.showsClaudeCloudProjectsKey) private var showClaudeCloudProjects = false
     @AppStorage(IslandModel.claudeProgressRingKey) private var claudeProgressRing = true
     @AppStorage(IslandModel.codexProgressRingKey) private var codexProgressRing = true
     @AppStorage(IslandModel.deepseekProgressRingKey) private var deepseekProgressRing = true
@@ -65,7 +65,7 @@ struct SettingsView: View {
     @FocusState private var focusedText: TextSetting?
     @State private var applyTask: Task<Void, Never>?
     @State private var automaticUpdateChecks = true
-    @State private var cliReport: CodexExecutableResolver.Report?
+    @State private var cliReport: (selected: CodexExecutableResolver.Candidate?, discovery: CodexExecutableResolver.Report)?
     @State private var cliScanRevision = 0
     /// Custom locations stay folded away unless one is already set.
     @State private var expandedLocations: Set<AgentProvider> = {
@@ -75,7 +75,11 @@ struct SettingsView: View {
         if !(defaults.string(forKey: "claudeHome") ?? "").isEmpty { result.insert(.claude) }
         return result
     }()
-    @State private var pane = SettingsPane.load()
+    @State var navigation: SettingsSelection
+    private var pane: SettingsPane {
+        get { navigation.pane }
+        nonmutating set { navigation.pane = newValue }
+    }
     /// Shared with Windows; each switch applies at once, like Codex's ring.
     @State private var disabledHarnessProgress = Set(UserDefaults.standard.stringArray(forKey: IslandModel.disabledHarnessProgressKey) ?? [])
     @State private var hiddenTurnCredits = Set(UserDefaults.standard.stringArray(forKey: IslandModel.hiddenTurnCreditsKey) ?? [])
@@ -85,9 +89,9 @@ struct SettingsView: View {
     /// A row a link elsewhere asked for, scrolled into view when its pane opens.
     @State private var scrollTarget: String?
     private static let gaugeAnchor = SettingsCollapsedBarPane.inspectorAnchor
-    /// The component whose settings the Collapsed Bar page shows.
+    /// The component whose settings the Collapsed Bar editor shows.
     @State private var collapsedSelection: CompactIslandLayout.Component?
-    /// The Expanded Panel page saves each change at once, outside the
+    /// The Expanded Panel editor saves each change at once, outside the
     /// debounced settings: a saved layout exists only after an edit.
     @State private var panelLayout = ExpandedPanelLayout.load()
     @State private var panelOptions = ExpandedPanelOptions.load()
@@ -97,7 +101,7 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             let library = library
-            MainWindowSidebar(selection: $pane, services: library.prominent.map(\.provider), searchable: library.entries.map(\.provider),
+            MainWindowSidebar(selection: navigation, open: { navigation.open($0) }, services: library.prominent.map(\.provider), searchable: library.entries.map(\.provider),
                 hiddenModules: library.collapsed.count, isDisabled: { $0.provider.map { !moduleEnabled($0) } ?? false },
                 needsAttention: needsAttention, attentionHelp: { $0.provider.flatMap(moduleAttention)?.title },
                 updateVersion: updater.flow.available?.version, updateCheckFailed: updater.flow.failure == .check)
@@ -106,7 +110,8 @@ struct SettingsView: View {
             detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 860, idealWidth: 980, minHeight: 560, idealHeight: 660)
+        .frame(minWidth: 860, idealWidth: SettingsWindow.defaultContentSize.width,
+               minHeight: 560, idealHeight: SettingsWindow.defaultContentSize.height)
         .environment(\.locale, L10n.locale)
         .pacerAccent(accent)
         .onAppear {
@@ -119,15 +124,13 @@ struct SettingsView: View {
             cliReport = nil
             let path = executable
             let report = await Task.detached(priority: .utility) {
-                CodexExecutableResolver.discover(customPath: path)
+                MacCodexHookSetup.discover(customExecutable: path, includingAlternatives: true)
             }.value
             guard !Task.isCancelled else { return }
             cliReport = report
         }
-        .onChange(of: pane) { _, value in
-            UserDefaults.standard.set(value.rawValue, forKey: SettingsPane.defaultsKey)
-            refreshProgressConnection()
-        }
+        .onChange(of: navigation) { _, value in value.save() }
+        .onChange(of: pane) { _, _ in refreshProgressConnection() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshProgressConnection() }
         // Settings apply as they change, like System Settings; there is no Save.
         .onChange(of: liveSettings) { _, _ in scheduleApply() }
@@ -168,7 +171,7 @@ struct SettingsView: View {
             case .history: HistoryPane(model: model)
             default:
                 ScrollViewReader { proxy in
-                    MainPage(maxWidth: pane == .expandedPanel ? 760 : 640) {
+                    MainPage(maxWidth: pane == .layout && navigation.layoutTab == .expandedPanel ? 760 : 640) {
                         pageHeader
                         paneContent
                     }
@@ -182,7 +185,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .id(pane)
+        .id(navigation.destination)
         .background(MainPalette.page)
     }
 
@@ -191,16 +194,17 @@ struct SettingsView: View {
             providerHeader(provider)
         } else {
             switch pane {
+            case .position: PageHeader(title: pane.title, subtitle: L10n.text("position.subtitle"))
+            case .collapseExpand: PageHeader(title: pane.title, subtitle: L10n.text("collapse_expand.subtitle"))
             case .remote: PageHeader(title: pane.title, subtitle: SettingsConnectionsPane.summaryText(model))
             case .notifications: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.notifications"))
             case .collaboration: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.collaboration"))
-            case .expandedPanel: PageHeader(title: pane.title, subtitle: L10n.text("main.panel.subtitle")) {
-                // Only an edited panel has something to restore.
-                if panelLayout != nil { Button(L10n.text("main.panel.restore")) { panelLayout = nil }.buttonStyle(.main) }
-            }
-            case .collapsedBar: PageHeader(title: pane.title, subtitle: L10n.text("main.collapsed.subtitle")) {
-                Button(L10n.text("common.restore_defaults")) { compactLayout = .standard }.buttonStyle(.main)
-            }
+            case .layout:
+                VStack(alignment: .leading, spacing: 18) {
+                    PageHeader(title: pane.title, subtitle: L10n.text("layout.subtitle"))
+                    MainTabBar(options: SettingsLayoutTab.allCases.map { ($0, $0.title, $0.symbol) },
+                               selection: $navigation.layoutTab, label: pane.title)
+                }
             default: PageHeader(title: pane.title)
             }
         }
@@ -228,7 +232,7 @@ struct SettingsView: View {
 
     /// Codex: its CLI first, then the hooks it runs.
     private var codexMonitoring: ModuleMonitoring {
-        .codex(executableFound: cliReport.map { $0.selected != nil }, executableIssue: cliReport?.issue, hooks: model.codexHookStatus,
+        .codex(executableFound: cliReport.map { $0.selected != nil }, executableIssue: cliReport?.discovery.issue, hooks: model.codexHookStatus,
                sessions: model.localRunningSessions(.codex), opensCodex: model.canOpenCodexSettings)
     }
 
@@ -324,25 +328,33 @@ struct SettingsView: View {
                 CardToggle(title: L10n.text("settings.hide_projects"), info: L10n.text("settings.hide_projects_help"), isOn: $hideProjects)
             }
         case .appearance:
-            SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: $displayMode, position: $position,
+            SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: displayMode)
+        case .position:
+            SettingsPositionPane(model: model, displayMode: $displayMode, position: $position,
                 displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay)
-        case .collapsedBar:
-            SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection, singleTask: $singleTask,
-                metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID, quotaRings: $quotaRings,
-                options: $componentOptions, deepseekBudgets: $deepseekBudgets,
-                providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
-        case .expandedPanel:
-            SettingsExpandedPanelPane(expandMode: $model.expandMode, savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
-                quotaStyle: $quotaStyle, retention: $completedRetention, showsAppButtons: $showsAppButtons,
-                providers: AgentProvider.allCases.filter { moduleEnabled($0) },
-                deepseekDetailed: DeepSeekPanelStyle.load() == .detailed,
-                openGeneral: { pane = .general }, openDeepSeek: { pane = .deepseek },
-                openModule: { pane = SettingsPane(provider: $0) }, credits: creditBinding)
+        case .collapseExpand:
+            SettingsCollapseExpandPane(model: model, attachesHere: displayMode.attaches(at: model.screenNotchSize),
+                                       retention: $completedRetention)
+        case .layout:
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(navigation.layoutTab.hint).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    switch navigation.layoutTab {
+                    case .collapsedBar:
+                        Button(L10n.text("common.restore_defaults")) { compactLayout = .standard }.buttonStyle(.main)
+                    case .expandedPanel:
+                        if panelLayout != nil { Button(L10n.text("main.panel.restore")) { panelLayout = nil }.buttonStyle(.main) }
+                    }
+                }
+                .frame(minHeight: 24)
+                VStack(alignment: .leading, spacing: 22) { layoutEditor }
+            }
         case .notifications:
             SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: $compactLayout,
                 lowBalance: $deepseekLowBalance, spikeLimit: $deepseekSpikeLimit,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openDeepSeek: { pane = .deepseek },
-                credits: creditBinding, openTaskList: { panelSelection = .block(.tasks); pane = .expandedPanel })
+                credits: creditBinding, openCollapseExpand: { pane = .collapseExpand })
         case .codex, .claude, .deepseek:
             if let provider = pane.provider { providerPane(provider) }
         case .remote:
@@ -350,7 +362,7 @@ struct SettingsView: View {
                 codexEnabled: moduleEnabled(.codex), claudeEnabled: moduleEnabled(.claude))
         case .about:
             SettingsAboutPane(updater: updater, automaticallyChecks: $automaticUpdateChecks, launchAtLogin: launchAtLogin,
-                onShowWelcome: onShowWelcome, openPane: { pane = $0 })
+                onShowWelcome: onShowWelcome, openPane: { navigation.open($0) })
         case .support:
             SettingsSupportPane()
         case .collaboration:
@@ -367,6 +379,23 @@ struct SettingsView: View {
 
     /// A service page: its state, then what it shows, with file locations
     /// folded away. The quota trend lives on History.
+    @ViewBuilder private var layoutEditor: some View {
+        switch navigation.layoutTab {
+        case .collapsedBar:
+            SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection, singleTask: $singleTask,
+                metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID, quotaRings: $quotaRings,
+                options: $componentOptions, deepseekBudgets: $deepseekBudgets,
+                providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
+        case .expandedPanel:
+            SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
+                quotaStyle: $quotaStyle, showsAppButtons: $showsAppButtons,
+                providers: AgentProvider.allCases.filter { moduleEnabled($0) },
+                deepseekDetailed: DeepSeekPanelStyle.load() == .detailed,
+                openGeneral: { pane = .general }, openDeepSeek: { pane = .deepseek },
+                openModule: { pane = SettingsPane(provider: $0) }, credits: creditBinding)
+        }
+    }
+
     @ViewBuilder private func providerPane(_ provider: AgentProvider) -> some View {
         if !moduleEnabled(provider) {
             MainCard { CardRow(title: L10n.text("main.module_off_hint")) }
@@ -396,7 +425,7 @@ struct SettingsView: View {
                 openCollapsedBar: {
                     collapsedSelection = .quotaGauge
                     scrollTarget = Self.gaugeAnchor
-                    pane = .collapsedBar
+                    navigation.open(.editor(.collapsedBar))
                 }, openHistory: { pane = .history }, home: $deepseekHome, homeIssue: textIssues[.deepseekHome],
                 commitHome: { commit(.deepseekHome) }, chooseHome: chooseDeepSeekHome)
         } else {
@@ -405,7 +434,7 @@ struct SettingsView: View {
                 if provider == .codex {
                     ModuleMonitoringRow(monitoring: codexMonitoring, info: L10n.text("codex.hooks.info"), help: cliReport?.selected?.url.path,
                         openCodex: { model.openCodexHooksGuide(screen: NSApp.keyWindow?.screen) },
-                        retry: { model.syncCodexHooks(force: true) }, rescan: { cliScanRevision += 1 })
+                        retry: { model.syncCodexHooks(.retry) }, rescan: { cliScanRevision += 1 })
                     if let hint = CodexCompactionHint(model: model, pane: pane) { hint }
                     codexAccountRow
                 } else {
@@ -516,7 +545,7 @@ struct SettingsView: View {
     @ViewBuilder private var codexLocations: some View {
         CardPathField(title: L10n.text("settings.cli_path"), text: $executable, prompt: L10n.text("settings.auto_discovery"),
             issue: textIssues[.cli], focus: $focusedText, field: .cli, commit: { commit(.cli) }, choose: { choose(directory: false) },
-            extra: cliReport.flatMap { report in
+            extra: cliReport.map(\.discovery).flatMap { report in
                 report.candidates.count > 1 ? AnyView(Menu(L10n.text("settings.other_locations")) {
                     ForEach(report.candidates) { candidate in
                         Button(L10n.text("settings.cli_candidate", candidate.source, candidate.url.path)) {

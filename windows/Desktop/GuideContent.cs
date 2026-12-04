@@ -16,7 +16,7 @@ using System.Windows.Media.Imaging;
 namespace CodexPacer.Windows;
 
 /// Page-local choices and samples never touch collection or the saved profile.
-internal sealed class GuideContent : StackPanel
+internal sealed partial class GuideContent : StackPanel
 {
     private readonly UiText ui;
     private readonly PreferencesSession session;
@@ -34,7 +34,9 @@ internal sealed class GuideContent : StackPanel
     private readonly List<Action> refresh = [];
     private readonly List<FrameworkElement> editors = [];
     private readonly TextBlock issue;
-    private bool syncing, changing;
+    private bool syncing, changing, showsMissingServices;
+    private (string Provider, bool Found)[]? welcomeServices;
+    internal event Action? WelcomeChanging;
     private Popup? code;
     private int copyRevision;
     private SupportShareSession? share;
@@ -68,12 +70,17 @@ internal sealed class GuideContent : StackPanel
     internal void Refresh()
     {
         if (!Dispatcher.CheckAccess()) { Dispatcher.InvokeAsync(Refresh); return; }
+        if (welcomeServices != null && !welcomeServices.SequenceEqual(ServiceGroups()))
+        {
+            WelcomeChanging?.Invoke(); WelcomeStep(3); return;
+        }
         syncing = true;
         try { foreach (var editor in editors) editor.IsEnabled = !changing && !session.RequiresRestart; foreach (var action in refresh) action(); }
         finally { syncing = false; }
     }
     private void Reset()
     {
+        EndGuidePage(); welcomeServices = null;
         if (code != null) code.IsOpen = false;
         if (qqCode != null) qqCode.IsOpen = false; qqCode = null;
         share?.Dispose(); share = null;
@@ -90,7 +97,6 @@ internal sealed class GuideContent : StackPanel
         var value = new TextBlock { Text = text, FontSize = size, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         value.SetResourceReference(TextBlock.ForegroundProperty, size < 12 ? "SettingsSecondary" : "SettingsPrimary"); return value;
     }
-    private void Heading(string key) { var label = Text(ui.Text(key), 13, true); label.Margin = new Thickness(10, 12, 0, 8); Children.Add(label); }
     /// Rows in one grouped box, separated by inset hairlines as on the Mac guide.
     private static Border Group(double inset, params UIElement[] rows)
     {
@@ -102,11 +108,6 @@ internal sealed class GuideContent : StackPanel
         }
         var group = new Border { Child = content, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1) };
         group.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); group.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder"); return group;
-    }
-    private StackPanel Column(string key, UIElement content)
-    {
-        var column = new StackPanel(); var title = Text(ui.Text(key), 12); title.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
-        title.Margin = new Thickness(10, 0, 0, 6); column.Children.Add(title); column.Children.Add(content); return column;
     }
     /// An icon tile, a title over its detail, and an optional trailing control.
     private Grid TileRow(Border tile, string title, TextBlock detail, UIElement? control = null)
@@ -132,7 +133,7 @@ internal sealed class GuideContent : StackPanel
     private async Task Edit(Func<Task<bool>> change)
     {
         if (syncing || changing || session.RequiresRestart) return;
-        changing = true; issue.Text = ""; Refresh();
+        WelcomeChanging?.Invoke(); changing = true; issue.Text = ""; Refresh();
         try { if (!await change()) issue.Text = ui.Text("windows.settings.save_failed"); }
         catch (Exception error) when (error is IOException or OperationCanceledException or EngineCommandException) { issue.Text = ui.Text("windows.settings.apply_failed"); }
         finally { changing = false; if (IsLoaded) Refresh(); }
@@ -150,184 +151,62 @@ internal sealed class GuideContent : StackPanel
         var check = Switch(title, id, () => startup.Read().Registered, value => Task.FromResult(startup.Set(value)));
         refresh.Add(() => check.IsEnabled = !changing && !session.RequiresRestart && startup.Read().Available); return check;
     }
-    internal static ActivityBadge Badge(int state)
-    {
-        var badge = new ActivityBadge(); badge.Update(state switch
-        {
-            1 => new(1, null, new Dictionary<string, int>(), "input", null, null, false, "1"),
-            2 => new(0, "checkmark.circle", new Dictionary<string, int>(), null, "checkmark.circle", "codex", true),
-            // Some ended: the count stays and a small dot marks the ending.
-            3 => new(1, null, new Dictionary<string, int> { ["claude"] = 1 }, null, "checkmark.circle", "codex", false, "1"),
-            _ => new(2, null, new Dictionary<string, int> { ["codex"] = 1, ["claude"] = 1 }, null, null, null, false, "2")
-        }, false); return badge;
-    }
-    /// A black swatch shaped like the bar, so island marks read as on screen in both themes.
-    private static Border Swatch(params UIElement[] samples)
-    {
-        var marks = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var sample in samples) { if (sample is FrameworkElement item) { item.Margin = new Thickness(3, 0, 3, 0); item.VerticalAlignment = VerticalAlignment.Center; } marks.Children.Add(sample); }
-        return new Border { Width = 84, Height = 32, Background = PacerPalette.Surface, CornerRadius = new CornerRadius(9), Child = marks, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
-    }
-    private static IconGlyph Mark(string symbol, Brush? ink = null, double size = 14) => new() { Symbol = GuideArt.Symbol(symbol), Ink = ink ?? PacerPalette.Primary, Width = size, Height = size };
-    private static TextBlock Figure(string text, Brush ink, double size = 12) => new() { Text = text, FontSize = size, FontWeight = FontWeights.SemiBold, Foreground = ink };
-    private static ActivityBadge Tasks(int count, params string[] providers)
-    {
-        var badge = new ActivityBadge(); badge.Update(new(count, null, providers.ToDictionary(provider => provider, _ => 1), null, null, null, false, count.ToString()), false); return badge;
-    }
-    /// A small bar carried toward a screen edge, on the same black swatch as the other marks.
-    private static Canvas MoveSample()
-    {
-        var sample = new Canvas { Width = 56, Height = 18 };
-        void Add(UIElement element, double x, double y) { Canvas.SetLeft(element, x); Canvas.SetTop(element, y); sample.Children.Add(element); }
-        Add(new Border { Width = 20, Height = 8, CornerRadius = new CornerRadius(4), Background = PacerPalette.Overlay(64),
-            BorderBrush = PacerPalette.Overlay(140), BorderThickness = new Thickness(1) }, 0, 5);
-        Add(new System.Windows.Shapes.Path { Data = Geometry.Parse("M 0 4 L 18 4 M 14 0 L 18 4 L 14 8"), Stroke = PacerPalette.Tick, StrokeThickness = 1.4 }, 25, 5);
-        Add(new Border { Width = 3, Height = 18, CornerRadius = new CornerRadius(1.5), Background = PacerPalette.Codex }, 50, 0);
-        return sample;
-    }
-    /// A quota bar with the white reference tick.
-    private static Grid PaceSample()
-    {
-        var bar = new Grid { Width = 48, Height = 10 };
-        bar.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = PacerPalette.Overlay(46) });
-        bar.Children.Add(new Border { Width = 28, Height = 4, CornerRadius = new CornerRadius(2), Background = PacerPalette.Codex, HorizontalAlignment = HorizontalAlignment.Left });
-        bar.Children.Add(new Border { Width = 2, Height = 10, CornerRadius = new CornerRadius(1), Background = PacerPalette.Tick, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(21, 0, 0, 0) });
-        return bar;
-    }
-    private readonly double sampleCompactingStart = (DateTime.UtcNow - DateTime.UnixEpoch).TotalSeconds;
-    private Grid ContextRow(ISystemAppearanceSource appearance)
-    {
-        EngineContextLevel Level(int percent) => new(percent, 100, percent / 100.0, sampleCompactingStart);
-        var working = new EngineTaskRow("help.context.working", "claude", "", "", null, null, null, "running", "sparkle", null,
-            "", null, null, false, null, null, 0, false, false, false, null, false, ContextLevel: Level(35));
-        TaskStatusIcon Sample(EngineTaskRow row)
-        {
-            var icon = new TaskStatusIcon { LayoutTransform = new ScaleTransform(20.0 / 28, 20.0 / 28) };
-            icon.Show(row, ((SolidColorBrush)PacerPalette.Provider(row.Provider)).Color, appearance.Current.Animations);
-            return icon;
-        }
-        TaskStatusIcon[] samples = [
-            Sample(working),
-            Sample(working with { Id = "help.context.ended", Provider = "codex", Phase = "completed", Symbol = "checkmark.circle", Unread = true, ContextLevel = Level(70) }),
-            Sample(working with { Id = "help.context.compacting", ContextLevel = Level(85), CompactingSince = sampleCompactingStart })
-        ];
-        var row = HelpRow("help.context", samples);
-        void SetMotion() { foreach (var icon in samples) icon.SetMotion(appearance.Current.Animations); }
-        row.Loaded += (_, _) => { appearance.Changed += SetMotion; SetMotion(); };
-        row.Unloaded += (_, _) => appearance.Changed -= SetMotion;
-        return row;
-    }
-    private static CompactQuotaGlyph Rings(params (string Provider, double Remaining)[] values)
-    {
-        var rings = new CompactQuotaGlyph { Width = 20, Height = 20 };
-        rings.Update(new(1, "", [], [], [], [], [], [], [], [], values.Select(value => new CompactRing(value.Provider, value.Remaining, false)).ToArray(), [], false, false), null); return rings;
-    }
-    /// Badges sit on a bar-colored swatch, as they appear on the island.
-    private Grid BadgeRow(int state, string title, string? hint = null, Brush? tint = null)
-    {
-        var row = new Grid { Height = 38, Margin = new Thickness(12, 0, 12, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition());
-        var badge = Badge(state); badge.HorizontalAlignment = HorizontalAlignment.Center; badge.VerticalAlignment = VerticalAlignment.Center;
-        row.Children.Add(new Border { Width = 30, Height = 26, CornerRadius = new CornerRadius(7), Background = PacerPalette.Surface, Child = badge, Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center });
-        var label = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        var name = new System.Windows.Documents.Run(title); if (tint != null) name.Foreground = tint; else name.SetResourceReference(TextElement.ForegroundProperty, "SettingsPrimary");
-        label.Inlines.Add(name);
-        if (hint != null) { var extra = new System.Windows.Documents.Run("  ·  " + hint); extra.SetResourceReference(TextElement.ForegroundProperty, "SettingsSecondary"); label.Inlines.Add(extra); }
-        Grid.SetColumn(label, 1); row.Children.Add(label); Identify(row, "welcome.badge." + state, title + (hint == null ? "" : " · " + hint)); return row;
-    }
-    private Border Gestures()
-    {
-        var content = new Grid { Margin = new Thickness(10) };
-        content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); content.ColumnDefinitions.Add(new ColumnDefinition());
-        var scene = new Viewbox { Width = 92, Height = 60, Child = new WelcomeGestureScene(), Margin = new Thickness(0, 0, 10, 0) };
-        content.Children.Add(scene);
-        // Three gestures in one style, each beside its illustration: hover, leave, drag.
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        lines.Children.Add(Gesture("welcome.gesture.hover", "welcome.gesture.expand"));
-        lines.Children.Add(GestureDivider());
-        lines.Children.Add(Gesture("welcome.gesture.leave", "welcome.gesture.collapse"));
-        Grid.SetColumn(lines, 1); content.Children.Add(lines);
-        var move = new Viewbox { Width = 92, Height = 32, Child = new WelcomeMoveScene(), Margin = new Thickness(0, 8, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetRow(move, 1); content.Children.Add(move);
-        var drag = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
-        drag.Children.Add(GestureDivider());
-        drag.Children.Add(Gesture("welcome.gesture.drag", "welcome.gesture.move", ui.Text("welcome.gesture.snap")));
-        Grid.SetColumn(drag, 1); Grid.SetRow(drag, 1); content.Children.Add(drag);
-        var group = new Border { Child = content, CornerRadius = new CornerRadius(10) }; group.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); return group;
-    }
-    private static Border GestureDivider()
-    {
-        var divider = new Border { Height = 1 }; divider.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator"); return divider;
-    }
-    private StackPanel Gesture(string verb, string result, string? note = null)
-    {
-        string action = ui.Text(verb), detail = ui.Text(result);
-        var line = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 0, 4) };
-        line.Children.Add(Text(action + " → " + detail));
-        if (note != null)
-        {
-            var hint = Text(note, 12); hint.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); hint.Margin = new Thickness(0, 2, 0, 0);
-            line.Children.Add(hint);
-        }
-        Identify(line, verb, action + " " + detail + (note == null ? "" : " " + note)); return line;
-    }
-    private static WarningMark Warning(string kind, bool solid = false, string provider = "codex") => new(new(kind == "lowBalance" ? "balance" : "fiveHour", kind == "lowBalance" ? "deepseek" : provider, solid,
-        kind == "lowBalance" ? null : solid ? "0" : "12", kind == "lowBalance" ? "exclamationmark.circle" : null, ""));
-    /// The four welcome pages, as on the Mac: what the island shows, how it
-    /// appears, which services it watches, and a last few choices.
-    internal static readonly string[] WelcomePages = ["main.welcome.title", "main.welcome.mode_title", "main.welcome.services_title", "main.welcome.finish_title"];
-    private StackPanel PageHeader(string title, string subtitle)
-    {
-        var header = new StackPanel { HorizontalAlignment = HorizontalAlignment.Stretch };
-        var heading = Text(title, 24, true); heading.FontWeight = FontWeights.Bold; heading.TextAlignment = TextAlignment.Center; heading.TextWrapping = TextWrapping.Wrap;
-        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1); header.Children.Add(heading);
-        var detail = Text(subtitle, 13); detail.TextAlignment = TextAlignment.Center; detail.TextWrapping = TextWrapping.Wrap; detail.Margin = new Thickness(0, 6, 0, 0);
-        detail.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); header.Children.Add(detail);
-        return header;
-    }
+    internal static readonly string[] WelcomePages = ["main.welcome.title", "welcome.task.title", "welcome.placement.title", "main.welcome.services_title", "main.welcome.finish_title"];
+
     internal void WelcomeStep(int step)
     {
         Reset();
+        Width = step switch { 0 or 1 => 640, 4 => 600, _ => double.NaN };
+        var title = Text(ui.Text(WelcomePages[step]), 26, true);
+        title.FontWeight = FontWeights.Bold;
+        title.Margin = new Thickness(0, 0, 0, 7);
+        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
+        var heading = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, step == 0 ? 26 : 34, 0, step == 0 ? 14 : 18) };
+        if (step == 0) heading.Children.Add(new DecorativeImage { Width = 40, Height = 40, Margin = new Thickness(0, 0, 12, 0),
+            Source = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) });
+        heading.Children.Add(title); Children.Add(heading);
         switch (step)
         {
             case 0:
-                var icon = new DecorativeImage { Width = 84, Height = 84, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center,
-                    Source = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) };
-                Children.Add(icon);
-                var intro = PageHeader(ui.Text("main.welcome.title"), ui.Text("welcome.subtitle")); intro.Margin = new Thickness(0, 8, 0, 26); Children.Add(intro);
-                var map = new WelcomeIslandMap(ui, Badge, Rings(("codex", 58), ("claude", 81)), Warning("codex5hLow"));
-                Identify(map, "welcome.bar", ui.Text("welcome.step.island")); Children.Add(map);
+                if (catalog.Samples is { } overview) WelcomeOverview(overview);
                 break;
             case 1:
-                var mode = PageHeader(ui.Text("main.welcome.mode_title"), ui.Text("main.welcome.mode_subtitle")); mode.Margin = new Thickness(0, 4, 0, 24); Children.Add(mode);
-                var cards = new Grid();
-                cards.ColumnDefinitions.Add(new ColumnDefinition()); cards.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); cards.ColumnDefinitions.Add(new ColumnDefinition());
-                var island = ModeCard(true, ui.Text("main.welcome.mode_island"), ui.Text("main.welcome.mode_island_detail"), new WelcomeGestureScene());
-                var free = ModeCard(false, ui.Text("main.welcome.mode_free"), ui.Text("appearance.free_move_detail"), new WelcomeMoveScene());
-                cards.Children.Add(island); Grid.SetColumn(free, 2); cards.Children.Add(free); Children.Add(cards);
+                if (catalog.Samples is { } samples) TaskRowGuide(samples, this, help: false);
                 break;
             case 2:
-                var services = PageHeader(ui.Text("main.welcome.services_title"), ui.Text("welcome.modules_note")); services.Margin = new Thickness(0, 4, 0, 24); Children.Add(services);
-                // Services found on this computer, or turned on, come first; the rest fold away, as in the module library.
-                var known = (snapshot()?.Modules ?? []).Where(value => DesktopPreferences.ValidProviderId(value.Provider)).ToArray();
-                string[] shown = known.Length == 0 ? [.. DesktopPreferences.LegacyProviders] : known.Where(value => value.IsProminent).Select(value => value.Provider).ToArray();
-                string[] folded = known.Where(value => !value.IsProminent).Select(value => value.Provider).ToArray();
-                Children.Add(ModuleCards(shown));
+                var cards = new Grid();
+                cards.ColumnDefinitions.Add(new ColumnDefinition()); cards.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); cards.ColumnDefinitions.Add(new ColumnDefinition());
+                cards.Children.Add(ModeCard(true, ui.Text("settings.notch"), ui.Text("welcome.placement.island_detail"), GuideArt.Placement(true)));
+                var free = ModeCard(false, ui.Text("appearance.free_move"), ui.Text("welcome.placement.free_detail"), GuideArt.Placement(false, catalog.Samples?.Badge));
+                Grid.SetColumn(free, 2); cards.Children.Add(free); Children.Add(cards);
+                var controls = new CollapseExpandControls(ui, "welcome.placement", editors, () => !syncing && !changing && !session.RequiresRestart,
+                    change => Edit(() => Preference(change)));
+                var group = Group(0, controls.Rows); group.Margin = new Thickness(0, 14, 0, 0); Children.Add(group);
+                refresh.Add(() => controls.Refresh(session.Current));
+                break;
+            case 3:
+                welcomeServices = ServiceGroups();
+                Children.Add(ModuleCards(welcomeServices.Where(item => item.Found).Select(item => item.Provider).ToArray()));
+                string[] folded = welcomeServices.Where(item => !item.Found).Select(item => item.Provider).ToArray();
                 if (folded.Length > 0)
                 {
-                    // The disclosure style lives in the guide window's own resources, not the application's.
-                    var more = new Expander { Header = ui.Text("welcome.modules.more").Replace("%ld", folded.Length.ToString(System.Globalization.CultureInfo.CurrentCulture), StringComparison.Ordinal),
-                        IsExpanded = false, Margin = new Thickness(0, 14, 0, 0) };
-                    more.SetResourceReference(FrameworkElement.StyleProperty, "SettingsDisclosure");
+                    var more = new Expander { IsExpanded = showsMissingServices, Margin = new Thickness(0, 14, 0, 0) };
+                    more.SetResourceReference(StyleProperty, "SettingsDisclosure");
                     var inner = ModuleCards(folded); inner.Margin = new Thickness(0, 10, 0, 0); more.Content = inner;
-                    Identify(more, "welcome.modules.more", (string)more.Header);
-                    Children.Add(more);
+                    void Disclosure()
+                    {
+                        showsMissingServices = more.IsExpanded;
+                        string label = showsMissingServices ? ui.Text("welcome.modules.less") : ui.Text("welcome.modules.more")
+                            .Replace("%ld", folded.Length.ToString(System.Globalization.CultureInfo.CurrentCulture), StringComparison.Ordinal);
+                        more.Header = label; Identify(more, "welcome.modules.more", label);
+                    }
+                    more.Expanded += (_, _) => { WelcomeChanging?.Invoke(); Disclosure(); };
+                    more.Collapsed += (_, _) => { WelcomeChanging?.Invoke(); Disclosure(); };
+                    Disclosure(); Children.Add(more);
                 }
                 break;
             default:
-                var finish = PageHeader(ui.Text("main.welcome.finish_title"), ui.Text("main.welcome.finish_subtitle")); finish.Margin = new Thickness(24, 4, 24, 24); Children.Add(finish);
                 // One switch for every service's ring; Settings keeps one per service.
                 string[] localRings = (snapshot()?.Modules ?? []).Where(value => value.Local == true && value.HasTaskProgress == true).Select(value => value.Provider).ToArray();
                 var rings = Switch(ui.Text("main.claude.ring"), "welcome.rings", () => session.Current.ClaudeProgressRing || session.Current.CodexProgressRing || session.Current.DeepSeekProgressRing
@@ -351,41 +230,34 @@ internal sealed class GuideContent : StackPanel
                     loginProblem.Text = blocked; AutomationProperties.SetName(loginProblem, blocked);
                     loginProblem.Visibility = blocked.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
                 });
-                var layout = Button(ui.Text("welcome.go"), "welcome.collapsed", () => settings("collapsed"));
+                var layout = Button(ui.Text("welcome.go"), "welcome.collapsed", () => settings("collapsedBar"));
                 var ringRow = ChoiceRow(GuideArt.Tile("circle.circle", Color.FromRgb(48, 176, 199), 28), ui.Text("main.claude.ring"), ui.Text("main.welcome.ring_info"), null, rings);
                 ringRow.Children.Add(TrustNote());
-                var delegation = Switch(ui.Text("collaboration.codex_for_claude"), "welcome.collaboration", () => session.Current.CodexDelegation,
-                    value => Preference(p => p with { CodexDelegation = value }));
-                var delegationRow = ChoiceRow(GuideArt.Tile(GuideArt.ProviderSymbol("codex"), Color.FromRgb(17, 128, 109), 28), ui.Text("welcome.collaboration.title"),
-                    ui.Text("welcome.collaboration.subtitle") + " " + ui.Text("welcome.collaboration.later"), null, delegation);
-                refresh.Add(() =>
-                {
-                    var modules = snapshot()?.Modules;
-                    delegationRow.Visibility = modules != null && modules.Any(value => value.Provider == "claude" && value.Enabled)
-                        && modules.Any(value => value.Provider == "codex" && value.Enabled) ? Visibility.Visible : Visibility.Collapsed;
-                });
                 var choices = Group(54,
                     ringRow,
-                    delegationRow,
                     ChoiceRow(GuideArt.Tile("bell.badge", Color.FromRgb(255, 77, 74), 28), ui.Text("settings.system_notifications"), ui.Text("main.welcome.notifications_info"), notificationProblem, notification),
                     ChoiceRow(GuideArt.Tile("power", Color.FromRgb(51, 189, 102), 28), ui.Text("settings.open_at_login"), ui.Text("main.welcome.login_info"), loginProblem, Login(ui.Text("settings.open_at_login"), "welcome.startup")),
-                    ChoiceRow(GuideArt.Tile("rectangle.topthird.inset.filled", Color.FromRgb(51, 56, 69), 28), ui.Text("welcome.layout.title"), ui.Text("main.welcome.layout_info"), null, layout));
+                    ChoiceRow(GuideArt.Tile("rectangle.split.1x2", Color.FromRgb(51, 56, 69), 28), ui.Text("welcome.layout.title"), ui.Text("main.welcome.layout_info"), null, layout));
                 // With Codex on, its two steps come first: without them no Codex task shows.
-                var codex = CodexSetup(welcome: true); codex.Margin = new Thickness(24, 0, 24, 0); Children.Add(codex);
-                choices.Margin = new Thickness(24, 0, 24, 0); Children.Add(choices);
+                var codex = CodexSetup(welcome: true); Children.Add(codex);
+                Children.Add(choices);
                 break;
         }
         Refresh();
     }
-    /// One way the island appears, shown moving. Choosing it moves the real island
-    /// at once, the same choice as Appearance > Position.
+    private (string Provider, bool Found)[] ServiceGroups()
+    {
+        var modules = snapshot()?.Modules;
+        if (modules == null || modules.Count == 0) return DesktopPreferences.LegacyProviders.Select(id => (id, true)).ToArray();
+        return modules.Where(module => DesktopPreferences.ValidProviderId(module.Provider))
+            .Select(module => (module.Provider, module.Installed != false)).ToArray();
+    }
+
     private RadioButton ModeCard(bool attached, string title, string detail, FrameworkElement art)
     {
         var card = new RadioButton { Style = (Style)FindResource("SettingsArtChoice"), GroupName = "welcome.mode", Height = double.NaN, HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        var content = new StackPanel { Margin = new Thickness(12, 12, 12, 14) };
-        var frame = new Border { Height = 118, CornerRadius = new CornerRadius(8), ClipToBounds = true, Background = new SolidColorBrush(Color.FromRgb(40, 44, 58)),
-            Child = new Viewbox { Child = art, Stretch = Stretch.Uniform, Margin = new Thickness(10) } };
-        content.Children.Add(frame);
+        var content = new StackPanel { Margin = new Thickness(2, 2, 2, 4) };
+        content.Children.Add(art);
         var heading = new DockPanel { Margin = new Thickness(0, 12, 0, 0) };
         var mark = new IconGlyph { Width = 17, Height = 17, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); heading.Children.Add(mark);
         heading.Children.Add(Text(title, 14, true)); content.Children.Add(heading);
@@ -419,6 +291,7 @@ internal sealed class GuideContent : StackPanel
         Identify(button, "welcome.info." + (AutomationProperties.GetAutomationId(control) is { Length: > 0 } id ? id : title), ui.Text("main.info").Replace("%@", title, StringComparison.Ordinal));
         button.Click += (_, _) =>
         {
+            WelcomeChanging?.Invoke();
             bool show = box.Visibility != Visibility.Visible; box.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
             glyph.SetResourceReference(IconGlyph.InkProperty, show ? "SettingsPrimary" : "SettingsSecondary");
             AutomationProperties.SetItemStatus(button, ui.Text(show ? "main.info_shown" : "main.info_hidden"));
@@ -468,7 +341,7 @@ internal sealed class GuideContent : StackPanel
     private Grid ModuleCards(string[] providers)
     {
         var grid = new Grid();
-        int columns = Math.Max(1, Math.Min(3, providers.Length));
+        const int columns = 3;
         for (int column = 0; column < columns; column++)
         {
             if (column > 0) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
@@ -490,10 +363,10 @@ internal sealed class GuideContent : StackPanel
             _ when ui.Has("module." + provider + ".title") => ui.Text("module." + provider + ".title"),
             _ => snapshot()?.Modules?.FirstOrDefault(value => value.Provider == provider)?.DisplayName ?? provider
         };
-        var layout = new Grid { Margin = new Thickness(12) };
+        var layout = new Grid { Margin = new Thickness(16) };
         foreach (var height in new[] { GridLength.Auto, GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto }) layout.RowDefinitions.Add(new RowDefinition { Height = height });
         var top = new Grid();
-        var tile = ProviderIcon.Tile(provider, 34); tile.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(tile);
+        var tile = ProviderIcon.Tile(provider, 40); tile.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(tile);
         var toggle = Switch(name, "welcome.module." + provider, () => session.Current.ProviderModes.GetValueOrDefault(provider, "automatic") switch
         { "enabled" => true, "disabled" => false, _ => snapshot()?.Modules?.FirstOrDefault(value => value.Provider == provider)?.Enabled == true },
             value => Preference(p => p with { ProviderModes = new(p.ProviderModes) { [provider] = value ? "enabled" : "disabled" } }));
@@ -519,15 +392,14 @@ internal sealed class GuideContent : StackPanel
             var latest = snapshot(); var module = latest?.Modules?.FirstOrDefault(value => value.Provider == provider);
             bool enabled = toggle.IsChecked == true, isReady = false, connects = false; string? titleKey = null;
             string text = catalog.ModuleOff.TryGetValue(provider, out var off) ? off : name;
-            if (enabled)
+            if (module?.Installed == false)
             {
-                // A key built from a module's ID must never throw: an unknown module shows its name.
-                if (module?.Installed == false)
-                {
-                    string missing = "welcome.module." + provider + "_missing";
-                    text = ui.Has(missing) ? ui.Text(missing) : name; titleKey = "welcome.module.settings";
-                }
-                else if (module == null || module.Installed == null) text = ui.Text("claude.account.checking");
+                string missing = "welcome.module." + provider + "_missing";
+                text = ui.Has(missing) ? ui.Text(missing) : name; titleKey = "welcome.module.settings";
+            }
+            else if (enabled)
+            {
+                if (module?.Installed == null) text = ui.Text("claude.account.checking");
                 else if (provider == "claude" && latest?.ClaudeConnection?.State == "checking" || provider == "deepseek" && latest?.DeepseekConnection?.Refreshing == true && latest.Wallet?.Balance == null)
                     text = ui.Text("claude.account.checking");
                 else if (provider == "claude" && latest?.ClaudeConnection is { State: not "signedIn" } claude)
@@ -549,7 +421,8 @@ internal sealed class GuideContent : StackPanel
             if (connects) { action.Background = new SolidColorBrush(GuideArt.ProviderTile(provider)); action.Foreground = new SolidColorBrush(Color.FromArgb(222, 0, 0, 0)); }
             else { action.ClearValue(Control.BackgroundProperty); action.ClearValue(Control.ForegroundProperty); }
         });
-        var card = new Border { Child = layout, CornerRadius = new CornerRadius(10) }; card.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); return card;
+        var card = new Border { Child = layout, CornerRadius = new CornerRadius(14), MinHeight = 168, BorderThickness = new Thickness(1) };
+        card.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); card.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder"); return card;
     }
     /// A highlight's symbol in the accent color on a soft tile of the same hue, as on the Mac.
     private static Border FeatureSymbol(string symbol, double size)
@@ -634,7 +507,7 @@ internal sealed class GuideContent : StackPanel
     {
         "needsCodexUpdate" => ("needed", "waiting"),
         "needsApproval" => ("ready", hooks.OpensSettings == true ? "open" : "manual"),
-        "running" or "notRunning" => ("ready", "done"),
+        "running" => ("ready", "done"),
         "installFailed" => ("ready", "failed"),
         _ => ("checking", "waiting")
     };
@@ -646,27 +519,27 @@ internal sealed class GuideContent : StackPanel
     private StackPanel CodexSetup(bool welcome = false)
     {
         var host = new StackPanel();
-        var reason = Text(ui.Text(welcome ? "welcome.codex_setup.reason" : "whats_new.codex_setup.reason"), 12.5); reason.LineHeight = 18;
+        var reason = Text(ui.Text(welcome ? "welcome.codex_setup.reason" : "whats_new.codex_setup.reason"), welcome ? 11.5 : 12.5); reason.LineHeight = welcome ? 16 : 18;
         reason.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
         Identify(reason, "guide.codexSetup.reason", reason.Text);
-        var update = Step("update", "1", ui.Text("whats_new.codex_setup.update"), ui.Text("whats_new.codex_setup.update_hint_windows"));
-        var allow = Step("allow", "2", ui.Text("whats_new.codex_setup.allow"), null);
+        var update = Step("update", "1", ui.Text("whats_new.codex_setup.update"), ui.Text("whats_new.codex_setup.update_hint_windows"), welcome);
+        var allow = Step("allow", "2", ui.Text("whats_new.codex_setup.allow"), null, welcome);
         string allowState = ""; bool desktop = false;
         update.Action.Click += (_, _) => Start(desktop ? CodexApplication : CodexPage);
         allow.Action.Click += (_, _) => { if (allowState == "failed") _ = RetryCodexHooks(); else OpenCodexSettings(); };
         var rows = new StackPanel();
         if (welcome)
         {
-            var title = Text(ui.Text("welcome.codex_setup.title"), 14, true); title.Margin = new Thickness(14, 12, 14, 2);
+            var title = Text(ui.Text("welcome.codex_setup.title"), 13, true); title.Margin = new Thickness(14, 6, 14, 2);
             AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2); rows.Children.Add(title);
-            reason.Margin = new Thickness(14, 0, 14, 10); rows.Children.Add(reason);
+            reason.Margin = new Thickness(14, 0, 14, 6); rows.Children.Add(reason);
             var top = new Border { Height = 1 }; top.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator"); rows.Children.Add(top);
         }
         else { reason.TextAlignment = TextAlignment.Center; reason.Margin = new Thickness(0, 0, 0, 16); host.Children.Add(reason); }
         rows.Children.Add(update.Host);
         var line = new Border { Height = 1, Margin = new Thickness(50, 0, 0, 0) }; line.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator"); rows.Children.Add(line);
         rows.Children.Add(allow.Host);
-        var card = Card(rows, new Thickness(0)); card.Margin = new Thickness(0, 0, 0, welcome ? 14 : 18); host.Children.Add(card);
+        var card = Card(rows, new Thickness(0)); card.Margin = new Thickness(0, 0, 0, welcome ? 12 : 18); host.Children.Add(card);
         if (welcome) Identify(host, "welcome.codexSetup", ui.Text("welcome.codex_setup.title"));
         refresh.Add(() =>
         {
@@ -691,9 +564,9 @@ internal sealed class GuideContent : StackPanel
         });
         return host;
     }
-    private SetupStep Step(string id, string number, string title, string? hint)
+    private SetupStep Step(string id, string number, string title, string? hint, bool compact)
     {
-        var host = new StackPanel { Margin = new Thickness(14, 12, 14, 12) };
+        var host = new StackPanel { Margin = new Thickness(14, compact ? 2 : 12, 14, compact ? 2 : 12) };
         var row = new Grid();
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var badge = new Border { Width = 24, Height = 24, CornerRadius = new CornerRadius(12), VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 12, 0) };
@@ -707,6 +580,7 @@ internal sealed class GuideContent : StackPanel
         AutomationProperties.SetLiveSetting(detail, AutomationLiveSetting.Polite); labels.Children.Add(detail);
         Grid.SetColumn(labels, 1); row.Children.Add(labels);
         var action = new Button { Padding = new Thickness(12, 4, 12, 4), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        if (compact) { action.Height = 26; action.MinHeight = 26; action.Padding = new Thickness(10, 2, 10, 2); }
         Identify(action, "guide.codexSetup." + id + ".action", ""); editors.Add(action);
         Grid.SetColumn(action, 2); row.Children.Add(action);
         host.Children.Add(row);
@@ -815,10 +689,14 @@ internal sealed class GuideContent : StackPanel
     /// "Settings ›" at the end of a highlight whose setting lives on a page.
     private Button? PaneLink(GuideItem item)
     {
+        // The engine sends localized titles and details. Some highlights share a control but lead to different pages.
         string? pane = item.Control switch
         {
-            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsed", "openAppearance" => "appearance", "openModules" => "modules",
-            "openCollaboration" => "collaboration", _ => null
+            "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "collapseExpand",
+            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
+            "openModules" => "modules", "openCollaboration" => "collaboration", "openCollapseExpand" => "collapseExpand",
+            null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
+            _ => null
         };
         if (pane == null) return null;
         var content = new StackPanel { Orientation = Orientation.Horizontal };
@@ -826,7 +704,7 @@ internal sealed class GuideContent : StackPanel
         var chevron = new IconGlyph { Symbol = "chevron.right", Width = 9, Height = 9, Margin = new Thickness(3, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
         var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = System.Windows.Input.Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
-        Identify(button, "guide.control." + item.Control, ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal));
+        Identify(button, "guide.control." + (item.Control ?? pane), ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal));
         button.Click += (_, _) => settings(pane);
         return button;
     }
@@ -852,210 +730,6 @@ internal sealed class GuideContent : StackPanel
     }
     /// Help, as on the Mac: three ways in (the welcome guide, the user guide,
     /// an issue), then what each mark means, one topic at a time.
-    internal void Help(ISystemAppearanceSource appearance)
-    {
-        // Every registered module has a topic, in registry order, as on the Mac.
-        Reset();
-        var registered = (snapshot()?.Modules ?? []).Where(value => DesktopPreferences.ValidProviderId(value.Provider)).ToArray();
-        string[] providers = registered.Length == 0 ? [.. DesktopPreferences.LegacyProviders] : registered.Select(value => value.Provider).ToArray();
-        var quick = new Grid { Margin = new Thickness(0, 0, 0, 22) };
-        var tiles = new[] {
-            QuickTile(Button(ui.Text("help.quick.welcome"), "help.welcome", welcome), "hand.wave", ui.Text("help.quick.welcome"), ui.Text("help.quick.welcome_detail"), false),
-            QuickTile(Link("help.link.guide", "manual"), "book", ui.Text("help.link.guide"), ui.Text("help.quick.guide_detail"), true),
-            QuickTile(Link("help.link.issues", "issues"), "exclamationmark.bubble", ui.Text("help.link.issues"), ui.Text("help.quick.issues_detail"), true) };
-        for (int index = 0; index < tiles.Length; index++)
-        {
-            if (index > 0) quick.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
-            quick.ColumnDefinitions.Add(new ColumnDefinition()); Grid.SetColumn(tiles[index], index * 2); quick.Children.Add(tiles[index]);
-        }
-        Children.Add(quick);
-        var chips = new WrapPanel { Margin = new Thickness(0, 0, 0, 4) }; var topic = new StackPanel(); var footer = Text(ui.Text("help.enable.detail"), 11.5);
-        footer.Margin = new Thickness(4, 8, 4, 0); footer.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
-        AutomationProperties.SetName(chips, ui.Text("settings.pane.help"));
-        foreach (string id in new[] { "collapsed", "expanded", "collaboration" }.Concat(providers))
-        {
-            bool module = providers.Contains(id);
-            string name = id switch
-            {
-                "codex" => "Codex", "claude" => "Claude", "deepseek" => "DeepSeek",
-                _ when module => registered.FirstOrDefault(value => value.Provider == id)?.DisplayName ?? id,
-                _ => ui.Text("help.section." + id)
-            };
-            var chip = new RadioButton { Style = (Style)FindResource("SettingsTopicChip"), GroupName = "help.topics", Margin = new Thickness(0, 0, 6, 6) };
-            var label = new StackPanel { Orientation = Orientation.Horizontal };
-            if (module) label.Children.Add(ProviderIcon.Caption(id));
-            var text = new TextBlock { Text = name, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
-            text.SetBinding(TextBlock.ForegroundProperty, new System.Windows.Data.Binding(nameof(Control.Foreground)) { Source = chip }); label.Children.Add(text);
-            chip.Content = label; Identify(chip, module ? "help.module." + id : "help.topic." + id, name);
-            chip.Checked += (_, _) => { HelpTopic(topic, id, providers, appearance); footer.Visibility = module ? Visibility.Visible : Visibility.Collapsed; };
-            chips.Children.Add(chip);
-        }
-        Children.Add(chips); Children.Add(topic); Children.Add(footer);
-        ((RadioButton)chips.Children[0]).IsChecked = true;
-    }
-    /// The chosen topic's marks, each beside what it means, in one card.
-    private void HelpTopic(Panel target, string id, string[] providers, ISystemAppearanceSource appearance)
-    {
-        foreach (UIElement child in target.Children) PageAccessibility.Retire(child);
-        target.Children.Clear();
-        if (id == "collapsed")
-        {
-            target.Children.Add(Group(HelpInset, ServicesRow(providers),
-                HelpRow("help.tasks", Tasks(1, "codex"), Tasks(2, "codex", "claude"), Tasks(3, providers)),
-                HelpRow("help.attention", Badge(1)),
-                HelpRow("help.endings", Badge(2), Badge(3)),
-                HelpRow("help.quota", Rings(("codex", 58), ("claude", 81)), Figure("58%", PacerPalette.Codex)),
-                HelpRow("help.warnings", Warning("codex5hLow"), Warning("lowBalance"), Mark("clock.arrow.circlepath", PacerPalette.Attention, 11)),
-                HelpRow("help.customize", Mark("slider.horizontal.3")),
-                HelpRow("help.move", MoveSample())));
-        }
-        else if (id == "expanded")
-            target.Children.Add(Group(HelpInset,
-                HelpRow("help.hover", Mark("cursorarrow.rays")), HelpRow("help.open", Mark("arrow.up.forward.app")),
-                // Three icons stand for all, as on the Mac, so the swatch stays roomy as modules are added.
-                HelpRow("help.app_buttons", providers.Take(3).Select(provider => (UIElement)ProviderIcon.CreateLaunch(provider, 14)).ToArray()),
-                HelpRow("help.read", Mark("checkmark.rectangle.stack")), HelpRow("help.pace", PaceSample()), ContextRow(appearance)));
-        else if (id == "collaboration") target.Children.Add(CollaborationHelp());
-        else
-        {
-            var details = new StackPanel(); ModuleHelp(details, id);
-            target.Children.Add(Group(HelpInset, details.Children.Cast<UIElement>().ToArray().Select(child => { details.Children.Remove(child); return child; }).ToArray()));
-        }
-        Refresh();
-    }
-    /// How Claude calls Codex: the same card as Settings → Collaboration's guide,
-    /// a looping demo beside the three steps, with a way to the settings.
-    private CollaborationIntro CollaborationHelp()
-    {
-        var card = new CollaborationIntro(ui, help: true);
-        card.OpenSettings += () => settings("collaboration");
-        return card;
-    }
-    /// The services' colors fold away behind one row with a palette; opening it
-    /// lists each service with its icon, name and color, as on the Mac.
-    private StackPanel ServicesRow(string[] providers)
-    {
-        var row = HelpRow("help.services", Mark("paintpalette"));
-        string title = ui.Text("help.services.title");
-        // The row button supplies the side padding; the row keeps only its height.
-        row.Margin = new Thickness(0, 8, 0, 8); Identify(row, "help.services.row", title);
-        // Under one accent the services are its shades, as the tiles draw them.
-        if (PacerPalette.Accent != "multicolor" && row.Children.OfType<StackPanel>().FirstOrDefault(child => Grid.GetColumn(child) == 1)?.Children[1] is TextBlock detail)
-            detail.Text = ui.Text("help.services.shades");
-        var chevron = new IconGlyph { Symbol = "chevron.right", Width = 11, Height = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0),
-            RenderTransformOrigin = new Point(0.5, 0.5), RenderTransform = new RotateTransform(0) };
-        chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary");
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); Grid.SetColumn(chevron, 2); row.Children.Add(chevron);
-        // Each service under the title, left edge with the text, wrapping as the page narrows.
-        var colors = new WrapPanel { Margin = new Thickness(14 + 84 + 14, 0, 14, 10), Visibility = Visibility.Collapsed };
-        foreach (string provider in providers)
-        {
-            string name = provider switch
-            {
-                "codex" => "Codex", "claude" => "Claude", "deepseek" => "DeepSeek",
-                _ => snapshot()?.Modules?.FirstOrDefault(value => value.Provider == provider)?.DisplayName ?? provider
-            };
-            var item = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 16, 8) };
-            var icon = ProviderIcon.Tile(provider, 14); icon.VerticalAlignment = VerticalAlignment.Center; item.Children.Add(icon);
-            var label = Text(name, 12); label.Margin = new Thickness(6, 0, 6, 0); label.VerticalAlignment = VerticalAlignment.Center; item.Children.Add(label);
-            item.Children.Add(new Border { Width = 18, Height = 6, CornerRadius = new CornerRadius(3), Background = PacerPalette.Provider(provider), VerticalAlignment = VerticalAlignment.Center });
-            Identify(item, "help.services." + provider, name); colors.Children.Add(item);
-        }
-        var toggle = new Button { Style = (Style)FindResource("SettingsRowButton"), ContentTemplate = null, Content = row,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(0) };
-        Identify(toggle, "help.services.toggle", title);
-        AutomationProperties.SetItemStatus(toggle, ui.Text("main.info_hidden"));
-        toggle.Click += (_, _) =>
-        {
-            bool open = colors.Visibility != Visibility.Visible;
-            colors.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            ((RotateTransform)chevron.RenderTransform).Angle = open ? 90 : 0;
-            AutomationProperties.SetItemStatus(toggle, ui.Text(open ? "main.info_shown" : "main.info_hidden"));
-        };
-        var host = new StackPanel(); host.Children.Add(toggle); host.Children.Add(colors); Identify(host, "help.services", title); return host;
-    }
-    /// One way in: its symbol on a soft tile, a title and a sentence, with an arrow when it leaves Pacer.
-    private Button QuickTile(Button button, string symbol, string title, string detail, bool external)
-    {
-        var content = new StackPanel();
-        var top = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        if (external)
-        {
-            var arrow = new IconGlyph { Symbol = "arrow.up.right", Width = 11, Height = 11, VerticalAlignment = VerticalAlignment.Top, Opacity = 0.7 };
-            arrow.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary"); DockPanel.SetDock(arrow, Dock.Right); top.Children.Add(arrow);
-        }
-        var tile = FeatureSymbol(symbol, 30); tile.HorizontalAlignment = HorizontalAlignment.Left; top.Children.Add(tile);
-        content.Children.Add(top);
-        content.Children.Add(Text(title, 13, true));
-        var line = Text(detail, 11.5); line.Margin = new Thickness(0, 2, 0, 0); line.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); content.Children.Add(line);
-        button.Style = (Style)FindResource("SettingsQuickTile"); button.ContentTemplate = null; button.Content = content;
-        button.HorizontalContentAlignment = HorizontalAlignment.Stretch; button.VerticalAlignment = VerticalAlignment.Stretch; button.Margin = new Thickness(0);
-        AutomationProperties.SetName(button, title); AutomationProperties.SetHelpText(button, detail);
-        return button;
-    }
-    /// Separators start under the text, past the 84-point swatch.
-    private const double HelpInset = 110;
-    /// The real marks on a bar-colored swatch, then what they mean.
-    private Grid HelpRow(string key, params UIElement[] samples)
-    {
-        string title = ui.Text(key + ".title");
-        var row = new Grid { Margin = new Thickness(14, 8, 14, 8) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition());
-        var swatch = Swatch(samples); swatch.Margin = new Thickness(0, 0, 14, 0); row.Children.Add(swatch);
-        var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        labels.Children.Add(Text(title)); var detail = Text(ui.Text(key + ".detail"), 11.5); detail.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); detail.Margin = new Thickness(0, 2, 0, 0); labels.Children.Add(detail);
-        Grid.SetColumn(labels, 1); row.Children.Add(labels); Identify(row, key, title); return row;
-    }
-    private void ModuleHelp(Panel target, string provider)
-    {
-        target.Children.Clear(); Brush tint = PacerPalette.Provider(provider); double remaining = provider == "claude" ? 81 : 58;
-        string[] keys = provider switch
-        {
-            "codex" => ["quota", "windows", "remote", "apps"],
-            "claude" => ["quota", "windows", "cloud", "remote", "apps"],
-            "antigravity" => ["tasks", "speed", "quota", "progress", "apps"],
-            "deepseek" => ["balance", "mode", "cost", "peak", "clock", "alerts", "speed"],
-            // A module's own topics; one without any still says what Pacer follows.
-            _ => new[] { "credits", "cost", "progress", "apps" }.Where(key => ui.Has("help." + provider + "." + key + ".title")).ToArray()
-        };
-        if (keys.Length == 0)
-        {
-            string name = snapshot()?.Modules?.FirstOrDefault(value => value.Provider == provider)?.DisplayName ?? provider;
-            var row = HelpRow("help.harness.tasks", ProviderIcon.Tile(provider, 18));
-            foreach (var text in row.Children.OfType<StackPanel>().SelectMany(panel => panel.Children.OfType<TextBlock>()))
-                text.Text = text.Text.Replace("%@", name, StringComparison.Ordinal);
-            target.Children.Add(row); return;
-        }
-        foreach (string key in keys)
-        {
-            UIElement[] samples = provider == "deepseek" ? DeepSeekSample(key) : key switch
-            {
-                "quota" => [Rings((provider, remaining)), Figure(remaining + "%", tint)],
-                "windows" => [Warning("codex5hLow", false, provider), Warning("codex5hExhausted", true, provider)],
-                "credits" => [ProviderIcon.Tile(provider, 18), Figure("3.3k", tint)],
-                "cost" => [Figure("0.57", tint)],
-                "progress" => [Mark("checkmark.circle", tint)],
-                "cloud" => [Mark("cloud", tint)], "remote" => [Mark("network", tint)], _ => [Mark("square.on.square", tint)]
-            };
-            if (target.Children.Count > 0) { var line = new Border { Height = 1, Margin = new Thickness(14, 0, 14, 0) }; line.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator"); target.Children.Add(line); }
-            target.Children.Add(HelpRow("help." + provider + "." + key, samples));
-        }
-    }
-    private static UIElement[] DeepSeekSample(string key)
-    {
-        switch (key)
-        {
-            case "balance": return [ProviderIcon.Tile("deepseek", 18), Figure("¥86", PacerPalette.DeepSeek)];
-            case "mode": return [Mark("clock", PacerPalette.DeepSeek), Mark("chart.pie", PacerPalette.DeepSeek)];
-            case "cost": return [Figure("≈¥0.42", PacerPalette.DeepSeek, 11)];
-            case "peak": return [Figure("×2", PacerPalette.Attention)];
-            case "alerts": return [Warning("lowBalance"), new WarningMark(new("spendSpike", "deepseek", true, null, "flame.fill", "")), new WarningMark(new("budget", "deepseek", false, "!", null, ""))];
-            case "speed": return [new DeepSeekSpeedPlot(new("", new[] { .2, .45, .7, .35, .8 }, .6, "42 t/s", false, "", "")) { Width = 70, Height = 20 }];
-        }
-        var clock = new DeepSeekPriceClock { Width = 26, Height = 26 };
-        clock.Update(new("connected", 86.4, "86", ".40", "", null, Enumerable.Range(0, 24).Select(hour => hour is 9 or 10 or 14 or 15 ? .8 : 0).ToArray(),
-            new[] { new WalletSpan(135, 180), new WalletSpan(210, 270) }, 236, true, 3.9, 0, null, null)); return [clock];
-    }
     internal void Support()
     {
         Reset();

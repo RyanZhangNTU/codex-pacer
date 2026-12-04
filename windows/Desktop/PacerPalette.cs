@@ -136,12 +136,15 @@ internal static class PacerPalette
         return true;
     }
     /// Codex's shade in either tone, for a preview of a material that is not the current one.
-    internal static Brush CodexShade(bool light) => AccentPalette.ProviderShade(Accent, "codex", light) is { } color ? Ink(color.R, color.G, color.B) : light ? LightCodex : BrandCodex;
+    internal static Brush CodexShade(bool light) => ProviderShade("codex", light);
+    internal static Brush ProviderShade(string provider, bool light) => AccentPalette.ProviderShade(Accent, provider, light) is { } color
+        ? Ink(color.R, color.G, color.B) : BrandShade(provider, light);
     private static void Shade()
     {
-        Brush Pick(string provider, Brush brand, Brush light) => AccentPalette.ProviderShade(Accent, provider, Light) is { } color ? Ink(color.R, color.G, color.B) : Light ? light : brand;
-        Codex = Pick("codex", BrandCodex, LightCodex); Claude = Pick("claude", BrandClaude, LightClaude); DeepSeek = Pick("deepseek", BrandDeepSeek, LightDeepSeek);
-        foreach (var item in modules) item.Value.Shaded = Pick(item.Key, item.Value.Dark, item.Value.LightInk);
+        Codex = ProviderShade("codex", Light);
+        Claude = ProviderShade("claude", Light);
+        DeepSeek = ProviderShade("deepseek", Light);
+        foreach (var item in modules) item.Value.Shaded = ProviderShade(item.Key, Light);
     }
     internal static SolidColorBrush Ink(byte red, byte green, byte blue, byte alpha = 255)
     {

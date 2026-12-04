@@ -103,6 +103,42 @@ final class CodexProgressTests: XCTestCase {
         XCTAssertEqual(ring(value, at: 12)?.state, .pending)
     }
 
+    func testChildReadingsFollowItsOwnedTurnAcrossForksAndCompaction() throws {
+        let parentID = "22222222-2222-4222-8222-222222222222"
+        var child = activity()
+        func counts(_ used: Int) -> [String: Any] {
+            ["info": ["last_token_usage": ["total_tokens": used], "model_context_window": 112_000]]
+        }
+        log(&child, "", at: 0, outer: "session_meta", fields: ["id": thread, "parent_thread_id": parentID])
+        log(&child, "", at: 0, outer: "session_meta", fields: ["id": parentID])
+        log(&child, "task_started", at: 1, fields: ["turn_id": "parent"])
+        log(&child, "item_completed", at: 1, fields: ["thread_id": parentID, "turn_id": "parent", "item": report(60)])
+        log(&child, "token_count", at: 2, fields: counts(32_000))
+        XCTAssertNil(child.contextLevel)
+        XCTAssertNil(child.currentProgress)
+        log(&child, "thread_settings_applied", at: 3, fields: ["thread_id": thread, "turn_id": "child"])
+        log(&child, "task_started", at: 3, fields: ["turn_id": "child"])
+        log(&child, "item_completed", at: 4, fields: ["thread_id": thread, "turn_id": "child", "item": report(35)])
+        log(&child, "token_count", at: 4, fields: counts(57_000))
+        XCTAssertEqual(child.contextLevel?.fraction, 0.45)
+        XCTAssertEqual(child.currentProgress?.percent, 35)
+        log(&child, "item_completed", at: 5, fields: ["thread_id": thread, "turn_id": "child", "item": report(15)])
+        log(&child, "item_completed", at: 6, fields: ["thread_id": parentID, "turn_id": "child", "item": report(90)])
+        log(&child, "item_completed", at: 6, fields: ["thread_id": thread, "turn_id": "old", "item": report(90)])
+        log(&child, "item_completed", at: 6, fields: ["thread_id": thread, "turn_id": "child", "item": report(90, error: true)])
+        XCTAssertEqual(child.currentProgress?.percent, 15)
+        log(&child, "", at: 7, outer: "compacted")
+        XCTAssertNil(child.contextLevel)
+        log(&child, "token_count", at: 8, fields: counts(22_000))
+        XCTAssertEqual(child.contextLevel?.fraction, 0.10)
+
+        child.markDiscontinuity()
+        log(&child, "task_started", at: 9, fields: ["turn_id": "next"])
+        log(&child, "token_count", at: 10, fields: counts(98_000))
+        XCTAssertEqual(child.contextLevel?.fraction, 0.10, "An unscoped tail cannot replace the last owned reading")
+        XCTAssertNil(child.currentProgress)
+    }
+
     func testLegacyReportRequiresTheMatchingSuccessfulResult() {
         var value = activity()
         log(&value, "task_started", at: 0, fields: ["turn_id": "turn-1"])

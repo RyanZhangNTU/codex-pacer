@@ -23,6 +23,18 @@ public struct WindowsCodexHookRuntime {
         self.environment = environment
     }
 
+    /// Both executables use the same packaged reporter, bootstrap and Python pin.
+    public static func platform(root: URL, environment: [String: String] = ProcessInfo.processInfo.environment) -> any CodexHookPlatform {
+        let load: @Sendable () throws -> WindowsCodexHookPlatform.Payload = {
+            let reporter = try WindowsCodexProgressRuntime.reporter()
+            let identifier = try WindowsPythonPin.load().reporterIdentifier(sha256: WindowsClaudeRuntimeStore.digest(reporter))
+            let python = root.appendingPathComponent(identifier + "/python.exe", isDirectory: false)
+            return .init(python: python, program: try program(), launcher: { try launcher(python: python, environment: environment) })
+        }
+        let bundled = try? load()
+        return WindowsCodexHookPlatform(runtimeRoot: root, payload: { try bundled ?? load() })
+    }
+
     /// Writes the program and the launcher and returns the launcher's path.
     public func prepare(home: URL, package: URL) throws -> URL {
         let python = URL(fileURLWithPath: try progress.prepare(home: home, package: package).executable)

@@ -14,6 +14,17 @@ public partial class IslandWindow
     /// The free edges the rim draws now: t, b, l and r; read by the presentation checks.
     internal string RimSides { get; private set; } = "";
     private static readonly Brush SurfaceLight = PacerPalette.Ink(236, 236, 240);
+    private CornerRadius HiddenCorners(CornerRadius corners, double collapsed, MotionFrame frame)
+    {
+        double hidden = Math.Clamp(frame.Hidden, 0, 1), feedback = Math.Clamp(frame.Feedback, 0, 1);
+        double Line(double corner)
+        {
+            // Island mode adds panel growth to the collapsed bar's lower corners.
+            double start = layout.Attached && corner > 0 ? collapsed : corner;
+            return Math.Max(0, corner + (2.25 - start) * hidden + 0.75 * feedback);
+        }
+        return new(Line(corners.TopLeft), Line(corners.TopRight), Line(corners.BottomRight), Line(corners.BottomLeft));
+    }
     // Light glass without the system material keeps a light face, so its dark ink stays readable.
     private Brush MaterialFill() => islandAppearance switch { "graphite" => SurfaceGraphite, "liquidGlassLight" => SurfaceLight, _ => SurfaceBlack };
     private (Brush Ink, double Width, Brush? Highlight) RimStyle()
@@ -25,8 +36,17 @@ public partial class IslandWindow
     }
     /// The screen side has no edge to draw: an attached or top-docked bar
     /// keeps its top, a bottom dock its bottom and a strip its outer side.
-    private string FreeSides() => layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
-        : layout.Attached || layout.Dock == IslandEdge.Top ? "blr" : layout.Dock == IslandEdge.Bottom ? "tlr" : "tblr";
+    private string FreeSides()
+    {
+        if (lastFrame.Alert.Shape >= 1)
+        {
+            var flat = alertPlacement.Flat;
+            return ((flat & FlatSides.Top) == 0 ? "t" : "") + ((flat & FlatSides.Bottom) == 0 ? "b" : "")
+                + ((flat & FlatSides.Left) == 0 ? "l" : "") + ((flat & FlatSides.Right) == 0 ? "r" : "");
+        }
+        return layout.Position is 1 or 2 ? "tbr" : layout.Position is 3 or 4 ? "tbl"
+            : layout.Attached || layout.Dock == IslandEdge.Top ? "blr" : layout.Dock == IslandEdge.Bottom ? "tlr" : "tblr";
+    }
     private (double Width, double Height, CornerRadius Corners, string Sides, Color? Ink, double Thickness, Color? Highlight, bool Glass)? rimDrawn;
     private void UpdateRim(double width, double height, CornerRadius corners)
     {
@@ -88,10 +108,20 @@ public partial class IslandWindow
     /// under a floating one, drawn in a window that never takes a click.
     private void UpdateDecoration(MotionFrame frame)
     {
-        bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0;
+        bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0 && frame.Hidden < 1;
+        if (still && frame.Alert.HasAlert && alertView != null)
+        {
+            const double padding = 68;
+            var area = new MotionBounds(surfaceBounds.X - padding, surfaceBounds.Y - padding,
+                surfaceBounds.Width + 2 * padding, surfaceBounds.Height + 2 * padding);
+            decoration ??= new IslandDecorationWindow(this);
+            decoration.PresentAlert(area, frame.Drawing, Shell.Clip, Shell.CornerRadius, frame.Alert, alertView.Tint,
+                alertPlacement.Flat, alertWorkArea);
+            return;
+        }
         string sides = FreeSides();
         string screen = sides.Length == 4 ? "" : "tblr".First(side => !sides.Contains(side)).ToString();
-        double radius = compactSizes.Shoulder;
+        double radius = compactSizes.Shoulder * Math.Clamp(1 - frame.Hidden, 0, 1);
         // Glass cannot be painted outside its window; an attached glass header is black, so its shoulders match that.
         double black = GlassVisible ? layout.Attached ? Math.Clamp(frame.BlackOpacity, 0, 1) : 0 : 1;
         bool shoulders = screen.Length > 0 && radius > 0 && black > 0.01;
@@ -102,7 +132,8 @@ public partial class IslandWindow
         var bounds = new MotionBounds(surfaceBounds.X - margin, surfaceBounds.Y - margin, surfaceBounds.Width + 2 * margin, surfaceBounds.Height + 2 * margin);
         var (rim, width, _) = RimStyle();
         Brush fill = GlassVisible ? PacerPalette.Ink(0, 0, 0, (byte)Math.Round(255 * black)) : MaterialFill();
-        decoration.Present(bounds, new Rect(frame.Window.X, frame.Window.Y, frame.Window.Width, frame.Window.Height), Shell.CornerRadius,
+        var shell = frame.Drawing;
+        decoration.Present(bounds, new Rect(shell.X, shell.Y, shell.Width, shell.Height), Shell.CornerRadius,
             shoulders ? screen : "", fill, GlassVisible ? null : rim, width, radius, shadow);
     }
     private static Geometry TopEdge(double width, CornerRadius corners, double y)

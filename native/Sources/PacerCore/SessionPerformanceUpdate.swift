@@ -5,6 +5,7 @@ public struct SessionPerformanceUpdate: Equatable, Sendable {
     public let id: String
     public let turnID: String
     public let response: ResponsePerformance?
+    package let settledResponses: [ResponsePerformance]
     public let firstTokenLatency: TimeInterval?
     public let firstTokenReportedAt: Date?
     /// Numeric measurements may arrive after the source released a completed turn.
@@ -16,6 +17,7 @@ public struct SessionPerformanceUpdate: Equatable, Sendable {
               firstTokenReportedAt.map({ $0.timeIntervalSince1970.isFinite }) ?? true,
               response != nil || firstTokenLatency != nil else { return nil }
         self.id = id; self.turnID = turnID; self.response = response
+        settledResponses = response.map { [$0] } ?? []
         self.firstTokenLatency = firstTokenLatency; self.firstTokenReportedAt = firstTokenReportedAt
     }
     public init?(_ activity: SessionActivity) {
@@ -23,6 +25,7 @@ public struct SessionPerformanceUpdate: Equatable, Sendable {
               activity.responsePerformance != nil || activity.firstTokenLatency != nil else { return nil }
         id = activity.canonicalized().id; turnID = turn
         response = activity.responsePerformance; firstTokenLatency = activity.firstTokenLatency
+        settledResponses = activity.settledResponses
         firstTokenReportedAt = activity.firstTokenReportedAt
     }
     public func apply(to activity: inout SessionActivity) { activity.applyPerformance(self) }

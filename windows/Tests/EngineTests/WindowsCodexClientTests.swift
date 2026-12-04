@@ -32,6 +32,9 @@ for line in sys.stdin.buffer:
     assert method in ('initialize','initialized','account/read','account/rateLimits/read'),method
     if 'id' not in message:continue
     identifier=message['id']
+    failure=root/'network-method'
+    if mode=='network' and failure.exists() and method==failure.read_text(encoding='ascii'):
+        send({'id':identifier,'error':{'code':-32603,'message':'failed to fetch codex rate limits: error sending request for url (https://example.invalid/usage)'}});continue
     if method=='initialize':send({'id':identifier,'result':{}})
     elif method=='account/read':
         assert message['params']=={'refreshToken':False}
@@ -117,6 +120,45 @@ for line in sys.stdin.buffer:
             XCTAssertEqual(method, "account/rateLimits/read"); XCTAssertEqual(code, 401)
             XCTAssertFalse(message.contains("private@fixture.invalid")); XCTAssertFalse(message.contains("sk-proj-ABCDEFGHIJKLMN"))
         } catch { XCTFail("Unexpected error: \(error)") }
+        await client.shutdown()
+    }
+    func testRateLimitTransportErrorIsTransient() async throws {
+        let (client, root) = try fixture("network")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("account/rateLimits/read".utf8).write(to: root.appendingPathComponent("network-method"))
+        do { _ = try await client.readQuota(); XCTFail("Expected a rate limit request failure") }
+        catch let error as CodexClientError {
+            XCTAssertTrue(error.isNetworkFailure)
+            XCTAssertTrue(error.isTransient)
+        } catch { XCTFail("Unexpected error: \(error)") }
+        await client.shutdown()
+    }
+    func testQuotaNetworkFailuresReuseTheVerifiedAccountAndChildUntilAuthChanges() async throws {
+        let (client, root) = try fixture("network")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let auth = root.appendingPathComponent("auth.json"), failure = root.appendingPathComponent("network-method")
+        try Data(#"{"fixture":"first"}"#.utf8).write(to: auth)
+        let first = try await client.readQuota(), scope = try XCTUnwrap(first.accountScope)
+        for method in ["account/rateLimits/read", "account/read"] {
+            try Data(method.utf8).write(to: failure)
+            do { _ = try await client.readQuota(); XCTFail("Expected \(method) to fail") }
+            catch CodexClientError.server(let failedMethod, let code, _) {
+                XCTAssertEqual(failedMethod, method); XCTAssertEqual(code, -32603)
+            }
+            let retained = await client.currentAccountScope()
+            XCTAssertEqual(retained, scope)
+        }
+        try FileManager.default.removeItem(at: failure)
+        let recovered = try await client.readQuota()
+        XCTAssertEqual(recovered.accountScope, scope)
+        XCTAssertEqual(try calls(root).filter { $0["method"] as? String == "initialize" }.count, 1)
+
+        try Data(#"{"fixture":"a different account"}"#.utf8).write(to: auth)
+        try Data("account/read".utf8).write(to: failure)
+        do { _ = try await client.readQuota(); XCTFail("Expected account verification to fail") }
+        catch CodexClientError.server("account/read", -32603, _) {}
+        let changed = await client.currentAccountScope()
+        XCTAssertNil(changed)
         await client.shutdown()
     }
     func testEarlyExitDrainsLargeStderrAndRetainsExitStatusWithoutPrivateFields() async throws {

@@ -14,9 +14,18 @@ public protocol TelemetryListener: AnyObject, Sendable {
     func stop()
 }
 public protocol TelemetryTransport: Sendable {
+    /// Returns false if the transport could not start the accepted client's I/O.
+    func startRequest(_ work: @escaping @Sendable () -> Void) -> Bool
     /// Binding is synchronous. Accepted connections are delivered asynchronously.
     func listen(port: UInt16, backlog: Int,
                 accepted: @escaping @Sendable (any TelemetryConnection) -> Void) throws -> any TelemetryListener
+}
+
+extension TelemetryTransport {
+    public func startRequest(_ work: @escaping @Sendable () -> Void) -> Bool {
+        DispatchQueue.global(qos: .utility).async(execute: work)
+        return true
+    }
 }
 
 /// Pacer's loopback OTLP endpoint. HTTP limits, numeric projection and privacy
@@ -79,13 +88,17 @@ public final class ClaudeActivityTelemetry: @unchecked Sendable {
         if allowed { connections[id] = client }
         lock.unlock()
         guard allowed else { client.close(); return }
-        DispatchQueue.global(qos: .utility).async { [self] in receive(client, id: id, generation: token) }
+        if !transport.startRequest({ [self] in receive(client, id: id, generation: token) }) {
+            release(client, id: id)
+            recordCounters(rejected: 1)
+        }
+    }
+    private func release(_ client: any TelemetryConnection, id: UUID) {
+        client.close()
+        lock.lock(); connections.removeValue(forKey: id); lock.unlock()
     }
     private func receive(_ client: any TelemetryConnection, id: UUID, generation token: UUID) {
-        defer {
-            client.close()
-            lock.lock(); connections.removeValue(forKey: id); lock.unlock()
-        }
+        defer { release(client, id: id) }
         do {
             let body = try Self.requestBody(client) { recordCounters(http: 1) }
             let projection = try Self.project(body)

@@ -40,6 +40,15 @@ final class WindowsCodexExecutableTests: XCTestCase {
         let report = CodexExecutableResolver.discover(environment: ["pAtH": "\"" + WindowsCodexExecutableDiscovery.path(prefix) + "\";relative"],
             userHome: root, applicationURLs: [], systemBinDirectories: [])
         XCTAssertEqual(report.selected?.url, binary)
+        let shim = prefix.appendingPathComponent("codex.cmd")
+        try Data("@echo off".utf8).write(to: shim)
+        let target = CodexHookTarget(home: root, enabled: true, customExecutable: shim.path)
+        let platform = WindowsCodexHookPlatform(runtimeRoot: root) { throw CocoaError(.featureUnsupported) }
+        let real = try XCTUnwrap(platform.executable(for: target))
+        XCTAssertEqual(real, binary)
+        let identity = try XCTUnwrap(CodexExecutableIdentity.read(real, files: platform.files, platform: platform.executables))
+        XCTAssertNotNil(identity.changeTicks)
+        XCTAssertEqual(identity.changeTicks, WindowsFileSystem().metadata(binary)?.changeTicks)
         XCTAssertFalse(report.searchedPaths.contains { $0.hasPrefix("relative") || $0.contains("/opt/homebrew") })
     }
     func testManualSelectionAcceptsQuotedUnicodeFoldersAndNeverFallsBackFromInvalidInput() throws {

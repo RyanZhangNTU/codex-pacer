@@ -25,6 +25,7 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 
 - Never save live protocol bodies: they carry task display metadata. Diagnostics and acceptance records exclude credentials, account identity and private task content.
 - The optional `hello.harnessModules` lists extra module IDs supported by the engine. A host that understands them sets `supportsHarnessModules` on `initialize`. Without that exchange, both sides keep the original three modules on protocol 1.
+- At startup, on wake and once a minute, Windows compares the local hook installation with its last verified fingerprint. A match reports `running` without starting Codex or the installer helper. A transient error keeps the last confirmed state for that target. With no confirmed state, the engine sends `settingUp`. While approval is pending, the engine checks the trust file every two seconds and asks the coordinator to verify a change. Spool and rollout events update tasks independently of hook status. Each failed or inconclusive attempt adds one line to `Diagnostics\codex-hook-failures.jsonl` beside the host's `CrashLogs` folder, capped at 64 KB. A line holds only the time, stage, category, JSON-RPC code, attempt and elapsed milliseconds.
 - `codexHooks.updateAvailable` is true only while a seven-hook installation is running and the installed Codex supports both compaction events. Codex trusts the whole hook file, so ordinary setup and `retryCodexHooks` preserve those seven hooks. Send `updateCodexHooks` with no parameters to install all nine. The engine rejects the command when the update is unavailable. After the update, `codexHooks.pending` counts every installed hook awaiting approval. See [Codex hooks](development.md#codex-hooks) for capability detection and first setup.
 - While configuration suspends task projection, the engine holds at most four DeepSeek browser requests. Cancellation, a new binding, sleep and shutdown clear them.
 
@@ -101,6 +102,7 @@ Helper commands run through swift-subprocess 1.0.2; launching a task's host appl
 - Short commands (WSL list and probes, SSH probes, Codex progress setup, Claude hook setup) use `WindowsSubprocess.capture`. It bounds stdout and gives the child two `NUL` descriptors that the engine opens once.
 - Do not pass `.none` input or `.discarded` output on Windows. swift-subprocess then opens `NUL` through the C runtime on every run and never releases the descriptor; the 30-second WSL discovery once exhausted the runtime's 8,192 descriptors in about 15 hours and stopped the engine. `WindowsSubprocessTests` checks that captures keep no descriptors.
 - Long-running helpers (Codex app-server, SSH and WSL helpers) stream `.sequence` output through `WindowsCodexProcess`.
+- Codex hook setup and trust checks, progress reporter registration, and Dot plugin setup allow 30 seconds for each app-server reply. The first request can include a cold start or a network call.
 
 ### WSL discovery
 
@@ -177,7 +179,9 @@ The package ships the official CPython embeddable runtime for its architecture, 
 - For Codex, the folder name also carries the first 12 hex digits of the reporter's SHA-256. Store Codex can prefer a private AppData copy at the previous path, so a reporter change needs a new path.
 - WorkBuddy trusts a command by its path and arguments, so its reporter lives in the Python-only folder and is replaced in place. Python reads the script and closes it before it runs, so a running reporter doesn't block the replacement. A Pacer update then keeps WorkBuddy's trust; only a new Python pin changes the command.
 
-**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled. Locks are a Windows mutex with a 30-second wait: Codex's and WorkBuddy's reporters prepare the runtime together on the first start after an update, and a setup that still fails is retried every ten minutes.
+**Ownership.** The root and each version folder carry a `.pacer-owned.json` marker; an unmarked non-empty folder is never taken over. Files are checked by handle for owner, reparse points and hard links before any write or truncation. The owner must be the current user's SID, or BUILTIN\Administrators only when the token is elevated with that group enabled.
+
+Codex and WorkBuddy can prepare the runtime at the same time after an update. The Windows mutex has a 30-second timeout. The engine gives the helper eight seconds to prepare a reporter. Every ten minutes the engine retries Codex and local harness progress setups that still have a `failed` status.
 
 **Hook command.** Claude Code runs hooks through Git Bash, or PowerShell when Git Bash is missing, so the command is chosen in this order:
 
@@ -223,3 +227,30 @@ Shell, in a screen slot of its own: build `windows/Tests/BackdropTests/Pacer.Bac
 The engine compares snapshots at display precision: clock-derived percents and the wallet hand at 0.1, amounts at 0.01, and a reading's reference time not at all, so a source callback that changes nothing visible sends no frame. Codex Desktop is looked for by checking that its `codex-ipc` pipe exists (without connecting) before any package query or connection; a closed Desktop costs one lookup per discovery tick. Provider installation is detected at most every ten minutes, and at once when settings change.
 
 `QuotaScheduleChecks`, `IdleSchedulingChecks`, `OcclusionPolicyChecks`, `OcclusionSchedulingChecks` and `EngineSnapshotEmissionTests` guard the idle rules in CI. The shell's rules are in [Windows shell development](windows-shell.md#idle-rendering).
+
+### Measuring the Windows worker pool
+
+Use Python 3.14 or later and an engine folder containing its runtime DLLs and resource bundles. Run each build separately. These commands measure ambient wait-chain latency, observe a process by PID, run a local workload, and check idle CPU with an empty profile.
+
+```powershell
+$engine = 'windows/Desktop/bin/Release/net10.0-windows/Engine/PacerEngine.exe'
+python scripts/windows/check-engine-census.py --probe
+$enginePid = Read-Host 'PID of the engine to observe'
+python scripts/windows/check-engine-census.py --pid $enginePid --output output/issue-327/observed.json
+python scripts/windows/check-engine-census.py --engine $engine --output output/issue-327/workload.json
+python scripts/windows/check-engine-census.py --engine $engine --scenario idle --seconds 90 --warmup 5 --output output/issue-327/idle-windows.json
+python scripts/windows/check-engine-census.py --engine $engine --scenario heavy --seconds 90 --warmup 5 --output output/issue-327/heavy-windows.json
+python scripts/windows/check-engine-idle.py --engine $engine --isolated --output output/issue-327/idle.json
+```
+
+The workload starts a new engine in read-only diagnostic mode, with a temporary profile, AppData and provider homes. The first scan starts with 32 synthetic Codex rollouts. The fixture updates one rollout, a DeepSeek log and the WorkBuddy and Antigravity SQLite databases every three seconds. SSH, WSL and Durable are off. The develop engine binds Claude's shared telemetry port even in diagnostic mode, so both builds omit Claude here. `WindowsTelemetryTests` exercises its sockets on a private ephemeral port.
+
+The sampler reports one-second intervals. By default the average covers minutes 1 through 11 after launch. CPU percentages use one logical core as the denominator. The Windows 6.4.2 binary runs the manager loop on the user-interactive overcommit root. The sampler attributes its CPU only when one candidate thread survives the whole window. It also recognizes a separately named manager root. `managerKernelMsPerSecond` includes the thread's other kernel work.
+
+`managerEverySecondPeakPercent` gives the highest percentage of one core the manager spent in the kernel in every sample of any 5, 10 or 20 consecutive one-second intervals, including warmup.
+
+With `--engine`, `processKernelPeakPercent` gives the highest process kernel CPU over complete 2, 4, 6, 10 and 20 second windows. The two series start at process launch and receipt of the first snapshot. These peaks include the warmup. The probe reads cumulative kernel time about every 250 ms and at the first snapshot, and interpolates between readings. `processKernelSamples` keeps the readings in 100 ns ticks. A null peak means the run was too short for that window.
+
+The idle scenario starts with empty homes. The heavy scenario seeds 256 Codex rollouts, 256 DeepSeek turn frames and 256 sessions in each SQLite database before launching the engine. It then updates all four providers every 250 ms. The JSON holds counts and timings only.
+
+`namedRootWorkers` counts threads named for the six non-overcommit QoS roots, including idle workers. `byNamedRootWorkers` gives the time spent at each observed pool size and the corresponding manager CPU cost. Queue occupancy and individual census calls require a trace. The JSON also records first snapshot and first task times, memory, shutdown, and gaps between snapshots. The ambient probe times nine WCT calls on a sleeping thread in the probe process.

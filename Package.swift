@@ -27,7 +27,7 @@ let package = Package(name: "CodexPacerPortable", defaultLocalization: "en", pro
     .target(name: "PacerEngineSupport", dependencies: ["PacerCore", "CryptoKit", "CWindowsSupport",
         .product(name: "Subprocess", package: "swift-subprocess"), .product(name: "SystemPackage", package: "swift-system")], path: "windows/EngineSupport",
         resources: [.copy("Resources/Localization"), .copy("Resources/WSL")]),
-    .executableTarget(name: "PacerEngine", dependencies: ["PacerEngineSupport"], path: "windows/Engine", exclude: ["app.manifest"],
+    .executableTarget(name: "PacerEngine", dependencies: ["PacerEngineSupport", "WindowsInstallerSupport"], path: "windows/Engine", exclude: ["app.manifest"],
         linkerSettings: [.unsafeFlags(["-Xlinker", "/MANIFEST:EMBED", "-Xlinker",
             "/MANIFESTINPUT:" + root.appendingPathComponent("windows/Engine/app.manifest").path])]),
     .target(name: "PacerWindowsBridge", dependencies: ["PacerCore", "PacerEngineSupport"], path: "windows/Bridge"),
@@ -49,6 +49,6 @@ let package = Package(name: "CodexPacerPortable", defaultLocalization: "en", pla
         .target(name: "PacerMacSupport", dependencies: ["PacerCore"], path: "native/Sources/PacerMacSupport"),
         .target(name: "PacerTestSupport", path: "native/Tests/PacerTestSupport"),
         .testTarget(name: "PacerCoreTests", dependencies: ["PacerCore", "PacerMacSupport", "PacerTestSupport"], path: "native/Tests/PacerCoreTests", resources: [.copy("CodexHookFixtures")]),
-        .testTarget(name: "PacerMacSupportTests", dependencies: ["PacerCore", "PacerMacSupport"], path: "native/Tests/PacerMacSupportTests")
+        .testTarget(name: "PacerMacSupportTests", dependencies: ["PacerCore", "PacerMacSupport", "PacerTestSupport"], path: "native/Tests/PacerMacSupportTests")
     ])
 #endif

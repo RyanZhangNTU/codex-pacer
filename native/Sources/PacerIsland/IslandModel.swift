@@ -26,6 +26,55 @@ struct ClaudeQuotaReadDependencies {
     var organizations: @MainActor (ClaudeWebQuotaClient) async -> [ClaudeWebOrganization] = { await $0.organizations() }
 }
 
+struct CodexHookHostDependencies {
+    let makePlatform: (MacCodexHookLauncher, @escaping MacCodexHookPlatform.ExecutableSelectionObserver) -> any CodexHookPlatform
+    let clock: CodexHookCoordinator.Clock
+    let sleeper: CodexHookCoordinator.Sleeper
+}
+
+/// UserDefaults is thread-safe. The lock pairs the requested executable with
+/// the home the coordinator is about to write, even across a Settings change.
+private final class CodexHookManagedHome: @unchecked Sendable {
+    private static let key = "codexHookManagedHome"
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+    private var executables: [URL: String] = [:]
+
+    init(defaults: UserDefaults) { self.defaults = defaults }
+
+    var removalTarget: CodexHookTarget? {
+        guard let record = defaults.dictionary(forKey: Self.key), let path = record["home"] as? String,
+              path.hasPrefix("/") else { return nil }
+        return .init(home: URL(fileURLWithPath: path, isDirectory: true), enabled: false,
+                     customExecutable: record["executable"] as? String ?? "")
+    }
+
+    func expect(_ target: CodexHookTarget) {
+        lock.withLock { executables[target.home] = target.customExecutable }
+    }
+
+    func preparing(_ home: URL) {
+        lock.withLock {
+            guard let executable = executables[home] else { return }
+            defaults.set(["home": home.path, "executable": executable], forKey: Self.key)
+        }
+    }
+
+    func confirm(_ target: CodexHookTarget) {
+        lock.withLock {
+            let current = removalTarget
+            if target.enabled {
+                if current?.home != target.home || current?.customExecutable != target.customExecutable {
+                    defaults.set(["home": target.home.path, "executable": target.customExecutable], forKey: Self.key)
+                }
+            } else if current != nil {
+                defaults.removeObject(forKey: Self.key)
+            }
+            executables = [target.home: target.customExecutable]
+        }
+    }
+}
+
 @MainActor
 final class IslandModel: ObservableObject {
     @Published private var codexQuota: QuotaSnapshot? {
@@ -41,6 +90,7 @@ final class IslandModel: ObservableObject {
                 latestFirstOutputLatency = activityState.latestFirstOutput?.seconds
             }
             scheduleRateExpiry()
+            updateCollapsedVisibility()
         }
     }
     var compactPresentationCache: [Bool: (layout: CompactIslandLayout, request: CompactBarPresentation.Request, output: CompactBarPresentation.Output)] = [:]
@@ -52,6 +102,7 @@ final class IslandModel: ObservableObject {
     @Published var navigationError: String?
     var navigationErrorDuration: TimeInterval = TaskRowInteraction.navigationErrorDuration
     private var navigation = ActivityNavigationState()
+    var openingActivityIDs: Set<String> { navigation.openingActivityIDs }
     var navigationClock: () -> TimeInterval = { ActivityNavigationState.monotonicNow }
     private var claudeCloudNavigationScope: String?
     @Published private(set) var hostApplications: [AgentProvider: [String: HostApplication]] = [:]
@@ -318,7 +369,7 @@ final class IslandModel: ObservableObject {
     }
     func setQuotaPreference(_ value: String, key: String) {
         defaults.set(value, forKey: key)
-        objectWillChange.send(); onLayoutChange?(); onStatusChange?()
+        objectWillChange.send(); onLayoutChange?()
     }
     func providerQuota(_ provider: AgentProvider) -> QuotaSnapshot? {
         let snapshot = fullQuota(provider)
@@ -386,7 +437,7 @@ final class IslandModel: ObservableObject {
         guard quotaProviders.contains(provider), selectedProvider != provider else { return }
         selectedProvider = provider
         defaults.set(provider.rawValue, forKey: "selectedQuotaProvider")
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     /// The collapsed window: 5 hours when chosen and reported, otherwise 7 days,
     /// both from the provider's own bucket. A saved 5-hour choice falls back to
@@ -502,92 +553,118 @@ final class IslandModel: ObservableObject {
     @Published private(set) var codexProgressSetup: CodexProgressSetupStatus?
     private var codexProgressQueue = ProgressSetupQueue<CodexProgressSetup.Target>()
     private var codexProgressFlagTask: Task<Int, Never>?
-    /// Whether Pacer's Codex hooks are installed, allowed in Codex and writing events.
     @Published private(set) var codexHookStatus: CodexHookStatus = .off
     @Published private(set) var codexHookUpdateAvailable = false
-    var codexInstalledHookCount: Int { (codexHookResult?.hookSet ?? .legacy).events.count }
-    private var codexHookResult: CodexHookSetupResult?
-    /// Setup passes run one at a time; each knows the home the previous one used.
-    private var codexHookQueue = ProgressSetupQueue<CodexHookTarget>()
-    private static let codexHookHomeKey = "codexHookManagedHome"
-    struct CodexHookTarget: Equatable, Sendable {
-        let home: URL
-        let executable: String
-        let enabled: Bool
-    }
-    typealias CodexHookSetupCall = @Sendable (_ home: URL, _ executable: String, _ enabled: Bool, _ update: Bool) async -> CodexHookSetupResult
-    /// Tests replace the installer and the trust read. Without them, a model given its installation never touches a Codex home.
-    var codexHookSetupOverride: CodexHookSetupCall?
-    var codexHookTrustOverride: (@Sendable (_ home: URL, _ executable: String) async -> [CodexHookTrust]?)?
-    private var codexHookStatusCheckedAt = Date.distantPast
-    /// The rollout folders are listed at most this often for the status.
-    static let codexHookStatusInterval: TimeInterval = 60
-    /// While the user still has to allow the hooks in Codex: when to ask Codex again.
-    private var codexTrustWatch: CodexHookTrustWatch?
-    private var codexTrustTimer: Timer?
-    private var codexTrustCheck: Task<Void, Never>?
-    /// When Pacer saw the hooks become allowed; earlier turns ran without them.
-    private var codexHooksTrustedAt: Date?
-    /// The small floating guide beside Codex while the user allows the hooks.
+    @Published private(set) var codexInstalledHookCount = 0
+    private let codexHookDependencies: CodexHookHostDependencies?
+    private lazy var codexHookManagedHome = CodexHookManagedHome(defaults: defaults)
+    private lazy var codexHookPlatform: any CodexHookPlatform = {
+        let record = codexHookManagedHome
+        let launcher = MacCodexHookLauncher { record.preparing($0) }
+        let selected: MacCodexHookPlatform.ExecutableSelectionObserver = { [weak self] target, executable in
+            // A CLI can disappear briefly while a package manager replaces it.
+            guard let executable else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, target.enabled, self.codexHookRequestedTarget == target,
+                      self.ownsCodexHookTarget(target, generation: self.codexHookGeneration) else { return }
+                self.watchCodexHookFiles(target, generation: self.codexHookGeneration, executable: executable)
+            }
+        }
+        return codexHookDependencies?.makePlatform(launcher, selected)
+            ?? MacCodexHookPlatform(launcher: launcher, didSelectExecutable: selected)
+    }()
+    private lazy var codexHookCoordinator: CodexHookCoordinator = {
+        if let dependencies = codexHookDependencies {
+            return .init(platform: codexHookPlatform, clock: dependencies.clock, sleeper: dependencies.sleeper)
+        }
+        return .init(platform: codexHookPlatform)
+    }()
+    private var codexHookRequestedTarget: CodexHookTarget?
+    private var codexHookGeneration: UInt64 = 0
+    private var codexHookRevision: UInt64 = 0
+    private var codexHookCoordinatorBound = false
+    private var codexHookFileWatch: MacCodexHookFileWatch?
+    private var codexHookSleepCancellation: Task<Void, Never>?
+    private var codexHookReconciliations = 0
+    private var pendingCodexHookFileTrigger: CodexHookTrigger?
     private(set) lazy var codexHooksGuideFloat = CodexHooksGuideFloat(model: self)
 
+    private var codexHookTarget: CodexHookTarget {
+        .init(home: home, enabled: isModuleEnabled(.codex), customExecutable: defaults.string(forKey: "codexExecutable") ?? "")
+    }
+
     func updateCodexHooks() {
-        guard codexHookUpdateAvailable, codexHookQueue.target?.home == home,
-              codexHookQueue.target?.executable == (defaults.string(forKey: "codexExecutable") ?? ""),
-              isModuleEnabled(.codex), !stopped else { return }
-        syncCodexHooks(force: true, update: true)
+        guard codexHookUpdateAvailable, codexHookRequestedTarget == codexHookTarget else { return }
+        syncCodexHooks(.update)
     }
 
-    /// Installs Pacer's Codex hooks while the Codex module is on and removes them
-    /// when it is off. Setup is idempotent: an unchanged plugin is not reinstalled.
-    /// Moving to another Codex home first removes them from the one Pacer leaves,
-    /// and passes run in order, so a quick series of switches ends with the hooks
-    /// in the last home only. `force` runs an unchanged target again (Retry).
-    func syncCodexHooks(force: Bool = false, update: Bool = false) {
-        guard !demo, installationOverride == nil || codexHookSetupOverride != nil,
-              let ticket = codexHookQueue.request(.init(home: home, executable: defaults.string(forKey: "codexExecutable") ?? "",
-                                                         enabled: isModuleEnabled(.codex) && !stopped), force: force) else { return }
-        codexHookResult = nil
-        codexHookUpdateAvailable = false
-        codexTrustCheck?.cancel()
-        watchCodexHookTrust(false)
-        let target = ticket.target
-        let setup: CodexHookSetupCall = codexHookSetupOverride ?? { home, executable, enabled, update in
-            await MacCodexHookSetup.apply(home: home, customExecutable: executable, enabled: enabled, update: update)
+    func syncCodexHooks(_ trigger: CodexHookTrigger = .targetChanged) {
+        guard !demo, !sleeping, !stopped, installationOverride == nil || codexHookDependencies != nil else { return }
+        let target = codexHookTarget
+        let changed = codexHookRequestedTarget != target
+        guard trigger != .targetChanged || changed else { return }
+        guard target.enabled || codexHookCoordinatorBound || codexHookManagedHome.removalTarget != nil else { return }
+        if changed {
+            codexHookRequestedTarget = target
+            codexHookGeneration += 1
+            stopCodexHookWatch()
+            publishCodexHooks(status: target.enabled ? .checking : .off, count: 0, updateAvailable: false)
         }
-        let task = Task { [weak self] in
-            await ticket.waitForPrevious()
-            guard let self else { return }
-            let result = await self.applyCodexHooks(target, update: update, using: setup)
-            guard self.codexHookQueue.finish(ticket) else { return }
-            self.codexHookResult = result
-            await self.updateCodexHookStatus(force: true)
+        let generation = codexHookGeneration
+        if target.enabled, codexHookFileWatch == nil { watchCodexHookFiles(target, generation: generation) }
+        Task(priority: .utility) { [weak self] in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            self.codexHookReconciliations += 1
+            await self.reconcileCodexHooks(target, trigger: trigger, generation: generation)
+            guard self.codexHookGeneration == generation else { return }
+            self.codexHookReconciliations -= 1
+            if self.codexHookReconciliations == 0, let pending = self.pendingCodexHookFileTrigger {
+                self.pendingCodexHookFileTrigger = nil
+                if self.ownsCodexHookTarget(target, generation: generation) { self.syncCodexHooks(pending) }
+            }
         }
-        codexHookQueue.track(task)
     }
 
-    private func applyCodexHooks(_ target: CodexHookTarget, update: Bool, using setup: CodexHookSetupCall) async -> CodexHookSetupResult {
-        if let previous = defaults.dictionary(forKey: Self.codexHookHomeKey) as? [String: String],
-           let path = previous["home"], path != target.home.path {
-            let removed = await setup(URL(fileURLWithPath: path, isDirectory: true), previous["executable"] ?? "", false, false)
-            guard removed.installed == false else { return removed }
-            defaults.removeObject(forKey: Self.codexHookHomeKey)
-        }
-        // Installation can write only part of the plugin before failing or quitting.
-        // Keep its home until Codex confirms removal, including across a restart.
-        if target.enabled {
-            defaults.set(["home": target.home.path, "executable": target.executable], forKey: Self.codexHookHomeKey)
-        }
-        let result = await setup(target.home, target.executable, target.enabled, update)
-        if !target.enabled, result.installed == false { defaults.removeObject(forKey: Self.codexHookHomeKey) }
-        return result
+    private func ownsCodexHookTarget(_ target: CodexHookTarget, generation: UInt64) -> Bool {
+        generation == codexHookGeneration && target == codexHookTarget && !sleeping && !stopped
     }
 
-    /// A Codex too old for hooks updates itself and starts again: its launch is
-    /// when to set the hooks up again, so the status follows without Retry.
+    private func reconcileCodexHooks(_ target: CodexHookTarget, trigger: CodexHookTrigger, generation: UInt64) async {
+        let retryDue: @Sendable () async -> Void = { @MainActor [weak self] in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            self.syncCodexHooks(.scheduledRetry)
+        }
+        // The coordinator removes the previous binding on live moves. Only a
+        // freshly launched host needs to recover a home from the saved record.
+        if !codexHookCoordinatorBound, let old = codexHookManagedHome.removalTarget,
+           !CodexHookPathRule.macOS.matches(old.home.path, target.home) {
+            guard let update = await codexHookCoordinator.reconcile(target: old, trigger: trigger, retryDue: retryDue),
+                  ownsCodexHookTarget(target, generation: generation), !codexHookCoordinatorBound,
+                  update.revision > codexHookRevision else { return }
+            codexHookRevision = update.revision
+            guard update.status == .off else {
+                publishCodexHooks(status: update.status, count: 0, updateAvailable: false)
+                return
+            }
+            codexHookManagedHome.confirm(old)
+        }
+        codexHookCoordinatorBound = true
+        codexHookManagedHome.expect(target)
+        guard let update = await codexHookCoordinator.reconcile(target: target, trigger: trigger, retryDue: retryDue),
+              update.target == target, ownsCodexHookTarget(target, generation: generation),
+              update.revision > codexHookRevision else { return }
+        codexHookRevision = update.revision
+        switch update.status {
+        case .off, .running, .needsApproval:
+            codexHookManagedHome.confirm(target)
+        default: break
+        }
+        publishCodexHooks(status: update.status, count: update.hookCount, updateAvailable: update.updateAvailable)
+    }
+
     func codexApplicationDidLaunch(_ bundleIdentifier: String?) {
-        guard bundleIdentifier == "com.openai.codex", codexHookStatus == .needsCodexUpdate else { return }
-        syncCodexHooks(force: true)
+        guard bundleIdentifier == "com.openai.codex", isModuleEnabled(.codex) else { return }
+        syncCodexHooks(.codexLaunched)
     }
 
     /// Running tasks this computer reads for `provider`, not those of other hosts, Dot or the cloud, counted as on Windows.
@@ -627,12 +704,9 @@ final class IslandModel: ObservableObject {
         NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration())
     }
 
-    /// The user has to act in Codex before local Codex tasks can show.
     var codexHooksNeedUser: Bool {
-        switch codexHookStatus {
-        case .needsApproval, .notRunning: return true
-        default: return false
-        }
+        if case .needsApproval = codexHookStatus { return true }
+        return false
     }
     private func postCodexHooksNotice() {
         present([IslandNotice(id: Self.codexHooksNoticeID, kind: .waitingForInput,
@@ -666,99 +740,47 @@ final class IslandModel: ObservableObject {
     /// Shared with Windows: the one notice asking to allow Pacer's hooks in Codex was sent.
     static let codexHooksApprovalNotifiedKey = "codexHooksApprovalNotified"
 
-    /// Recomputes the status; the rollout folders are listed at most once a minute.
-    func updateCodexHookStatus(force: Bool = false, now: Date = Date()) async {
-        guard force || now.timeIntervalSince(codexHookStatusCheckedAt) >= Self.codexHookStatusInterval else { return }
-        codexHookStatusCheckedAt = now
-        let evidence = await reader.hookEvidence(home: self.home, now: now)
-        codexHookEvaluatedRow = evidence.lastHookEvent
-        let result = codexHookResult, awaitsTrust = result?.awaitsTrust == true
-        var status = CodexHookStatus.evaluate(enabled: isModuleEnabled(.codex) && !demo, supportsHooks: result?.supportsHooks,
-            installed: result == nil ? false : result?.installed, hookSet: result?.hookSet ?? .legacy, trust: result?.trust,
-            lastHookEvent: evidence.lastHookEvent, lastCodexTurn: evidence.lastCodexTurn, trustedAt: codexHooksTrustedAt, now: now)
-        let waiting: Bool
-        if case .needsApproval = status { waiting = true } else { waiting = false }
-        switch status {
-        case .needsApproval: codexHooksAwaitingApproval = true
-        case .running, .notRunning:
-            // Just allowed: the turns so far ran without the hooks, so their silence says nothing.
-            if codexHooksAwaitingApproval { codexHooksAwaitingApproval = false; codexHooksTrustedAt = now; status = .running }
-        case .notInstalled where awaitsTrust: break // The trust is unknown, not changed.
-        default: codexHooksAwaitingApproval = false
-        }
-        if codexHookStatus != status { codexHookStatus = status }
-        let updateAvailable = result?.updateAvailable(status: status) == true
+    private func publishCodexHooks(status: CodexHookStatus, count: Int, updateAvailable: Bool) {
+        if codexInstalledHookCount != count { codexInstalledHookCount = count }
         if codexHookUpdateAvailable != updateAvailable { codexHookUpdateAvailable = updateAvailable }
-        if waiting, !defaults.bool(forKey: Self.codexHooksApprovalNotifiedKey) {
+        if codexHookStatus != status { codexHookStatus = status }
+        if codexHooksNeedUser, !defaults.bool(forKey: Self.codexHooksApprovalNotifiedKey) {
             defaults.set(true, forKey: Self.codexHooksApprovalNotifiedKey)
             postCodexHooksNotice()
         }
-        // While the user approves, and after Codex failed to report the trust, which is asked again at once.
-        watchCodexHookTrust(waiting || awaitsTrust, due: awaitsTrust)
-    }
-    /// The hooks waited for approval; kept while a failed trust read leaves it unknown.
-    private var codexHooksAwaitingApproval = false
-
-    /// The newest hook row the last status saw.
-    private var codexHookEvaluatedRow: Date?
-
-    /// Once the hooks are installed, only activity tells a silent hook from an idle
-    /// Codex. The clock asks at most once a minute (the status's own limit), so a
-    /// silence shows within about a minute while Codex works and costs one listing
-    /// of two day folders a minute otherwise.
-    func refreshCodexHookStatusOnClock(now: Date = Date()) {
-        guard codexHookResult?.installed == true, !demo, !sleeping, !stopped else { return }
-        Task { [weak self] in await self?.updateCodexHookStatus(now: now) }
     }
 
-    /// A read that brought a new hook row while the hooks are reported silent
-    /// recomputes at once, so the notice clears by itself without Retry.
-    private func refreshCodexHookStatusAfterRead() {
-        guard codexHookStatus == .notRunning else { return }
-        Task { [weak self] in
-            guard let self, let row = await self.reader.lastHookRow, row != self.codexHookEvaluatedRow else { return }
-            await self.updateCodexHookStatus(force: true)
+    private func watchCodexHookFiles(_ target: CodexHookTarget, generation: UInt64, executable: URL? = nil) {
+        let trustFile = CodexHookTrustWatch.trustFile(home: target.home)
+        var inputs = CodexHookTrustWatch.inputs(home: target.home, launcher: CodexHookProgram.launcher(home: target.home))
+            + MacCodexHookPlatform.policyFiles
+        if let executable {
+            inputs.append(executable)
+            let resolved = executable.resolvingSymlinksInPath()
+            if resolved.path != executable.path { inputs.append(resolved) }
         }
-    }
-
-    /// While the hooks wait for the user, a change to Codex's config is the cue
-    /// to ask Codex for their trust, which only the trust call does; the plugin stays as it is.
-    private func watchCodexHookTrust(_ on: Bool, due: Bool = false) {
-        guard on else {
-            codexTrustTimer?.invalidate(); codexTrustTimer = nil; codexTrustWatch = nil
+        if let codexHookFileWatch {
+            codexHookFileWatch.replaceInputs(inputs)
             return
         }
-        guard codexTrustTimer == nil else { return }
-        codexTrustWatch = CodexHookTrustWatch(stamp: Self.modified(CodexHookTrustWatch.trustFile(home: home)), now: Date(), due: due)
-        let timer = Timer(timeInterval: CodexHookTrustWatch.interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkCodexHookTrust() }
-        }
-        timer.tolerance = 0.5
-        RunLoop.main.add(timer, forMode: .common)
-        codexTrustTimer = timer
-    }
-
-    private func checkCodexHookTrust() {
-        guard codexTrustCheck == nil, var watch = codexTrustWatch,
-              watch.shouldCheck(stamp: Self.modified(CodexHookTrustWatch.trustFile(home: home)), now: Date()) else { return }
-        codexTrustWatch = watch
-        let home = self.home, executable = defaults.string(forKey: "codexExecutable") ?? ""
-        let read = codexHookTrustOverride ?? { home, executable in await MacCodexHookSetup.trust(home: home, customExecutable: executable) }
-        codexTrustCheck = Task { [weak self] in
-            let trust = await Task.detached(priority: .utility) { await read(home, executable) }.value
-            guard let self else { return }
-            self.codexTrustCheck = nil
-            guard !Task.isCancelled, self.home == home, let trust, self.codexHookResult?.installed == true else { return }
-            self.codexHookResult?.trust = trust
-            await self.updateCodexHookStatus(force: true)
+        codexHookFileWatch = MacCodexHookFileWatch(home: target.home, inputs: inputs) { [weak self] paths in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            let trigger: CodexHookTrigger = paths == [trustFile] && self.codexHooksNeedUser ? .trustFileChanged : .filesChanged
+            // Setup writes some of these inputs. Let the current reconciliation finish before checking again.
+            if self.codexHookReconciliations == 0 {
+                self.syncCodexHooks(trigger)
+            } else if self.pendingCodexHookFileTrigger != .filesChanged {
+                self.pendingCodexHookFileTrigger = trigger
+            }
         }
     }
 
-    private static func modified(_ file: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    private func stopCodexHookWatch() {
+        codexHookFileWatch = nil
+        codexHookReconciliations = 0
+        pendingCodexHookFileTrigger = nil
     }
 
-    /// Codex Desktop can open its settings, where the user allows the hooks.
     var canOpenCodexSettings: Bool { NSWorkspace.shared.urlForApplication(toOpen: CodexHookTrustWatch.settingsURL) != nil }
 
     /// Opens Codex's settings with the floating guide beside it on `screen`, the one Settings is on.
@@ -818,7 +840,6 @@ final class IslandModel: ObservableObject {
         return (off, on)
     }()
     private var codexRemoteProgressRing: Bool { showsCodexProgressRing && isModuleEnabled(.codex) }
-    private var codexRemoteProgressDigest: String? { codexRemoteProgressDigests.map { codexRemoteProgressRing ? $0.on : $0.off } }
 
     /// Hosts that need a run now. Off visits only hosts with a recorded setup.
     static func codexRemoteProgressPending(targets: [RemoteActivityTarget], statuses: [String: RuntimeStreamStatus],
@@ -828,15 +849,24 @@ final class IslandModel: ObservableObject {
             configured: configured, digest: digest, failures: failures, inFlight: inFlight, now: now, checkedAt: checkedAt)
     }
 
+    private func reporterSchedule(configured: [String: String]) -> CodexRemoteProgressSetup.Schedule {
+        .init(codex: codexRemoteTargets, statuses: streamStatuses, claude: claudeRemoteTargets,
+              claudeStatuses: claudeStreamStatuses, delegation: claudeRemoteSetupStatus.mapValues(\.delegation),
+              configured: configured)
+    }
+
     private func scheduleCodexRemoteProgress() {
-        guard isModuleEnabled(.codex), monitorsSSH, !demo, !sleeping, !stopped, let digest = codexRemoteProgressDigest else { return }
-        let pending = Self.codexRemoteProgressPending(targets: codexRemoteTargets, statuses: streamStatuses,
-            configured: CodexRemoteProgressSetup.configuredDigests(defaults: defaults), ring: codexRemoteProgressRing, digest: digest,
-            failures: codexRemoteProgressFailedAt, inFlight: Set(codexRemoteProgressRequests.keys),
-            checkedAt: codexRemoteProgressCheckedAt, now: Date())
-        for target in pending {
+        guard monitorsSSH, !demo, !sleeping, !stopped, let digests = codexRemoteProgressDigests else { return }
+        let configured = CodexRemoteProgressSetup.configuredDigests(defaults: defaults)
+        let schedule = reporterSchedule(configured: configured)
+        for target in schedule.targets where isModuleEnabled(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil {
+            let enabled = codexRemoteProgressRing && !schedule.disabled.contains(target.id)
+            let desired = CodexRemoteProgressSetup.digest(adapter: enabled ? digests.on : digests.off, target: target)
+            guard !Self.codexRemoteProgressPending(targets: [target], statuses: schedule.statuses,
+                configured: configured, ring: enabled, digest: desired, failures: codexRemoteProgressFailedAt,
+                inFlight: Set(codexRemoteProgressRequests.keys), checkedAt: codexRemoteProgressCheckedAt, now: Date()).isEmpty else { continue }
             launchOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + target.id)) { [weak self] _ in
-                _ = await self?.configureCodexRemoteProgress(target: target)
+                _ = await self?.configureCodexRemoteProgress(target: target, enabled: enabled)
             }
         }
     }
@@ -845,11 +875,12 @@ final class IslandModel: ObservableObject {
     /// so the host stays quiet until an update or the ring changes it. A
     /// host whose own `pacer_progress` entry was kept counts as checked too.
     @discardableResult
-    func configureCodexRemoteProgress(target: RemoteActivityTarget) async -> CodexRemoteProgressSetup.Status? {
-        guard isModuleEnabled(.codex), monitorsSSH, !sleeping, !stopped, !Task.isCancelled,
+    func configureCodexRemoteProgress(target: RemoteActivityTarget, enabled: Bool? = nil) async -> CodexRemoteProgressSetup.Status? {
+        guard (isModuleEnabled(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil), monitorsSSH, !sleeping, !stopped, !Task.isCancelled,
               !sshMonitoring.offIDs.contains(target.id), codexRemoteProgressRequests[target.id] == nil, let digests = codexRemoteProgressDigests else { return nil }
         // One read of the switch, so the recorded digest always describes the request sent.
-        let ring = codexRemoteProgressRing, digest = ring ? digests.on : digests.off
+        let ring = enabled ?? codexRemoteProgressRing
+        let digest = CodexRemoteProgressSetup.digest(adapter: ring ? digests.on : digests.off, target: target)
         let generation = sourceGeneration, requestID = UUID(), transport = claudeRemoteSetup
         codexRemoteProgressRequests[target.id] = requestID
         // Runs after the defer below has cleared this host's in-flight state.
@@ -859,10 +890,11 @@ final class IslandModel: ObservableObject {
         do {
             let status = try await CodexRemoteProgressSetup.install(target: target, enabled: ring, transport: transport)
             guard !Task.isCancelled, generation == sourceGeneration, codexRemoteProgressRequests[target.id] == requestID,
-                  isModuleEnabled(.codex), monitorsSSH, !sleeping, !stopped else { return nil }
+                  monitorsSSH, !sleeping, !stopped else { return nil }
             CodexRemoteProgressSetup.recordConfigured(alias: target.alias, digest: digest, defaults: defaults)
             codexRemoteProgressCheckedAt[target.id] = Date(); codexRemoteProgressFailedAt.removeValue(forKey: target.id)
-            outdated = digest != codexRemoteProgressDigest
+            let current = reporterSchedule(configured: CodexRemoteProgressSetup.configuredDigests(defaults: defaults))
+            outdated = ring != (codexRemoteProgressRing && !current.disabled.contains(target.id)) || !current.targets.contains(target)
             return status
         } catch {
             guard !Task.isCancelled, generation == sourceGeneration, codexRemoteProgressRequests[target.id] == requestID,
@@ -870,6 +902,13 @@ final class IslandModel: ObservableObject {
             codexRemoteProgressFailedAt[target.id] = Date()
             return nil
         }
+    }
+
+    private func cancelCodexRemoteProgress(targetID: String) {
+        cancelOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + targetID))
+        codexRemoteProgressRequests[targetID] = nil
+        codexRemoteProgressFailedAt[targetID] = nil
+        codexRemoteProgressCheckedAt[targetID] = nil
     }
 
     private func cancelCodexRemoteProgress(clearHistory: Bool = false) {
@@ -889,7 +928,7 @@ final class IslandModel: ObservableObject {
         }) {
             // Setup also runs at login beside the other Codex readers, so it
             // allows a cold start as long as the realtime collector does.
-            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: 8) }
+            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout) }
         }
         if !enabled || status == .ready {
             // The Dot plugin is best effort: a failed install leaves local
@@ -1254,7 +1293,7 @@ final class IslandModel: ObservableObject {
         syncLocalHarnessProgress()
         settingsRevision += 1
         scheduleRateExpiry()
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     private var progressRingProviders: Set<AgentProvider> {
         var providers: Set<AgentProvider> = []
@@ -1268,8 +1307,6 @@ final class IslandModel: ObservableObject {
     }
     /// Claude's self-reported progress ring; on until the user turns it off.
     var showsClaudeProgressRing: Bool { Self.progressRingEnabled(Self.claudeProgressRingKey, in: defaults) }
-    /// The setting the last settings pass applied, so a switch reaches SSH hosts once.
-    private var appliedClaudeProgressRing = false
     /// The Dot switch the Codex progress setup last applied.
     private var appliedDurable = false
     /// The Claude home where this app turned the ring's switch on.
@@ -1342,7 +1379,8 @@ final class IslandModel: ObservableObject {
     /// once, the skill follows the switch, and the task list follows the display.
     func applyCodexDelegationPreferences() {
         syncClaudeProgressSwitch()
-        codexDelegationLedger = nil
+        scheduleClaudeRemoteSetup()
+        codexDelegationLedger.invalidateLocal()
         combineActivities()
         refreshProgressPresentation()
     }
@@ -1361,13 +1399,74 @@ final class IslandModel: ObservableObject {
     @Published var expanded = false
     @Published var pinned = false
     @Published var expandMode: IslandExpandMode {
-        didSet { defaults.set(expandMode.rawValue, forKey: IslandExpandMode.defaultsKey) }
+        didSet {
+            if !expanded {
+                let hadFeedback = hiddenHoverFeedback
+                cancelHover()
+                if hadFeedback { onLayoutChange?() }
+            }
+            defaults.set(expandMode.rawValue, forKey: IslandExpandMode.defaultsKey)
+        }
+    }
+    @Published var islandHideMode: IslandHideMode {
+        didSet {
+            defaults.set(islandHideMode.rawValue, forKey: IslandHideMode.defaultsKey)
+            updateCollapsedVisibility()
+        }
+    }
+    @Published var islandAlertPopups: Bool {
+        didSet {
+            defaults.set(islandAlertPopups, forKey: "islandAlertPopups")
+            if !islandAlertPopups { dismissAlert() }
+        }
+    }
+    @Published var alert: IslandAlert?
+    @Published var alertTaskID: String?
+    var alertHasLanded = false
+    var alertDeadline: DispatchWorkItem?
+    var scheduleAlertWork: (TimeInterval, DispatchWorkItem) -> Void = { seconds, work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+    private(set) var islandPointerInside = false
+    /// After a dwell on an alert opens the panel, the alert's place still
+    /// counts as the island until the pointer reaches the panel: the panel is
+    /// narrower, and a free bar's panel opens past one side of the alert.
+    var alertHandoff = false
+    /// Whether the pointer is where the last alert was; the window controller knows.
+    var pointerInAlertArea: () -> Bool = { false }
+    var onAlertAnnouncement: ((String) -> Void)?
+    var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
+    private var hidesWhenAttached = false
+    private(set) var hiddenHoverFeedback = false
+    /// The top centre or an edge dock can hide; a free bar never does.
+    var canHideCollapsed: Bool { IslandHiddenGeometry.canHide(attached: isAttached, edge: dockedEdge) }
+    var showsHiddenIsland: Bool { alert == nil && hidesWhenAttached && canHideCollapsed && !expanded && !pinned && !islandMoving }
+
+    /// Read the same task families and retained endings as the task list.
+    /// Its existing retention deadline also delivers an update on expiry.
+    private func updateCollapsedVisibility() {
+        let hidden: Bool
+        if islandHideMode == .never || !attentionRequests.isEmpty || activities.contains(where: { $0.phase == .waitingForInput }) {
+            hidden = false
+        } else {
+            hidden = islandHideMode == .always || !taskGroups.contains { $0.isRunning || completionInbox.isUnread($0.primary) }
+        }
+        guard hidden != hidesWhenAttached else { return }
+        hidesWhenAttached = hidden
+        if canHideCollapsed && !expanded && !pinned {
+            // A task can reveal the bar under a resting pointer. Keep its
+            // pending open deadline, even though the handle no longer glows.
+            hiddenHoverFeedback = false
+            onLayoutChange?()
+        }
     }
     /// The reference time for each pass. Setting it alone does not redraw: changed
     /// values publish themselves; the clock and expiry wake-ups call `redrawClock()`.
     var now = Date()
     @Published var settingsRevision = 0
-    @Published var isAttached = false
+    @Published var isAttached = false {
+        didSet { if !isAttached && !expanded { cancelHover() } }
+    }
     /// Attached to a real hardware notch, where the collapsed bar is pure black.
     @Published var atHardwareNotch = false
     /// The island's tone: light under Light Liquid Glass, except while the
@@ -1402,11 +1501,17 @@ final class IslandModel: ObservableObject {
     var onBeginMove: ((CGPoint) -> Void)?
     var onEndMoveGesture: (() -> Void)?
     /// The notch island and an island behind an update prompt stay put.
-    var canMoveIsland: Bool { !isAttached && !interactionSuspended }
+    var canMoveIsland: Bool { !isAttached && !interactionSuspended && (alert == nil || islandMoving) }
     func setIslandMoving(_ moving: Bool) {
         guard moving != islandMoving else { return }
         islandMoving = moving
-        if moving { closeWork?.cancel() } else { moveEndedAt = Date() }
+        if moving { cancelHover() } else {
+            moveEndedAt = Date()
+            if let alert {
+                onAlertAnnouncement?(alert.announcement)
+                if islandPointerInside { trackAlertPointer(true) }
+            }
+        }
     }
     func islandPlacementSaved() { placementRevision += 1 }
     /// Return to Top Center has somewhere to leave: a dragged place, or a
@@ -1483,19 +1588,16 @@ final class IslandModel: ObservableObject {
         let half = max(1, baseHeaderHeight / 2)
         return isAttached || dockedEdge == .top || dockedEdge == .bottom ? min(CGFloat(barMetrics.radius), baseHeaderHeight) : half
     }
-    var onStatusChange: (() -> Void)?
-    var onSettings: (() -> Void)?
+    var onSettings: ((SettingsDestination?) -> Void)?
     /// Opens Settings on a module's own page, where its sign-in and locations live.
     func openSettings(for provider: AgentProvider) {
-        UserDefaults.standard.set(SettingsPane(provider: provider).rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(SettingsPane(provider: provider)))
     }
     /// The panel's reset capsule asks History to open on Codex with the deadlines showing.
     private(set) var opensResetExpiries = false
     func openResetExpiries() {
         opensResetExpiries = true
-        UserDefaults.standard.set(SettingsPane.history.rawValue, forKey: SettingsPane.defaultsKey)
-        onSettings?()
+        onSettings?(.page(.history))
     }
     /// History takes the request once, when it appears.
     func takeResetExpiryRequest() -> Bool { defer { opensResetExpiries = false }; return opensResetExpiries }
@@ -1709,25 +1811,37 @@ final class IslandModel: ObservableObject {
     @Published private(set) var configuringClaudeHosts: Set<String> = []
     @Published private(set) var claudeRemoteSetupStatus: [String: ClaudeHookInstaller.Status] = [:]
     @Published private(set) var claudeRemoteSetupFailures: [String: String] = [:]
-    private var claudeRemoteSetupFailedAt: [String: Date] = [:]
+    private var claudeRemoteSetupFailedAt: [String: (at: Date, digest: String?)] = [:]
     /// This launch's successful setups, so current hosts are checked again.
     private var claudeRemoteCheckedAt: [String: Date] = [:]
     /// Rechecks of current hosts run quietly: the row stays connected and a
     /// failed recheck only backs off.
-    private var recheckingClaudeHosts: Set<String> = []
+    @Published private(set) var recheckingClaudeHosts: Set<String> = []
     private lazy var claudeAdapterDigests: (off: String, on: String)? = {
         guard let off = try? ClaudeRemoteSetup.adapterDigest(), let on = try? ClaudeRemoteSetup.adapterDigest(progressRing: true) else { return nil }
         return (off, on)
     }()
     /// The digest includes the progress ring, so switching it sets connected hosts up again.
     private var claudeAdapterDigest: String? { claudeAdapterDigests.map { showsClaudeProgressRing ? $0.on : $0.off } }
+    var codexDelegationEnabledForSSH: Bool {
+        defaults.bool(forKey: CodexDelegationPreferences.enabledKey) && isModuleEnabled(.codex) && isModuleEnabled(.claude)
+    }
+    private func sshDelegation(_ target: RemoteActivityTarget) -> ClaudeRemoteSetup.Delegation? {
+        guard codexDelegationEnabledForSSH else { return nil }
+        let preferences = CodexDelegationPreferences(defaults: defaults)
+        let remote = codexRemoteTargets.first { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }
+        return .init(settings: preferences.settings(codex: nil), remoteCodexHome: remote?.home)
+    }
+    private func claudeSetupDigest(_ target: RemoteActivityTarget) -> String? {
+        claudeAdapterDigest.map { sshDelegation(target)?.digest(adapter: $0) ?? $0 }
+    }
     /// Hosts whose current setup kept Pacer's request telemetry off, by alias.
     func claudeRemoteTelemetryConflicts() -> [String: ClaudeTelemetryConflict] {
         ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults)
     }
     /// True once this host carries the hooks shipped with this build.
     func claudeRemoteConfigured(_ target: RemoteActivityTarget) -> Bool {
-        claudeAdapterDigest.map { ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults)[target.alias] == $0 } ?? false
+        claudeSetupDigest(target).map { ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults)[target.alias] == $0 } ?? false
     }
     /// Setup never creates a Claude home on a host without one. Success records
     /// the adapter digest so later checks stay quiet until an update changes it.
@@ -1739,8 +1853,9 @@ final class IslandModel: ObservableObject {
         let generation = claudeGeneration, requestID = UUID(), quiet = automatic && claudeRemoteConfigured(target)
         let setup = claudeRemoteSetup
         // The setup remembers what it installs, so a ring switched meanwhile sets the host up again.
-        let progressRing = showsClaudeProgressRing, digest = claudeAdapterDigest
-        let task = Task { try await setup.install(target: target, requireHome: true, progressRing: progressRing, automatic: automatic) }
+        let progressRing = showsClaudeProgressRing, delegation = sshDelegation(target)
+        let digest = claudeAdapterDigest.map { delegation?.digest(adapter: $0) ?? $0 }
+        let task = Task { try await setup.install(target: target, requireHome: true, progressRing: progressRing, automatic: automatic, delegation: delegation) }
         launchOwnedWork(.init(.setup, provider: .claude, identifier: targetID)) { _ in
             await withTaskCancellationHandler {
                 _ = try? await task.value
@@ -1766,20 +1881,25 @@ final class IslandModel: ObservableObject {
             } onCancel: { task.cancel() }
             guard !Task.isCancelled, generation == claudeGeneration, isModuleEnabled(.claude), monitorsSSH, !sleeping, !stopped,
                   claudeRemoteTargets.contains(target), claudeRemoteSetupIDs[targetID] == requestID else { return nil }
-            claudeRemoteSetupStatus[targetID] = status
             claudeRemoteSetupFailures.removeValue(forKey: targetID); claudeRemoteSetupFailedAt.removeValue(forKey: targetID)
             claudeRemoteCheckedAt[targetID] = Date()
             if let digest {
                 ClaudeRemoteAutoSetup.recordConfigured(alias: target.alias, digest: digest, conflict: status.telemetryConflictReason, defaults: defaults)
             }
+            outdated = digest != claudeSetupDigest(target)
+            guard !outdated else { claudeRemoteSetupStatus[targetID] = nil; return nil }
+            claudeRemoteSetupStatus[targetID] = status
             await claudeMonitor.refresh(remoteTargetID: targetID)
-            outdated = digest != claudeAdapterDigest
+            outdated = digest != claudeSetupDigest(target)
+            if !outdated { scheduleCodexRemoteProgress() }
             return nil
         } catch {
             guard !Task.isCancelled, generation == claudeGeneration, claudeRemoteSetupIDs[targetID] == requestID,
                   claudeRemoteTargets.contains(target),
                   error as? ClaudeRemoteSetup.Failure != .cancelled else { return nil }
-            claudeRemoteSetupFailedAt[targetID] = Date()
+            outdated = digest != claudeSetupDigest(target)
+            if outdated { claudeRemoteCheckedAt[targetID] = nil; return nil }
+            claudeRemoteSetupFailedAt[targetID] = (Date(), digest)
             if quiet { return nil }
             let message = L10n.text(error as? ClaudeRemoteSetup.Failure == .missingHome ? "provider.remote_source_missing" : "provider.remote_configure_failed")
             claudeRemoteSetupFailures[targetID] = message
@@ -1802,6 +1922,7 @@ final class IslandModel: ObservableObject {
         if discovered != discoveredClaudeTargets { discoveredClaudeTargets = discovered }
         let targets = monitorsSSH ? sshMonitoring.monitored(discovered) : []
         for previous in claudeRemoteTargets where !targets.contains(previous) {
+            cancelCodexRemoteProgress(targetID: previous.id)
             claudeRemoteSetupTasks.removeValue(forKey: previous.id)?.cancel()
             cancelOwnedWork(.init(.setup, provider: .claude, identifier: previous.id))
             claudeRemoteSetupIDs.removeValue(forKey: previous.id)
@@ -1813,6 +1934,10 @@ final class IslandModel: ObservableObject {
             claudeStreamStatuses.removeValue(forKey: previous.id)
         }
         if claudeRemoteTargets != targets { claudeRemoteTargets = targets }
+        if codexDelegationLedger.remote.contains(where: { !targets.contains($0.target) }) {
+            codexDelegationLedger.remote.removeAll { !targets.contains($0.target) }
+            combineActivities()
+        }
         bindCompletionSources(.claude)
     }
     private func discoverClaudeRemoteTargets(refresh: Bool = false) {
@@ -1828,6 +1953,8 @@ final class IslandModel: ObservableObject {
             let targets = includeSSH ? await ClaudeSSHDiscovery.shared.discovered(codexHome: codexHome, claudeHome: sourceHome, userHome: FileManager.default.homeDirectoryForCurrentUser) : []
             guard !Task.isCancelled, generation == self.claudeGeneration, !self.stopped, !self.sleeping else { return }
             self.reconcileClaudeRemoteTargets(targets)
+            self.scheduleClaudeRemoteSetup()
+            self.scheduleCodexRemoteProgress()
             await self.claudeMonitor.updateRemoteTargets(self.claudeRemoteTargets)
             if refresh, !Task.isCancelled, generation == self.claudeGeneration { await self.claudeMonitor.refresh() }
         }
@@ -1835,10 +1962,14 @@ final class IslandModel: ObservableObject {
     private func scheduleClaudeRemoteSetup() {
         guard isModuleEnabled(.claude), monitorsSSH,
               !demo, !sleeping, !stopped, let digest = claudeAdapterDigest else { return }
+        let targetDigests = Dictionary(uniqueKeysWithValues: claudeRemoteTargets.map { ($0.id, claudeSetupDigest($0) ?? digest) })
+        let blocked = Set(claudeRemoteSetupStatus.filter { $0.value.delegation.blocked }.keys)
         let pending = ClaudeRemoteAutoSetup.pending(targets: claudeRemoteTargets, statuses: claudeStreamStatuses,
             configured: ClaudeRemoteAutoSetup.configuredDigests(defaults: defaults), digest: digest,
-            failures: claudeRemoteSetupFailedAt, inFlight: configuringClaudeHosts.union(recheckingClaudeHosts), now: Date(),
-            checkedAt: claudeRemoteCheckedAt, conflicts: ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults))
+            failures: claudeRemoteSetupFailedAt.filter { $0.value.digest == targetDigests[$0.key] }.mapValues(\.at),
+            inFlight: configuringClaudeHosts.union(recheckingClaudeHosts), now: Date(),
+            checkedAt: claudeRemoteCheckedAt, conflicts: ClaudeRemoteAutoSetup.telemetryConflicts(defaults: defaults),
+            targetDigests: targetDigests, blocked: blocked)
         let generation = claudeGeneration
         for target in pending {
             launchOwnedWork(.init(.setup, provider: .claude, identifier: "auto:" + target.id)) { [weak self] _ in
@@ -1902,9 +2033,10 @@ final class IslandModel: ObservableObject {
         set { activityState.inbox = newValue }
     }
     private var clock: Timer?
+    private var sleepGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>? { ownedWork.task(.init(.quota, provider: .codex)) }
     private var localTask: Task<Void, Never>? { ownedWork.task(.init(.activity, provider: .codex)) }
-    private var closeWork: DispatchWorkItem?
+    private var hoverWork: DispatchWorkItem?
     private var rateExpiryWork: DispatchWorkItem?
     private var rateExpiryAt: Date?
     private var codexRunningExpiry: Date?
@@ -1944,7 +2076,7 @@ final class IslandModel: ObservableObject {
         let path = configured.isEmpty ? (ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex") : configured
         return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
     }
-    var displayMode: IslandDisplayMode { .load() }
+    var displayMode: IslandDisplayMode { .load(from: defaults) }
     var islandPosition: IslandPosition { .load(from: defaults) }
     var activityRefreshPolicy: ActivityRefreshPolicy { visiblyExpanded ? .expanded : .collapsed }
     /// Why an open panel cannot be seen. It then refreshes at the collapsed cadence.
@@ -2021,7 +2153,7 @@ final class IslandModel: ObservableObject {
     func markAllRead() {
         guard activityState.markAllRead(at: now) else { return }
         applyActivityUpdate(activityState.update())
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     func openCompletionOrPin() {
         if let request = pendingInputRequests.first, canOpen(request.activity) { open(request.activity) }
@@ -2070,10 +2202,7 @@ final class IslandModel: ObservableObject {
         defaults.set(next.offIDs, forKey: SSHHostMonitoring.defaultsKey)
         let selectedCodex = codexRemoteTargets
         for target in previousCodex where !selectedCodex.contains(target) {
-            cancelOwnedWork(.init(.setup, provider: .codex, identifier: "remote-progress:" + target.id))
-            codexRemoteProgressRequests[target.id] = nil
-            codexRemoteProgressFailedAt[target.id] = nil
-            codexRemoteProgressCheckedAt[target.id] = nil
+            cancelCodexRemoteProgress(targetID: target.id)
         }
         reconcileClaudeRemoteTargets(discoveredClaudeTargets)
         bindCompletionSources(.codex)
@@ -2103,10 +2232,8 @@ final class IslandModel: ObservableObject {
         guard defaults.object(forKey: monitorsDurableKey) == nil else { return }
         defaults.set(DurableUsageEvidence.hasReceipts(home: home, files: files), forKey: monitorsDurableKey)
     }
-    static let showsClaudeCloudProjectsKey = "showClaudeCloudProjects"
-    var showsClaudeCloudProjects: Bool {
-        defaults.object(forKey: Self.showsClaudeCloudProjectsKey) == nil || defaults.bool(forKey: Self.showsClaudeCloudProjectsKey)
-    }
+    nonisolated static let showsClaudeCloudProjectsKey = "showClaudeCloudProjects"
+    var showsClaudeCloudProjects: Bool { defaults.bool(forKey: Self.showsClaudeCloudProjectsKey) }
     static let showsEmbeddedClaudeSessionsKey = "showEmbeddedClaudeSessions"
     static let showsEmbeddedCodexSessionsKey = "showEmbeddedCodexSessions"
     /// Sessions that another app runs through an agent SDK (a Zotero plugin,
@@ -2130,11 +2257,15 @@ final class IslandModel: ObservableObject {
          claudeMonitor: ClaudeActivityMonitor = ClaudeActivityMonitor(),
          claudeRemoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup(),
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
-         durableMonitor: MacDurableMonitor = MacDurableMonitor()) {
+         durableMonitor: MacDurableMonitor = MacDurableMonitor(),
+         codexHooks: CodexHookHostDependencies? = nil) {
         self.defaults = defaults
+        self.codexHookDependencies = codexHooks
         self.antigravityAppSettings = antigravityAppSettings
         sshMonitoring = SSHHostMonitoring(defaults: defaults)
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
+        islandHideMode = .load(from: defaults)
+        islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
         self.durableMonitor = durableMonitor
         self.compactLayout = .load(from: defaults)
         self.savedPanelLayout = .load(from: defaults)
@@ -2148,7 +2279,6 @@ final class IslandModel: ObservableObject {
             ? Self.demoInstallation(demoArguments)
             : .detect(harnessHomes: defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String] ?? [:]))
         self.modules = .load(from: defaults)
-        self.appliedClaudeProgressRing = Self.progressRingEnabled(Self.claudeProgressRingKey, in: defaults)
         self.demo = demo
         self.demoClock = demoClock
         self.demoArguments = demoArguments
@@ -2180,16 +2310,20 @@ final class IslandModel: ObservableObject {
         bindCompletionSources(.claude)
         bindCompletionSources(.deepseek)
         // Demo opens pinned so its content is visible; --demo-collapsed keeps the bar.
-        expanded = (demo && demoArguments?.contains("--demo-collapsed") != true) || initiallyExpanded
+        expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
         pinned = expanded
         if demo { makeDemo() }
+        updateCollapsedVisibility()
     }
 
     func start() {
         let plan = lifecycle.start()
         guard !plan.actions.isEmpty else { return }
+        if demo, let sample = DemoAlert(arguments: demoArguments) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.popDemoAlert(sample) }
+        }
         syncCodexProgressSwitch()
-        syncCodexHooks()
+        syncCodexHooks(.startup)
         syncDeepSeekProgressSwitch()
         syncLocalHarnessProgress()
         configureHarnessAccounts()
@@ -2202,7 +2336,7 @@ final class IslandModel: ObservableObject {
         })
         observations.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.resumeAfterSleep()
+                await self?.resumeAfterSleep()
             }
         })
         observations.append(center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -2226,13 +2360,27 @@ final class IslandModel: ObservableObject {
         }
         // A VPN tunnel or Wi-Fi coming back, also after sleep, retries unreachable SSH hosts.
         networkChanges = MacNetworkChanges { [weak self] in
-            Task { @MainActor in self?.requestSSHReconnect() }
+            Task { @MainActor in
+                guard let self, !self.stopped else { return }
+                await ClaudeSSHDiscovery.shared.invalidateRoutes()
+                self.requestSSHReconnect()
+            }
         }
     }
     func prepareForSleep() async {
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
+        sleepGeneration += 1
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
+        dismissAlert()
+        clock?.invalidate(); clock = nil
+        stopCodexHookWatch()
+        codexHookGeneration += 1
+        let hookCancellation = codexHookRequestedTarget.map { _ in
+            let coordinator = codexHookCoordinator
+            return Task { await coordinator.cancelPending() }
+        }
+        codexHookSleepCancellation = hookCancellation
         harnessAccounts.values.forEach { $0.suspend() }
         performLifecycle(plan)
         navigation.cancel(); clearNavigationError()
@@ -2246,20 +2394,36 @@ final class IslandModel: ObservableObject {
             .codexQuota: { await quota?.stop() }, .claudeQuota: { await claudeQuota?.stop() },
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.suspend() }, .balance: { await balance?.stop() }
-        ], activity: activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
+        ], activity: [{ await hookCancellation?.value }] +
+            activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
     }
-    func resumeAfterSleep() {
+    func resumeAfterSleep() async {
+        guard !stopped else { return }
+        let generation = sleepGeneration, cancellation = codexHookSleepCancellation
+        await ClaudeSSHDiscovery.shared.invalidateRoutes()
+        await cancellation?.value
+        guard generation == sleepGeneration || !sleeping else { return }
+        codexHookSleepCancellation = nil
         let plan = lifecycle.resume()
         guard !plan.actions.isEmpty else { return }
         configureHarnessAccounts()
         redrawClock(); performLifecycle(plan)
+        scheduleClock()
+        syncCodexHooks(.wake)
     }
     /// Elapsed times, countdowns and rate expiry change with time alone.
     func redrawClock(_ date: Date = Date()) { now = date; objectWillChange.send() }
     func setExpanded(_ value: Bool) {
         guard !value || !interactionSuspended else { return }
-        closeWork?.cancel()
-        guard expanded != value else { return }
+        let hadFeedback = hiddenHoverFeedback || alert != nil
+        dismissAlert(layout: false)
+        if !value, alertTaskID != nil { alertTaskID = nil }
+        if !value { alertHandoff = false }
+        cancelHover()
+        guard expanded != value else {
+            if hadFeedback { onLayoutChange?() }
+            return
+        }
         expanded = value
         applyRefreshCadence()
         if value, !demo, !sleeping, !stopped { refreshActivity(metricsOnly: true) }
@@ -2267,17 +2431,51 @@ final class IslandModel: ObservableObject {
         if value && Date().timeIntervalSince(codexQuotaState?.lastAttempt ?? .distantPast) > 30 { refreshOtherQuotas() }
         if value { refreshDesktopApplications(force: false) }
     }
+    func cancelHover() {
+        hoverWork?.cancel()
+        hoverWork = nil
+        hiddenHoverFeedback = false
+    }
+
     func hover(_ entered: Bool) {
+        let changed = islandPointerInside != entered
+        islandPointerInside = entered
         guard !interactionSuspended, !islandMoving else { return }
-        closeWork?.cancel()
+        if alert != nil {
+            if changed { trackAlertPointer(entered) }
+            return
+        }
+        hoverWork?.cancel()
+        let work: DispatchWorkItem
         if entered {
-            if expandMode == .hover { setExpanded(true) }
+            if expanded { alertHandoff = false }
+            guard expandMode == .hover, !expanded else { return }
+            guard showsHiddenIsland else { setExpanded(true); return }
+            hiddenHoverFeedback = true
+            onLayoutChange?()
+            work = DispatchWorkItem { [weak self] in self?.setExpanded(true) }
+        } else {
+            if hiddenHoverFeedback {
+                hiddenHoverFeedback = false
+                onLayoutChange?()
+            }
+            guard expanded, !pinned else { return }
+            work = DispatchWorkItem { [weak self] in self?.closeAfterHover() }
         }
-        else if !pinned {
-            let work = DispatchWorkItem { [weak self] in self?.setExpanded(false) }
-            closeWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+    }
+    /// The hover-out close waits while the pointer is still on the alert that
+    /// opened the panel, so moving from the alert to the panel keeps it open;
+    /// once it leaves both, the usual 0.4 s close follows.
+    func closeAfterHover(held: Bool = false) {
+        let inside = alertHandoff && pointerInAlertArea()
+        guard inside || held else { setExpanded(false); return }
+        let work = DispatchWorkItem { [weak self] in
+            if inside { self?.closeAfterHover(held: true) } else { self?.setExpanded(false) }
         }
+        hoverWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + (inside ? 0.1 : 0.4), execute: work)
     }
     func togglePin() {
         guard !interactionSuspended else { return }
@@ -2313,8 +2511,9 @@ final class IslandModel: ObservableObject {
                 scope: self.navigationScope(for: activity), now: self.navigationClock(), errorDuration: self.navigationErrorDuration, requests: self.pendingInputRequests), result.accepted else { return }
             self.completionInbox = inbox
             if !result.removed.isEmpty { self.activities = values }
+            self.refreshAlertSummary()
             if result.failure != nil { self.publishNavigationFailure() }
-            self.onLayoutChange?(); self.onStatusChange?()
+            self.onLayoutChange?()
         }
     }
     private func clearNavigationError() {
@@ -2426,7 +2625,7 @@ final class IslandModel: ObservableObject {
         kept.snapshot = snapshot; kept.history = history
         showingRetainedQuota.insert(provider)
         localQuota[provider] = kept
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 
     func bindLocalQuota(_ provider: AgentProvider, factory: LocalQuotaFactory?, home: URL, version: UInt64) async {
@@ -2457,7 +2656,7 @@ final class IslandModel: ObservableObject {
             }
         }
         localQuota[provider] = shown; now = Date()
-        present(notices); onLayoutChange?(); onStatusChange?()
+        present(notices); onLayoutChange?()
     }
 
     private func refreshLocalQuota(_ provider: AgentProvider, force: Bool) {
@@ -2512,7 +2711,6 @@ final class IslandModel: ObservableObject {
             now = Date(); present(attention.quotaNotices(snapshot, at: now))
             remindResetExpiry()
         }
-        onStatusChange?()
     }
     /// How many days ahead Codex's banked resets count as expiring, for the
     /// collapsed bar's warning and its notification.
@@ -2520,7 +2718,7 @@ final class IslandModel: ObservableObject {
     func setResetExpiryLeadDays(_ days: Int) {
         defaults.set(ResetExpiryReminder.leadDays(days), forKey: ResetExpiryReminder.defaultsKey)
         objectWillChange.send(); remindResetExpiry()
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     /// One notification when banked resets enter the lead time, only while the
     /// bar's warning is chosen, like the other reminders that follow it.
@@ -2656,7 +2854,7 @@ final class IslandModel: ObservableObject {
                 IslandNotice(id: "claude:" + $0.id, kind: $0.kind, title: "Claude · " + $0.title, detail: $0.detail)
             })
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     @discardableResult private func detachClaudeQuota(preservingCadence: Bool = true) -> ClaudeQuotaCoordinator? {
         let previous = claudeQuotaCoordinator; previous?.invalidateSource()
@@ -2677,18 +2875,22 @@ final class IslandModel: ObservableObject {
             guard generation == self.claudeGeneration, !self.stopped else { return }
             // Local collection starts immediately; SSH route lookups cannot
             // hold up local lifecycle or quota presentation.
-            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance in
+            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
                 guard let model = self else { return }
                 let excluded = await model.claudeMonitor.excludedLocalActivityIDs()
                 await MainActor.run {
                     guard generation == model.claudeGeneration, !model.stopped, !model.sleeping, model.isModuleEnabled(.claude) else { return }
-                    model.receiveClaudeUpdate(values, statuses: statuses, requests: requests, performance: performance, excludedLocalIDs: excluded)
+                    guard revision > model.claudePublicationRevision else { return }
+                    model.claudePublicationRevision = revision
+                    model.receiveClaudeUpdate(values, statuses: statuses, requests: requests, performance: performance, excludedLocalIDs: excluded, delegation: delegation)
                 }
             }
             self.syncClaudeCloudMonitor()
             let targets = self.monitorsSSH ? await ClaudeSSHDiscovery.shared.discovered(codexHome: codexHome, claudeHome: sourceHome, userHome: FileManager.default.homeDirectoryForCurrentUser) : []
             guard !Task.isCancelled, generation == self.claudeGeneration, !self.stopped, !self.sleeping else { return }
             self.reconcileClaudeRemoteTargets(targets)
+            self.scheduleClaudeRemoteSetup()
+            self.scheduleCodexRemoteProgress()
             await self.claudeMonitor.updateRemoteTargets(self.claudeRemoteTargets)
         }
     }
@@ -2744,7 +2946,9 @@ final class IslandModel: ObservableObject {
             await deadline.perform([{ await target.updateCloud(activities: [], status: nil, attention: []) }])
         }
     }
-    func receiveClaudeUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest], performance: [SessionPerformanceUpdate] = [], excludedLocalIDs: Set<String> = []) {
+    func receiveClaudeUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest], performance: [SessionPerformanceUpdate] = [], excludedLocalIDs: Set<String> = [],
+                            delegation: [ClaudeCodexDelegation.RemoteSnapshot] = []) {
+        codexDelegationLedger.remote = delegation.filter { monitorsSSH && claudeRemoteTargets.contains($0.target) }
         let excluded = Set(excludedLocalIDs.filter { $0.hasPrefix("claude:local:") })
         if !excluded.isEmpty {
             completionInbox.remove(activityIDs: excluded)
@@ -2761,6 +2965,7 @@ final class IslandModel: ObservableObject {
         }
         refilterEmbeddedSessions()
         scheduleClaudeRemoteSetup()
+        scheduleCodexRemoteProgress()
     }
 
     /// Reader metadata wins over an older retained ending. Both providers use
@@ -2851,8 +3056,6 @@ final class IslandModel: ObservableObject {
             self.codexRunningExpiry = expiry
             self.receiveLocalUpdate(result.activities, requests: result.requests, excludedIDs: result.excludedIDs)
             self.scheduleRateExpiry()
-            self.refreshCodexHookStatusAfterRead()
-            self.onStatusChange?()
         }
     }
 
@@ -2921,16 +3124,23 @@ final class IslandModel: ObservableObject {
     static func sameVisibleStreamState(_ lhs: [String: RuntimeStreamStatus], _ rhs: [String: RuntimeStreamStatus]) -> Bool {
         lhs.count == rhs.count && lhs.allSatisfy { key, value in rhs[key].map(value.sameState(as:)) == true }
     }
-    func applyActivityUpdate(_ update: ActivityApplicationUpdate) {
-        if activities != update.activities { activities = update.activities }
+    func applyActivityUpdate(_ update: ActivityApplicationUpdate, popups: Bool = true) {
+        // A waiting phase and an explicit request can replace each other in
+        // one snapshot. Lay out once both parts of its attention state agree.
         if attentionRequests != update.requests { attentionRequests = update.requests }
+        if activities != update.activities { activities = update.activities }
+        else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
+        if popups { presentTaskAlerts(update.notices) }
+        refreshAlertSummary()
     }
     func observeAttentionRequests(_ requests: [PendingAttentionRequest]) {
         let notices = activityState.observeAttentionRequests(requests, visibility: activityVisibility)
-        applyActivityUpdate(activityState.update()); present(notices)
+        applyActivityUpdate(activityState.update(notices: notices))
+        present(notices)
     }
-    private var codexDelegationLedger: (at: Date, links: [String: CodexDelegationLink])?
+    private var claudePublicationRevision: UInt64 = 0
+    private var codexDelegationLedger = ClaudeCodexDelegation.Ledger()
     /// The ledger's runs as last read.
     private(set) var codexDelegationRuns: [ClaudeCodexDelegation.Run] = []
     /// Collaboration's self-check: Codex's version, sign-in and model catalog.
@@ -2938,12 +3148,13 @@ final class IslandModel: ObservableObject {
     /// Codex for Claude's ledger, read at most once a second: a run's rollout
     /// changes as it starts, runs and is deleted, so each change combines anyway.
     private func codexDelegationLinks(at date: Date) -> [String: CodexDelegationLink] {
-        guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else { codexDelegationRuns = []; return [:] }
-        if let cached = codexDelegationLedger, abs(date.timeIntervalSince(cached.at)) < 1 { return cached.links }
-        codexDelegationRuns = ClaudeCodexDelegation.runs(home: claudeHome, runnerExited: ProcessOwnership.hasExited)
+        guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else {
+            codexDelegationRuns = []; activityState.delegatedRollouts = []; return [:]
+        }
+        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: ProcessOwnership.hasExited)
         noteCodexDelegationSighting(.init(runs: codexDelegationRuns))
-        let links = ClaudeCodexDelegation.links(codexDelegationRuns)
-        codexDelegationLedger = (date, links); return links
+        return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }
     /// What Settings → Collaboration's guide has seen: a run, and one that
     /// ended. Cleanup deletes runs from the ledger, so every read keeps them,
@@ -2958,9 +3169,13 @@ final class IslandModel: ObservableObject {
     /// Asks a running Codex for Claude run's runner to stop it; the runner
     /// stops Codex and tells Claude the user stopped it in Pacer.
     @discardableResult
-    func stopDelegation(_ activity: SessionActivity) -> Bool {
+    func stopDelegation(_ activity: SessionActivity) async -> Bool {
         guard let link = activityState.codexDelegation(for: activity), link.status == .running else { return false }
-        return ClaudeCodexDelegation.requestStop(directory: link.directory)
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard !stopped, !sleeping, monitorsSSH, activity.codexDelegation?.reference == link.reference,
+              activity.codexDelegation?.sshTarget == link.sshTarget,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
     private func combineActivities() {
         let oldHeight = panelContentHeight
@@ -2969,7 +3184,7 @@ final class IslandModel: ObservableObject {
         applyActivityUpdate(update)
         if RuntimeDiagnostics.enabled { RuntimeDiagnostics.record("ui", source: "combined", activities: update.activities) }
         if oldHeight != panelContentHeight { onLayoutChange?() }
-        present(update.notices); onStatusChange?()
+        present(update.notices)
     }
     func rememberFirstOutput(_ latency: TimeInterval?, reportedAt: Date?) {
         activityState.rememberFirstOutput(latency, reportedAt: reportedAt, at: now)
@@ -3043,7 +3258,7 @@ final class IslandModel: ObservableObject {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
                                                     low: compactLayout.shownWarnings.contains(.lowCredits), now: Date()))
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     private func configureHarnessAccounts() {
         for (provider, connection) in harnessAccounts {
@@ -3120,6 +3335,9 @@ final class IslandModel: ObservableObject {
         // stays: clearing it would leave the bar at the wider estimate after any setting.
         compactLayout = .load(from: defaults); settingsRevision += 1
         savedPanelLayout = .load(from: defaults); panelOptions = .load(from: defaults)
+        // Hide Project Names takes down an alert that names a project, as on Windows.
+        if hideProjects, let item = alert?.latest,
+           item.name != ActivityTaskRowPresentation.title(item.activity, hideProjects: true) { dismissAlert() }
         // A place chosen in Settings belongs to the display the island is on.
         rememberDisplayPlace()
         if clock != nil { scheduleClock() }
@@ -3144,11 +3362,8 @@ final class IslandModel: ObservableObject {
             syncCodexProgressSwitch(force: true)
             syncDurable()
         }
-        if appliedClaudeProgressRing != showsClaudeProgressRing {
-            appliedClaudeProgressRing = showsClaudeProgressRing
-            scheduleClaudeRemoteSetup()
-        }
-        onLayoutChange?(); onStatusChange?()
+        scheduleClaudeRemoteSetup()
+        onLayoutChange?()
     }
     private func resetCodexSource() {
         cancelHostTracking(for: .codex, clearApplications: true)
@@ -3187,6 +3402,7 @@ final class IslandModel: ObservableObject {
         }
     }
     private func resetClaudeSource() {
+        codexDelegationLedger = .init(); activityState.delegatedRollouts = []; codexDelegationRuns = []
         stopClaudeCloudMonitor()
         cancelClaudeRemoteSetup()
         claudeRemoteSetupStatus.removeAll(); claudeRemoteSetupFailures.removeAll(); claudeRemoteSetupFailedAt.removeAll(); claudeRemoteCheckedAt.removeAll()
@@ -3247,7 +3463,10 @@ final class IslandModel: ObservableObject {
         guard plan.actions.contains(.stopSources) else { return }
         harnessAccounts.values.forEach { $0.stop() }
         desktopApplicationScan?.cancel()
-        clock?.invalidate(); closeWork?.cancel()
+        dismissAlert(); clock?.invalidate(); clock = nil; cancelHover()
+        stopCodexHookWatch()
+        codexHookGeneration += 1
+        let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
         performLifecycle(plan)
@@ -3266,7 +3485,8 @@ final class IslandModel: ObservableObject {
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.stop() }, .remoteSetup: { await setup.shutdown() }, .balance: { await balance?.stop() },
             .harnesses: { for task in localProgress { await task.value } }
-        ], activity: activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
+        ], activity: [{ await hookCoordinator?.shutdown() }] +
+            activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }
 
@@ -3310,6 +3530,7 @@ final class IslandModel: ObservableObject {
 
     private func scheduleClock() {
         clock?.invalidate()
+        guard !sleeping, !stopped else { return }
         let interval: TimeInterval = !visiblyExpanded ? 30 : 2
         clock = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.tick() }
@@ -3333,7 +3554,6 @@ final class IslandModel: ObservableObject {
             }
             self.pruneCompletions()
             self.scheduleRateExpiry()
-            self.onStatusChange?()
         }
         rateExpiryWork = work
         // Display deadlines redraw only. A quiet Codex turn gets one read at its own deadline.
@@ -3342,11 +3562,9 @@ final class IslandModel: ObservableObject {
     private func tick() {
         redrawClock()
         harnessMaintenance()
-        refreshCodexHookStatusOnClock()
         performLifecycle(lifecycle.tick(.init(now: now, expanded: visiblyExpanded,
             lastRemoteDiscovery: lastRemoteDiscovery, lastClaudeDiscovery: lastClaudeDiscovery,
             deepseekRunning: running.contains { $0.provider == .deepseek })))
-        if !sleeping, !stopped, !demo { onStatusChange?() }
     }
     private func performLifecycle(_ plan: ApplicationLifecycleCoordinator.Plan) {
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
@@ -3391,8 +3609,7 @@ final class IslandModel: ObservableObject {
             }
         }
     }
-    /// The collapsed bar already shows each of these states while it lasts, so
-    /// a moment only leaves the island as a system notification, when chosen.
+    /// System delivery has its own preferences and permission checks.
     func present(_ notices: [IslandNotice]) {
         guard !demo else { return }
         for notice in notices { notifications.deliver(notice) }
@@ -3411,10 +3628,46 @@ final class IslandModel: ObservableObject {
         setDemoStage(demoArguments?.contains("--demo-cloud") == true ? .tool : .thinking)
         if demoArguments?.contains("--demo-completion") == true { setDemoStage(.completed) }
     }
+    private func popDemoAlert(_ sample: DemoAlert) {
+        guard demo, !sleeping, !stopped else { return }
+        redrawClock(demoClock())
+        let tasks = DemoScenario.alertTasks(at: now)
+        var policy = AttentionPolicy()
+        _ = policy.activityNotices(tasks, at: now)
+        var notices: [IslandNotice] = []
+        var ended: [SessionActivity] = []
+        let affected = sample == .many ? tasks : Array(tasks.prefix(1))
+        for (index, var task) in affected.enumerated() {
+            guard let thread = task.threadID, let turn = task.turnID else { continue }
+            if sample == .approval {
+                let request = PendingAttentionRequest(id: "demo-alert", threadID: thread, sourceHostID: task.sourceHostID,
+                    sourceName: nil, kind: .approval, detectedAt: now)
+                demoRequests.append(request)
+                notices += policy.requestNotices([request])
+            } else {
+                task.applyRuntime(["method": "turn/completed", "threadId": thread, "turnId": turn,
+                    "status": sample == .interrupted ? "interrupted" : "completed",
+                    "at": now.addingTimeInterval(Double(index + 1 - affected.count)).timeIntervalSince1970])
+                ended.append(task)
+            }
+            demoActivities.removeAll { $0.id == task.id }
+            demoActivities.append(task)
+        }
+        if sample == .many, screenNotchSize.height > 0 {
+            let waiting = PendingAttentionRequest(id: "demo-alert-other", threadID: "00000000-0000-4000-8000-000000000010",
+                sourceHostID: nil, sourceName: L10n.text("attention.approval"), kind: .approval, detectedAt: now)
+            demoRequests.append(waiting)
+        }
+        completionInbox.observe(demoActivities, at: now, retention: completedRetention)
+        applyDemoSnapshot()
+        notices += policy.activityNotices(ended, at: now)
+        presentTaskAlerts(notices)
+    }
+
     private func applyDemoSnapshot() {
         activityState.demoActivities = demoActivities.filter { !sshMonitoring.offIDs.contains($0.sourceHostID ?? "") }
         let update = activityState.applyDemoSnapshot(enabled: Set(enabledProviders), at: now, visibility: activityVisibility)
-        applyActivityUpdate(update); present(update.notices)
+        applyActivityUpdate(update, popups: false); present(update.notices)
     }
     func applyDemoAntigravityProgress(_ snapshot: HarnessActivity, setup: LocalHarnessProgressSetup.State) {
         guard demo else { return }
@@ -3457,7 +3710,7 @@ final class IslandModel: ObservableObject {
         var status = RuntimeStreamStatus()
         status.connected = true; status.attachedThreads = 1; status.notifications = 7 + stage.rawValue
         streamStatuses = ["local": status, "remote-ssh-discovered:demo": status]
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 }
 

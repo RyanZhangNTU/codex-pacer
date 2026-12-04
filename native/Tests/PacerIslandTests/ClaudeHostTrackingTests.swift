@@ -52,7 +52,7 @@ final class ClaudeHostTrackingTests: XCTestCase {
             model.trackHostApplications(for: provider, now: Date().addingTimeInterval(3))
             var count = await scans.count()
             XCTAssertEqual(count, 1, "Sleep must not start a replacement scan")
-            model.resumeAfterSleep()
+            await model.resumeAfterSleep()
             try await waitUntil { await scans.count() == 2 }
 
             await scans.finish(1, with: [session: zotero])

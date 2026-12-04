@@ -84,7 +84,11 @@ public partial class App
             updateVersion = WindowsUpdateVersion.Read(typeof(App).Assembly).ToString(3);
             var client = new UpdateFeedClient(channel, arch, build, Environment.OSVersion.Version, ui!.Language);
             updates = new WindowsUpdateService(action => Dispatcher.BeginInvoke(action), client, updateState) { Presenter = new UpdatePresenter(this) };
-            updates.Changed += value => island?.SetUpdateInputSuspended(value.Busy || updateNotes != null);
+            updates.Changed += value =>
+            {
+                if (value.Busy) kernelWatchdog?.Reset();
+                island?.SetUpdateInputSuspended(value.Busy || updateNotes != null);
+            };
             updateChannel = channel;
         }
         catch (Exception error) when (WindowsUpdateService.Recoverable(error)) { /* Fixed placeholder; never expose a feed path or key. */ }

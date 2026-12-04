@@ -23,13 +23,33 @@ internal static class Program
     // The groups "all" runs. CI splits them across parallel jobs, and the
     // platform contract checks that each one is in exactly one of them.
     internal static readonly string[] AllGroups = ["recovery", "responsive", "quota", "web", "host", "idle", "display", "accessibility",
-        "island", "conversation", "harness", "antigravity", "pages", "updates", "settings", "collapsed", "panel", "connection"];
+        "island", "alert", "conversation", "harness", "antigravity", "pages", "updates", "settings", "collapsed", "panel", "connection"];
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args is ["--fullscreen-fixture"]) return FullscreenFixture.Run();
+        bool fullscreen = args is ["--fullscreen-fixture"] or ["--fullscreen-fixture", "--windowed"];
+        bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
-        if (fixture >= 0) return SlowEngineChecks.Fixture(args[fixture + 1]);
+        bool alertListener = fixture >= 0 && args[fixture + 1] == "alert";
+        if (fixture >= 0 && !alertListener) return SlowEngineChecks.Fixture(args[fixture + 1]);
+        string? choice = fullscreen || scene || alertListener
+            ? Environment.GetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey) : args.ElementAtOrDefault(3);
+        if (choice != null)
+        {
+            try { PresentationTestDisplay.Start(choice); }
+            catch (Exception error) { Console.Error.WriteLine(error.Message); return 1; }
+        }
+        int FixtureResult(int code) => PresentationTestDisplay.Current?.ExitCode(code) ?? code;
+        if (scene)
+        {
+            var sceneApp = new Application();
+            sceneApp.Startup += (_, _) => SyntheticScene.Show(args[1]);
+            return FixtureResult(sceneApp.Run());
+        }
+        if (fullscreen) return FixtureResult(FullscreenFixture.Run(windowed: args.Length == 2));
+        if (alertListener) return FixtureResult(Task.Run(() => SlowEngineChecks.Fixture("alert")).GetAwaiter().GetResult());
+        // The engine's guarded CreateProcess path inherits the runner's environment.
+        Environment.SetEnvironmentVariable(PresentationTestDisplay.EnvironmentKey, PresentationTestDisplay.Current?.Monitor.DeviceName);
         if (args is ["--unit-only"])
         {
             try { SystemAppearanceUnitChecks.Run(); QuotaCycleCompletionChecks.Run().GetAwaiter().GetResult(); SettingsPageUnitChecks.Run(); return 0; }
@@ -60,11 +80,17 @@ internal static class Program
             var caseFailures = new List<string>();
             async Task Attempt(string name, Func<Task> check)
             {
+                var display = PresentationTestDisplay.Current;
+                Exception? checkError = null;
                 try { await check(); }
-                catch (Exception error) when (many)
+                catch (Exception error) when (many || display != null) { checkError = error; }
+                // Drain queued window events while this check still owns their result.
+                if (display != null) await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                if ((display?.TakeFailure() ?? checkError?.Message) is { } message)
                 {
-                    string failure = name + " [" + scenario + "]: " + error.Message;
-                    caseFailures.Add(failure); Console.Error.WriteLine("FAIL " + failure); Console.Error.WriteLine(error);
+                    string failure = name + " [" + scenario + "]: " + message;
+                    caseFailures.Add(failure); Console.Error.WriteLine("FAIL " + failure);
+                    if (checkError != null) Console.Error.WriteLine(checkError);
                 }
             }
             await using var projections = new EngineClient();
@@ -88,21 +114,33 @@ internal static class Program
                 if (Has("approvalGuide") && groups.Length == 1)
                 {
                     foreach (string language in new[] { "en", "zh-Hans" })
-                        foreach (bool dark in new[] { false, true }) await AntigravityPresentationChecks.RunGuideFixtures(language, dark);
+                        foreach (bool dark in new[] { false, true })
+                        {
+                            scenario = language + "/dark=" + dark;
+                            await Attempt(nameof(AntigravityPresentationChecks.RunGuideFixtures), () => AntigravityPresentationChecks.RunGuideFixtures(language, dark));
+                        }
                     Check(Errors.Count == 0, "The approval guide must not report WPF runtime errors");
                     result = 0; return;
                 }
                 if (Has("progress") && groups.Length == 1)
                 {
-                    await ProgressRingMotionChecks.Run(); await ContextLevelChecks.Run(output);
+                    await Attempt(nameof(ProgressRingMotionChecks), ProgressRingMotionChecks.Run);
+                    await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                     Check(Errors.Count == 0, "The progress ring must not report WPF runtime errors");
-                    Console.WriteLine("All progress ring presentation checks passed."); result = 0; return;
+                    if (caseFailures.Count == 0) Console.WriteLine("All progress ring presentation checks passed.");
+                    result = 0; return;
                 }
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                 await projections.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
                 ShellProjection.Client = projections;
+                if (All("alert"))
+                {
+                    await Attempt(nameof(TaskAlertChecks), () => TaskAlertChecks.Run(output));
+                    if (groups is ["alert"]) { Check(Errors.Count == 0, string.Join("\n", Errors)); result = 0; return; }
+                }
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());
-                SystemAppearanceUnitChecks.Run(); await Attempt(nameof(QuotaCycleCompletionChecks), () => QuotaCycleCompletionChecks.Run()); SettingsPageUnitChecks.Run(); TypographyChecks.Run(); PopupThemeChecks.Run(); TimingBindingChecks.Run(); await ProgressRingMotionChecks.Run(); await Attempt(nameof(QuotaChartBridgeChecks), () => QuotaChartBridgeChecks.Run());
+                SystemAppearanceUnitChecks.Run(); await Attempt(nameof(QuotaCycleCompletionChecks), () => QuotaCycleCompletionChecks.Run()); SettingsPageUnitChecks.Run(); TypographyChecks.Run(); PopupThemeChecks.Run(); TimingBindingChecks.Run();
+                await Attempt(nameof(ProgressRingMotionChecks), ProgressRingMotionChecks.Run); await Attempt(nameof(QuotaChartBridgeChecks), () => QuotaChartBridgeChecks.Run());
                 if (All("responsive")) { await Attempt(nameof(SlowEngineChecks), () => SlowEngineChecks.Run()); await Attempt(nameof(PreferencesResponsivenessChecks), () => PreferencesResponsivenessChecks.Run()); }
                 if (Has("persistence")) await Attempt(nameof(PreferencesResponsivenessChecks), () => PreferencesResponsivenessChecks.Run());
                 if (All("quota"))
@@ -110,7 +148,7 @@ internal static class Program
                     await Attempt(nameof(QuotaProjectionChecks), () => QuotaProjectionChecks.Run()); await Attempt(nameof(ClassicQuotaChecks), () => ClassicQuotaChecks.Run(output)); await Attempt(nameof(SingleQuotaChecks), () => SingleQuotaChecks.Run(output));
                     await Attempt(nameof(LegacyQuotaChecks), () => LegacyQuotaChecks.Run(output)); await Attempt(nameof(QuotaConnectionChecks), () => QuotaConnectionChecks.Run(output)); await Attempt(nameof(TypographyLocaleChecks), () => TypographyLocaleChecks.Run(output));
                 }
-                if (All("web")) { await Attempt(nameof(ProviderWebStartupChecks), () => ProviderWebStartupChecks.Run()); await Attempt(nameof(ClaudeWebSessionChecks), () => ClaudeWebSessionChecks.Run()); await Attempt(nameof(DeepSeekWebSessionChecks), () => DeepSeekWebSessionChecks.Run()); }
+                if (All("web")) { await Attempt(nameof(NativeAccountChecks), NativeAccountChecks.Run); await Attempt(nameof(ProviderWebStartupChecks), () => ProviderWebStartupChecks.Run()); await Attempt(nameof(ClaudeWebSessionChecks), () => ClaudeWebSessionChecks.Run()); await Attempt(nameof(DeepSeekWebSessionChecks), () => DeepSeekWebSessionChecks.Run()); }
                 if (All("harness")) await Attempt(nameof(WorkBuddyAccountChecks), () => WorkBuddyAccountChecks.Run());
                 if (Has("deepseek")) { await Attempt(nameof(ClaudeConnectionChecks), () => ClaudeConnectionChecks.Run("zh-Hans", true, output)); await Attempt(nameof(DeepSeekWebConnectionChecks), () => DeepSeekWebConnectionChecks.Run("en", false, output)); }
                 if (All("host")) { await Attempt(nameof(NotificationActivationWindowChecks), () => NotificationActivationWindowChecks.Run()); await Attempt(nameof(IslandHostChecks), () => IslandHostChecks.Run()); await Attempt(nameof(BackdropPresentationChecks), () => BackdropPresentationChecks.Run()); }
@@ -120,11 +158,13 @@ internal static class Program
                 if (All("display")) { await Attempt(nameof(DisplayWindowChecks), () => DisplayWindowChecks.Run(output)); if (!All("idle")) await Attempt(nameof(OcclusionSchedulingChecks), () => OcclusionSchedulingChecks.Run()); }
                 if (All("collapsed")) await Attempt("Compact TPS geometry", () => CollapsedLayoutChecks.CheckRateGeometry(projections));
                 if (All("collapsed")) await Attempt(nameof(CompactStatusMotionChecks), () => CompactStatusMotionChecks.Run());
+                if (All("settings")) await Attempt("Settings scroll cues", SettingsPresentationChecks.RunScrollCues);
                 if (All("island") || Has("collaboration")) await Attempt(nameof(DelegationRowChecks), () => DelegationRowChecks.Run(output));
                 if (All("island")) await Attempt(nameof(SubagentRowChecks), () => SubagentRowChecks.Run(output));
+                if (All("island")) await Attempt(nameof(HiddenIslandChecks), () => HiddenIslandChecks.Run(output));
                 // Native mouse and keyboard input on an owned synthetic island; the cursor is restored afterwards.
                 // Hosted CI desktops do not deliver synthesized input, so this stays an explicit local group.
-                if (Has("position"))
+                if (Has("position") && !PresentationInput.SkipForeground(nameof(IslandMoveChecks)))
                     foreach (string surface in new[] { "classic", "liquidGlass" })
                         await Attempt(nameof(IslandMoveChecks), () => IslandMoveChecks.Run(surface));
                 foreach (string language in new[] { "en", "zh-Hans" })
@@ -153,7 +193,7 @@ internal static class Program
                             await Attempt(nameof(QuotaHistoryChecks), () => QuotaHistoryChecks.Run(language, dark, output)); await Attempt(nameof(ProviderHistoryChecks), () => ProviderHistoryChecks.Run(language, dark, output));
                         }
                         if (Has("deepseek")) { await Attempt(nameof(DeepSeekSettingsChecks), () => DeepSeekSettingsChecks.Run(language, dark, output)); await Attempt(nameof(ReminderSettingsChecks), () => ReminderSettingsChecks.Run(language, dark, output)); }
-                        if (All("display") || Has("displaySettings")) await Attempt(nameof(DisplaySettingsChecks), () => DisplaySettingsChecks.Run(language, dark));
+                        if (All("display") || All("settings") || Has("displaySettings")) await Attempt(nameof(DisplaySettingsChecks), () => DisplaySettingsChecks.Run(language, dark));
                         if (All("pages")) await Attempt(nameof(GuidePageChecks), () => GuidePageChecks.Run(language, dark, output));
                         if (All("updates"))
                         {
@@ -182,12 +222,23 @@ internal static class Program
                 }
                 Check(Errors.Count == 0, "WPF binding/runtime errors: " + string.Join("\n", Errors));
                 Check(caseFailures.Count == 0, "Presentation cases failed: " + string.Join("\n", caseFailures));
-                Console.WriteLine("All functional presentation checks passed."); result = 0;
+                if (!PresentationInput.Background) Console.WriteLine("All functional presentation checks passed.");
+                result = 0;
             }
             catch (Exception error) { Console.Error.WriteLine(error); }
-            finally { ShellProjection.Client = null; await projections.DisposeAsync(); app.Shutdown(); }
+            finally
+            {
+                if (caseFailures.Count != 0) result = 1;
+                ShellProjection.Client = null; await projections.DisposeAsync(); app.Shutdown();
+            }
         };
-        app.Run(); return result;
+        app.Run();
+        if (PresentationTestDisplay.Current is { } display)
+        {
+            result = display.ExitCode(result);
+            Console.WriteLine($"{(result == 0 ? "PASS" : "FAIL")} display {display.Monitor.DeviceName}. Skipped {PresentationInput.SkippedCount} checks needing foreground or real input.");
+        }
+        return result;
     }
     private static async Task Run(string language, bool motion, string output)
     {
@@ -195,7 +246,7 @@ internal static class Program
         // Absolute reference geometry uses one logical viewport. The HWND
         // still renders at the actual monitor DPI.
         var window = new IslandWindow(engine, true, language == "zh-Hans", animationOverride: motion,
-            screenGeometry: () => (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400)));
+            screenGeometry: PresentationWait.ReferenceScreen);
         // Keep the real desktop pointer from steering UI Automation scenarios.
         // Explicit routed hover/key events below still use the window handlers.
         window.IsHitTestVisible = false;
@@ -290,7 +341,8 @@ internal static class Program
                     : reversalFrames.Count >= 8 && reversalFrames.All(frame => frame.Finished && frame.ExpansionVelocity == 0),
                 $"Actual window callbacks must show both directions during rapid reversals; count={reversalFrames.Count}, negative={reversalFrames.Count(frame => frame.ExpansionVelocity < 0)}, positive={reversalFrames.Count(frame => frame.ExpansionVelocity > 0)}");
             double anchor = reversalFrames[0].Window.X + reversalFrames[0].Window.Width / 2;
-            Check(reversalFrames.All(frame => Math.Abs(frame.Window.X + frame.Window.Width / 2 - anchor) < 0.51 && Math.Abs(frame.Window.Y - 10) < 0.01),
+            double top = PresentationWait.ReferenceScreen().WorkArea.Y + 10;
+            Check(reversalFrames.All(frame => Math.Abs(frame.Window.X + frame.Window.Width / 2 - anchor) < 0.51 && Math.Abs(frame.Window.Y - top) < 0.01),
                 "Rapid reversals must keep the top-centre anchor fixed");
             Check(window.LogicalTarget.Height == PresentationWait.ReferenceHeight(window) && window.VisibleSizeMatches(404, PresentationWait.ReferenceHeight(window)) && host.Opacity == 1 && peer.GetChildren()?.Count > 0,
                 "The actual window must settle and restore accessibility after rapid reversals");

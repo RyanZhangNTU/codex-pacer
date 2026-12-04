@@ -11,13 +11,14 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using CodexPacer.Windows;
 
-internal static class SettingsPresentationChecks
+internal static partial class SettingsPresentationChecks
 {
     internal static async Task Run(string language, bool dark, string output)
     {
@@ -28,13 +29,21 @@ internal static class SettingsPresentationChecks
         engine.Snapshot += value => latest = value;
         var saved = new List<DesktopPreferences>(); bool rejectSave = false;
         int configureCalls = 0;
-        var session = new PreferencesSession(new(), async value => { configureCalls++; await engine.SendAsync("configure", value); }, value =>
+        Task configureAcknowledgement = Task.CompletedTask;
+        var session = new PreferencesSession(new(), async value =>
+        {
+            configureCalls++;
+            await engine.SendAsync("configure", value);
+            await configureAcknowledgement;
+        }, value =>
         {
             if (rejectSave) { rejectSave = false; return false; }
             saved.Add(value); return true;
         });
         var startup = new StartupFixture(); UiText ui = UiText.For(language == "zh-Hans");
-        var window = new SettingsWindow(ui, session, startup, true, dark, engine) { ShowActivated = false, IsHitTestVisible = false };
+        using var topology = new MutableDisplayTopology(new DisplayMonitor(new(1), "qa-main", "QA Main", "DISPLAY1",
+            new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), true));
+        var window = new SettingsWindow(ui, session, startup, true, dark, engine, displayTopology: topology) { ShowActivated = false, IsHitTestVisible = false };
         string scenario = language + (dark ? "-dark" : "-light");
         int restartRequests = 0, quitRequests = 0;
         window.RestartRequested += () => restartRequests++; window.QuitRequested += () => quitRequests++;
@@ -50,7 +59,7 @@ internal static class SettingsPresentationChecks
                 "The main window resizes down to the Mac's minimum client size");
             Check(Find<RadioButton>(window, "settings.pane.overview").IsChecked == true && Find<RadioButton>(window, "settings.pane.history").IsEnabled,
                 "The main window opens on Overview, with History beside it, as on the Mac");
-            await window.NavigateAsync("about"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("whatsNew"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             Check(window.Title == ui.Text("menu.settings_title"), "The system window title must use the shared catalog");
             var update = Find<Button>(window, "settings.update.check");
             var automatic = Find<CheckBox>(window, "settings.update.automatic");
@@ -113,7 +122,7 @@ internal static class SettingsPresentationChecks
             Check(latest?.Tasks.Count > 0 && latest.Tasks.All(value => value.Title == (language == "en" ? "Local task" : "本地任务")),
                 "The settings switch must redact names before they cross the engine protocol");
             // App buttons are one of the Expanded Panel's header buttons, as on the Mac.
-            await window.NavigateAsync("expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("layout", "expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.action.apps"), "The panel page must load its blocks");
             window.SelectPanelBlock("actions"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var apps = Find<CheckBox>(window, "panel.option.action.apps");
@@ -149,11 +158,12 @@ internal static class SettingsPresentationChecks
             Check(session.Current.HideProjects && privacy.IsChecked == true && latest!.Tasks.All(value => value.Title == (language == "en" ? "Local task" : "本地任务"))
                 && saved.Count == navigationSaves + 3, "A failed save must leave both visible privacy state and persisted choices at their previous values");
             Select(Find<RadioButton>(window, "settings.pane.appearance"));
-            await Until(() => session.Current.LastSettingsPane == "appearance" && Find<RadioButton>(window, "appearance.mode.notch").IsEnabled,
-                "Appearance navigation must persist and expose the real position controls");
-            Check(Find<RadioButton>(window, "appearance.style.liquidGlass").IsEnabled == (Environment.OSVersion.Version.Build >= 22621)
-                && Find<ComboBox>(window, "appearance.display").IsEnabled && Find<CheckBox>(window, "appearance.fullscreen").IsEnabled,
-                "Glass availability follows the OS minimum while display and fullscreen controls are available");
+            await Until(() => session.Current.LastSettingsPane == "appearance" && Find<RadioButton>(window, "appearance.style.classic").IsEnabled,
+                "Appearance opens its material choices");
+            Check(Find<RadioButton>(window, "appearance.style.liquidGlass").IsEnabled == (Environment.OSVersion.Version.Build >= 22621),
+                "Glass availability follows the OS minimum");
+            Check(!Descendants(window).OfType<FrameworkElement>().Any(value => AutomationProperties.GetAutomationId(value).StartsWith("settings.position.")),
+                "Appearance contains no position controls");
             var solidSurface = Find<RadioButton>(window, "appearance.style.classic");
             Select(solidSurface); await Until(() => session.Current.IslandAppearance == "classic" && solidSurface.IsEnabled,
                 "Classic surface selection persists through its accessible radio control");
@@ -170,7 +180,7 @@ internal static class SettingsPresentationChecks
             string appearanceImage = Path.Combine(output, "settings-" + scenario + "-appearance.png");
             window.CapturePreview(appearanceImage); CheckOpaque(appearanceImage, window);
             // The quota style moved to the Expanded Panel's quota blocks, as on the Mac.
-            await window.NavigateAsync("expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("layout", "expandedPanel"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             await Until(() => Descendants(window).OfType<RadioButton>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.codex.style.classic"), "The panel page must load its quota blocks");
             window.SelectPanelBlock("codex"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var classic = Find<RadioButton>(window, "panel.option.codex.style.classic");
@@ -182,23 +192,25 @@ internal static class SettingsPresentationChecks
             await Until(() => classic.IsChecked == true && classic.IsEnabled, "A failed quota-style save must restore the acknowledged selection");
             Select(Find<RadioButton>(window, "panel.option.codex.style.split"));
             await Until(() => session.Current.ExpandedQuotaStyle == "split", "Split Ring must remain selectable after rollback");
-            await window.NavigateAsync("appearance"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            await window.NavigateAsync("position"); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var scroller = Find<ScrollViewer>(window, "settings.content");
+            Check(Find<ComboBox>(window, "settings.position.display").IsEnabled && Find<CheckBox>(window, "settings.position.fullscreen").IsEnabled,
+                "Position offers display selection and fullscreen visibility");
             var scrolling = (IScrollProvider)new ScrollViewerAutomationPeer(scroller).GetPattern(PatternInterface.Scroll);
             if (scrolling.VerticallyScrollable) scrolling.SetScrollPercent(ScrollPatternIdentifiers.NoScroll, 100);
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-            var fullscreen = Find<CheckBox>(window, "appearance.fullscreen");
+            var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
             Check(fullscreen.TranslatePoint(new Point(0, fullscreen.ActualHeight), window.ClientContent).Y <= SettingsWindow.DefaultHeight + 0.01,
                 "The overlay scroller must make the bottom setting reachable without narrowing the cards");
             if (scrolling.VerticallyScrollable) scrolling.SetScrollPercent(ScrollPatternIdentifiers.NoScroll, 0);
-            Select(Find<RadioButton>(window, "appearance.mode.notch"));
+            Select(Find<RadioButton>(window, "settings.position.island"));
             await Until(() => session.Current.DisplayMode == "notch", "The attached choice must save immediately");
-            var resetPosition = Find<Button>(window, "appearance.position.reset");
+            var resetPosition = Find<Button>(window, "settings.position.reset");
             Check(!resetPosition.IsVisible, "Attached mode hides the free-position reset");
-            rejectSave = true; Select(Find<RadioButton>(window, "appearance.mode.free"));
-            await Until(() => Find<RadioButton>(window, "appearance.mode.notch").IsChecked == true && !rejectSave,
+            rejectSave = true; Select(Find<RadioButton>(window, "settings.position.free"));
+            await Until(() => Find<RadioButton>(window, "settings.position.island").IsChecked == true && !rejectSave,
                 "A failed mode write restores the selected appearance");
-            Select(Find<RadioButton>(window, "appearance.mode.free"));
+            Select(Find<RadioButton>(window, "settings.position.free"));
             // At the untouched center there is nothing to return to, so the reset waits, as on the Mac.
             await Until(() => session.Current.DisplayMode == "floating" && resetPosition.IsVisible && !resetPosition.IsEnabled,
                 "Free Move starts at the untouched center with nothing to reset");
@@ -224,6 +236,21 @@ internal static class SettingsPresentationChecks
             var hostSwitch = Find<CheckBox>(window, hostToggle);
             Check(hostSwitch.IsChecked == true && AutomationProperties.GetName(hostSwitch).Contains("SSH"),
                 "The host switch defaults on and is named for the host");
+            var original = latest!;
+            var page = original.Connections!;
+            var host = page.Hosts.Single(value => value.Id == demoHost);
+            var problem = ui.Text("connections.host.codex_signed_out");
+            var modules = host.Modules.Select(module => module with { RetrySetup = module.Provider == "claude" }).ToList();
+            if (!modules.Any(module => module.RetrySetup))
+                modules.Add(new("claude:" + demoHost, demoHost, "claude", "connected", "connected", "success", "", 0, true, false));
+            var blockedHost = host with { DelegationProblem = problem, Modules = modules };
+            window.RefreshConnections(original with { Connections = page with { Hosts = [blockedHost] },
+                ClaudeRemoteSetups = [new(demoHost, "test", true, false, true, null, null)] });
+            Check(Descendants(window).OfType<TextBlock>().Count(label => label.Text == problem) == 1 &&
+                Find<Button>(window, "settings.connections.setup." + demoHost).IsEnabled, "One host note uses the existing setup Retry");
+            window.RefreshConnections(original);
+            Check(!Descendants(window).OfType<TextBlock>().Any(label => label.Text == problem), "A healthy host clears the note");
+            hostSwitch = Find<CheckBox>(window, hostToggle);
             Toggle(hostSwitch);
             await Until(() => session.Current.SshHostsOff.Contains(demoHost) && Find<CheckBox>(window, hostToggle) is { IsChecked: false, IsEnabled: true }
                 && Descendants(window).OfType<TextBlock>().Any(label => label.Text == ui.Text("connections.host.not_monitored")),
@@ -235,16 +262,36 @@ internal static class SettingsPresentationChecks
             Toggle(remoteSSH); await Until(() => session.Current.MonitorSSH && remoteSSH.IsEnabled, "SSH monitoring can be enabled again");
             string connectionsImage = Path.Combine(output, "settings-" + scenario + "-connections.png");
             window.CapturePreview(connectionsImage); CheckOpaque(connectionsImage, window);
-            Select(Find<RadioButton>(window, "settings.pane.appearance"));
-            await Until(() => session.Current.LastSettingsPane == "appearance", "Appearance can be reopened after Connections");
+            await CheckCategories(window, session, ui, scenario, output);
+            await window.NavigateAsync("layout", "expandedPanel");
+            window.SelectPanelBlock("tasks");
+            await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"
+                && value is { IsVisible: true, IsEnabled: true, IsChecked: true }), "The tasks inspector shows Context usage enabled");
+            await CheckExpandedPanelTabSwitch(window, session, scenario);
+            var context = Find<CheckBox>(window, "panel.option.showContextLevel");
+            var savedOptions = session.Current.ExpandedPanelOptions;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            configureAcknowledgement = release.Task;
+            try
+            {
+                Toggle(context);
+                await Until(() => latest?.ExpandedPanel?.Options.ShowContextLevel == false, "Core publishes the context edit while its save is pending");
+                Check(session.Current.ExpandedPanelOptions == savedOptions && !context.IsEnabled && context.IsChecked == false,
+                    "A snapshot during the save must leave the context switch where the user set it");
+            }
+            finally { release.TrySetResult(); }
+            await Until(() => session.Current.ExpandedPanelOptions != savedOptions && context.IsEnabled && context.IsChecked == false,
+                "The saved context switch becomes editable again");
+            Select(Find<RadioButton>(window, "settings.pane.position"));
+            await Until(() => session.Current.LastSettingsPane == "position", "Position can be reopened after Connections");
             Invoke(Find<Button>(window, "settings.quit")); await Until(() => quitRequests == 1, "Quit must use the application lifecycle callback");
             Escape(window); Check(!window.IsVisible, "Escape must close a settled settings window");
             var reopened = new SettingsWindow(ui, session, startup, true, dark) { ShowActivated = false, IsHitTestVisible = false };
             try
             {
                 reopened.Show(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-                Check(Find<RadioButton>(reopened, "settings.pane.appearance").IsChecked == true
-                    && Find<RadioButton>(reopened, "appearance.mode.free").IsChecked == true,
+                Check(Find<RadioButton>(reopened, "settings.pane.position").IsChecked == true
+                    && Find<RadioButton>(reopened, "settings.position.free").IsChecked == true,
                     "Reopening settings must restore the last pane and position");
             }
             finally { reopened.AllowClose = true; reopened.Close(); }
@@ -258,6 +305,135 @@ internal static class SettingsPresentationChecks
         }
         finally { window.AllowClose = true; window.Close(); CultureInfo.CurrentUICulture = previousCulture; }
     }
+
+    private static async Task CheckExpandedPanelTabSwitch(SettingsWindow window, PreferencesSession session, string scenario)
+    {
+        var page = Find<ScrollViewer>(window, "settings.content");
+        window.UpdateLayout();
+        double settledHeight = page.ExtentHeight;
+        var scrollInfo = (IScrollInfo)page.Template.FindName("PART_ScrollContentPresenter", page);
+
+        (Border? Editor, int Inspectors, FrameworkElement[] Options) ReadLayout()
+        {
+            var elements = Descendants(page).OfType<FrameworkElement>().ToArray();
+            var editor = elements.OfType<Border>().SingleOrDefault(border => AutomationProperties.GetAutomationId(border) == "panel.editor");
+            var notice = elements.OfType<TextBlock>().SingleOrDefault(label => AutomationProperties.GetAutomationId(label) == "panel.inspector.notice");
+            // The notice and the per-block stacks share the inspector body.
+            int inspectors = notice?.Parent is Border { Parent: StackPanel body }
+                ? body.Children.OfType<StackPanel>().Count(panel => panel.IsVisible) : 0;
+            var options = elements.Where(element => element.IsVisible
+                && AutomationProperties.GetAutomationId(element).StartsWith("panel.option.", StringComparison.Ordinal)).ToArray();
+            return (editor, inspectors, options);
+        }
+        string DescribeLayout(DesktopPreferences preferences, Border? editor, int inspectors, FrameworkElement[] options)
+        {
+            var states = options.Select(option => $"{AutomationProperties.GetAutomationId(option)} (IsEnabled={option.IsEnabled})");
+            return $"LastSettingsPane={preferences.LastSettingsPane}, SelectedLayoutTab={preferences.SelectedLayoutTab}, "
+                + $"panel.editor={editor != null}, outline populated={editor?.Child is StackPanel { Children.Count: > 0 }}, "
+                + $"visible inspector panels={inspectors}, visible panel.option ids=[{string.Join(", ", states)}], "
+                + $"ExtentHeight={page.ExtentHeight:F1}, measured extent={scrollInfo.ExtentHeight:F1} DIPs";
+        }
+        var taskOptions = ReadLayout().Options.Select(AutomationProperties.GetAutomationId).ToArray();
+        bool ShowsTaskOptions(FrameworkElement[] options)
+            => options.Select(AutomationProperties.GetAutomationId).SequenceEqual(taskOptions);
+        static bool HasSavedContextSwitch(FrameworkElement[] options)
+            => options.OfType<CheckBox>().Any(check => AutomationProperties.GetAutomationId(check) == "panel.option.showContextLevel" && check.IsChecked == true);
+
+        await window.NavigateAsync("layout", "collapsedBar");
+
+        var previous = session.Current;
+        int tabSaves = 0;
+        var changes = new List<string>();
+        var layoutObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? firstPopulatedLayout = null, lastLayout = null, violation = null;
+        string ChangedEvents() => $"Changed events [{string.Join(" | ", changes)}]";
+        string Diagnostics() => $"Expected task options [{string.Join(", ", taskOptions)}] and height {settledHeight:F1} DIPs. "
+            + $"{ChangedEvents()}. First populated layout [{firstPopulatedLayout ?? "none"}]. Last layout [{lastLayout ?? "none"}].";
+
+        void ObserveLayout(object? sender, EventArgs args)
+        {
+            if (tabSaves == 0 || violation != null) return;
+            var (editor, inspectors, options) = ReadLayout();
+            lastLayout = DescribeLayout(session.Current, editor, inspectors, options);
+            bool populated = editor?.Child is StackPanel { Children.Count: > 0 };
+            bool showsTaskOptions = ShowsTaskOptions(options);
+            if (inspectors > 1 || (options.Length > 0 && (editor == null || !showsTaskOptions)))
+                violation = "A layout pass showed content outside the selected task inspector.";
+            if (populated && firstPopulatedLayout == null)
+            {
+                firstPopulatedLayout = lastLayout;
+                if (inspectors != 1 || !showsTaskOptions || !HasSavedContextSwitch(options))
+                    violation ??= "The first populated layout must show the selected task inspector and its saved context switch.";
+                // Read the measured extent before the ScrollViewer publishes it.
+                if (Math.Abs(scrollInfo.ExtentHeight - settledHeight) > 1)
+                    violation ??= "The first populated layout must measure the settled height.";
+            }
+            if (populated || violation != null) layoutObserved.TrySetResult();
+        }
+
+        void ObserveTabSave(DesktopPreferences preferences)
+        {
+            var before = previous;
+            previous = preferences;
+            // Match the tab transition even if another save finishes first.
+            bool switchedTab = before.SelectedLayoutTab == "collapsedBar" && preferences.SelectedLayoutTab == "expandedPanel"
+                && preferences == (before with { LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel" });
+            if (switchedTab)
+            {
+                tabSaves++;
+                window.UpdateLayout();
+            }
+            var (editor, inspectors, options) = ReadLayout();
+            string layout = DescribeLayout(preferences, editor, inspectors, options);
+            if (!switchedTab)
+            {
+                var fields = typeof(DesktopPreferences).GetProperties()
+                    .Where(property => !Equals(property.GetValue(before), property.GetValue(preferences)))
+                    .Select(property => property.Name);
+                changes.Add($"{layout}, changed preferences=[{string.Join(", ", fields)}]");
+                return;
+            }
+
+            changes.Add(layout);
+            // A cache miss can leave only the loading placeholder during the save.
+            bool valid = editor == null ? inspectors == 0 && options.Length == 0
+                : editor.Child is StackPanel { IsEnabled: false, Children.Count: > 0 } && inspectors == 1
+                    && ShowsTaskOptions(options) && options.All(option => !option.IsEnabled) && HasSavedContextSwitch(options);
+            if (!valid)
+            {
+                violation ??= "During the tab save, the page must show either the placeholder or only the disabled task inspector with its saved context switch.";
+                layoutObserved.TrySetResult();
+            }
+        }
+
+        page.LayoutUpdated += ObserveLayout;
+        session.Changed += ObserveTabSave;
+        try
+        {
+            await window.NavigateAsync("layout", "expandedPanel");
+            Check(tabSaves == 1, $"Expected one Expanded panel tab save, observed {tabSaves}. {Diagnostics()}");
+            try { await layoutObserved.Task.WaitAsync(PresentationWait.Limit); }
+            catch (TimeoutException error)
+            {
+                throw new TimeoutException($"The Expanded panel outline did not populate. {Diagnostics()}", error);
+            }
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(tabSaves == 1, $"Expected one Expanded panel tab save, observed {tabSaves}. {Diagnostics()}");
+            if (violation != null) throw new InvalidOperationException($"{violation} {Diagnostics()}");
+            var (editor, inspectors, options) = ReadLayout();
+            Check(Math.Abs(page.ExtentHeight - settledHeight) <= 1 && editor?.Child is StackPanel { Children.Count: > 0 }
+                && inspectors == 1 && ShowsTaskOptions(options),
+                "The Expanded panel must settle at the selected task inspector's height. "
+                + $"Settled layout [{DescribeLayout(session.Current, editor, inspectors, options)}]. {Diagnostics()}");
+        }
+        finally
+        {
+            session.Changed -= ObserveTabSave;
+            page.LayoutUpdated -= ObserveLayout;
+        }
+        if (changes.Count > tabSaves) Console.WriteLine($"Additional saves during Expanded panel navigation ({scenario}). {ChangedEvents()}");
+    }
+
     private static T Find<T>(DependencyObject root, string id) where T : FrameworkElement
         => Descendants(root).OfType<T>().Single(value => AutomationProperties.GetAutomationId(value) == id);
     private static void Toggle(CheckBox check) => ((IToggleProvider)new CheckBoxAutomationPeer(check).GetPattern(PatternInterface.Toggle)).Toggle();

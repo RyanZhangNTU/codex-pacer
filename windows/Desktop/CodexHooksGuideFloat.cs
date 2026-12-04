@@ -93,7 +93,7 @@ internal sealed class CodexHooksGuideFloat : GuideFloatWindow
     /// state the guide doesn't describe closes it, and Settings says what to do.
     internal static string Phase(string? state) => state switch
     {
-        "running" or "notRunning" => "done",
+        "running" => "done",
         "off" or "needsCodexUpdate" or "installFailed" => "gone",
         _ => "steps"
     };

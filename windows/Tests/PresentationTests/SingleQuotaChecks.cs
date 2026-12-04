@@ -51,9 +51,19 @@ internal static class SingleQuotaChecks
                     for (int turn = 0; turn < 3 && turns.ShownText != turns.ShownTexts[1]; turn++)
                         await turns.WaitForNextCycleAsync(PresentationWait.Limit);
                     Check(turns.ShownText == turns.ShownTexts[1], "The shared capsule must reach the time left on its own");
-                    var rebuilt = new AlternatingQuotaText { SharedPhase = true };
-                    rebuilt.Update(turns.ShownTexts.Select(text => new AlternatingQuotaText.Item("codex", text, false)).ToArray(), true);
-                    Check(rebuilt.ShownText == turns.ShownTexts[1], "A capsule rebuilt mid-rotation must keep the time left instead of starting over at the count");
+                    // A rebuilt capsule takes its turn from the shared clock at once; the drawn one trails that clock by a
+                    // late wake or frame on a loaded machine. Rebuild only while the clock holds the time, start to end.
+                    var epoch = (Stopwatch)typeof(AlternatingQuotaText).GetField("SharedEpoch", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!.GetValue(null)!;
+                    AlternatingQuotaText? rebuilt = null;
+                    for (var clock = Stopwatch.StartNew(); rebuilt == null && clock.Elapsed < PresentationWait.Limit;)
+                    {
+                        var hold = QuotaAlternationSchedule.At(epoch.Elapsed.TotalSeconds, 2);
+                        if (hold is not { Current: 1, FadeRemaining: 0 }) { await Task.Delay(25); continue; }
+                        var sample = new AlternatingQuotaText { SharedPhase = true };
+                        sample.Update(turns.ShownTexts.Select(text => new AlternatingQuotaText.Item("codex", text, false)).ToArray(), true);
+                        if (epoch.Elapsed.TotalSeconds < hold.NextFade) rebuilt = sample;
+                    }
+                    Check(turns.SharedPhase && rebuilt?.ShownText == turns.ShownTexts[1], "A capsule rebuilt mid-rotation must keep the time left instead of starting over at the count");
                     foreach (string name in new[] { "claude", "codex" })
                     {
                         var modes = new Dictionary<string, string> { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "disabled" };

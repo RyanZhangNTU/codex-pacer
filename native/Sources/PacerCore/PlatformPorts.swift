@@ -5,6 +5,9 @@ public protocol PlatformFileSystem: Sendable {
     func resolvedDirectory(_ url: URL) -> URL
     func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata?
     func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data
+    /// Read a complete regular file up to the byte limit. A handle-based implementation
+    /// should open without following links or blocking on a FIFO, then check the open file.
+    func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data
     func replace(_ url: URL, with data: Data) -> Bool
     /// Lists non-hidden entries; callers own validation, sorting and limits.
     func entries(in directory: URL) throws -> [URL]
@@ -13,6 +16,19 @@ public protocol PlatformFileSystem: Sendable {
 
 extension PlatformFileSystem {
     public func resolvedDirectory(_ url: URL) -> URL { url.resolvingSymlinksInPath() }
+
+    /// Fallback for hosts without a handle-based reader. Reject changes across the read.
+    public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        guard let before = metadata(url), before.isRegularFile else { throw CocoaError(.fileReadUnknown) }
+        guard maximumBytes >= 0, before.size <= UInt64(maximumBytes), before.size < UInt64(Int.max) else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        let data = try read(url, offset: 0, maximumBytes: Int(before.size) + 1)
+        // Stricter than the stamp comparison: any status change across the read rejects it.
+        guard data.count == Int(before.size), let after = metadata(url), after == before,
+              after.changeTicks == before.changeTicks else { throw CocoaError(.fileReadUnknown) }
+        return data
+    }
 
     public func entries(in directory: URL, maximum: Int) throws -> [URL] {
         let entries = try entries(in: directory)
@@ -31,11 +47,23 @@ public struct PlatformFileMetadata: Equatable, Sendable {
     public let size: UInt64
     public let modified: Date
     public let created: Date?
+    /// File status change time in 100-nanosecond ticks since the Unix epoch, when available.
+    public let changeTicks: Int64?
     public let isRegularFile: Bool
     public let isDirectory: Bool
-    public init(identity: String, size: UInt64, modified: Date, created: Date?, isRegularFile: Bool, isDirectory: Bool = false) {
+    public init(identity: String, size: UInt64, modified: Date, created: Date?, isRegularFile: Bool, isDirectory: Bool = false,
+                changeTicks: Int64? = nil) {
         self.identity = identity; self.size = size; self.modified = modified
+        self.changeTicks = changeTicks
         self.created = created; self.isRegularFile = isRegularFile; self.isDirectory = isDirectory
+    }
+
+    /// Readers compare metadata as a change stamp of identity, size and dates. The change
+    /// time stays out: it moves on attribute edits too, and only `CodexExecutableIdentity`
+    /// opts into it.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.identity == rhs.identity && lhs.size == rhs.size && lhs.modified == rhs.modified && lhs.created == rhs.created
+            && lhs.isRegularFile == rhs.isRegularFile && lhs.isDirectory == rhs.isDirectory
     }
 }
 

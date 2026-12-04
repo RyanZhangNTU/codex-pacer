@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -20,7 +21,9 @@ internal sealed record EngineSnapshot(
     string? DeepSeekProgressSetup = null, EngineExpandedPanel? ExpandedPanel = null,
     string? WslAvailability = null,
     IReadOnlyList<EngineAccountCredits>? AccountCredits = null, CodexHooks? CodexHooks = null,
-    CodexDelegationStatus? CodexDelegation = null, IReadOnlyList<EngineGroupedQuota>? GroupedQuota = null);
+    CodexDelegationStatus? CodexDelegation = null, IReadOnlyList<EngineGroupedQuota>? GroupedQuota = null,
+    EngineAlertPalette? AlertPalette = null, string? AlertTaskId = null, string? AlertNoticeId = null,
+    IReadOnlyList<EngineAlertGroup>? AlertSummary = null, string? AlertAnnouncement = null);
 /// Settings → Collaboration, the Claude → Codex pair: the switch, whether its
 /// skill is in Pacer's Claude plugin, the user-level skill it replaces, and
 /// Codex's self-check: sign-in, version, model catalog and what its own
@@ -31,11 +34,10 @@ internal sealed record CodexDelegationStatus(bool Enabled, bool SkillInstalled, 
     bool? SeenRun = null, bool? SeenEnded = null);
 /// A model from Codex's catalog, with the efforts it supports and its own default effort.
 internal sealed record CodexModelChoice(string Slug, string Name, IReadOnlyList<string>? Efforts = null, string? DefaultEffort = null);
-/// Codex task tracking through Pacer's hooks: `off`, `settingUp`, `notInstalled`,
-/// `needsApproval` (Pending of Pacer's hooks still to allow in Codex), `running`,
-/// `notRunning`, `needsCodexUpdate` or `installFailed`. UpdateAvailable offers the compaction hooks to a
-/// seven-hook plugin; HookCount is how many hooks the installed plugin holds.
-internal sealed record CodexHooks(string State, int? Pending = null, bool? OpensSettings = null, bool UpdateAvailable = false, int? HookCount = null);
+/// State is `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `needsCodexUpdate` or `installFailed`.
+/// HookCount is the number of installed hooks. Pending counts those the user still needs to allow in Codex.
+/// UpdateAvailable offers compaction hooks for a running seven-hook installation.
+internal sealed record CodexHooks(string State, int? Pending = null, bool? OpensSettings = null, bool UpdateAvailable = false, int? HookCount = null, bool? ChecksOnSettingsOpen = null);
 /// A module's account credits as the engine knows them, with what the bill
 /// service reported; drawn the same way in Settings, Overview and the island.
 internal sealed record EngineAccountCredits(string Provider, HarnessAccountCredits Credits, bool Stale,
@@ -57,7 +59,7 @@ internal sealed record HarnessAccountExpiration(double Credits, double At);
 internal sealed record ConnectionPage(string State, string Title, string Detail, string Tone, int SourceCount, int SessionCount,
     bool Retry, IReadOnlyList<ConnectionSourceRow> Sources, IReadOnlyList<ConnectionHostRow> Hosts);
 internal sealed record ConnectionSourceRow(string Id, string Key, string Provider, string Name, string Kind, ConnectionModule Module);
-internal sealed record ConnectionHostRow(string Id, string Name, string Kind, IReadOnlyList<ConnectionModule> Modules);
+internal sealed record ConnectionHostRow(string Id, string Name, string Kind, IReadOnlyList<ConnectionModule> Modules, string? DelegationProblem = null);
 internal sealed record ConnectionModule(string Id, string Key, string Provider, string Label, string State, string Tone,
     string SessionsText, int Sessions, bool RetrySetup, bool ReadsQuota);
 internal sealed record ClaudeRemoteSetup(string SourceID, string Context, bool Configured, bool InFlight, bool CanRetry, string? Message, double? RetryAt);
@@ -184,7 +186,7 @@ internal sealed record LegacyQuotaWindow(string Id, string Label, double? Remain
     double? PacePercent, string ValueText, string Countdown, string ResetDate, string PaceText, string AccessibilityLabel);
 internal sealed record DashboardLayout(string Kind, IReadOnlyList<DashboardSlot> Slots, int? Columns = null);
 internal sealed record DashboardSlot(string Provider, string? Period, bool IdentifiesProvider, string Id, string Title);
-internal sealed record DashboardProvider(string Provider, DashboardReading FiveHour, DashboardReading Weekly, QuotaConnectionStatus? Status = null, QuotaHistoryPresentation? History = null, IReadOnlyList<GroupWeek>? GroupWeeks = null);
+internal sealed record DashboardProvider(string Provider, DashboardReading FiveHour, DashboardReading Weekly, QuotaConnectionStatus? Status = null, QuotaHistoryPresentation? History = null, IReadOnlyList<GroupWeek>? GroupWeeks = null, string? UsageSummary = null);
 internal sealed record GroupWeek(string Id, string Title, string Remaining, QuotaChartPresentation? Chart);
 internal sealed record QuotaHistoryPresentation(string Title, string? SourceText, string FreshnessText, bool NotUpdated, string? ErrorText, string? Placeholder,
     QuotaChartPresentation? Chart, IReadOnlyList<LegacyQuotaBucket> Buckets, QuotaAccountPresentation? Account, string? Warning, string RefreshTitle, bool Refreshing);
@@ -213,8 +215,46 @@ internal sealed record EngineQuota(string Provider, double CapturedAt, bool Stal
 internal sealed record QuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,
     string? Verdict = null, string? VerdictText = null, bool Pressing = false, string ValueText = "—");
+internal sealed record EngineAlertRule(int Rgb, double Opacity);
+internal sealed record EngineAlertTone(IReadOnlyDictionary<string, int> Tints, int Primary, int Wing,
+    int Secondary, int Tertiary, int Quaternary, EngineAlertRule ColumnRule, EngineAlertRule SummaryRule);
+internal sealed record EngineAlertPalette(EngineAlertTone Light, EngineAlertTone Dark);
+internal sealed record EngineAlertGroup(string Kind, int Count, string Text);
+internal sealed record EngineAlertColumn(string Kind, string? Text = null, string? Effort = null);
+internal sealed record EngineTaskAlert(string Kind, string TaskId, string Layout, string Name, string Module,
+    string App, string Status, string Announcement, double Date, IReadOnlyList<EngineAlertColumn> Columns,
+    bool ProjectsHidden, IReadOnlyList<EngineAlertGroup>? InitialSummary = null, string? AlertAnnouncement = null, double NotchWidth = 0);
+
 internal sealed record EngineNotice(string Id, string Kind, string Title, string Detail, string? Category = null, string? Body = null,
-    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null);
+    string? PrivateBody = null, IReadOnlyList<EngineNoticeAction>? Actions = null, EngineNoticeAction? DefaultAction = null, string? TaskRowId = null,
+    EngineTaskAlert? Alert = null)
+{
+    internal string? EndedRowId(EngineSnapshot snapshot)
+    {
+        if (Kind is not ("completed" or "interrupted") || snapshot.Presentation is not { } panel) return null;
+        string? legacyTransition = null;
+        string? rowId = Alert?.TaskId ?? TaskRowId;
+        if (rowId is null)
+        {
+            // Protocol 1 originally sent only AttentionPolicy's activity:turn:kind:timestamp ID.
+            int separator = Id.LastIndexOf(':');
+            if (separator < 0 || !double.TryParse(Id.AsSpan(separator + 1),
+                NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingSign | NumberStyles.AllowExponent,
+                CultureInfo.InvariantCulture, out var time) || !double.IsFinite(time)) return null;
+            legacyTransition = Id[..separator];
+        }
+        string? root = null;
+        foreach (var task in snapshot.Tasks)
+        {
+            if (task.ParentThreadId is not null || task.Phase != Kind) continue;
+            bool matches = rowId is not null ? rowId == task.Id : legacyTransition == $"{task.Id}:{task.TurnId}:{Kind}";
+            if (!matches) continue;
+            if (root is not null) return null;
+            root = task.Id;
+        }
+        return root is not null && panel.Rows.Any(row => row.Id == root && row.Phase == Kind) ? root : null;
+    }
+}
 internal sealed record EngineNoticeAction(string Kind, string Title, string? Reference = null);
 internal sealed record EngineNotificationActivation(string Kind, EngineActivityLink? Link);
 

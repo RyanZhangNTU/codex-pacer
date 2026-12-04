@@ -24,7 +24,11 @@ internal static class InstallationServiceChecks
             File.WriteAllBytes(Path.Combine(identity.DataRoot, "completion-dismissals-v1.json"), read);
             try { operations.AddShortcut(InstallShortcut.Desktop); throw new InvalidOperationException("A shortcut was added before registration."); }
             catch (InvalidDataException) { }
+            Check(operations.KeepsExistingCloudDefault() == null, "An unregistered copy has no installer default");
             operations.Register();
+            Check(operations.KeepsExistingCloudDefault() == false, "A fresh registration records the new default");
+            store.Delete(identity.RegistryKey, "PriorCloudProjectsDefault");
+            Check(operations.KeepsExistingCloudDefault() == true, "A registration predating the preference keeps cloud projects on");
             Check(WindowsInstallationIdentity.Load(identity.Root, identity.QaScope, true) == identity, "The package identity must round-trip independently of user preferences");
             Check((string?)store.Read(identity.RegistryKey, "Path")?.Value == identity.Root && !File.Exists(identity.Shortcut) && !File.Exists(placed.DesktopShortcut),
                 "Registration alone records this location and adds no shortcut the person has not chosen");
@@ -35,6 +39,7 @@ internal static class InstallationServiceChecks
                 "The finish-page choices add owned Start menu and desktop shortcuts");
             string beforeHash = WindowsInstallShortcuts.Digest(identity.Shortcut)!, desktopHash = WindowsInstallShortcuts.Digest(placed.DesktopShortcut)!;
             operations.Register();
+            Check(operations.KeepsExistingCloudDefault() == true, "Repair preserves the original default before the first WPF launch");
             Check(links.Target(identity.Shortcut) == identity.Executable && WindowsInstallShortcuts.Digest(identity.Shortcut) == beforeHash &&
                 WindowsInstallShortcuts.Digest(placed.DesktopShortcut) == desktopHash,
                 "A same-version repair or silent update must keep valid owned shortcuts");

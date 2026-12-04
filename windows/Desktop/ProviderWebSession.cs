@@ -33,6 +33,8 @@ internal abstract class ProviderWebSession : IAsyncDisposable
     private int reads;
     protected ProviderWebSession(UiText ui, ProviderWebDefinition provider, string directory, Action<CoreWebView2>? fixture, bool? darkOverride)
     { this.ui = ui; this.provider = provider; this.directory = Path.GetFullPath(directory); this.fixture = fixture; this.darkOverride = darkOverride; }
+    protected virtual NativeAccountSession? NativeSession => null;
+    protected bool ProfileChanging => disposed || clearing || login != null;
     protected abstract ProviderLoginWindow CreateLogin(Task<CoreWebView2Environment> environment, CancellationToken lifetime);
     protected abstract Task<string?> ReadFingerprintAsync(CancellationToken cancellation);
     public bool SignInWasNew { get; private set; }
@@ -182,8 +184,8 @@ internal abstract class ProviderWebSession : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (clearing) return false;
-        if (login is { } existing) { if (existing.IsVisible) existing.Activate(); bool result = await existing.Completion; SignInWasNew = result && existing.NewSession; return result; }
-        revision++; activeRead?.Cancel(); SignInWasNew = false;
+        if (login is { } existing) { if (existing.IsVisible && PresentationTestDisplay.Current == null) existing.Activate(); bool result = await existing.Completion; SignInWasNew = result && existing.NewSession; return result; }
+        revision++; activeRead?.Cancel(); NativeSession?.Clear(); SignInWasNew = false;
         var window = CreateLogin(EnvironmentAsync(), lifetime.Token);
         login = window;
         try
@@ -206,6 +208,7 @@ internal abstract class ProviderWebSession : IAsyncDisposable
         ProviderBrowserPage? page = null;
         try
         {
+            NativeSession?.Clear();
             await operation.WaitAsync(cancellation); entered = true;
             if (!Directory.Exists(directory)) return;
             var runtime = await EnvironmentAsync().WaitAsync(cancellation);
@@ -222,7 +225,7 @@ internal abstract class ProviderWebSession : IAsyncDisposable
     }
     public async ValueTask DisposeAsync()
     {
-        if (disposed) return; disposed = true; revision++; lifetime.Cancel(); activeRead?.Cancel(); login?.Abort();
+        if (disposed) return; disposed = true; revision++; NativeSession?.Cancel(); lifetime.Cancel(); activeRead?.Cancel(); login?.Abort();
         await operation.WaitAsync(); browserKeeper?.Dispose(); browserKeeper = null; operation.Release();
         lifetime.Dispose();
     }

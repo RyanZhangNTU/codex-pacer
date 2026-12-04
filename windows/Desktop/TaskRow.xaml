@@ -32,19 +32,21 @@
     <Grid.RowDefinitions><RowDefinition Height="18"/><RowDefinition Height="{Binding GapRow}"/><RowDefinition Height="{Binding DetailRow}"/></Grid.RowDefinitions>
     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
     <!-- One line puts the subagent dots after the title, before the readings, as on the Mac. -->
-    <DockPanel>
+    <DockPanel x:Name="TitleLine">
      <StackPanel x:Name="OneLineDots" DockPanel.Dock="Right" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center" Visibility="{Binding OneLineDotsVisible}"/>
-     <TextBlock Text="{Binding Value.Title}" FontSize="13" FontWeight="SemiBold" Foreground="{Binding TitleInk}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+     <TextBlock x:Name="TaskTitle" Text="{Binding Value.Title}" FontSize="13" FontWeight="SemiBold" Foreground="{Binding TitleInk}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
     </DockPanel>
     <TextBlock Grid.Column="2" Text="{Binding Value.Status}" FontSize="11" FontWeight="Medium" Foreground="{Binding DetailInk}" VerticalAlignment="Center" HorizontalAlignment="Right" TextTrimming="CharacterEllipsis" Visibility="{Binding OneLineStatusVisible}"/>
-    <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" TextOptions.TextFormattingMode="Ideal" Visibility="{Binding RateLineVisible}">
-     <Run Text="{Binding ShownRateText, Mode=OneWay}" FontSize="{Binding RateSize}" FontWeight="SemiBold" Foreground="{Binding RateInk}"/>
-     <Run Text="{Binding ShownRateUnit, Mode=OneWay}" FontSize="10" FontWeight="Medium" Foreground="{DynamicResource Island.Tertiary}"/>
-     <Run x:Name="TimeSeparator" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource Island.Tertiary}"/>
-     <Run x:Name="TimeRun" FontSize="11" FontWeight="Medium" Foreground="{Binding DurationInk}"/>
-    </TextBlock>
-    <StackPanel Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding SecondLineVisible}">
-     <TextBlock Text="{Binding Value.Status}" FontSize="11" FontWeight="Medium" Foreground="{Binding DetailInk}" TextTrimming="CharacterEllipsis"/>
+    <StackPanel x:Name="Readings" Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right" Orientation="Horizontal" TextOptions.TextFormattingMode="Ideal" Visibility="{Binding RateLineVisible}">
+     <TextBlock x:Name="SpeedReading" VerticalAlignment="Center">
+      <Run x:Name="RateRun" Text="{Binding ShownRateText, Mode=OneWay}" FontSize="{Binding RateSize}" FontWeight="SemiBold" Foreground="{Binding RateInk}"/>
+      <Run x:Name="UnitRun" Text="{Binding ShownRateUnit, Mode=OneWay}" FontSize="10" FontWeight="Medium" Foreground="{DynamicResource Island.Tertiary}"/>
+     </TextBlock>
+     <TextBlock x:Name="ReadingSeparator" VerticalAlignment="Center"><Run x:Name="TimeSeparator" FontSize="11" FontWeight="Medium" Foreground="{DynamicResource Island.Tertiary}"/></TextBlock>
+     <TextBlock x:Name="TimeReading" VerticalAlignment="Center"><Run x:Name="TimeRun" FontSize="11" FontWeight="Medium" Foreground="{Binding DurationInk}"/></TextBlock>
+    </StackPanel>
+    <StackPanel x:Name="StatusLine" Grid.Row="2" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding SecondLineVisible}">
+     <TextBlock x:Name="TaskStatus" Text="{Binding Value.Status}" FontSize="11" FontWeight="Medium" Foreground="{Binding DetailInk}" TextTrimming="CharacterEllipsis"/>
      <StackPanel Orientation="Horizontal" Margin="10,0,0,0" Visibility="{Binding SubagentsVisible}">
       <local:IconGlyph Symbol="person.2" Ink="{DynamicResource Island.Secondary}" Width="11" Height="11" VerticalAlignment="Center"/>
       <!-- A dot per subagent; Claude cloud workers without dots keep the count. -->
@@ -59,7 +61,7 @@
       <TextBlock Text="{Binding Value.DelegatedText}" FontSize="10" FontWeight="SemiBold" Foreground="{Binding DelegatedInk}" VerticalAlignment="Center"/>
      </Border>
     </StackPanel>
-    <StackPanel Grid.Row="2" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Opacity="{Binding ModelOpacity}" Visibility="{Binding SecondLineVisible}">
+    <StackPanel x:Name="ModelLine" Grid.Row="2" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Right" Opacity="{Binding ModelOpacity}" Visibility="{Binding SecondLineVisible}">
      <StackPanel Orientation="Horizontal" Margin="0,0,7,0" Visibility="{Binding CostVisible}">
       <Ellipse Fill="{DynamicResource Island.Attention}" Width="5" Height="5" Margin="0,0,4,0" VerticalAlignment="Center" Visibility="{Binding PeakVisible}"/>
       <TextBlock Text="{Binding Value.Cost}" Foreground="{DynamicResource Island.Soft}" FontSize="11" FontWeight="Medium"/>

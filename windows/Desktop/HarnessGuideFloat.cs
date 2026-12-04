@@ -243,6 +243,7 @@ internal static class AppWindows
 {
     internal static async Task BringForwardAsync(IReadOnlyList<string>? executables, TimeSpan? wait = null)
     {
+        if (PresentationTestDisplay.Current != null) return;
         var until = DateTime.UtcNow + (wait ?? TimeSpan.FromSeconds(10));
         while (DateTime.UtcNow < until)
         {

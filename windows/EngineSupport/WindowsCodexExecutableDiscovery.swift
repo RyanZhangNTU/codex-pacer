@@ -15,11 +15,20 @@ enum WindowsEnvironment {
 
 enum WindowsCodexExecutableDiscovery {
     static let packageFamily = "OpenAI.Codex_2p2nqsd0c76g0"
-    private static let nativeTargets = [
-        "node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe",
-        "node_modules/@openai/codex/node_modules/@openai/codex-windows-x64/vendor/x86_64-pc-windows-msvc/codex/codex.exe",
-        "node_modules/@openai/codex/vendor/x86_64-pc-windows-msvc/codex/codex.exe"
-    ]
+    private static let nativeTargets: [String] = {
+        #if arch(arm64)
+        let architectures = [("arm64", "aarch64"), ("x64", "x86_64")]
+        #else
+        let architectures = [("x64", "x86_64")]
+        #endif
+        return architectures.flatMap { cpu, rust in
+            let binary = "vendor/\(rust)-pc-windows-msvc/codex/codex.exe"
+            let npm = "node_modules/@openai/codex/"
+            return [npm + "node_modules/@openai/codex-win32-\(cpu)/" + binary,
+                    npm + "node_modules/@openai/codex-windows-\(cpu)/" + binary, npm + binary]
+        }
+    }()
+
     static func absolute(_ path: String) -> Bool {
         !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) && path.utf8.count <= 32768
             && path.range(of: #"^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)"#, options: .regularExpression) != nil
@@ -59,6 +68,35 @@ enum WindowsCodexExecutableDiscovery {
         ["codex.exe", "app/resources/codex.exe", "resources/codex.exe", "vendor/x86_64-pc-windows-msvc/codex/codex.exe"]
             .map { root.appendingPathComponent($0) } + nativeTargets.map { root.appendingPathComponent($0) }
     }
+    /// Fingerprint and launch the binary that belongs to the selected installation.
+    static func hookExecutable(customPath: String) -> URL? {
+        let selected = CodexClient.findExecutable(customPath: customPath)
+        let path = normalize(customPath, userHome: FileManager.default.homeDirectoryForCurrentUser)
+        guard let candidate = selected ?? (absolute(path) ? URL(fileURLWithPath: path, isDirectory: false) : nil) else { return nil }
+        let prefix = candidate.deletingLastPathComponent()
+        switch candidate.lastPathComponent.lowercased() {
+        case "codex.cmd":
+            guard WindowsFileSystem().metadata(candidate)?.isRegularFile == true else { return nil }
+            return nativeTargets.lazy.map { prefix.appendingPathComponent($0) }.first(where: isExecutable)
+        case "codex.exe":
+            if let local = WindowsEnvironment.value("LOCALAPPDATA", in: ProcessInfo.processInfo.environment) {
+                let aliases = URL(fileURLWithPath: local, isDirectory: true).appendingPathComponent("Microsoft/WindowsApps", isDirectory: true)
+                let family = aliases.appendingPathComponent(packageFamily, isDirectory: true)
+                if [aliases, family].contains(where: { CodexHookPathRule.windows.matches(prefix.path, $0) }),
+                   FileManager.default.fileExists(atPath: candidate.path) {
+                    for package in packageLocations() {
+                        for name in ["app/resources/codex.exe", "resources/codex.exe"] {
+                            let binary = package.appendingPathComponent(name)
+                            if isExecutable(binary) { return binary }
+                        }
+                    }
+                }
+            }
+        default: break
+        }
+        return selected
+    }
+
     static func searchPaths(environment: [String: String], userHome: URL,
                             applicationURLs: [URL]?, systemBinDirectories: [String]) -> [ExecutableSearchPath] {
         var choices: [(URL, String)] = []

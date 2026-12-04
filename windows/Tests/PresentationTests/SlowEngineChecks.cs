@@ -26,6 +26,8 @@ internal static class SlowEngineChecks
         var sentLateReply = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void ReplyCounts(string id) => Reply(new { protocolVersion = 1, type = "result", id, ok = true,
             value = new { requests = Volatile.Read(ref requests), replies = Volatile.Read(ref replies) } });
+        using var alertNotifications = mode == "alert" ? new AlertNotificationListener() : null;
+        string? prepared = null, completed = null, alertTask = null;
         int hookUpdates = 0;
         string? pendingHookUpdate = null;
         JsonElement hookModules = default;
@@ -36,7 +38,36 @@ internal static class SlowEngineChecks
         {
             using var json = JsonDocument.Parse(line); string id = json.RootElement.GetProperty("id").GetString()!;
             string method = json.RootElement.GetProperty("method").GetString()!;
-            if (mode == "moduleLibrary" && method == "setModules")
+            if (alertNotifications != null && method == "listenForAlertNotifications")
+            {
+                var subscription = alertNotifications.Subscribe(new IntPtr(json.RootElement.GetProperty("params").GetProperty("window").GetInt64()));
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = subscription });
+            }
+            else if (alertNotifications != null && method == "nextAlertNotification")
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = alertNotifications.Next() });
+            else if (alertNotifications != null && method == "stopAlertNotifications")
+            {
+                alertNotifications.Dispose();
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = alertNotifications.Count });
+            }
+            else if (mode == "alert" && method == "setAlertTask")
+            {
+                alertTask = json.RootElement.GetProperty("params").TryGetProperty("id", out var task) ? task.GetString() : null;
+                ReplyCounts(id);
+            }
+            else if (mode == "alert" && method == "prepareActivityOpen")
+            {
+                prepared = json.RootElement.GetProperty("params").GetProperty("context").GetString();
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = new { context = prepared, provider = "codex", kind = "demo" } });
+            }
+            else if (mode == "alert" && method == "completeActivityOpen")
+            {
+                completed = json.RootElement.GetProperty("params").GetProperty("context").GetString();
+                ReplyCounts(id);
+            }
+            else if (mode == "alert" && method == "alertOpenRequests")
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = new { prepared, completed, alertTask, notifications = alertNotifications!.Count } });
+            else if (mode == "moduleLibrary" && method == "setModules")
             {
                 Reply(new { protocolVersion = 1, type = "snapshot", sequence = ++sequence, demo = true,
                     tasks = Array.Empty<object>(), requests = Array.Empty<object>(), sources = Array.Empty<object>(),

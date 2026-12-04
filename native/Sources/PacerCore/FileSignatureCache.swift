@@ -5,6 +5,8 @@ import Foundation
 final class FileSignatureCache<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private enum Signature: Equatable { case attributes([Double]), metadata(PlatformFileMetadata?) }
+    private let maximumEntries: Int
+    init(maximumEntries: Int = 16) { self.maximumEntries = maximumEntries }
     private var entries: [String: (signature: Signature, value: Value)] = [:]
 
     func value(for file: URL, compute: () -> Value) -> Value {
@@ -23,7 +25,7 @@ final class FileSignatureCache<Value>: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         if let entry = entries[file.path], entry.signature == signature { return entry.value }
         let value = try compute()
-        if entries.count >= 16 { entries.removeAll() }
+        if entries.count >= maximumEntries { entries.removeAll() }
         entries[file.path] = (signature, value)
         return value
     }

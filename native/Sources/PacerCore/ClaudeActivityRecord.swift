@@ -118,15 +118,23 @@ enum ClaudeActivityRecord {
             if let effort = fields["perTurnEffort"]?.string(limit: 32) ?? fields["effort"]?.string(limit: 32) { metadata["effort"] = effort }
         }
         let usage = message["usage"].flatMap { try? $0.fields(usageKeys) }
-        if parentID == nil, fields["isSidechain"]?.boolean() != true {
+        // Copied conversation history can appear in a child's file. Only the
+        // matching agent's own records can measure that child's window.
+        let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fileAgent != nil
+        if ownsContext {
             if kind == "assistant", metadata["model"] != nil, let usage,
                let used = contextTokens(usage) { metadata["contextUsed"] = used }
             if kind == "system", fields["subtype"]?.matchesStringLiteral("compact_boundary") == true {
                 var boundary = base
                 boundary["kind"] = "compactBoundary"
-                let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens"])
+                let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens", "trigger", "precomputed"])
                 if let used = counts?["postTokens"]?.integer(), used >= 0 { boundary["contextUsed"] = used }
                 if let used = counts?["preTokens"]?.integer(), used >= 0 { boundary["preTokens"] = used }
+                // A precomputed summary is installed later, so only a live auto
+                // compaction's count shows where Claude compacts.
+                if counts?["trigger"]?.matchesStringLiteral("auto") == true, counts?["precomputed"]?.boolean() != true {
+                    boundary["autoCompact"] = true
+                }
                 result.append(boundary)
             }
         }
@@ -199,7 +207,7 @@ enum ClaudeActivityRecord {
                 else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) { toolEnds.append(id) }
                 else if ["thinking", "text"].contains(type) {
                     modelKinds.insert(type)
-                    if type == "text", kind == "assistant", progress == nil,
+                    if type == "text", kind == "assistant", ownsContext, progress == nil,
                        let leading = f["text"]?.stringPrefix(maximumBytes: ProgressMarker.prefixBytes) {
                         progress = ProgressMarker.percent(leading: leading)
                     }
@@ -559,6 +567,8 @@ struct ClaudeActivityState: Sendable {
         // before the newest-evidence rule that lifecycle records follow.
         if let percent = record["progress"] as? Int, kind == "progress" || kind == "response" {
             if record["unownedTurn"] as? Bool != true,
+               value.parentThreadID == nil || (date >= (value.turnStartedAt ?? .distantFuture) &&
+                   (![.completed, .interrupted].contains(value.phase) || date <= (value.phaseChangedAt ?? date))),
                let turn = ClaudeActivityRecord.identifier(record["promptId"] as? String) ?? value.turnID, turn == value.turnID {
                 value.reportProgress(percent, at: date, turnID: turn); sessions[key] = value
             }
@@ -575,12 +585,12 @@ struct ClaudeActivityState: Sendable {
             return
         }
         if ["preCompact", "postCompact", "compactBoundary"].contains(kind) {
-            guard value.parentThreadID == nil, record["parentId"] == nil else { return }
             if kind == "compactBoundary", origin == "transcript" {
                 value.context.boundary = max(date, value.context.boundary ?? .distantPast)
                 if let used = TaskContextLevel.count(record["contextUsed"]) {
                     value.context.measureClaude(used: used, model: value.modelName, afterCompaction: true,
-                        preTokens: TaskContextLevel.count(record["preTokens"]), at: date)
+                        preTokens: TaskContextLevel.count(record["preTokens"]),
+                        autoCompact: record["autoCompact"] as? Bool == true, at: date)
                 }
             } else {
                 guard origin == "hook", sessions[key] != nil else { return }
@@ -597,13 +607,14 @@ struct ClaudeActivityState: Sendable {
             return
         }
         if kind == "metadata" {
-            if value.parentThreadID == nil, record["parentId"] == nil {
-                if origin == "hook", let model = ModelDisplay.sanitizedModel(record["model"]) {
-                    value.context.setClaudeModel(model, at: date)
-                }
-                if origin == "transcript", let used = TaskContextLevel.count(record["contextUsed"]) {
-                    value.context.measureClaude(used: used, model: record["model"] as? String, at: date)
-                }
+            if origin == "hook", let model = ModelDisplay.sanitizedModel(record["model"]) {
+                value.context.setClaudeModel(model, at: date)
+            }
+            if origin == "hook", record["parentId"] == nil, let window = ClaudeCompactWindow(record["compactWindow"]) {
+                value.context.setCompactWindow(window, at: date)
+            }
+            if origin == "transcript", let used = TaskContextLevel.count(record["contextUsed"]) {
+                value.context.measureClaude(used: used, model: record["model"] as? String, at: date)
             }
             var event: [String: Any] = ["method": "metadata", "threadId": thread, "at": seconds]
             if let project = record["project"] as? String, !project.isEmpty { event["cwd"] = String(project.prefix(240)) }
@@ -695,7 +706,11 @@ struct ClaudeActivityState: Sendable {
             let ttft = (record["ttftMs"] as? Double).flatMap { $0.isFinite && $0 >= 0 && $0 / 1000 <= sample.duration ? $0 / 1000 : nil }
             let update = SessionPerformanceUpdate(id: key, turnID: turn, response: sample, firstTokenLatency: ttft,
                 firstTokenReportedAt: ttft.map { Date(timeIntervalSince1970: spanStart).addingTimeInterval($0) })
-            if let update { update.apply(to: &value); sessions[key] = value; metrics[key] = update; lastExactSample = now; status.exactRequestSpans = true }
+            if let update {
+                update.apply(to: &value); sessions[key] = value
+                metrics[key] = SessionPerformanceUpdate(value)
+                lastExactSample = now; status.exactRequestSpans = true
+            }
             if observedMeters[key]?.turnID == turn { observedMeters[key]?.authoritative(responseID) }
             return
         }

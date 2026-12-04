@@ -39,9 +39,22 @@ if (File.Exists(replay))
     await input.CopyToAsync(Stream.Null); return 0;
 }
 var match = Regex.Match(command, "\\Apython3 -u -c 'import base64;exec\\(base64\\.b64decode\\(\"([A-Za-z0-9+/=]+)\"\\)(?:\\.decode\\([^)]*\\))?\\)'(?: (.*))?\\z");
-if (!match.Success) return 2;
-string code = Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value));
-string[] tail = match.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+string code;
+string[] tail;
+if (match.Success)
+{
+    code = Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value));
+    tail = match.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
+else
+{
+    // The larger Claude SSH reader quotes its source directly for the remote shell.
+    const string prefix = "python3 -u -c '";
+    int end = command.LastIndexOf("' ", StringComparison.Ordinal);
+    if (!command.StartsWith(prefix + "CODEX_OFFICIAL_CLIENTS =", StringComparison.Ordinal) || end < prefix.Length) return 2;
+    code = command[prefix.Length..end].Replace("'\\''", "'");
+    tail = command[(end + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+}
 if (tail.Length == 0 || tail.Any(value => !Regex.IsMatch(value, @"\A[A-Za-z0-9+/=._-]+\z"))) return 2;
 string remoteHome = Encoding.UTF8.GetString(Convert.FromBase64String(tail[0]));
 bool setup = remoteHome.StartsWith('{');
@@ -81,6 +94,22 @@ def fixture_select(readers,writers,errors,timeout=None):
 select.select=fixture_select
 
 """;
+if (setup)
+{
+    shim += """
+# A byte-range lock in the synthetic home stands in for flock on the directory.
+import msvcrt
+os.O_DIRECTORY=0x10000000
+original_open=os.open
+def fixture_open(path,flags,*args,**kwargs):
+    if flags & os.O_DIRECTORY and os.path.abspath(path)==os.path.abspath(os.path.expanduser('~/.claude')):
+        return original_open(os.path.join(path,'.fixture-lock'),os.O_CREAT|os.O_RDWR)
+    return original_open(path,flags,*args,**kwargs)
+os.open=fixture_open
+sys.modules['fcntl']=types.SimpleNamespace(LOCK_EX=msvcrt.LK_LOCK,flock=lambda fd,mode:msvcrt.locking(fd,mode,1))
+
+""";
+}
 // A real remote runs the command in its own shell, where one argument can be
 // 128 KiB. This Windows stand-in hands the arguments over in a file instead,
 // so CreateProcess's 32,767-character command line does not cap the payload.

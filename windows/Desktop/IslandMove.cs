@@ -58,29 +58,36 @@ public partial class IslandWindow
         var across = e.GetPosition(Shell); var within = e.GetPosition(bar);
         var grab = new Point(Math.Clamp(across.X / Math.Max(1, Shell.ActualWidth), 0, 1),
             Math.Clamp(within.Y / Math.Max(1, bar.ActualHeight), 0, 1));
-        move = new(PointerPixels(), grab, SelectedDisplay.Display, bar);
-        if (!bar.CaptureMouse()) { move = null; return; }
+        BeginMoveGesture(PointerPixels(), grab, bar);
+        if (!bar.CaptureMouse()) { CancelMove(); return; }
         collapse.Stop();
         e.Handled = true;
     }
 
     private void OnMovePointerMotion(object sender, MouseEventArgs e)
     {
-        if (move is not { } gesture) return;
+        if (move == null) return;
         if (e.LeftButton != MouseButtonState.Pressed) { CancelMove(); return; }
-        if (!CanMove) return;
-        var cursor = PointerPixels();
+        if (MovePointerTo(PointerPixels())) e.Handled = true;
+    }
+
+    internal void BeginMoveGesture(Point cursor, Point grab, FrameworkElement bar)
+        => move = new(cursor, grab, SelectedDisplay.Display, bar);
+
+    internal bool MovePointerTo(Point cursor)
+    {
+        if (move is not { } gesture || !CanMove) return false;
         if (!gesture.Active)
         {
             var delta = (cursor - gesture.Start) / VisualTreeHelper.GetDpi(this).DpiScaleX;
             // Leaving the notch is a mode change, so a jittery click must not start it.
             double slack = (displayedPlacement ?? compactPreferences).DisplayMode == "notch" ? 3 : 1;
             if (Math.Abs(delta.X) < SystemParameters.MinimumHorizontalDragDistance * slack &&
-                Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance * slack) return;
+                Math.Abs(delta.Y) < SystemParameters.MinimumVerticalDragDistance * slack) return false;
             StartMove(gesture);
         }
         UpdateMove(gesture, cursor);
-        e.Handled = true;
+        return true;
     }
 
     private void OnMovePointerUp(object sender, MouseButtonEventArgs e)
@@ -90,13 +97,14 @@ public partial class IslandWindow
         if (gesture.Active)
         {
             UpdateMove(gesture, PointerPixels());
-            if (move == gesture) _ = FinishMoveAsync(gesture);
+            if (move == gesture) _ = FinishMoveAsync();
             return;
         }
         EndMove(gesture);
         var point = e.GetPosition(gesture.Capture);
         if (new Rect(gesture.Capture.RenderSize).Contains(point)) BarClicked();
         else if (!pinned) collapse.Start();
+        ResumeMoveAlert();
     }
 
     // Esc drops a drag where it began, as on the Mac.
@@ -110,9 +118,9 @@ public partial class IslandWindow
     private void StartMove(MoveGesture gesture)
     {
         collapse.Stop();
+        gesture.Active = true;
         if (expanded) SetExpanded(false, snap: true); else Relayout(snap: true);
         gesture.Size = new(destination.Width, destination.Height);
-        gesture.Active = true;
         // The shoulders and shadow belong to a settled edge; they return when the island lands.
         decoration?.Conceal();
     }
@@ -183,11 +191,12 @@ public partial class IslandWindow
             if (pinned && !updateInputSuspended) SetExpanded(true, snap: true); else Relayout(snap: true);
             QueueDisplayRefresh(force: true);
         }
+        ResumeMoveAlert();
     }
 
-    private async Task FinishMoveAsync(MoveGesture gesture)
+    internal async Task FinishMoveAsync()
     {
-        if (move != gesture) return;
+        if (move is not { Active: true } gesture) return;
         if (gesture.Placement is not { } placement || SaveIslandPlacement is not { } save) { CancelMove(); return; }
         EndMove(gesture);
         // Each display keeps its own place: a drop on another display makes it the
@@ -216,6 +225,7 @@ public partial class IslandWindow
         Relayout(snap: true); QueueDisplayRefresh(force: true);
         if (result != PreferencesApplyResult.Applied)
             SetStatus(ui.Text(result == PreferencesApplyResult.SaveFailed ? "windows.settings.save_failed" : "windows.settings.apply_failed"));
+        ResumeMoveAlert();
     }
 }
 

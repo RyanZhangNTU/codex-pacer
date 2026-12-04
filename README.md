@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.9: Context usage.** The circle in each task icon fills as its conversation uses up its context, with its own animation while the context is compacted. [See how tasks show](#features).
+> **New in 4.10: the island can hide itself when idle**, tucking into a Mac’s notch or shrinking to a thin line. **The island pops up alerts** when a task ends or needs you. [See how it works](#features).
 
 ## Why Pacer
 
@@ -54,11 +54,15 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 
 Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much of your request is done. Each task shows it as a ring around its icon, and the collapsed bar can show the average. The circle inside fills as the conversation uses up its context.
 
+Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list.
+
 <img src="docs/assets/readme-rings.png" width="100%" alt="The five task states: a comet when a task has just started, an arc while it works, a moon while it waits for background work, an amber hand when it needs you, and a check when it's done">
 
 ## It raises its hand when you're needed
 
 A task that waits for your approval or reply turns the island amber and moves to the top. A finished task stays until you've seen it. Click any task to open its conversation in the app that runs it.
+
+The collapsed island can tuck into a Mac’s notch or shrink to a thin line on other displays, and it shows a brief pop-up alert when a task ends or needs your approval or reply.
 
 <img src="docs/assets/readme-attention.png" width="100%" alt="The expanded island with a task waiting for approval at the top, in amber, above two running tasks">
 

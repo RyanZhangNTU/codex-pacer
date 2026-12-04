@@ -5,9 +5,10 @@ import XCTest
 
 final class EngineGuidePagesTests: XCTestCase {
     private func plan(_ current: String = "4.2.0", seen: String? = nil, welcomed: Int = 4, demo: Bool = false,
-                      settings: Bool = false, welcome: Bool = false, note: Bool = false, language: String = "en") throws -> EngineGuidePages.Value {
+                      settings: Bool = false, welcome: Bool = false, note: Bool = false, help: Bool = false,
+                      collapseExpand: Bool? = nil, language: String = "en") throws -> EngineGuidePages.Value {
         try XCTUnwrap(EngineGuidePages.project(.init(current: current, seen: seen, welcomed: welcomed, language: language,
-            demo: demo, settings: settings, forceWelcome: welcome, forceWhatsNew: note)))
+            demo: demo, settings: settings, forceWelcome: welcome, forceWhatsNew: note, help: help, collapseExpand: collapseExpand)))
     }
     func testFreshInstallAndMajorUpgradePreferWelcomeAndRecordOnlyTheNoteAtLaunch() throws {
         for old in [0, 3] {
@@ -83,7 +84,7 @@ final class EngineGuidePagesTests: XCTestCase {
         for language in AppLanguage.allCases {
             let value = try plan(language: language.rawValue)
             let expected = WhatsNew.history(upTo: "4.2.0")
-            XCTAssertEqual(value.history.map(\.version), expected.map(\.version)); XCTAssertEqual(value.steps.count, 2)
+            XCTAssertEqual(value.history.map(\.version), expected.map(\.version)); XCTAssertEqual(value.steps.count, 5)
             for (actual, release) in zip(value.history, expected) {
                 XCTAssertEqual(actual.items.count, release.items.count)
                 for (item, source) in zip(actual.items, release.items) {
@@ -95,6 +96,69 @@ final class EngineGuidePagesTests: XCTestCase {
             XCTAssertEqual(value.moduleOff.count, HarnessRegistry.ids.count, "Every registered module has its onboarding text")
         }
     }
+    func testWelcomeAndHelpProjectTheSixCoreRowsAndTheAverageBadge() throws {
+        let welcome = try XCTUnwrap(plan(welcome: true).samples)
+        let page = try plan(settings: true, help: true)
+        let help = try XCTUnwrap(page.samples)
+        XCTAssertNil(page.page)
+        XCTAssertFalse(page.recordLaunch)
+        XCTAssertNil(welcome.help)
+        for samples in [welcome, help] {
+            XCTAssertEqual(samples.badge.activeCount, 2)
+            XCTAssertEqual(try XCTUnwrap(samples.badge.progressAverage), 0.62, accuracy: 0.00001)
+            XCTAssertEqual(samples.tasks.map(\.state), DemoScenario.WelcomeTaskState.allCases.map(\.rawValue))
+            let measured = try XCTUnwrap(samples.tasks.first?.row.contextLevel)
+            let date = Date(timeIntervalSince1970: measured.measuredAt)
+            for (sample, state) in zip(samples.tasks, DemoScenario.WelcomeTaskState.allCases) {
+                let expected = ActivityTaskRowPresentation(activity: DemoScenario.welcomeTask(state, at: date), unread: true,
+                    options: .init(progressRingProviders: [.codex]), at: date)
+                XCTAssertEqual(sample.row, EngineTaskRow(expected))
+            }
+        }
+        let extra = try XCTUnwrap(help.help)
+        let now = Date(timeIntervalSince1970: try XCTUnwrap(help.tasks.first?.row.contextLevel).measuredAt)
+        XCTAssertEqual(extra.endedTask, EngineTaskRow(ActivityTaskRowPresentation(activity: DemoScenario.helpEndedTask(at: now),
+            unread: true, options: .init(progressRingProviders: [.codex]), at: now)))
+        XCTAssertEqual(extra.attention.attention, "approval")
+        XCTAssertEqual(extra.attention.activeCount, 2)
+        XCTAssertEqual(extra.ended.coreSymbol, EngineTaskRow.symbol(.completed))
+        XCTAssertTrue(extra.ended.endingIsCore)
+        XCTAssertEqual(extra.beforeRead.endingProvider, "claude")
+        XCTAssertFalse(extra.beforeRead.endingIsCore)
+        XCTAssertEqual(extra.beforeRead.activeCount, 1)
+        XCTAssertEqual(extra.afterRead.activeCount, 1)
+        XCTAssertNil(extra.afterRead.ending)
+        XCTAssertEqual(extra.warning?.kind, .fiveHour)
+        XCTAssertEqual(extra.warning?.provider, "claude")
+        XCTAssertEqual(extra.warning?.solid, false)
+        XCTAssertTrue(try XCTUnwrap(extra.warning).help.contains("12%"))
+        XCTAssertNil(try plan(note: true).samples)
+        XCTAssertNil(try plan(settings: true).samples)
+    }
+
+    func testCollapseExpandAlertIsOptInAndUsesTheLaunchLanguage() throws {
+        for flag in [nil, false] as [Bool?] {
+            let data = try JSONEncoder().encode(plan(settings: true, help: true, collapseExpand: flag))
+            let wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            XCTAssertNil(wire["collapseExpandAlert"]); XCTAssertNil(wire["alertPalette"])
+        }
+        let value = try plan(settings: true, collapseExpand: true, language: L10n.language.rawValue)
+        let alert = try XCTUnwrap(value.collapseExpandAlert)
+        XCTAssertEqual(value.alertPalette, .shared)
+        XCTAssertEqual(alert.kind, "completed"); XCTAssertEqual(alert.app, "claude")
+        XCTAssertEqual(alert.date, Date(timeIntervalSinceReferenceDate: 0).timeIntervalSince1970)
+        XCTAssertEqual(alert.layout, "centered"); XCTAssertEqual(alert.notchWidth, 0); XCTAssertFalse(alert.projectsHidden)
+        XCTAssertEqual(alert.columns.map(\.kind), ["status", "model", "speed", "time"])
+        XCTAssertEqual(alert.name, L10n.text("demo.review_notes")); XCTAssertNotEqual(alert.name, "demo.review_notes")
+        XCTAssertEqual(alert.status, L10n.text("island_alert.completed"))
+        let model = try XCTUnwrap(alert.columns.first { $0.kind == "model" })
+        XCTAssertEqual(model.text, "Opus 5.5"); XCTAssertEqual(model.effort, ModelDisplay.effortLabel("high"))
+        XCTAssertEqual(alert.columns.first { $0.kind == "speed" }?.text, "41.6")
+        let time = L10n.text("island_alert.time.minutes", 12)
+        XCTAssertEqual(alert.columns.last?.text, time)
+        XCTAssertTrue(alert.announcement.contains(L10n.text("island_alert.duration", time)))
+    }
+
     func testPublicLinksAndPackagedQRCodeUseProjectSupport() throws {
         let english = try plan(), chinese = try plan(language: "zh-Hans")
         XCTAssertEqual(english.links["star"], ProjectSupport.star.absoluteString)

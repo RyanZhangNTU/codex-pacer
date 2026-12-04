@@ -94,13 +94,13 @@ internal static class AntigravityPresentationChecks
             var quota = projection.Components.Single(c => c.Id == "quota");
             Check(quota.Help.Contains(thirdParty) && quota.Accessibility.Contains(thirdParty), "Compact help and accessibility must identify the selected group");
 
-            await settings.NavigateAsync("collapsed"); settings.SelectCompactComponent("quota");
+            await settings.NavigateAsync("layout", "collapsedBar"); settings.SelectCompactComponent("quota");
             await Wait(settings, "compact.window.antigravity");
             var window = Get<ComboBox>(settings, "compact.window.antigravity");
             Check(window.Items.Count == 3, "The compact quota window must offer automatic, five-hour and weekly readings");
             window.SelectedValue = "7d";
             await PresentationWait.UntilAsync(() => session.Current.ModuleWindows.GetValueOrDefault(Provider) == "7d", "The module must save its compact window");
-            await settings.NavigateAsync("expandedPanel"); settings.SelectPanelBlock(Provider);
+            await settings.NavigateAsync("layout", "expandedPanel"); settings.SelectPanelBlock(Provider);
             await Wait(settings, "panel.option.antigravityPeriods.weekly");
             foreach (string style in new[] { "classic", "split" })
             {
@@ -138,12 +138,6 @@ internal static class AntigravityPresentationChecks
             await settings.NavigateAsync("modules");
             await Wait(settings, "settings.modules.antigravity");
             Check(Get<RadioButton>(settings, "settings.pane.antigravity").IsVisible, "An installed module belongs in the sidebar");
-            await settings.NavigateAsync("help");
-            await Wait(settings, "help.module.antigravity");
-            Get<RadioButton>(settings, "help.module.antigravity").IsChecked = true;
-            foreach (string topic in new[] { "tasks", "speed", "quota", "progress", "apps" })
-                await Wait(settings, "help.antigravity." + topic);
-
             var catalog = await engine.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide =
                 new GuideRequest("4.7.0", null, 4, language, true, false, true, false) } });
             var missing = sample with { Modules = [Module()! with { ApplicationInstalled = false }] };
@@ -152,7 +146,7 @@ internal static class AntigravityPresentationChecks
             var guideWindow = new GuideWindow(ui, welcome, catalog, dark) { ShowActivated = false };
             try
             {
-                guideWindow.Show(); welcome.WelcomeStep(2); welcome.Refresh(); guideWindow.UpdateLayout();
+                guideWindow.Show(); welcome.WelcomeStep(3); welcome.Refresh(); guideWindow.UpdateLayout();
                 var get = Get<Button>(welcome, "welcome.module.antigravity.action");
                 website = null; Click(get);
                 Check(Name(get) == ui.Text("modules.get").Replace("%@", "Antigravity") && website?.AbsoluteUri == "https://antigravity.google/",
@@ -338,7 +332,7 @@ internal static class AntigravityPresentationChecks
         var conversation = ConversationGuide(ui, guide, "newConversation");
         var session = new PreferencesSession(new DesktopPreferences(), _ => Task.CompletedTask, _ => true);
         var settings = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark) { ShowActivated = false };
-        var area = new System.Drawing.Rectangle(0, 0, 1280, 900);
+        var area = PresentationWait.FloatWorkArea(new(0, 0, 1280, 900));
         var pending = new PendingGuideFloat("Restarting the app", "Start a new conversation");
         var floating = new HarnessGuideFloat(Provider, ui, HarnessGuideFloat.StandaloneResources(dark, null, null), !dark, area, pending);
         try

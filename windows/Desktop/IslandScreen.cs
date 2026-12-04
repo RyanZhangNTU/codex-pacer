@@ -15,6 +15,11 @@ internal static class IslandScreen
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero)
         {
+            if (PresentationTestDisplay.Current is { } display)
+            {
+                var frame = (preferred ?? display.Monitor).AtScale(display.Scale);
+                return new(display.Monitor.Handle, frame.Screen, frame.WorkArea, display.Scale);
+            }
             var work = SystemParameters.WorkArea;
             return new(IntPtr.Zero, new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight),
                 new(work.X, work.Y, work.Width, work.Height), 1);
@@ -49,7 +54,7 @@ public partial class IslandWindow
     internal DisplayResolution SelectedDisplay => DisplaySelection.Resolve(displays.Current, displayedPlacement ?? compactPreferences);
     private IslandScreen.Context? currentDisplay;
     private bool displayRefreshPending, displayRefreshAgain, displayForce;
-    private void DisplayTopologyChanged() { CancelMove(); QueueDisplayRefresh(force: true); }
+    private void DisplayTopologyChanged() { topmostAttempts.Clear(); ResetFullscreenRaises(); CancelMove(); QueueDisplayRefresh(force: true); }
     /// The display whose place the island preferences hold, while each display keeps its own.
     private (string Key, string Name)? placeDisplay;
     internal string? PlaceDisplayKey => placeDisplay?.Key;
@@ -99,7 +104,7 @@ public partial class IslandWindow
                     // Snap in the new DPI system, including while policy-hidden.
                     Relayout(snap: true);
                 }
-                SyncBackdrop(); occlusion?.Request(); ApplyFullscreenVisibility();
+                SyncBackdrop(); ApplyFullscreenVisibility(); occlusion?.Request();
             }
             finally
             {

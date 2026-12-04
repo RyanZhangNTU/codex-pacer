@@ -69,6 +69,25 @@ final class ConnectionSummaryTests: XCTestCase {
         XCTAssertEqual(ready.sessions, 11)
     }
 
+    func testSSHDelegationNoteKeepsClaudeConnectedAndYieldsToHostFailures() throws {
+        let id = ConnectionSource.sshPrefix + "fixture"
+        var online = RuntimeStreamStatus(); online.connected = true; online.attachedThreads = 2
+        func host(_ blocker: ClaudeRemoteSetup.DelegationStatus, failed: Bool = false, transportDown: Bool = false) throws -> SSHHost {
+            let hosts = SSHHost.hosts(codex: transportDown ? [id: RuntimeStreamStatus()] : nil, unavailableCodex: [],
+                claude: [id: online], claudeAliases: ["fixture"], configured: ["fixture"], configuring: [],
+                failed: failed ? ["fixture"] : [], delegation: [id: blocker])
+            return try XCTUnwrap(hosts.first)
+        }
+        for blocker in [ClaudeRemoteSetup.DelegationStatus.codexMissing, .signedOut, .probeFailed, .pluginConflict] {
+            let row = try host(blocker)
+            XCTAssertEqual(row.modules.first?.state, .connected); XCTAssertEqual(row.modules.first?.sessions, 2)
+            XCTAssertEqual(row.delegationProblem, L10n.text(try XCTUnwrap(blocker.problemKey)))
+        }
+        XCTAssertNil(try host(.ready).delegationProblem); XCTAssertNil(try host(.off).delegationProblem)
+        XCTAssertNil(try host(.signedOut, failed: true).delegationProblem)
+        XCTAssertNil(try host(.signedOut, transportDown: true).delegationProblem)
+    }
+
     func testTelemetryNoteShowsOnlyOnConnectedHostsWithoutExactSpans() {
         var exact = status(true, sessions: 1, available: true); exact.exactRequestSpans = true
         let claude = [prefix + "estimated": status(true, sessions: 1, available: true), prefix + "exact": exact,

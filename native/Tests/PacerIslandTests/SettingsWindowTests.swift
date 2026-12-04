@@ -1,9 +1,98 @@
 import AppKit
+import PacerCore
+import SwiftUI
 import XCTest
 @testable import PacerIsland
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+    func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
+        _ = NSApplication.shared
+        let services: [AgentProvider] = [.codex, .claude, .deepseek]
+        let sidebar = MainWindowSidebar(selection: SettingsSelection(), open: { _ in }, services: services, searchable: services,
+                                        isDisabled: { _ in false }, needsAttention: { _ in false })
+        let host = NSHostingView(rootView: sidebar.frame(maxWidth: .infinity, alignment: .leading)
+            .ignoresSafeArea(.container, edges: .top)
+            .environment(\.accessibilityEnabled, true))
+        host.sizingOptions = []
+        let size = SettingsWindow.defaultContentSize
+        XCTAssertEqual(size, CGSize(width: 980, height: 660))
+        let window = SettingsWindow(contentRect: NSRect(origin: CGPoint(x: -2000, y: 0), size: size),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+        }
+        let scroll = try XCTUnwrap(scrollView(in: host))
+        let pages = try XCTUnwrap(scroll.documentView)
+        let list = window.convertToScreen(pages.convert(pages.bounds, to: nil))
+        let clip = scroll.contentView
+        let viewport = window.convertToScreen(clip.convert(clip.bounds, to: nil))
+        XCTAssertEqual(host.bounds.size, size)
+        XCTAssertTrue(viewport.contains(list), "All sidebar pages must fit above the footer without scrolling")
+
+        // AppKit screen coordinates increase upwards. Hit just inside the bottom of the list.
+        let bottom = CGPoint(x: list.midX, y: list.minY + 1)
+        let lastRow = try XCTUnwrap(host.accessibilityHitTest(bottom)) as AnyObject
+        XCTAssertEqual(lastRow.accessibilityRole?(), .button)
+        XCTAssertEqual(lastRow.accessibilityLabel?(), SettingsPane.general.title)
+        let frame = try XCTUnwrap(lastRow.accessibilityFrame?())
+        XCTAssertTrue(viewport.contains(frame))
+    }
+
+    /// Help is one page with no scrolling: at the default window size every
+    /// tab fits under the About header in this launch's language. The window's
+    /// minimum height is the control that shows the measurement sees content.
+    func testEveryHelpTabFitsTheDefaultWindowWithoutScrolling() throws {
+        _ = NSApplication.shared
+        let width = SettingsWindow.defaultContentSize.width - MainWindowSidebar.width - 1
+        func overflow(_ tab: HelpTab, height: CGFloat) throws -> CGFloat {
+            let page = MainPage {
+                PageHeader(title: SettingsPane.about.title)
+                MainSegmented(options: AboutTab.allCases.map { ($0, $0.title) }, selection: .constant(AboutTab.help),
+                              label: SettingsPane.about.title)
+                SettingsHelpPane(onShowWelcome: {}, openPane: { _ in }, tab: tab)
+            }
+            let size = CGSize(width: width, height: height)
+            let host = NSHostingView(rootView: page.frame(width: size.width, height: size.height))
+            host.sizingOptions = []
+            let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: [.borderless],
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            // Let the card take its measured height before reading the page.
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            host.layoutSubtreeIfNeeded()
+
+            func scrollView(in view: NSView) -> NSScrollView? {
+                if let scroll = view as? NSScrollView { return scroll }
+                return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
+            }
+            let scroll = try XCTUnwrap(scrollView(in: host))
+            let document = try XCTUnwrap(scroll.documentView)
+            return document.frame.height - scroll.contentView.bounds.height
+        }
+        for tab in HelpTab.allCases {
+            let spare = try overflow(tab, height: SettingsWindow.defaultContentSize.height)
+            XCTAssertLessThanOrEqual(spare, 0.5, "\(tab) in \(L10n.language) must fit the default window without scrolling")
+        }
+        let key = IslandExpandMode.defaultsKey, saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(IslandExpandMode.click.rawValue, forKey: key)
+        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        XCTAssertLessThanOrEqual(try overflow(.everyday, height: SettingsWindow.defaultContentSize.height), 0.5,
+                                 "The click wording fits too")
+        XCTAssertGreaterThan(try overflow(.bar, height: 560), 0, "At the minimum height the page scrolls")
+    }
+
     private final class ConsumingContentView: NSView {
         var received = 0
         override func performKeyEquivalent(with event: NSEvent) -> Bool { received += 1; return true }

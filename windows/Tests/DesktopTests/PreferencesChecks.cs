@@ -65,9 +65,9 @@ internal static class PreferencesChecks
             // The expanded panel's blocks and choices, also as the Mac's data; damage reads as unset.
             const string panelLayout = "{\"blocks\":[\"claude\",\"tasks\"],\"version\":1}";
             string panelOptions = PanelChoices.With(PanelChoices.With(null, "rowFields", new[] { "rate", "model" }), "pageSize", 5);
-            Check(store.Save(original with { ExpandedPanelLayout = panelLayout, ExpandedPanelOptions = panelOptions, IslandExpandMode = "click", LastSettingsPane = "expandedPanel" }), "The panel's layout and choices must save");
+            Check(store.Save(original with { ExpandedPanelLayout = panelLayout, ExpandedPanelOptions = panelOptions, IslandExpandMode = "click", LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel" }), "The panel's layout and choices must save");
             var panel = store.Load().Value; saved = File.ReadAllText(file);
-            Check(panel.ExpandedPanelLayout == panelLayout && panel.ExpandedPanelOptions == panelOptions && panel.LastSettingsPane == "expandedPanel"
+            Check(panel.ExpandedPanelLayout == panelLayout && panel.ExpandedPanelOptions == panelOptions && panel.LastSettingsPane == "layout" && panel.SettingsLayoutTab == "expandedPanel"
                 && panel.IslandExpandMode == "click" && saved.Contains("\"islandExpandMode\": \"click\"")
                 && saved.Contains("\"expandedPanelLayout\": \"" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(panelLayout)) + "\"")
                 && saved.Contains("\"expandedPanelOptions\": \"") && System.Text.Json.Nodes.JsonNode.Parse(panelOptions)!["rowFields"]!.AsArray().Count == 2,
@@ -77,7 +77,7 @@ internal static class PreferencesChecks
             File.WriteAllText(file, damagedPanel.ToJsonString());
             var panelRecovered = store.Load();
             Check(!panelRecovered.Unavailable && panelRecovered.Value.ExpandedPanelLayout == null && panelRecovered.Value.ExpandedPanelOptions == null
-                && panelRecovered.Value.IslandExpandMode == "hover" && panelRecovered.Value.CompactLayout == original.CompactLayout && panelRecovered.Value.LastSettingsPane == "expandedPanel",
+                && panelRecovered.Value.IslandExpandMode == "hover" && panelRecovered.Value.CompactLayout == original.CompactLayout && panelRecovered.Value.LastSettingsPane == "layout" && panelRecovered.Value.SettingsLayoutTab == "expandedPanel",
                 "A damaged panel layout or choice reads as automatic and default without touching other settings");
             const string damagedField = "{\"version\":1,\"multiRing\":\"segments\",\"paceTick\":\"yes\",\"warningStyle\":\"dot\",\"ringLayout\":\"future\",\"later\":[1,2]}";
             var readBack = CompactChoices.Parse(damagedField);
@@ -89,7 +89,9 @@ internal static class PreferencesChecks
                 "Saving one choice keeps every other field as saved, even values this version cannot read");
             Check(CompactChoices.Parse(CompactChoices.With("broken", "warningLimit", 0)) == CompactChoices.Default with { WarningLimit = 0 },
                 "Unreadable text starts the change from the defaults");
-            Check(CompactChoices.Parse(sized.CompactComponentOptions).MultiRing == "average" && CompactChoices.Parse("broken").MultiRing == "service"
+            Check(CompactChoices.Parse(sized.CompactComponentOptions).MultiRing == "average" && CompactChoices.Parse("broken").MultiRing == "average"
+                && CompactChoices.Parse("{}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"unknown\"}").MultiRing == "average"
+                && CompactChoices.Parse("{\"multiRing\":7}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"service\"}").MultiRing == "service"
                 && CompactChoices.Parse(new string('x', CompactChoices.ByteLimit + 1)) == CompactChoices.Default, "Choices parse per field and fall back when damaged");
             Check(!store.Save(original with { IslandAppearance = "tinted" }), "The retired tinted material cannot be saved");
             Check(store.Save(original with { IslandAppearance = "liquidGlassLight" }) && store.Load().Value.IslandAppearance == "liquidGlassLight", "Light Liquid Glass is a saved material");
@@ -195,7 +197,8 @@ internal static class PreferencesChecks
                 "Collaboration choices outside the lists cannot be saved");
             Check(store.Save(original), "Restore the original settings after Collaboration");
             // Every main-window page reopens where it was; older names are kept for the window to map.
-            foreach (string pane in new[] { "overview", "history", "general", "appearance", "collapsed", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
+            // Former editor pages read as Layout (PreferencesPersistenceChecks covers their tabs).
+            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "collapseExpand", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == pane, "The settings page survives a save: " + pane);
             Check(store.Save(original with { LastSettingsPane = "future-page" }) && store.Load().Value.LastSettingsPane == "overview", "An unknown page opens Overview, as on the Mac");
             Check(store.Save(original with { LastSettingsPane = "harness.workbuddy", DisabledHarnessProgress = ["workbuddy"],

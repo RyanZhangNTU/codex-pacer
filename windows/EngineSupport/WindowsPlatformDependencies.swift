@@ -101,8 +101,13 @@ extension ClaudeSSHDiscovery {
     public init(resolve: @escaping @Sendable (String, Int?) async -> ClaudeSSHRoute? = {
         await ClaudeSSHRouteResolver.resolve(host: $0, port: $1)
     }) {
-        self.init(resolve: resolve, validDestination: { ClaudeSSHRouteResolver.validDestination($0) })
+        self.init(resolve: resolve, validDestination: { ClaudeSSHRouteResolver.validDestination($0) }, pathRules: .windows)
     }
+}
+
+extension SSHPathRules {
+    /// Windows OpenSSH separates Include paths with backslashes and matches names case-insensitively.
+    static let windows = SSHPathRules(backslashSeparates: true, caseInsensitiveNames: true)
 }
 
 extension ClaudeSSHRouteResolver {

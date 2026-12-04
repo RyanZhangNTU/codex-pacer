@@ -5,6 +5,7 @@ internal static class NotificationChecks
 {
     internal static async Task Run()
     {
+        CheckEndedRowIdentity();
         var notice = new EngineNotice("same-transition-id", "completion", "Finished", "Secret project", Body: "Finished · Secret project", PrivateBody: "Finished · Local task",
             Actions: [new("snoozeSpike", "Not for an Hour"), new("openHarness", "Open Harness"), new("unsafe", "Unsafe")]);
         var queue = new Queue<Action>(); void Pump() { while (queue.TryDequeue(out var action)) action(); }
@@ -140,6 +141,33 @@ internal static class NotificationChecks
             && !(new DesktopPreferences { CodexResetExpiryDays = 0 }).IsValid && !(new DesktopPreferences { CodexResetExpiryDays = 31 }).IsValid
             && new DesktopPreferences { CodexResetExpiryDays = 30 }.IsValid && new DesktopPreferences().WarningKinds.Contains("resetExpiry"),
             "Reminder preferences reject unknown/duplicate kinds and nonfinite thresholds");
+    }
+    private static void CheckEndedRowIdentity()
+    {
+        const string id = "codex:ssh:root";
+        var task = new EngineTask(id, "codex", "root", "turn:1", null, "Task", "SSH", "ssh", "completed", "", "",
+            null, null, null, null, false, false, null, null, true, false, null, null);
+        var row = new EngineTaskRow(id, "codex", "Task", "", null, null, null, "completed", "", null, "", null,
+            null, false, null, null, 0, true, false, false, null, false);
+        var notice = new EngineNotice("opaque", "completed", "Finished", "", TaskRowId: id);
+        var frame = Frame(1, notice) with { Tasks = [task], Presentation = new([row], 1, 1, 1, new(0, null, new Dictionary<string, int>(), null, null, null, false)) };
+        var legacy = notice with { Id = $"{id}:turn:1:completed:1799999999.25", TaskRowId = null };
+        var projected = notice with { TaskRowId = null,
+            Alert = new("completed", id, "centered", "Task", "Codex", "codex", "Done", "Task, Codex, Done", 1, [new("status")], false) };
+        Check(projected.EndedRowId(frame) == id && notice.EndedRowId(frame) == id && legacy.EndedRowId(frame) == id,
+            "The alert projection and earlier notice formats identify the same root turn");
+        Check((notice with { Kind = "waitingForInput" }).EndedRowId(frame) == null
+            && (legacy with { Id = $"{id}:turn:10:completed:1799999999.25" }).EndedRowId(frame) == null
+            && (legacy with { Id = $"{id}:turn:1:completed:NaN" }).EndedRowId(frame) == null
+            && (legacy with { TaskRowId = "missing" }).EndedRowId(frame) == null,
+            "Attention, unrelated turns, malformed timestamps and missing explicit rows never identify an ending");
+        var other = row with { Id = "another-task" };
+        Check(notice.EndedRowId(frame with { Presentation = frame.Presentation! with { Rows = [other, row] } }) == id
+            && notice.EndedRowId(frame with { Presentation = frame.Presentation with { Rows = [other] } }) == null,
+            "An ending follows its row across reordering and requires that row in the presentation");
+        Check(notice.EndedRowId(frame with { Tasks = [task with { ParentThreadId = "parent" }] }) == null
+            && notice.EndedRowId(frame with { Presentation = frame.Presentation with { Rows = [row with { Phase = "running" }] } }) == null,
+            "A child ending or a family still running cannot open the panel");
     }
     private static EngineSnapshot Frame(ulong sequence, EngineNotice notice, bool demo = false) => new(1, "snapshot", sequence, demo, 0, [], [], [], [], [notice], 0, 0, null, false);
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }

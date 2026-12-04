@@ -23,11 +23,13 @@ public struct ActivityTaskGroup: Sendable {
             if value.isCodexReviewRun { return 0 }
             return value.parentThreadID.map { ids.contains(value.provider.activityID(sessionID: $0, sourceHostID: value.sourceHostID)) } == true ? 2 : 1
         }
-        var runs: [URL: SessionActivity] = [:]
+        var runs: [ClaudeCodexDelegation.RunReference: SessionActivity] = [:]
         for value in linked.sorted(by: { $0.id < $1.id }) {
-            let directory = value.codexDelegation!.directory
-            if let kept = runs[directory], rank(kept) <= rank(value) { continue }
-            runs[directory] = value
+            let link = value.codexDelegation!, reference = link.reference
+            if case .ssh = reference, value.threadID != link.rootThread,
+               !(link.mode == .review && value.isCodexReviewRun) { continue }
+            if let kept = runs[reference], rank(kept) <= rank(value) { continue }
+            runs[reference] = value
         }
         return runs.values.sorted {
             let left = $0.codexDelegation!.started, right = $1.codexDelegation!.started

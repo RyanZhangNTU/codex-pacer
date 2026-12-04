@@ -9,6 +9,16 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["--watchdog-decisions"])
+        { EngineKernelWatchdogChecks.Decisions(); Console.WriteLine("PASS kernel window and rolling restart budget"); return 0; }
+        if (args is ["--watchdog-only", var watchdogEngine, var mode] && mode is "control" or "fixture")
+        {
+            await EngineKernelWatchdogChecks.ClientGate(watchdogEngine);
+            if (mode == "fixture") await EngineKernelWatchdogChecks.EngineGate(watchdogEngine);
+            await EngineKernelWatchdogChecks.Engine(watchdogEngine, mode == "fixture");
+            Console.WriteLine("PASS kernel watchdog " + mode);
+            return 0;
+        }
         if (args is ["--quota-schedule-only"])
         { QuotaScheduleChecks.Run(); Console.WriteLine("PASS quota hold, early/late wake, completed slot and clock-boundary scheduling"); return 0; }
         if (args is ["--serve-update-feed", var updateDirectory, var updateScope, var updateInstaller, var updateArchitecture])
@@ -97,6 +107,11 @@ internal static class Program
         await Test("legacy guide controls coordinate independent embedded-session preferences", GuideControlChecks.Run);
         await Test("Windows platform capabilities fail closed", () => { WindowsPlatformChecks.Run(); return Task.CompletedTask; });
         await Test("an engine that stops after ten minutes restarts with the app, an earlier stop does not", () => { EngineRecoveryChecks.Run(); return Task.CompletedTask; });
+        await Test("kernel watchdog windows and rolling restart budget", () => { EngineKernelWatchdogChecks.Decisions(); return Task.CompletedTask; });
+        await Test("client requires reference inputs for kernel workload", () => EngineKernelWatchdogChecks.ClientGate(engine));
+        await Test("engine requires reference inputs for kernel workload", () => EngineKernelWatchdogChecks.EngineGate(engine));
+        await Test("kernel watchdog with a healthy engine", () => EngineKernelWatchdogChecks.Engine(engine, false));
+        await Test("kernel watchdog with a hot engine", () => EngineKernelWatchdogChecks.Engine(engine, true));
         await Test("engine crash reports: allowed fields, retention, the engine's report, and engines ended from outside or in the middle of a frame", () => EngineCrashLogChecks.Run(engine));
         await Test("engine address guard: command lines, a guarded engine, and an engine without randomized addresses", () => EngineAddressSpaceChecks.Run(engine));
         await Test("opaque fullscreen occlusion respects z-order, transparency, regions and monitor bounds", () => { OcclusionPolicyChecks.Run(); return Task.CompletedTask; });
@@ -327,17 +342,45 @@ internal static class Program
         await Test("managed renderer uses the shared Swift motion and preserves reversal velocity", () =>
         {
             using var motion = new NativeMotion(Path.GetDirectoryName(engine)!, new(550, 20, 300, 32));
-            motion.RetargetTo(new(480, 20, 440, 560), true, 0);
+            motion.RetargetTo(new(480, 20, 440, 560), MotionRest.Panel, 0);
             var first = motion.At(1.0 / 60);
             Check(first.Bounds.Width > 300 && first.Bounds.Height > 32 && first.Content == 0, "Native first-frame reveal");
             Check(Math.Abs(first.Bounds.Y - 20) < 1e-9, "Fixed top anchor");
             var shown = motion.At(0.1);
-            motion.RetargetTo(new(550, 20, 300, 32), false, 0.11);
+            motion.RetargetTo(new(550, 20, 300, 32), MotionRest.Bar, 0.11);
             var reversal = motion.At(0.11);
             Check(reversal.Bounds == shown.Bounds && reversal.WidthVelocity == shown.WidthVelocity && reversal.HeightVelocity == shown.HeightVelocity,
                 "Retarget from the last displayed position and velocity");
             var finished = motion.At(2);
             Check(finished.Finished && finished.Window == new MotionBounds(550, 20, 300, 32) && finished.Content == 0, "Exact folded geometry");
+            var line = new MotionBounds(678, 20, 44, 4.5);
+            motion.RetargetTo(line, MotionRest.Hidden, 3);
+            var hidden = motion.At(5);
+            Check(hidden.Drawing == line && hidden.Window.Height == 5 && hidden is { Hidden: 1, Feedback: 0, HandleOpacity: 1, Header: 0 }
+                && hidden.Alert == default, "ABI 2 keeps fractional drawing bounds and clears the alert fields");
+            motion.RetargetTo(new(674, 20, 52, 6), MotionRest.HiddenHover, 5);
+            var feedback = motion.At(5.06);
+            Check(Math.Abs(feedback.Feedback - 0.875) < 1e-9 && feedback.Hidden == 1 && feedback.WidthVelocity > 0,
+                "Halfway through pointer feedback the Core ease-out has covered seven eighths of the distance");
+            var alertBounds = new MotionBounds(410, 20, motion.AlertWidth, motion.AlertHeight);
+            motion.RetargetTo(alertBounds, MotionRest.Alert, 6);
+            var canvas = motion.CanvasAt(6);
+            var face = motion.At(6.20).Alert;
+            Check(face is { HasAlert: true, Shape: > 0 and < 1, SurfaceOpacity: 1, HeaderBlur: 3, DidLand: false, Reduced: false }
+                && face.Reveal[0] > face.Reveal[1] && face.Reveal[1] > face.Reveal[2] && face.Reveal[2] > face.Reveal[3]
+                && Math.Abs(face.Offset[1] + face.Reveal[1] - 1) < 1e-9 && Math.Abs(face.Blur[2] - 6 * face.Offset[2]) < 1e-9
+                && Math.Abs(face.Scale[0] - (0.92 + 0.08 * face.Reveal[0])) < 1e-9 && face.Badge > 0 && face.Mark == 0,
+                "The bridge preserves the alert face and the four staggered parts in wire order");
+            var later = motion.At(6.36).Alert;
+            Check(later.Reveal[3] > later.Reveal[4] && later.Reveal[4] > later.Reveal[5] && later.Reveal[5] > later.Reveal[6]
+                && later.Offset[6] > later.Offset[5] && later.Blur[6] > later.Blur[5] && later.Scale[6] < later.Scale[5],
+                "The final columns and summary use their own Core samples");
+            var landed = motion.At(6.60);
+            Check(landed.Alert is { DidLand: true, Mark: 1, HaloScale: > 1, HaloOpacity: > 0, Glow: > 0, Depth: 1, Wave: not 0 }
+                && landed.Bounds == alertBounds && canvas.Width >= alertBounds.Width && canvas.Height >= alertBounds.Height,
+                "Landing, mark, halo, wave, depth and glow survive canvas sampling");
+            motion.RetargetTo(line, MotionRest.Hidden, 7, reduceMotion: true);
+            Check(motion.At(7.075).Alert.Reduced && motion.At(7.16).Alert == default, "A reduced alert exit clears every face field");
             motion.Dispose();
             for (int index = 0; index < 50; index++)
             {
@@ -349,6 +392,14 @@ internal static class Program
                 2, 0, 0, 4, false, 404, 402, 162, 135);
             Check(corner.Target == new MotionBounds(-32, 495, 32, 135) && corner.Position == 4 && corner.StripWidth == 32,
                 "Original bottom-right strip geometry through the CLR");
+            var offsetScreen = new MotionBounds(-1920, -400, 1920, 1080);
+            var topTaskbar = new MotionBounds(-1872, -352, 1872, 992);
+            var atTop = layout.PlaceAlert(offsetScreen, topTaskbar, true, corner.Target, IslandEdge.Free, 4, 580, 86);
+            Check(atTop == new AlertPlacement(new(-1250, -352, 580, 86), 0, FlatSides.Top, false),
+                "An attached Windows alert stays centered on its screen and clears a top taskbar");
+            var fromStrip = layout.PlaceAlert(offsetScreen, topTaskbar, false, corner.Target, corner.Dock, corner.MotionAnchor, 580, 112);
+            Check(fromStrip == new AlertPlacement(new(-580, 518, 580, 112), 4, FlatSides.Right, false),
+                "A saved bottom-right position keeps the strip's corner on a negative-origin display");
             var wide = layout.Measure(new(-1920, -400, 1920, 1080), new(-1872, -400, 1872, 1040), 2, 0, 0, 4, false, 404, 402, 162, 135, 3);
             Check(wide.Target == new MotionBounds(-43, 495, 43, 135) && wide.StripWidth == 43, "The extra large size widens the strip through the bridge");
             var bars = new[] { 0, 1, 2, 3 }.Select(size => layout.Measure(new(0, 0, 1920, 1080), new(0, 0, 1920, 1040), 2, 0, 0, 0, false, 404, 402, 162, 135, size).HeaderHeight).ToArray();

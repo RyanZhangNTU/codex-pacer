@@ -399,12 +399,16 @@ struct ProviderQuotaRow: View {
     }
 
     private var summary: String {
-        let parts = [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period -> String? in
+        var parts = [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period -> String? in
             let reading = model.dashboardQuota(provider: provider, period: period).at(model.now)
             guard reading.fraction != nil else { return nil }
             return L10n.text(period == .fiveHour ? "main.quota.left_5h" : "main.quota.left_7d", reading.valueText)
         }
-        return parts.isEmpty ? model.providerFreshnessText(provider) : parts.joined(separator: " · ")
+        if parts.isEmpty { return model.providerFreshnessText(provider) }
+        if provider == .codex {
+            parts.append(QuotaDashboardPresentation.freshness(snapshot: model.providerQuota(provider), window: nil, now: model.now))
+        }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -422,8 +426,8 @@ struct SettingsNotificationsPane: View {
     let openDeepSeek: () -> Void
     /// Each credits module's reminder choices.
     var credits: (AgentProvider) -> Binding<HarnessCreditsSettings> = { _ in .constant(.default) }
-    /// Keep Ended Tasks moved to the task list's settings.
-    let openTaskList: () -> Void
+    /// Opens the preference that controls how long ended tasks stay.
+    let openCollapseExpand: () -> Void
     private static let column: CGFloat = 76
 
     private enum Cell {
@@ -497,8 +501,8 @@ struct SettingsNotificationsPane: View {
             }
         }
         MainCard {
-            CardRow(title: L10n.text("main.notifications.retention_moved")) {
-                Button(L10n.text("main.panel.open"), action: openTaskList).buttonStyle(.main)
+            CardRow(title: L10n.text("reminders.retention")) {
+                Button(SettingsPane.collapseExpand.title, action: openCollapseExpand).buttonStyle(.main)
             }
         }
     }
@@ -623,22 +627,27 @@ struct SettingsNotificationsPane: View {
     }
 }
 
-/// About Pacer: the version card with updates, then What's New or Help.
+/// About Pacer: What's New under the version card with updates, or Help.
+/// A check under way, an update to install or a check that failed opens What's New.
 struct SettingsAboutPane: View {
     @ObservedObject var updater: AppUpdater
     @Binding var automaticallyChecks: Bool
     @ObservedObject var launchAtLogin: LaunchAtLoginPreference
     let onShowWelcome: () -> Void
     /// Turns the window to the page a highlight introduces.
-    let openPane: (SettingsPane) -> Void
+    let openPane: (SettingsDestination) -> Void
     @State private var tab = AboutTab.load()
 
     var body: some View {
-        UpdateSettingsView(updater: updater, automaticallyChecks: $automaticallyChecks)
         MainSegmented(options: AboutTab.allCases.map { ($0, $0.title) }, selection: $tab, label: L10n.text("main.pane.about"))
             .onChange(of: tab) { _, value in UserDefaults.standard.set(value.rawValue, forKey: AboutTab.defaultsKey) }
+            .onAppear { if AboutTab.showsUpdate(updater.flow) { tab = .whatsNew } }
+            .onChange(of: updater.flow) { old, new in if AboutTab.turnsToWhatsNew(from: old, to: new) { tab = .whatsNew } }
         switch tab {
-        case .whatsNew: SettingsWhatsNewPane(launchAtLogin: launchAtLogin, openPane: openPane)
+        case .whatsNew:
+            // The version and its update check sit with the release notes, so Help fits without scrolling.
+            UpdateSettingsView(updater: updater, automaticallyChecks: $automaticallyChecks)
+            SettingsWhatsNewPane(launchAtLogin: launchAtLogin, openPane: openPane)
         case .help: SettingsHelpPane(onShowWelcome: onShowWelcome, openPane: openPane)
         }
     }

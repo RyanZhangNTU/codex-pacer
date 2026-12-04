@@ -6,7 +6,7 @@ enum EngineConnectionProjection {
     static func make(enabled: Set<AgentProvider>, statuses: [AgentProvider: [String: RuntimeStreamStatus]],
                      targets: [RemoteActivityTarget], codexTargets: [RemoteActivityTarget] = [],
                      monitoring: SSHHostMonitoring = .init(), unavailableSSH: [String] = [], setups: [EngineClaudeRemoteSetup],
-                     wsl: WindowsWSLRegistry.Snapshot? = nil, canRetrySetup: Bool) -> ConnectionPagePresentation {
+                     wsl: WindowsWSLRegistry.Snapshot? = nil, canRetrySetup: Bool, delegationEnabled: Bool = false) -> ConnectionPagePresentation {
         let ssh = targets.filter { ConnectionSource.isSSHSourceID($0.id) }
         let rows = Dictionary(setups.map { ($0.sourceID, $0) }, uniquingKeysWith: { _, last in last })
         let configured = Set(ssh.filter { rows[$0.id]?.configured == true }.map(\.alias))
@@ -23,6 +23,7 @@ enum EngineConnectionProjection {
             configured: configured, configuring: configuring, failed: failed,
             names: Dictionary(ssh.map { ($0.alias, $0.name) }, uniquingKeysWith: { first, _ in first }),
             setup: wslSetup, canRetrySetup: canRetrySetup, quotaSources: quotas, transportProblemsFirst: true, hostsOnly: true,
+            delegation: delegationEnabled && enabled.isSuperset(of: [.claude, .codex]) ? rows.compactMapValues(\.delegation) : [:],
             codexTargets: codexTargets, monitoring: monitoring)
     }
 }

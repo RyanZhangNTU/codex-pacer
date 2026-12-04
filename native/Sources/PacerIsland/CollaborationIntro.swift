@@ -30,8 +30,9 @@ struct CollaborationIntroState: Equatable {
 
 /// How Claude calls Codex, as on Windows: a looping demo of what happens
 /// beside three steps. In Settings → Collaboration it is the first-run guide,
-/// whose steps tick from the real state and which closes for good; in Help →
-/// Collaboration the same card is a plain list with a way to the settings.
+/// whose steps tick from the real state and which closes for good; in Help's
+/// Claude Calls Codex tab the same guide is a plain list with a way to the
+/// settings.
 struct CollaborationIntro: View {
     enum Mode { case settings, help }
     let mode: Mode
@@ -60,7 +61,8 @@ struct CollaborationIntro: View {
     })
     var body: some View {
         let content = VStack(alignment: .leading, spacing: 14) {
-            header
+            // Help's tab already names the guide.
+            if mode == .settings { header }
             // The demo beside the steps, stacked when the page is narrow.
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .top, spacing: Self.gap) {
@@ -82,8 +84,7 @@ struct CollaborationIntro: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .mainCardSurface(radius: 14)
         case .help:
-            content.padding(EdgeInsets(top: 14, leading: 6, bottom: 16, trailing: 6))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            content.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -102,14 +103,12 @@ struct CollaborationIntro: View {
                 .lineLimit(1).truncationMode(.tail)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 8)
-            if mode == .settings {
-                Button(action: dismiss) {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.text("collab.intro.close"))
+            Button(action: dismiss) {
+                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28).contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(L10n.text("collab.intro.close"))
         }
     }
 

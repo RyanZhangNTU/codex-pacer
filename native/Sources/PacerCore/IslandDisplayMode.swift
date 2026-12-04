@@ -3,6 +3,16 @@ import Foundation
 import CoreGraphics
 #endif
 
+/// Collapsed visibility while attached to the top of a display.
+public enum IslandHideMode: String, CaseIterable, Sendable {
+    case never, idle, always
+
+    public static let defaultsKey = "islandHideMode"
+    public static func load(from defaults: UserDefaults) -> Self {
+        defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:)) ?? .never
+    }
+}
+
 /// Settings offers Notch and Custom (`floating`, placed by `IslandPosition`).
 /// `automatic` remains only as the state before either is chosen: it attaches
 /// on a display with a notch and floats elsewhere, as it always has.

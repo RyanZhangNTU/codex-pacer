@@ -6,6 +6,8 @@ import AppKit
 /// input method is composing text, Esc belongs to it and cancels the composition.
 @MainActor
 final class SettingsWindow: NSWindow {
+    static let defaultContentSize = CGSize(width: 980, height: 660)
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let composing = (firstResponder as? NSTextView)?.hasMarkedText() == true

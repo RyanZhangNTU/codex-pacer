@@ -32,9 +32,14 @@ internal static class ClaudeWebSessionChecks
             await session.PrepareAsync(CancellationToken.None);
             Check(site.Core == null && site.Requests.Count == 0, "Prewarming the private blank controller cannot inspect cookies or navigate to the service");
             Check(await session.ReadAsync(CancellationToken.None) == null, "An empty private profile cannot appear signed in");
+            string other = Directory.CreateDirectory(Path.Combine(root, "Isolated")).FullName;
+            await using var isolated = new ClaudeWebSession(UiText.For(false), other, new Site().Bind, false);
+            // Initialize the other cookie store before sign-in. Clearing it afterwards could hide a shared profile.
+            using (var startup = new CancellationTokenSource(ProviderWebSession.StartupTimeout))
+                await isolated.ClearAsync(startup.Token);
             var signingIn = session.SignInAsync(); await Until(() => { if (signingIn.IsFaulted) signingIn.GetAwaiter().GetResult(); return Application.Current.Windows.OfType<ClaudeLoginWindow>().Any() && site.Ready; });
             var window = Application.Current.Windows.OfType<ClaudeLoginWindow>().Single(); window.IsHitTestVisible = false;
-            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, SystemParameters.WorkArea.Width - 80))) < 1,
+            Check(Math.Abs(window.ClientContent.ActualWidth - Math.Min(760, Math.Max(420, PresentationTestDisplay.WorkArea.Width - 80))) < 1,
                 "Claude must retain the original login content width");
             var english = UiText.For(false);
             Check(window.Title == english.Text("claude.login.title") + " · claude.ai" && Find<TextBlock>(window, "claude.login.heading").Text == english.Text("claude.login.prompt")
@@ -59,7 +64,7 @@ internal static class ClaudeWebSessionChecks
                 !known.CookieHeader.Contains("wrong-path", StringComparison.Ordinal) && !known.ToString().Contains(Key, StringComparison.Ordinal),
                 "Only API-applicable Claude cookies may cross the ephemeral bridge, and diagnostics must redact them");
             await Reads(session, site, known.SessionHash);
-            await Lifecycle(session, site, root);
+            await Lifecycle(session, site, isolated);
             site.Mutate = core => Put(core, "lastActiveOrg", "not-a-workspace");
             var invalidChoice = await session.ReadAsync(CancellationToken.None);
             Check(invalidChoice != null && invalidChoice.OrganizationID == null && invalidChoice.SessionHash == known.SessionHash,
@@ -122,7 +127,7 @@ internal static class ClaudeWebSessionChecks
             await PresentationWait.RemoveBrowserFixtureAsync(target);
         }
     }
-    private static async Task Lifecycle(ClaudeWebSession session, Site site, string root)
+    private static async Task Lifecycle(ClaudeWebSession session, Site site, ClaudeWebSession isolated)
     {
         site.Ready = false; var existing = session.SignInAsync();
         await Until(() => Application.Current.Windows.OfType<ClaudeLoginWindow>().Any() && site.Ready);
@@ -140,7 +145,8 @@ internal static class ClaudeWebSessionChecks
         }
         int checks = window.SessionChecks; await Task.Delay(1100);
         Check(window.SessionChecks == checks, "Claude's session observer stops after closing");
-        await using var isolated = new ClaudeWebSession(UiText.For(false), Path.Combine(root, "Isolated"), site.Bind, false);
+        Check((await session.ReadAsync(CancellationToken.None))?.OrganizationID == Organization,
+            "The original private profile is signed in when the other profile is checked");
         Check(await isolated.ReadAsync(CancellationToken.None) == null, "Another Claude private profile cannot inherit the account");
     }
     /// #243: quota reads run in the private profile, which passed claude.ai's verification,

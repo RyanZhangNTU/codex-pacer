@@ -59,6 +59,100 @@ public enum DemoScenario {
               sourceID: "remote-ssh-discovered:demo", sourceName: "SSH")]
     }
 
+    /// Three runnable sample conversations for the Mac alert capture.
+    package static func alertTasks(at now: Date) -> [SessionActivity] {
+        let samples: [(String, String, String?)] = [
+            ("00000000-0000-4000-8000-000000000001", "demo.optimize", nil),
+            ("00000000-0000-4000-8000-000000000002", "demo.verify_remote", "remote-ssh-discovered:demo"),
+            ("00000000-0000-4000-8000-000000000009", "demo.review_notes", nil)
+        ]
+        return samples.map { thread, title, host in
+            let provider = AgentProvider.codex, turn = "demo-turn"
+            var activity = SessionActivity(id: provider.activityID(sessionID: thread, sourceHostID: host),
+                sourceHost: host.map { _ in "SSH" }, sourceHostID: host, provider: provider, sessionID: thread)
+            activity.applyObservedTitle(L10n.text(title), project: nil)
+            activity.applyObservedTurn(.working(.tool), id: turn, started: now.addingTimeInterval(-192),
+                at: now.addingTimeInterval(-10), live: true, model: "gpt-6.1-sol", effort: "high")
+            for (id, tokens, start, end) in [("demo-response-1", 800, -192.0, -182.0), ("demo-response-2", 1120, -30.0, -15.0)] {
+                let response = ResponsePerformance(responseID: id, turnID: turn, outputTokens: tokens,
+                    startedAt: now.addingTimeInterval(start), completedAt: now.addingTimeInterval(end), source: .requestUsage)
+                SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                    firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+            }
+            return activity
+        }
+    }
+
+    package enum WelcomeTaskState: String, CaseIterable {
+        case pending, estimated, background, needsYou, compacting, done
+    }
+
+    package static func welcomeTask(_ state: WelcomeTaskState, at now: Date) -> SessionActivity {
+        let turn = "welcome-turn"
+        let start = now.addingTimeInterval(-180)
+        var activity = SessionActivity(id: "welcome-" + state.rawValue, provider: .codex)
+        let observed: SessionActivity.ObservedTurnState = switch state {
+        case .pending: .working(.tool)
+        case .needsYou: .waiting(.approval)
+        case .done: .finished
+        default: .working(.thinking)
+        }
+        activity.applyObservedTitle(L10n.text("demo.optimize"), project: nil)
+        activity.applyObservedTurn(observed, id: turn, started: start, at: now, live: true, model: "gpt-6.1-sol", effort: "high")
+        let used: Int = switch state {
+        case .pending: 24_000
+        case .compacting: 80_000
+        default: 39_000
+        }
+        activity.context.measure(TaskContextLevel(used: used, capacity: 100_000, at: now))
+        if state != .pending { activity.reportProgress(state == .background ? 48 : 62, at: now, turnID: turn) }
+        if state == .background { activity.waitForBackground(kinds: ["shell"], wakeups: 1, at: now) }
+        if state == .compacting { activity.context.preCompact(turn: turn, at: now) }
+        if state == .estimated {
+            let response = ResponsePerformance(responseID: "welcome-response", turnID: turn, outputTokens: 607,
+                startedAt: now.addingTimeInterval(-10), completedAt: now, source: .requestUsage)
+            SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        }
+        return activity
+    }
+
+    package static func helpFiveHourWarning(at now: Date) -> CompactWarningPresentation.Item? {
+        let window = QuotaWindow(id: "5h", usedPercent: 88, durationMinutes: 300, resetsAt: now.addingTimeInterval(3600))
+        let bucket = QuotaBucket(id: "claude", name: nil, plan: nil, windows: [window], credits: nil)
+        let snapshot = QuotaSnapshot(buckets: [bucket], capturedAt: now, accountScope: nil, resetCredits: nil)
+        return CompactWarningPresentation.items(enabled: [.claude], warnings: [.fiveHour], snapshots: [.claude: snapshot], now: now).first
+    }
+
+    /// A Claude task that finished after twelve minutes, beside the welcome
+    /// task in Help's demo of clearing ended tasks.
+    package static func helpEndedTask(at now: Date) -> SessionActivity {
+        let turn = "help-turn"
+        var activity = SessionActivity(id: "help-ended", provider: .claude)
+        activity.applyObservedTitle(L10n.text("demo.review_notes"), project: nil)
+        let start = now.addingTimeInterval(-720)
+        activity.applyObservedTurn(.working(.thinking), id: turn, started: start, at: now.addingTimeInterval(-10), live: true,
+                                   model: "claude-opus-5-5", effort: "high")
+        let response = ResponsePerformance(responseID: "help-response", turnID: turn, outputTokens: 416,
+            startedAt: now.addingTimeInterval(-20), completedAt: now.addingTimeInterval(-10), source: .requestUsage)
+        SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+            firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        activity.applyObservedTurn(.finished, id: turn, started: start, at: now, live: true, model: "claude-opus-5-5", effort: "high")
+        return activity
+    }
+
+    /// Both Collapse & Expand previews show the same completed task and settled response.
+    package static func collapseExpandAlertTask(at now: Date) -> SessionActivity {
+        var activity = helpEndedTask(at: now).canonicalized()
+        if let turn = activity.turnID {
+            let response = ResponsePerformance(responseID: "preview-response", turnID: turn, outputTokens: 416,
+                startedAt: now.addingTimeInterval(-20), completedAt: now.addingTimeInterval(-10), source: .requestUsage)
+            SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        }
+        return activity
+    }
+
     /// A Claude task beside the Codex samples that follows the same stage, so
     /// the completion stage leaves Codex running alone and the others bring
     /// both providers back together.
@@ -266,11 +360,16 @@ public enum DemoScenario {
     /// Bounded synthetic graph for native grouping/retained-rate UI acceptance.
     public static func subagentTasks(stage: DemoTaskStage, at now: Date) -> [SessionActivity] {
         let parent = "019a0000-0000-7000-8000-000000000101"
-        var result = [task(id: parent, name: L10n.text("demo.optimize"), stage: stage, at: now)]
+        var root = task(id: parent, name: L10n.text("demo.optimize"), stage: stage, at: now)
+        root.reportProgress(60, at: now, turnID: "demo-turn")
+        var result = [root]
         for index in 1...3 {
             var child = task(id: String(format: "019a0000-0000-7000-8000-%012d", 101 + index),
                 name: "Demo subagent", stage: stage, at: now)
-            child.updateParent(parent); result.append(child)
+            child.updateParent(parent)
+            child.context.measure(TaskContextLevel(used: 12_000 + index * 25_000, capacity: 112_000, at: now, codex: true))
+            child.reportProgress(index * 25 - 10, at: now, turnID: "demo-turn")
+            result.append(child)
         }
         return result
     }

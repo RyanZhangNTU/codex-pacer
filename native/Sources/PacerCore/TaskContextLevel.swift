@@ -32,6 +32,7 @@ public struct TaskContextLevel: Equatable, Sendable {
         return value
     }
 
+    /// The model's own window. The ring fills toward where Claude auto-compacts; see `TaskContextState`.
     static func claudeCapacity(model: String?, extended: Bool) -> Int {
         guard !extended else { return 1_000_000 }
         let name = model?.lowercased() ?? ""
@@ -44,6 +45,62 @@ public struct TaskContextLevel: Equatable, Sendable {
             || parts.contains("sonnet") && major >= 5
             || parts.contains("haiku") && (major > 5 || major == 5 && minor >= 5) { return 1_000_000 }
         return 200_000
+    }
+}
+
+/// Where Claude Code auto-compacts the main conversation, as Pacer's hook read it
+/// from Claude's environment and settings files. Only switches and sizes.
+struct ClaudeCompactWindow: Equatable, Sendable {
+    enum Size: Equatable, Sendable { case auto, tokens(Int) }
+    /// Auto-compaction is switched off: the conversation fills the model's window.
+    var off = false
+    var no1M = false
+    /// CLAUDE_AUTOCOMPACT_PCT_OVERRIDE moves the trigger, so compactions say nothing about the window.
+    var lowered = false
+    var env: Int?
+    var fallback: Size?
+    var models: [String: Size] = [:]
+
+    /// Claude Code's own auto size: 400K on a 1M model, otherwise the model's window.
+    static func auto(limit: Int) -> Int { limit >= 1_000_000 ? 400_000 : limit }
+
+    /// Per-model settings use the canonical model name, which also matches the
+    /// dated, [1m], Bedrock and Vertex spellings of it.
+    static func key(_ model: String) -> String {
+        var name = model.lowercased()
+        if name.hasSuffix("[1m]") { name.removeLast(4) }
+        if let prefix = name.range(of: "anthropic.") { name = String(name[prefix.upperBound...]) }
+        if let at = name.firstIndex(of: "@") { name = String(name[..<at]) }
+        for pattern in [#"-v\d+(:\d+)?$"#, #"-\d{8}$"#] {
+            if let suffix = name.range(of: pattern, options: .regularExpression) { name.removeSubrange(suffix) }
+        }
+        return name
+    }
+
+    /// The window in tokens, never above the model's own; nil while auto-compaction is off.
+    func window(model: String?, limit: Int) -> Int? {
+        guard !off else { return nil }
+        if case .tokens(let tokens)? = env.map(Size.tokens) ?? model.flatMap({ models[Self.key($0)] }) ?? fallback {
+            return min(limit, tokens)
+        }
+        return Self.auto(limit: limit)
+    }
+}
+
+extension ClaudeCompactWindow {
+    init?(_ raw: Any?) {
+        guard let raw = raw as? [String: Any] else { return nil }
+        func size(_ value: Any?) -> Size? {
+            if let text = value as? String { return text == "auto" ? .auto : nil }
+            guard let tokens = TaskContextLevel.count(value), (100_000...100_000_000).contains(tokens) else { return nil }
+            return .tokens(tokens)
+        }
+        self.init(off: raw["off"] as? Bool == true, no1M: raw["no1m"] as? Bool == true, lowered: raw["pct"] as? Bool == true)
+        if case .tokens(let tokens)? = size(raw["env"]) { env = tokens }
+        fallback = size(raw["default"])
+        for (key, value) in (raw["models"] as? [String: Any] ?? [:]).prefix(32) where key.count <= 128 {
+            if let parsed = size(value) { models[Self.key(key)] = parsed }
+        }
     }
 }
 
@@ -63,14 +120,31 @@ struct TaskContextState: Equatable, Sendable {
     private(set) var start: Start?
     private var postHook: End?
     var boundary: Date?
+    /// A Claude reading's full mark follows the window evidence below, so it is worked out when read.
+    private var claudeReading = false
+    private var claudeModel: String?
     private var claudeExceededDefault = false
     private var extendedSetting = false
     private var settingAt: Date?
+    private var compactWindow = ClaudeCompactWindow()
+    private var windowAt: Date?
+    /// Where a live auto-compaction showed Claude compacts, when that differs from the settings.
+    private var learnedWindow: Int?
+    private var learnedModel: String?
+    private var learnedAt: Date?
+    /// The conversation grew past the expected window without compacting there.
+    private var pastWindow = false
 
     mutating func setClaudeModel(_ model: String, at date: Date) {
         guard date >= (settingAt ?? .distantPast) else { return }
         extendedSetting = model.lowercased().hasSuffix("[1m]")
         settingAt = date
+    }
+
+    mutating func setCompactWindow(_ window: ClaudeCompactWindow, at date: Date) {
+        guard date >= (windowAt ?? .distantPast) else { return }
+        if window != compactWindow { learnedWindow = nil; learnedModel = nil; learnedAt = nil; pastWindow = false }
+        compactWindow = window; windowAt = date
     }
 
     mutating func preCompact(turn: String?, at date: Date) {
@@ -100,34 +174,78 @@ struct TaskContextState: Equatable, Sendable {
             } else if end.at.timeIntervalSince(cutoff) >= Self.timeout { cutoff = end.at }
         }
         guard sample.measuredAt >= cutoff else { return nil }
-        if claudeExceededDefault, sample.capacityTokens < 1_000_000 {
-            return TaskContextLevel(used: sample.usedTokens, capacity: 1_000_000, at: sample.measuredAt)
-        }
-        return sample
+        guard claudeReading else { return sample }
+        return TaskContextLevel(used: sample.usedTokens, capacity: claudeCapacity(model: claudeModel), at: sample.measuredAt)
     }
 
     mutating func measure(_ value: TaskContextLevel?) {
         if let value, value.measuredAt >= (sample?.measuredAt ?? .distantPast) { sample = value }
     }
 
-    mutating func measureClaude(used: Int, model: String?, afterCompaction: Bool = false, preTokens: Int? = nil, at date: Date) {
-        // A boundary has no model. Use the last main-thread measurement's capacity
-        // even if unrelated transcript metadata (for example a sidechain) arrived later.
-        let inferred = (afterCompaction && !extendedSetting ? sample?.capacityTokens : nil)
-            ?? TaskContextLevel.claudeCapacity(model: model, extended: extendedSetting)
-        if max(used, preTokens ?? 0) > inferred { claudeExceededDefault = true }
-        let capacity = claudeExceededDefault ? 1_000_000 : inferred
-        measure(TaskContextLevel(used: used, capacity: capacity, at: date))
+    private func claudeLimit(model: String?) -> Int {
+        if claudeExceededDefault { return 1_000_000 }
+        if compactWindow.no1M { return 200_000 }
+        return TaskContextLevel.claudeCapacity(model: model, extended: extendedSetting)
+    }
+
+    private func expectedWindow(model: String?, limit: Int) -> Int? {
+        if let learnedWindow, learnedModel == model.map(ClaudeCompactWindow.key), !compactWindow.off {
+            return min(limit, learnedWindow)
+        }
+        return compactWindow.window(model: model, limit: limit)
+    }
+
+    /// The ring's full mark: where Claude auto-compacts, or the model's window
+    /// when auto-compaction is off or the conversation has already grown past it.
+    func claudeCapacity(model: String?) -> Int {
+        let limit = claudeLimit(model: model)
+        guard !pastWindow, let window = expectedWindow(model: model, limit: limit) else { return limit }
+        return window
+    }
+
+    mutating func measureClaude(used: Int, model: String?, afterCompaction: Bool = false, preTokens: Int? = nil,
+                                autoCompact: Bool = false, at date: Date) {
+        // A boundary has no model. Keep the last main-thread reading's model even
+        // if unrelated transcript metadata (for example a sidechain) arrived later.
+        let current = date >= (sample?.measuredAt ?? .distantPast)
+        if current, let model, !afterCompaction || claudeModel == nil { claudeModel = model }
+        let model = afterCompaction ? claudeModel ?? model : model
+        let peak = max(used, preTokens ?? 0)
+        if peak > claudeLimit(model: model) { claudeExceededDefault = true }
+        let limit = claudeLimit(model: model)
+        // Claude compacts automatically about 33K tokens before the window. A live
+        // auto-compaction far from that point shows the window Claude really uses.
+        if afterCompaction, autoCompact, current, let preTokens, let model, !compactWindow.lowered,
+           let expected = expectedWindow(model: model, limit: limit) {
+            if preTokens > expected || preTokens < expected - 48_000 {
+                learnedWindow = min(limit, max(100_000, (preTokens + 58_000) / 50_000 * 50_000))
+                learnedModel = ClaudeCompactWindow.key(model); learnedAt = date
+            }
+            pastWindow = false
+        } else if let expected = expectedWindow(model: model, limit: limit), peak > expected {
+            pastWindow = true
+        }
+        claudeReading = true
+        measure(TaskContextLevel(used: used, capacity: claudeCapacity(model: model), at: date))
     }
 
     mutating func merge(_ other: Self) {
-        if let sample = other.sample, sample.measuredAt > (self.sample?.measuredAt ?? .distantPast) { measure(sample) }
+        if let sample = other.sample, sample.measuredAt > (self.sample?.measuredAt ?? .distantPast) {
+            measure(sample)
+            claudeReading = claudeReading || other.claudeReading
+            claudeModel = other.claudeModel ?? claudeModel
+        }
         if let next = other.start, next.at > (start?.at ?? .distantPast) { start = next }
         if let next = other.postHook, next.at > (postHook?.at ?? .distantPast) { postHook = next }
         if let next = other.boundary, next > (boundary ?? .distantPast) { boundary = next }
         claudeExceededDefault = claudeExceededDefault || other.claudeExceededDefault
+        pastWindow = pastWindow || other.pastWindow
         if let at = other.settingAt, at > (settingAt ?? .distantPast) {
             extendedSetting = other.extendedSetting; settingAt = at
+        }
+        if let at = other.windowAt, at > (windowAt ?? .distantPast) { compactWindow = other.compactWindow; windowAt = at }
+        if let at = other.learnedAt, at > (learnedAt ?? .distantPast) {
+            learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = at
         }
     }
 }

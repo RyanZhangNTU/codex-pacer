@@ -29,6 +29,8 @@
          content glob must not also export nonexistent loose output files. -->
     <EmbeddedResource Include="Assets/Localization/*.json"/>
     <EmbeddedResource Include="Assets/Web/*.json"/>
+    <EmbeddedResource Include="../../native/Sources/PacerCore/Resources/deepseek-account-credential.js"
+                      LogicalName="CodexPacer.Windows.Assets.Web.deepseek-account-credential.js"/>
     <Content Include="Assets/Fonts/LICENSE.txt" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="Assets/Pacer.ico" CopyToOutputDirectory="PreserveNewest"/>
     <Content Include="../ThirdParty/WindowsAppSDK/*.txt" Link="Licenses/WindowsAppSDK/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest"/>

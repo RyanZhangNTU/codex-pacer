@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -32,6 +33,9 @@ internal sealed partial class SettingsWindow
     /// One row: a title with an optional ⓘ, an optional line under it, then the
     /// row's own control at its end. The ⓘ opens the explanation under the row.
     private Grid InfoRow(string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
+        => InfoRow(ui, title, trailing, info, detail, id, minHeight);
+
+    internal static Grid InfoRow(UiText ui, string title, UIElement? trailing, string? info = null, TextBlock? detail = null, string? id = null, double minHeight = 44)
     {
         var row = new Grid { Margin = new Thickness(14, 0, 14, 0) };
         row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -49,13 +53,37 @@ internal sealed partial class SettingsWindow
         if (info != null)
         {
             var box = InfoBox(info); Grid.SetRow(box, 1); Grid.SetColumnSpan(box, 2); row.Children.Add(box);
-            heading.Children.Add(InfoButton(title, box, id));
+            heading.Children.Add(InfoButton(ui, title, box, id));
             if (trailing != null) AutomationProperties.SetHelpText(trailing, info);
         }
         return row;
     }
 
-    private Border InfoBox(string text)
+    private Border SegmentChoices(string id, string titleKey, Dictionary<string, RadioButton> group,
+        (string Value, string Key)[] options, Func<string, Task> edit, bool literal = false, bool count = false)
+        => SegmentChoices(ui, editors, () => !synchronizing && !busy, id, titleKey, group, options, edit, literal, count);
+
+    internal static Border SegmentChoices(UiText ui, List<FrameworkElement> editors, Func<bool> canEdit, string id, string titleKey,
+        Dictionary<string, RadioButton> group, (string Value, string Key)[] options, Func<string, Task> edit, bool literal = false, bool count = false)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var (value, key) in options)
+        {
+            string text = count ? ui.Text("main.panel.spend_count").Replace("%ld", key, StringComparison.Ordinal) : literal ? key : ui.Text(key);
+            var choice = new RadioButton { GroupName = id, Content = text };
+            choice.SetResourceReference(StyleProperty, "SettingsSegmentChoice");
+            Identify(choice, id + "." + value, text); editors.Add(choice); group[value] = choice; row.Children.Add(choice);
+            choice.Checked += async (_, _) =>
+            {
+                if (!canEdit() || !choice.IsVisible || !choice.IsEnabled) return;
+                await edit(value);
+            };
+        }
+        var track = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center };
+        track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, id, ui.Text(titleKey)); return track;
+    }
+
+    private static Border InfoBox(string text)
     {
         var body = Label(text, 12); body.TextWrapping = TextWrapping.Wrap; body.LineHeight = 17;
         body.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
@@ -65,15 +93,17 @@ internal sealed partial class SettingsWindow
     }
 
     /// The ⓘ beside a title; it shows or hides the explanation under the row.
-    private Button InfoButton(string title, UIElement box, string? id)
+    private Button InfoButton(string title, UIElement box, string? id) => InfoButton(ui, title, box, id);
+    private static Button InfoButton(UiText ui, string title, UIElement box, string? id)
     {
         var glyph = new IconGlyph { Symbol = "info.circle", Width = 14, Height = 14 };
         glyph.SetResourceReference(IconGlyph.InkProperty, "SettingsSecondary");
-        var button = new Button { Style = (Style)FindResource("SettingsSidebarButton"), Width = 22, Height = 22, Padding = new Thickness(0), Margin = new Thickness(3, -2, 0, -2), Content = glyph, VerticalAlignment = VerticalAlignment.Center };
+        var button = new Button { Width = 22, Height = 22, Padding = new Thickness(0), Margin = new Thickness(3, -2, 0, -2), Content = glyph, VerticalAlignment = VerticalAlignment.Center };
+        button.SetResourceReference(StyleProperty, "SettingsSidebarButton");
         string name = ui.Text("main.info").Replace("%@", title, StringComparison.Ordinal);
         Identify(button, (id ?? "settings.row") + ".info", name);
         AutomationProperties.SetItemStatus(button, ui.Text("main.info_hidden"));
-        button.Click += (_, _) => SetInfoShown(button, box, box.Visibility != Visibility.Visible);
+        button.Click += (_, _) => SetInfoShown(ui, button, box, box.Visibility != Visibility.Visible);
         return button;
     }
 
@@ -258,35 +288,33 @@ internal sealed partial class SettingsWindow
         }
         else
         {
-            var parts = new System.Collections.Generic.List<string>();
-            foreach (var (reading, key) in new[] { (dashboard?.FiveHour, "main.quota.left_5h"), (dashboard?.Weekly, "main.quota.left_7d") })
-                if (reading?.RemainingPercent != null)
-                    parts.Add(ui.Text(key).Replace("%@", reading.ValueText, StringComparison.Ordinal).Replace("%%", "%", StringComparison.Ordinal));
-            row.Summary.Text = parts.Count > 0 ? string.Join(" · ", parts) : dashboard?.FiveHour.FreshnessText is { Length: > 0 } fresh ? fresh : ui.Text("provider.state.searching");
+            row.Summary.Text = dashboard?.UsageSummary is { Length: > 0 } summary ? summary : LegacyQuotaSummary(dashboard);
             row.Summary.ToolTip = null; row.Summary.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
             row.Trend.Visibility = Visibility.Visible; row.Retry.Visibility = Visibility.Collapsed;
         }
         AutomationProperties.SetName(row.Summary, row.Summary.Text);
     }
 
+    // Older protocol 1 engines send the readings without a Settings summary.
+    private string LegacyQuotaSummary(DashboardProvider? dashboard)
+    {
+        var parts = new List<string>();
+        foreach (var (reading, key) in new[] { (dashboard?.FiveHour, "main.quota.left_5h"), (dashboard?.Weekly, "main.quota.left_7d") })
+            if (reading?.RemainingPercent != null)
+                parts.Add(ui.Text(key).Replace("%@", reading.ValueText, StringComparison.Ordinal).Replace("%%", "%", StringComparison.Ordinal));
+        return parts.Count > 0 ? string.Join(" · ", parts) : dashboard?.FiveHour.FreshnessText is { Length: > 0 } fresh ? fresh : ui.Text("provider.state.searching");
+    }
+
     /// Replaces the plain page title with a page's own header.
     private void SetPaneHeader(UIElement content)
     {
+        if (headerColumn.Children.Count == 1 && headerColumn.Children[0] == content) return;
         headerColumn.Children.Clear();
-        // The default title may have been lent to a header with a trailing control.
-        if (content is FrameworkElement { Parent: Panel lender }) lender.Children.Remove(content);
         headerColumn.Children.Add(content);
     }
-    /// The default title and subtitle with a control at the header's end, as the Mac's PageHeader trailing.
-    private void SetPaneHeader(FrameworkElement trailing, bool keepTitle)
-    {
-        var header = new Grid(); header.ColumnDefinitions.Add(new ColumnDefinition()); header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        headerColumn.Children.Clear(); header.Children.Add(defaultHeader);
-        trailing.VerticalAlignment = VerticalAlignment.Center; trailing.Margin = new Thickness(12, 0, 0, 0); Grid.SetColumn(trailing, 1); header.Children.Add(trailing);
-        headerColumn.Children.Add(header);
-    }
     /// Shows or hides an info button's explanation and paints the button to match.
-    private void SetInfoShown(Button button, UIElement box, bool show)
+    private void SetInfoShown(Button button, UIElement box, bool show) => SetInfoShown(ui, button, box, show);
+    private static void SetInfoShown(UiText ui, Button button, UIElement box, bool show)
     {
         box.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (button.Content is IconGlyph glyph) glyph.SetResourceReference(IconGlyph.InkProperty, show ? "SettingsPrimary" : "SettingsSecondary");

@@ -4,9 +4,16 @@ import PacerCore
 import CWindowsSupport
 #endif
 
+enum EngineDemoAlert: String, Sendable { case completed, interrupted, approval, many }
+
 public enum PacerEngine {
-    public static func run() async {
-        if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read) { return }
+    public static func run(codexHookPlatform: (URL) -> any CodexHookPlatform) async {
+        if CommandLine.arguments.dropFirst().first == TaskProgressReporter.localHarnessArgument {
+            await EngineInput().runBlockingCommand {
+                TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read)
+            }
+            return
+        }
         #if os(Windows)
         // First, so a failure anywhere below leaves a report.
         WindowsCrashReport.install()
@@ -16,17 +23,19 @@ public enum PacerEngine {
         WindowsResources.configure()
         #if os(Windows)
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--ssh-terminal" {
-            WindowsSSHTerminal.run(CommandLine.arguments[2]); return
+            await EngineInput().runBlockingCommand { WindowsSSHTerminal.run(CommandLine.arguments[2]) }; return
         }
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--wsl-terminal" {
-            WindowsWSLResume.run(CommandLine.arguments[2]); return
+            await EngineInput().runBlockingCommand { WindowsWSLResume.run(CommandLine.arguments[2]) }; return
         }
         #endif
         if CommandLine.arguments.contains("--diagnose-installation") {
-            let found = ProviderInstallationDetection.detect()
-            if let data = try? JSONSerialization.data(withJSONObject: ["codex": found.codexInstalled,
-                "claude": found.claudeInstalled, "deepseek": found.deepseekInstalled], options: .sortedKeys) {
-                try? FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+            await EngineInput().runBlockingCommand {
+                let found = ProviderInstallationDetection.detect()
+                if let data = try? JSONSerialization.data(withJSONObject: ["codex": found.codexInstalled,
+                    "claude": found.claudeInstalled, "deepseek": found.deepseekInstalled], options: .sortedKeys) {
+                    try? FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+                }
             }
             return
         }
@@ -41,10 +50,19 @@ public enum PacerEngine {
         let demoAntigravity = CommandLine.arguments.contains("--demo-antigravity")
         let demoAntigravityGuide = CommandLine.arguments.contains("--demo-antigravity-guide")
         let demo = demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
+        let demoAlert = CommandLine.arguments.firstIndex(of: "--demo-alert").flatMap { index in
+            CommandLine.arguments.dropFirst(index + 1).first.flatMap(EngineDemoAlert.init(rawValue:))
+        }
         let readOnly = CommandLine.arguments.contains("--read-only-diagnostics")
         let quotaDiagnostics = readOnly && CommandLine.arguments.contains("--quota-diagnostics")
         defer { if quotaDiagnostics { QuotaReadDiagnostics.shared.report() } }
         let reference = demo && CommandLine.arguments.contains("--reference-fixture")
+        #if os(Windows)
+        if CommandLine.arguments.contains("--kernel-time-fixture") {
+            guard reference else { return }
+            WindowsKernelTimeFixture.start()
+        }
+        #endif
         let claudeReference = CommandLine.arguments.contains("--claude-web-fixture")
         guard !claudeReference || reference else { return }
         if reference { NSTimeZone.default = TimeZone(secondsFromGMT: 0)! }
@@ -86,15 +104,22 @@ public enum PacerEngine {
             sshServices: ssh, claudeRemoteServices: .live(ssh: ssh, wsl: wsl),
             codexRemoteProgressServices: demo || readOnly ? nil : .codexProgress(ssh: ssh, wsl: wsl),
             allowsLiveClaudeWeb: !demo && !readOnly, claudeWebReference: claudeReference, claudeHookServices: hookServices,
-            codexHookServices: demo || readOnly ? nil : .live(runtimeRoot: progressRoot),
+            codexHookServices: demo || readOnly ? nil : .live(platform: codexHookPlatform(progressRoot)),
             managesCodexProgress: !demo && !readOnly, managesDeepSeekProgress: !demo && !readOnly, managesLocalHarnessProgress: !demo && !readOnly,
             codexProgressPaths: .init(root: progressRoot), allowsStorageRecovery: !readOnly,
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings,
-            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
+            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
+        await serve(runtime, input: EngineInput())
+        WindowsOwnedProcesses.terminateForEngineExit()
+    }
+
+    static func serve(_ runtime: EngineRuntime, input: EngineInput) async {
+        #if os(Windows)
+        guard input.pipe.hasThread, runtime.pipe.hasThread else { return }
+        #endif
         await runtime.hello()
-        let input = EngineInput()
         var framer = EngineFramer()
         do {
             while let bytes = try await input.next() {
@@ -104,12 +129,10 @@ public enum PacerEngine {
                             _ = await runtime.receive(frame)
                             await runtime.stop()
                         }])
-                        WindowsOwnedProcesses.terminateForEngineExit()
                         return
                     }
                     if !(await runtime.enqueue(frame)) {
                         await ShutdownDeadline().perform([{ await runtime.stop() }])
-                        WindowsOwnedProcesses.terminateForEngineExit()
                         return
                     }
                 }
@@ -117,12 +140,29 @@ public enum PacerEngine {
             if let final = try framer.finish() { _ = await runtime.receive(final) }
         } catch { await runtime.failure(id: nil, code: "invalidFrame") }
         await ShutdownDeadline().perform([{ await runtime.stop() }])
-        WindowsOwnedProcesses.terminateForEngineExit()
     }
 }
 
-private final class EngineInput: @unchecked Sendable {
+actor EngineInput {
+    private let readBytes: @Sendable () throws -> Data?
+    #if os(Windows)
+    fileprivate nonisolated let pipe: WindowsPipeExecutor
+    nonisolated var unownedExecutor: UnownedSerialExecutor { pipe.asUnownedSerialExecutor() }
+    init(pipe: WindowsPipeExecutor = WindowsPipeExecutor(name: "Pacer stdin"),
+         read: @escaping @Sendable () throws -> Data? = { try EngineInput.read() }) {
+        self.pipe = pipe
+        self.readBytes = read
+    }
+    #else
     private let queue = DispatchQueue(label: "com.codexpacer.windows.host-input", qos: .utility)
+    init(read: @escaping @Sendable () throws -> Data? = { try EngineInput.read() }) {
+        self.readBytes = read
+    }
+    #endif
+    /// Standalone reporter and console modes own their pipes or child until EOF or exit.
+    func runBlockingCommand(_ body: @Sendable () -> Void) {
+        body()
+    }
     static func read() throws -> Data? {
         #if os(Windows)
         var buffer = [UInt8](repeating: 0, count: 4096)
@@ -135,17 +175,30 @@ private final class EngineInput: @unchecked Sendable {
         #endif
     }
     func next() async throws -> Data? {
-        try await withCheckedThrowingContinuation { continuation in
+        #if os(Windows)
+        // Only the protocol loop requests a read. A shutdown frame returns
+        // before another ReadFile starts, even when the host keeps stdin open.
+        guard pipe.hasThread else { throw CocoaError(.fileReadUnknown) }
+        return try readBytes()
+        #else
+        return try await withCheckedThrowingContinuation { [readBytes] continuation in
             queue.async {
                 do {
-                    continuation.resume(returning: try Self.read())
+                    continuation.resume(returning: try readBytes())
                 } catch { continuation.resume(throwing: error) }
             }
         }
+        #endif
     }
 }
 
 actor EngineRuntime {
+    #if os(Windows)
+    // Replies are synchronous and ordered. A full host pipe must never tie
+    // up the cooperative pool, and buffering replies here would defeat backpressure.
+    fileprivate nonisolated let pipe = WindowsPipeExecutor(name: "Pacer protocol")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { pipe.asUnownedSerialExecutor() }
+    #endif
     private let demo: Bool
     private let now: @Sendable () -> Date
     private var stage = DemoTaskStage.thinking
@@ -160,27 +213,14 @@ actor EngineRuntime {
     private var claudeHookHome: URL?, claudeHookRequest: UUID?
     private var claudeHooksEnabled = false
     private let codexHookServices: EngineCodexHookServices?
-    /// Not keyed to the Codex source: replacing the source (as initialization
-    /// does) must not cancel the setup it started. A new home sets up again.
-    private static let codexHookKey = ApplicationWorkRegistry.Key(.setup, identifier: "codex-hooks")
-    private var codexHookTask: Task<Void, Never>? {
-        get { ownedWork.task(Self.codexHookKey) }
-        set { setOwnedTask(newValue, key: Self.codexHookKey) }
-    }
-    private var codexHookHome: URL?, codexHookExecutable: String?, codexHookRequest: UUID?
-    private var codexHooksEnabled = false
-    /// The last setup pass; nil while one runs or Codex is not managed.
-    private var codexHookResult: CodexHookSetupResult?
-    /// Codex Desktop is there to open its settings, where the user allows the hooks.
+    private let codexHookCoordinator: CodexHookCoordinator?
+    private static let codexHookKey = ApplicationWorkRegistry.Key(.setup, provider: .codex, identifier: "codex-hooks")
+    private var pendingHookCheck: CodexHookTrigger?
+    private static let codexTrustKey = ApplicationWorkRegistry.Key(.setup, provider: .codex, identifier: "codex-hooks-trust")
+    private var codexHookTarget: CodexHookTarget?
+    private(set) var codexHookUpdate: CodexHookUpdate?
     private var codexHooksOpenSettings = false
-    /// Whether the last setup found the Codex CLI; nil until it looked.
     private var codexExecutableFound: Bool?
-    private var codexTrustWatch: CodexHookTrustWatch?
-    /// The hooks last waited for the user; when Pacer then saw them allowed, earlier turns ran without them.
-    private var codexHooksAwaitingApproval = false, codexHooksTrustedAt: Date?
-    /// The newest hook row and the newest rollout change, read at most once a minute.
-    private var codexHookActivity: (hook: Date?, turn: Date?, checked: Date?) = (nil, nil, nil)
-    private var codexHookActivityRequest: UUID?
     private var expanded = false
     private var projectionReady = false
     private var lifecycle = ApplicationLifecycleCoordinator()
@@ -189,6 +229,8 @@ actor EngineRuntime {
     private var lastRemoteDiscovery = Date.distantPast, lastClaudeDiscovery = Date.distantPast
     private var sequence: UInt64 = 0
     private var snapshotEmission = EngineSnapshotEmission()
+    private var alertLeads: [String: EngineAlertBatch.Lead] = [:]
+    private var activeAlert: EngineAlertBatch.Lead?
     private var hideProjects = false
     private var showEmbeddedCodexSessions = true
     /// Dot (Durable) tasks are opt-in: off, no catalog poll starts and the
@@ -244,7 +286,12 @@ actor EngineRuntime {
     /// Pacer's Codex progress tool on SSH and WSL hosts, with Claude's schedule.
     private let codexRemoteProgressServices: EngineClaudeRemoteServices?
     private lazy var codexRemoteProgress = codexRemoteProgressServices.map { WindowsClaudeRemoteCoordinator(services: $0, now: now, maximumTargets: 16) }
-    private var codexRemoteProgressInput: String?
+    private struct RemoteProgressInput: Equatable {
+        let enabled: Bool, ring: Bool, version: UInt64
+        let targets: [RemoteActivityTarget]
+        let connected, disabled: Set<String>
+    }
+    private var codexRemoteProgressInput: RemoteProgressInput?
     private var codexRemoteTargets: [RemoteActivityTarget] = [], claudeRemoteTargets: [RemoteActivityTarget] = []
     private var claudeRemoteStatuses: [String: RuntimeStreamStatus] = [:]
     private var localStreamStatuses: [AgentProvider: RuntimeStreamStatus] = [:]
@@ -257,7 +304,8 @@ actor EngineRuntime {
     /// Codex for Claude; off until the desktop turns it on.
     private var codexDelegationSettings = EngineCodexDelegationSettings()
     private var codexDelegationHome: URL?
-    private var codexDelegationLedger: (at: Date, links: [String: CodexDelegationLink])?
+    private var claudePublicationRevision: UInt64 = 0
+    private var codexDelegationLedger = ClaudeCodexDelegation.Ledger()
     private var codexDelegationRuns: [ClaudeCodexDelegation.Run] = []
     /// The quota left last written for the runner's quota floor.
     private var codexDelegationQuotaWritten: (left: Double?, at: Date?)?
@@ -291,6 +339,8 @@ actor EngineRuntime {
     private var deepseekProgressSetup: DeepSeekProgressSetupStatus?
     private let managesCodexProgress: Bool
     private let codexProgressPaths: WindowsCodexProgressPaths
+    typealias PrepareProgressReporter = @Sendable (_ home: URL, _ paths: WindowsCodexProgressPaths, _ stablePath: Bool) async -> CodexProgressCommand?
+    private let prepareReporter: PrepareProgressReporter
     private var codexProgressQueue = ProgressSetupQueue<CodexProgressSetup.Target>()
     private var codexProgressSetup: CodexProgressSetupStatus?
     private var lastFailedSetupRetry = Date.distantPast
@@ -516,10 +566,6 @@ actor EngineRuntime {
     /// When a running local Codex turn's evidence runs out and it needs one more
     /// read although nothing grew (`LocalActivityReader.nextRunningExpiry`).
     private var codexRunningExpiry: Date?
-    /// The Codex packages the last hook setup saw, and when a Codex too old for
-    /// hooks was last checked for an update: a new package version sets up again.
-    private var codexHookPackages: [String] = []
-    private var codexUpdateCheckedAt: Date?
     // Give a burst of writes time to land before reading lifecycle evidence.
     private static let codexFileEventCoalescing: TimeInterval = 0.1
     private lazy var logWatcher = ActivityLogWatcher { [weak self] discover in
@@ -530,6 +576,9 @@ actor EngineRuntime {
     private let allowsStorageRecovery: Bool
     /// The demo's Codex task works with three subagents, as the Mac's `--demo-subagents`.
     private let demoSubagents: Bool
+    private let demoAlert: EngineDemoAlert?
+    private var demoAlertTimer: Task<Void, Never>?
+    private var demoAlertSample: HarnessActivity?
     private let demoAntigravity: Bool
     private let demoAntigravityGuide: Bool
 
@@ -559,6 +608,7 @@ actor EngineRuntime {
          managesDeepSeekProgress: Bool = false,
          managesLocalHarnessProgress: Bool = false,
          codexProgressPaths: WindowsCodexProgressPaths = .init(root: WindowsCodexProgressPaths.defaultRoot),
+         prepareReporter: @escaping PrepareProgressReporter = EngineRuntime.prepareProgressReporter,
          allowsStorageRecovery: Bool = true,
          sourceSettings: CodexSourceSettingsServices = .live,
          localHarnessDefinitions: [LocalHarnessDefinition] = HarnessRegistry.localHarnesses,
@@ -568,10 +618,11 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
-         demoSubagents: Bool = false, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
+         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
+        self.demoAlert = demo ? demoAlert : nil
         self.demoAntigravity = demo && (demoAntigravity || demoAntigravityGuide)
         self.demoAntigravityGuide = demo && demoAntigravityGuide
         self.sourceSettings = sourceSettings
@@ -588,8 +639,10 @@ actor EngineRuntime {
         self.activityHostServices = activityHostServices
         self.claudeWebReference = claudeWebReference && demo
         self.claudeHookServices = claudeHookServices
-        self.codexHookServices = codexHookServices
+        self.codexHookServices = demo ? nil : codexHookServices
+        self.codexHookCoordinator = demo ? nil : codexHookServices.map { $0.makeCoordinator($0.platform) }
         self.managesCodexProgress = managesCodexProgress; self.codexProgressPaths = codexProgressPaths
+        self.prepareReporter = prepareReporter
         self.managesDeepSeekProgress = managesDeepSeekProgress
         self.managesLocalHarnessProgress = managesLocalHarnessProgress
         self.detectInstallation = installationDetection
@@ -631,15 +684,19 @@ actor EngineRuntime {
         ownedWork.attach(task, to: owner)
     }
 
-    /// A slow host resolver must not hold the input loop ahead of sleep,
-    /// source replacement or shutdown. The actor and registry still serialize
-    /// ownership; only the platform lookup can remain suspended.
+    /// Host lookups and SSH Stop can wait on another machine. Keep the input
+    /// loop available for source replacement, sleep and shutdown.
     func enqueue(_ data: Data) async -> Bool {
-        guard let command = try? EngineCommand.decode(data), ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
-        let key = ApplicationWorkRegistry.Key(.navigation, identifier: command.id)
+        guard let command = try? EngineCommand.decode(data) else { return await receive(data) }
+        let stopBinding: CodexDelegationLink?
+        if command.method == "stopDelegation", let id = command.params?.activityID {
+            stopBinding = activityState.codexDelegation(forActivityID: id)
+        } else { stopBinding = nil }
+        guard stopBinding?.sshTarget != nil || ["prepareActivityOpen", "activateActivityHost"].contains(command.method) else { return await receive(data) }
+        let key = ApplicationWorkRegistry.Key(.navigation, provider: stopBinding == nil ? nil : .claude, identifier: command.id)
         let owner = ownedWork.begin(key, version: generation)
         let task = Task { [weak self] in
-            _ = await self?.receive(data)
+            _ = await self?.receive(data, stopBinding: stopBinding)
             await self?.finishOwnedWork(owner)
         }
         ownedWork.attach(task, to: owner)
@@ -647,7 +704,7 @@ actor EngineRuntime {
     }
     private func finishOwnedWork(_ owner: ApplicationWorkRegistry.Ticket) { ownedWork.finish(owner) }
 
-    func receive(_ data: Data) async -> Bool {
+    func receive(_ data: Data, stopBinding: CodexDelegationLink? = nil) async -> Bool {
         let command: EngineCommand
         do { command = try EngineCommand.decode(data) }
         catch { failure(id: EngineCommand.correlationID(data), code: "invalidCommand"); return true }
@@ -967,11 +1024,13 @@ actor EngineRuntime {
             publish(notices: [])
         case "updateCodexHooks":
             guard active, !demo, codexHookUpdateAvailable else { failure(id: command.id, code: "codexHooksUnavailable"); return true }
-            scheduleCodexHooks(force: true, update: true)
+            scheduleCodexHooks(.update)
             publish(notices: [])
+        case "codexHookSettingsOpened":
+            if active, enabled.contains(.codex) { scheduleCodexHooks(.settingsOpened) }
         case "retryCodexHooks":
-            guard codexHookServices != nil, enabled.contains(.codex) else { failure(id: command.id, code: "codexHooksUnavailable"); return true }
-            scheduleCodexHooks(force: true)
+            guard active, codexHookServices != nil, enabled.contains(.codex) else { failure(id: command.id, code: "codexHooksUnavailable"); return true }
+            scheduleCodexHooks(.retry)
             publish(notices: [])
         case "retryCodexProgressSetup":
             guard managesCodexProgress, codexProgressRing, enabled.contains(.codex) else { failure(id: command.id, code: "codexProgressSetupUnavailable"); return true }
@@ -992,6 +1051,7 @@ actor EngineRuntime {
             catch { clientSupportsHarnessModules = previous; failure(id: command.id, code: "invalidConfiguration"); return true }
             if command.method == "initialize" { snapshotEmission = .init() }
             initialized = true
+            if codexHookTarget == nil { scheduleCodexHooks(.startup) }
             await bindQuotaMonitor()
             if lifecycle.phase == .cold {
                 let start = lifecycle.start()
@@ -1000,6 +1060,7 @@ actor EngineRuntime {
                 await refresh(discover: true)
             } else { await performLifecycle(plan) }
             startMaintenance()
+            if command.method == "initialize" { scheduleDemoAlert() }
             // The host must see the new account context before its browser
             // can answer a quota request for an organization selected here.
             await quotaMonitor?.refreshIfDue(expanded: expanded)
@@ -1040,6 +1101,7 @@ actor EngineRuntime {
             scheduleConnectionRetry()
         case "reconnectSSH":
             // A network change or the user's return; ignored while asleep or off.
+            if command.params?.networkChanged != false { await sshServices?.discovery.invalidateRoutes() }
             scheduleSSHReconnect()
         case "readConnectionQuota":
             guard let source = command.params?.sourceID, let name = command.params?.provider,
@@ -1112,6 +1174,12 @@ actor EngineRuntime {
                 guard !state.refreshing else { failure(id: command.id, code: "requestInProgress"); return true }
                 _ = await monitor.refreshIfDue(active: true, force: true)
             }
+        case "setAlertTask":
+            if let id = command.params?.id {
+                if let lead = alertLeads.removeValue(forKey: id) { activeAlert = lead }
+                else if activeAlert?.taskId != id { activeAlert = nil }
+            } else { activeAlert = nil }
+            publish(notices: [], force: true)
         case "setExpanded":
             guard let value = command.params?.expanded else { failure(id: command.id, code: "invalidCommand"); return true }
             expanded = value
@@ -1147,8 +1215,7 @@ actor EngineRuntime {
         case "stopDelegation":
             // The runner stops Codex and tells Claude the user stopped it in Pacer. A review run's row is
             // its review sub-thread, which the ledger names only once the run ends.
-            guard let id = command.params?.activityID, let link = activityState.codexDelegation(forActivityID: id), link.status == .running,
-                  ClaudeCodexDelegation.requestStop(directory: link.directory) else {
+            guard let id = command.params?.activityID, await stopDelegation(activityID: id, bound: stopBinding, context: command.params?.context) else {
                 failure(id: command.id, code: "notRunning"); return true
             }
         case "demoStage":
@@ -1315,7 +1382,11 @@ actor EngineRuntime {
             for provider in enabled.subtracting(selectedProviders) { inbox.remove(provider: provider) }
             enabled = selectedProviders
         }
-        if let hidden = parameters.hideProjects { hideProjects = hidden }
+        if let hidden = parameters.hideProjects, hidden != hideProjects {
+            hideProjects = hidden
+            alertLeads.removeAll()
+            activeAlert = nil
+        }
         if let shown = parameters.showEmbeddedCodexSessions { showEmbeddedCodexSessions = shown }
         var durableChanged = false
         if let value = parameters.monitorDurable, value != monitorDurable {
@@ -1364,7 +1435,6 @@ actor EngineRuntime {
         applyCodexDelegationSwitch()
         // The Dot switch installs or removes the Durable progress plugin.
         scheduleCodexProgressSetup(force: durableChanged)
-        scheduleCodexHooks()
         scheduleDeepSeekProgressSetup()
         for definition in localHarnesses.definitions { scheduleLocalHarnessProgress(definition) }
         boundWSLCompletionProfiles = wslCompletionProfiles
@@ -1372,6 +1442,7 @@ actor EngineRuntime {
         bindWSLCompletionSources(.claude)
         inbox.bindSourceHomes(provider: .deepseek, localHome: deepseekHome)
         let plan = lifecycle.settings(lifecycleConfiguration)
+        if initialized { scheduleCodexHooks(.targetChanged) }
         if sshMonitoring != previousMonitoring, active, !demo {
             let retrying = Set(previousMonitoring.offIDs).subtracting(sshMonitoring.offIDs)
             await desktopMonitor?.retryInactiveHelpers(sources: retrying)
@@ -1431,6 +1502,7 @@ actor EngineRuntime {
     }
 
     private func resetClaudeLocalSource() {
+        codexDelegationLedger = .init(); activityState.delegatedRollouts = []; codexDelegationRuns = []
         harnessActivities.remove(.claude)
         localStreamStatuses[.claude] = nil
     }
@@ -1483,8 +1555,8 @@ actor EngineRuntime {
         lastClaudeDiscovery = now()
         if enabled.contains(.claude) {
             await claudeActivityMonitor.start(home: claudeHome, remoteTargets: monitoredRemoteTargets(.claude),
-                refreshPolicy: expanded ? .expanded : .collapsed, retryingRemoteSources: retryingWSL) { [weak self] rows, statuses, attention, performance in
-                await self?.receiveClaudeLocal(rows, statuses: statuses, attention: attention, performance: performance, context: context)
+                refreshPolicy: expanded ? .expanded : .collapsed, retryingRemoteSources: retryingWSL) { [weak self] rows, statuses, attention, performance, delegation, revision in
+                await self?.receiveClaudeLocal(rows, statuses: statuses, attention: attention, performance: performance, delegation: delegation, revision: revision, context: context)
             }
         } else { await activityAdapters[.claude]?.stop(ShutdownDeadline(), .reset, nil); resetClaudeLocalSource() }
         await bindClaudeRemoteSetup()
@@ -1747,7 +1819,7 @@ actor EngineRuntime {
         switch provider {
         case .codex:
             guard codexHookServices != nil else { return .init(.checking) }
-            return .codex(executableFound: codexExecutableFound, hooks: codexHookStatus ?? (codexExecutableFound == true ? .notInstalled : nil),
+            return .codex(executableFound: codexExecutableFound, hooks: codexHookStatus,
                           sessions: sessions, opensCodex: codexHooksOpenSettings)
         case .claude:
             let setup: ModuleMonitoring.Setup = switch claudeHookSetup?.state {
@@ -1797,14 +1869,14 @@ actor EngineRuntime {
         let reportAt = harnessActivities[provider]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
         guard let ticket = localProgressQueues[provider, default: .init()].request(target, force: force || inspectOnly) else { return }
         if !inspectOnly { localProgressStatuses[provider] = wanted ? .init(.settingUp) : nil }
-        let paths = codexProgressPaths
+        let paths = codexProgressPaths, prepare = prepareReporter
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 let storage: any ClaudeHookStorage = definition.installsProgressPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
                 return await LocalHarnessProgressSetup.sync(ticket, storage: storage,
                     connection: definition.progressConnection, inspectOnly: inspectOnly, reportAt: reportAt, prepare: { home in
                     // WorkBuddy trusts a command by its path, so its reporter keeps one.
-                    guard let command = await Self.prepareProgressReporter(home: home, paths: paths, stablePath: true) else { return nil }
+                    guard let command = await prepare(home, paths, true) else { return nil }
                     return paths.localHarnessCommand(command, home: home)
                 }, owns: { paths.ownsLocalHarness($0, arguments: $1, home: $2) })
             }.value
@@ -1814,7 +1886,7 @@ actor EngineRuntime {
         localProgressTasks[provider] = task
     }
 
-    private static func prepareProgressReporter(home: URL, paths: WindowsCodexProgressPaths, stablePath: Bool = false) async -> CodexProgressCommand? {
+    @Sendable private static func prepareProgressReporter(home: URL, paths: WindowsCodexProgressPaths, stablePath: Bool) async -> CodexProgressCommand? {
         guard let data = await EngineInstallerHooks.run([stablePath ? "--prepare-local-harness-progress" : "--prepare-codex-progress", paths.root.path, home.path],
                                                         runtimeRoot: paths.root),
               let command = try? JSONDecoder().decode(CodexProgressCommand.self, from: data), paths.owns(command, home: home) else { return nil }
@@ -1878,96 +1950,55 @@ actor EngineRuntime {
         codexDelegationStatusCache = nil
         publish(notices: [])
     }
-    /// Installs Pacer's Codex hooks while the Codex module is on and removes
-    /// them when it is off, as the Claude hooks are; a changed Codex home or CLI
-    /// sets up again.
-    private func scheduleCodexHooks(force: Bool = false, update: Bool = false) {
-        guard let services = codexHookServices else { return }
-        let active = enabled.contains(.codex), home = codexHome, executable = codexExecutable
-        let targetChanged = codexHookHome != home || codexHookExecutable != executable || codexHooksEnabled != active
-        let previousSetup = codexHookTask
-        guard targetChanged || (force && previousSetup == nil) else { return }
-        let previous = codexHooksEnabled && codexHookHome != home ? codexHookHome : nil
-        if codexHookHome != home { codexHooksAwaitingApproval = false; codexHooksTrustedAt = nil }
-        codexHookHome = home; codexHookExecutable = executable; codexHooksEnabled = active
-        let request = UUID(); codexHookRequest = request
-        codexHookResult = nil
-        codexHookActivity = (nil, nil, nil); codexHookActivityRequest = nil
-        #if os(Windows)
-        codexHookPackages = Self.codexPackages(); codexUpdateCheckedAt = now()
-        #endif
-        watchCodexHookTrust(false)
-        codexExecutableFound = nil
-        codexHookTask = Task { [weak self] in
-            // Let the previous writer release the plugin files before selecting from the cache.
-            await previousSetup?.value
-            guard !Task.isCancelled else { return }
-            if let previous { _ = await services.apply(previous, executable, false, false) }
-            let found = !active || services.findsExecutable(executable)
-            let result = await services.apply(home, executable, active, update)
-            let opens = active && services.opensSettings()
-            guard !Task.isCancelled else { return }
-            await self?.receiveCodexHookSetup(result, opensSettings: opens, executableFound: found, request: request)
+    private func scheduleCodexHooks(_ trigger: CodexHookTrigger) {
+        guard lifecycle.acceptsObservedWork, let services = codexHookServices, let coordinator = codexHookCoordinator else { return }
+        let target = CodexHookTarget(home: codexHome, enabled: enabled.contains(.codex), customExecutable: codexExecutable)
+        if trigger == .targetChanged, target == codexHookTarget { return }
+        if target != codexHookTarget {
+            pendingHookCheck = nil
+            ownedWork.cancel(Self.codexTrustKey)
+            codexHookUpdate = nil
+            codexExecutableFound = nil
+            codexHooksOpenSettings = false
+            codexHookTarget = target
         }
-    }
-    private func receiveCodexHookSetup(_ result: CodexHookSetupResult, opensSettings: Bool, executableFound: Bool, request: UUID) {
-        guard codexHookRequest == request else { return }
-        codexHookTask = nil; codexHookResult = result; codexHooksOpenSettings = opensSettings; codexExecutableFound = executableFound
-        let notices = updateCodexHookState()
-        if initialized { publish(notices: notices) }
-    }
-    /// Codex ran turns while the spool stayed silent: hooks stopped running.
-    /// Only the reader's hook state and rollout folder dates are read, at most
-    /// once a minute. While the hooks are reported silent, a new hook row is
-    /// checked at once, so the notice clears by itself, as on the Mac.
-    private func refreshCodexHookActivity() {
-        guard codexHooksEnabled, codexHookResult?.installed == true, let home = codexHookHome, codexHookActivityRequest == nil else { return }
-        let date = now(), due = date.timeIntervalSince(codexHookActivity.checked ?? .distantPast) >= 60
-        guard due || codexHookStatus == .notRunning else { return }
-        let request = UUID(), reader = codexReader, seen = codexHookActivity.hook
-        codexHookActivityRequest = request
-        if due { codexHookActivity.checked = date }
-        Task { [weak self] in
-            if !due, await reader.lastHookRow == seen {
-                await self?.skipCodexHookActivity(request: request)
+        if target.enabled { watchCodexHookFiles(home: target.home, services: services) }
+        // Coalesce file changes during install or update until the writer finishes.
+        if trigger == .filesChanged || trigger == .trustFileChanged || trigger == .settingsOpened,
+           ownedWork.task(Self.codexHookKey) != nil {
+            if pendingHookCheck != .filesChanged { pendingHookCheck = trigger }
+            return
+        }
+        let owner = ownedWork.begin(Self.codexHookKey, version: lifecycle.version(.codex))
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            guard let update = await coordinator.reconcile(target: target, trigger: trigger, retryDue: { [weak self] in
+                await self?.retryCodexHooksIfCurrent(target)
+            }), !Task.isCancelled else {
+                await self?.finishOwnedWork(owner)
                 return
             }
-            let evidence = await reader.hookEvidence(home: home, now: date)
-            await self?.receiveCodexHookActivity(hook: evidence.lastHookEvent, turn: evidence.lastCodexTurn, request: request)
+            let found = !target.enabled || services.findsExecutable(target.customExecutable)
+            let opens = target.enabled && services.opensSettings()
+            await self?.receiveCodexHookUpdate(update, found: found, opensSettings: opens, owner: owner)
         }
+        ownedWork.attach(task, to: owner)
     }
-    /// No hook row arrived since the silence was found; nothing to recompute.
-    private func skipCodexHookActivity(request: UUID) {
-        if codexHookActivityRequest == request { codexHookActivityRequest = nil }
-    }
-    private func receiveCodexHookActivity(hook: Date?, turn: Date?, request: UUID) {
-        guard codexHookActivityRequest == request else { return }
-        codexHookActivityRequest = nil
-        let before = codexHookStatus
-        codexHookActivity.hook = hook; codexHookActivity.turn = turn
-        let notices = updateCodexHookState()
-        if initialized, codexHookStatus != before || !notices.isEmpty { publish(notices: notices) }
-    }
-    /// After the setup result, the trust or the activity changes: notes when the
-    /// user allowed the hooks, sends the one approval notice, and follows the
-    /// trust while it waits for the user or after Codex failed to report it.
-    private func updateCodexHookState() -> [IslandNotice] {
-        var notices: [IslandNotice] = []
-        let awaitsTrust = codexHookResult?.awaitsTrust == true
-        switch codexHookStatus {
-        case .needsApproval?:
-            codexHooksAwaitingApproval = true
-            notices = codexHooksNotice()
-        case .running?, .notRunning?:
-            // Just allowed: the turns so far ran without the hooks, so their silence says nothing.
-            if codexHooksAwaitingApproval { codexHooksAwaitingApproval = false; codexHooksTrustedAt = now() }
-        case nil: break
-        case .notInstalled? where awaitsTrust: break // The trust is unknown, not changed.
-        default: codexHooksAwaitingApproval = false
+
+    private func receiveCodexHookUpdate(_ update: CodexHookUpdate, found: Bool, opensSettings: Bool,
+                                        owner: ApplicationWorkRegistry.Ticket) {
+        guard ownedWork.finish(owner), update.target == codexHookTarget,
+              codexHookUpdate.map({ $0.revision < update.revision }) ?? true else { return }
+        codexHookUpdate = update
+        codexExecutableFound = found
+        codexHooksOpenSettings = opensSettings
+        if let trigger = pendingHookCheck {
+            pendingHookCheck = nil
+            scheduleCodexHooks(trigger)
         }
-        watchCodexHookTrust(codexHooksAwaitingApproval || awaitsTrust, due: awaitsTrust)
-        return notices
+        if initialized { publish(notices: codexHooksNotice()) }
     }
+
     /// The one notice asking to allow Pacer's hooks in Codex, the first time approval is needed.
     private func codexHooksNotice() -> [IslandNotice] {
         guard case .needsApproval = codexHookStatus, let marker = codexHookServices?.noticeMarker,
@@ -1975,73 +2006,47 @@ actor EngineRuntime {
         // Unsaved, the notice would return with every setup pass, so none is sent.
         do {
             try FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data().write(to: marker)
+            try Data().write(to: marker, options: .withoutOverwriting)
         } catch { return [] }
         return [IslandNotice(id: "codex:hooks-approval", kind: .waitingForInput,
                              title: L10n.text("codex.hooks.notice_title"), detail: L10n.text("codex.hooks.notice_body"))]
     }
     /// The user has to act in Codex before local Codex tasks can show.
     private var codexHooksNeedUser: Bool {
-        switch codexHookStatus {
-        case .needsApproval, .notRunning: return true
-        default: return false
-        }
+        if case .needsApproval = codexHookStatus { return true }
+        return false
     }
-    private static let codexTrustKey = ApplicationWorkRegistry.Key(.setup, identifier: "codex-hooks-trust")
-    /// While the hooks wait for the user, a change to Codex's config is the cue
-    /// to ask Codex for their trust (`CodexHookTrustWatch`); only the trust call
-    /// runs, and the plugin stays as it is. After a failed trust read the watch
-    /// is `due` and asks at its first check.
-    private func watchCodexHookTrust(_ on: Bool, due: Bool = false) {
-        guard on, let services = codexHookServices, let home = codexHookHome, let executable = codexHookExecutable else {
-            ownedWork.cancel(Self.codexTrustKey); codexTrustWatch = nil; return
-        }
+
+    private func retryCodexHooksIfCurrent(_ target: CodexHookTarget) {
+        if codexHookTarget == target { scheduleCodexHooks(.scheduledRetry) }
+    }
+
+    private func watchCodexHookFiles(home: URL, services: EngineCodexHookServices) {
         guard ownedWork.task(Self.codexTrustKey) == nil else { return }
-        let file = CodexHookTrustWatch.trustFile(home: home)
-        codexTrustWatch = CodexHookTrustWatch(stamp: Self.modified(file), now: now(), due: due)
-        let owner = ownedWork.begin(Self.codexTrustKey, version: generation)
-        let task = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(CodexHookTrustWatch.interval))
-                guard let engine = self else { return }
-                guard !Task.isCancelled, await engine.shouldCheckCodexHookTrust(file: file, owner: owner) else { continue }
-                let trust = await services.trust(home, executable)
-                await engine.receiveCodexHookTrust(trust, home: home, owner: owner)
+        let owner = ownedWork.begin(Self.codexTrustKey, version: lifecycle.version(.codex))
+        let changes = services.fileChanges(home)
+        let task = Task.detached(priority: .utility) { [weak self] in
+            for await trigger in changes {
+                guard !Task.isCancelled else { return }
+                await self?.codexHookFilesChanged(trigger, owner: owner)
             }
         }
         ownedWork.attach(task, to: owner)
     }
-    private func shouldCheckCodexHookTrust(file: URL, owner: ApplicationWorkRegistry.Ticket) -> Bool {
-        guard ownedWork.owns(owner), codexHookTask == nil, var watch = codexTrustWatch else { return false }
-        let check = watch.shouldCheck(stamp: Self.modified(file), now: now())
-        codexTrustWatch = watch
-        return check
+
+    private func codexHookFilesChanged(_ trigger: CodexHookTrigger, owner: ApplicationWorkRegistry.Ticket) {
+        if ownedWork.owns(owner) { scheduleCodexHooks(trigger == .trustFileChanged && !codexHooksNeedUser ? .filesChanged : trigger) }
     }
-    private func receiveCodexHookTrust(_ trust: [CodexHookTrust]?, home: URL, owner: ApplicationWorkRegistry.Ticket) {
-        guard ownedWork.owns(owner), codexHookHome == home, codexHookTask == nil, let trust,
-              let result = codexHookResult, result.installed == true, trust != result.trust else { return }
-        let before = codexHookStatus
-        codexHookResult?.trust = trust
-        let notices = updateCodexHookState()
-        if initialized, codexHookStatus != before || !notices.isEmpty {
-            publish(notices: notices)
-        }
-    }
-    private static func modified(_ file: URL) -> Date? {
-        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
-    }
+
     private var codexHookUpdateAvailable: Bool {
-        guard let status = codexHookStatus else { return false }
-        return codexHookResult?.updateAvailable(status: status) == true
+        codexHookStatus == .running && codexHookUpdate?.updateAvailable == true
     }
 
     private var codexHookStatus: CodexHookStatus? {
         guard codexHookServices != nil else { return nil }
-        guard codexHooksEnabled else { return .off }
-        guard let result = codexHookResult else { return nil }
-        return CodexHookStatus.evaluate(enabled: true, supportsHooks: result.supportsHooks, installed: result.installed, hookSet: result.hookSet, trust: result.trust,
-                                        lastHookEvent: codexHookActivity.hook, lastCodexTurn: codexHookActivity.turn,
-                                        trustedAt: codexHooksTrustedAt, now: now())
+        guard enabled.contains(.codex) else { return .off }
+        guard let codexHookUpdate else { return nil }
+        return codexExecutableFound == false ? .notInstalled : codexHookUpdate.status
     }
     /// Profile files are written off the actor, like the Codex setup.
     private func scheduleDeepSeekProgressSetup(force: Bool = false) {
@@ -2069,7 +2074,7 @@ actor EngineRuntime {
     private func scheduleCodexProgressSetup(force: Bool = false) {
         guard managesCodexProgress, let ticket = codexProgressQueue.request(
             .init(home: codexHome, executable: codexExecutable, enabled: codexProgressRing && enabled.contains(.codex)), force: force) else { return }
-        let paths = codexProgressPaths, target = ticket.target, durable = monitorDurable
+        let paths = codexProgressPaths, prepare = prepareReporter, target = ticket.target, durable = monitorDurable
         // Turning reporting off, or leaving a home, takes effect at once: an
         // earlier setup may still be waiting for Codex, and Pacer may exit
         // before the registration itself is removed.
@@ -2079,10 +2084,10 @@ actor EngineRuntime {
         codexProgressQueue.track(Task { [weak self] in
             await ticket.waitForPrevious()
             if let previous = ticket.previous, previous.home != target.home {
-                _ = await Self.configureCodexReporter(home: previous.home, executable: previous.executable, enabled: false, paths: paths)
+                _ = await Self.configureCodexReporter(home: previous.home, executable: previous.executable, enabled: false, paths: paths, prepare: prepare)
             }
             let status = await Self.configureCodexReporter(home: target.home, executable: target.executable, enabled: target.enabled, paths: paths,
-                                                           durable: durable, gate: gate, request: generation)
+                                                           prepare: prepare, durable: durable, gate: gate, request: generation)
             await self?.receiveCodexProgressSetup(status, ticket: ticket)
         })
     }
@@ -2094,19 +2099,21 @@ actor EngineRuntime {
     }
 
     private static func configureCodexReporter(home: URL, executable: String, enabled: Bool, paths: WindowsCodexProgressPaths,
-                                              durable: Bool = false, gate: CodexProgressSwitchGate? = nil,
+                                              prepare: PrepareProgressReporter, durable: Bool = false, gate: CodexProgressSwitchGate? = nil,
                                               request: Int = 0) async -> CodexProgressSetupStatus? {
         guard enabled || CodexProgressSetup.wasConfigured(in: home) || WindowsDurableProgressSetup.wasConfigured(in: home) else { return nil }
         let reporter: CodexProgressCommand?
         if enabled {
-            guard let command = await prepareProgressReporter(home: home, paths: paths) else { return .failed }
+            guard let command = await prepare(home, paths, false) else { return .failed }
             reporter = command
         } else { reporter = nil }
         let status = await CodexProgressSetup.apply(home: home, reporter: reporter, storage: WindowsLocalProfileStorage(),
                                               gate: gate, request: request, owns: {
             paths.owns($0, home: home) || $0.isNative(named: "PacerEngine.exe", home: home)
         }) {
-            CodexClient.findExecutable(customPath: executable).map { CodexClient(executable: $0, home: home, timeout: 3) }
+            CodexClient.findExecutable(customPath: executable).map {
+                CodexClient(executable: $0, home: home, timeout: CodexClient.setupReplyTimeout)
+            }
         }
         if !enabled || status == .ready, durable || WindowsDurableProgressSetup.wasConfigured(in: home) {
             // The Dot plugin is best effort: a failed install leaves local
@@ -2179,11 +2186,20 @@ actor EngineRuntime {
     /// The ledger, read at most once a second: a run's rollout changes as it
     /// starts, runs and is deleted, so each change brings a reconcile anyway.
     private func codexDelegationLinks(at date: Date) -> [String: CodexDelegationLink] {
-        guard !demo, enabled.contains(.claude), enabled.contains(.codex) else { codexDelegationRuns = []; return [:] }
-        if let cached = codexDelegationLedger, abs(date.timeIntervalSince(cached.at)) < 1 { return cached.links }
-        codexDelegationRuns = ClaudeCodexDelegation.runs(home: claudeHome, runnerExited: WindowsProcessOwnership.hasExited)
-        let links = ClaudeCodexDelegation.links(codexDelegationRuns)
-        codexDelegationLedger = (date, links); return links
+        guard !demo, enabled.contains(.claude), enabled.contains(.codex) else {
+            activityState.delegatedRollouts = []; codexDelegationRuns = []; return [:]
+        }
+        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
+        return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
+    }
+    private func stopDelegation(activityID: String, bound: CodexDelegationLink?, context: String?) async -> Bool {
+        guard !Task.isCancelled, let link = activityState.codexDelegation(forActivityID: activityID), link.status == .running else { return false }
+        if let bound, bound.sshTarget != link.sshTarget || bound.reference != link.reference { return false }
+        if case let .local(directory) = link.reference { return ClaudeCodexDelegation.requestStop(directory: directory) }
+        guard active, monitorSSH, let setup = claudeRemoteSetup,
+              let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
+        return await setup.stopDelegation(target: target, reference: link.reference, context: context)
     }
     private func codexDelegationStatus(at date: Date, presentation: ActivityTaskPresentation,
                                        codexQuota: QuotaSnapshot?) -> EngineCodexDelegationStatus? {
@@ -2305,16 +2321,20 @@ actor EngineRuntime {
         return result
     }
     private func receiveClaudeLocal(_ rows: [SessionActivity], statuses: [String: RuntimeStreamStatus],
-        attention: [PendingAttentionRequest], performance: [SessionPerformanceUpdate], context: UInt64) async {
-        guard active, lifecycle.version(.claude) == context, enabled.contains(.claude) else { return }
+        attention: [PendingAttentionRequest], performance: [SessionPerformanceUpdate], delegation: [ClaudeCodexDelegation.RemoteSnapshot],
+        revision: UInt64, context: UInt64) async {
+        guard active, lifecycle.version(.claude) == context, enabled.contains(.claude), revision > claudePublicationRevision else { return }
+        claudePublicationRevision = revision
         let exclusions = await claudeActivityMonitor.excludedLocalActivityIDs()
-        guard active, lifecycle.version(.claude) == context else { return }
+        guard active, lifecycle.version(.claude) == context, revision == claudePublicationRevision else { return }
         inbox.remove(activityIDs: exclusions)
         let status = statuses["local"]
         localStreamStatuses[.claude] = status
         claudeRemoteStatuses = statuses.filter { $0.key != "local" && allowsRemoteSource($0.key, provider: .claude) }
         await bindClaudeRemoteSetup()
-        guard active, lifecycle.version(.claude) == context else { return }
+        await bindCodexRemoteProgress()
+        guard active, lifecycle.version(.claude) == context, revision == claudePublicationRevision else { return }
+        codexDelegationLedger.remote = delegation.filter { monitorSSH && claudeRemoteTargets.contains($0.target) }
         harnessActivities.replace(.claude, with: .init(
             activities: Self.measured(rows, performance).filter { allowsRemoteSource($0.sourceHostID, provider: .claude) },
             requests: attention.filter { allowsRemoteSource($0.sourceHostID, provider: .claude) },
@@ -2392,9 +2412,9 @@ actor EngineRuntime {
         if now().timeIntervalSince(lastFailedSetupRetry) >= 600 {
             lastFailedSetupRetry = now()
             for definition in localHarnesses.definitions where localProgressStatuses[definition.descriptor.id]?.setup == .failed {
-                scheduleLocalHarnessProgress(definition)
+                scheduleLocalHarnessProgress(definition, force: true)
             }
-            if codexProgressSetup == .failed { scheduleCodexProgressSetup() }
+            if codexProgressSetup == .failed { scheduleCodexProgressSetup(force: true) }
         }
         // Automatic modules notice a new or removed app within ten minutes;
         // Settings and source changes detect at once through configure.
@@ -2416,6 +2436,7 @@ actor EngineRuntime {
                 applyCodexDelegationSwitch()
                 for definition in localHarnesses.definitions { scheduleLocalHarnessProgress(definition) }
                 let plan = lifecycle.settings(lifecycleConfiguration)
+                scheduleCodexHooks(.targetChanged)
                 for provider in plan.changedProviders { resetSourceState(provider) }
                 await bindQuotaMonitor()
                 await performLifecycle(plan)
@@ -2567,12 +2588,6 @@ actor EngineRuntime {
                 guard active, projectionReady, !Task.isCancelled else { return }
             }
         } else if !codexLogSizes.isEmpty { codexLogSizes = [:] }
-        // Codex too old for hooks: the Store replaces the package folder with the
-        // new version's, so a changed list is an update and setup runs again.
-        if !demo, codexHookStatus == .needsCodexUpdate, now().timeIntervalSince(codexUpdateCheckedAt ?? .distantPast) >= 60 {
-            codexUpdateCheckedAt = now()
-            if Self.codexPackages() != codexHookPackages { scheduleCodexHooks(force: true) }
-        }
         #endif
         // The metadata projection changes on every clock tick. Do not reopen
         // transcript files or rescan source directories while nothing is written.
@@ -2580,8 +2595,6 @@ actor EngineRuntime {
         if refreshTask == nil { publish(notices: []) } else { handOffToCollect(localSnapshot: false) }
     }
     #if os(Windows)
-    /// The installed Codex packages' folders, whose names carry their versions.
-    private static func codexPackages() -> [String] { WindowsCodexExecutableDiscovery.packageLocations().map(\.path) }
     /// Whether a followed rollout or the hook spool changed size since the last
     /// check. A file seen for the first time counts as changed, so nothing
     /// written between its read and this check is missed.
@@ -3013,6 +3026,7 @@ actor EngineRuntime {
             }
             pendingDesktopEndings = pendingDesktopEndings.filter { !removedCodex.contains($0.value.sourceHostID ?? "") }
         }
+        codexDelegationLedger.remote.removeAll { !claudeRemoteTargets.contains($0.target) }
         let removedClaude = Set(previousClaude.map(\.id)).subtracting(claudeRemoteTargets.map(\.id))
         if !removedClaude.isEmpty {
             claudeRemoteStatuses = claudeRemoteStatuses.filter { !removedClaude.contains($0.key) }
@@ -3033,25 +3047,42 @@ actor EngineRuntime {
     /// this PC set up are visited, to take it away again. Unchanged inputs are
     /// skipped: desktop updates arrive far more often than hosts connect.
     private func bindCodexRemoteProgress() async {
-        guard let setup = codexRemoteProgress, let services = codexRemoteProgressServices else { return }
+        guard let setup = codexRemoteProgress else { return }
+        let configured = await setup.configuredDigests()
         let ring = codexProgressRing && enabled.contains(.codex)
-        let on = active && managesCodexProgress && (monitorSSH || monitorWSL) && enabled.contains(.codex)
-        let configured = on && !ring ? services.loadDigests() : [:]
-        let targets = on ? monitoredRemoteTargets(.codex).filter { ring || configured[$0.alias] != nil } : []
-        let statuses = (desktopState?.statuses ?? [:]).filter { id, _ in targets.contains { $0.id == id } }
-        let input = [String(on), String(ring), String(lifecycle.version(.codex))] + targets.map { target in
-            target.id + "=" + target.alias + "@" + target.home + ":" + String(statuses[target.id].map { $0.connected && $0.sourceAvailable != false } ?? false)
-        }
-        guard input.joined(separator: "\n") != codexRemoteProgressInput else { return }
-        codexRemoteProgressInput = input.joined(separator: "\n")
+        let on = active && managesCodexProgress && (monitorSSH || monitorWSL)
+        let schedule = CodexRemoteProgressSetup.Schedule(codex: monitoredRemoteTargets(.codex), statuses: desktopState?.statuses ?? [:],
+            claude: monitoredRemoteTargets(.claude), claudeStatuses: claudeRemoteStatuses,
+            delegation: Dictionary(uniqueKeysWithValues: claudeRemoteSetups.compactMap { row in row.delegation.map { (row.sourceID, $0) } }),
+            configured: configured)
+        let targets = on ? schedule.targets.filter { target in
+            (enabled.contains(.codex) || target.usesDelegationCodexHome || target.additionalDelegationReporter != nil) &&
+                ((ring && !schedule.disabled.contains(target.id)) || configured[target.alias] != nil)
+        } : []
+        let statuses = schedule.statuses
+        let connected = Set(targets.compactMap { target in
+            statuses[target.id].map { $0.connected && $0.sourceAvailable != false } == true ? target.id : nil
+        })
+        let input = RemoteProgressInput(enabled: on, ring: ring, version: lifecycle.version(.codex), targets: targets,
+            connected: connected, disabled: schedule.disabled)
+        guard input != codexRemoteProgressInput else { return }
+        codexRemoteProgressInput = input
         await setup.configure(targets: targets, statuses: statuses, enabled: on, progressRing: ring,
-            version: lifecycle.version(.codex), update: { _, _ in })
+            disabledRings: schedule.disabled, version: lifecycle.version(.codex), update: { _, _ in })
     }
 
     private func bindClaudeRemoteSetup() async {
         guard let setup = claudeRemoteSetup else { return }
+        var desired: [String: ClaudeRemoteSetup.Delegation] = [:]
+        if monitorSSH, enabled.contains(.claude), enabled.contains(.codex), codexDelegationSettings.enabled == true {
+            let settings = codexDelegationSettings.settings(codex: nil)
+            for target in claudeRemoteTargets {
+                let remote = codexRemoteTargets.first { $0.id == target.id || $0.sameMachineIDs.contains(target.id) }
+                desired[target.id] = .init(settings: settings, remoteCodexHome: remote?.home)
+            }
+        }
         await setup.configure(targets: monitoredRemoteTargets(.claude), statuses: claudeRemoteStatuses,
-            enabled: active && (monitorSSH || monitorWSL) && enabled.contains(.claude), progressRing: claudeProgressRing,
+            enabled: active && (monitorSSH || monitorWSL) && enabled.contains(.claude), progressRing: claudeProgressRing, delegations: desired,
             version: lifecycle.version(.claude),
             update: { [weak self] rows, version in await self?.receiveClaudeRemoteSetups(rows, version: version) },
             didConfigure: { [weak self] source, version in await self?.refreshConfiguredClaudeRemote(source, version: version) })
@@ -3162,12 +3193,14 @@ actor EngineRuntime {
             codexTargets: monitorSSH ? codexTargets : [], monitoring: sshMonitoring, unavailableSSH: desktopState?.unavailable.filter {
                 ConnectionSource.isSSHSourceID($0) && allowsRemoteSource($0, provider: .codex)
             } ?? [],
-            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil)
+            setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil,
+            delegationEnabled: codexDelegationSettings.enabled == true)
     }
-    private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) {
+    private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) async {
         guard active, lifecycle.version(.claude) == version, rows != claudeRemoteSetups else { return }
         claudeRemoteSetups = rows
         if projectionReady { publish(notices: []) }
+        await bindCodexRemoteProgress()
     }
     private func refreshConfiguredClaudeRemote(_ source: String, version: UInt64) async {
         guard active, lifecycle.version(.claude) == version,
@@ -3234,7 +3267,9 @@ actor EngineRuntime {
                     .init(demoAntigravityGuide && stage == .thinking ? .settingUp : .configured,
                           reported: demoAntigravityGuide && stage == .completed, addedAt: demoAntigravityGuide ? date.addingTimeInterval(-120) : nil)
             }
-            demoActivity = HarnessActivity(activities: rows, requests: requests)
+            if demoAlert != nil {
+                demoActivity = demoAlertSample ?? HarnessActivity(activities: DemoScenario.alertTasks(at: date))
+            } else { demoActivity = HarnessActivity(activities: rows, requests: requests) }
             quota = Dictionary(uniqueKeysWithValues: [AgentProvider.codex, .claude].compactMap { provider in
                 DemoScenario.quota(provider, at: date).last.map { (provider, $0) }
             })
@@ -3342,7 +3377,39 @@ actor EngineRuntime {
         ownedWork.cancel(codexMetricsWork)
     }
 
-    private func projectCollected(at date: Date) {
+    private func scheduleDemoAlert() {
+        guard let demoAlert, demoAlertTimer == nil, demoAlertSample == nil else { return }
+        demoAlertTimer = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 1_500_000_000) } catch { return }
+            await self?.popDemoAlert(demoAlert)
+        }
+    }
+
+    private func popDemoAlert(_ sample: EngineDemoAlert) {
+        guard active else { return }
+        let date = now(), tasks = DemoScenario.alertTasks(at: date)
+        var policy = AttentionPolicy()
+        _ = policy.activityNotices(tasks, at: date)
+        var rows = tasks
+        let affected = sample == .many ? rows.count : 1
+        var requests: [PendingAttentionRequest] = []
+        for index in rows.indices.prefix(affected) {
+            guard let thread = rows[index].threadID, let turn = rows[index].turnID else { continue }
+            if sample == .approval {
+                requests.append(.init(id: "demo-alert", threadID: thread, sourceHostID: rows[index].sourceHostID,
+                                      sourceName: nil, kind: .approval, detectedAt: date))
+            } else {
+                let end = date.addingTimeInterval(Double(index + 1 - affected))
+                rows[index].applyRuntime(["method": "turn/completed", "threadId": thread, "turnId": turn,
+                    "status": sample == .interrupted ? "interrupted" : "completed", "at": end.timeIntervalSince1970])
+            }
+        }
+        demoActivity = HarnessActivity(activities: rows, requests: requests)
+        demoAlertSample = demoActivity
+        projectCollected(at: date, demoEndings: policy.activityNotices(rows, at: date))
+    }
+
+    private func projectCollected(at date: Date, demoEndings: [IslandNotice] = []) {
         clearCodexMetricsBatch()
         var current: [SessionActivity] = []
         var status: [EngineSource] = []
@@ -3434,7 +3501,7 @@ actor EngineRuntime {
         }
         notificationActivities = current
         projectionReady = true
-        publish(notices: update.notices)
+        publish(notices: update.notices + demoEndings)
         trackActivityHosts()
     }
 
@@ -3648,6 +3715,8 @@ actor EngineRuntime {
                 navigationHosts.removeValue(forKey: operation.id)
             }
         }
+        let batch = EngineAlertBatch(notices: visibleNotices, tasks: taskPresentation, observed: notificationActivities,
+                                     hideProjects: hideProjects, at: date)
         let notificationProjections = visibleNotices.map { notificationProjection($0, requests: visibleRequests, at: date) }
         var snapshot = EngineSnapshot(sequence: sequence + 1, demo: demo, activities: visibleActivities, requests: visibleRequests,
             sources: displayedSources, quota: displayedQuota,
@@ -3659,23 +3728,29 @@ actor EngineRuntime {
             deepseekConnection: balanceState.map { EngineDeepSeekConnection($0, now: date) },
             claudeConnection: claudeQuotaState.map { EngineClaudeConnection($0, paused: claudeWebPaused, verification: claudeVerification) },
             claudeCloudConnection: cloudState.map(EngineClaudeCloudConnection.init), activityLinks: projectionReady ? navigation.links : [],
-            notificationProjections: notificationProjections,
+            notificationProjections: notificationProjections, alertBatch: batch,
             navigationError: navigationState.failure.map(EngineNavigationFailure.init), openingActivityIDs: navigationState.openingActivityIDs.sorted(), claudeSetup: claudeHookSetup.map { setup in
                 var value = setup; value.exactRequestSpans = localStreamStatuses[.claude]?.exactRequestSpans == true; return value
             },
             claudeRemoteSetups: claudeRemoteSetups, connections: connectionPresentation(), codexProgressSetup: codexProgressSetup,
             deepseekProgressSetup: deepseekProgressSetup)
+        if let activeAlert {
+            let full = activeAlert.updated(rows: batch.rows, requests: taskPresentation.requests)
+            snapshot.alertTaskId = activeAlert.taskId
+            snapshot.alertNoticeId = activeAlert.noticeId
+            snapshot.alertSummary = full.summary.map(EngineAlertGroup.init)
+            snapshot.alertAnnouncement = full.announcement
+        }
         snapshot.expandedPanel = EngineExpandedPanel(settings: panelSettings, enabled: enabled, snapshots: snapshots,
             hasBudget: hasBudget, at: date)
         snapshot.wslAvailability = demo ? .available : wslAvailability
         let hooks = codexHookStatus.map {
-            EngineCodexHooks($0, updateAvailable: codexHookResult?.updateAvailable(status: $0) == true, opensSettings: codexHooksOpenSettings,
-                             hookCount: codexHookResult?.hookSet.events.count)
+            EngineCodexHooks($0, updateAvailable: codexHookUpdateAvailable, opensSettings: codexHooksOpenSettings,
+                             hookCount: codexHookUpdate?.hookCount)
         }
         snapshot.groupedQuota = groupedQuota.isEmpty ? nil : groupedQuota
         snapshot.codexHooks = codexHookServices == nil ? nil : hooks ?? .settingUp
         snapshot.codexDelegation = codexDelegationStatus(at: date, presentation: taskPresentation, codexQuota: snapshots[.codex])
-        refreshCodexHookActivity()
         snapshot.accountCredits = credits.isEmpty ? nil : creditModules.compactMap { provider in
             credits[provider].map { .init(provider: provider.rawValue, credits: $0, stale: accountCredits[provider]?.stale == true,
                                           presentation: HarnessCreditsPresentation(credits: $0, settings: creditSettings[provider] ?? .default, now: date)) }
@@ -3684,6 +3759,13 @@ actor EngineRuntime {
             failure(id: nil, code: "snapshotLimit"); return
         }
         guard (try? snapshotEmission.accepts(bytes, force: force)) != false else { return }
+        if let lead = batch.lead {
+            // Keep the offered arrival until the desktop selects it, even if a
+            // quiet snapshot drops its row in the meantime.
+            let visible = Set(taskPresentation.rows.map(\.activity.id))
+            alertLeads = alertLeads.filter { visible.contains($0.key) }
+            alertLeads[lead.taskId] = lead
+        }
         sequence += 1
         output(bytes + Data([10]))
         publishedBalanceContext = snapshot.deepseekConnection?.context
@@ -3707,10 +3789,12 @@ actor EngineRuntime {
     func resumeAfterSleep() async {
         guard lifecycle.isSleeping else { return }
         let plan = lifecycle.resume()
+        await sshServices?.discovery.invalidateRoutes()
+        guard lifecycle.acceptsObservedWork else { return }
         // A reattached source may report the same rows as before sleep.
         // Send the first rebuilt projection so the host can leave its sleep UI.
         snapshotEmission = .init()
-        if !demo { scheduleClaudeHooks(); scheduleCodexHooks(force: true) }
+        if !demo { scheduleClaudeHooks(); scheduleCodexHooks(.wake) }
         quotaMonitor = quotaServices.map { services in
             CodexQuotaMonitor(services: services, seed: codexQuotaState, now: now) { [weak self] state in await self?.receiveQuota(state) }
         }
@@ -3745,6 +3829,8 @@ actor EngineRuntime {
         await cleanupSources(quota: quotaMonitor, claude: claudeQuotaMonitor, balance: balanceMonitor, sleeping: false)
     }
     private func releaseHostWork() {
+        alertLeads.removeAll(); activeAlert = nil
+        demoAlertTimer?.cancel(); demoAlertTimer = nil
         stopWSLMonitoring()
         wslQuota = [:]
         claudeHookTask?.cancel(); claudeHookTask = nil; claudeHookRequest = nil; claudeHookHome = nil
@@ -3762,6 +3848,7 @@ actor EngineRuntime {
         #endif
     }
     private func cleanupSources(quota: CodexQuotaMonitor?, claude: ClaudeQuotaMonitor?, balance: DeepSeekBalanceMonitor?, sleeping: Bool) async {
+        let hooks = codexHookCoordinator
         let cloud = claudeCloudMonitor, web = webBridge, claudeWeb = claudeWebBridge, remoteSetup = claudeRemoteSetup
         let codexRemote = codexRemoteProgress
         codexRemoteProgressInput = nil
@@ -3786,7 +3873,9 @@ actor EngineRuntime {
         operations[.watches] = { if stopWatching { watcher.stop(); _ = await watcher.activeWatchCount() } }
         #endif
         let completed = await ApplicationLifecycleCoordinator.cleanup(operations,
-            activity: activityAdapters.cleanup(sleeping ? .sleep : .shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
+            activity: activityAdapters.cleanup(sleeping ? .sleep : .shutdown, deadline: deadline, detached: harnesses) + [{
+                if sleeping { await hooks?.cancelPending() } else { await hooks?.shutdown() }
+            }], deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }
     private func invalidateNavigation() {
@@ -3909,7 +3998,7 @@ actor EngineRuntime {
     }
     private func notificationProjection(_ notice: IslandNotice, requests: [PendingAttentionRequest], at date: Date) -> EngineNotice {
         var value = EngineNotice(notice, hideProjects: hideProjects)
-        let request = requests.first { "request:" + $0.id == notice.id }
+        let request = requests.first { notice.taskRequestID == $0.id || (notice.taskRequestID == nil && "request:" + $0.id == notice.id) }
         let requested = request?.activity.id
         let entry = notificationNavigation.entries.values.first { entry in
             entry.members.contains { member in requested == member.id || notice.id.hasPrefix(member.id + ":") }

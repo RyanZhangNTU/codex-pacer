@@ -33,7 +33,10 @@ internal static class PresentationWait
     }
 
     internal static (MotionBounds Screen, MotionBounds WorkArea) ReferenceScreen() =>
-        (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400));
+        PresentationTestDisplay.Current?.Geometry ?? (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400));
+
+    internal static System.Drawing.Rectangle FloatWorkArea(System.Drawing.Rectangle fixture) =>
+        PresentationTestDisplay.Current?.WorkPixels ?? fixture;
 
     internal static async Task RevealReferencePanelAsync(IslandWindow island, EngineClient engine)
     {
@@ -90,7 +93,11 @@ internal static class PresentationWait
     internal static async Task UntilAsync(Func<bool> condition, string message)
     {
         var clock = Stopwatch.StartNew();
-        while (!condition() && clock.Elapsed < Limit) await Task.Delay(20);
+        while (!condition() && clock.Elapsed < Limit)
+        {
+            PresentationTestDisplay.Current?.ThrowIfFailed();
+            await Task.Delay(20);
+        }
         if (!condition()) throw new TimeoutException(message);
         // EngineClient publishes snapshots before IslandWindow queues its render.
         // Drain both callbacks before inspecting the resulting visual tree.

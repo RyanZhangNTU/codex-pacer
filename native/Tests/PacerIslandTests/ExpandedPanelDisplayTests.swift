@@ -211,9 +211,9 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         var saved: ExpandedPanelLayout?
         var selection: ExpandedPanelSelection?
         func pane(_ providers: [AgentProvider], options: ExpandedPanelOptions = .init()) -> SettingsExpandedPanelPane {
-            SettingsExpandedPanelPane(expandMode: .constant(.hover), savedLayout: Binding(get: { saved }, set: { saved = $0 }), options: .constant(options),
+            SettingsExpandedPanelPane(savedLayout: Binding(get: { saved }, set: { saved = $0 }), options: .constant(options),
                 selection: Binding(get: { selection }, set: { selection = $0 }), quotaStyle: .constant(.split),
-                retention: .constant(30), showsAppButtons: .constant(true), providers: providers, deepseekDetailed: true,
+                showsAppButtons: .constant(true), providers: providers, deepseekDetailed: true,
                 openGeneral: {}, openDeepSeek: {})
         }
         let none = pane([])
@@ -253,9 +253,12 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         XCTAssertEqual(pane([.codex]).selected, .actions)
     }
 
-    func testExpandedPanelPageSitsAfterTheCollapsedBar() {
-        XCTAssertEqual(SettingsPane.groups(services: [])[2], [.appearance, .collapsedBar, .expandedPanel, .notifications, .general])
-        XCTAssertEqual(SettingsPane(stored: "expandedPanel"), .expandedPanel)
-        XCTAssertFalse(SettingsPane.expandedPanel.searchTerms.isEmpty)
+    func testPreferencePaneOrderAndRows() {
+        let preferences = SettingsPane.groups(services: [])[2]
+        XCTAssertEqual(preferences, [.appearance, .position, .collapseExpand, .layout, .notifications, .general])
+        XCTAssertEqual(Set(preferences.map(\.symbol)).count, preferences.count)
+        XCTAssertEqual(PositionRow.allCases, [.position, .reset, .display, .memory, .fullscreen])
+        XCTAssertEqual(CollapseExpandRow.allCases, [.hide, .expand, .popups, .retention])
+        XCTAssertEqual(SettingsLayoutTab.allCases, [.collapsedBar, .expandedPanel])
     }
 }

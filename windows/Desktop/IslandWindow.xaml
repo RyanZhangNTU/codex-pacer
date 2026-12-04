@@ -50,11 +50,17 @@
   </Style>
  </Window.Resources>
  <Grid Background="Transparent">
+ <!-- A layered HWND passes fully transparent pixels through to the desktop. -->
+ <Border x:Name="AlertHoverArea" Visibility="Collapsed" Background="#01000000"
+  HorizontalAlignment="Left" VerticalAlignment="Top" MouseEnter="OnMouseEnter" MouseLeave="OnMouseLeave">
+  <Border.RenderTransform><TranslateTransform x:Name="AlertHoverOffset"/></Border.RenderTransform>
+ </Border>
  <Border x:Name="Shell" Background="#000000" CornerRadius="19" HorizontalAlignment="Left" VerticalAlignment="Top" MouseEnter="OnMouseEnter" MouseLeave="OnMouseLeave">
   <Border.RenderTransform><TranslateTransform x:Name="ShellOffset"/></Border.RenderTransform>
-  <Grid>
+  <Grid Width="{Binding Width, ElementName=Shell}" Height="{Binding Height, ElementName=Shell}">
    <!-- The attached glass header turns black edge to edge, behind the header's inset content. -->
    <Border x:Name="HeaderBand" Height="{Binding ActualHeight, ElementName=Header}" VerticalAlignment="Top" IsHitTestVisible="False"/>
+   <Rectangle x:Name="HandleFill" IsHitTestVisible="False" Opacity="0"/>
    <!-- Sizes here are the standard bar's; the chosen bar size sets them at run time. -->
    <Grid x:Name="Header" Height="36" VerticalAlignment="Top" Cursor="Hand" Background="Transparent">
     <Grid x:Name="HeaderContent" Margin="13,0">
@@ -169,6 +175,12 @@
      </StackPanel>
     </ScrollViewer>
    </local:RevealHost>
+   <local:RevealHost Panel.ZIndex="4" IsHitTestVisible="False"><Canvas x:Name="AlertLayers"/></local:RevealHost>
+   <Button x:Name="AlertAction" Visibility="Collapsed" Panel.ZIndex="7" Style="{StaticResource IslandMainAction}"
+    AutomationProperties.AutomationId="island.alert" Cursor="Hand" Click="OnAlertAction"/>
+   <Button x:Name="HiddenAction" Visibility="Collapsed" Panel.ZIndex="6" Style="{StaticResource IslandMainAction}"
+    AutomationProperties.AutomationId="island.hidden" Click="OnHiddenAction"
+    PreviewMouseDown="OnHiddenPointerButton" PreviewMouseUp="OnHiddenPointerButton"/>
   </Grid>
  </Border>
  </Grid>

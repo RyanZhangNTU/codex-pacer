@@ -115,7 +115,12 @@ public struct HeaderActivity: Equatable, Sendable {
 
 /// The shipping Mac wording is used by elapsed turns and countdowns.
 public enum CompactDuration {
-    public static func text(_ seconds: TimeInterval) -> String {
+    public static func text(_ seconds: TimeInterval, includingSeconds: Bool = false) -> String {
+        if includingSeconds, seconds >= 0, seconds < 3600 {
+            let whole = Int(seconds)
+            if whole < 60 { return L10n.text("duration.seconds", whole) }
+            if whole % 60 != 0 { return L10n.text("duration.minutes_seconds", whole / 60, whole % 60) }
+        }
         guard seconds >= 60 else { return L10n.text("dashboard.countdown_soon") }
         let days = Int(seconds) / 86400, hours = Int(seconds) % 86400 / 3600, minutes = Int(seconds) % 3600 / 60
         if days > 0 { return L10n.text("dashboard.countdown_days", days, hours) }
@@ -289,6 +294,9 @@ public struct ActivityTaskRowPresentation: Sendable {
             }
         }
         public var isActive: Bool { [.running, .approval, .input].contains(state) }
+        public var readingsText: String {
+            [row.progressRing?.accessibilityText, row.contextAccessibilityValue].compactMap { $0 }.joined(separator: ", ")
+        }
         public var accessibilityText: String {
             [typeTag, nameTag, title.isEmpty ? nil : title, rateText.map { $0 + " t/s" }, statusText, time, model].compactMap { $0 }.joined(separator: ", ")
         }
@@ -356,7 +364,10 @@ public struct ActivityTaskRowPresentation: Sendable {
         return runs.filter { running.contains($0.id) || recent.contains($0.id) }
     }
     /// A run the user can stop from its row.
-    public var canStopDelegation: Bool { delegation?.status == .running && phase == .running }
+    public var canStopDelegation: Bool {
+        guard let delegation else { return false }
+        return delegation.status == .running && phase == .running
+    }
     /// What a run's hover card lists: mode and access, model, start and time,
     /// Codex's own estimate, and once it ended, how and with how much work.
     /// The run's row itself shows only its label, speed, time and model.
@@ -365,7 +376,8 @@ public struct ActivityTaskRowPresentation: Sendable {
         public let label: String
         public let value: String
     }
-    public var rateText: String? { rate.map { String(format: "%.1f", $0.value) } }
+    public var rateText: String? { rate.map { Self.rateText($0.value) } }
+    package static func rateText(_ rate: Double) -> String { String(format: "%.1f", rate) }
     public var subagentText: String { String(subagents) }
     public init(activity: SessionActivity, group: ActivityTaskGroup? = nil, attention: PendingAttentionRequest.Kind? = nil,
                 unread: Bool, options: TaskPresentationOptions = .init(), at now: Date) {
@@ -537,12 +549,12 @@ public struct ActivityTaskRowPresentation: Sendable {
         }
         return activity.sourceHost
     }
-    public static func turnTimeText(_ activity: SessionActivity, phase: ActivityPhase, now: Date) -> String? {
+    public static func turnTimeText(_ activity: SessionActivity, phase: ActivityPhase, now: Date, includingSeconds: Bool = false) -> String? {
         guard let start = activity.turnStartedAt else { return nil }
-        if phase == .running { return start <= now ? CompactDuration.text(now.timeIntervalSince(start)) : nil }
+        if phase == .running { return start <= now ? CompactDuration.text(now.timeIntervalSince(start), includingSeconds: includingSeconds) : nil }
         guard [.completed, .interrupted].contains(phase), [.completed, .interrupted].contains(activity.phase),
               let end = activity.phaseChangedAt, end >= start else { return nil }
-        return CompactDuration.text(end.timeIntervalSince(start))
+        return CompactDuration.text(end.timeIntervalSince(start), includingSeconds: includingSeconds)
     }
     public static func isDimmed(phase: ActivityPhase, unread: Bool, attention: Bool, failed: Bool) -> Bool {
         !unread && !attention && !failed && [.completed, .interrupted].contains(phase)
@@ -562,7 +574,7 @@ public struct ActivityTaskPresentation: Sendable {
     public let rows: [ActivityTaskRowPresentation]
     public let pagination: TaskPagination
     public let pendingCompletions: [SessionActivity]
-    /// What Mark All Read clears: unread endings, then unconfirmed tasks on the list.
+    /// What Mark All Read clears: retained endings, read or unread, then unconfirmed tasks on the list.
     public let readableCompletions: [SessionActivity]
     public let requests: [PendingAttentionRequest]
     public var taskCountText: String { String(rows.count) }
@@ -602,7 +614,8 @@ public struct ActivityTaskPresentation: Sendable {
         let readable = Set(readableGroups.flatMap { $0.members.map(\.id) }), shown = Set(displayed.map(\.id))
         // Unconfirmed tasks on the list clear with the endings.
         let unconfirmed = readableGroups.filter { shown.contains($0.primary.id) }.flatMap(\.members).filter(inbox.isClearableUnconfirmed)
-        readableCompletions = inbox.unreadActivities.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
+        // A read ending (replayed after a relaunch) is still a card, so it clears too; only unread ones light the header.
+        readableCompletions = inbox.endings.filter { readable.contains($0.id) } + unconfirmed.sorted { $0.id < $1.id }
     }
     public func attentionKind(for activity: SessionActivity) -> PendingAttentionRequest.Kind? { Self.attentionKind(activity, groups: groups, requests: requests) }
     public static func attentionKind(_ activity: SessionActivity, groups: [ActivityTaskGroup], requests: [PendingAttentionRequest]) -> PendingAttentionRequest.Kind? {

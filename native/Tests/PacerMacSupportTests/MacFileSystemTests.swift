@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PacerMacSupport
 import XCTest
@@ -52,5 +53,86 @@ final class MacFileSystemTests: XCTestCase {
         XCTAssertFalse(files.replace(blocked, with: Data("replacement".utf8)))
         XCTAssertEqual(try Data(contentsOf: preserved), original)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: directory.path)), ["settings.json", "blocked.json"])
+    }
+
+    func testHookReadsAreBoundedAndRefuseLinks() throws {
+        let directory = fixture(), files: any CodexHookInspectionFiles = MacFileSystem()
+        let target = directory.appendingPathComponent(".settings"), link = directory.appendingPathComponent("link")
+        let contents = Data("synthetic".utf8)
+        XCTAssertTrue(files.replace(target, with: contents))
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+        XCTAssertEqual(try files.readRegularFile(target, maximumBytes: contents.count), contents)
+        XCTAssertThrowsError(try files.readRegularFile(target, maximumBytes: contents.count - 1)) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileReadTooLarge)
+        }
+        XCTAssertThrowsError(try files.readRegularFile(link, maximumBytes: contents.count))
+        XCTAssertEqual(try files.namesIncludingHidden(in: directory, limit: 3), [".settings", "link"])
+        XCTAssertEqual(try files.namesIncludingHidden(in: directory, limit: 1).count, 1)
+        let folder = directory.appendingPathComponent("folder")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let alias = directory.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: folder)
+        XCTAssertThrowsError(try files.namesIncludingHidden(in: alias, limit: 1))
+    }
+
+    func testHookReadRejectsFIFOWithoutAWriter() async throws {
+        let directory = fixture(), files = MacFileSystem()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let fifo = directory.appendingPathComponent("config.toml")
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        let rejected = expectation(description: "FIFO rejected without waiting for a writer")
+        DispatchQueue.global().async {
+            defer { rejected.fulfill() }
+            do {
+                _ = try files.readRegularFile(fifo, maximumBytes: 1024)
+                XCTFail("A FIFO is not a regular file")
+            } catch {}
+        }
+        await fulfillment(of: [rejected], timeout: 1)
+    }
+
+    @MainActor
+    func testHookWatchFollowsAReplacedPluginVersionDirectory() async throws {
+        let home = fixture(), files = FileManager.default
+        let hooks = CodexHookPlugin.Layout(home: home).cachedHooks
+        let version = hooks.deletingLastPathComponent().deletingLastPathComponent()
+        let relativeHooks = hooks.path.dropFirst(version.path.count + 1)
+        let replacement = home.appendingPathComponent("replacement", isDirectory: true)
+        let replacementHooks = replacement.appendingPathComponent(String(relativeHooks))
+        XCTAssertTrue(MacFileSystem().replace(hooks, with: Data("original".utf8)))
+        XCTAssertTrue(MacFileSystem().replace(replacementHooks, with: Data("replacement".utf8)))
+        var changes: [Set<URL>] = []
+        let watch = MacCodexHookFileWatch(home: home, inputs: [hooks]) { changes.append($0) }
+        defer { withExtendedLifetime(watch) {} }
+
+        try files.moveItem(at: version, to: home.appendingPathComponent("old-version"))
+        try files.moveItem(at: replacement, to: version)
+        let replaced = try await TestWait.until { changes.count == 1 }
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(changes.first, [hooks])
+
+        let handle = try FileHandle(forWritingTo: hooks)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data([10]))
+        try handle.close()
+        let edited = try await TestWait.until { changes.count == 2 }
+        XCTAssertTrue(edited)
+        XCTAssertEqual(changes.last, [hooks])
+    }
+
+    func testChangeTicksTrackStatusChangesIndependentlyOfModificationTime() throws {
+        let directory = fixture(), files = MacFileSystem()
+        let cli = directory.appendingPathComponent("codex")
+        XCTAssertTrue(files.replace(cli, with: Data([1])))
+        let before = try XCTUnwrap(files.metadata(cli))
+        Thread.sleep(forTimeInterval: 0.01)
+        XCTAssertEqual(chmod(cli.path, 0o700), 0)
+        let after = try XCTUnwrap(files.metadata(cli))
+        var info = stat()
+        XCTAssertEqual(lstat(cli.path, &info), 0)
+        XCTAssertEqual(after.changeTicks, Int64(info.st_ctimespec.tv_sec) * 10_000_000 + Int64(info.st_ctimespec.tv_nsec) / 100)
+        XCTAssertGreaterThan(try XCTUnwrap(after.changeTicks), try XCTUnwrap(before.changeTicks))
+        XCTAssertEqual(before.modified, after.modified)
+        XCTAssertEqual(before.identity, after.identity)
     }
 }

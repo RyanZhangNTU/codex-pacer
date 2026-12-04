@@ -67,7 +67,7 @@ struct CompactIslandHeader: View {
         .contentShape(Rectangle())
         .background(Color.clear.contentShape(Rectangle()).onTapGesture { model.barClicked() })
         .contextMenu {
-            Button(L10n.text("common.settings")) { model.onSettings?() }
+            Button(L10n.text("common.settings")) { model.onSettings?(nil) }
             Button(L10n.text("common.quit")) { model.onQuit?() }
         }
         .accessibilityElement(children: .contain)
@@ -121,7 +121,7 @@ struct CompactIslandStrip: View {
             .contentShape(Rectangle())
             .background(Color.clear.contentShape(Rectangle()).onTapGesture { model.barClicked() })
             .contextMenu {
-                Button(L10n.text("common.settings")) { model.onSettings?() }
+                Button(L10n.text("common.settings")) { model.onSettings?(nil) }
                 Button(L10n.text("common.quit")) { model.onQuit?() }
             }
             .accessibilityElement(children: .contain)
@@ -411,6 +411,8 @@ struct CompactValueText: View {
     /// A trailing "%" draws as the unit.
     var splitsPercent = false
 
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+
     var body: some View {
         let scale = CGFloat(metrics.scale)
         let percent = splitsPercent && number.count > 1 && number.hasSuffix("%")
@@ -420,7 +422,7 @@ struct CompactValueText: View {
             HStack(alignment: .firstTextBaseline, spacing: 1.5 * scale) {
                 Text(shown).font(.system(size: size ?? metrics.value, weight: .semibold)).monospacedDigit().foregroundStyle(color)
                 if let sign, !sign.isEmpty {
-                    Text(sign).font(.system(size: metrics.unit, weight: .medium)).foregroundStyle(PacerPalette.unit)
+                    Text(sign).font(.system(size: metrics.unit, weight: .medium)).foregroundStyle((previewPalette ?? .current).unit)
                 }
             }
         }

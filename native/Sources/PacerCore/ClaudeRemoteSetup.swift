@@ -6,6 +6,39 @@ import CryptoKit
 /// `ClaudeRemoteAutoSetup`); Settings can also retry it. It never creates a
 /// Claude home in automatic mode and rewrites nothing that is already current.
 public actor ClaudeRemoteSetup {
+    /// Result for the SSH skill only. Ordinary Claude monitoring has its own status.
+    public enum DelegationStatus: String, Codable, Sendable {
+        case off, ready, codexMissing, signedOut, probeFailed, pluginConflict
+        var problemKey: String? {
+            switch self {
+            case .off, .ready: return nil
+            case .codexMissing: return "connections.host.codex_missing"
+            case .signedOut: return "connections.host.codex_signed_out"
+            case .pluginConflict: return "connections.host.plugin_conflict"
+            case .probeFailed: return "connections.host.codex_check"
+            }
+        }
+        public var blocked: Bool { self != .off && self != .ready }
+    }
+
+    /// Only runner choices travel to SSH. Paths and quota belong to the machine running Codex.
+    public struct Delegation: Equatable, Sendable {
+        public let settings: ClaudeCodexDelegation.Settings
+        public init(settings: ClaudeCodexDelegation.Settings, remoteCodexHome: String?) {
+            var portable = settings
+            portable.codex = nil; portable.command = nil; portable.quotaFloor = nil
+            // Discovery uses this spelling when Desktop has no explicit home hint.
+            portable.codexHome = remoteCodexHome == "~/.codex" ? nil : remoteCodexHome
+            self.settings = portable
+        }
+        public func digest(adapter: String) -> String {
+            var data = Data(adapter.utf8); data.append(0)
+            if let resources = ClaudeRemoteSetup.delegationResourceDigest { data.append(resources) }
+            data.append(settings.data())
+            return CompletionDismissalStore.hex(SHA256.hash(data: data))
+        }
+    }
+
     public enum Failure: Error, LocalizedError, Equatable, Sendable {
         case invalidTarget, unavailableResources, connectionFailed, invalidSettings
         case unsafePath, changedSettings, setupFailed, timedOut, cancelled, invalidResponse, missingHome
@@ -28,6 +61,7 @@ public actor ClaudeRemoteSetup {
     }
 
     private let executable: URL
+    private let installationDirectory: URL
     private let timeout: TimeInterval
     private let validDestination: @Sendable (String) -> Bool
     private let validIdentityFile: (@Sendable (String) -> Bool)?
@@ -40,13 +74,15 @@ public actor ClaudeRemoteSetup {
     private let makeOperation: @Sendable (URL, [String]) -> any ClaudeRemoteSetupOperation
     private var operations: [UUID: any ClaudeRemoteSetupOperation] = [:]
 
-    public init(executable: URL, timeout: TimeInterval = 15,
+    public init(executable: URL, timeout: TimeInterval = 15, installationDirectory: URL? = nil,
                 makeOperation: @escaping @Sendable (URL, [String]) -> any ClaudeRemoteSetupOperation,
                 validDestination: @escaping @Sendable (String) -> Bool,
                 validIdentityFile: (@Sendable (String) -> Bool)? = nil,
                 argumentBuilder: (@Sendable (RemoteActivityTarget, Bool, Bool, Bool) throws -> [String])? = nil,
                 commandBuilder: (@Sendable (RemoteActivityTarget, String) throws -> [String])? = nil) {
         self.executable = executable
+        self.installationDirectory = installationDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("CodexPacerIsland", isDirectory: true)
         self.timeout = timeout.isFinite ? min(15, max(0.05, timeout)) : 15
         self.makeOperation = makeOperation
         self.validDestination = validDestination
@@ -60,12 +96,19 @@ public actor ClaudeRemoteSetup {
     /// `automatic` marks a run nobody asked for: telemetry keys the user removed
     /// stay removed. A custom `argumentBuilder` receives it too.
     @discardableResult public func install(target: RemoteActivityTarget, requireHome: Bool = false, progressRing: Bool = false,
-                                           automatic: Bool = false) async throws -> ClaudeHookInstaller.Status {
+                                           automatic: Bool = false, delegation: Delegation? = nil) async throws -> ClaudeHookInstaller.Status {
         let arguments: [String]
         if let argumentBuilder { arguments = try argumentBuilder(target, requireHome, progressRing, automatic) }
         else { arguments = try Self.arguments(target: target, requireHome: requireHome, progressRing: progressRing, automatic: automatic,
                                               validDestination: validDestination, validIdentityFile: validIdentityFile) }
-        let result = try await run(arguments)
+        // WSL uses its existing hook-only command and keeps stdin for its supervisor.
+        let result: (data: Data, exitStatus: Int32)
+        if target.id.hasPrefix(ConnectionSource.wslPrefix) {
+            result = try await run(arguments)
+        } else {
+            let owner = try Self.installationID(in: installationDirectory)
+            result = try await run(arguments, input: Self.delegationInput(delegation, installationID: owner))
+        }
         return try Self.status(data: result.data, exitStatus: result.exitStatus)
     }
 
@@ -81,14 +124,14 @@ public actor ClaudeRemoteSetup {
         return try await run(arguments)
     }
 
-    private func run(_ arguments: [String]) async throws -> (data: Data, exitStatus: Int32) {
+    private func run(_ arguments: [String], input: Data = Data()) async throws -> (data: Data, exitStatus: Int32) {
         let identifier = UUID()
         let operation = makeOperation(executable, arguments)
         operations[identifier] = operation
         defer { operations.removeValue(forKey: identifier); operation.close() }
         return try await withTaskCancellationHandler {
             if Task.isCancelled { throw Failure.cancelled }
-            try operation.start()
+            try operation.start(input: input)
             let deadline = ProcessInfo.processInfo.systemUptime + timeout
             while true {
                 if Task.isCancelled { throw Failure.cancelled }
@@ -115,16 +158,18 @@ public actor ClaudeRemoteSetup {
     public static func arguments(target: RemoteActivityTarget, requireHome: Bool = false, progressRing: Bool = false, automatic: Bool = false,
                                  validDestination: (String) -> Bool, validIdentityFile: ((String) -> Bool)? = nil) throws -> [String] {
         guard let arguments = target.sshArguments(validDestination: validDestination, validIdentityFile: validIdentityFile) else { throw Failure.invalidTarget }
-        return arguments + [try command(requireHome: requireHome, progressRing: progressRing, automatic: automatic)]
+        return arguments + [try command(requireHome: requireHome, progressRing: progressRing, automatic: automatic, delegationOnStdin: true)]
     }
     /// Hosts with another transport can use the same additive installer. The
-    /// default keeps SSH's original home and serialized command unchanged.
-    public static func command(home: String = "~/.claude", requireHome: Bool = false, progressRing: Bool = false, automatic: Bool = false) throws -> String {
+    /// SSH uses its standard Claude home. WSL supplies its verified root and keeps stdin for cancellation.
+    public static func command(home: String = "~/.claude", requireHome: Bool = false, progressRing: Bool = false, automatic: Bool = false,
+                               delegationOnStdin: Bool = false) throws -> String {
         guard !home.isEmpty, home.utf8.count <= 4096, !home.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { throw Failure.invalidTarget }
         let (installer, hook) = try resources()
         // SSH keeps its original default. Other transports must select their
         // bound Claude root; a Codex target is never a Claude home.
         var request: [String: Any] = ["home": home, "hook": hook.base64EncodedString()]
+        if delegationOnStdin { request["delegationOnStdin"] = true }
         if requireHome { request["requireHome"] = true }
         if automatic { request["automatic"] = true }
         // Off is stated too, so a host that had the ring loses its switch and plugin.
@@ -143,6 +188,54 @@ public actor ClaudeRemoteSetup {
         var bytes = installer; bytes.append(0); bytes.append(hook)
         if progressRing { bytes.append(0); bytes.append(try progressServer()); bytes.append(contentsOf: Array("progress-ring".utf8)) }
         return SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static let runner = ClaudeCodexDelegation.runnerScript()
+    private static let skillTemplate = Bundle.module.url(forResource: "claude_codex_skill", withExtension: "md")
+        .flatMap { try? Data(contentsOf: $0) }
+
+    private static let delegationResourceDigest: Data? = {
+        guard let runner, let skillTemplate else { return nil }
+        var data = runner; data.append(0); data.append(skillTemplate)
+        return Data(SHA256.hash(data: data))
+    }()
+
+    /// SSH pairings use a random ID shared by every Claude home on this installation.
+    static func installationID(in directory: URL) throws -> UUID {
+        let file = directory.appendingPathComponent("ssh-delegation-id")
+        func read() -> UUID? {
+            (try? String(contentsOf: file, encoding: .utf8)).flatMap { UUID(uuidString: $0) }
+        }
+        if let saved = read() { return saved }
+        let id = UUID()
+        let temporary = directory.appendingPathComponent(".ssh-delegation-id-" + id.uuidString)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data(id.uuidString.utf8).write(to: temporary, options: .withoutOverwriting)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            // Publish the complete ID. A move to an existing file fails.
+            try FileManager.default.moveItem(at: temporary, to: file)
+            return id
+        } catch {
+            // Another setup may have created the ID first.
+            guard let saved = read() else { throw Failure.setupFailed }
+            return saved
+        }
+    }
+
+    /// The SSH process receives EOF after this document. A truncated or oversized
+    /// document is an error, never an instruction to disable the skill.
+    static func delegationInput(_ delegation: Delegation?, installationID: UUID) throws -> Data {
+        var envelope: [String: Any] = ["installationID": installationID.uuidString.lowercased(), "delegation": NSNull()]
+        if let delegation {
+            guard let runner, let skillTemplate else { throw Failure.unavailableResources }
+            let settings = try JSONSerialization.jsonObject(with: delegation.settings.data())
+            envelope["delegation"] = ["settings": settings, "runner": runner.base64EncodedString(), "skill": skillTemplate.base64EncodedString()]
+        }
+        let body = try JSONSerialization.data(withJSONObject: envelope, options: [.sortedKeys])
+        let length = Data("\(body.count)\n".utf8)
+        guard length.count + body.count <= 1 << 20 else { throw Failure.invalidSettings }
+        return length + body
     }
 
     static func progressServer() throws -> Data {
@@ -174,21 +267,29 @@ public actor ClaudeRemoteSetup {
             }
         }
         guard exitStatus == 0 else { throw Failure.connectionFailed }
-        let keys = ["hooksConfigured", "telemetryConfigured", "statusLineConfigured", "telemetryConflict", "telemetryConflictReason"]
+        var delegation = DelegationStatus.off
+        if let raw = value["delegation"] {
+            guard let name = raw as? String, let status = DelegationStatus(rawValue: name) else { throw Failure.invalidResponse }
+            delegation = status
+        }
+        var keys = ["hooksConfigured", "telemetryConfigured", "statusLineConfigured", "telemetryConflict", "telemetryConflictReason"]
+        if value["delegation"] != nil { keys.append("delegation") }
         let fields = try? JSONFieldView.document(data).fields(Set(keys))
         guard Set(value.keys) == Set(keys),
               let hooks = fields?["hooksConfigured"]?.boolean(), let telemetry = fields?["telemetryConfigured"]?.boolean(),
               let line = fields?["statusLineConfigured"]?.boolean(), let conflict = fields?["telemetryConflict"]?.boolean(),
               let reason = fields?["telemetryConflictReason"]?.string(limit: 16).flatMap(ClaudeTelemetryConflict.init(rawValue:)),
               conflict == (reason != .none) else { throw Failure.invalidResponse }
-        return ClaudeHookInstaller.Status(hooksConfigured: hooks, telemetryConfigured: telemetry, statusLineConfigured: line,
-                                          telemetryConflictReason: reason)
+        var status = ClaudeHookInstaller.Status(hooksConfigured: hooks, telemetryConfigured: telemetry, statusLineConfigured: line,
+                                                telemetryConflictReason: reason)
+        status.delegation = delegation
+        return status
     }
 }
 
 public protocol ClaudeRemoteSetupOperation: Sendable {
     var failure: ClaudeRemoteSetup.Failure? { get }
-    func start() throws
+    func start(input: Data) throws
     func result() throws -> (data: Data, exitStatus: Int32)?
     func abort(_ failure: ClaudeRemoteSetup.Failure)
     func close()

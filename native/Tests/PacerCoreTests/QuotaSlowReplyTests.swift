@@ -51,6 +51,22 @@ final class CodexQuotaSlowReplyTests: XCTestCase {
         .init(provider: .codex, period: .weekly, snapshot: state.snapshot, failed: state.error != nil, refreshing: state.refreshing, now: clock.now())
     }
 
+    func testOnlyQuotaReadNetworkFailuresKeepTheReading() {
+        let message = "error sending request for url (https://chatgpt.com/backend-api/wham/usage)"
+        for method in ["account/read", "account/rateLimits/read"] {
+            XCTAssertTrue(CodexClientError.server(method: method, code: -32603, message: message).isQuotaNetworkFailure, method)
+        }
+        let otherErrors: [CodexClientError] = [
+            .server(method: "plugin/installed", code: -32603, message: message),
+            .server(method: "account/rateLimits/read", code: -32603, message: "\(message): HTTP 401 Unauthorized"),
+            .server(method: "account/rateLimits/read", code: -32000, message: message),
+            slow, .disconnected, .notLoggedIn
+        ]
+        for error in otherErrors {
+            XCTAssertFalse(error.isQuotaNetworkFailure)
+        }
+    }
+
     func testSlowReplyKeepsTheLastReadingAndCadenceUntilItIsTenMinutesOld() async throws {
         for expanded in [false, true] {
             let clock = SlowReplyClock(), first = try reading(clock)
@@ -139,16 +155,28 @@ final class CodexQuotaSlowReplyTests: XCTestCase {
 
     func testOtherFailuresKeepTheirVisibleErrorAndBackoff() async throws {
         let clock = SlowReplyClock(), first = try reading(clock)
-        let connection = SlowReplyConnection(.success(first), scope: first.accountScope), factory = SlowReplyFactory(connection)
-        let quota = await coordinator(factory, clock: clock)
-        await quota.refreshIfDue(expanded: true); await quota.waitForRefresh()
-        await connection.set(.failure(.server(method: "account/rateLimits/read", code: -32000, message: "synthetic")), scope: first.accountScope)
-        await quota.refreshIfDue(expanded: true, force: true); await quota.waitForRefresh()
-        let state = await quota.currentState(), made = await factory.made, shutdowns = await connection.shutdowns
-        XCTAssertEqual(state.snapshot, first); XCTAssertNotNil(state.error); XCTAssertEqual(state.failureCount, 1)
-        XCTAssertEqual(ring(state, clock).availability, .stale)
-        XCTAssertEqual(made, 1); XCTAssertEqual(shutdowns, 1, "Other failures still replace the client")
-        await quota.stop()
+        let method = "account/rateLimits/read"
+        let failures: [(CodexClientError, String?)] = [
+            (.server(method: method, code: -32000, message: "synthetic"), first.accountScope),
+            (.server(method: method, code: -32603, message: "HTTP 401 Unauthorized"), first.accountScope),
+            (.server(method: method, code: -32603, message: "HTTP 403 Forbidden"), first.accountScope),
+            (.notLoggedIn, nil), (.accountMismatch, nil)
+        ]
+        for (failure, scope) in failures {
+            let connection = SlowReplyConnection(.success(first), scope: first.accountScope), factory = SlowReplyFactory(connection)
+            let quota = await coordinator(factory, clock: clock)
+            await quota.refreshIfDue(expanded: true); await quota.waitForRefresh()
+            await connection.set(.failure(failure), scope: scope)
+            await quota.refreshIfDue(expanded: true, force: true); await quota.waitForRefresh()
+            let state = await quota.currentState(), made = await factory.made, shutdowns = await connection.shutdowns
+            XCTAssertEqual(state.snapshot, scope == nil ? nil : first)
+            XCTAssertNotNil(state.error); XCTAssertEqual(state.failureCount, 1)
+            XCTAssertEqual(state.failure, CodexQuotaFailure(failure))
+            XCTAssertEqual(ring(state, clock).availability, scope == nil ? .unavailable : .stale)
+            XCTAssertEqual(QuotaConnectionPresentation(provider: .codex, snapshot: state.snapshot, error: state.error, refreshing: false).state, .error)
+            XCTAssertEqual(made, 1); XCTAssertEqual(shutdowns, 1, "Other failures still replace the client")
+            await quota.stop()
+        }
     }
 }
 

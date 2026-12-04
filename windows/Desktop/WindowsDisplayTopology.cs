@@ -29,6 +29,8 @@ internal sealed class WindowsDisplayTopology : IDisplayTopologySource
             {
                 var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>(), Device = "" };
                 if (!GetMonitorInfo(monitor, ref info) || !info.Bounds.Valid || !info.Work.Valid) return true;
+                var target = PresentationTestDisplay.Current;
+                if (target != null && !string.Equals(info.Device, target.Monitor.DeviceName, StringComparison.OrdinalIgnoreCase)) return true;
                 string path = "", name = info.Device;
                 for (uint index = 0; index < 64; index++)
                 {
@@ -38,7 +40,7 @@ internal sealed class WindowsDisplayTopology : IDisplayTopologySource
                     path = device.ID; name = device.Description; break;
                 }
                 name = new string(name.Where(value => !char.IsControl(value)).Take(128).ToArray());
-                found.Add(new(monitor, path, name.Length == 0 ? info.Device : name, info.Device, info.Bounds, info.Work, (info.Flags & 1) != 0));
+                found.Add(new(monitor, path, name.Length == 0 ? info.Device : name, info.Device, info.Bounds, info.Work, target != null || (info.Flags & 1) != 0));
                 return true;
             }
             if (!EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, Read, IntPtr.Zero)) found.Clear();

@@ -56,7 +56,7 @@ internal static class IslandHostChecks
             }
             window.ApplyPreferences(new() { IslandAppearance = "classic", Position = "bottomRight", PositionChosen = true, DisplayMode = "notch" });
             await window.WaitForPresentationAsync();
-            Check(window.LogicalTarget.Y == 0 && window.VisibleHeight == 36 && ((Grid)window.FindName("Header")).Visibility == Visibility.Visible
+            Check(window.LogicalTarget.Y == PresentationWait.ReferenceScreen().Screen.Y && window.VisibleHeight == 36 && ((Grid)window.FindName("Header")).Visibility == Visibility.Visible
                 && shell.CornerRadius.TopLeft == 0 && shell.CornerRadius.TopRight == 0,
                 "Forced notch mode must attach at the screen top and ignore the saved corner");
             window.ApplyPreferences(new() { IslandAppearance = "classic", Position = "bottomRight", PositionChosen = true, DisplayMode = "floating" });

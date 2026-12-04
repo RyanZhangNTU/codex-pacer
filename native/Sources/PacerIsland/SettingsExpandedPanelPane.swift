@@ -16,13 +16,11 @@ enum ExpandedPanelSelection: Hashable {
 struct SettingsExpandedPanelPane: View {
     @Environment(\.pacerAccent) private var accent
     @Environment(\.colorScheme) private var colorScheme
-    @Binding var expandMode: IslandExpandMode
     /// The saved blocks; nil follows the enabled services.
     @Binding var savedLayout: ExpandedPanelLayout?
     @Binding var options: ExpandedPanelOptions
     @Binding var selection: ExpandedPanelSelection?
     @Binding var quotaStyle: ExpandedQuotaStyle
-    @Binding var retention: Int
     @Binding var showsAppButtons: Bool
     let providers: [AgentProvider]
     /// DeepSeek's former Content choice, which the automatic blocks follow.
@@ -58,12 +56,6 @@ struct SettingsExpandedPanelPane: View {
     }
 
     var body: some View {
-        MainCard {
-            CardRow(title: L10n.text("main.panel.expand")) {
-                MainSegmented(options: IslandExpandMode.allCases.map { ($0, L10n.text("main.panel.expand." + $0.rawValue)) },
-                              selection: $expandMode, label: L10n.text("main.panel.expand"))
-            }
-        }
         HStack(alignment: .top, spacing: 20) {
             VStack(alignment: .leading, spacing: 16) {
                 outline
@@ -402,12 +394,6 @@ struct SettingsExpandedPanelPane: View {
                                                              (.oneLine, L10n.text("main.panel.row_one"))])
             PanelRow(title: L10n.text("main.panel.fields"), stacked: true) { RowFieldsEditor(options: $options) }
             switchRow(L10n.text("main.panel.context_level"), help: L10n.text("main.panel.context_level_help"), isOn: $options.showContextLevel)
-            PanelRow(title: L10n.text("reminders.retention")) {
-                OutlineMenu(title: L10n.text("reminders.retention"), selection: $retention, options: [
-                    (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
-                    (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
-                    (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
-            }
             link(L10n.text("settings.hide_projects"), to: L10n.text("main.panel.in_general"), action: openGeneral)
         case .block(.deepseek):
             segments(L10n.text("main.panel.dial"), help: L10n.text("main.panel.dial_help"),

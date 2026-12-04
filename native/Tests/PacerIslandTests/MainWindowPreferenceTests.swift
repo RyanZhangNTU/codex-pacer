@@ -1,6 +1,7 @@
 import XCTest
 import PacerCore
 @testable import PacerIsland
+import SwiftUI
 import PacerTestSupport
 
 final class MainWindowPreferenceTests: XCTestCase {
@@ -12,25 +13,96 @@ final class MainWindowPreferenceTests: XCTestCase {
     func testStoredPagesFromTheSettingsWindowOpenWhereTheirContentMoved() throws {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
-        XCTAssertEqual(SettingsPane.load(from: defaults), .overview, "A first open lands on Overview")
+        XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview, "A first open lands on Overview")
         let moved: [String: SettingsPane] = ["connections": .remote, "reminders": .notifications,
-                                             "whatsNew": .about, "help": .about]
+                                             "whatsNew": .about, "help": .about, "showExpand": .collapseExpand,
+                                             "appearance.position": .position]
         for (stored, pane) in moved {
             defaults.set(stored, forKey: SettingsPane.defaultsKey)
-            XCTAssertEqual(SettingsPane.load(from: defaults), pane, stored)
+            XCTAssertEqual(SettingsSelection(from: defaults).pane, pane, stored)
         }
         let workBuddy = try XCTUnwrap(AgentProvider(rawValue: "workbuddy"))
         let services = HarnessRegistry.legacyIDs + [workBuddy]
         let pages = SettingsPane.pages(services: services)
         for pane in pages {
             defaults.set(pane.rawValue, forKey: SettingsPane.defaultsKey)
-            XCTAssertEqual(SettingsPane.load(from: defaults), pane, "Current pages reopen as saved")
+            XCTAssertEqual(SettingsSelection(from: defaults).pane, pane, "Current pages reopen as saved")
         }
         defaults.set("removed", forKey: SettingsPane.defaultsKey)
-        XCTAssertEqual(SettingsPane.load(from: defaults), .overview)
+        XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview)
         XCTAssertEqual(SettingsPane.groups(services: services)[1], [.codex, .claude, .deepseek, SettingsPane(provider: workBuddy), .modules, .collaboration, .remote])
         XCTAssertFalse(SettingsPane.pages(services: HarnessRegistry.legacyIDs).contains(SettingsPane(provider: workBuddy)),
                        "A module the library keeps folded is not in the sidebar")
+    }
+
+    func testLayoutTabSurvivesNavigationRelaunchAndOldPaneIDs() {
+        let (defaults, name) = defaults()
+        defer { removeTestDefaults(name) }
+        defaults.set("layout", forKey: SettingsPane.defaultsKey)
+        defaults.set("unknown", forKey: SettingsLayoutTab.defaultsKey)
+        XCTAssertEqual(SettingsSelection(from: defaults).layoutTab, .collapsedBar)
+
+        for tab in SettingsLayoutTab.allCases {
+            let other: SettingsLayoutTab = tab == .collapsedBar ? .expandedPanel : .collapsedBar
+            defaults.set(other.rawValue, forKey: SettingsLayoutTab.defaultsKey)
+            defaults.set(tab.rawValue, forKey: SettingsPane.defaultsKey)
+            var selection = SettingsSelection(from: defaults)
+            XCTAssertEqual(selection.pane, .layout)
+            XCTAssertEqual(selection.layoutTab, tab, "A legacy pane ID explicitly chooses its editor")
+
+            selection.open(.page(.general))
+            selection.save(to: defaults)
+            selection = SettingsSelection(from: defaults)
+            selection.open(.page(.layout))
+            XCTAssertEqual(selection.layoutTab, tab, "The sidebar remembers the editor even after leaving Layout")
+            selection.open(.editor(other))
+            selection.save(to: defaults)
+            XCTAssertEqual(defaults.string(forKey: SettingsPane.defaultsKey), "layout")
+            XCTAssertEqual(SettingsSelection(from: defaults), selection)
+            XCTAssertEqual(selection.layoutTab, other)
+        }
+    }
+
+    func testSettingsPaneLaunchOverridesTakePriorityOverSavedSelection() {
+        let (defaults, name) = defaults()
+        defer { removeTestDefaults(name) }
+        defaults.set("general", forKey: SettingsPane.defaultsKey)
+        defaults.set("expandedPanel", forKey: SettingsLayoutTab.defaultsKey)
+        let routes: [(String, SettingsPane, SettingsLayoutTab)] = [
+            ("collapsedBar", .layout, .collapsedBar), ("expandedPanel", .layout, .expandedPanel),
+            ("showExpand", .collapseExpand, .expandedPanel), ("collapseExpand", .collapseExpand, .expandedPanel),
+            ("position", .position, .expandedPanel), ("layout", .layout, .expandedPanel)
+        ]
+        // The argument domain is shared by every suite in this process.
+        let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+        defer { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+        for (value, pane, tab) in routes {
+            var override = arguments
+            override[SettingsPane.defaultsKey] = value
+            defaults.setVolatileDomain(override, forName: UserDefaults.argumentDomain)
+            let selection = SettingsSelection(from: defaults)
+            XCTAssertEqual(selection.pane, pane, value)
+            XCTAssertEqual(selection.layoutTab, tab, value)
+        }
+    }
+
+    func testPreferenceSearchOpensThePaneAndEditorForEachRow() {
+        let routes: [(SettingsDestination, [String])] = [
+            (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
+            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "settings.main_display"]),
+            (.page(.collapseExpand), CollapseExpandRow.allCases.map(\.rawValue) + ["main.panel.expand.click"]),
+            (.page(.layout), ["layout.arrangement"]),
+            (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.option.ring_layout",
+                                     "layout.ring_outer", "common.restore_defaults"]),
+            (.editor(.expandedPanel), ["settings.pane.expanded_panel", "main.panel.context_level", "main.panel.row_style",
+                                      "panel.block.actions", "main.panel.restore"]),
+            (.page(.notifications), ["main.notify.reset_lead"]), (.page(.general), ["settings.open_at_login"])
+        ]
+        for (destination, keys) in routes {
+            for key in keys {
+                XCTAssertEqual(SettingsDestination.matches(L10n.text(key), services: []).first, destination, key)
+            }
+        }
     }
 
     func testAboutKeepsTheHelpTabForAnOldHelpPage() {
@@ -43,15 +115,64 @@ final class MainWindowPreferenceTests: XCTestCase {
         XCTAssertEqual(AboutTab.load(from: defaults), .whatsNew, "A chosen tab wins over the old page")
     }
 
+    func testHelpOpenStepFollowsTheExpandSetting() {
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: false), L10n.text("help.use.caption.1"))
+        XCTAssertEqual(HelpEverydayGuide.caption(0, clicks: true), L10n.text("help.use.caption.1.click"))
+        XCTAssertNotEqual(HelpEverydayGuide.caption(0, clicks: true), HelpEverydayGuide.caption(0, clicks: false))
+        XCTAssertNotEqual(L10n.text("help.use.open_detail.click"), L10n.text("help.use.open_detail"))
+        XCTAssertEqual(HelpEverydayGuide.caption(1, clicks: true), L10n.text("help.use.caption.2"), "Only opening differs")
+    }
+
+    func testPageFadesOnlyWhileMoreThanAPointIsBelow() {
+        typealias Page = CueScrollView<EmptyView>
+        XCTAssertTrue(Page.hasMoreBelow(contentBottom: 1200, viewport: 660))
+        XCTAssertTrue(Page.hasMoreBelow(contentBottom: 661.5, viewport: 660))
+        // Scrolled to the end, or a page shorter than the window.
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 661, viewport: 660))
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 660, viewport: 660))
+        XCTAssertFalse(Page.hasMoreBelow(contentBottom: 420, viewport: 660))
+        XCTAssertEqual(Page.fadeHeight, 36)
+    }
+
+    func testUpdateCheckTurnsHelpToWhatsNew() {
+        let release = UpdateFlow.Release(version: "9.0.0", build: "999")
+        let idle = UpdateFlow()
+        XCTAssertFalse(AboutTab.showsUpdate(idle))
+        var checking = idle
+        checking.begin(.check)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: idle, to: checking), "A check from the menu shows its progress")
+        XCTAssertTrue(AboutTab.showsUpdate(checking), "Opening the page during a check shows it")
+
+        var found = checking
+        _ = found.found(release, installable: true)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: checking, to: found))
+        var failed = checking
+        failed.failed("offline")
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: checking, to: failed))
+
+        var upToDate = checking
+        upToDate.notFound()
+        XCTAssertFalse(AboutTab.turnsToWhatsNew(from: checking, to: upToDate), "Help can be chosen again after the check")
+        var stillFound = found
+        stillFound.dismissed()
+        XCTAssertFalse(AboutTab.turnsToWhatsNew(from: found, to: stillFound), "A version already shown doesn't pull the tab back")
+
+        var scheduled = idle
+        _ = scheduled.found(release, installable: true)
+        XCTAssertTrue(AboutTab.turnsToWhatsNew(from: idle, to: scheduled), "A scheduled check that finds a version shows it")
+    }
+
     func testHighlightLinksOpenThePageTheyIntroduce() {
-        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.control?.settingsPane.map { (item.titleKey, $0) } }
-        XCTAssertEqual(links.map(\.0), ["whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
+        let links = WhatsNew.releases.flatMap(\.items).compactMap { item in item.settingsDestination.map { (item.titleKey, $0) } }
+        XCTAssertEqual(links.map(\.0), ["whats_new.hide_island", "whats_new.task_alerts", "whats_new.context_usage", "whats_new.antigravity", "whats_new.click_to_open", "whats_new.codex_for_claude",
                                         "whats_new.return_top_center", "whats_new.module_library",
-                                        "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look"])
-        XCTAssertEqual(links.map(\.1), [.expandedPanel, .modules, .expandedPanel, .collaboration, .expandedPanel, .modules, .expandedPanel, .collapsedBar, .appearance],
-                       "4.9.0 opens Expanded Panel for context usage; 4.8.0 opens the Module Library for Antigravity and Expanded Panel for click to open; 4.7.0 opens Collaboration, where its guide waits")
+                                        "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look",
+                                        "whats_new.free_move", "whats_new.screen_position"])
+        XCTAssertEqual(links.map(\.1), [.page(.collapseExpand), .page(.collapseExpand), .editor(.expandedPanel), .page(.modules), .page(.collapseExpand), .page(.collaboration),
+                                       .editor(.expandedPanel), .page(.modules), .editor(.expandedPanel), .editor(.collapsedBar),
+                                       .page(.appearance), .page(.position), .page(.position)])
         for control: WhatsNew.Item.Control in [.openAtLogin, .showEmbeddedSessions, .showAppButtons] {
-            XCTAssertNil(control.settingsPane, "A switch stays in place")
+            XCTAssertNil(control.settingsDestination, "A switch stays in place")
         }
     }
 

@@ -64,6 +64,54 @@ final class WindowsActivityLogWatcherTests: XCTestCase {
         await fulfillment(of: [replacement], timeout: TestWait.limit)
         next.stop(); try await ready(next, count: 0)
     }
+    func testHookWatchFollowsAtomicConfigReplacementAndNewPluginParents() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = CodexHookTrustWatch.trustFile(home: root)
+        try Data().write(to: config)
+        let changes = WindowsHookFileEvents.changes(home: root)
+        let configChanged = expectation(description: "replaced config"), pluginChanged = expectation(description: "new hook file")
+        let observer = Task {
+            var iterator = changes.makeAsyncIterator()
+            guard let first = await iterator.next() else { return }
+            XCTAssertEqual(first, .trustFileChanged)
+            configChanged.fulfill()
+            if let next = await iterator.next() { XCTAssertEqual(next, .filesChanged); pluginChanged.fulfill() }
+        }
+        defer { observer.cancel() }
+        try Data("updated".utf8).write(to: config, options: .atomic)
+        await fulfillment(of: [configChanged], timeout: TestWait.limit)
+        let hook = CodexHookPlugin.Layout(home: root).hooks
+        try FileManager.default.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: hook)
+        await fulfillment(of: [pluginChanged], timeout: TestWait.limit)
+    }
+
+    func testMissingPolicyParentsIgnoreUnrelatedNamesAndFollowThePolicyFile() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policy = root.appendingPathComponent("ProgramData/OpenAI/Codex/config.toml")
+        let programData = root.appendingPathComponent("ProgramData")
+        try FileManager.default.createDirectory(at: programData, withIntermediateDirectories: true)
+        let changes = WindowsHookFileEvents.changes(home: root, policy: [policy])
+        let changed = expectation(description: "policy file appeared")
+        let observer = Task {
+            for await trigger in changes {
+                XCTAssertEqual(trigger, .filesChanged)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: policy.path), "Only the policy file triggers a hook check")
+                changed.fulfill()
+                return
+            }
+        }
+        defer { observer.cancel() }
+        try Data().write(to: programData.appendingPathComponent("unrelated"))
+        try await Task.sleep(for: .milliseconds(500))
+        try FileManager.default.createDirectory(at: policy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try await Task.sleep(for: .milliseconds(500))
+        try Data("policy".utf8).write(to: policy, options: .atomic)
+        await fulfillment(of: [changed], timeout: TestWait.limit)
+    }
+
     func testExpansionFlushesPendingChangesAndStopCancelsLaterDelivery() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

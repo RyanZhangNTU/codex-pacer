@@ -25,7 +25,7 @@ internal static class ShellWorkChecks
         await using var engine = new EngineClient();
         using var presence = new DisplayPresence(observe: false);
         var window = new IslandWindow(engine, true, false, animationOverride: motion,
-            screenGeometry: () => (new(0, 0, 2560, 1440), new(0, 0, 2560, 1400)), presence: presence) { IsHitTestVisible = false, ShowActivated = false };
+            screenGeometry: PresentationWait.ReferenceScreen, presence: presence) { IsHitTestVisible = false, ShowActivated = false };
         var deliveries = new List<ulong>();
         engine.Snapshot += value => deliveries.Add(value.Sequence);
         string scenario = motion ? "motion" : "reduced";
@@ -125,8 +125,11 @@ internal static class ShellWorkChecks
                 Check(released.Wait(PresentationWait.Limit + PresentationWait.Limit), "The burst must finish while the dispatcher is held");
                 await burst;
             }
-            ulong last = engine.LatestSnapshot!.Sequence;
-            await PresentationWait.UntilAsync(() => deliveries.LastOrDefault() == last && window.RenderedSequence == last, "The burst must reach every subscriber and the window");
+            // The burst ends on a completion, so the island pops an alert and selects its
+            // task (setAlertTask); the engine answers with one more snapshot. Wait for the
+            // newest one, whatever caused it, to reach every subscriber and the window.
+            await PresentationWait.UntilAsync(() => engine.LatestSnapshot!.Sequence is var latest
+                && deliveries.LastOrDefault() == latest && window.RenderedSequence == latest, "The burst must reach every subscriber and the window");
             var burstSequences = deliveries.Skip(seen).ToArray();
             int burstRenders = window.SnapshotRenders - renders;
             Check(burstSequences.Length >= 3 && burstSequences.Zip(burstSequences.Skip(1)).All(pair => pair.Second > pair.First),

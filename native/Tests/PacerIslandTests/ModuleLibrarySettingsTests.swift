@@ -27,9 +27,9 @@ final class ModuleLibrarySettingsTests: XCTestCase {
         XCTAssertEqual(library.collapsed.map(\.provider), [.codex, .deepseek, .workbuddyAI, .antigravity])
         let services = SettingsPane.groups(services: library.prominent.map(\.provider))[1]
         XCTAssertEqual(services, [.claude, SettingsPane(provider: .workbuddy), .modules, .collaboration, .remote], "The library follows the services, then Collaboration and Remote")
-        XCTAssertEqual(SettingsPane(stored: "codex"), .codex, "A hidden built-in page still opens from saved state")
-        XCTAssertEqual(SettingsPane(stored: "harness.workbuddy")?.provider, .workbuddy)
-        XCTAssertEqual(SettingsPane(stored: "modules"), .modules)
+        XCTAssertEqual(SettingsDestination(stored: "codex")?.pane, .codex, "A hidden built-in page still opens from saved state")
+        XCTAssertEqual(SettingsDestination(stored: "harness.workbuddy")?.pane.provider, .workbuddy)
+        XCTAssertEqual(SettingsDestination(stored: "modules")?.pane, .modules)
     }
 
     func testProgressRingsAreOnUntilListedAndTurnCreditsShowUntilHidden() throws {

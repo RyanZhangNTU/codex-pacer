@@ -7,8 +7,30 @@ using Microsoft.Win32.SafeHandles;
 namespace CodexPacer.Windows;
 
 internal readonly record struct MotionBounds(double X, double Y, double Width, double Height);
+internal enum MotionRest { Hidden, HiddenHover, Bar, Alert, Panel }
+internal readonly record struct AlertParts(double First, double Second, double Third, double Fourth, double Fifth, double Sixth, double Seventh)
+{
+    internal double this[int index] => index switch
+    {
+        0 => First, 1 => Second, 2 => Third, 3 => Fourth, 4 => Fifth, 5 => Sixth, 6 => Seventh,
+        _ => throw new ArgumentOutOfRangeException(nameof(index))
+    };
+}
+internal readonly record struct AlertFace(bool HasAlert, double Shape, double SurfaceOpacity, double HeaderBlur, bool DidLand,
+    bool Reduced, AlertParts Reveal, AlertParts Offset, AlertParts Blur, AlertParts Scale,
+    double Badge, double Mark, double HaloScale, double HaloOpacity, double Wave, double Depth, double Glow);
+
+// ABI 2, 50 doubles plus 12 optional fields for reveal indices 4..6. 0..3 bounds, 4..7 expansion/content/black opacity/finished, 8..12 velocities
+// (width, height, anchor X/Y, expansion), 13..16 integral window, 17..20 hidden/feedback/header/handle opacity.
+// 21..26 alert presence/shape/surface opacity/header blur/landing/reduced; 27..42 reveal/unit offset/blur/scale
+// in icon/title/detail/trailing order; 43..49 badge/mark/halo scale/halo opacity/wave/depth/glow. No alert zeros 21..49.
 internal readonly record struct MotionFrame(MotionBounds Bounds, MotionBounds Window, double Expansion,
-    double Content, double BlackOpacity, bool Finished, double WidthVelocity, double HeightVelocity, double ExpansionVelocity);
+    double Content, double BlackOpacity, bool Finished, double WidthVelocity, double HeightVelocity, double AnchorXVelocity,
+    double AnchorYVelocity, double ExpansionVelocity, double Hidden, double Feedback, double Header, double HandleOpacity, AlertFace Alert)
+{
+    // A centered alert can start at a half point. Keep its exact width and height inside the integral HWND.
+    internal MotionBounds Drawing => Hidden > 0 || Alert.HasAlert ? Bounds : Window;
+}
 
 /// <summary>Calls the original macOS Swift spring, without a second C# curve.</summary>
 internal sealed class NativeMotion : IDisposable
@@ -21,18 +43,28 @@ internal sealed class NativeMotion : IDisposable
     private readonly Retarget retarget;
     private readonly Sample sample;
     private readonly Canvas canvas;
-    private readonly double[] buffer = new double[17];
+    private readonly double[] buffer = new double[62];
+    internal readonly double AlertWidth, AlertHeight, AlertSummaryHeight;
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate double Width();
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate double Height(int summary);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] internal delegate double Radius(double height);
+    internal readonly Radius AlertRadius;
 
-    internal NativeMotion(string directory, MotionBounds initial, bool expanded = false, bool blackHeader = false, int position = 0)
+    internal NativeMotion(string directory, MotionBounds initial, MotionRest rest = MotionRest.Bar, bool blackHeader = false, int position = 0)
     {
         library = GetLibrary(directory);
-        if (Export<Version>("pacer_motion_abi_version")() != 1) throw new InvalidDataException("Animation ABI mismatch.");
+        if (Export<Version>("pacer_motion_abi_version")() != 2) throw new InvalidDataException("Animation ABI mismatch.");
+        AlertWidth = Export<Width>("pacer_alert_width")();
+        var height = Export<Height>("pacer_alert_height");
+        AlertHeight = height(0);
+        AlertSummaryHeight = height(1);
+        AlertRadius = Export<Radius>("pacer_alert_radius");
         var create = Export<Create>("pacer_motion_create");
         var destroy = Export<Destroy>("pacer_motion_destroy");
         retarget = Export<Retarget>("pacer_motion_retarget");
         sample = Export<Sample>("pacer_motion_sample");
         canvas = Export<Canvas>("pacer_motion_canvas");
-        IntPtr motion = create(initial.X, initial.Y, initial.Width, initial.Height, expanded ? 1 : 0, blackHeader ? 1 : 0, position);
+        IntPtr motion = create(initial.X, initial.Y, initial.Width, initial.Height, (int)rest, blackHeader ? 1 : 0, position);
         if (motion == IntPtr.Zero) throw new ArgumentOutOfRangeException(nameof(initial));
         handle = new Motion(motion, destroy, library);
     }
@@ -57,14 +89,14 @@ internal sealed class NativeMotion : IDisposable
         }
     }
 
-    internal void RetargetTo(MotionBounds target, bool expanded, double time, bool blackHeader = false, int position = 0)
+    internal void RetargetTo(MotionBounds target, MotionRest rest, double time, bool blackHeader = false, int position = 0, bool reduceMotion = false)
     {
         ObjectDisposedException.ThrowIf(handle.IsClosed, this);
         bool reference = false;
         try
         {
             handle.DangerousAddRef(ref reference);
-            if (retarget(handle.DangerousGetHandle(), target.X, target.Y, target.Width, target.Height, expanded ? 1 : 0, blackHeader ? 1 : 0, position, time) != 1)
+            if (retarget(handle.DangerousGetHandle(), target.X, target.Y, target.Width, target.Height, (int)rest, blackHeader ? 1 : 0, position, reduceMotion ? 1 : 0, time) != 1)
                 throw new ArgumentOutOfRangeException(nameof(target));
         }
         finally { if (reference) handle.DangerousRelease(); }
@@ -80,8 +112,13 @@ internal sealed class NativeMotion : IDisposable
             if (sample(handle.DangerousGetHandle(), time, buffer, buffer.Length) != 1) throw new ArgumentOutOfRangeException(nameof(time));
         }
         finally { if (reference) handle.DangerousRelease(); }
+        AlertParts Parts(int i, int extra) => new(buffer[i], buffer[i + 1], buffer[i + 2], buffer[i + 3],
+            buffer[extra], buffer[extra + 1], buffer[extra + 2]);
         return new(new(buffer[0], buffer[1], buffer[2], buffer[3]), new(buffer[13], buffer[14], buffer[15], buffer[16]),
-            buffer[4], buffer[5], buffer[6], buffer[7] != 0, buffer[8], buffer[9], buffer[12]);
+            buffer[4], buffer[5], buffer[6], buffer[7] != 0, buffer[8], buffer[9], buffer[10], buffer[11], buffer[12],
+            buffer[17], buffer[18], buffer[19], buffer[20], new(buffer[21] != 0, buffer[22], buffer[23], buffer[24],
+                buffer[25] != 0, buffer[26] != 0, Parts(27, 50), Parts(31, 53), Parts(35, 56), Parts(39, 59),
+                buffer[43], buffer[44], buffer[45], buffer[46], buffer[47], buffer[48], buffer[49]));
     }
     internal MotionFrame SettledAt(double time)
     {
@@ -137,9 +174,9 @@ internal sealed class NativeMotion : IDisposable
     }
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Version();
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr Create(double x, double y, double width, double height, int expanded, int black, int position);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr Create(double x, double y, double width, double height, int rest, int black, int position);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void Destroy(IntPtr handle);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Retarget(IntPtr handle, double x, double y, double width, double height, int expanded, int black, int position, double time);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Retarget(IntPtr handle, double x, double y, double width, double height, int rest, int black, int position, int reduceMotion, double time);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Sample(IntPtr handle, double time, [Out] double[] buffer, int capacity);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Canvas(IntPtr handle, double time, [Out] double[] buffer, int capacity);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);

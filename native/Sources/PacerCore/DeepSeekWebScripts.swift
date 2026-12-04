@@ -1,8 +1,9 @@
 import Foundation
 
-/// Browser programs shared by native web drivers. Tokens stay inside the page.
+/// Browser programs shared by native web drivers.
 public enum DeepSeekWebScripts {
     public static let origin = URL(string: "https://platform.deepseek.com/")!
+    public static let accountCredentialScript = resource("deepseek-account-credential")
     public static let summaryScript = resource("deepseek-summary")
     public static let sessionFingerprintScript = resource("deepseek-session-fingerprint")
 

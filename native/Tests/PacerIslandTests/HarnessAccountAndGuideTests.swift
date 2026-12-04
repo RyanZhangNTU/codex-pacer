@@ -131,7 +131,7 @@ final class HarnessAccountAndGuideTests: XCTestCase {
         XCTAssertEqual(CodexHooksGuideFloat.phase(.needsApproval(count: 7)), .steps)
         XCTAssertEqual(CodexHooksGuideFloat.phase(.notInstalled), .steps, "A setup pass in flight keeps the steps")
         XCTAssertEqual(CodexHooksGuideFloat.phase(.running), .done)
-        XCTAssertEqual(CodexHooksGuideFloat.phase(.notRunning), .done, "Allowed is done; Settings reports a silent hook")
+        XCTAssertEqual(CodexHooksGuideFloat.phase(.checking), .steps)
         for status in [CodexHookStatus.off, .needsCodexUpdate, .installFailed] {
             XCTAssertEqual(CodexHooksGuideFloat.phase(status), .gone, "\(status) has no click in Codex")
         }

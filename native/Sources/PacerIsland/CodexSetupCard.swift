@@ -17,9 +17,9 @@ struct CodexSetupSteps: Equatable {
         switch status {
         case .needsCodexUpdate: (update, allow) = (.needed, .waiting)
         case .needsApproval: (update, allow) = (.ready, opensSettings ? .open : .manual)
-        case .running, .notRunning: (update, allow) = (.ready, .done)
+        case .running: (update, allow) = (.ready, .done)
         case .installFailed: (update, allow) = (.ready, .failed)
-        case .off, .notInstalled: (update, allow) = (.checking, .waiting)
+        default: (update, allow) = (.checking, .waiting)
         }
     }
 }
@@ -46,12 +46,12 @@ struct CodexSetupCard: View {
             MainCard {
                 if welcome {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(L10n.text("welcome.codex_setup.title")).font(.system(size: 14, weight: .semibold))
+                        Text(L10n.text("welcome.codex_setup.title")).font(.system(size: 13, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
-                        Text(L10n.text("welcome.codex_setup.reason")).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                        Text(L10n.text("welcome.codex_setup.reason")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 4)
                 }
                 updateStep(steps, desktop: desktop)
                 allowStep(steps)
@@ -69,7 +69,7 @@ struct CodexSetupCard: View {
         return stepRow(number: 1, title: L10n.text("whats_new.codex_setup.update"), badge: badge, detail: L10n.text(detail), hint: hint) {
             if steps.update == .needed {
                 Button(L10n.text("whats_new.codex_setup.update_action")) { openCodex() }
-                    .buttonStyle(MainButtonStyle(prominent: true, height: 28)).fixedSize()
+                    .buttonStyle(MainButtonStyle(prominent: true, height: welcome ? 26 : 28)).fixedSize()
             }
         }
     }
@@ -86,10 +86,10 @@ struct CodexSetupCard: View {
             switch steps.allow {
             case .open:
                 Button(L10n.text("codex.hooks.open")) { model.openCodexHooksGuide(screen: NSApp.keyWindow?.screen) }
-                    .buttonStyle(MainButtonStyle(prominent: true, height: 28)).fixedSize()
+                    .buttonStyle(MainButtonStyle(prominent: true, height: welcome ? 26 : 28)).fixedSize()
             case .failed:
-                Button(L10n.text("connections.retry")) { model.syncCodexHooks(force: true) }
-                    .buttonStyle(MainButtonStyle(height: 28)).fixedSize()
+                Button(L10n.text("connections.retry")) { model.syncCodexHooks(.retry) }
+                    .buttonStyle(MainButtonStyle(height: welcome ? 26 : 28)).fixedSize()
             case .waiting, .manual, .done:
                 EmptyView()
             }
@@ -114,7 +114,7 @@ struct CodexSetupCard: View {
             }
             if let hint, showsHint { InfoBox(text: hint).padding(.leading, 36) }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, welcome ? 2 : 12)
     }
 
     /// Codex itself: it checks for its own updates and shows a ready one.

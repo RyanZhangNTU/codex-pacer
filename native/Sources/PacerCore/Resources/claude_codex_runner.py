@@ -9,7 +9,8 @@ ledger to show each run under its Claude task.
 
 How long a run's Codex threads stay is the user's choice in Pacer (config.json
 `records`): `turn` deletes finished runs after a Stop with no background work
-and a confirming transcript summary. The detached `turn-end` waits for that
+and a confirming transcript summary. A thread waiting for an answer stays
+through the next Claude turn. The detached `turn-end` waits for that
 summary. With `timed`, the next run start or confirmed turn end in the session
 deletes records past `recordsHours`. With `keep`, threads stay in Codex's
 history. Deleting a run removes its thread and sub-threads
@@ -21,12 +22,12 @@ cleanup sweep other sessions. A Stop with no background work in any Claude
 session also starts a detached sweep when other sessions or queued deletions
 remain, at most once every ten minutes.
 
-Pacer rewrites this file with each release. Python 3.9 or later, standard
+Pacer rewrites this file with each release. Python 3.6 or later, standard
 library only.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import signal
-import json, os, re, shutil, subprocess, sys, threading, time
+import io, json, os, re, shutil, subprocess, sys, threading, time
 from pathlib import Path
 
 ROOT = Path(os.path.abspath(__file__)).parent
@@ -36,6 +37,10 @@ QUOTA = ROOT / 'quota.json'
 PATCHES = ROOT / 'patches'
 CONFIG = ROOT / 'config.json'
 ORIGINATOR = 'Codex Pacer'
+UNATTENDED_INSTRUCTIONS = """How this run works (set by Codex Pacer):
+You are working unattended for Claude, the AI agent that wrote this brief. Nobody answers while you work: questions asked before your final message, including through request_user_input or request_user_input_async, are never answered. Claude reads only your final message.
+- If something is unclear but a reasonable choice is easy to change later, make it, keep going, and list it under "Assumptions" in your final message.
+- If you are blocked, or a wrong guess would be costly or hard to undo, first finish the work that stays useful whatever the answer, then stop. Start your final message with "Needs an answer:", then give what you finished, each question with its options and the one you recommend, and what you will do once answered. Claude replies by resuming this thread."""
 KNOWN_EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra')
 FAST_TIER, STANDARD_TIER = 'priority', 'default'
 MAX_PRINT = 20000
@@ -712,7 +717,8 @@ def save(meta):
         except PermissionError as error:
             # A Windows reader can hold the old file open without sharing delete access.
             if getattr(error, 'winerror', None) not in (5, 32, 33) or time.monotonic() >= deadline:
-                temporary.unlink(missing_ok=True)
+                with suppress(FileNotFoundError):
+                    temporary.unlink()
                 raise
             time.sleep(0.025)
 
@@ -903,7 +909,8 @@ def clean_session(session, codex, why, stopped_at=None):
         if cleanup_in_progress(lock):
             return 0, 0
         try:
-            lock.unlink(missing_ok=True)
+            with suppress(FileNotFoundError):
+                lock.unlink()
             with lock.open('x', encoding='ascii') as owner:
                 owner.write(str(os.getpid()))
         except OSError:
@@ -922,6 +929,14 @@ def clean_session(session, codex, why, stopped_at=None):
             if later_turn or any(is_running(run) for run in group):
                 kept += len(group)
                 continue
+            if keep == 'turn' and why == 'turn' and latest.get('awaitingAnswer'):
+                turn_end = stopped_at if stopped_at is not None else time.time()
+                if 'firstTurnEnd' not in latest:
+                    latest['firstTurnEnd'] = turn_end
+                    save(latest)
+                if turn_end <= latest['firstTurnEnd']:
+                    kept += len(group)
+                    continue
             expired = (latest.get('ended') or latest.get('created') or 0) + hours * 3600 <= time.time()
             delete = why == 'now' or (keep == 'turn' and why in ('turn', 'gone')) or (keep == 'timed' and expired)
             if why == 'gone' or delete:
@@ -1271,6 +1286,8 @@ def run_job(o):
         fail('no prompt: pass -f <brief-file> or prompt text')
     if not CONFIG.exists():
         fail('Codex for Claude is turned off in Pacer (Settings → Collaboration).', 3)
+    if o.mode in ('task', 'resume'):
+        prompt += '\n\n' + UNATTENDED_INSTRUCTIONS
     standing = instructions(config())
     if standing:
         prompt = (prompt + '\n\n' if prompt else '') + 'Standing instructions from the user (set in Codex Pacer):\n' + standing
@@ -1291,7 +1308,7 @@ def run_job(o):
     if o.mode == 'resume':
         origin = find_run(o.target)
         if not origin:
-            fail('thread %s was not started in this Claude session (threads are deleted when a turn ends; start a fresh run with the earlier result in the brief)' % o.target)
+            fail('thread %s is unavailable in this Claude session. Start a fresh run with the earlier result in the brief.' % o.target)
         if is_running(origin):
             fail('that thread is still running; wait for it to finish')
         record_worktree(origin, persist=False)  # the resumed run records the path at admission
@@ -1491,6 +1508,7 @@ def run_job(o):
         meta.update(status=status, exitCode=exit_code, seconds=round(seconds, 1), ended=round(time.time(), 3), model=model, effort=effort,
                     fast=o.fast if o.fast is not None else (defaults.get('service_tier') == FAST_TIER if 'service_tier' in defaults else None),
                     usage=events.usage, commands=events.commands, changedFiles=len(changed), reason=reason,
+                    awaitingAnswer=final.startswith('Needs an answer:'),
                     stoppedBy=(by if by in ('pacer', 'claude', 'sweep') else 'claude') if stopped else None,
                     childThreads=sorted(child_threads(meta['thread'], index)) if meta.get('thread') else [])
         save(meta)
@@ -1511,7 +1529,9 @@ def run_job(o):
     if o.write or meta.get('worktree'):
         print('changed files (%d): %s' % (len(changed), ', '.join(changed)) if changed else 'changed files: none')
     keep, hours = records(settings)
-    print('output: %s (%s)' % (run_dir, {'turn': 'deleted with the thread when this Claude turn ends',
+    turn_retention = ('available to resume until the next Claude turn ends' if meta['awaitingAnswer']
+                      else 'deleted with the thread when this Claude turn ends')
+    print('output: %s (%s)' % (run_dir, {'turn': turn_retention,
                                          'timed': 'deleted with the thread %d h after the run' % hours,
                                          'keep': 'the thread stays in Codex history'}[keep]))
     if meta.get('thread'):
@@ -1539,12 +1559,27 @@ def run_job(o):
 
 
 def main():
-    for stream in (sys.stdout, sys.stderr):
+    for name in ('stdout', 'stderr'):
+        stream = getattr(sys, name)
         try:
-            stream.reconfigure(encoding='utf-8', errors='replace')
+            if hasattr(stream, 'reconfigure'):
+                stream.reconfigure(encoding='utf-8', errors='replace')
+            elif sys.version_info < (3, 7) and isinstance(stream, io.TextIOWrapper):
+                line_buffering = stream.line_buffering
+                setattr(sys, name, io.TextIOWrapper(stream.detach(), encoding='utf-8', errors='replace',
+                                                   line_buffering=line_buffering))
         except (AttributeError, ValueError):
             pass
-    home = config().get('codexHome')
+    settings = config()
+    bin_dir = settings.get('codexBinDirectory')
+    codex = settings.get('codex')
+    if isinstance(bin_dir, str) and isinstance(codex, str) and bin_dir == os.path.dirname(codex) and os.path.isabs(bin_dir):
+        prefix = [bin_dir]
+        node_bin = settings.get('codexNodeBinDirectory')
+        if isinstance(node_bin, str) and os.path.isabs(node_bin) and node_bin.isprintable() and os.pathsep not in node_bin:
+            prefix.append(node_bin)
+        os.environ['PATH'] = os.pathsep.join(prefix + [os.environ.get('PATH', '')])
+    home = settings.get('codexHome')
     if home:
         os.environ['CODEX_HOME'] = home
     o = parse(sys.argv[1:])

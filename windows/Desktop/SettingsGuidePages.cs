@@ -13,11 +13,14 @@ internal sealed partial class SettingsWindow
     private GuideContent? guideContent;
     internal event Action? WelcomeRequested;
     private static bool ReadOnlyGuidePane(string pane) => pane is "support";
-    private void ClearGuidePages() { guideRevision++; guideContent = null; }
-    /// Help & Updates: the update card, then What's New or Help under one segmented choice.
+    private void ClearGuidePages()
+    {
+        guideRevision++;
+        guideContent?.SetHelpMotion(false, !settingsLight);
+        guideContent = null;
+    }
     private void BuildAbout()
     {
-        BuildUpdateCard();
         // A compact segmented choice, left-aligned, as on the Mac.
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (string tab in new[] { "whatsNew", "help" })
@@ -30,13 +33,14 @@ internal sealed partial class SettingsWindow
                 if (synchronizing || aboutTab == tab) return;
                 aboutTab = tab;
                 // Rebuild after the click finishes; the choice itself is replaced.
-                Dispatcher.BeginInvoke(() => { if (!sourceClosed && activePane == "about" && aboutTab == tab) RebuildPane("about"); });
+                Dispatcher.BeginInvoke(() => { if (!sourceClosed && activePane == "about" && aboutTab == tab) RebuildPane("about", scrollToTop: true); });
             };
             tabs.Children.Add(choice);
         }
-        var segments = new Border { Child = tabs, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, 22), HorizontalAlignment = HorizontalAlignment.Left };
+        var segments = new Border { Child = tabs, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), Margin = new Thickness(0, 0, 0, aboutTab == "help" ? 12 : 22), HorizontalAlignment = HorizontalAlignment.Left };
         segments.SetResourceReference(Border.BackgroundProperty, "SettingsFill");
         AutomationProperties.SetAutomationId(segments, "settings.about.tabs"); form.Children.Add(segments);
+        if (aboutTab == "whatsNew") BuildUpdateCard();
         BuildGuidePage(aboutTab);
     }
     private void BuildGuidePage(string kind)
@@ -52,12 +56,17 @@ internal sealed partial class SettingsWindow
                 var client = engine ?? ShellProjection.Client;
                 if (client == null) throw new IOException();
                 var catalog = await client.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide = new GuideRequest(Version, session.Current.WhatsNewVersion,
-                    session.Current.WelcomeGuideVersion, ui.Language, demo, true, false, false) } }, TimeSpan.FromSeconds(3));
+                    session.Current.WelcomeGuideVersion, ui.Language, demo, true, false, false, Help: kind == "help") } }, TimeSpan.FromSeconds(3));
                 if (sourceClosed || revision != guideRevision || pane != activePane) return;
                 form.Children.Remove(pending);
                 guideContent = new(ui, session, startup, catalog, value => _ = NavigateAsync(value), () => WelcomeRequested?.Invoke(), client, notifications, guideLinkLauncher, copyLink: guideCopyLink);
                 form.Children.Add(guideContent);
-                if (kind == "help") guideContent.Help(appearance); else if (kind == "support") guideContent.Support(); else guideContent.SettingsReleases(catalog.History);
+                switch (kind)
+                {
+                    case "help": guideContent.Help(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight); break;
+                    case "support": guideContent.Support(); break;
+                    default: guideContent.SettingsReleases(catalog.History); break;
+                }
             }
             catch (Exception error) when (error is IOException or OperationCanceledException or EngineCommandException or TimeoutException)
             { if (!sourceClosed && revision == guideRevision) pending.Text = ui.Text("windows.settings.apply_failed"); }

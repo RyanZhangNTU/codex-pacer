@@ -126,7 +126,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
     rows = [meta]; starts = []; ends = []; model_kinds = set()
     content = message.get('content')
     kind = value.get('type')
-    if not parent and value.get('isSidechain') is not True:
+    if (agent is not None if parent else value.get('isSidechain') is not True):
         usage=message.get('usage')
         if kind=='assistant' and 'model' in meta and isinstance(usage,dict) and 'input_tokens' in usage and 'output_tokens' in usage:
             counts=[usage.get(key,0) for key in ('input_tokens','cache_creation_input_tokens','cache_read_input_tokens','output_tokens')]
@@ -138,6 +138,9 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
                 for key,out in [('postTokens','contextUsed'),('preTokens','preTokens')]:
                     n=counts.get(key)
                     if type(n) is int and 0<=n<=2**63-1:boundary[out]=n
+                # A precomputed summary is installed later, so only a live auto
+                # compaction's count shows where Claude compacts.
+                if counts.get('trigger')=='auto' and counts.get('precomputed') is not True:boundary['autoCompact']=True
             rows.insert(0,boundary)
     origin=value.get('origin');origin=origin if isinstance(origin,dict) else {}
     human=origin.get('kind')=='human' and origin.get('producer')!='session-task'
@@ -255,7 +258,7 @@ def stop_hook_failures_only(cursor,value):
     entry=(cursor.get('stopHookErrors') or {}).get(stop) if stop else None
     return bool(entry) and not entry[0] and isinstance(errors,list) and 0<len(errors)<=entry[1]
 
-ALLOWED_RECORD = {'kind','origin','sessionId','promptId','parentId','itemId','at','project','title','model','effort','attention','agentId','parentAgentId','agentTool','agentStatus','requestId','messageId','toolIds','startedAt','outputTokens','durationMs','ttftMs','firstContentMs','partial','index','displayTurnId','hasText','promptOwned','engineInterrupt','typedInterruptMarker','unownedTurn','embedded','progress','background','wakeups','wake','agents'}
+ALLOWED_RECORD = {'kind','origin','sessionId','promptId','parentId','itemId','at','project','title','model','effort','attention','agentId','parentAgentId','agentTool','agentStatus','requestId','messageId','toolIds','startedAt','outputTokens','durationMs','ttftMs','firstContentMs','partial','index','displayTurnId','hasText','promptOwned','engineInterrupt','typedInterruptMarker','unownedTurn','embedded','progress','background','wakeups','wake','agents','compactWindow'}
 KINDS = {'preCompact','postCompact','metadata','prompt','toolStart','toolEnd','thinking','response','responseDelta','modelBlock','agentResult','agentNotification','approval','input','attentionCleared','stop','stopVerified','stopRequested','failure','interrupt','subagentStart','subagentStop','unavailable','request','progress','waiting'}
 
 def sanitized(raw):
@@ -288,7 +291,24 @@ def sanitized(raw):
     # How many agents a main-thread Stop still lists in flight; only a count.
     if 'agents' in out and (type(out['agents']) is not int or not 0<=out['agents']<=64 or out['kind']!='stopRequested' or 'parentId' in out):out.pop('agents')
     if 'wake' in out and out['wake'] is not True:out.pop('wake')
+    # Where the main conversation auto-compacts: switches and sizes only.
+    if 'compactWindow' in out:
+        window=compact_window(out['compactWindow'])
+        if window is None or out['kind']!='metadata' or 'parentId' in out:out.pop('compactWindow')
+        else:out['compactWindow']=window
     return [out]
+
+def compact_window(value):
+    if not isinstance(value,dict):return None
+    def size(raw):return raw if raw=='auto' or (type(raw) is int and 100000<=raw<=10**8) else None
+    out={key:True for key in ('off','no1m','pct') if value.get(key) is True}
+    if type(value.get('env')) is int and size(value['env']) is not None:out['env']=value['env']
+    if size(value.get('default')) is not None:out['default']=value['default']
+    models=value.get('models')
+    if isinstance(models,dict):
+        kept={k:v for k,v in list(models.items())[:32] if isinstance(k,str) and len(k)<=128 and size(v) is not None}
+        if kept:out['models']=kept
+    return out
 
 OTEL_ATTRS = {'session.id','prompt.id','llm_request.context','agent_id','parent_agent_id','request_id','gen_ai.response.id','output_tokens','duration_ms','ttft_ms','first_content_ms','model','gen_ai.request.model','success'}
 OTEL_VALUE_FIELDS = {'stringValue','intValue','doubleValue','boolValue','arrayValue','kvlistValue','bytesValue'}
@@ -790,6 +810,7 @@ def main():
         if rows:drain['open']=bool(tailer.dirty)
     try:interval=min(5,max(.1,float(sys.argv[2])))
     except (IndexError,ValueError):interval=5
+    delegation=DelegationActivity(home,emit) if 'DelegationActivity' in globals() else None
     pending=[];pending_due=None
     # Only the first reply of a turn is urgent; later streaming text waits for the batch.
     urgent={'preCompact','postCompact','compactBoundary','costCheckpoint','registrationEnded','prompt','progress','waiting','toolStart','toolEnd','agentResult','agentNotification','approval','input','attentionCleared','stop','stopVerified','failure','interrupt','subagentStart','subagentStop','unavailable'}
@@ -824,7 +845,12 @@ def main():
             inputs=[sys.stdin.fileno()]+list(clients)
             if listener:inputs.append(listener)
             if tailer.fd>=0:inputs.append(tailer.fd)
+            if delegation:
+                sessions={c['session'] for c in tailer.cursors.values()}
+                delegation_due=delegation.tick(now,interval,sessions)
+                inputs.extend(delegation.descriptors())
             deadlines=[heartbeat,next_scan,next_poll]+[s['deadline'] for s in clients.values()]
+            if delegation:deadlines.append(delegation_due)
             if pending_due is not None:deadlines.append(pending_due)
             if tailer.dirty:deadlines.append(now+.1)
             timeout=max(0,min(deadlines)-now)
@@ -844,9 +870,13 @@ def main():
                         if isinstance(settings,dict):
                             value=number(settings.get('batchInterval'))
                             if value is not None:interval=min(5,max(.1,value))
+                            if delegation and delegation.tail:
+                                delegation.tail.reschedule(time.monotonic(),interval,settings.get('flushPending') is True)
                             if settings.get('flushPending'):
                                 if pending:publish(pending);pending=[];pending_due=None
                                 tailer.poll()
+                elif delegation and stream in delegation.descriptors():
+                    delegation.ready(stream,time.monotonic(),interval)
                 elif tailer.fd>=0 and stream==tailer.fd:
                     if tailer.drain():tailer.discover()
                 elif stream is listener:
@@ -876,6 +906,7 @@ def main():
                     except OTLPFailure as error:
                         otlp_respond(stream,error.status);stream.close();clients.pop(stream,None)
     finally:
+        if delegation:delegation.close()
         tailer.close()
         if listener:listener.close()
         for client in clients:client.close()

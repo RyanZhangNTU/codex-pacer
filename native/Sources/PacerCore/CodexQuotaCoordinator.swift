@@ -193,11 +193,13 @@ public actor CodexQuotaCoordinator {
                 guard current(revision, identifier) else { return }
                 snapshot = restored?.0; history = restored?.1 ?? QuotaCycleHistory(); warning = nil
             }
-            if case CodexClientError.timeout = error, snapshot != nil {
-                // A slow reply for a verified account needs no action: keep its last reading,
-                // error state, cadence and client (which reconnects itself and remembers the
-                // account). The reading's own age marks it as not updated after ten minutes.
-            } else {
+            // A missed read for the verified account keeps its reading and cadence.
+            let keepReading = switch error {
+            case CodexClientError.timeout: snapshot != nil
+            case let error as CodexClientError where error.isQuotaNetworkFailure: snapshot?.windows.isEmpty == false
+            default: false
+            }
+            if !keepReading {
                 self.error = CodexDiagnosticText.description(of: error)
                 failure = .init(error)
                 failures = min(4, failures + 1)

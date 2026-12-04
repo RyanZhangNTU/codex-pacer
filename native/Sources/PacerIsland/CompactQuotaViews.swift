@@ -280,6 +280,8 @@ struct QuotaRingsGlyph: NSViewRepresentable {
     var size: CGFloat = 20
     var link: Link? = nil
 
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+
     private var side: Bool { rings.count == 2 && layout == .sideBySide && !split }
     private var split: Bool { rings.count == 2 && rings.allSatisfy { $0.window != nil } }
     var frameSize: CGSize {
@@ -289,12 +291,13 @@ struct QuotaRingsGlyph: NSViewRepresentable {
 
     func makeNSView(context: Context) -> QuotaRingsView { QuotaRingsView() }
     func updateNSView(_ view: QuotaRingsView, context: Context) {
+        let palette = previewPalette ?? .current
         view.update(QuotaRingsView.Drawing(rings: rings.map { ring in
             .init(tint: NSColor(ring.tint), remaining: ring.remaining, stale: ring.stale, time: ring.time, low: ring.low,
                 exhausted: ring.exhausted, provider: ring.provider)
         }, arrangement: split ? .split : rings.count == 1 ? .single : side ? .side : .concentric, vertical: vertical,
-            size: frameSize, unit: size / 20, tick: PacerPalette.tickInk, attention: NSColor(PacerPalette.attention),
-            danger: NSColor(PacerPalette.danger), link: link))
+            size: frameSize, unit: size / 20, tick: palette.tickInk, attention: NSColor(palette.attention),
+            danger: NSColor(palette.danger), link: link))
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: QuotaRingsView, context: Context) -> CGSize? { frameSize }
 }

@@ -33,7 +33,7 @@ struct CodexHookState: Sendable {
 
     private(set) var threads: [String: Thread] = [:]
     private(set) var children: [String: Child] = [:]
-    /// The newest row of any kind, for the "hook not running" check.
+    /// The newest event timestamp in the spool.
     private(set) var lastRowAt: Date?
     private var cursors: [String: (identity: String, offset: UInt64, fragment: Data)] = [:]
 
@@ -84,7 +84,11 @@ struct CodexHookState: Sendable {
     private mutating func apply(_ event: CodexHookEvent, home: URL, now: Date, identity: (URL) -> String?) -> Bool {
         guard now.timeIntervalSince(event.at) < Self.retention, event.at <= now.addingTimeInterval(300) else { return false }
         lastRowAt = max(lastRowAt ?? event.at, event.at)
-        let before = threads[event.thread]
+        // A compaction hook can name the parent session and its spawned agent.
+        // Route it only through a known relationship and keep the parent's rollout off the child.
+        let owner = event.kind.isCompaction ? event.agent ?? event.thread : event.thread
+        if owner != event.thread, children[owner]?.parent != event.thread { return false }
+        let before = threads[owner]
         var thread = before ?? Thread(transcript: nil, lastAt: event.at)
         thread.lastAt = max(thread.lastAt, event.at)
         func transcript(_ path: String?, following previous: URL?) -> URL? {
@@ -94,10 +98,11 @@ struct CodexHookState: Sendable {
                let id = identity(previous), id == identity(url) { return previous }
             return url
         }
-        thread.transcript = transcript(event.transcript, following: thread.transcript ?? children[event.thread]?.transcript)
+        thread.transcript = transcript(owner == event.thread ? event.transcript : event.agentTranscript,
+                                       following: thread.transcript ?? children[owner]?.transcript)
         switch event.kind {
         case .preCompact, .postCompact:
-            guard event.agent == nil, let turn = event.turn, thread.openTurn == nil || thread.openTurn == turn else { return false }
+            guard let turn = event.turn, thread.openTurn == nil || thread.openTurn == turn else { return false }
             if event.kind == .preCompact { thread.context.preCompact(turn: turn, at: event.at) }
             else { thread.context.postCompact(turn: turn, at: event.at) }
         case .userPromptSubmit:
@@ -119,7 +124,7 @@ struct CodexHookState: Sendable {
             threads[event.thread] = thread
             return changed || before != thread
         }
-        threads[event.thread] = thread
+        threads[owner] = thread
         return before != thread
     }
 
@@ -157,14 +162,6 @@ struct CodexHookState: Sendable {
             if child.stoppedAt == nil || now.timeIntervalSince(child.stoppedAt!) < recent { values.append((url, max(parent.lastAt, child.startedAt))) }
         }
         return values.sorted { $0.1 > $1.1 }.map { (url: $0.0, at: $0.1) }
-    }
-
-    /// Threads, lowercased, whose turn a hook opened and that wrote a row within
-    /// `limit`, with their subagents: their rollouts change as those turns go on.
-    func openThreads(now: Date, limit: TimeInterval) -> Set<String> {
-        var values = Set(threads.filter { $0.value.openTurn != nil && now.timeIntervalSince($0.value.lastAt) < limit }.keys.map { $0.lowercased() })
-        for (agent, child) in children where values.contains(child.parent.lowercased()) { values.insert(agent.lowercased()) }
-        return values
     }
 
     @discardableResult

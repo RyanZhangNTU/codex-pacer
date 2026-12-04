@@ -10,7 +10,7 @@ struct EnginePresentation: Codable, Equatable {
     let rowCapacity: Int
     let pageCount: Int
     let header: EngineHeader
-    /// Whether Mark All Read has anything to clear: an unread ending or an unconfirmed task.
+    /// Whether Mark All Read has anything to clear: an ending, read or unread, or an unconfirmed task.
     let canMarkRead: Bool
 
     init(activities: [SessionActivity], requests: [PendingAttentionRequest], inbox: CompletionInbox,

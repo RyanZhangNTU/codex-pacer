@@ -88,7 +88,30 @@ public partial class TaskRow : Button
         if (settled && animate) Icon.SetMotion(true);
         settled = false;
     }
-    private static Color IconColor(TaskRowState state) => state.StatusInk is SolidColorBrush solid ? solid.Color : PacerPalette.Neutral;
+    private SolidColorBrush? guideInk;
+    internal void UseGuidePalette()
+    {
+        guideInk = (SolidColorBrush)PacerPalette.ProviderShade(((TaskRowState)DataContext).Value.Provider, false);
+        TaskTitle.Foreground = RateRun.Foreground = Brushes.White;
+        TaskStatus.Foreground = UnitRun.Foreground = TimeSeparator.Foreground = PacerPalette.Ink(158, 158, 158);
+        TimeRun.Foreground = PacerPalette.Ink(245, 245, 245, 199);
+        ModelText.Foreground = EffortText.Foreground = guideInk;
+        Icon.Ring.SetPreviewTrack(false);
+    }
+
+    internal void FocusGuidePart(TaskGuidePart? focus, bool animate)
+    {
+        double Ink(TaskGuidePart? part) => focus == null || part == focus ? 1 : 0.16;
+        GuideArt.SetOpacity(TitleLine, Ink(TaskGuidePart.Status), animate);
+        GuideArt.SetOpacity(StatusLine, Ink(TaskGuidePart.Status), animate);
+        GuideArt.SetOpacity(ModelLine, Ink(TaskGuidePart.Model), animate);
+        GuideArt.SetOpacity(SpeedReading, Ink(TaskGuidePart.Speed), animate);
+        GuideArt.SetOpacity(ReadingSeparator, Ink(null), animate);
+        GuideArt.SetOpacity(TimeReading, Ink(TaskGuidePart.Time), animate);
+        Icon.FocusGuideParts(Ink(TaskGuidePart.Progress), Ink(TaskGuidePart.Context), Ink(TaskGuidePart.Status), animate);
+    }
+
+    private Color IconColor(TaskRowState state) => guideInk?.Color ?? (state.StatusInk is SolidColorBrush solid ? solid.Color : PacerPalette.Neutral);
     /// Takes the same task's new values in place. Text and colours rebind; the
     /// icon is shown again only when its state or colour changed, so a new rate
     /// or turn time leaves its motion alone.
@@ -319,7 +342,8 @@ public partial class TaskRow : Button
             var state = new TaskRowState(subagent.Row, options, ui);
             var line = ChildLine(Subagents, index, state, subagent, subagent.TypeTag, subagent.NameTag, subagent.Title ?? subagent.Row.Title, subagent.IsActive,
                 subagent.RateText, subagent.RateIsFresh, subagent.StatusText, SubagentStatusInk(subagent), subagent.Time, subagent.Model);
-            AutomationProperties.SetName(line, state.ContextAccessibilityValue is { } context ? subagent.AccessibilityText + ", " + context : subagent.AccessibilityText);
+            var readings = string.Join(", ", new[] { subagent.Row.ProgressText, state.ContextAccessibilityValue }.Where(text => !string.IsNullOrEmpty(text)));
+            AutomationProperties.SetName(line, readings.Length == 0 ? subagent.AccessibilityText : subagent.AccessibilityText + ", " + readings);
             PlaceLine(Subagents, index++, line);
         }
         if (folded != null) PlaceLine(Subagents, index++, FoldedLine(folded));
@@ -416,7 +440,11 @@ public partial class TaskRow : Button
             Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand, Visibility = Visibility.Hidden,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, FocusVisualStyle = null };
         button.Template = new ControlTemplate(typeof(Button)) { VisualTree = new FrameworkElementFactory(typeof(ContentPresenter)) };
-        button.Click += (_, args) => { args.Handled = true; if (run.CanStop == true) stop?.Invoke(run.Id); };
+        button.Click += (_, args) =>
+        {
+            args.Handled = true;
+            if (run.CanStop == true && button.Parent is Grid line && Delegations.Children.Contains(line)) stop?.Invoke(run.Id);
+        };
         return button;
     }
     internal void ApplyAppearance() => UpdateHover();

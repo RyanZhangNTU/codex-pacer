@@ -20,7 +20,7 @@ struct WhatsNewView: View {
     /// Applies a preference changed here to the running island.
     var onSettingsChange: () -> Void = {}
     /// Opens the main window on the page a highlight introduces.
-    var onOpenPane: (SettingsPane) -> Void = { _ in }
+    var onOpenPane: (SettingsDestination) -> Void = { _ in }
     /// The height the note needs, reported as explanations open and close
     /// so its window can grow to fit them.
     var onNaturalHeight: (CGFloat) -> Void = { _ in }
@@ -146,7 +146,7 @@ struct WhatsNewItemRow: View {
     /// place.
     var detailInInfo = false
     /// Opens the main window on a page; nil leaves page links out.
-    var openPane: ((SettingsPane) -> Void)? = nil
+    var openPane: ((SettingsDestination) -> Void)? = nil
     @State private var showsInfo = false
     @AppStorage(IslandModel.showsEmbeddedClaudeSessionsKey) private var showsEmbeddedClaudeSessions = true
     @AppStorage(IslandModel.showsEmbeddedCodexSessionsKey) private var showsEmbeddedCodexSessions = true
@@ -193,15 +193,15 @@ struct WhatsNewItemRow: View {
                 set: { showsEmbeddedClaudeSessions = $0; showsEmbeddedCodexSessions = $0 })).labelsHidden().toggleStyle(.switch)
         case .showAppButtons:
             Toggle(L10n.text(item.titleKey), isOn: $showsAppButtons).labelsHidden().toggleStyle(.switch)
-        case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration:
-            item.control?.settingsPane.map(pageLink)
-        case .codexHooksSetup, nil:
+        case .openExpandedPanel, .openCollapsedBar, .openAppearance, .openModules, .openCollaboration, .openCollapseExpand, nil:
+            item.settingsDestination.map(pageLink)
+        case .codexHooksSetup:
             EmptyView()
         }
     }
 
     /// "Settings ›" to the page that holds what this highlight introduces.
-    @ViewBuilder private func pageLink(_ pane: SettingsPane) -> some View {
+    @ViewBuilder private func pageLink(_ pane: SettingsDestination) -> some View {
         if let openPane {
             Button { openPane(pane) } label: {
                 HStack(spacing: 3) {
@@ -218,15 +218,26 @@ struct WhatsNewItemRow: View {
     }
 }
 
+extension WhatsNew.Item {
+    var settingsDestination: SettingsDestination? {
+        switch titleKey {
+        case "whats_new.click_to_open": .page(.collapseExpand)
+        case "whats_new.free_move", "whats_new.screen_position": .page(.position)
+        default: control?.settingsDestination
+        }
+    }
+}
+
 extension WhatsNew.Item.Control {
     /// The main window page a highlight's link opens; nil for a switch.
-    var settingsPane: SettingsPane? {
+    var settingsDestination: SettingsDestination? {
         switch self {
-        case .openExpandedPanel: .expandedPanel
-        case .openCollapsedBar: .collapsedBar
-        case .openAppearance: .appearance
-        case .openModules: .modules
-        case .openCollaboration: .collaboration
+        case .openExpandedPanel: .editor(.expandedPanel)
+        case .openCollapsedBar: .editor(.collapsedBar)
+        case .openAppearance: .page(.appearance)
+        case .openModules: .page(.modules)
+        case .openCollaboration: .page(.collaboration)
+        case .openCollapseExpand: .page(.collapseExpand)
         case .openAtLogin, .showEmbeddedSessions, .showAppButtons, .codexHooksSetup: nil
         }
     }

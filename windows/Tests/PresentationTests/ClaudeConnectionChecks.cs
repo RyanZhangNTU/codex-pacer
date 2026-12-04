@@ -30,7 +30,7 @@ internal static class ClaudeConnectionChecks
         browser.Trace = Note; var web = new Web(browser) { Note = Note };
         await using var engine = new EngineClient();
         bool rejectSave = false;
-        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "claude", ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "enabled", ["deepseek"] = "disabled" } };
+        var preferences = new DesktopPreferences { ShowClaudeCloudProjects = true, IslandAppearance = "classic", LastSettingsPane = "claude", ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "enabled", ["deepseek"] = "disabled" } };
         var session = new PreferencesSession(preferences, value => engine.SendAsync("configure", value), _ => { if (!rejectSave) return true; rejectSave = false; return false; });
         int newSignIns = 0;
         await using var coordinator = new ClaudeConnectionCoordinator(engine, web, Application.Current.Dispatcher, newSession: async () =>

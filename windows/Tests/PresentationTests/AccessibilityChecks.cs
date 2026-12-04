@@ -48,21 +48,35 @@ internal static class AccessibilityChecks
             Invoke(main); await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, "UIA invokes the collapsed primary action");
             Check(peer.GetName() == ui.Text("common.unpin"), "The primary action updates its accessible pin state");
             window.CollapseForAutomation(); await window.WaitForPresentationAsync();
-            // Activate only this QA window for keyboard assertions. Product startup remains non-activating.
-            window.Activate(); Check(main.Focus(), "An explicitly focused island accepts keyboard input");
-            PostKey(window, Key.Space); await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, "Space invokes the focused primary action");
+            bool nativeKeyboard = !PresentationInput.SkipForeground("AccessibilityChecks.NativeKeyboard");
+            if (nativeKeyboard)
+            {
+                window.Activate(); Check(main.Focus(), "An explicitly focused island accepts keyboard input");
+                PostKey(window, Key.Space);
+            }
+            else Invoke(main);
+            await PresentationWait.UntilAsync(() => window.IsExpandedForAutomation, "The primary action expands the island");
             await window.WaitForPresentationAsync();
-            Check(main.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) && Keyboard.FocusedElement is UIElement { IsVisible: true, Focusable: true } next && next != main,
-                "Tab advances from the primary action to a visible control");
-            CheckFocusOrder(window, main); main.Focus();
+            if (nativeKeyboard)
+            {
+                Check(main.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)) && Keyboard.FocusedElement is UIElement { IsVisible: true, Focusable: true } next && next != main,
+                    "Tab advances from the primary action to a visible control");
+                CheckFocusOrder(window, main); main.Focus();
+            }
             bool systemKeyObserved = false;
             window.AddHandler(Keyboard.KeyDownEvent, new KeyEventHandler((_, args) => { if (args.Key == Key.System && args.SystemKey == Key.Right) systemKeyObserved = true; }), true);
             var pages = (Grid)window.FindName("TaskPages");
             var oldPage = pages.Children.OfType<RevealHost>().Last();
             var oldRow = Descendants(oldPage).OfType<TaskRow>().First();
-            PostKey(window, Key.Right, true);
-            await PresentationWait.UntilAsync(() => ((TextBlock)window.FindName("PageNumber")).Text == "2 / 3", "Alt+Right pages through the actual HWND input path");
-            Check(systemKeyObserved, "WM_SYSKEYDOWN reaches the WPF SystemKey branch");
+            void Page(Key key)
+            {
+                if (nativeKeyboard) { PostKey(window, key, true); return; }
+                var button = (Button)window.FindName(key == Key.Right ? "NextPage" : "PreviousPage");
+                if (button.IsEnabled) Invoke(button); else RejectDisabled(button);
+            }
+            Page(Key.Right);
+            await PresentationWait.UntilAsync(() => ((TextBlock)window.FindName("PageNumber")).Text == "2 / 3", "The next page opens");
+            if (nativeKeyboard) Check(systemKeyObserved, "WM_SYSKEYDOWN reaches the WPF SystemKey branch");
             Check(!oldPage.IsEnabled && !oldPage.IsHitTestVisible && !oldPage.IsAccessible && !oldRow.IsEnabled,
                 "The exiting page becomes non-interactive before removal");
             Check(UIElementAutomationPeer.CreatePeerForElement(oldPage).GetChildren()?.Count is null or 0,
@@ -80,8 +94,8 @@ internal static class AccessibilityChecks
             var badge = (ActivityBadge)window.FindName("Badge");
             Check(!quota.Scheduling.Scheduled && quota.Scheduling.Clocks == 0 && !badge.RotationScheduling.Composed && !badge.RotationScheduling.FallbackClock
                 && !badge.TransientMotion.Ripple && !badge.TransientMotion.Bloom, "Reduced motion removes quota deadlines, orbit and transient clocks");
-            PostKey(window, Key.Left, true); await PresentationWait.UntilAsync(() => ((TextBlock)window.FindName("PageNumber")).Text == "1 / 3", "Alt+Left reverses the page");
-            PostKey(window, Key.Left, true); await Drain();
+            Page(Key.Left); await PresentationWait.UntilAsync(() => ((TextBlock)window.FindName("PageNumber")).Text == "1 / 3", "The previous page opens");
+            Page(Key.Left); await Drain();
             Check(((TextBlock)window.FindName("PageNumber")).Text == "1 / 3" && window.AccessibilityMotionState.PageClocks == 0,
                 "Repeated boundary input neither changes the page nor starts a clock in reduced motion");
             appearance.Set(appearance.Current with { Animations = true }); await Drain();
@@ -161,7 +175,7 @@ internal static class AccessibilityChecks
         bool rejected = false;
         try { ((IInvokeProvider)new ButtonAutomationPeer(button).GetPattern(PatternInterface.Invoke)!).Invoke(); }
         catch (ElementNotEnabledException) { rejected = true; }
-        Check(rejected, "A retained peer cannot invoke an exiting page");
+        Check(rejected, "UI Automation cannot invoke a disabled button");
     }
     internal static void CheckFocusOrder(Window window, UIElement first)
     {

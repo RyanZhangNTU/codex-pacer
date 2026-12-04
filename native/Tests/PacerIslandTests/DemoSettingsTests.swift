@@ -17,6 +17,7 @@ final class DemoSettingsTests: XCTestCase {
         defaults.set("/synthetic/demo/claude", forKey: "claudeHome")
         defaults.set("/synthetic/demo/deepseek", forKey: "deepseekHome")
         defaults.set(false, forKey: "monitorSSH"); defaults.set(false, forKey: "monitorRemoteControl")
+        defaults.set(true, forKey: IslandModel.showsClaudeCloudProjectsKey)
         return defaults
     }
 

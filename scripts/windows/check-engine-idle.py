@@ -21,7 +21,9 @@ def cpu_seconds(process):
     return sum((value.dwHighDateTime << 32) + value.dwLowDateTime for value in values[2:]) / 10_000_000
 
 
-def check(engine, seconds, output, real_data=False, quota=False, read_only=False):
+def check(engine, seconds, output, real_data=False, quota=False, read_only=False, isolated=False):
+    if isolated and real_data:
+        raise ValueError("Choose either real data or isolated homes")
     if quota and not real_data:
         raise ValueError("Quota diagnostics require read-only real-data mode")
     if os.name != "nt" or seconds < 120:
@@ -40,17 +42,24 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
             homes = {provider + "Home": str(Path(os.environ.get(variable) or user_home / folder))
                      for provider, variable, folder in (("codex", "CODEX_HOME", ".codex"),
                          ("claude", "CLAUDE_CONFIG_DIR", ".claude"), ("deepseek", "DSH_HOME", ".dsh"))}
+        env = None
+        if isolated:
+            from engine_diagnostics import isolated_environment, Sampler
+            env = isolated_environment(root)
+            read_only = True
+        launched = time.monotonic()
         process = subprocess.Popen([str(engine)] + (["--read-only-diagnostics"] if real_data or read_only else []) + (["--quota-diagnostics"] if quota else []), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   creationflags=subprocess.CREATE_NO_WINDOW)
+                                   creationflags=subprocess.CREATE_NO_WINDOW, env=env, cwd=root if isolated else None)
         hello, ready = threading.Event(), threading.Event()
         counts = {"frames": 0, "stderrBytes": 0, "protocolErrors": 0, "shutdownReplies": 0}
         quota_counts = {}
         measuring = threading.Event()
         last_running = 0
         sample = {"snapshots": 0, "runningMin": 0, "runningMax": 0, "streamingSnapshots": 0}
+        first_snapshot = None
 
         def drain():
-            nonlocal last_running
+            nonlocal last_running, first_snapshot
             for line in process.stdout:
                 counts["frames"] += 1
                 try:
@@ -58,6 +67,8 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
                     if message.get("type") == "hello":
                         hello.set()
                     if message.get("type") == "snapshot":
+                        if first_snapshot is None:
+                            first_snapshot = time.monotonic() - launched
                         running = message.get("runningCount", 0)
                         last_running = running if type(running) is int and running >= 0 else 0
                         if measuring.is_set():
@@ -104,6 +115,9 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
                 raise RuntimeError("Engine hello timed out")
             parameters = dict(homes, enabledProviders=["codex", "claude", "deepseek"], expanded=False,
                 hideProjects=True, webAvailable=False)
+            if isolated:
+                # Older engines bind Claude's shared telemetry port even in diagnostic mode.
+                parameters.update(enabledProviders=["codex", "deepseek"], monitorSSH=False, monitorWSL=False, monitorDurable=False)
             if not quota:
                 parameters["codexExecutable"] = str(root / "missing-codex.exe")
             send("initialize", parameters)
@@ -114,6 +128,9 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
                 # no browser bridge, credential provider or HTTP transport.
                 send("setClaudeWebHost", {"webAvailable": True})
             time.sleep(5)
+            if isolated:
+                sampler = Sampler(process.pid, int(process._handle))
+                sampler.sample()
             started, cpu_started = time.monotonic(), cpu_seconds(process)
             sample["runningMin"] = sample["runningMax"] = last_running
             measuring.set()
@@ -123,6 +140,8 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
                 time.sleep(min(10, max(0, until - time.monotonic())))
             elapsed, cpu = time.monotonic() - started, cpu_seconds(process) - cpu_started
             measuring.clear()
+            if isolated:
+                idle_counters = sampler.sample()
             if process.poll() is not None:
                 raise RuntimeError("Engine exited during idle measurement")
             if not real_data:
@@ -144,6 +163,10 @@ def check(engine, seconds, output, real_data=False, quota=False, read_only=False
                 "exitCode": process.returncode, "isolatedEmptyHomes": not real_data, "readOnlyRealData": real_data,
                 "sourceMutationsRequested": not real_data, **counts}
             result["readOnlyDiagnostics"] = real_data or read_only
+            if isolated:
+                result["isolatedEnvironment"] = True
+                result["firstSnapshotSeconds"] = round(first_snapshot, 4)
+                result.update({k: idle_counters[k] for k in ("workingSetMiB", "threads", "handles", "namedRootWorkers")})
             result["measured"] = dict(sample)
             if quota:
                 result["quotaReads"] = quota_counts
@@ -171,5 +194,6 @@ if __name__ == "__main__":
     parser.add_argument("--real-data", action="store_true", help="Read actual provider homes; disable persistence and, unless --quota is set, quota clients")
     parser.add_argument("--quota", action="store_true", help="Include read-only quota/balance clients, no history or credential writes; record numeric refresh counts")
     parser.add_argument("--read-only", action="store_true", help="Disable persistence and quota clients for isolated source fixtures too")
+    parser.add_argument("--isolated", action="store_true", help="Use a temporary profile, read-only Codex and DeepSeek, and no remote sources")
     args = parser.parse_args()
-    check(args.engine.resolve(), args.seconds, args.output, args.real_data, args.quota, args.read_only)
+    check(args.engine.resolve(), args.seconds, args.output, args.real_data, args.quota, args.read_only, args.isolated)
