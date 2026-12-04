@@ -1853,14 +1853,10 @@
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
-"whats_new.hide_island" = "Hide the island when collapsed";
-"whats_new.hide_island_detail" = "Turn on Hide when collapsed, and the island tucks into a Mac’s notch or shrinks to a thin line. The full bar comes back when a task needs you.";
-"whats_new.task_alerts" = "Pop-up alerts for your tasks";
+"whats_new.hide_island" = "Hide the island when idle";
+"whats_new.hide_island_detail" = "Set Hide when collapsed to When idle, and the island tucks into a Mac’s notch or shrinks to a thin line while nothing runs. The full bar comes back when a task needs you.";
+"whats_new.task_alerts" = "The island pops up alerts";
 "whats_new.task_alerts_detail" = "When a task ends or needs your approval or reply, the island briefly shows its status, model, speed and time. Click the alert to open the conversation.";
-"whats_new.subagent_progress" = "Progress for every subagent";
-"whats_new.subagent_progress_detail" = "In the two-line task list, Codex, Claude Code and Antigravity subagents show their own progress ring and context usage.";
-"whats_new.settings_pages" = "Settings, rearranged";
-"whats_new.settings_pages_detail" = "Position, Collapse & Expand and Layout now have their own pages, and Help shows how to read the bar and a task.";
 "whats_new.context_usage" = "See how much context each conversation uses";
 "whats_new.context_usage_detail" = "The circle in each task icon fills as its conversation uses up its context, and shows its own animation while the context is compacted. You can turn it off in Layout → Expanded Panel.";
 "whats_new.antigravity" = "Pacer supports Antigravity";
