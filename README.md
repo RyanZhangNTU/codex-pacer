@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.10: The island can hide when collapsed.** It tucks into a Mac’s notch or shrinks to a thin line, and pops up a brief alert when a task ends or needs you. [See how it works](#features).
+> **New in 4.10: the island can hide itself when idle**, tucking into a Mac’s notch or shrinking to a thin line. **The island pops up alerts** when a task ends or needs you. [See how it works](#features).
 
 ## Why Pacer
 
