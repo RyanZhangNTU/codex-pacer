@@ -109,11 +109,12 @@ struct CollapseExpandPreview: View {
         let housing = settings.housing
         return ZStack(alignment: .topLeading) {
             WelcomeScreen.desk(size: Self.size)
+            island(sample.island, settings: settings)
             if housing != .zero {
+                // The physical notch occludes every window.
                 Rectangle().fill(.black).frame(width: housing.width, height: housing.height)
                     .offset(x: (Self.size.width - housing.width) / 2)
             }
-            island(sample.island, settings: settings)
             if let point = sample.pointer {
                 if let pulse = sample.clickPulse {
                     let diameter = 10 + 26 * WelcomeScreen.ease(pulse)
