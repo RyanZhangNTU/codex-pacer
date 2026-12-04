@@ -5,19 +5,31 @@ import os
 import PacerCore
 
 public struct MacCodexHookPlatform: CodexHookPlatform {
+    package typealias ExecutableSelectionObserver = @Sendable (CodexHookTarget, URL?) -> Void
+
     private static let log = Logger(subsystem: "com.codexpacer.app", category: "CodexHooks")
     private static let maximumInputBytes = 4 * 1024 * 1024
     private let fileSystem = MacFileSystem()
+    private let didSelectExecutable: ExecutableSelectionObserver?
     public let launcher: any CodexHookLauncher
     public let paths: CodexHookPathRule = .macOS
     public let storage: any ClaudeHookStorage = MacClaudeHookStorage()
     public let executables: any ExecutablePlatform = MacExecutablePlatform()
     public var files: any CodexHookInspectionFiles { fileSystem }
 
-    public init(launcher: MacCodexHookLauncher = .init()) { self.launcher = launcher }
+    public init(launcher: MacCodexHookLauncher = .init()) {
+        self.init(launcher: launcher, didSelectExecutable: nil)
+    }
+
+    package init(launcher: MacCodexHookLauncher, didSelectExecutable: ExecutableSelectionObserver?) {
+        self.launcher = launcher
+        self.didSelectExecutable = didSelectExecutable
+    }
 
     public func executable(for target: CodexHookTarget) -> URL? {
-        MacCodexHookSetup.discover(customExecutable: target.customExecutable).selected?.url
+        let executable = MacCodexHookSetup.discover(customExecutable: target.customExecutable).selected?.url
+        didSelectExecutable?(target, executable)
+        return executable
     }
 
     public func makeClient(home: URL, executable: URL, timeout: TimeInterval) -> CodexClient {
@@ -73,9 +85,12 @@ public struct MacCodexHookPlatform: CodexHookPlatform {
         return (ClaudeQuotaDecoder.digest(data), info.st_mode)
     }
 
+    private static let policyDirectory = URL(fileURLWithPath: "/etc/codex", isDirectory: true)
+    package static let policyFiles = ["requirements.toml", "managed_config.toml", "config.toml"]
+        .map { policyDirectory.appendingPathComponent($0) }
+
     private func policySnapshot() throws -> Data {
-        let directory = URL(fileURLWithPath: "/etc/codex", isDirectory: true)
-        try checkDirectory(directory)
+        try checkDirectory(Self.policyDirectory)
         var snapshot = Data()
         func append(_ bytes: Data?) {
             snapshot.append(bytes == nil ? 0 : 1)
@@ -83,9 +98,9 @@ public struct MacCodexHookPlatform: CodexHookPlatform {
             withUnsafeBytes(of: &length) { snapshot.append(contentsOf: $0) }
             if let bytes { snapshot.append(bytes) }
         }
-        for name in ["requirements.toml", "managed_config.toml", "config.toml"] {
+        for file in Self.policyFiles {
             do {
-                append(try fileSystem.readRegularFile(directory.appendingPathComponent(name), maximumBytes: Self.maximumInputBytes))
+                append(try fileSystem.readRegularFile(file, maximumBytes: Self.maximumInputBytes))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 append(nil)
             }

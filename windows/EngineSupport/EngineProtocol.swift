@@ -18,6 +18,7 @@ struct EngineCommand: Decodable {
         var id: String?
         var shell: EngineShellProjection.Request?
         var expanded: Bool?
+        var networkChanged: Bool?
         var discover: Bool?
         var demoStage: Int?
         var codexHome: String?

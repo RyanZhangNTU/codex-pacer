@@ -17,6 +17,7 @@ final class QuotaCoordinationIslandTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH")
         defaults.set(root.path, forKey: "codexHome")
         defaults.set(root.appendingPathComponent("claude").path, forKey: "claudeHome")
+        defaults.set(true, forKey: IslandModel.showsClaudeCloudProjectsKey)
         ProviderModules(codexMode: .disabled, claudeMode: .enabled).save(to: defaults)
         var reads = ClaudeQuotaReadDependencies()
         reads.passive = { _ in nil }; reads.webSession = { nil }

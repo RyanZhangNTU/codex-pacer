@@ -20,7 +20,8 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
     private readonly IUserRegistrationStore store = registrations ?? new UserRegistrationStore();
     private readonly IInstallationShortcut links = shortcuts ?? new WindowsInstallShortcuts();
     private WindowsStartupRegistration Startup() => new(identity.Executable, name: identity.StartupName, store: store);
-    private static readonly string[] OwnValues = ["SchemaVersion", "Path", "ShortcutPath", "ShortcutHash", "DesktopShortcutPath", "DesktopShortcutHash"];
+    private const string PriorInstall = "PriorCloudProjectsDefault";
+    private static readonly string[] OwnValues = [PriorInstall, "SchemaVersion", "Path", "ShortcutPath", "ShortcutHash", "DesktopShortcutPath", "DesktopShortcutHash"];
     private string? Text(string name) => store.Read(identity.RegistryKey, name) is { Kind: RegistryValueKind.String, Value: string text } ? text : null;
     private bool OwnMarker => store.Read(identity.RegistryKey, "SchemaVersion") is { Kind: RegistryValueKind.DWord, Value: 1 };
     private static bool SamePath(string? a, string? b) => a != null && b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
@@ -164,6 +165,15 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
     // Registration refreshes only the shortcuts this installation already
     // owns. New ones come from the person's choice on the setup finish page
     // (AddShortcut), so a silent update never adds one they did not ask for.
+    // An upgrade can precede the first preferences write. Keep that history
+    // across repairs, including when an older installer owns the registration.
+    internal bool? KeepsExistingCloudDefault() => store.Read(identity.RegistryKey, PriorInstall) switch
+    {
+        { Kind: RegistryValueKind.DWord, Value: 0 } => false,
+        null => OwnMarker ? true : null,
+        _ => true
+    };
+
     internal void Register()
     {
         _ = WindowsInstallationIdentity.Load(identity.Root, identity.QaScope, requireContext: true);
@@ -177,6 +187,8 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
             if (previous != null && !startup.MigrateFrom(Path.Combine(previous, "CodexPacer.exe")))
                 throw new IOException("The startup entry could not be migrated.");
             foreach (var kind in owned.Keys) links.Create(Link(kind).File, identity.Executable);
+            if (before[PriorInstall] == null)
+                store.Write(identity.RegistryKey, PriorInstall, new(OwnMarker ? 1 : 0, RegistryValueKind.DWord));
             store.Write(identity.RegistryKey, "SchemaVersion", new(1, RegistryValueKind.DWord));
             store.Write(identity.RegistryKey, "Path", new(identity.Root, RegistryValueKind.String));
             foreach (var kind in Enum.GetValues<InstallShortcut>())

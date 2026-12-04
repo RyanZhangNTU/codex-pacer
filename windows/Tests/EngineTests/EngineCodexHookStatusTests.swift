@@ -49,7 +49,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         frames.all().flatMap(\.notices).filter { $0.id == "codex:hooks-approval" }.count
     }
 
-    func testVerifiedStartupThreeMinuteTicksAndWakeStayLocalIncludingRolloutAndSpoolActivity() async throws {
+    func testMinuteTicksSkipHookChecksAndWakeVerifiesLocallyIncludingRolloutAndSpoolActivity() async throws {
         let f = try EngineHookFixture(self), cli = try f.install(attest: true)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -65,12 +65,19 @@ final class EngineCodexHookStatusTests: XCTestCase {
             if tick == 2 { try CodexHookFixture.announce([rollout], home: f.home, turn: "fixture") }
             f.clock.advance(60)
             await runtime.maintenanceRefresh()
-            try await wait { (await runtime.codexHookUpdate?.revision ?? 0) > before }
+            let after = await runtime.codexHookUpdate?.revision ?? 0
+            XCTAssertEqual(after, before)
         }
         let beforeWake = await runtime.codexHookUpdate?.revision ?? 0
+        XCTAssertTrue(f.clock.watching)
         await runtime.prepareForSleep()
+        try await wait { !f.clock.watching }
         await runtime.resumeAfterSleep()
         try await wait { (await runtime.codexHookUpdate?.revision ?? 0) > beforeWake }
+        XCTAssertTrue(f.clock.watching)
+        let woke = await runtime.codexHookUpdate?.revision ?? 0
+        f.clock.changed()
+        try await wait { (await runtime.codexHookUpdate?.revision ?? 0) > woke }
         XCTAssertEqual(Set(frames.all().compactMap { $0.codexHooks?.state }).subtracting(["settingUp"]), ["running"])
         XCTAssertFalse(warned(frames))
         XCTAssertEqual(f.clientCount, 0)
@@ -83,7 +90,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         let f = try EngineHookFixture(self), cli = try f.install(.legacy)
         await f.server.respond(.pending)
         let (runtime, frames) = try await start(f, cli: cli)
-        try await wait { frames.all().last?.codexHooks?.state == "needsApproval" && f.clock.watching }
+        try await wait { frames.all().last?.codexHooks?.state == "needsApproval" }
         let hooks = try XCTUnwrap(frames.all().last?.codexHooks)
         XCTAssertEqual(hooks.pending, 7)
         XCTAssertEqual(hooks.opensSettings, true)
@@ -92,9 +99,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         XCTAssertEqual(notices(frames), 1)
         XCTAssertTrue(FileManager.default.fileExists(atPath: f.marker.path))
 
-        let sleeps = f.clock.watchSleeps
         f.clock.advance(3600)
-        try await wait { f.clock.watchSleeps > sleeps }
         let unchanged = await f.server.calls.map(\.stage)
         XCTAssertEqual(unchanged, [.hooksList], "Elapsed time alone never polls Codex for approval")
 
@@ -106,8 +111,8 @@ final class EngineCodexHookStatusTests: XCTestCase {
         XCTAssertEqual(notices(frames), 1)
         await f.server.respond(.trusted)
         try EngineHookFixture.config(home: f.home, set: .legacy, trust: "approved")
-        f.clock.advance(2)
-        try await wait { frames.all().last?.codexHooks?.state == "running" && !f.clock.watching }
+        f.clock.changed()
+        try await wait { frames.all().last?.codexHooks?.state == "running" }
         let stages = await f.server.calls.dropFirst(before).map(\.stage)
         XCTAssertEqual(stages, [.hooksList])
         XCTAssertEqual(f.helperCount, 0)
@@ -116,7 +121,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         XCTAssertEqual(notices(frames), 1)
     }
 
-    func testUpdateOffersSevenThenRequestsApprovalForNineAndJoinsAClockTick() async throws {
+    func testUpdateOffersSevenThenRequestsApprovalForNineAcrossAMaintenanceTick() async throws {
         let f = try EngineHookFixture(self), cli = try f.install(.legacy, attest: true)
         let (runtime, frames) = try await start(f, cli: cli)
         try await wait { frames.all().last?.codexHooks?.updateAvailable == true }
@@ -136,7 +141,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         try await wait { await f.server.calls.last?.stage == .hooksList }
         let beforeTick = f.selectionCount
         await runtime.maintenanceRefresh()
-        try await wait { f.selectionCount > beforeTick }
+        XCTAssertEqual(f.selectionCount, beforeTick)
         gate.continuation.finish()
         try await wait { frames.all().last?.codexHooks?.pending == 9 }
         let hooks = try XCTUnwrap(frames.all().last?.codexHooks)
@@ -151,10 +156,9 @@ final class EngineCodexHookStatusTests: XCTestCase {
         XCTAssertEqual(stages.filter { $0 == .hooksList }.count, 1)
         XCTAssertEqual(stages.filter { $0 == .pluginInstall }.count, 1)
         XCTAssertEqual(f.helperCount, 1)
-        try await wait { f.clock.watching }
         await f.server.respond(.trusted)
         try EngineHookFixture.config(home: f.home, set: .full, trust: "all nine approved")
-        f.clock.advance(2)
+        f.clock.changed()
         try await wait { frames.all().last?.codexHooks?.state == "running" }
         XCTAssertEqual(frames.all().last?.codexHooks?.updateAvailable, false)
     }
@@ -166,7 +170,6 @@ final class EngineCodexHookStatusTests: XCTestCase {
         try await wait { await runtime.codexHookUpdate?.status == .checking }
         XCTAssertEqual(frames.all().last?.codexHooks?.state, "settingUp")
         XCTAssertFalse(warned(frames))
-        XCTAssertFalse(f.clock.watching)
         XCTAssertEqual(notices(frames), 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: f.marker.path))
         XCTAssertEqual(f.failures.map(\.attempt), [1, 2, 3])
@@ -177,7 +180,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         let confirmed = await runtime.codexHookUpdate?.revision ?? 0
         await f.server.respond(.disconnect)
         try EngineHookFixture.config(home: f.home, set: .full, trust: "changed trust")
-        await runtime.maintenanceRefresh()
+        f.clock.changed()
         try await wait { (await runtime.codexHookUpdate?.revision ?? 0) > confirmed }
         XCTAssertEqual(f.failures.map(\.attempt), [1, 2, 3, 1, 2, 3])
         XCTAssertEqual(frames.all().last?.codexHooks?.state, "running")
@@ -204,6 +207,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
 
         _ = await runtime.receive(try command("configure", ["enabledProviders": [] as [String]]))
         try await wait { await runtime.codexHookUpdate?.status == .off }
+        try await wait { !f.clock.watching }
         let removed = await f.server.calls.dropFirst(old.count)
         XCTAssertEqual(removed.map(\.stage), [.configRead, .pluginUninstall, .marketplaceRemove])
         XCTAssertTrue(removed.allSatisfy { $0.home.path == other.path && $0.cli.path == second.path })
@@ -221,7 +225,7 @@ final class EngineCodexHookStatusTests: XCTestCase {
         try await wait { frames.all().last?.codexHooks?.state == "running" }
         XCTAssertEqual(try Data(contentsOf: script), EngineHookFixture.program)
         let first = await runtime.codexHookUpdate?.revision ?? 0
-        await runtime.maintenanceRefresh()
+        _ = await runtime.receive(try command("codexHookSettingsOpened"))
         try await wait { (await runtime.codexHookUpdate?.revision ?? 0) > first }
         let stages = await f.server.calls.map(\.stage)
         XCTAssertEqual(stages, [.configRead, .hooksList])

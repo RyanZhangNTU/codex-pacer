@@ -95,7 +95,7 @@ internal sealed record DesktopPreferences
     public bool MonitorWSL { get; init; }
     public bool WslOptInMigrated { get; init; } = true;
     public bool ShowEmbeddedClaudeSessions { get; init; } = true;
-    public bool ShowClaudeCloudProjects { get; init; } = true;
+    public bool ShowClaudeCloudProjects { get; init; }
     public bool ClaudeProgressRing { get; init; } = true;
     // Settings → Collaboration, the Claude → Codex pair, off until the user turns
     // it on. PreferencesCodec stores these under the Mac's per-pair keys

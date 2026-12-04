@@ -50,6 +50,13 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
         model.receiveRemoteUpdate(values.filter { $0.provider == .codex }, statuses: [:], unavailable: [], requests: [], names: [])
     }
 
+    private func open(_ activity: SessionActivity, in model: IslandModel) async throws {
+        model.open(activity)
+        XCTAssertTrue(model.openingActivityIDs.contains(activity.id))
+        let finished = try await TestWait.until { !model.openingActivityIDs.contains(activity.id) }
+        XCTAssertTrue(finished)
+    }
+
     func testMarkAllReadPersistsVisibleEndedFamiliesAcrossProvidersHostsAndPages() async throws {
         let fixture = try familyFixture(remote: true), model = fixture.model
         let at = Date().addingTimeInterval(-3)
@@ -144,12 +151,8 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     publish(ended, to: first)
                     XCTAssertTrue(first.activities.contains { $0.id == ended.id })
                     XCTAssertTrue(first.isUnreadCompletion(ended))
-                    let processed = expectation(description: "Open result processed")
-                    var reported = false
                     first.onOpenActivity = { _ in outcome }
-                    first.onStatusChange = { if !reported { reported = true; processed.fulfill() } }
-                    first.open(ended)
-                    await fulfillment(of: [processed], timeout: TestWait.limit)
+                    try await open(ended, in: first)
                     await first.shutdown()
                     let acknowledges = outcome == .openedConversation
                     XCTAssertEqual(FileManager.default.fileExists(atPath: file.path), acknowledges)
@@ -247,11 +250,8 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     let values = [parent, child, grandchild, unrelated, otherHost]
                     publishFamily(values, to: model)
                     XCTAssertEqual(model.taskGroup(for: parent)?.members.count, 3)
-                    let processed = expectation(description: "Family open processed")
                     model.onOpenActivity = { target in XCTAssertEqual(target.id, parent.id); return outcome }
-                    model.onStatusChange = { processed.fulfill() }
-                    model.open(parent)
-                    await fulfillment(of: [processed], timeout: TestWait.limit)
+                    try await open(parent, in: model)
                     let success = outcome == .openedConversation
                     for ending in [parent, child, grandchild] { XCTAssertEqual(model.activities.contains { $0.id == ending.id }, !success) }
                     for ending in [unrelated, otherHost] { XCTAssertTrue(model.activities.contains { $0.id == ending.id }) }
@@ -344,20 +344,14 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                 XCTAssertTrue(model.canOpen(nested), "An observed opaque ancestor may prove a bounded path to the UUID conversation")
                 let opaqueParent = familyActivity(.claude, 932, parent: "opaque-parent-agent", host: fixture.host, at: at)
                 XCTAssertFalse(model.canOpen(opaqueParent), "An opaque agent ID is not guessed into a navigable conversation")
-                let processed = expectation(description: "Orphan navigation processed")
                 model.onOpenActivity = { target in
                     XCTAssertEqual(target.provider, .claude); XCTAssertEqual(target.threadID, parent.threadID)
                     XCTAssertEqual(target.sourceHostID, child.sourceHostID); XCTAssertNil(target.navigationDirectory)
                     return outcome
                 }
-                model.onStatusChange = { processed.fulfill() }
-                model.open(child)
-                await fulfillment(of: [processed], timeout: TestWait.limit)
+                try await open(child, in: model)
                 XCTAssertEqual(model.activities.contains { $0.id == child.id }, outcome != .openedConversation)
-                let nestedProcessed = expectation(description: "Nested orphan navigation processed")
-                model.onStatusChange = { nestedProcessed.fulfill() }
-                model.open(nested)
-                await fulfillment(of: [nestedProcessed], timeout: TestWait.limit)
+                try await open(nested, in: model)
                 XCTAssertEqual(model.activities.contains { $0.id == nested.id }, outcome != .openedConversation)
                 XCTAssertTrue(model.activities.contains { $0.id == opaqueAncestor.id }, "Navigating a late child does not acknowledge a different ancestor ending")
                 await model.shutdown()

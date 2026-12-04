@@ -48,6 +48,7 @@ internal static class PreferencesCodec
         var root = JsonNode.Parse(bytes, documentOptions: new() { MaxDepth = 32 }) as JsonObject ?? throw new JsonException();
         int version = root["schemaVersion"]?.GetValue<int>() ?? throw new JsonException();
         if (version is not (1 or Version)) throw new JsonException();
+        root["showClaudeCloudProjects"] ??= true;
         if (root.ContainsKey("sshHostsOff"))
         {
             var ids = (root["sshHostsOff"] as JsonArray ?? new JsonArray()).OfType<JsonValue>()

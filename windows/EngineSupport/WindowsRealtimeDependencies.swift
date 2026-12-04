@@ -22,7 +22,9 @@ struct CodexDesktopServices: Sendable {
         return Self(startsInBackground: true, observeDurable: { home, publish, publishHistory in
             // Desktop runs Dot tasks with the default profile; another home waits until the engine rebinds.
             guard WindowsActivityNavigation.isDefaultProfile(home, provider: .codex) else {
-                while !Task.isCancelled { try? await Task.sleep(for: .seconds(3600)) }
+                let cancellation = AsyncStream<Void>.makeStream()
+                defer { cancellation.continuation.finish() }
+                for await _ in cancellation.stream {}
                 return
             }
             await WindowsDurableCatalog.observe(home: home, publish: publish, publishHistory: publishHistory)

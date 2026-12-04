@@ -59,6 +59,30 @@ internal static class PreferencesPersistenceChecks
             }
             Check(acknowledged == properties.Length, "Every persisted option must receive an engine acknowledgement, including host-only options");
             Check(properties.Length >= 37, "The persistence table must cover every public option");
+            string fresh = Path.Combine(root, "new-profile", "preferences.json");
+            try
+            {
+                var store = new PreferencesStore(fresh);
+                Check(store.Load(registeredCloudDefault: () => true).Value.ShowClaudeCloudProjects,
+                    "An installer upgrade keeps the previous default even with an empty data directory");
+                Check(!store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects, "New installs start with cloud projects off");
+                foreach (int schema in new[] { 1, PreferencesCodec.Version })
+                {
+                    File.WriteAllText(fresh, JsonSerializer.Serialize(new { schemaVersion = schema }));
+                    Check(store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects &&
+                        JsonNode.Parse(File.ReadAllBytes(fresh))!["showClaudeCloudProjects"]!.GetValue<bool>(), "Existing implicit on becomes explicit");
+                    Check(store.Save(new DesktopPreferences()) && !store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects, "Explicit off survives migration");
+                }
+                File.Delete(fresh);
+                File.WriteAllText(Path.Combine(Path.GetDirectoryName(fresh)!, "prior-state"), "");
+                Check(store.Load().Value.ShowClaudeCloudProjects, "A portable copy with existing data retains cloud projects");
+                Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fresh)!, "Updates"));
+                Check(!store.Load(migrateOptIns: true, registeredCloudDefault: () => false).Value.ShowClaudeCloudProjects,
+                    "A fresh installer record takes precedence over existing files and update staging");
+                Check(!store.Load(registeredCloudDefault: () => true).Value.ShowClaudeCloudProjects,
+                    "Once persisted, explicit off survives a later upgrade record");
+            }
+            finally { Directory.Delete(Path.GetDirectoryName(fresh)!, recursive: true); }
             await CheckAcknowledgement();
             CheckTransactions(root);
             CheckCanonicalKeys(root);

@@ -289,20 +289,16 @@ final class ProviderDisplayTests: XCTestCase {
             model.receiveClaudeUpdate([completed], statuses: [:], requests: [])
             XCTAssertTrue(model.canOpen(completed))
             XCTAssertTrue(model.isUnreadCompletion(completed))
-            let dispatched = expectation(description: "Navigation dispatch callback"), processed = expectation(description: "Open result processed")
+            let dispatched = expectation(description: "Navigation dispatch callback")
             model.onOpenActivity = { requested in
                 XCTAssertEqual(requested.id, completed.id)
                 dispatched.fulfill()
                 return outcome
             }
-            // Observe the open result once. Expanding after a failed open also
-            // publishes quota progress, which is not another navigation result.
-            model.onStatusChange = { [weak model] in
-                model?.onStatusChange = nil
-                processed.fulfill()
-            }
             model.open(completed)
-            await fulfillment(of: [dispatched, processed], timeout: TestWait.limit)
+            await fulfillment(of: [dispatched], timeout: TestWait.limit)
+            let finished = try await TestWait.until { !model.openingActivityIDs.contains(completed.id) }
+            XCTAssertTrue(finished)
             XCTAssertEqual(model.activities.contains { $0.id == completed.id && $0.turnID == completed.turnID }, !acknowledges)
             XCTAssertEqual(model.isUnreadCompletion(completed), !acknowledges, "Only the actual conversation-open result acknowledges the chat")
             XCTAssertEqual(model.pendingCompletions.map(\.id), acknowledges ? [] : [completed.id])

@@ -77,6 +77,18 @@ package struct WindowsCodexHookPlatform: CodexHookPlatform {
         catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
+    private var standardPolicyPaths: [String] {
+        let base = programData.flatMap { $0.isEmpty ? nil : $0 } ?? #"C:\ProgramData"#
+        return ["requirements.toml", "config.toml"].map { base + "\\OpenAI\\Codex\\" + $0 }
+    }
+
+    func policyFilesForWatching() -> [URL] {
+        var paths = standardPolicyPaths
+        if let entry = try? requirementsPath(DWORD(RRF_SUBKEY_WOW6464KEY)),
+           let path = (entry.expand ? try? Self.expand(entry.value) : entry.value) { paths.append(path) }
+        return paths.compactMap { try? localFileURL($0, includingMissingParents: true) }
+    }
+
     private func policySnapshot() throws -> Data {
         var snapshot = Data()
         func append(_ bytes: Data?) {
@@ -85,10 +97,7 @@ package struct WindowsCodexHookPlatform: CodexHookPlatform {
             withUnsafeBytes(of: &length) { snapshot.append(contentsOf: $0) }
             if let bytes { snapshot.append(bytes) }
         }
-        let base = programData.flatMap { $0.isEmpty ? nil : $0 } ?? #"C:\ProgramData"#
-        for name in ["requirements.toml", "config.toml"] {
-            append(try localPolicyFile(base + "\\OpenAI\\Codex\\" + name))
-        }
+        for path in standardPolicyPaths { append(try localPolicyFile(path)) }
         let value = try requirementsPath(DWORD(RRF_SUBKEY_WOW6464KEY))
         append(value.map { Data($0.value.utf8) })
         append(try value.flatMap { entry in
@@ -107,7 +116,7 @@ package struct WindowsCodexHookPlatform: CodexHookPlatform {
 
     /// Check each parent from the drive root before opening its child. A drive
     /// letter can be mapped to a share and a directory junction can leave the drive.
-    private func localFileURL(_ path: String) throws -> URL? {
+    private func localFileURL(_ path: String, includingMissingParents: Bool = false) throws -> URL? {
         var spelling = path.replacingOccurrences(of: "/", with: "\\")
         if spelling.hasPrefix(#"\\?\"#) { spelling.removeFirst(4) }
         guard WindowsURLHandler.localDrivePath(spelling) else { throw PathError.nonLocal }
@@ -133,7 +142,10 @@ package struct WindowsCodexHookPlatform: CodexHookPlatform {
         var parent = URL(fileURLWithPath: drive, isDirectory: true)
         for component in components.dropLast() {
             parent.appendPathComponent(String(component), isDirectory: true)
-            guard let attrs = try WindowsFileSystem.attributes(parent) else { return nil }
+            guard let attrs = try WindowsFileSystem.attributes(parent) else {
+                if includingMissingParents { continue }
+                return nil
+            }
             guard attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == DWORD(FILE_ATTRIBUTE_DIRECTORY) else {
                 throw CocoaError(.fileReadUnknown)
             }

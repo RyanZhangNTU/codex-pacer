@@ -1,20 +1,50 @@
 import AppKit
 import PacerCore
+import PacerMacSupport
 import SwiftUI
 import WebKit
 
-/// Pacer's own WebKit profile for platform.deepseek.com. The sign-in token
-/// stays in page storage; Swift receives wallet numbers and a transient session digest.
+/// Pacer's own profile for platform.deepseek.com, with a Keychain credential
+/// for balance reads between sign-ins.
 @MainActor
 enum DeepSeekWebSessionStore {
     static let profileIdentifier = UUID(uuidString: "5B0E7A43-3C1D-4E0A-9D5B-2F0C6B8E4D71")!
     static let dataStore = WKWebsiteDataStore(forIdentifier: profileIdentifier)
     static let origin = DeepSeekWebScripts.origin
+    private static let account = MacNativeAccountSession<DeepSeekBalance>(
+        deepSeekStore: MacCredentialStore.nativeAccount(provider: .deepseek, site: "platform"))
+    private static var signOutWork: Task<Void, Never>?
+    static var signingOut: Bool { signOutWork != nil }
 
-    /// Signing out removes the profile's site data; nothing else is stored.
+    static func cancelRead() { account.cancel() }
+    static func clearCredential() { account.clear() }
+
     static func signOut() async {
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        await dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
+        if let signOutWork { await signOutWork.value; return }
+        DeepSeekWebLogin.close()
+        account.clear()
+        let work = Task { @MainActor in
+            await account.waitForRead()
+            await dataStore.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        }
+        signOutWork = work
+        await work.value
+        signOutWork = nil
+    }
+
+    static func readBalance() async throws -> DeepSeekBalance {
+        guard !signingOut else { throw CancellationError() }
+        let reading = try await account.read(extract: { try await DeepSeekWebBalanceReader().credential() }, browser: { reason in
+            do { return .ready(try await DeepSeekWebBalanceReader().read()) }
+            catch DeepSeekBalanceError.signedOut { return .signedOut }
+            catch DeepSeekBalanceError.challenge where reason == .confirmUnauthorized { return .offline }
+        })
+        switch reading {
+        case .ready(let balance): return balance
+        case .signedOut: throw DeepSeekBalanceError.signedOut
+        case .offline: throw DeepSeekBalanceError.connectionFailed
+        case .invalid: throw DeepSeekBalanceError.invalidReply
+        }
     }
 
     /// Runs in Pacer's isolated script world on a blank same-origin document,
@@ -30,7 +60,7 @@ enum DeepSeekWebSessionStore {
 @MainActor
 final class DeepSeekWebBalanceReader: NSObject, WKNavigationDelegate {
     private var webView: WKWebView?
-    private var loaded: CheckedContinuation<Bool, Never>?
+    private var script = ""
     private var reply: CheckedContinuation<Any?, Error>?
     private var replyLimit: Task<Void, Never>?
 
@@ -46,48 +76,67 @@ final class DeepSeekWebBalanceReader: NSObject, WKNavigationDelegate {
         try await evaluate(DeepSeekWebSessionStore.sessionFingerprintScript) as? String
     }
 
+    func credential() async throws -> MacAccountCredential? {
+        let value = try await evaluate(DeepSeekWebScripts.accountCredentialScript)
+        guard let fields = value as? [String: Any], let token = fields["token"] as? String else { return nil }
+        return MacAccountCredential(token: token, alertBound: fields["alertBound"] as? String)
+    }
+
     private func evaluate(_ script: String) async throws -> Any? {
+        try await withTaskCancellationHandler {
+            try await evaluateInProfile(script)
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.finishReply(.failure(CancellationError())) }
+        }
+    }
+
+    private func evaluateInProfile(_ script: String) async throws -> Any? {
+        try Task.checkCancellation()
         defer { release() }
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = DeepSeekWebSessionStore.dataStore
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 240), configuration: configuration)
         view.navigationDelegate = self
         webView = view
-        let ready = await withCheckedContinuation { continuation in
-            loaded = continuation
-            view.loadHTMLString("<!doctype html><title>Pacer</title>", baseURL: DeepSeekWebSessionStore.origin)
-        }
-        guard ready else { throw DeepSeekBalanceError.connectionFailed }
-        // The page's fetch has no limit of its own. A read that outlasts the shared
-        // reply limit is reported as slow, and release() discards its view.
+        self.script = script
         return try await withCheckedThrowingContinuation { continuation in
             reply = continuation
+            // Bound both loading the blank profile page and running the script.
             replyLimit = Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: UInt64(ProviderQuotaRefreshPolicy.replyTimeout * 1_000_000_000))
-                guard !Task.isCancelled else { return }
-                self?.finishReply(.failure(DeepSeekBalanceError.timedOut))
+                try? await Task.sleep(for: .seconds(ProviderQuotaRefreshPolicy.replyTimeout))
+                if !Task.isCancelled { self?.finishReply(.failure(DeepSeekBalanceError.timedOut)) }
             }
-            view.callAsyncJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
-                MainActor.assumeIsolated {
-                    self?.finishReply(result.map { Optional($0) }.mapError { _ -> Error in DeepSeekBalanceError.connectionFailed })
-                }
-            }
+            view.loadHTMLString("<!doctype html><title>Pacer</title>", baseURL: DeepSeekWebSessionStore.origin)
         }
     }
 
     private func finishReply(_ result: Result<Any?, Error>) {
-        replyLimit?.cancel(); replyLimit = nil
         reply?.resume(with: result); reply = nil
     }
 
     private func release() {
-        loaded?.resume(returning: false); loaded = nil
-        webView?.stopLoading(); webView?.navigationDelegate = nil; webView = nil
+        replyLimit?.cancel(); replyLimit = nil
+        webView?.navigationDelegate = nil; webView?.stopLoading(); webView = nil
     }
-    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loaded?.resume(returning: true); loaded = nil }
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { loaded?.resume(returning: false); loaded = nil }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard reply != nil else { return }
+        webView.callAsyncJavaScript(script, in: nil, in: .defaultClient) { [weak self] result in
+            MainActor.assumeIsolated {
+                self?.finishReply(result.map { Optional($0) }.mapError { _ -> Error in DeepSeekBalanceError.connectionFailed })
+            }
+        }
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finishReply(.failure(DeepSeekBalanceError.connectionFailed))
+    }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        loaded?.resume(returning: false); loaded = nil
+        finishReply(.failure(DeepSeekBalanceError.connectionFailed))
+    }
+    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        let url = navigationAction.request.url
+        decisionHandler(url == DeepSeekWebSessionStore.origin || url?.absoluteString == "about:blank" ? .allow : .cancel)
     }
 }
 

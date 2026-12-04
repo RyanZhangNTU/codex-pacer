@@ -27,7 +27,7 @@ struct ClaudeQuotaReadDependencies {
 }
 
 struct CodexHookHostDependencies {
-    let makePlatform: (MacCodexHookLauncher) -> any CodexHookPlatform
+    let makePlatform: (MacCodexHookLauncher, @escaping MacCodexHookPlatform.ExecutableSelectionObserver) -> any CodexHookPlatform
     let clock: CodexHookCoordinator.Clock
     let sleeper: CodexHookCoordinator.Sleeper
 }
@@ -102,6 +102,7 @@ final class IslandModel: ObservableObject {
     @Published var navigationError: String?
     var navigationErrorDuration: TimeInterval = TaskRowInteraction.navigationErrorDuration
     private var navigation = ActivityNavigationState()
+    var openingActivityIDs: Set<String> { navigation.openingActivityIDs }
     var navigationClock: () -> TimeInterval = { ActivityNavigationState.monotonicNow }
     private var claudeCloudNavigationScope: String?
     @Published private(set) var hostApplications: [AgentProvider: [String: HostApplication]] = [:]
@@ -368,7 +369,7 @@ final class IslandModel: ObservableObject {
     }
     func setQuotaPreference(_ value: String, key: String) {
         defaults.set(value, forKey: key)
-        objectWillChange.send(); onLayoutChange?(); onStatusChange?()
+        objectWillChange.send(); onLayoutChange?()
     }
     func providerQuota(_ provider: AgentProvider) -> QuotaSnapshot? {
         let snapshot = fullQuota(provider)
@@ -436,7 +437,7 @@ final class IslandModel: ObservableObject {
         guard quotaProviders.contains(provider), selectedProvider != provider else { return }
         selectedProvider = provider
         defaults.set(provider.rawValue, forKey: "selectedQuotaProvider")
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     /// The collapsed window: 5 hours when chosen and reported, otherwise 7 days,
     /// both from the provider's own bucket. A saved 5-hour choice falls back to
@@ -560,7 +561,17 @@ final class IslandModel: ObservableObject {
     private lazy var codexHookPlatform: any CodexHookPlatform = {
         let record = codexHookManagedHome
         let launcher = MacCodexHookLauncher { record.preparing($0) }
-        return codexHookDependencies?.makePlatform(launcher) ?? MacCodexHookPlatform(launcher: launcher)
+        let selected: MacCodexHookPlatform.ExecutableSelectionObserver = { [weak self] target, executable in
+            // A CLI can disappear briefly while a package manager replaces it.
+            guard let executable else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, target.enabled, self.codexHookRequestedTarget == target,
+                      self.ownsCodexHookTarget(target, generation: self.codexHookGeneration) else { return }
+                self.watchCodexHookFiles(target, generation: self.codexHookGeneration, executable: executable)
+            }
+        }
+        return codexHookDependencies?.makePlatform(launcher, selected)
+            ?? MacCodexHookPlatform(launcher: launcher, didSelectExecutable: selected)
     }()
     private lazy var codexHookCoordinator: CodexHookCoordinator = {
         if let dependencies = codexHookDependencies {
@@ -572,9 +583,10 @@ final class IslandModel: ObservableObject {
     private var codexHookGeneration: UInt64 = 0
     private var codexHookRevision: UInt64 = 0
     private var codexHookCoordinatorBound = false
-    private var codexHookClockCheckedAt: TimeInterval = -.infinity
-    private var codexTrustStamp: CodexHookTrustFileStamp?
-    private var codexTrustTimer: Timer?
+    private var codexHookFileWatch: MacCodexHookFileWatch?
+    private var codexHookSleepCancellation: Task<Void, Never>?
+    private var codexHookReconciliations = 0
+    private var pendingCodexHookFileTrigger: CodexHookTrigger?
     private(set) lazy var codexHooksGuideFloat = CodexHooksGuideFloat(model: self)
 
     private var codexHookTarget: CodexHookTarget {
@@ -595,13 +607,21 @@ final class IslandModel: ObservableObject {
         if changed {
             codexHookRequestedTarget = target
             codexHookGeneration += 1
-            watchCodexHookTrust(false)
+            stopCodexHookWatch()
             publishCodexHooks(status: target.enabled ? .checking : .off, count: 0, updateAvailable: false)
         }
         let generation = codexHookGeneration
+        if target.enabled, codexHookFileWatch == nil { watchCodexHookFiles(target, generation: generation) }
         Task(priority: .utility) { [weak self] in
             guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            self.codexHookReconciliations += 1
             await self.reconcileCodexHooks(target, trigger: trigger, generation: generation)
+            guard self.codexHookGeneration == generation else { return }
+            self.codexHookReconciliations -= 1
+            if self.codexHookReconciliations == 0, let pending = self.pendingCodexHookFileTrigger {
+                self.pendingCodexHookFileTrigger = nil
+                if self.ownsCodexHookTarget(target, generation: generation) { self.syncCodexHooks(pending) }
+            }
         }
     }
 
@@ -610,11 +630,15 @@ final class IslandModel: ObservableObject {
     }
 
     private func reconcileCodexHooks(_ target: CodexHookTarget, trigger: CodexHookTrigger, generation: UInt64) async {
+        let retryDue: @Sendable () async -> Void = { @MainActor [weak self] in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            self.syncCodexHooks(.scheduledRetry)
+        }
         // The coordinator removes the previous binding on live moves. Only a
         // freshly launched host needs to recover a home from the saved record.
         if !codexHookCoordinatorBound, let old = codexHookManagedHome.removalTarget,
            !CodexHookPathRule.macOS.matches(old.home.path, target.home) {
-            guard let update = await codexHookCoordinator.reconcile(target: old, trigger: trigger),
+            guard let update = await codexHookCoordinator.reconcile(target: old, trigger: trigger, retryDue: retryDue),
                   ownsCodexHookTarget(target, generation: generation), !codexHookCoordinatorBound,
                   update.revision > codexHookRevision else { return }
             codexHookRevision = update.revision
@@ -626,7 +650,7 @@ final class IslandModel: ObservableObject {
         }
         codexHookCoordinatorBound = true
         codexHookManagedHome.expect(target)
-        guard let update = await codexHookCoordinator.reconcile(target: target, trigger: trigger),
+        guard let update = await codexHookCoordinator.reconcile(target: target, trigger: trigger, retryDue: retryDue),
               update.target == target, ownsCodexHookTarget(target, generation: generation),
               update.revision > codexHookRevision else { return }
         codexHookRevision = update.revision
@@ -636,7 +660,6 @@ final class IslandModel: ObservableObject {
         default: break
         }
         publishCodexHooks(status: update.status, count: update.hookCount, updateAvailable: update.updateAvailable)
-        watchCodexHookTrust(target.enabled && codexHooksNeedUser)
     }
 
     func codexApplicationDidLaunch(_ bundleIdentifier: String?) {
@@ -727,38 +750,35 @@ final class IslandModel: ObservableObject {
         }
     }
 
-    func refreshCodexHookStatusOnClock() {
-        guard !demo, !sleeping, !stopped, installationOverride == nil || codexHookDependencies != nil,
-              isModuleEnabled(.codex) || codexHookManagedHome.removalTarget != nil else { return }
-        let uptime = codexHookDependencies?.clock() ?? ProcessInfo.processInfo.systemUptime
-        guard uptime - codexHookClockCheckedAt >= 60 else { return }
-        codexHookClockCheckedAt = uptime
-        syncCodexHooks(.clock)
-    }
-
-    private func watchCodexHookTrust(_ on: Bool) {
-        guard on else {
-            codexTrustTimer?.invalidate()
-            codexTrustTimer = nil
-            codexTrustStamp = nil
+    private func watchCodexHookFiles(_ target: CodexHookTarget, generation: UInt64, executable: URL? = nil) {
+        let trustFile = CodexHookTrustWatch.trustFile(home: target.home)
+        var inputs = CodexHookTrustWatch.inputs(home: target.home, launcher: CodexHookProgram.launcher(home: target.home))
+            + MacCodexHookPlatform.policyFiles
+        if let executable {
+            inputs.append(executable)
+            let resolved = executable.resolvingSymlinksInPath()
+            if resolved.path != executable.path { inputs.append(resolved) }
+        }
+        if let codexHookFileWatch {
+            codexHookFileWatch.replaceInputs(inputs)
             return
         }
-        guard codexTrustTimer == nil else { return }
-        codexTrustStamp = codexHookPlatform.trustFileStamp(home: home)
-        let timer = Timer(timeInterval: CodexHookTrustWatch.interval, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkCodexHookTrust() }
+        codexHookFileWatch = MacCodexHookFileWatch(home: target.home, inputs: inputs) { [weak self] paths in
+            guard let self, self.ownsCodexHookTarget(target, generation: generation) else { return }
+            let trigger: CodexHookTrigger = paths == [trustFile] && self.codexHooksNeedUser ? .trustFileChanged : .filesChanged
+            // Setup writes some of these inputs. Let the current reconciliation finish before checking again.
+            if self.codexHookReconciliations == 0 {
+                self.syncCodexHooks(trigger)
+            } else if self.pendingCodexHookFileTrigger != .filesChanged {
+                self.pendingCodexHookFileTrigger = trigger
+            }
         }
-        timer.tolerance = 0.5
-        RunLoop.main.add(timer, forMode: .common)
-        codexTrustTimer = timer
     }
 
-    func checkCodexHookTrust() {
-        guard codexTrustTimer != nil, !sleeping, !stopped, codexHookRequestedTarget == codexHookTarget else { return }
-        let stamp = codexHookPlatform.trustFileStamp(home: home)
-        guard stamp != codexTrustStamp else { return }
-        codexTrustStamp = stamp
-        syncCodexHooks(.trustFileChanged)
+    private func stopCodexHookWatch() {
+        codexHookFileWatch = nil
+        codexHookReconciliations = 0
+        pendingCodexHookFileTrigger = nil
     }
 
     var canOpenCodexSettings: Bool { NSWorkspace.shared.urlForApplication(toOpen: CodexHookTrustWatch.settingsURL) != nil }
@@ -1273,7 +1293,7 @@ final class IslandModel: ObservableObject {
         syncLocalHarnessProgress()
         settingsRevision += 1
         scheduleRateExpiry()
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     private var progressRingProviders: Set<AgentProvider> {
         var providers: Set<AgentProvider> = []
@@ -1568,7 +1588,6 @@ final class IslandModel: ObservableObject {
         let half = max(1, baseHeaderHeight / 2)
         return isAttached || dockedEdge == .top || dockedEdge == .bottom ? min(CGFloat(barMetrics.radius), baseHeaderHeight) : half
     }
-    var onStatusChange: (() -> Void)?
     var onSettings: ((SettingsDestination?) -> Void)?
     /// Opens Settings on a module's own page, where its sign-in and locations live.
     func openSettings(for provider: AgentProvider) {
@@ -2014,6 +2033,7 @@ final class IslandModel: ObservableObject {
         set { activityState.inbox = newValue }
     }
     private var clock: Timer?
+    private var sleepGeneration: UInt64 = 0
     private var refreshTask: Task<Void, Never>? { ownedWork.task(.init(.quota, provider: .codex)) }
     private var localTask: Task<Void, Never>? { ownedWork.task(.init(.activity, provider: .codex)) }
     private var hoverWork: DispatchWorkItem?
@@ -2133,7 +2153,7 @@ final class IslandModel: ObservableObject {
     func markAllRead() {
         guard activityState.markAllRead(at: now) else { return }
         applyActivityUpdate(activityState.update())
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     func openCompletionOrPin() {
         if let request = pendingInputRequests.first, canOpen(request.activity) { open(request.activity) }
@@ -2212,10 +2232,8 @@ final class IslandModel: ObservableObject {
         guard defaults.object(forKey: monitorsDurableKey) == nil else { return }
         defaults.set(DurableUsageEvidence.hasReceipts(home: home, files: files), forKey: monitorsDurableKey)
     }
-    static let showsClaudeCloudProjectsKey = "showClaudeCloudProjects"
-    var showsClaudeCloudProjects: Bool {
-        defaults.object(forKey: Self.showsClaudeCloudProjectsKey) == nil || defaults.bool(forKey: Self.showsClaudeCloudProjectsKey)
-    }
+    nonisolated static let showsClaudeCloudProjectsKey = "showClaudeCloudProjects"
+    var showsClaudeCloudProjects: Bool { defaults.bool(forKey: Self.showsClaudeCloudProjectsKey) }
     static let showsEmbeddedClaudeSessionsKey = "showEmbeddedClaudeSessions"
     static let showsEmbeddedCodexSessionsKey = "showEmbeddedCodexSessions"
     /// Sessions that another app runs through an agent SDK (a Zotero plugin,
@@ -2318,7 +2336,7 @@ final class IslandModel: ObservableObject {
         })
         observations.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.resumeAfterSleep()
+                await self?.resumeAfterSleep()
             }
         })
         observations.append(center.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main) { [weak self] note in
@@ -2342,17 +2360,27 @@ final class IslandModel: ObservableObject {
         }
         // A VPN tunnel or Wi-Fi coming back, also after sleep, retries unreachable SSH hosts.
         networkChanges = MacNetworkChanges { [weak self] in
-            Task { @MainActor in self?.requestSSHReconnect() }
+            Task { @MainActor in
+                guard let self, !self.stopped else { return }
+                await ClaudeSSHDiscovery.shared.invalidateRoutes()
+                self.requestSSHReconnect()
+            }
         }
     }
     func prepareForSleep() async {
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
+        sleepGeneration += 1
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
         dismissAlert()
         clock?.invalidate(); clock = nil
-        watchCodexHookTrust(false)
+        stopCodexHookWatch()
         codexHookGeneration += 1
+        let hookCancellation = codexHookRequestedTarget.map { _ in
+            let coordinator = codexHookCoordinator
+            return Task { await coordinator.cancelPending() }
+        }
+        codexHookSleepCancellation = hookCancellation
         harnessAccounts.values.forEach { $0.suspend() }
         performLifecycle(plan)
         navigation.cancel(); clearNavigationError()
@@ -2366,9 +2394,16 @@ final class IslandModel: ObservableObject {
             .codexQuota: { await quota?.stop() }, .claudeQuota: { await claudeQuota?.stop() },
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.suspend() }, .balance: { await balance?.stop() }
-        ], activity: activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
+        ], activity: [{ await hookCancellation?.value }] +
+            activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
     }
-    func resumeAfterSleep() {
+    func resumeAfterSleep() async {
+        guard !stopped else { return }
+        let generation = sleepGeneration, cancellation = codexHookSleepCancellation
+        await ClaudeSSHDiscovery.shared.invalidateRoutes()
+        await cancellation?.value
+        guard generation == sleepGeneration || !sleeping else { return }
+        codexHookSleepCancellation = nil
         let plan = lifecycle.resume()
         guard !plan.actions.isEmpty else { return }
         configureHarnessAccounts()
@@ -2478,7 +2513,7 @@ final class IslandModel: ObservableObject {
             if !result.removed.isEmpty { self.activities = values }
             self.refreshAlertSummary()
             if result.failure != nil { self.publishNavigationFailure() }
-            self.onLayoutChange?(); self.onStatusChange?()
+            self.onLayoutChange?()
         }
     }
     private func clearNavigationError() {
@@ -2590,7 +2625,7 @@ final class IslandModel: ObservableObject {
         kept.snapshot = snapshot; kept.history = history
         showingRetainedQuota.insert(provider)
         localQuota[provider] = kept
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 
     func bindLocalQuota(_ provider: AgentProvider, factory: LocalQuotaFactory?, home: URL, version: UInt64) async {
@@ -2621,7 +2656,7 @@ final class IslandModel: ObservableObject {
             }
         }
         localQuota[provider] = shown; now = Date()
-        present(notices); onLayoutChange?(); onStatusChange?()
+        present(notices); onLayoutChange?()
     }
 
     private func refreshLocalQuota(_ provider: AgentProvider, force: Bool) {
@@ -2676,7 +2711,6 @@ final class IslandModel: ObservableObject {
             now = Date(); present(attention.quotaNotices(snapshot, at: now))
             remindResetExpiry()
         }
-        onStatusChange?()
     }
     /// How many days ahead Codex's banked resets count as expiring, for the
     /// collapsed bar's warning and its notification.
@@ -2684,7 +2718,7 @@ final class IslandModel: ObservableObject {
     func setResetExpiryLeadDays(_ days: Int) {
         defaults.set(ResetExpiryReminder.leadDays(days), forKey: ResetExpiryReminder.defaultsKey)
         objectWillChange.send(); remindResetExpiry()
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     /// One notification when banked resets enter the lead time, only while the
     /// bar's warning is chosen, like the other reminders that follow it.
@@ -2820,7 +2854,7 @@ final class IslandModel: ObservableObject {
                 IslandNotice(id: "claude:" + $0.id, kind: $0.kind, title: "Claude · " + $0.title, detail: $0.detail)
             })
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     @discardableResult private func detachClaudeQuota(preservingCadence: Bool = true) -> ClaudeQuotaCoordinator? {
         let previous = claudeQuotaCoordinator; previous?.invalidateSource()
@@ -3022,7 +3056,6 @@ final class IslandModel: ObservableObject {
             self.codexRunningExpiry = expiry
             self.receiveLocalUpdate(result.activities, requests: result.requests, excludedIDs: result.excludedIDs)
             self.scheduleRateExpiry()
-            self.onStatusChange?()
         }
     }
 
@@ -3151,7 +3184,7 @@ final class IslandModel: ObservableObject {
         applyActivityUpdate(update)
         if RuntimeDiagnostics.enabled { RuntimeDiagnostics.record("ui", source: "combined", activities: update.activities) }
         if oldHeight != panelContentHeight { onLayoutChange?() }
-        present(update.notices); onStatusChange?()
+        present(update.notices)
     }
     func rememberFirstOutput(_ latency: TimeInterval?, reportedAt: Date?) {
         activityState.rememberFirstOutput(latency, reportedAt: reportedAt, at: now)
@@ -3225,7 +3258,7 @@ final class IslandModel: ObservableObject {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
                                                     low: compactLayout.shownWarnings.contains(.lowCredits), now: Date()))
         }
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     private func configureHarnessAccounts() {
         for (provider, connection) in harnessAccounts {
@@ -3330,7 +3363,7 @@ final class IslandModel: ObservableObject {
             syncDurable()
         }
         scheduleClaudeRemoteSetup()
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
     private func resetCodexSource() {
         cancelHostTracking(for: .codex, clearApplications: true)
@@ -3431,7 +3464,8 @@ final class IslandModel: ObservableObject {
         harnessAccounts.values.forEach { $0.stop() }
         desktopApplicationScan?.cancel()
         dismissAlert(); clock?.invalidate(); clock = nil; cancelHover()
-        watchCodexHookTrust(false)
+        stopCodexHookWatch()
+        codexHookGeneration += 1
         let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
@@ -3520,7 +3554,6 @@ final class IslandModel: ObservableObject {
             }
             self.pruneCompletions()
             self.scheduleRateExpiry()
-            self.onStatusChange?()
         }
         rateExpiryWork = work
         // Display deadlines redraw only. A quiet Codex turn gets one read at its own deadline.
@@ -3529,11 +3562,9 @@ final class IslandModel: ObservableObject {
     private func tick() {
         redrawClock()
         harnessMaintenance()
-        refreshCodexHookStatusOnClock()
         performLifecycle(lifecycle.tick(.init(now: now, expanded: visiblyExpanded,
             lastRemoteDiscovery: lastRemoteDiscovery, lastClaudeDiscovery: lastClaudeDiscovery,
             deepseekRunning: running.contains { $0.provider == .deepseek })))
-        if !sleeping, !stopped, !demo { onStatusChange?() }
     }
     private func performLifecycle(_ plan: ApplicationLifecycleCoordinator.Plan) {
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
@@ -3679,7 +3710,7 @@ final class IslandModel: ObservableObject {
         var status = RuntimeStreamStatus()
         status.connected = true; status.attachedThreads = 1; status.notifications = 7 + stage.rawValue
         streamStatuses = ["local": status, "remote-ssh-discovered:demo": status]
-        onLayoutChange?(); onStatusChange?()
+        onLayoutChange?()
     }
 }
 

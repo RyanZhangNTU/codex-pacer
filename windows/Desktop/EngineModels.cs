@@ -37,7 +37,7 @@ internal sealed record CodexModelChoice(string Slug, string Name, IReadOnlyList<
 /// State is `off`, `settingUp`, `notInstalled`, `needsApproval`, `running`, `needsCodexUpdate` or `installFailed`.
 /// HookCount is the number of installed hooks. Pending counts those the user still needs to allow in Codex.
 /// UpdateAvailable offers compaction hooks for a running seven-hook installation.
-internal sealed record CodexHooks(string State, int? Pending = null, bool? OpensSettings = null, bool UpdateAvailable = false, int? HookCount = null);
+internal sealed record CodexHooks(string State, int? Pending = null, bool? OpensSettings = null, bool UpdateAvailable = false, int? HookCount = null, bool? ChecksOnSettingsOpen = null);
 /// A module's account credits as the engine knows them, with what the bill
 /// service reported; drawn the same way in Settings, Overview and the island.
 internal sealed record EngineAccountCredits(string Provider, HarnessAccountCredits Credits, bool Stale,

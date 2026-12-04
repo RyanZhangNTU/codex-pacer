@@ -91,7 +91,7 @@ final class EngineHookFixture: CodexHookPlatform, @unchecked Sendable {
                     self.lock.withLock { self.clients += 1 }
                     return EngineHookClient(home: home, cli: cli, server: self.server)
                 })
-        }, watchSleep: { try await self.clock.watch($0) }, noticeMarker: marker, opensSettings: { desktop },
+        }, fileChanges: { _ in self.clock.changes() }, noticeMarker: marker, opensSettings: { desktop },
         findsExecutable: { WindowsCodexExecutableDiscovery.hookExecutable(customPath: $0) != nil })
     }
 
@@ -123,28 +123,30 @@ final class EngineHookFixture: CodexHookPlatform, @unchecked Sendable {
 final class EngineHookClock: @unchecked Sendable {
     private let lock = NSLock()
     private var elapsed: TimeInterval = 0
-    private var sleeps = 0
-    private var alarm: AsyncStream<Void>.Continuation?
+    private var events: AsyncStream<CodexHookTrigger>.Continuation?
+    private var watchID: UUID?
+    var watching: Bool { lock.withLock { watchID != nil } }
     var time: TimeInterval { lock.withLock { elapsed } }
-    var watchSleeps: Int { lock.withLock { sleeps } }
-    var watching: Bool { lock.withLock { alarm != nil } }
-
-    func advance(_ seconds: TimeInterval) {
-        lock.withLock { elapsed += seconds; alarm?.finish() }
+    func advance(_ seconds: TimeInterval) { lock.withLock { elapsed += seconds } }
+    func changed() { lock.withLock { _ = events?.yield(.trustFileChanged) } }
+    func changes() -> AsyncStream<CodexHookTrigger> {
+        let channel = AsyncStream<CodexHookTrigger>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let id = UUID()
+        channel.continuation.onTermination = { [weak self] _ in self?.watchStopped(id) }
+        lock.withLock { events = channel.continuation; watchID = id }
+        return channel.stream
+    }
+    private func watchStopped(_ id: UUID) {
+        lock.withLock {
+            if watchID == id { events = nil; watchID = nil }
+        }
     }
     func sleep(_ delay: TimeInterval) async throws {
         try Task.checkCancellation()
         if delay == 2 || delay == 10 { lock.withLock { elapsed += delay }; return }
         try await Task.sleep(for: .seconds(delay))
     }
-    func watch(_ delay: TimeInterval) async throws {
-        XCTAssertEqual(delay, 2)
-        let channel = AsyncStream<Void>.makeStream()
-        lock.withLock { sleeps += 1; alarm = channel.continuation }
-        for await _ in channel.stream {}
-        lock.withLock { alarm = nil }
-        try Task.checkCancellation()
-    }
+
 }
 
 actor EngineHookServer {

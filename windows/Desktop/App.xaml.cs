@@ -464,8 +464,20 @@ public partial class App : Application
             settings.SignedReleaseNotesRequested += ShowSignedUpdateNotes;
             settings.Closed += (_, _) => settings = null;
         }
+        if (!settings.IsVisible && !demo) _ = CheckCodexHooksOnOpen();
         settings.Show();
         if (PresentationTestDisplay.Current == null) settings.Activate();
+    }
+
+    private async Task CheckCodexHooksOnOpen()
+    {
+        try
+        {
+            await engineReady.Task;
+            if (!quitting && engine?.LatestSnapshot?.CodexHooks?.ChecksOnSettingsOpen == true)
+                await engine.SendAsync("codexHookSettingsOpened");
+        }
+        catch (Exception error) when (ProviderLoginWindow.Recoverable(error) || error is EngineCommandException) { }
     }
 
     private void UpdateProgressGuideFloat()
@@ -649,14 +661,14 @@ public partial class App : Application
     // user's return (unlock, reconnect, display on) retries unreachable SSH
     // hosts instead of waiting out their backoff. The engine coalesces bursts
     // and ignores this while asleep.
-    private void OnNetworkAddressChanged(object? sender, EventArgs change) => RequestSSHReconnect();
+    private void OnNetworkAddressChanged(object? sender, EventArgs change) => RequestSSHReconnect(networkChanged: true);
 
     private void OnPresenceChanged() { if (island?.Presence.Present == true) RequestSSHReconnect(); }
 
-    private void RequestSSHReconnect() => Dispatcher.BeginInvoke(new Action(async () =>
+    private void RequestSSHReconnect(bool networkChanged = false) => Dispatcher.BeginInvoke(new Action(async () =>
     {
         if (quitting || !engineReady.Task.IsCompletedSuccessfully || engine == null) return;
-        try { await engine.SendAsync("reconnectSSH"); }
+        try { await engine.SendAsync("reconnectSSH", new { networkChanged }); }
         catch (Exception error) when (DeepSeekLoginWindow.Recoverable(error) || error is EngineCommandException) { }
     }));
 }
