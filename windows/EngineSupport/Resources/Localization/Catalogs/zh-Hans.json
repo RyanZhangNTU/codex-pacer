@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "a560a78e9733572e95c4288ff607561402f415496f3de9b4e271997f124deaa1",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "661ac53e2a2745c1c54c2964230f253fa0efd8a8cc107438a9322909b0bf95ec",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -1839,7 +1839,7 @@
     "whats_new.subagent_lines": "\u770b\u6e05\u6bcf\u4e2a\u5b50\u4ee3\u7406",
     "whats_new.subagent_lines_detail": "\u6bcf\u4e2a\u5b50\u4ee3\u7406\u663e\u793a\u5728\u6240\u5c5e\u4efb\u52a1\u4e0b\u65b9\uff0c\u5e26\u72b6\u6001\u3001\u6a21\u578b\u548c\u901f\u5ea6\u3002",
     "whats_new.subagent_progress": "\u6bcf\u4e2a\u5b50\u4ee3\u7406\u90fd\u6709\u8fdb\u5ea6",
-    "whats_new.subagent_progress_detail": "\u5728\u53cc\u884c\u4efb\u52a1\u5217\u8868\u91cc\uff0cCodex\u3001Claude Code \u548c Antigravity \u7684\u5b50\u4ee3\u7406\u5404\u81ea\u663e\u793a\u8fdb\u5ea6\u73af\u548c\u4e0a\u4e0b\u6587\u7528\u91cf\u3002",
+    "whats_new.subagent_progress_detail": "\u4efb\u52a1\u5217\u8868\u663e\u793a\u4e24\u884c\u65f6\uff0cCodex\u3001Claude Code \u548c Antigravity \u7684\u5b50\u4ee3\u7406\u5404\u81ea\u663e\u793a\u8fdb\u5ea6\u73af\u548c\u4e0a\u4e0b\u6587\u7528\u91cf\u3002",
     "whats_new.task_alerts": "\u4efb\u52a1\u5f39\u51fa\u63d0\u9192",
     "whats_new.task_alerts_detail": "\u4efb\u52a1\u7ed3\u675f\u6216\u7b49\u4f60\u6279\u51c6\u3001\u56de\u590d\u65f6\uff0c\u7075\u52a8\u5c9b\u4f1a\u77ed\u6682\u5f39\u51fa\u63d0\u9192\uff0c\u663e\u793a\u72b6\u6001\u3001\u6a21\u578b\u3001\u901f\u5ea6\u548c\u7528\u65f6\u3002\u70b9\u4e00\u4e0b\u63d0\u9192\u5c31\u80fd\u6253\u5f00\u5bf9\u8bdd\u3002",
     "whats_new.task_models": "\u6bcf\u4e2a\u4efb\u52a1\u90fd\u663e\u793a\u6a21\u578b\u548c\u63a8\u7406\u5f3a\u5ea6",
