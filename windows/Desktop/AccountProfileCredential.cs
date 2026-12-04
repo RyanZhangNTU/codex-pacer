@@ -14,6 +14,7 @@ internal sealed class AccountProfileCredential
     public string? Token { get; set; }
     public string? AlertBound { get; set; }
     public string? SelectedAccount { get; set; }
+    public string? UserAgent { get; set; }
     public AccountCookie[] Cookies { get; set; } = [];
     public bool Rotated { get; set; }
     public bool BrowserOnly { get; set; }

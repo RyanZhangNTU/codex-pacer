@@ -85,6 +85,8 @@ internal static class NativeAccountChecks
             await CheckBrowserReplies(root, "workbuddy", new HarnessAccountReply("ready", new(75, 100, 0, null, null, null)),
                 new HarnessAccountReply("signIn"), new HarnessAccountReply("unavailable"), reply => reply.State == "ready", reply => reply.State == "signIn");
             await Rotation(root);
+            await RejectedRotations(root);
+            await MissingUserAgent();
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
     }
@@ -159,12 +161,18 @@ internal static class NativeAccountChecks
         }
     }
 
-    private sealed class MeterTransport : HttpMessageHandler
+    private const string MeterUserAgent = "Fixture/1.0 (reader) [profile]";
+    private static readonly Uri SummaryUri = new("https://www.workbuddy.cn/billing/meter/get-user-resource-summary");
+
+    private sealed class MeterTransport(Func<HttpRequestMessage, HttpResponseMessage>? reply = null) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
         {
             var uri = request.RequestUri!;
             Check(uri.Host == "www.workbuddy.cn", "The native request stays on the selected origin");
+            Check(request.Headers.NonValidated.TryGetValues("User-Agent", out var agents) && agents.Count == 1 && agents.Single() == MeterUserAgent,
+                "Every meter request carries the browser's exact User-Agent");
+            if (reply != null) return Task.FromResult(reply(request));
             var response = new HttpResponseMessage(HttpStatusCode.OK);
             string body;
             string cookies = string.Join("; ", request.Headers.GetValues("Cookie"));
@@ -187,24 +195,30 @@ internal static class NativeAccountChecks
         }
     }
 
+    private static AccountProfileCredential MeterProfile()
+    {
+        var profile = new AccountProfileCredential { SelectedAccount = "fixture-team", UserAgent = MeterUserAgent };
+        var jar = NativeAccountHttp.Jar(profile, SummaryUri);
+        jar.SetCookies(SummaryUri, "login=before; Path=/; Secure; HttpOnly");
+        jar.SetCookies(SummaryUri, "meter=before; Path=/billing/meter; Secure");
+        profile.Cookies = jar.GetAllCookies().Cast<Cookie>().Select(AccountCookie.From).ToArray();
+        return profile;
+    }
+
     private static async Task Rotation(string root)
     {
         var store = new AccountCredentialStore(Path.Combine(root, "cn"), "workbuddy");
-        var profile = new AccountProfileCredential { SelectedAccount = "fixture-team" };
-        var origin = new Uri("https://www.workbuddy.cn/billing/meter/get-user-resource-summary");
-        var jar = NativeAccountHttp.Jar(profile, origin);
-        jar.SetCookies(origin, "login=before; Path=/; Secure; HttpOnly");
-        jar.SetCookies(origin, "meter=before; Path=/billing/meter; Secure");
-        profile.Cookies = jar.GetAllCookies().Cast<Cookie>().Select(AccountCookie.From).ToArray();
+        var profile = MeterProfile();
         var result = await NativeAccountHttp.ReadAsync(ProviderWebDefinition.WorkBuddy(true), profile, () => store.Save(profile),
             CancellationToken.None, () => new MeterTransport());
         Check(result.Credits?.GetProperty("remaining").GetDouble() == 75, "The Swift bridge returns the enterprise reading");
 
         var restored = store.Read() ?? throw new InvalidOperationException("The encrypted jar is missing");
-        var cookies = NativeAccountHttp.Jar(restored, origin).GetCookies(origin);
-        Check(restored.SelectedAccount == "fixture-team" && cookies["login"] is { Value: "after", HttpOnly: true, Secure: true }
-            && cookies["meter"] == null, "Rotations and deletions survive restart with their scope");
-        Check(NativeAccountHttp.Jar(restored, origin).GetCookieHeader(new Uri("https://www.workbuddy.ai/console/accounts")) == "",
+        var cookies = NativeAccountHttp.Jar(restored, SummaryUri).GetCookies(SummaryUri);
+        Check(restored.UserAgent == MeterUserAgent && restored.SelectedAccount == "fixture-team" &&
+            cookies["login"] is { Value: "after", HttpOnly: true, Secure: true } && cookies["meter"] == null,
+            "Rotations and deletions survive restart with their scope");
+        Check(NativeAccountHttp.Jar(restored, SummaryUri).GetCookieHeader(new Uri("https://www.workbuddy.ai/console/accounts")) == "",
             "China cookies stay on the China origin");
         Check(new AccountCredentialStore(Path.Combine(root, "ai"), "workbuddy-ai").Read() == null, "Editions have separate storage");
         var fallback = new NativeAccountSession(store);
@@ -224,13 +238,63 @@ internal static class NativeAccountChecks
             var update = restarted.BrowserCookieUpdate() ?? throw new InvalidOperationException("Expiry discarded an outstanding rotation");
             Check(update.Cookies.Single().Value == "after", "Extraction can restore the last rotated cookie before reading the profile");
             restarted.BrowserCookiesUpdated(update);
-            return Task.FromResult<AccountProfileCredential?>(new() { Cookies = update.Cookies, SelectedAccount = update.SelectedAccount });
+            return Task.FromResult<AccountProfileCredential?>(new()
+                { Cookies = update.Cookies, SelectedAccount = update.SelectedAccount, UserAgent = update.UserAgent });
         }, (value, save, token) => Task.FromResult(new NativeAccountStep { State = "ready" }),
             _ => throw new InvalidOperationException("The expired marker skipped the probe"), reply => reply == "ready",
             reply => reply == "signedOut", step => step.State, CancellationToken.None);
         Check(probed == "ready" && store.Read() is { BrowserOnly: false, BrowserUntil: null }, "The fresh binding replaces the expired marker");
         store.Clear();
         Check(store.Read() == null, "Disconnect removes both cookies and the selected account");
+    }
+
+    private static async Task RejectedRotations(string root)
+    {
+        var store = new AccountCredentialStore(Path.Combine(root, "rejected"), "workbuddy");
+        foreach (var (status, type, challenge, expected) in new (int, string, bool, string)[]
+        {
+            (302, "application/json", false, "browser"), (401, "application/json", false, "unauthorized"),
+            (403, "application/json", false, "browser"), (408, "application/json", false, "offline"),
+            (429, "application/json", false, "offline"), (503, "application/json", false, "offline"),
+            (200, "text/html", false, "offline"), (200, "application/json", true, "browser")
+        })
+        {
+            var profile = MeterProfile();
+            store.Save(profile);
+            int saves = 0;
+            var result = await NativeAccountHttp.ReadAsync(ProviderWebDefinition.WorkBuddy(true), profile,
+                () => { saves++; store.Save(profile); }, CancellationToken.None, () => new MeterTransport(request =>
+            {
+                // An accounts timeout or wrong content type can still lead to a summary request.
+                string header = string.Join("; ", request.Headers.GetValues("Cookie"));
+                Check(header.Contains("login=before") && (request.Method == HttpMethod.Get || header.Contains("meter=before")),
+                    "A retry still sends the original cookies");
+                var response = new HttpResponseMessage((HttpStatusCode)status) { Content = new StringContent("{}", Encoding.UTF8, type) };
+                response.Headers.TryAddWithoutValidation("Set-Cookie", new[] { status == 401 ? "login=; Path=/; Max-Age=0" : "login=prelogin; Path=/",
+                    "meter=; Path=/billing/meter; Max-Age=0" });
+                if (status == 302) response.Headers.Location = new Uri("/login", UriKind.Relative);
+                if (challenge) response.Headers.Add("cf-mitigated", "challenge");
+                return response;
+            }));
+            Check(result.State == expected && saves == 0 && !profile.Rotated, $"HTTP {status} must leave the credential alone");
+            var restored = store.Read() ?? throw new InvalidOperationException("Missing original credential");
+            var cookies = NativeAccountHttp.Jar(restored, SummaryUri).GetCookies(SummaryUri);
+            Check(!restored.Rotated && cookies.Count == 2 && cookies["login"] is { Value: "before", HttpOnly: true, Secure: true } &&
+                cookies["meter"] is { Value: "before", Path: "/billing/meter", Secure: true }, "Rejection preserves both stored cookies");
+            restored.BrowserOnly = true;
+            store.Save(restored);
+            Check(new NativeAccountSession(store).BrowserCookieUpdate() == null, "A rejected reply leaves nothing to restore in the browser");
+        }
+    }
+
+    private static async Task MissingUserAgent()
+    {
+        var profile = MeterProfile();
+        profile.UserAgent = null;
+        var result = await NativeAccountHttp.ReadAsync(ProviderWebDefinition.WorkBuddy(true), profile,
+            () => throw new InvalidOperationException("A missing User-Agent caused a save"), CancellationToken.None,
+            () => throw new InvalidOperationException("A missing User-Agent reached the transport"));
+        Check(result.State == "browser", "A profile without a User-Agent returns to the browser");
     }
 
     private static void Check(bool condition, string message)

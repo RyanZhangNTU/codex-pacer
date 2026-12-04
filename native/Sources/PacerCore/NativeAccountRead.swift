@@ -25,6 +25,7 @@ public final class NativeAccountRead {
 
     public struct DetailRequest: Encodable, Sendable {
         public let path, body: String
+        public let headers: [String: String]
     }
 
     public struct Step: Encodable, Sendable {
@@ -44,6 +45,7 @@ public final class NativeAccountRead {
     private let alert: String?
     private let china: Bool
     private let now: Date
+    private var workBuddyHeaders: [String: String] = [:]
     private var bill: WorkBuddyNativeBill?
     private var pendingDetails: [(kind: String, codes: [String])] = []
     private var detailCodes: [String] = []
@@ -64,21 +66,29 @@ public final class NativeAccountRead {
             headers: ["Authorization": "Bearer " + deepSeekToken, "x-client-platform": "web", "x-client-version": "1.0.0"])
     }
 
-    public init(workBuddyChina: Bool, selectedAccount: String?, now: Date = Date()) {
+    public init(workBuddyChina: Bool, selectedAccount: String?, userAgent: String?, now: Date = Date()) {
         china = workBuddyChina; self.selectedAccount = selectedAccount; self.now = now
         origin = WorkBuddyHarness.accountCredits(workBuddyChina ? .china : .international).sites[0].url
         token = nil; alert = nil; resource = .accounts
-        step = .init(state: .request, path: "/console/accounts")
+        // WorkBuddy binds the session cookies to the browser's exact User-Agent.
+        guard let userAgent, (1...512).contains(userAgent.utf8.count),
+              userAgent.utf8.allSatisfy({ (0x20...0x7E).contains($0) }),
+              !userAgent.hasPrefix(" "), !userAgent.hasSuffix(" ") else {
+            step = .init(state: .browser); return
+        }
+        let headers = ["User-Agent": userAgent]
+        workBuddyHeaders = headers
+        step = .init(state: .request, path: "/console/accounts", headers: headers)
     }
 
-    /// Use a private non-redirecting transport. For WorkBuddy it attaches and rotates
-    /// cookies from this edition's jar on each request, including failed responses.
+    /// Use a private non-redirecting transport. For WorkBuddy, attach this edition's cookies
+    /// and save rotations only from HTTP 200 JSON responses without a challenge header.
     public func read(transport: @escaping ClaudeWebQuotaClient.Transport) async throws -> Step {
         while step.state == .request, let path = step.path {
             try Task.checkCancellation()
             let request = makeRequest(path: path, body: step.body, headers: step.headers)
             if let detail = step.parallelDetail {
-                let other = makeRequest(path: detail.path, body: detail.body, headers: nil)
+                let other = makeRequest(path: detail.path, body: detail.body, headers: detail.headers)
                 async let first = Self.fetch(request, transport: transport)
                 async let second = Self.fetch(other, transport: transport)
                 let replies = await (first, second)
@@ -189,7 +199,9 @@ public final class NativeAccountRead {
             guard let id = chosen["enterpriseId"] as? String,
                   id.range(of: #"^[A-Za-z0-9_-]{1,128}\z"#, options: .regularExpression) != nil else { personalSummary(); return }
             resource = .enterprise
-            step = .init(state: .request, path: "/billing/meter/get-enterprise-user-usage", headers: ["X-Enterprise-Id": id], body: "{}")
+            var headers = workBuddyHeaders
+            headers["X-Enterprise-Id"] = id
+            step = .init(state: .request, path: "/billing/meter/get-enterprise-user-usage", headers: headers, body: "{}")
         case .enterprise:
             let credits = WorkBuddyNativeBill.enterprise(root, china: china, now: now)
             step = .init(state: credits == nil ? .invalid : .ready, credits: credits)
@@ -205,7 +217,7 @@ public final class NativeAccountRead {
 
     private func personalSummary() {
         resource = .summary
-        step = .init(state: .request, path: "/billing/meter/get-user-resource-summary", body: "{}")
+        step = .init(state: .request, path: "/billing/meter/get-user-resource-summary", headers: workBuddyHeaders, body: "{}")
     }
 
     private func nextDetail() {
@@ -217,11 +229,13 @@ public final class NativeAccountRead {
             // Package codes have already passed the site's alphanumeric allowlist.
             let fields: [String: Any] = ["PageNumber": 1, "PageSize": 24, "Status": [0, 3], "PackageCodes": detail.codes, "OnlyValidPeriod": true]
             guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return nil }
-            return .init(path: "/billing/meter/get-user-resource-\(detail.kind)-packages", body: String(decoding: data, as: UTF8.self))
+            return .init(path: "/billing/meter/get-user-resource-\(detail.kind)-packages",
+                         body: String(decoding: data, as: UTF8.self), headers: workBuddyHeaders)
         }
         let detail = pendingDetails.removeFirst()
         guard let first = request(detail) else { step = .init(state: .invalid); return }
         resource = .details; detailCodes = detail.codes
-        step = .init(state: .request, path: first.path, body: first.body, parallelDetail: pendingDetails.first.flatMap(request))
+        step = .init(state: .request, path: first.path, headers: first.headers, body: first.body,
+                     parallelDetail: pendingDetails.first.flatMap(request))
     }
 }

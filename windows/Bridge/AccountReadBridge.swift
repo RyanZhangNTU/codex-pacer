@@ -4,7 +4,7 @@ import PacerEngineSupport
 
 private struct AccountBinding: Decodable {
     let provider: String
-    let token, alertBound, selectedAccount: String?
+    let token, alertBound, selectedAccount, userAgent: String?
 }
 
 @_cdecl("pacer_account_read_create_v1")
@@ -14,7 +14,7 @@ public func pacerAccountReadCreate(_ bytes: UnsafePointer<UInt8>?, _ count: Int3
     let read: NativeAccountRead
     switch binding.provider {
     case "workbuddy", "workbuddy-ai":
-        read = .init(workBuddyChina: binding.provider == "workbuddy", selectedAccount: binding.selectedAccount)
+        read = .init(workBuddyChina: binding.provider == "workbuddy", selectedAccount: binding.selectedAccount, userAgent: binding.userAgent)
     default: return nil
     }
     return Unmanaged.passRetained(read).toOpaque()
