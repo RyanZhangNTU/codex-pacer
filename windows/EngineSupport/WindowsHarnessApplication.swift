@@ -3,11 +3,12 @@ import PacerCore
 import WinSDK
 import CWindowsSupport
 
-struct WindowsHarnessApplication: Sendable {
+package struct WindowsHarnessApplication: Sendable {
     let provider: AgentProvider
     let scheme: String
     let executable: String
     let publisher: String
+    let additionalPublishers: [String]
     let signature: WindowsPublisherSignatureCache
     let notificationAction: String
     let demoTask: @Sendable (DemoTaskStage, Date) -> HarnessActivity
@@ -20,7 +21,7 @@ struct WindowsHarnessApplication: Sendable {
     private let partitionsProgramsPaths: Bool
     private let requiresRegisteredHandler: Bool
 
-    private init(_ provider: AgentProvider, scheme: String? = nil, executable: String, publisher: String, notificationAction: String,
+    private init(_ provider: AgentProvider, scheme: String? = nil, executable: String, publisher: String, additionalPublishers: [String] = [], notificationAction: String,
                  installDirectoryVariable: String?, roots: [String], partitionsProgramsPaths: Bool, requiresRegisteredHandler: Bool,
                  demoTask: @escaping @Sendable (DemoTaskStage, Date) -> HarnessActivity,
                  demoQuota: (@Sendable (Date) -> QuotaSnapshot)? = nil,
@@ -29,6 +30,7 @@ struct WindowsHarnessApplication: Sendable {
         self.scheme = scheme ?? provider.rawValue
         self.executable = executable
         self.publisher = publisher
+        self.additionalPublishers = additionalPublishers
         self.notificationAction = notificationAction
         self.installDirectoryVariable = installDirectoryVariable
         self.roots = roots
@@ -37,7 +39,7 @@ struct WindowsHarnessApplication: Sendable {
         self.demoTask = demoTask
         self.demoQuota = demoQuota
         self.navigation = navigation
-        signature = .init(publisher: publisher)
+        signature = .init(publisher: publisher, additionalPublishers: additionalPublishers)
     }
 
     static let kimi = Self(.kimiCode, executable: "Kimi Code.exe", publisher: "NOVASCENT PRIVATE LIMITED",
@@ -60,6 +62,12 @@ struct WindowsHarnessApplication: Sendable {
              partitionsProgramsPaths: true, requiresRegisteredHandler: false,
              demoTask: { DemoScenario.grokBuildTask(stage: $0, at: $1) }) { context, _, destination in
             WindowsGrokBuild.navigation(context: context, destination: destination)
+        },
+        Self(.miniMax, scheme: "minimax", executable: "MiniMax Code.exe", publisher: "NANONOBLE PTE. LTD.",
+             additionalPublishers: ["上海稀宇科技有限公司"], notificationAction: "openMiniMax", installDirectoryVariable: nil,
+             roots: standardRoots, partitionsProgramsPaths: true, requiresRegisteredHandler: false,
+             demoTask: { DemoScenario.miniMaxTask(stage: $0, at: $1) }, demoQuota: { DemoScenario.miniMaxQuota(at: $0) }) { context, _, _ in
+            EngineNavigationPlan(applicationContext: context, provider: .miniMax)
         }
     ]
 
@@ -67,10 +75,11 @@ struct WindowsHarnessApplication: Sendable {
         registered.first { $0.provider == provider }
     }
 
-    static func inheritedHome(_ definition: LocalHarnessDefinition, environment: [String: String] = ProcessInfo.processInfo.environment,
-                              userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
-        definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: environment),
-                                      isAbsolute: WindowsCodexExecutableDiscovery.absolute, userHome: userHome)
+    package static func inheritedHome(_ definition: LocalHarnessDefinition, environment: [String: String] = ProcessInfo.processInfo.environment,
+                                      userHome: URL = FileManager.default.homeDirectoryForCurrentUser, localDriveOnly: Bool = false) -> URL {
+        let variables = Dictionary(environment.map { ($0.key.uppercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let absolute = localDriveOnly ? WindowsURLHandler.localDrivePath : WindowsCodexExecutableDiscovery.absolute
+        return definition.resolveHome(override: definition.environmentHome(variables), isAbsolute: absolute, userHome: userHome)
     }
 
     func configureHooks(_ target: inout LocalHarnessProgressSetup.Target, enabled: Bool, reporter: String) {
@@ -91,6 +100,7 @@ struct WindowsHarnessApplication: Sendable {
         switch provider {
         case .kimiCode: return await KimiSetup.sync(ticket, storage: storage)
         case .zcode: return await ZCodeSetup.sync(ticket, storage: storage)
+        case .miniMax: return await MiniMaxSetup.sync(ticket, storage: storage)
         case .grokBuild: return await GrokBuildSetup.sync(ticket, storage: storage)
         default: return .init(.failed)
         }
@@ -147,10 +157,12 @@ final class WindowsPublisherSignatureCache: @unchecked Sendable {
     private var verdicts: [String: (metadata: PlatformFileMetadata, valid: Bool)] = [:]
     private let verify: @Sendable (URL) -> Bool
 
-    convenience init(publisher: String) {
-        self.init {
-            pacer_signed_by(WindowsFiles.wide($0), Array(publisher.utf16) + [0]) != 0
-        }
+    convenience init(publisher: String, additionalPublishers: [String] = [],
+                     signedBy: @escaping @Sendable (URL, String) -> Bool = { url, name in
+                         pacer_signed_by(WindowsFiles.wide(url), Array(name.utf16) + [0]) != 0
+                     }) {
+        let publishers = [publisher] + additionalPublishers
+        self.init { url in publishers.contains { signedBy(url, $0) } }
     }
 
     init(verify: @escaping @Sendable (URL) -> Bool) { self.verify = verify }

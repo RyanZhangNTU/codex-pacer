@@ -132,6 +132,19 @@ internal static class ConversationApplicationChecks
             "zcode://workspace/other/../open?path=C:/x", "zcode://share/import?path=C:/x", "zcode://workspace/open?path=C:/x%zz", "zcode://workspace/open?path=C:/%FF" })
             Check(!WindowsConversationApplication.TryDestination("zcode", invalid, null, out _, out _), "Unexpected workspace URL accepted");
         Check(!await zcode.OpenAsync(plan with { Url = workspace, WebUrl = web }), "ZCode rejects a web fallback");
+        const string miniMaxExe = @"C:\Programs\MiniMax Code\MiniMax Code.exe";
+        WindowsConversationApplication.Register([new("minimax-code", "automatic", true, true,
+            Launch: new("minimax", "NANONOBLE PTE. LTD.", ["Programs/MiniMax Code/MiniMax Code.exe"], null, ["上海稀宇科技有限公司"]))]);
+        Check(WindowsConversationApplication.RegisteredPath($"\"{miniMaxExe}\" \"%1\"", false) == miniMaxExe &&
+            WindowsConversationApplication.RegisteredPath($"\"{miniMaxExe}\" -- \"%1\"", false) == null, "MiniMax handler grammar");
+        Check(WindowsConversationApplication.AcceptsPublisher("minimax-code", "NANONOBLE PTE. LTD.") &&
+            WindowsConversationApplication.AcceptsPublisher("minimax-code", "上海稀宇科技有限公司") &&
+            !WindowsConversationApplication.AcceptsPublisher("minimax-code", "MiniMax"), "MiniMax accepts its two signing identities");
+        var miniMax = new WindowsConversationApplication(_ => false, openApplication: p => Task.FromResult(p == "minimax-code"));
+        var miniMaxPlan = appOnly with { Provider = "minimax-code" };
+        Check(await miniMax.OpenAsync(miniMaxPlan) && !await miniMax.OpenAsync(miniMaxPlan with { Workspace = @"C:\Project" }) &&
+            !await miniMax.OpenAsync(miniMaxPlan with { Url = "minimax://workspace/open" }) &&
+            !await miniMax.OpenAsync(miniMaxPlan with { WebUrl = web }), "MiniMax tasks activate the app without a destination");
         WindowsConversationApplication.Register([new("grok-build", "automatic", true, true,
             Launch: new("cursor", "Anysphere, Inc.", ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"], null))]);
         const string editor = @"C:\Programs\cursor\Cursor.exe";

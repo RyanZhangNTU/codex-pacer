@@ -25,7 +25,7 @@ internal sealed class WindowsConversationApplication
     private readonly Func<string, Task<bool>> openApplication;
     private readonly Func<string, string, Task<bool>> openWorkspace;
     /// `Executables` are the app's file names; it may be installed to any local folder.
-    private sealed record RegisteredApplication(string Scheme, string Publisher, string[] Executables, string[] Locations, string? ConnectorsPath);
+    private sealed record RegisteredApplication(string Scheme, string[] Publishers, string[] Executables, string[] Locations, string? ConnectorsPath);
     // The engine advertises launch capabilities. The desktop validates the executable before each launch.
     private static volatile IReadOnlyDictionary<string, RegisteredApplication> RegisteredApplications = new Dictionary<string, RegisteredApplication>(StringComparer.Ordinal);
     internal static void Register(IEnumerable<EngineModule>? modules)
@@ -41,10 +41,12 @@ internal sealed class WindowsConversationApplication
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (names.Length == 0) continue;
             string? connectors = launch.ConnectorsPath is { } value && Regex.IsMatch(value, "^[a-z][a-z0-9/-]{0,63}$") ? value : null;
-            next[module.Provider] = new(launch.Scheme, launch.Publisher, names, locations, connectors);
+            var publishers = (launch.AdditionalPublishers ?? []).Prepend(launch.Publisher).ToArray();
+            if (publishers.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 256)) continue;
+            next[module.Provider] = new(launch.Scheme, publishers, names, locations, connectors);
         }
         if (!next.Keys.Order().SequenceEqual(RegisteredApplications.Keys.Order()) || next.Any(pair => !RegisteredApplications.TryGetValue(pair.Key, out var known)
-            || known.Scheme != pair.Value.Scheme || known.Publisher != pair.Value.Publisher || known.ConnectorsPath != pair.Value.ConnectorsPath
+            || known.Scheme != pair.Value.Scheme || !known.Publishers.SequenceEqual(pair.Value.Publishers) || known.ConnectorsPath != pair.Value.ConnectorsPath
             || !known.Locations.SequenceEqual(pair.Value.Locations))) RegisteredApplications = next;
     }
     internal static bool CanOpenApplication(string provider) => RegisteredApplications.ContainsKey(provider);
@@ -60,7 +62,7 @@ internal sealed class WindowsConversationApplication
 
     private static async Task<bool> OpenProviderAsync(string provider, Uri? destination)
     {
-        if (!RegisteredApplications.TryGetValue(provider, out var application) || (provider == "antigravity" && destination != null)) return false;
+        if (!RegisteredApplications.TryGetValue(provider, out var application) || (provider is ("antigravity" or "minimax-code") && destination != null)) return false;
         try { return await Task.Run(() => ResolveApplication(provider, application) is string path && Start(path, destination, provider == "zcode")); }
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
@@ -175,7 +177,7 @@ internal sealed class WindowsConversationApplication
                 return plan.Workspace is string folder ? await openWorkspace(plan.Provider, folder) : await openApplication(plan.Provider);
             }
             if (plan.Workspace != null) return false;
-            if (plan.Provider == "antigravity" || ((plan.Provider is "kimi-code" or "zcode") && plan.Url == null))
+            if (plan.Provider is "antigravity" or "minimax-code" || ((plan.Provider is "kimi-code" or "zcode") && plan.Url == null))
                 return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
                     plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
             if (RegisteredApplications.ContainsKey(plan.Provider))
@@ -200,7 +202,7 @@ internal sealed class WindowsConversationApplication
     internal static bool TryDestination(string provider, string? value, string? fallbackValue, out Uri? uri, out Uri? fallback)
     {
         uri = null; fallback = null;
-        if (provider == "grok-build") return false;
+        if (provider is "grok-build" or "minimax-code") return false;
         if (provider == "zcode")
         {
             const string prefix = "zcode://workspace/open?path=";
@@ -353,7 +355,7 @@ internal sealed class WindowsConversationApplication
         if (RegisteredPath(key?.GetValue(null) as string, provider == "zcode", provider == "grok-build") is string handler) paths.Add(handler);
         if (provider == "zcode" && Environment.GetEnvironmentVariable("ZCODE_WINDOWS_APP_INSTALL_DIR") is { Length: > 0 } custom &&
             Path.IsPathFullyQualified(custom)) paths.Add(Path.Combine(custom, "ZCode.exe"));
-        if (provider is "zcode" or "grok-build")
+        if (provider is "zcode" or "grok-build" or "minimax-code")
         {
             foreach (string relative in application.Locations)
             {
@@ -371,11 +373,14 @@ internal sealed class WindowsConversationApplication
             if (UpdateAuthenticode.VerifySigner(path, encoded =>
             {
                 using var signer = X509CertificateLoader.LoadCertificate(encoded);
-                return signer.GetNameInfo(X509NameType.SimpleName, false) == application.Publisher;
+                return AcceptsPublisher(provider, signer.GetNameInfo(X509NameType.SimpleName, false));
             })) return path;
         }
         return null;
     }
+    internal static bool AcceptsPublisher(string provider, string leafName) => RegisteredApplications.TryGetValue(provider, out var app) &&
+        app.Publishers.Contains(leafName, StringComparer.Ordinal);
+
     /// The full path when it is on a drive letter and names one of the app's
     /// executables; shares, relative paths and other programs are refused.
     internal static string? LocalHandlerPath(string value, IReadOnlyCollection<string> names)

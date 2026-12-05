@@ -238,7 +238,7 @@ internal static class PreferencesChecks
                     kimiSaved.DisabledHarnessProgress is ["kimi-code"] && kimiSaved.HarnessHomes["kimi-code"] == root,
                     "Kimi Code keeps its folder and progress preference across module mode changes");
             }
-            foreach (string provider in new[] { "zcode", "grok-build" })
+            foreach (string provider in new[] { "zcode", "grok-build", "minimax-code" })
             foreach (string mode in new[] { "automatic", "enabled", "disabled" })
             {
                 var settings = original with { LastSettingsPane = "harness." + provider, HarnessHomes = new() { [provider] = root },

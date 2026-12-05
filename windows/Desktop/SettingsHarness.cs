@@ -109,7 +109,7 @@ internal sealed partial class SettingsWindow
             };
             rows.Add(InfoRow(ui.Text("provider.account"), Actions(harnessQuotaAccount, harnessOpenApp), id: id + ".account"));
             rows.Add(InfoRow(ui.Text("provider.usage"), Actions(harnessQuotaUsage, harnessQuotaRefresh), id: id + ".usage"));
-            if (provider is "kimi-code" or "zcode") rows.Add(harnessQuotaDetails = new StackPanel());
+            if (provider is "kimi-code" or "zcode" or "minimax-code") rows.Add(harnessQuotaDetails = new StackPanel());
             // Antigravity quits with its window, and its quota stops, unless "Keep in menu bar" is on.
             if (provider == "antigravity") rows.Add(harnessBackground = BuildBackgroundRow(id));
         }
@@ -707,7 +707,7 @@ internal sealed partial class SettingsWindow
             var snapshot = engine?.LatestSnapshot;
             var reading = snapshot?.QuotaDashboard?.Providers.FirstOrDefault(value => value.Provider == module.Provider);
             var full = snapshot?.GroupedQuota?.FirstOrDefault(value => value.Provider == module.Provider);
-            harnessQuotaAccount!.Text = full?.AccountScope != null ? ui.Text("harness.account.signed_in") : "";
+            harnessQuotaAccount!.Text = full?.Plan ?? (full?.AccountScope != null ? ui.Text("harness.account.signed_in") : "");
             harnessQuotaUsage.Text = reading?.FiveHour.FreshnessText ?? "—";
             if (harnessQuotaDetails != null)
             {

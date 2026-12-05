@@ -4,8 +4,8 @@ package enum MiniMaxHarness {
     package static let definition = LocalHarnessDefinition(descriptor: .init(id: .miniMax, name: "MiniMax Code", symbol: "waveform",
         brand: .init(dark: .init(0xB2DE78), light: .init(0x517719), accentLift: 0.54, accentLuminance: 0.16),
         website: URL(string: "https://agent.minimax.io/download"), balance: .quotaWindows, hasRateDisplay: true,
-        hasTaskProgress: true, progressConnector: true), platforms: [.macOS], home: ".minimax",
-        dataFile: "v2/sqlite/runtime-state.sqlite", windowsExecutables: ["MiniMax Code.exe"], macCLIName: "mcode",
+        hasTaskProgress: true, progressConnector: true), platforms: [.macOS, .windows], home: ".minimax",
+        dataFile: "v2/sqlite/runtime-state.sqlite", windowsExecutables: ["Programs/MiniMax Code/MiniMax Code.exe", "MiniMax Code/MiniMax Code.exe"], macCLIName: "mcode",
         macApplicationNames: ["MiniMax Code", "MiniMax Agent", "MiniMax"], macBundleIdentifiers: ["com.minimax.agent", "com.minimax.agent.cn"],
         macTeamIdentifier: "6A268D27Y7", progressConfigFile: "mcp.json", makeMonitor: { MiniMaxMonitor(io: $0) })
 

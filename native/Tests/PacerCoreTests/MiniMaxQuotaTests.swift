@@ -110,6 +110,24 @@ final class MiniMaxQuotaTests: XCTestCase {
         XCTAssertThrowsError(try parse(instant: now.addingTimeInterval(31)))
     }
 
+    func testCredentialKeyUsesExactWindowsAuthPath() throws {
+        let state = Data(#"""
+            {"schemaVersion":2,"buildEnv":"prod","region":"en","status":"authenticated","storeKind":"file",
+             "clientId":"mcode-public","audience":"agent-backend","generation":1}
+            """#.utf8)
+        // Node's SHA-256 base64url digest for the native auth path, NUL and client ID.
+        let record = Data(#"""
+            {"schemaVersion":1,"records":{"com.minimax.mcode.oauth.prod.en\u0000i8CJxjKQu39W8EOXgoYCPOChASZhnPEgxhoTT8R6ly4":{
+             "schemaVersion":1,"generation":1,"tokenType":"Bearer","clientId":"mcode-public","audience":"agent-backend",
+             "scopes":["agent.default"],"expiresAtMs":1800000060000,"accessToken":"fixture"}}}
+            """#.utf8)
+        let credential = try MiniMaxQuota.credential(state: state, record: record, region: .en, authPath: #"d:\MiniMax Fixture\auth"#, now: now)
+        XCTAssertEqual(credential.region, .en)
+        XCTAssertThrowsError(try MiniMaxQuota.credential(state: state, record: record, region: .en, authPath: "d:/MiniMax Fixture/auth", now: now)) {
+            XCTAssertEqual(($0 as? URLError)?.code, .userAuthenticationRequired)
+        }
+    }
+
     func testPersonalWorkspaceSuppliesGroupAndSeparateAccountPoints() async throws {
         let snapshot = try await MiniMaxQuota.fetch(now: { self.now }) { route in
             switch route {

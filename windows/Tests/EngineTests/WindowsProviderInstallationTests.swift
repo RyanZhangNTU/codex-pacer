@@ -124,7 +124,7 @@ final class WindowsProviderInstallationTests: XCTestCase {
         }
         XCTAssertEqual(found([:]), [], "Nothing in the standard folders and no handler finds nothing")
         XCTAssertEqual(found(["workbuddy": [WindowsCodexExecutableDiscovery.path(app)]]), [.workbuddy])
-        XCTAssertEqual(Set(schemes), ["workbuddy", "workbuddy-ai", "kimi-code", "zcode", "cursor"], "Each edition asks for its own link scheme")
+        XCTAssertEqual(Set(schemes), ["workbuddy", "workbuddy-ai", "kimi-code", "zcode", "cursor", "minimax"], "Each edition asks for its own link scheme")
         XCTAssertEqual(found(["workbuddy-ai": [WindowsCodexExecutableDiscovery.path(app)]]), [], "An edition's handler must name its own executable")
         XCTAssertEqual(found(["workbuddy": [#"\\server\share\WorkBuddy.exe"#, "WorkBuddy.exe"]]), [], "Shares and relative paths are not installations")
         XCTAssertEqual(found(["workbuddy": [WindowsCodexExecutableDiscovery.path(notAnApp)]]), [], "A file that is not a program is not an installation")

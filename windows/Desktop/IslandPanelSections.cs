@@ -383,6 +383,7 @@ public partial class IslandWindow
         var bars = layout?.Kind switch { "legacyCodex" => dashboard?.LegacyCodex, "reportedWindows" => dashboard?.ReportedWindows?.GetValueOrDefault(section.Providers[0]), _ => null };
         DashboardProvider? Reading(string provider) => dashboard?.Providers.FirstOrDefault(value => value.Provider == provider);
         string? Help(string provider) => snapshot.Sources.FirstOrDefault(source => source.Provider == provider && source.Transport == "app-server")?.Reason;
+        var reported = layout?.Kind == "reportedWindows" ? snapshot.GroupedQuota?.FirstOrDefault(q => q.Provider == section.Providers[0]) : null;
         bool deepseek = section.Providers.Contains("deepseek") || layout?.Slots.Any(slot => slot.Provider == "deepseek") == true;
         var creditModules = section.Providers.Where(provider => ReportsCredits(snapshot, provider)).ToArray();
         bool accountCredits = creditModules.Length > 0;
@@ -392,7 +393,7 @@ public partial class IslandWindow
         {
             resets = resetAccount == null ? null : new { resetAccount.PanelText, resetAccount.PanelCountText, resetAccount.PanelTimeText, resetAccount.ExpirySoon },
             section, layout, style = expandedQuotaStyle, deepseekPanelStyle, options = options.Key, panelBudgetDial,
-            readings = section.Providers.Select(Reading), bars,
+            readings = section.Providers.Select(Reading), bars, plan = reported?.Plan, creditsBalance = reported?.Credits,
             quota = snapshot.Quota.Where(value => section.Providers.Contains(value.Provider)), help = section.Providers.Select(Help),
             gauges = section.Providers.Select(provider => panel?.Gauge(provider)), wallet = deepseek ? snapshot.Wallet : null,
             connection = deepseek ? snapshot.DeepseekConnection : null, web = deepseek && canConnectDeepSeekWeb?.Invoke() == true,
@@ -405,7 +406,7 @@ public partial class IslandWindow
         if (bars != null)
         {
             string provider = section.Providers[0];
-            slots.Children.Add(new LegacyQuotaView(bars, ui, Help(provider), QuotaStatus(Reading(provider)), provider));
+            slots.Children.Add(new LegacyQuotaView(bars, ui, Help(provider), QuotaStatus(Reading(provider)), provider, reported?.Plan, reported?.Credits));
         }
         else if (layout?.Kind == "reportedWindows")
         {

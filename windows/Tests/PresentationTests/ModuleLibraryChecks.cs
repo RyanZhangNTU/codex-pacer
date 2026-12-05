@@ -106,19 +106,25 @@ internal static class ModuleLibraryChecks
         finally { window.Close(); }
     }
 
-    internal static async Task RunGrokBuild(string language, bool dark)
+    internal static Task RunMiniMax(string language, bool dark) =>
+        CheckProgressModule("minimax-code", language, dark, "#B2DE78", "#517719");
+
+    internal static Task RunGrokBuild(string language, bool dark) =>
+        CheckProgressModule("grok-build", language, dark, "#CCD5DC", "#53616A");
+
+    private static async Task CheckProgressModule(string provider, string language, bool dark, string darkBrand, string lightBrand)
     {
-        const string provider = "grok-build", page = "settings.grok-build.", tile = Prefix + provider;
+        string page = "settings." + provider + ".", tile = Prefix + provider;
         static Task Wait(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
         var ui = UiText.For(language == "zh-Hans");
         var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
         await using var engine = new EngineClient();
         await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
-            configuration: initial.EngineConfiguration(), referenceFixture: true, demoGrokBuild: true);
+            configuration: initial.EngineConfiguration(), referenceFixture: true, demoMiniMax: provider == "minimax-code", demoGrokBuild: provider == "grok-build");
         EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == provider);
-        await Wait(() => Module()?.ProgressGuide?.Stage == "newConversation", "Grok Build demo did not start");
-        Check(Module() is { Mode: "automatic", Installed: true, Enabled: true, Brand.Dark: "#CCD5DC", Brand.Light: "#53616A" } &&
-            ProviderIcon.Source(provider) != null && ProviderIcon.Source(provider, outline: true) != null, "Grok Build branding and default mode");
+        await Wait(() => Module()?.ProgressGuide?.Stage == "newConversation", provider + " demo did not start");
+        Check(Module() is { Mode: "automatic", Installed: true, Enabled: true, Brand: { } brand } &&
+            brand.Dark == darkBrand && brand.Light == lightBrand && ProviderIcon.Source(provider) != null && ProviderIcon.Source(provider, outline: true) != null, provider + " branding and default mode");
         var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
         var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
         T? Visible<T>(string id) where T : FrameworkElement => Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
@@ -126,21 +132,25 @@ internal static class ModuleLibraryChecks
         {
             window.Show();
             await window.NavigateAsync("modules");
-            await Wait(() => Visible<Button>(tile + ".info") != null, "Missing Grok Build library tile");
+            await Wait(() => Visible<Button>(tile + ".info") != null, "Missing " + provider + " library tile");
             await Invoke(Visible<Button>(tile + ".info")!);
-            await Wait(() => Visible<TextBlock>(tile + ".summary")?.Text == ui.Text("module.grok-build.summary"), "Missing Grok Build summary");
+            await Wait(() => Visible<TextBlock>(tile + ".summary")?.Text == ui.Text("module." + provider + ".summary"), "Missing " + provider + " summary");
             await Invoke(Visible<Button>(tile)!);
-            await Wait(() => Visible<TextBlock>(page + "progress_line")?.Text == ui.Text("grok-build.progress.start"),
+            await Wait(() => Visible<TextBlock>(page + "progress_line")?.Text == ui.Text(provider + ".progress.start"),
                 "Missing in-task permission instructions");
             Check(Visible<CheckBox>(page + "enabled")?.IsChecked == true && Visible<CheckBox>(page + "progress")?.IsChecked == true &&
                 Visible<FrameworkElement>(page + "locations") != null, "Missing data folder or module controls");
+            if (provider == "minimax-code")
+                Check(Visible<Button>(page + "refresh") != null &&
+                    engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets.Single().Windows.Count == 2,
+                    "Missing MiniMax Code quota windows or refresh button");
             await Invoke(Visible<Button>(page + "progress.info")!);
-            await Wait(() => Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text("grok-build.progress_ring_help")),
+            await Wait(() => Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(provider + ".progress_ring_help")),
                 "Missing progress permission help");
             await engine.SendAsync("demoStage", new { demoStage = 2 });
             await Wait(() => Module()?.ProgressGuide?.Stage == "ready" && engine.LatestSnapshot?.Tasks.Any(t => t.Provider == provider) == true,
-                "Grok Build did not report progress");
-            Check(!initial.ProviderModes.ContainsKey(provider), "The Grok Build demo changed the saved mode");
+                provider + " did not report progress");
+            Check(!initial.ProviderModes.ContainsKey(provider), provider + " demo changed the saved mode");
         }
         finally { window.Close(); }
     }

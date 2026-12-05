@@ -16,6 +16,8 @@ struct WindowsTestRunner {
         // Grok Build's data folder is under the profile; keep tests away from a real one.
         let grok = isolated.appendingPathComponent("grok-build", isDirectory: true)
         precondition(SetEnvironmentVariableW(Array("GROK_BUILD_CONFIG_DIR".utf16) + [0], Array(grok.path.utf16) + [0]))
+        let miniMax = isolated.appendingPathComponent("minimax-code", isDirectory: true)
+        precondition(SetEnvironmentVariableW(Array("MINIMAX_DATA_DIR".utf16) + [0], Array(miniMax.path.utf16) + [0]))
         let zcode = isolated.appendingPathComponent("zcode", isDirectory: true)
         precondition(SetEnvironmentVariableW(Array("ZCODE_CONFIG_DIR".utf16) + [0], Array(zcode.path.utf16) + [0]))
         for name in ["ZCODE_SESSION_DB", "ZCODE_SESSION_DB_PATH"] {

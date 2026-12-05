@@ -174,7 +174,7 @@ internal sealed record HarnessProgressStep(string Title, string State, string? D
 internal sealed record EngineGroupOption(string Id, string Label);
 internal sealed record EngineQuotaGroups(string DefaultsKey, string Title, IReadOnlyList<EngineGroupOption> Options, string Selected);
 internal sealed record EngineModuleBrand(string Dark, string Light, double AccentLift, double AccentLuminance);
-internal sealed record EngineModuleLaunch(string Scheme, string Publisher, IReadOnlyList<string> Executables, string? ConnectorsPath);
+internal sealed record EngineModuleLaunch(string Scheme, string Publisher, IReadOnlyList<string> Executables, string? ConnectorsPath, IReadOnlyList<string>? AdditionalPublishers = null);
 internal sealed record HarnessUsage(int? ContextUsed, int? ContextCapacity, double? SessionCredits, double MeasuredAt);
 internal sealed record CodexSourceCandidate(string Path, string Source, string Label);
 internal sealed record CodexSourceReport(string Executable, string? SelectedExecutable, string? ExecutableIssue,
@@ -211,7 +211,8 @@ internal sealed record DashboardReading(string Provider, string Period, string A
     string PaceText = "—", string? ResetAtText = null, bool ProjectionEarly = false);
 internal sealed record EngineQuotaBucket(string Id, string? Name, IReadOnlyList<QuotaWindow> Windows);
 internal sealed record QuotaDetail(string Label, string Value);
-internal sealed record EngineGroupedQuota(string Provider, double CapturedAt, string? AccountScope, IReadOnlyList<EngineQuotaBucket> Buckets, IReadOnlyList<QuotaDetail>? Details = null);
+internal sealed record EngineGroupedQuota(string Provider, double CapturedAt, string? AccountScope, IReadOnlyList<EngineQuotaBucket> Buckets, IReadOnlyList<QuotaDetail>? Details = null,
+    string? Plan = null, string? Credits = null);
 internal sealed record EngineQuota(string Provider, double CapturedAt, bool Stale, IReadOnlyList<QuotaWindow> Windows);
 internal sealed record QuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,

@@ -109,6 +109,8 @@ english.PacerCleanupKimi=Pacer could not clean up its Kimi Code configuration. O
 chinesesimplified.PacerCleanupKimi=Pacer 未能清理 Kimi Code 配置。请打开 Kimi Code 的数据文件夹。在 config.toml 中，删除通过 --kimi-permission-hook 调用当前卸载的 Pacer 的 [[hooks]] 表。在 mcp.json 中，删除指向此 Pacer 的 pacer_progress 服务。在 AGENTS.md 中，删除从 <!-- Codex Pacer progress --> 到 <!-- /Codex Pacer progress --> 的整段内容，包括首尾两行标记。
 english.PacerCleanupZCode=Pacer could not clean up its ZCode configuration. In cli/config.json, remove this installation's --zcode-hook entries and pacer_progress server. Check the prior hooks.enabled setting in pacer-zcode/installation.json. Review the marked Pacer rule in AGENTS.md.
 chinesesimplified.PacerCleanupZCode=Pacer 未能清理 ZCode 配置。请打开 ZCode 数据文件夹，在 cli/config.json 中删除调用本次卸载的 Pacer 的 --zcode-hook 条目和 pacer_progress 服务。请在 pacer-zcode/installation.json 中查看 hooks.enabled 的原值，并检查 AGENTS.md 中带有 Pacer 标记的规则。
+english.PacerCleanupMiniMax=Pacer could not clean up its MiniMax Code configuration. In mcp.json, remove pacer_progress if its command points to this copy of Pacer. After removing the last copy, delete the lines marked Codex Pacer progress in AGENTS.md.
+chinesesimplified.PacerCleanupMiniMax=Pacer 未能清理 MiniMax Code 配置。如果 mcp.json 中的 pacer_progress 指向本次卸载的 Pacer，请删除该条目。卸载最后一份 Pacer 后，请删除 AGENTS.md 中标有 Codex Pacer progress 的那段文字。
 english.PacerCleanupGrokBuild=Pacer could not clean up its Grok Build configuration. In the Grok Build data folder, remove the --grok-build-hook entries in hooks.json that run this copy of Pacer. In mcp.json, remove pacer_progress if its command points to the same executable.
 chinesesimplified.PacerCleanupGrokBuild=Pacer 未能清理 Grok Build 配置。请打开 Grok Build 数据文件夹，在 hooks.json 中删除调用本次卸载的 Pacer 的 --grok-build-hook 条目。如果 mcp.json 中的 pacer_progress 服务指向同一可执行文件，也请删除该服务。
 english.PacerCleanupContinue=Continuing removes the application but preserves anything that could not be cleaned. Retained Pacer hooks may call a deleted program and cause Claude Code errors until you remove those Pacer entries manually. Preferences and read state are retained.
@@ -231,7 +233,7 @@ begin
   Result := '';
   Flags := Code - 20;
   { 124 is Maintenance's watchdog, which says nothing about which cleanup failed. }
-  if (Code = 124) or (Flags < 1) or (Flags > 255) then Flags := 255;
+  if (Code = 124) or (Flags < 1) or (Flags > 511) then Flags := 511;
   if (Flags and 1) <> 0 then
     Result := CustomMessage('PacerCleanupClaude') + #13#10#13#10 + CustomMessage('PacerCleanupClaudeManual') + #13#10#13#10 + CustomMessage('PacerCleanupRuntime') + #13#10#13#10;
   if (Flags and 2) <> 0 then
@@ -248,6 +250,8 @@ begin
     Result := Result + CustomMessage('PacerCleanupZCode') + #13#10#13#10;
   if (Flags and 128) <> 0 then
     Result := Result + CustomMessage('PacerCleanupGrokBuild') + #13#10#13#10;
+  if (Flags and 256) <> 0 then
+    Result := Result + CustomMessage('PacerCleanupMiniMax') + #13#10#13#10;
   Result := Result + CustomMessage('PacerCleanupContinue');
 end;
 

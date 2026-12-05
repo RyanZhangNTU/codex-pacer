@@ -301,6 +301,63 @@ final class EngineModuleTests: XCTestCase {
         await runtime.stop()
     }
 
+    func testMiniMaxMonitorsSelectedDatabaseAndPermissionLog() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("selected home")
+        let database = home.appendingPathComponent(MiniMaxHarness.definition.dataFile)
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var db: OpaquePointer?
+        guard sqlite3_open(database.path, &db) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        defer { sqlite3_close(db) }
+        let clock = ModuleClock(), capture = ModuleSnapshots()
+        let instant = clock.now, ms = Int64(instant.timeIntervalSince1970 * 1000)
+        let sql = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE local_runtime_sessions(session_id TEXT PRIMARY KEY,parent_session_id TEXT,title TEXT,archived INTEGER DEFAULT 0,visibility TEXT DEFAULT 'visible',extra_data_json TEXT DEFAULT '{}');
+            CREATE TABLE local_runtime_turn_ingress(session_id TEXT,turn_id TEXT PRIMARY KEY,accepted_sequence INTEGER,accepted_at_ms INTEGER,completed_at_ms INTEGER,status TEXT,source TEXT);
+            CREATE TABLE local_runtime_message_rows(id INTEGER PRIMARY KEY,session_id TEXT,turn_id TEXT,role TEXT,source TEXT,created_at_ms INTEGER,data_json TEXT);
+            CREATE TABLE local_runtime_token_usage(id INTEGER PRIMARY KEY,session_id TEXT,turn_id TEXT,ts INTEGER,model TEXT);
+            CREATE TABLE local_runtime_session_locks(session_id TEXT PRIMARY KEY,expires_at_ms INTEGER);
+            CREATE TABLE local_runtime_background_tasks(task_id TEXT,owner_session_id TEXT,status TEXT,created_at_ms INTEGER,updated_at_ms INTEGER,ended_at_ms INTEGER,is_deleted INTEGER,record_json TEXT);
+            CREATE TABLE questionnaire_requests(request_id TEXT,session_id TEXT,created_at INTEGER,status TEXT,response_mode TEXT,request_json TEXT);
+            INSERT INTO local_runtime_sessions(session_id,title) VALUES ('mvs_parent','Fixture');
+            INSERT INTO local_runtime_turn_ingress VALUES ('mvs_parent','turn1',1,\(ms - 30000),NULL,'accepted','turn');
+            INSERT INTO local_runtime_message_rows VALUES (-1,'mvs_parent','turn1','user','api',\(ms - 30000),'{}');
+            INSERT INTO local_runtime_session_locks VALUES ('mvs_parent',\(ms + 300000));
+            """
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        let folder = home.appendingPathComponent("v2/observability/logs/sessions/mvs_parent")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            miniMaxQuota: { folder in
+                XCTAssertEqual(folder.standardizedFileURL.path, home.standardizedFileURL.path)
+                return .init(scope: "fixture", snapshot: DemoScenario.miniMaxQuota(at: instant))
+            }, localQuotaDirectory: root.appendingPathComponent("quota"), managesLocalHarnessProgress: true, allowsStorageRecovery: false,
+            localHarnessDefinitions: [MiniMaxHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, harnessAppInstalled: { _ in true })
+        var params = homes(root)
+        params["harnessHomes"] = ["minimax-code": EngineCodexSourceReport.path(home)]
+        params["monitorWSL"] = false; params["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let started = try await TestWait.until {
+            capture.snapshot()?.tasks.contains { $0.provider == "minimax-code" && $0.turnID == "turn1" } == true &&
+            capture.snapshot()?.quota.contains { $0.provider == "minimax-code" } == true
+        }
+        XCTAssertTrue(started)
+        let stamp = Calendar(identifier: .gregorian).dateComponents(in: L10n.timeZone, from: instant)
+        let file = folder.appendingPathComponent(String(format: "runtime-%02d-%02d.log", stamp.month!, stamp.day!))
+        let prefix = String(format: "[%02d:%02d:%02d.000] INFO: [approval.service.js:20] ", stamp.hour!, stamp.minute!, stamp.second!)
+        let ask = #"permission.ask {"session_id":"mvs_parent","request_id":"sample","tool_name":"mcp__pacer_progress__report_progress","decision":"ask"}"#
+        try Data((prefix + ask + "\n").utf8).write(to: file)
+        let pending = try await TestWait.until { capture.snapshot()?.requests.contains { $0.provider == "minimax-code" } == true }
+        XCTAssertTrue(pending)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "minimax-code" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic")
+        XCTAssertEqual(module.launch?.scheme, "minimax"); XCTAssertEqual(module.launch?.additionalPublishers, ["上海稀宇科技有限公司"])
+        await runtime.stop()
+    }
+
     func testGrokBuildFollowsSelectedHomeAndRetiresHooksWhenCommandIsUnsafe() async throws {
         let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let chosen = profile.appendingPathComponent("selected")

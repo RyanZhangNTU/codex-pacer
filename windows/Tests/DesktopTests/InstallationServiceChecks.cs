@@ -6,6 +6,10 @@ internal static class InstallationServiceChecks
 {
     internal static void Run()
     {
+        Check(WindowsInstallationOperations.DecodeHarnessCleanup(256) == UninstallFailure.MiniMaxConfiguration &&
+            WindowsInstallationOperations.DecodeHarnessCleanup(384) == (UninstallFailure.MiniMaxConfiguration | UninstallFailure.GrokBuildConfiguration) &&
+            WindowsInstallationOperations.DecodeHarnessCleanup(124) == (UninstallFailure)496 &&
+            WindowsInstallationOperations.DecodeHarnessCleanup(512) == (UninstallFailure)496, "Decode MiniMax, combined and unknown cleanup results");
         string fixture = Path.Combine(Path.GetTempPath(), "pacer-install-unit-中文-" + Guid.NewGuid().ToString("N"));
         var identity = new WindowsInstallationIdentity(Path.Combine(fixture, "app space"), Guid.NewGuid());
         Directory.CreateDirectory(identity.Root);

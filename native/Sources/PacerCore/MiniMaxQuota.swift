@@ -26,13 +26,17 @@ package enum MiniMaxQuota {
     }
 
     package static func credential(state: Data, record: Data, region: Region, authHome: URL, now: Date) throws -> Credential {
+        try credential(state: state, record: record, region: region, authPath: authHome.path, now: now)
+    }
+
+    package static func credential(state: Data, record: Data, region: Region, authPath: String, now: Date) throws -> Credential {
         let rejected = URLError(.userAuthenticationRequired)
         let s = try JSONFieldView.document(state, maximumBytes: 32768).fields()
         guard s["schemaVersion"]?.integer() == 2, s["buildEnv"]?.string() == "prod", s["region"]?.string() == region.rawValue,
               s["status"]?.string() == "authenticated", s["storeKind"]?.string() == "file",
               s["clientId"]?.string() == "mcode-public", s["audience"]?.string() == "agent-backend",
               let generation = s["generation"]?.integer(), generation >= 0 else { throw rejected }
-        let account = Data(SHA256.hash(data: Data((authHome.path + "\0mcode-public").utf8))).base64EncodedString()
+        let account = Data(SHA256.hash(data: Data((authPath + "\0mcode-public").utf8))).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         let key = "com.minimax.mcode.oauth.prod." + region.rawValue + "\0" + account
         let root = try JSONFieldView.document(record, maximumBytes: 65536).fields(["schemaVersion", "records"])

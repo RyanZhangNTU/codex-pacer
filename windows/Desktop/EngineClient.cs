@@ -70,7 +70,7 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoKimi = false, bool demoZCode = false, bool demoGrokBuild = false)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoKimi = false, bool demoZCode = false, bool demoGrokBuild = false, bool demoMiniMax = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
@@ -91,6 +91,7 @@ internal sealed class EngineClient : IAsyncDisposable
         if (demo) start.ArgumentList.Add("--demo");
         if (demo && demoSubagents) start.ArgumentList.Add("--demo-subagents");
         if (demo && demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
+        if (demo && demoMiniMax) start.ArgumentList.Add("--demo-minimax-code");
         if (demo && demoGrokBuild) start.ArgumentList.Add("--demo-grok-build");
         if (demo && demoZCode) start.ArgumentList.Add("--demo-zcode");
         if (demo && demoKimi) start.ArgumentList.Add("--demo-kimi-code");

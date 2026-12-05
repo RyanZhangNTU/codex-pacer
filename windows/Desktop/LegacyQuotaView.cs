@@ -11,7 +11,8 @@ namespace CodexPacer.Windows;
 /// Draws one bar per reported window, including monthly limits.
 internal sealed class LegacyQuotaView : StackPanel
 {
-    internal LegacyQuotaView(LegacyQuotaDashboard data, UiText ui, string? help = null, FrameworkElement? status = null, string provider = "codex")
+    internal LegacyQuotaView(LegacyQuotaDashboard data, UiText ui, string? help = null, FrameworkElement? status = null, string provider = "codex",
+        string? plan = null, string? credits = null)
     {
         var accent = PacerPalette.Provider(provider);
         string details = string.Join("\n\n", new[] { data.Help, help }.Where(value => !string.IsNullOrWhiteSpace(value)));
@@ -22,6 +23,14 @@ internal sealed class LegacyQuotaView : StackPanel
             freshness.Children.Add(new IconGlyph { Symbol = "clock.arrow.circlepath", Ink = PacerPalette.Attention, Width = 11, Height = 11, Margin = new Thickness(0, 0, 5, 0) });
             freshness.Children.Add(Label(ui.Text("common.not_updated"), 11, PacerPalette.Attention, FontWeights.Medium));
             Children.Add(freshness);
+        }
+        if (plan != null) Children.Add(Label(plan, 12, accent, FontWeights.SemiBold));
+        if (credits != null)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var balance = Label(credits, 11, PacerPalette.Secondary);
+            DockPanel.SetDock(balance, Dock.Right); row.Children.Add(balance);
+            row.Children.Add(Label(ui.Text("harness.credits"), 11, PacerPalette.Secondary)); Children.Add(row);
         }
         foreach (var bucket in data.Buckets)
         {

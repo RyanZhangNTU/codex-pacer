@@ -80,8 +80,7 @@ enum WindowsProviderInstallation {
         let additional = HarnessRegistry.localHarnesses.filter { definition in
             guard definition.platforms.contains(.windows) else { return false }
             if definition.descriptor.id == .antigravity {
-                let home = definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: environment),
-                    isAbsolute: WindowsCodexExecutableDiscovery.absolute, userHome: userHome)
+                let home = WindowsHarnessApplication.inheritedHome(definition, environment: environment, userHome: userHome)
                 if definition.hasLocalData(home: home) { return true }
                 if let applicationURLs {
                     return WindowsAntigravityInstallation().resolve { applicationURLs[.antigravity] ?? [] } != nil
