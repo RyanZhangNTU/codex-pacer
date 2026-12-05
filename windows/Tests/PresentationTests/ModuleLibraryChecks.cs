@@ -59,12 +59,46 @@ internal static class ModuleLibraryChecks
             Check(engine.LatestSnapshot!.QuotaDashboard?.ReportedWindows?.GetValueOrDefault(provider)?.Buckets.Single().Windows.Count == 2 &&
                 engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets[0].Windows.Count == 2,
                 "The demo shows five-hour and monthly quota");
+            await Until(() => Visible<Button>(prefix + "refresh") != null && Visible<TextBlock>(prefix + "usage_hint") == null,
+                "A Kimi Code quota reading needs no desktop-app guidance on its Usage row");
             await engine.SendAsync("demoStage", new { demoStage = 1 });
             await Until(() => Visible<TextBlock>(prefix + "progress_line")?.Text == ui.Text("kimi-code.progress.allow") &&
                 engine.LatestSnapshot?.Requests.Any(r => r.Provider == provider) == true, "The waiting task should show the permission step");
             await engine.SendAsync("demoStage", new { demoStage = 2 });
             await Until(() => Module()?.ProgressGuide?.Stage == "ready", "The first progress call should finish setup");
             Check(!initial.ProviderModes.ContainsKey(provider), "The demo must leave the saved module choice automatic");
+        }
+        finally { window.Close(); }
+        await CheckKimiWithoutQuota(language, dark);
+    }
+
+    // Kimi Code's quota comes from its signed-in desktop app. Without a reading, the Usage row says so, as on the Mac.
+    private static async Task CheckKimiWithoutQuota(string language, bool dark)
+    {
+        static Task Until(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        const string provider = "kimi-code", prefix = "settings.kimi-code.";
+        var ui = UiText.For(language == "zh-Hans");
+        // The plain demo has no Kimi Code app, so turning the module on leaves it without quota.
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false,
+            ProviderModes = new() { ["codex"] = "automatic", ["claude"] = "disabled", ["deepseek"] = "disabled", [provider] = "enabled" } };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), referenceFixture: true);
+        await Until(() => engine.LatestSnapshot?.Modules?.Any(m => m.Provider == provider && m.Enabled) == true, "Kimi Code did not turn on without its demo");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement =>
+            Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Until(() => Visible<Button>(Prefix + provider) != null, "Kimi Code tile is missing");
+            await Invoke(Visible<Button>(Prefix + provider)!);
+            string hint = ui.Text("kimi-code.quota.desktop_required");
+            await Until(() => Visible<TextBlock>(prefix + "usage_hint") is { } label && label.Text == hint && AutomationProperties.GetName(label) == hint
+                && Visible<Button>(prefix + "refresh") != null && engine.LatestSnapshot?.GroupedQuota?.Any(q => q.Provider == provider) != true,
+                "Without a quota reading, Kimi Code's Usage row asks for its signed-in desktop app");
         }
         finally { window.Close(); }
     }
