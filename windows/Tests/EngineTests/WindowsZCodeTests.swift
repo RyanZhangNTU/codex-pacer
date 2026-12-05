@@ -157,6 +157,8 @@ final class WindowsZCodeTests: XCTestCase {
                 if status == 0 { throw URLError(.timedOut) }
                 return (Data("fixture response".utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
             })
+            // ZCode's own configuration belongs to the user; the quota reader accepts no other owner.
+            giveToUser(user)
             return try await quota.read(home: selected ?? home)
         }
         let good = try await read(200)
