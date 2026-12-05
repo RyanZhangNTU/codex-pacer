@@ -79,6 +79,16 @@ final class ZCodeTests: XCTestCase {
         XCTAssertNil(signedOut.snapshot); XCTAssertNotNil(signedOut.error)
     }
 
+    func testCredentialScopeBindsHostAndKeyWithinProcess() throws {
+        let first = try XCTUnwrap(URL(string: "https://api.z.ai"))
+        let second = try XCTUnwrap(URL(string: "https://open.bigmodel.cn"))
+        let scope = ZCodeQuota.Credential(endpoint: first, key: "fixture.only").scope
+        XCTAssertEqual(Data(base64Encoded: scope)?.count, 32)
+        XCTAssertEqual(ZCodeQuota.Credential(endpoint: first, key: "fixture.only").scope, scope)
+        XCTAssertNotEqual(ZCodeQuota.Credential(endpoint: second, key: "fixture.only").scope, scope)
+        XCTAssertNotEqual(ZCodeQuota.Credential(endpoint: first, key: "another.fixture").scope, scope)
+    }
+
     func testCredentialRequiresAnUnambiguousPersonalCodingPlan() throws {
         func fixture(template: String, selected: String = "plan", url: String? = nil, enabled: Bool = true) throws -> Data {
             var config: [String: Any] = ["access":["type":"zhipu-coding-plan-api-key","apiKey":"fixture.only"]]

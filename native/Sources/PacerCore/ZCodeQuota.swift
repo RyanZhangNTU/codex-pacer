@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 package enum ZCodeQuota {
     package struct Credential: Equatable, Sendable {
@@ -7,9 +6,10 @@ package enum ZCodeQuota {
         package let key: String
 
         // Compare accounts only within this process, including failed refreshes.
-        private static let salt = SymmetricKey(size: .bits256)
+        private static let salt = HMACSHA256.randomKey()
         package var scope: String {
-            Data(HMAC<SHA256>.authenticationCode(for: Data((endpoint.host! + "\n" + key).utf8), using: Self.salt)).base64EncodedString()
+            let message = Data((endpoint.host! + "\n" + key).utf8)
+            return HMACSHA256.authenticationCode(message: message, key: Self.salt).base64EncodedString()
         }
     }
     package struct Reading: Sendable {
