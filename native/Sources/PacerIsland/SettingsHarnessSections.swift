@@ -32,7 +32,8 @@ struct SettingsHarnessSections: View {
                     Button(L10n.text("activity.open_app", provider.displayName)) { model.openDesktopApplication(provider) }
                         .buttonStyle(.main).disabled(model.desktopApplications[provider] == nil)
                 }
-                CardRow(title: L10n.text("provider.usage")) {
+                let needsKimiDesktop = provider == .kimiCode && model.fullQuota(provider) == nil && !model.providerRefreshing(provider)
+                CardRow(title: L10n.text("provider.usage"), detail: needsKimiDesktop ? L10n.text("kimi-code.quota.desktop_required") : nil) {
                     if provider.usesReportedQuotaWindows {
                         Text(model.providerFreshnessText(provider)).foregroundStyle(.secondary)
                     } else {

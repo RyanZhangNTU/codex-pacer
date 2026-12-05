@@ -1894,8 +1894,8 @@
 "kimi-code.quota.monthTotal" = "月度总额度";
 "kimi-code.quota.monthCode" = "月度编程额度";
 "kimi-code.quota.unavailable" = "未能从 Kimi Code 读取用量。";
+"kimi-code.quota.desktop_required" = "要查看额度，请登录 Kimi Code 桌面应用并保持运行。";
 "kimi-code.help.settings" = "打开 Kimi Code 设置";
-"kimi-code.help" = "在模块库中开启 Kimi Code，即可查看桌面端和命令行任务。点选任务可打开对应会话。要查看账户额度，请保持已登录的 Kimi Code 桌面应用运行。";
 "kimi-code.quota.extra" = "额外用量余额";
 "kimi-code.quota.monthlySpend" = "本月额外用量";
 
@@ -1911,7 +1911,6 @@
 "zcode.quota.monthlyTools" = "每月工具额度";
 "zcode.quota.unavailable" = "未能从 ZCode 读取用量。";
 "zcode.help.settings" = "打开 ZCode 设置";
-"zcode.help" = "点选 ZCode 任务即可打开其工作区。";
 "zcode.open_workspace" = "打开工作区";
 
 "module.grok-build.summary" = "查看智能体窗口中的本地任务和子智能体。";
@@ -1923,8 +1922,6 @@
 "grok-build.progress.start" = "在 Grok Build 中开始任务，出现提示时允许使用 Pacer 的进度工具。";
 "grok-build.progress.allow" = "请在 Grok Build 中允许使用 Pacer 的进度工具。";
 "grok-build.progress.pending" = "等待首次进度报告";
-"grok-build.help.settings" = "打开 Grok Build 模块设置";
-"grok-build.help" = "在 Grok Build 的智能体窗口开始本地任务。点按 Pacer 中的任务行即可在 Grok Build 中打开项目文件夹。在模块设置中开启进度环即可查看智能体报告的进度。";
 "module.minimax-code.summary" = "查看 MiniMax Code 的任务、审批和额度。";
 "welcome.module.minimax-code_missing" = "未找到 MiniMax Code";
 "main.search.minimax-code" = "mcode MiniMax Code 命令行 桌面 任务 审批 进度 额度";
@@ -1936,4 +1933,3 @@
 "minimax-code.progress.pending" = "等待首次上报";
 "minimax-code.quota.unavailable" = "未能从 MiniMax Code 读取用量。";
 "minimax-code.help.settings" = "打开 MiniMax Code 设置";
-"minimax-code.help" = "点选任务即可切换到 MiniMax Code。";

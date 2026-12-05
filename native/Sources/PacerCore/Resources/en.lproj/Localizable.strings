@@ -1894,8 +1894,8 @@
 "kimi-code.quota.monthTotal" = "Monthly total";
 "kimi-code.quota.monthCode" = "Monthly coding quota";
 "kimi-code.quota.unavailable" = "Couldn’t read usage from Kimi Code.";
+"kimi-code.quota.desktop_required" = "To see your quota, keep the Kimi Code desktop app open and signed in.";
 "kimi-code.help.settings" = "Open Kimi Code settings";
-"kimi-code.help" = "Turn on Kimi Code in the Module Library to follow desktop and CLI tasks. Select a task to open its conversation. For account quota, keep the signed-in Kimi Code desktop app open.";
 "kimi-code.quota.extra" = "Extra usage balance";
 "kimi-code.quota.monthlySpend" = "Extra usage this month";
 
@@ -1911,7 +1911,6 @@
 "zcode.quota.monthlyTools" = "Monthly tools";
 "zcode.quota.unavailable" = "Couldn’t read usage from ZCode.";
 "zcode.help.settings" = "Open ZCode settings";
-"zcode.help" = "Select a ZCode task to open its workspace.";
 "zcode.open_workspace" = "Open Workspace";
 
 "module.grok-build.summary" = "Follow local tasks and subagents in the Agents window.";
@@ -1923,8 +1922,6 @@
 "grok-build.progress.start" = "Start a task in Grok Build and allow Pacer’s progress tool if asked.";
 "grok-build.progress.allow" = "Allow Pacer’s progress tool in Grok Build.";
 "grok-build.progress.pending" = "Awaiting first report";
-"grok-build.help.settings" = "Open Grok Build settings";
-"grok-build.help" = "Start a local task in the Grok Build Agents window. Select its row in Pacer to open the project folder in Grok Build. Turn on the progress ring in module settings to see the agent’s estimate.";
 "module.minimax-code.summary" = "Follow MiniMax Code tasks, approvals and quota.";
 "welcome.module.minimax-code_missing" = "MiniMax Code not found";
 "main.search.minimax-code" = "MiniMax mcode MiniMax Code CLI desktop tasks approvals progress quota";
@@ -1936,4 +1933,3 @@
 "minimax-code.progress.pending" = "Awaiting first report";
 "minimax-code.quota.unavailable" = "Couldn’t read usage from MiniMax Code.";
 "minimax-code.help.settings" = "Open MiniMax Code settings";
-"minimax-code.help" = "Select a task to bring MiniMax Code to the front.";
