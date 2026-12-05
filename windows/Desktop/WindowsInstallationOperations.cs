@@ -11,7 +11,7 @@ using Microsoft.Win32;
 namespace CodexPacer.Windows;
 
 [Flags]
-internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16, KimiConfiguration = 32, ZCodeConfiguration = 64 }
+internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16, KimiConfiguration = 32, ZCodeConfiguration = 64, GrokBuildConfiguration = 128 }
 internal enum InstallShortcut { StartMenu, Desktop }
 
 internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity identity,
@@ -279,22 +279,23 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
             {
                 var (preferences, unavailable) = new PreferencesStore(Path.Combine(identity.DataRoot, "preferences-v1.json"), recoverDamagedFiles: false).Load();
                 if (unavailable) throw new InvalidDataException("Repair the unreadable preferences before uninstalling.");
-                foreach (string provider in new[] { "kimi-code", "zcode" })
+                foreach (var (provider, flag) in new[] { ("kimi-code", UninstallFailure.KimiConfiguration),
+                    ("zcode", UninstallFailure.ZCodeConfiguration), ("grok-build", UninstallFailure.GrokBuildConfiguration) })
                 {
                     string folder = "";
                     if (preferences.HarnessHomes.TryGetValue(provider, out var home) && !string.IsNullOrWhiteSpace(home))
                     {
                         try { folder = WindowsInstallationIdentity.SafeRoot(home); }
-                        catch { failures |= provider == "zcode" ? UninstallFailure.ZCodeConfiguration : UninstallFailure.KimiConfiguration; }
+                        catch { failures |= flag; }
                     }
                     harnessCleanup = [.. harnessCleanup, folder];
                 }
             }
-            catch { failures |= UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration; }
+            catch { failures |= UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration; }
         }
         async Task<UninstallFailure> RunHarnessCleanup()
         {
-            const UninstallFailure harnessFailures = UninstallFailure.LocalHarnessConfiguration | UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration;
+            const UninstallFailure harnessFailures = UninstallFailure.LocalHarnessConfiguration | UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration;
             try
             {
                 int flags = await RunForExitCodeAsync(hooks, harnessCleanup, TimeSpan.FromSeconds(10), cancellation);

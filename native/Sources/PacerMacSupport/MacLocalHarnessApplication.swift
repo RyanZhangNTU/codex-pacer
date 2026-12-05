@@ -59,9 +59,12 @@ import Security
         }
     }
 
-    /// Opens the app itself, so it makes its settings folder.
-    package static func openApplication(provider: AgentProvider) async -> Bool {
+    /// A verified local workspace opens as a folder document in the signed app.
+    package static func openApplication(provider: AgentProvider, workspace: URL? = nil) async -> Bool {
         guard let application = await find(provider: provider) else { return false }
+        if let workspace, workspace.isFileURL, workspace.host?.isEmpty != false,
+           MacFileSystem().metadata(workspace)?.isDirectory == true,
+           await open([workspace], with: application) { return true }
         return await open([], with: application)
     }
 

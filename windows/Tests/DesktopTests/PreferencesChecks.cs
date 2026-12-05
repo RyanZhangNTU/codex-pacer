@@ -238,15 +238,16 @@ internal static class PreferencesChecks
                     kimiSaved.DisabledHarnessProgress is ["kimi-code"] && kimiSaved.HarnessHomes["kimi-code"] == root,
                     "Kimi Code keeps its folder and progress preference across module mode changes");
             }
+            foreach (string provider in new[] { "zcode", "grok-build" })
             foreach (string mode in new[] { "automatic", "enabled", "disabled" })
             {
-                var zcode = original with { LastSettingsPane = "harness.zcode", HarnessHomes = new() { ["zcode"] = root },
-                    DisabledHarnessProgress = ["zcode"], ProviderModes = new(original.ProviderModes) { ["zcode"] = mode, ["kimi-code"] = "disabled" } };
-                Check(store.Save(zcode), "Save ZCode settings");
-                var savedZCode = store.Load().Value;
-                Check(savedZCode.LastSettingsPane == zcode.LastSettingsPane && savedZCode.HarnessHomes["zcode"] == root &&
-                    savedZCode.DisabledHarnessProgress is ["zcode"] && savedZCode.ProviderModes["zcode"] == mode &&
-                    savedZCode.ProviderModes["kimi-code"] == "disabled", "ZCode keeps its folder, ring and independent module mode");
+                var settings = original with { LastSettingsPane = "harness." + provider, HarnessHomes = new() { [provider] = root },
+                    DisabledHarnessProgress = [provider], ProviderModes = new(original.ProviderModes) { [provider] = mode, ["kimi-code"] = "disabled" } };
+                Check(store.Save(settings), "Save " + provider + " settings");
+                var savedModule = store.Load().Value;
+                Check(savedModule.LastSettingsPane == settings.LastSettingsPane && savedModule.HarnessHomes[provider] == root &&
+                    savedModule.DisabledHarnessProgress.SequenceEqual([provider]) && savedModule.ProviderModes[provider] == mode &&
+                    savedModule.ProviderModes["kimi-code"] == "disabled", provider + " keeps its folder, ring and independent module mode");
             }
             File.WriteAllText(file, "{\"schemaVersion\":1,\"position\":\"bottomRight\"}");
             var legacy = store.Load();

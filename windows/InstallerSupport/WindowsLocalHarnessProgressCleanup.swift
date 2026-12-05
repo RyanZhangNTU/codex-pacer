@@ -5,7 +5,7 @@ import WinSDK
 
 public enum WindowsLocalHarnessProgressCleanup {
     public struct Failure: Error {
-        fileprivate static let localHarness: Int32 = 16, kimi: Int32 = 32, zcode: Int32 = 64
+        fileprivate static let localHarness: Int32 = 16, kimi: Int32 = 32, zcode: Int32 = 64, grokBuild: Int32 = 128
         public let exitCode: Int32
     }
 
@@ -20,20 +20,25 @@ public enum WindowsLocalHarnessProgressCleanup {
         if !fixtureRoot.isEmpty {
             return [definition.defaultHome(userHome: URL(fileURLWithPath: fixtureRoot, isDirectory: true))]
         }
-        let inherited = definition.resolveHome(override: environment.first {
-            $0.key.caseInsensitiveCompare(definition.homeEnvironmentKey) == .orderedSame
-        }?.value, isAbsolute: { $0.dropFirst().hasPrefix(":\\") || $0.dropFirst().hasPrefix(":/") }, userHome: profile)
-        // The runtime index also contains homes for other providers.
-        let receiptFolder = provider == .zcode ? "pacer-zcode" : "pacer-kimi"
+        let receiptFolder: String
+        switch provider {
+        case .grokBuild: receiptFolder = "pacer-grok-build"
+        case .zcode: receiptFolder = "pacer-zcode"
+        case .kimiCode: receiptFolder = "pacer-kimi"
+        default: return []
+        }
+        let override = environment.first { $0.key.caseInsensitiveCompare(definition.homeEnvironmentKey) == .orderedSame }?.value
+        let inherited = [definition.defaultHome(userHome: profile), definition.resolveHome(override: override,
+            isAbsolute: { $0.dropFirst().hasPrefix(":\\") || $0.dropFirst().hasPrefix(":/") }, userHome: profile)]
         let storage = WindowsLocalProfileStorage()
-        let candidates = [definition.defaultHome(userHome: profile), inherited] + [configured].compactMap { $0 } +
+        let candidates = inherited + [configured].compactMap { $0 } +
             recorded.filter { storage.exists($0.appendingPathComponent(receiptFolder)) }
         var seen = Set<String>()
         return candidates.map(\.standardizedFileURL).filter { seen.insert($0.path.lowercased()).inserted }
     }
 
     public static func unregister(executable: String, runtimeRoot: String, fixtureRoot: String, checkOnly: Bool,
-                                  configuredKimiHome: URL? = nil, configuredZCodeHome: URL? = nil) throws {
+                                  configuredKimiHome: URL? = nil, configuredZCodeHome: URL? = nil, configuredGrokBuildHome: URL? = nil) throws {
         let storage = WindowsLocalProfileStorage()
         let paths = WindowsCodexProgressPaths(root: URL(fileURLWithPath: runtimeRoot, isDirectory: true))
         let runtime = WindowsClaudeRuntimeStore(codexProgressRoot: paths.root)
@@ -41,14 +46,20 @@ public enum WindowsLocalHarnessProgressCleanup {
         let environment = ProcessInfo.processInfo.environment
         var failures: Int32 = 0
         var hookPaths = Set<String>()
-        for provider in [AgentProvider.kimiCode, .zcode] {
+        let providers: [(AgentProvider, URL?, Int32)] = [(.kimiCode, configuredKimiHome, Failure.kimi),
+            (.zcode, configuredZCodeHome, Failure.zcode), (.grokBuild, configuredGrokBuildHome, Failure.grokBuild)]
+        for (provider, configured, flag) in providers {
             let homes = hookHomes(provider, profile: FileManager.default.homeDirectoryForCurrentUser, environment: environment,
-                                  configured: provider == .zcode ? configuredZCodeHome : configuredKimiHome, recorded: recorded, fixtureRoot: fixtureRoot)
+                                  configured: configured, recorded: recorded, fixtureRoot: fixtureRoot)
             for home in homes {
                 hookPaths.insert(home.standardizedFileURL.path.lowercased())
                 let anchored = WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true)
                 do {
-                    if provider == .zcode {
+                    if provider == .grokBuild {
+                        guard WindowsGrokBuild.isUserHome(home) else { throw ClaudeHookInstaller.Failure.unsafePath }
+                        try GrokBuildSetup.uninstall(home: home, executable: executable,
+                            hookCommand: WindowsGrokBuild.hookCommand(executable: executable, home: home), storage: anchored, checkOnly: checkOnly)
+                    } else if provider == .zcode {
                         try ZCodeSetup.uninstall(home: home, executable: executable,
                             hookCommand: WindowsZCode.hookCommand(executable: executable, home: home), storage: anchored, checkOnly: checkOnly)
                     } else {
@@ -56,11 +67,11 @@ public enum WindowsLocalHarnessProgressCleanup {
                             hookCommand: WindowsKimiCode.hookCommand(executable: executable, home: home), storage: anchored, checkOnly: checkOnly,
                             owns: { paths.ownsLocalHarness($0, arguments: $1, home: $2) })
                     }
-                } catch { failures |= provider == .zcode ? Failure.zcode : Failure.kimi }
+                } catch { failures |= flag }
             }
         }
         for definition in HarnessRegistry.localHarnesses where definition.platforms.contains(.windows) {
-            if [.kimiCode, .zcode].contains(definition.descriptor.id) { continue }
+            if providers.contains(where: { $0.0 == definition.descriptor.id }) { continue }
             if definition.installsProgressPlugin {
                 let profile = fixtureRoot.isEmpty ? FileManager.default.homeDirectoryForCurrentUser : URL(fileURLWithPath: fixtureRoot, isDirectory: true)
                 let target = LocalHarnessProgressSetup.Target(pluginProfile: profile, reporter: executable, enabled: false)

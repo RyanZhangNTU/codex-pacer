@@ -132,6 +132,6 @@ public enum HarnessRegistry {
 
     package static let localHarnesses: [LocalHarnessDefinition] = [
         WorkBuddyHarness.china, WorkBuddyHarness.international, AntigravityHarness.definition,
-        KimiHarness.definition, ZCodeHarness.definition
+        KimiHarness.definition, ZCodeHarness.definition, GrokBuildHarness.definition
     ]
 }

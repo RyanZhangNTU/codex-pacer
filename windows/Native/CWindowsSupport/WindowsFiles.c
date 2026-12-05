@@ -13,6 +13,12 @@ int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_
     HANDLE file = CreateFileW((LPCWSTR)path, FILE_READ_ATTRIBUTES,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, flags, NULL);
     if (file == INVALID_HANDLE_VALUE) return 0;
+    int valid = pacer_handle_metadata(file, follow_links, metadata);
+    CloseHandle(file);
+    return valid;
+}
+
+int pacer_handle_metadata(void *file, int follow_links, pacer_file_metadata *metadata) {
     FILE_ID_INFO identity = {0};
     FILE_STANDARD_INFO standard = {0};
     FILE_BASIC_INFO basic = {0};
@@ -33,6 +39,5 @@ int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_
         metadata->directory = !link && standard.Directory;
         metadata->regular = !link && !standard.Directory;
     }
-    CloseHandle(file);
     return valid;
 }
