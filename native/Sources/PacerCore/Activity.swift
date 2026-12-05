@@ -180,6 +180,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public private(set) var stage: ActivityStage = .starting
     public private(set) var turnFailed = false
     public private(set) var isHistoricalCompletion = false
+    /// A restored phase stays visible, but only a later transition can make a sound.
+    private(set) var backfilledPhaseAt: Date?
     public private(set) var waitingForApproval = false
     public private(set) var modelName: String?
     /// The latest turn's reasoning effort as the source names it, e.g. `xhigh`.
@@ -1025,6 +1027,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     private mutating func beginTurn(_ id: String?, at date: Date, observed: Bool = true) {
         rememberRate()
+        backfilledPhaseAt = nil
         isHistoricalCompletion = false
         logTurnStart = nil
         if (id != nil && id != latencyTurnID) || (id == nil && [.completed, .interrupted].contains(phase)) {
@@ -1300,6 +1303,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             let flags = event["flags"] as? [String] ?? []
             if provider == .codex { codexSteps.blockingFlags = Set(flags.filter { ["waitingOnApproval", "waitingOnUserInput"].contains($0) }) }
             if flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput") {
+                // A thread read on attach reports a wait that was already in progress.
+                if provider == .codex, phase != .waitingForInput { backfilledPhaseAt = phaseChangedAt }
                 phase = .waitingForInput; waitingForApproval = flags.contains("waitingOnApproval")
                 generationRate.setWaiting(true, at: date)
             } else if phase == .waitingForInput, provider != .codex || !codexSteps.isBlocked {
@@ -1350,6 +1355,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             turnFailed = status == "failed"; waitingForApproval = false
             codexSteps = CodexTurnSteps()
             phaseChangedAt = date; lastObserved = date; hasLiveEvidence = true
+            if event["replayed"] as? Bool == true { backfilledPhaseAt = date }
             generationRate.finish(); outputRate.finishTurn(); liveItems.removeAll(); toolWaitStartedAt = nil; backgroundWait = nil; backgroundWaitObservedAt = nil; toolCalls.removeAll()
             performanceMeter.finish()
             if status != "interrupted" || codexGoal?.status.pauseLabel != nil { holdCodexGoalEnding(at: date) }
@@ -1470,9 +1476,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// An initial log/spool baseline is historical even when it contains live-shaped events.
     public mutating func suppressHistoricalCompletionNotifications() {
+        markBackfilledPhase()
         guard provider != .codex else { return }
         liveTurnStarted = false
         isHistoricalCompletion = [.completed, .interrupted].contains(phase)
+    }
+
+    mutating func markBackfilledPhase() {
+        if [.waitingForInput, .completed, .interrupted].contains(phase) { backfilledPhaseAt = phaseChangedAt }
     }
 
     private static let dates = LogDateParser()
