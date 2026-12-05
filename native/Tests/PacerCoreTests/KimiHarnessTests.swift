@@ -110,7 +110,7 @@ final class KimiHarnessTests: XCTestCase {
         let definition = KimiHarness.definition
         XCTAssertEqual(definition.homeEnvironmentKey, "KIMI_CODE_HOME")
         XCTAssertEqual(definition.defaultHome(userHome: home).lastPathComponent, ".kimi-code")
-        XCTAssertEqual(ProviderModules().mode(for: .kimiCode), .disabled)
+        XCTAssertEqual(ProviderModules().mode(for: .kimiCode), .automatic)
     }
 
     private struct NoEvents: ActivityFileEvents {

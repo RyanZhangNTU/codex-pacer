@@ -169,7 +169,7 @@ final class ClaudeProgressRingTests: XCTestCase {
     }
 
     func testADemoNeverWritesTheSwitch() throws {
-        let fixture = try fixture(demo: true)
+        let fixture = try fixture(demoArguments: ["--demo"], demo: true)
         try FileManager.default.createDirectory(at: fixture.home.appendingPathComponent("pacer"), withIntermediateDirectories: true)
         fixture.defaults.set(true, forKey: IslandModel.claudeProgressRingKey)
         XCTAssertFalse(fixture.model.applyClaudeProgressSwitch(home: fixture.home, setupConfirmed: true))

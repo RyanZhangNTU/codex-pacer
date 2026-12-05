@@ -103,7 +103,8 @@ final class DemoSettingsTests: XCTestCase {
 
     func testSourceFixtureKeepsItsInjectedClockWithoutStartingDemoTasks() async throws {
         let defaults = try defaults(), clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults)
+        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
+                                installation: .init(installed: [.codex, .claude]))
         XCTAssertEqual(model.now, clock)
         XCTAssertTrue(model.activities.isEmpty)
         XCTAssertEqual(model.providerQuota(.codex)?.capturedAt, clock)

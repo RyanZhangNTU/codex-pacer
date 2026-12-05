@@ -1,7 +1,7 @@
 import Foundation
 
 /// The host supplies the command quoted for Kimi's local shell. Core owns the
-/// configuration, opt-in, and bounded projection of the two asynchronous hooks.
+/// configuration and bounded projection of the two asynchronous hooks.
 package enum KimiSetup {
     package static let argument = "--kimi-permission-hook"
     package static func posixCommand(executable: String, home: URL) -> String {

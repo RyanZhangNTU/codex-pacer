@@ -2,7 +2,7 @@ import Foundation
 
 package enum KimiHarness {
     static let definition = LocalHarnessDefinition(descriptor: .init(id: .kimiCode, name: "Kimi Code", symbol: "moon.fill",
-        defaultMode: .disabled, brand: .init(dark: .init(0xEDC85C), light: .init(0x896900), accentLift: 0.52, accentLuminance: 0.16),
+        brand: .init(dark: .init(0xEDC85C), light: .init(0x896900), accentLift: 0.52, accentLuminance: 0.16),
         website: URL(string: "https://code.kimi.com"), balance: .quotaWindows, hasRateDisplay: true, hasTaskProgress: true,
         progressConnector: true), platforms: [.macOS], home: ".kimi-code", environmentKey: "KIMI_CODE_HOME",
         detectsDataDirectory: true, dataFile: "session_index.jsonl", windowsExecutables: [], macCLIName: "kimi",

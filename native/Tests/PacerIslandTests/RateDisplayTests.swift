@@ -16,7 +16,7 @@ final class RateDisplayTests: XCTestCase {
         return try XCTUnwrap(runtime.activities.first)
     }
     func testCollapsedRateBecomesStaleWithoutAnotherSourceEventOrPeriodicClock() async throws {
-        let model = IslandModel()
+        let model = IslandModel(installation: .init(installed: [.codex]))
         let now = Date()
         model.now = now
         model.activities = [try activity(at: now.addingTimeInterval(-14.5))]
@@ -32,7 +32,7 @@ final class RateDisplayTests: XCTestCase {
         await model.shutdown()
     }
     func testNewReportReplacesThePendingExpiryAndCompletionRemovesRateFromActiveTotal() async throws {
-        let model = IslandModel()
+        let model = IslandModel(installation: .init(installed: [.codex]))
         let now = Date()
         model.now = now
         model.activities = [try activity(at: now.addingTimeInterval(-14.5))]

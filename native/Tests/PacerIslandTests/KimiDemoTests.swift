@@ -30,7 +30,14 @@ import PacerTestSupport
         XCTAssertEqual(model.progressGuide(.kimiCode)?.stage, .ready)
         model.setDemoStage(.completed)
         XCTAssertEqual(model.activities.first { $0.provider == .kimiCode }?.phase, .completed)
-        XCTAssertNil(defaults.persistentDomain(forName: domain)?["providerModule.kimi-code"])
+        XCTAssertNil(defaults.object(forKey: "providerModule.kimi-code"))
+
+        var modules = ProviderModules.load(from: defaults)
+        modules.setMode(.disabled, for: .kimiCode)
+        modules.save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertFalse(model.isModuleEnabled(.kimiCode))
+        XCTAssertFalse(model.activities.contains { $0.provider == .kimiCode })
         await model.shutdown()
     }
 }

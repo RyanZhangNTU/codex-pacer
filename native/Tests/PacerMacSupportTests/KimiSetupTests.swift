@@ -16,7 +16,7 @@ final class KimiSetupTests: XCTestCase {
         return target
     }
 
-    func testInstallIsOptInIdempotentAndBothSwitchesRemoveOnlyOwnedEntries() async throws {
+    func testModuleAndRingSwitchesInstallIdempotentlyAndRemoveOnlyOwnedEntries() async throws {
         let home = try home(), storage = MacProgressPluginStorage(profile: home)
         let config = home.appendingPathComponent("config.toml"), mcp = home.appendingPathComponent("mcp.json"), rule = home.appendingPathComponent("AGENTS.md")
         let original = Data("""

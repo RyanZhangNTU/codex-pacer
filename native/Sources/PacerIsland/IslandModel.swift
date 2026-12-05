@@ -2285,9 +2285,6 @@ final class IslandModel: ObservableObject {
         self.installation = installation ?? (demo && demoArguments != nil
             ? Self.demoInstallation(demoArguments)
             : .detect(harnessHomes: defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String] ?? [:]))
-        if demo, demoArguments?.contains("--demo-kimi-code") == true {
-            defaults.register(defaults: ["providerModule.kimi-code": ProviderModuleMode.enabled.rawValue])
-        }
         self.modules = .load(from: defaults)
         self.demo = demo
         self.demoClock = demoClock
