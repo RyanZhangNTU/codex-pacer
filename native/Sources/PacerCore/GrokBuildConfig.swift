@@ -81,11 +81,20 @@ struct GrokBuildConfig {
         var kept = false
         for i in items.indices.reversed() {
             let item = items[i]
-            if let install, try equals(item, install) {
-                guard try owned.contains(where: { try equals(item, $0) }) else { throw ClaudeHookInstaller.Failure.changedSettings }
-                if !kept { kept = true; continue }
+            guard item.isObject, let timeout = try item.fields(["timeout"])["timeout"]?.integer() else { continue }
+            // Only the integer timeout varies by host or version. Keep the command,
+            // fixed fields and their JSON types in the journal's ownership check.
+            func matches(_ entry: [String: Any]) throws -> Bool {
+                var candidate = entry
+                candidate["timeout"] = timeout
+                return try equals(item, candidate)
             }
-            guard try owned.contains(where: { try equals(item, $0) }) else { continue }
+            let isOwned = try owned.contains(where: matches)
+            if let install, try matches(install) {
+                guard isOwned else { throw ClaudeHookInstaller.Failure.changedSettings }
+                if !kept, timeout == install["timeout"] as? Int { kept = true; continue }
+            }
+            guard isOwned else { continue }
             let lo = i == 0 ? item.range.lowerBound : items[i - 1].range.upperBound
             var hi = item.range.upperBound
             if i == 0, let next = data[hi...].firstIndex(where: { ![32,9,10,13].contains($0) }), data[next] == 44 { hi = next + 1 }

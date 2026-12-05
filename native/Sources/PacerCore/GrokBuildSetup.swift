@@ -7,7 +7,13 @@ package enum GrokBuildSetup {
     package struct Hooks: Equatable, Sendable {
         let enabled: Bool
         let command: String
-        package init(enabled: Bool, command: String) { self.enabled = enabled; self.command = command }
+        let timeout: Int
+        /// The editor's command timeout, in seconds.
+        package init(enabled: Bool, command: String, timeout: Int) {
+            self.enabled = enabled
+            self.command = command
+            self.timeout = timeout
+        }
     }
 
     /// The editor waits for its command. Hand stdin to a detached reader and
@@ -32,7 +38,8 @@ package enum GrokBuildSetup {
         await ticket.waitForPrevious()
         if let prior = ticket.previous, prior.home != ticket.target.home, let hooks = prior.grokHooks {
             let off = LocalHarnessProgressSetup.Target(home: prior.home, configFile: "mcp.json", reporter: prior.reporter, enabled: false)
-            if let issue = apply(off, hooks: .init(enabled: false, command: hooks.command), storage: storage(prior.home)) { return issue }
+            if let issue = apply(off, hooks: .init(enabled: false, command: hooks.command, timeout: hooks.timeout),
+                                 storage: storage(prior.home)) { return issue }
         }
         guard let hooks = ticket.target.grokHooks else { return .init(.failed) }
         return apply(ticket.target, hooks: hooks, storage: storage(ticket.target.home))
@@ -88,7 +95,7 @@ package enum GrokBuildSetup {
                     let path = ["hooks", event]
                     func entry(_ command: String) -> [String: Any] {
                         // Grok Build 3.33.23 skips empty stdout when failClosed is false.
-                        var entry: [String: Any] = ["command": command, "failClosed": false, "timeout": 1]
+                        var entry: [String: Any] = ["command": command, "failClosed": false, "timeout": hooks.timeout]
                         if event == "afterMCPExecution" { entry["matcher"] = "^MCP:report_progress$" }
                         if event == "stop" || event == "subagentStop" { entry["loop_limit"] = NSNull() }
                         return entry

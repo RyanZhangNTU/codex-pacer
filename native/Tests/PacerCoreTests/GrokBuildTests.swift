@@ -96,9 +96,6 @@ final class GrokBuildTests: XCTestCase {
         XCTAssertEqual(anchor.url(in: home, files: TestFileSystem())?.standardizedFileURL.path, file.standardizedFileURL.path)
         let child = try XCTUnwrap(hook("subagentStart", ["subagent_id":"child", "transcript_path":file.path])?.transcript)
         XCTAssertEqual(child.components.suffix(2), ["subagents","child.jsonl"])
-        for path in [home.appendingPathComponent("other.jsonl").path, root.appendingPathComponent("other.jsonl").path] {
-            XCTAssertNil(try hook("beforeSubmitPrompt", ["transcript_path":path])?.transcript)
-        }
         let user = "{\"role\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"synthetic\"}]}}\n"
         let tool = "{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"Shell\",\"input\":{}}]}}\n"
         let output = "{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"synthetic\"}]}}\n"
@@ -112,6 +109,73 @@ final class GrokBuildTests: XCTestCase {
             XCTAssertNil(observation(terminal + "\n"))
             XCTAssertNil(observation(user + user + terminal + "\n"))
         }
+    }
+
+    func testTranscriptFallbackNeedsOneExistingMatchAcrossBothLayouts() throws {
+        let transcripts = home.appendingPathComponent("projects/项目/agent-transcripts")
+        let flat = transcripts.appendingPathComponent("conversation.jsonl")
+        let nested = transcripts.appendingPathComponent("conversation/conversation.jsonl")
+        try FileManager.default.createDirectory(at: nested.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let garbled = home.appendingPathComponent("projects/??/agent-transcripts/conversation.jsonl").path
+        func fallback() throws -> GrokBuildTranscript? {
+            try hook("beforeSubmitPrompt", ["transcript_path": garbled])?.transcript
+        }
+        try Data().write(to: transcripts.appendingPathComponent("other.jsonl"))
+        XCTAssertNil(try fallback())
+        let bytes = Data("prior turn\n".utf8)
+        try bytes.write(to: flat)
+        let first = try XCTUnwrap(fallback())
+        XCTAssertEqual(first.components, ["项目", "agent-transcripts", "conversation.jsonl"])
+        XCTAssertEqual(first.offset, UInt64(bytes.count))
+        XCTAssertEqual(first.identity, TestFileSystem().metadata(flat)?.identity)
+        XCTAssertEqual(try hook("beforeSubmitPrompt")?.transcript, first)
+        let child = try XCTUnwrap(hook("subagentStart", ["transcript_path": garbled, "subagent_id": "child"])?.transcript)
+        XCTAssertEqual(child.components, ["项目", "agent-transcripts", "conversation", "subagents", "child.jsonl"])
+
+        try Data().write(to: nested)
+        XCTAssertNil(try fallback())
+        XCTAssertEqual(try hook("beforeSubmitPrompt", ["transcript_path": flat.path])?.transcript, first)
+        try FileManager.default.removeItem(at: flat)
+        let other = home.appendingPathComponent("projects/second/agent-transcripts/conversation.jsonl")
+        try FileManager.default.createDirectory(at: other.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: other)
+        XCTAssertNil(try fallback())
+        try FileManager.default.removeItem(at: other)
+        let unique = try XCTUnwrap(fallback())
+        XCTAssertEqual(unique.components, ["项目", "agent-transcripts", "conversation", "conversation.jsonl"])
+        for path in [home.appendingPathComponent("other.jsonl").path, transcripts.appendingPathComponent("other.jsonl").path] {
+            XCTAssertEqual(try hook("beforeSubmitPrompt", ["transcript_path": path])?.transcript, unique)
+        }
+    }
+
+    func testTranscriptFallbackDeclinesAnIncompleteProjectListing() throws {
+        let projects = home.appendingPathComponent("projects")
+        let file = projects.appendingPathComponent("match/agent-transcripts/conversation.jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+        for i in 1..<256 {
+            try FileManager.default.createDirectory(at: projects.appendingPathComponent("project-\(i)"), withIntermediateDirectories: false)
+        }
+        XCTAssertNotNil(try hook("beforeSubmitPrompt")?.transcript)
+        try FileManager.default.createDirectory(at: projects.appendingPathComponent("one-more"), withIntermediateDirectories: false)
+        XCTAssertNil(try hook("beforeSubmitPrompt")?.transcript)
+        XCTAssertNotNil(try hook("beforeSubmitPrompt", ["transcript_path": file.path])?.transcript)
+    }
+
+    func testLossyWorkspacePathsAreNeverReconstructed() throws {
+        let actual = home.appendingPathComponent("项目")
+        try FileManager.default.createDirectory(at: actual, withIntermediateDirectories: false)
+        func workspace(_ url: URL) throws -> String? {
+            try hook("beforeSubmitPrompt", ["workspace_roots": [url.path]])?.workspace
+        }
+        XCTAssertEqual(try workspace(actual), actual.path)
+        let question = home.appendingPathComponent("??")
+        XCTAssertNil(try workspace(question))
+        XCTAssertNil(try workspace(home.appendingPathComponent("\u{FFFD}")))
+        #if !os(Windows)
+        try FileManager.default.createDirectory(at: question, withIntermediateDirectories: false)
+        XCTAssertEqual(try workspace(question), question.path)
+        #endif
     }
 
     private struct NoEvents: ActivityFileEvents {

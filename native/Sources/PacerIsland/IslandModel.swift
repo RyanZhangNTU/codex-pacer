@@ -1003,7 +1003,8 @@ final class IslandModel: ObservableObject {
                 target.zcodeHooks = .init(enabled: isModuleEnabled(id), command: ZCodeSetup.posixCommand(executable: executable.path, home: target.home))
             }
             if id == .grokBuild {
-                target.grokHooks = .init(enabled: isModuleEnabled(id), command: GrokBuildSetup.posixCommand(executable: executable.path, home: target.home))
+                target.grokHooks = .init(enabled: isModuleEnabled(id),
+                    command: GrokBuildSetup.posixCommand(executable: executable.path, home: target.home), timeout: 1)
             }
             let reportAt = localHarnessActivities[id]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
             guard let ticket = localHarnessProgressQueues[id, default: .init()].request(target, force: provider == id) else { continue }

@@ -35,7 +35,9 @@ struct GrokBuildEvent: Codable, Equatable, Sendable {
     }
 
     static func decode(_ data: Data, at: Date, home: URL, files: any PlatformFileSystem) -> Self? {
-        guard let fields = try? JSONFieldView.document(data, maximumBytes: 2 << 20).fields([
+        // PowerShell can prefix the UTF-8 payload with a BOM.
+        let json = data.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(data.dropFirst(3)) : data
+        guard let fields = try? JSONFieldView.document(json, maximumBytes: 2 << 20).fields([
             "hook_event_name", "conversation_id", "generation_id", "parent_conversation_id", "subagent_id", "subagent_type",
             "status", "duration_ms", "mcp_server_name", "tool_name", "tool_input", "result_json", "transcript_path", "model", "workspace_roots"
         ]) else { return nil }
@@ -60,12 +62,13 @@ struct GrokBuildEvent: Codable, Equatable, Sendable {
         case .start:
             if let roots = try? fields["workspace_roots"]?.elements(maximumCount: 1),
                let path = roots.first?.string(limit: 4097), path.utf8.count <= 4096,
-               LocalHarnessProgressSetup.validPath(path), !path.hasPrefix("//") { event.workspace = path }
-            event.model = fields["model"]?.string(limit: 120)
-            if let path = fields["transcript_path"]?.string(limit: 4096) {
-                event.transcript = GrokBuildTranscript.capture(path: path, home: home, conversation: parent ?? conversation,
-                                                               child: child ? session : nil, files: files)
+               LocalHarnessProgressSetup.validPath(path), !path.hasPrefix("//"), !path.contains("\u{FFFD}"),
+               !path.contains("?") || files.metadata(URL(fileURLWithPath: path, isDirectory: true))?.isDirectory == true {
+                event.workspace = path
             }
+            event.model = fields["model"]?.string(limit: 120)
+            event.transcript = GrokBuildTranscript.capture(path: fields["transcript_path"]?.string(limit: 4097),
+                home: home, conversation: parent ?? conversation, child: child ? session : nil, files: files)
         case .finish:
             guard let status = fields["status"]?.string().flatMap(Outcome.init(rawValue:)) else { return nil }
             event.outcome = status
@@ -94,30 +97,54 @@ struct GrokBuildTranscript: Codable, Equatable, Sendable {
     let identity: String?
     let offset: UInt64
 
-    static func capture(path: String, home: URL, conversation: String, child: String?, files: any PlatformFileSystem) -> Self? {
-        let root = home.standardizedFileURL.appendingPathComponent("projects"), url = URL(fileURLWithPath: path).standardizedFileURL
-        guard url.pathComponents.starts(with: root.pathComponents) else { return nil }
-        var parts = Array(url.pathComponents.dropFirst(root.pathComponents.count))
-        guard parts.count >= 3, parts[1] == "agent-transcripts",
-              Array(parts.dropFirst(2)) == [conversation, conversation + ".jsonl"] ||
-              Array(parts.dropFirst(2)) == [conversation + ".jsonl"] else { return nil }
-        if let child { parts = [parts[0], "agent-transcripts", conversation, "subagents", child + ".jsonl"] }
-        let anchor = Self(components: parts, identity: nil, offset: 0)
-        guard let file = anchor.url(in: home, files: files) else { return nil }
-        let stamp = files.metadata(file)
-        guard stamp == nil || stamp?.isRegularFile == true else { return nil }
-        return Self(components: parts, identity: stamp?.identity, offset: stamp?.size ?? 0)
+    static func capture(path: String?, home: URL, conversation: String, child: String?, files: any PlatformFileSystem) -> Self? {
+        let projects = home.appendingPathComponent("projects", isDirectory: true)
+        let layouts = [[conversation + ".jsonl"], [conversation, conversation + ".jsonl"]]
+        func anchor(_ parts: [String], allowMissing: Bool = false) -> Self? {
+            let candidate = Self(components: parts, identity: nil, offset: 0)
+            guard let file = candidate.url(in: home, files: files) else { return nil }
+            guard let stamp = files.metadata(file) else { return allowMissing ? candidate : nil }
+            guard stamp.isRegularFile else { return nil }
+            return Self(components: parts, identity: stamp.identity, offset: stamp.size)
+        }
+        func parentTranscript() -> Self? {
+            if let path, LocalHarnessProgressSetup.validPath(path) {
+                let parts = URL(fileURLWithPath: path, isDirectory: false).pathComponents
+                let relative = Array(parts.dropFirst(projects.pathComponents.count))
+                if parts.starts(with: projects.pathComponents), relative.count >= 3, relative[1] == "agent-transcripts",
+                   layouts.contains(Array(relative.dropFirst(2))), let direct = anchor(relative) { return direct }
+            }
+            // A lossy PowerShell encoding can change any component of the supplied path.
+            // An incomplete listing cannot establish that a conversation is unique.
+            guard files.metadata(home)?.isDirectory == true, files.metadata(projects)?.isDirectory == true,
+                  let entries = try? files.entries(in: projects, maximum: 256) else { return nil }
+            var match: Self?
+            for project in entries {
+                for layout in layouts {
+                    if let found = anchor([project.lastPathComponent, "agent-transcripts"] + layout) {
+                        guard match == nil else { return nil }
+                        match = found
+                    }
+                }
+            }
+            return match
+        }
+        guard let parent = parentTranscript() else { return nil }
+        guard let child else { return parent }
+        // A child's file may first appear after subagentStart.
+        return anchor([parent.components[0], "agent-transcripts", conversation, "subagents", child + ".jsonl"], allowMissing: true)
     }
 
     func url(in home: URL, files: any PlatformFileSystem) -> URL? {
-        guard (3...5).contains(components.count), components[1] == "agent-transcripts",
+        guard files.metadata(home)?.isDirectory == true,
+              (3...5).contains(components.count), components[1] == "agent-transcripts",
               components.last?.hasSuffix(".jsonl") == true,
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 &&
                   !$0.contains("/") && !$0.contains("\\") && !$0.contains(":") }) else { return nil }
         var url = home.appendingPathComponent("projects", isDirectory: true)
         for part in components {
             if let metadata = files.metadata(url), !metadata.isDirectory { return nil }
-            url.appendPathComponent(part)
+            url.appendPathComponent(part, isDirectory: false)
         }
         return url
     }

@@ -12,10 +12,11 @@ final class GrokBuildSetupTests: XCTestCase {
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
     }
     override func tearDownWithError() throws { try FileManager.default.removeItem(at: home) }
-    private func apply(module: Bool = true, ring: Bool = true, path: String? = nil) -> LocalHarnessProgressStatus? {
+    private func apply(module: Bool = true, ring: Bool = true, path: String? = nil, timeout: Int = 1) -> LocalHarnessProgressStatus? {
         let path = path ?? reporter
         return GrokBuildSetup.apply(.init(home: home, configFile: "mcp.json", reporter: path, enabled: ring),
-            hooks: .init(enabled: module, command: GrokBuildSetup.posixCommand(executable: path, home: home)), storage: storage)?.setup
+            hooks: .init(enabled: module, command: GrokBuildSetup.posixCommand(executable: path, home: home), timeout: timeout),
+            storage: storage)?.setup
     }
     private func file(_ name: String) -> URL { home.appendingPathComponent(name) }
 
@@ -62,6 +63,35 @@ final class GrokBuildSetupTests: XCTestCase {
         XCTAssertFalse(storage.exists(LocalHarnessProgressSetup.flag(home)))
     }
 
+    func testLegacyJournalReplacesAndRemovesHooksAcrossTimeoutChanges() throws {
+        let command = GrokBuildSetup.posixCommand(executable: reporter, home: home)
+        let quoted = String(decoding: try JSONEncoder().encode(command), as: UTF8.self)
+        let user = #"{ "command" : \#(quoted), "timeout" : 7, "failClosed" : true, "loop_limit" : null }"#
+        let legacy = #"{"command":\#(quoted),"failClosed":false,"loop_limit":null,"timeout":1}"#
+        func config(_ entries: String) -> Data { Data("{\"version\":1,\"hooks\":{\"stop\":[\(entries)]}}\r\n".utf8) }
+        let hooks = file("hooks.json")
+        try config(user + "," + legacy).write(to: hooks)
+        // An unjournaled command is still the user's, even when only its timeout differs.
+        XCTAssertEqual(apply(ring: false, timeout: 10), .conflict)
+        XCTAssertEqual(try storage.read(hooks), config(user + "," + legacy))
+        try storage.createDirectory(GrokBuildSetup.directory(home), permissions: 0o700)
+        let journal: [String: Any] = ["createdFile": false, "created": [], "commands": [command]]
+        try JSONSerialization.data(withJSONObject: journal).write(to: GrokBuildSetup.hookMarker(home))
+
+        XCTAssertNil(apply(ring: false, timeout: 10))
+        let updated = try storage.read(hooks)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: updated) as? [String: Any])
+        let groups = try XCTUnwrap(json["hooks"] as? [String: [[String: Any]]])
+        for event in GrokBuildSetup.events {
+            XCTAssertEqual(groups[event]?.count, event == "stop" ? 2 : 1)
+            XCTAssertEqual(groups[event]?.last?["timeout"] as? Int, 10)
+        }
+        XCTAssertNil(apply(ring: false, timeout: 10))
+        XCTAssertEqual(try storage.read(hooks), updated)
+        XCTAssertNil(apply(module: false, ring: false, timeout: 30))
+        XCTAssertEqual(try storage.read(hooks), config(user))
+    }
+
     func testChangedHookIsKeptAndACachedRingCannotReportAfterRevocation() throws {
         XCTAssertEqual(apply(), .configured)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: storage.read(file("hooks.json"))) as? [String: Any])
@@ -88,12 +118,32 @@ final class GrokBuildSetupTests: XCTestCase {
         XCTAssertEqual(retained["beforeSubmitPrompt"]?.first?["timeout"] as? Bool, true)
     }
 
+    func testTranscriptLookupRejectsLinksAtEveryLevelOfTheProfile() throws {
+        let outside = file("outside"), profile = file("profile")
+        let parts = ["projects", "project", "agent-transcripts", "conversation", "conversation.jsonl"]
+        func path(_ root: URL, depth: Int) -> URL {
+            parts.prefix(depth).reduce(root) { $0.appendingPathComponent($1, isDirectory: false) }
+        }
+        try FileManager.default.createDirectory(at: path(outside, depth: 4), withIntermediateDirectories: true)
+        try Data().write(to: path(outside, depth: 5))
+        for depth in 0...parts.count {
+            let link = path(profile, depth: depth)
+            try FileManager.default.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: path(outside, depth: depth))
+            for hint: String? in [nil, path(profile, depth: 5).path] {
+                XCTAssertNil(GrokBuildTranscript.capture(path: hint, home: profile, conversation: "conversation",
+                                                         child: nil, files: MacFileSystem()), "link depth \(depth)")
+            }
+            try FileManager.default.removeItem(at: profile)
+        }
+    }
+
     func testOnlyPacerCreatesAndRemovesItsFilesAndReceivesWithoutRawPayload() throws {
         XCTAssertNil(apply(module: false, ring: false))
         XCTAssertEqual(try storage.names(in: home), [])
         XCTAssertEqual(apply(), .configured)
         let input = Data("{\"hook_event_name\":\"beforeSubmitPrompt\",\"conversation_id\":\"one\",\"generation_id\":\"two\",\"prompt\":\"private-fixture\"}".utf8)
-        var chunks = [input, Data()]
+        var chunks = [Data([0xEF]), Data([0xBB, 0xBF]) + input, Data("\r\n".utf8), Data()]
         GrokBuildSetup.receive(home: home, files: MacFileSystem(), storage: storage) { chunks.removeFirst() }
         let folder = GrokBuildSetup.directory(home)
         let receipt = try XCTUnwrap(try storage.names(in: folder).first(where: GrokBuildEvent.isReceiptName))
