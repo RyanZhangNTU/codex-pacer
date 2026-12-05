@@ -90,18 +90,20 @@ $taskSwiftCacheFlags = @('--cache-path', (Join-Path $taskSystemTemp 'org.swift.s
 # Enter-PacerTemporary gives a command a TEMP of its own, and Exit-PacerTemporary deletes it after
 # success or failure. Set PACER_KEEP_TEMP=1 to keep the folder for inspection. The folder lives in
 # the shared tools folder below, so one left by a stopped run goes after a day.
-$taskTemporaryPrefix = 'pacer-run-'
+# The name stays short: some test fixtures already come within a few characters of MAX_PATH, and
+# CI's longer user name adds six more.
+$taskTemporaryPrefix = 'run-'
 function Enter-PacerTemporary([Parameter(Mandatory)][string]$Label) {
-    $taskFolder = Join-Path $taskToolTemp ($taskTemporaryPrefix + $Label + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    $taskFolder = Join-Path $taskToolTemp ($taskTemporaryPrefix + [Guid]::NewGuid().ToString('N').Substring(0, 8))
     New-PacerFolder $taskFolder
-    $taskState = [pscustomobject]@{ Folder = $taskFolder; Temp = $env:TEMP; Tmp = $env:TMP }
+    $taskState = [pscustomobject]@{ Folder = $taskFolder; Label = $Label; Temp = $env:TEMP; Tmp = $env:TMP }
     $env:TEMP = $taskFolder; $env:TMP = $taskFolder
     return $taskState
 }
 function Exit-PacerTemporary($State) {
     if (!$State) { return }
     $env:TEMP = $State.Temp; $env:TMP = $State.Tmp
-    if ($env:PACER_KEEP_TEMP -eq '1') { Write-Host "Kept the temporary files of this run in $($State.Folder)"; return }
+    if ($env:PACER_KEEP_TEMP -eq '1') { Write-Host "Kept the temporary files of $($State.Label) in $($State.Folder)"; return }
     Remove-PacerFolder $State.Folder
 }
 # Creates a folder that belongs to the user. An elevated run (CI) would otherwise create folders

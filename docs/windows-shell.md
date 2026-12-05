@@ -23,7 +23,7 @@ python scripts/windows/build-shell-resources.py --check
 - Screen tests use offline engines and synthetic data, never real accounts. Close other screen tests first; captures go to the ignored `output/windows` and are not committed.
 - The scripts clean up after themselves:
   - Everything a script starts uses `%TEMP%\pacer-tools` as its `TEMP`, so leftovers of the .NET SDK, MSBuild, installers and fixtures stay there. Each script removes entries there that are more than a day old.
-  - Swift builds and the engine, desktop and presentation tests run with a `TEMP` of their own (`pacer-tools\pacer-run-*`). It is deleted when the command ends, also after a failure. Set `PACER_KEEP_TEMP=1` to keep it, and the preview and patch staging folders, for inspection.
+  - Swift builds and the engine, desktop and presentation tests run with a `TEMP` of their own (`pacer-tools\run-*`, kept short because some test fixtures come close to the 260-character path limit). It is deleted when the command ends, also after a failure. Set `PACER_KEEP_TEMP=1` to keep it, and the preview and patch staging folders, for inspection.
   - The build cache and engine source snapshots (`%TEMP%\codex-pacer-windows`) and SwiftPM's shared cache (`%TEMP%\org.swift.swiftpm`) stay in the user's `TEMP`.
   - Only the latest outputs are kept: the three newest preview ZIPs per architecture and their check results, the four newest alert and backdrop capture runs, the two newest installer payloads, and the six most recently staged engine source snapshots. Older ones go after an hour, or after three days for snapshots and a day for payloads.
   - Nothing outside these folders is removed.
