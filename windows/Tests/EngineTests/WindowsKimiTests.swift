@@ -29,8 +29,35 @@ final class WindowsKimiTests: XCTestCase {
     }
     private func expect(_ code: URLError.Code, _ host: WindowsKimiQuota, _ home: URL,
                         file: StaticString = #filePath, line: UInt = #line) async {
+        ownByUser(home, file: file, line: line)
         do { _ = try await host.read(home: home); XCTFail("Unexpected success", file: file, line: line) }
         catch { XCTAssertEqual((error as? URLError)?.code, code, file: file, line: line) }
+    }
+
+    /// Kimi Code's own files belong to the user, and the quota reader accepts no
+    /// other owner. An elevated runner (GitHub's Windows images) makes
+    /// Administrators the owner of every file a test creates, so hand the
+    /// fixture back to the user, as Kimi Code would have written it.
+    private func ownByUser(_ root: URL, file: StaticString = #filePath, line: UInt = #line) {
+        var token: HANDLE?
+        guard OpenProcessToken(GetCurrentProcess(), DWORD(TOKEN_QUERY), &token), let token else {
+            return XCTFail("Could not open the process token", file: file, line: line)
+        }
+        defer { _ = CloseHandle(token) }
+        var size: DWORD = 0
+        _ = GetTokenInformation(token, TokenUser, nil, 0, &size)
+        let buffer = UnsafeMutableRawPointer.allocate(byteCount: Int(max(size, 1)), alignment: MemoryLayout<TOKEN_USER>.alignment)
+        defer { buffer.deallocate() }
+        guard size > 0, GetTokenInformation(token, TokenUser, buffer, size, &size),
+              let user = buffer.assumingMemoryBound(to: TOKEN_USER.self).pointee.User.Sid else {
+            return XCTFail("Could not read the token user", file: file, line: line)
+        }
+        let items = [root] + (FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? [])
+        for item in items {
+            var path = WindowsLocalProfileStorage.wide(item)
+            XCTAssertEqual(SetNamedSecurityInfoW(&path, SE_FILE_OBJECT, DWORD(OWNER_SECURITY_INFORMATION), user, nil, nil, nil),
+                           DWORD(ERROR_SUCCESS), item.lastPathComponent, file: file, line: line)
+        }
     }
 
     func testInstanceAndProcessChecksPrecedeTokenAccess() async throws {
@@ -87,6 +114,7 @@ final class WindowsKimiTests: XCTestCase {
         try Data(repeating: 65, count: 43).write(to: home.appendingPathComponent("server.token"))
         var host = service(home)
         host.ownsListener = { $0 == 42 && $1 == server.port }; host.get = WindowsKimiQuota().get
+        ownByUser(home)
         let task = Task { try await host.read(home: home) }
         let ready = try await TestWait.until { server.opened }
         XCTAssertTrue(ready)
