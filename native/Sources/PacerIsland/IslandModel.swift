@@ -1429,7 +1429,7 @@ final class IslandModel: ObservableObject {
     var allowsTaskAlertSound: Bool { !demo || demoArguments?.contains("--demo-alert-sound") == true }
 
     func selectTaskAlertSound(_ name: String) {
-        taskAlertSoundName = TaskAlertSoundPreferences.resolvedName(name, available: MacTaskAlertSound.names)
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(name)
         defaults.set(taskAlertSoundName, forKey: TaskAlertSoundPreferences.nameKey)
         if taskAlertSound && allowsTaskAlertSound { playTaskAlertSound(taskAlertSoundName) }
     }
@@ -2281,8 +2281,7 @@ final class IslandModel: ObservableObject {
         islandHideMode = .load(from: defaults)
         islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
         taskAlertSound = TaskAlertSoundPreferences.enabled(in: defaults)
-        taskAlertSoundName = TaskAlertSoundPreferences.resolvedName(defaults.string(forKey: TaskAlertSoundPreferences.nameKey),
-                                                                  available: MacTaskAlertSound.names)
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(defaults.string(forKey: TaskAlertSoundPreferences.nameKey))
         self.playTaskAlertSound = playTaskAlertSound
         self.durableMonitor = durableMonitor
         self.compactLayout = .load(from: defaults)

@@ -4,15 +4,9 @@ public enum TaskAlertSoundPreferences {
     public static let enabledKey = "taskAlertSound"
     public static let nameKey = "taskAlertSoundName"
     public static let defaultEnabled = false
-    public static let defaultName = "Glass"
 
     public static func enabled(in defaults: UserDefaults) -> Bool {
         defaults.object(forKey: enabledKey) == nil ? defaultEnabled : defaults.bool(forKey: enabledKey)
-    }
-
-    public static func resolvedName(_ saved: String?, available: [String]) -> String {
-        guard let saved, available.contains(saved) else { return defaultName }
-        return saved
     }
 }
 
