@@ -97,7 +97,8 @@ public partial class IslandWindow : Window
         Func<(MotionBounds Screen, MotionBounds WorkArea)>? screenGeometry = null,
         Func<IBackdropSystemSource>? backdropSystemFactory = null, Func<Window, ICompositionBackdrop>? backdropFactory = null,
         Func<IDisplayTopologySource>? displayTopologyFactory = null, ISystemAppearanceSource? appearanceSource = null,
-        DisplayPresence? presence = null, HarnessAccounts? harnessAccounts = null, Func<double>? presentationClock = null)
+        DisplayPresence? presence = null, HarnessAccounts? harnessAccounts = null, Func<double>? presentationClock = null,
+        TaskAlertSounds? taskAlertSounds = null)
     {
         InitializeComponent();
         if (PresentationTestDisplay.Current != null)
@@ -107,6 +108,7 @@ public partial class IslandWindow : Window
         }
         Icon = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"), UriKind.Absolute));
         this.engine = engine; this.chinese = chinese; this.demo = demo; this.position = position;
+        this.taskAlertSounds = taskAlertSounds ?? TaskAlertSounds.SystemSounds;
         if (displayMode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(displayMode));
         this.displayMode = displayMode;
         this.desktopApplications = desktopApplications;
@@ -160,6 +162,7 @@ public partial class IslandWindow : Window
         MoreButton.ContextMenu.Closed += (_, _) => Dispatcher.BeginInvoke(() =>
         { if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start(); }, DispatcherPriority.Input);
         engine.Snapshot += QueueSnapshot;
+        engine.TaskAlertSound += PlayTaskAlertSound;
         engine.Status += value => Dispatcher.InvokeAsync(() => SetStatus(ui.Text(value == "engineStopped" ? "windows.connection.closed" : "windows.connection.refresh_failed")));
         ShellProjection.Changed += OnShellProjectionChanged;
         Loaded += (_, _) => OnShellProjectionChanged("");
@@ -890,6 +893,7 @@ public partial class IslandWindow : Window
         if (harnessAccounts != null) harnessAccounts.Changed -= UpdateHarnessAccount;
         if (presentationStopped) return;
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
+        engine.TaskAlertSound -= PlayTaskAlertSound;
         foregroundBeforeBarClick = null;
         presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
         ClearAlertHoverArea();
