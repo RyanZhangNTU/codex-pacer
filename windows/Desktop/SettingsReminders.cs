@@ -24,6 +24,10 @@ internal sealed partial class SettingsWindow
     private TextBox? reminderLow, reminderSpike;
     private TextBlock? reminderAmountIssue, notificationIssue;
     private CheckBox? notificationSwitch;
+    private CheckBox? alertSoundSwitch;
+    private Grid? soundRow;
+    private Button? soundPicker;
+    private IReadOnlyList<string> soundNames = [];
     private Button? reminderRetention;
     private double? reminderLowValue, reminderSpikeValue;
     private readonly string?[] reminderPendingAmount = [null, null];
@@ -34,6 +38,7 @@ internal sealed partial class SettingsWindow
         reminderCreditTitles.Clear(); reminderCreditCards.Clear(); reminderCreditFields.Clear();
         reminderLow = reminderSpike = null; reminderAmountIssue = notificationIssue = null; notificationSwitch = null; reminderRetention = null;
         reminderLowValue = reminderSpikeValue = null; Array.Clear(reminderPendingAmount);
+        alertSoundSwitch = null; soundRow = null; soundPicker = null;
     }
     private const double NotifyColumn = 76;
 
@@ -112,6 +117,7 @@ internal sealed partial class SettingsWindow
         issueRow.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility)) { Source = notificationIssue });
         form.Children.Add(Card(notifications, issueRow));
 
+        form.Children.Add(AlertSoundCard());
         form.Children.Add(MatrixHeader(ui.Text("main.notify.group.tasks")));
         form.Children.Add(Card(MatrixRow(ui.Text("main.notify.reply"), AlwaysCell(), FollowsCell("reply", ui.Text("main.notify.reply"))),
             MatrixRow(ui.Text("main.notify.end"), AlwaysCell(), FollowsCell("end", ui.Text("main.notify.end")))));
@@ -164,6 +170,40 @@ internal sealed partial class SettingsWindow
         reminderRetention = LinkRow(ui.Text("reminders.retention"), ui.Text("show_expand.collapse_expand"), "settings.reminders.retention",
             async () => { if (activePane == "notifications") await NavigateAsync("collapseExpand"); });
         form.Children.Add(Card(reminderRetention));
+    }
+
+    private Border AlertSoundCard()
+    {
+        var toggle = Toggle("main.notify.alert_sound", "main.notify.alert_sound_info", "settings.reminders.alertSound", out var check);
+        alertSoundSwitch = check; editors.Add(check);
+        BindToggle(check, (p, on) => p with { TaskAlertSound = on });
+        string title = ui.Text("main.notify.sound");
+        var picker = new Button { MaxWidth = 320, ContentTemplate = (DataTemplate)FindResource("SettingsChoiceText") };
+        Identify(picker, "settings.reminders.sound", title); editors.Add(picker); soundPicker = picker;
+        var menu = new ContextMenu { PlacementTarget = picker, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
+            MaxHeight = 300, Style = (Style)FindResource("SettingsConnectionMenu"), Language = Language };
+        menu.Resources.MergedDictionaries.Add(Resources);
+        picker.ContextMenu = menu;
+        soundNames = taskAlertSounds.Names;
+        foreach (string name in soundNames)
+        {
+            var item = new MenuItem { Header = name, IsCheckable = true, Style = (Style)FindResource("SettingsConnectionMenuItem") };
+            item.Click += async (_, _) =>
+            {
+                if (sourceClosed || picker != soundPicker || !picker.IsEnabled || !session.Current.TaskAlertSound) return;
+                if (await Change(p => p with { TaskAlertSoundName = name }) != PreferencesApplyResult.Applied) return;
+                if (session.Current.TaskAlertSound && (!demo || engine?.DemoAlertSound == true)) taskAlertSounds.Preview(name);
+            };
+            menu.Items.Add(item);
+        }
+        menu.Opened += (_, _) =>
+        {
+            string selected = TaskAlertSounds.Resolve(session.Current.TaskAlertSoundName, soundNames);
+            foreach (MenuItem item in menu.Items) item.IsChecked = Equals(item.Header, selected);
+        };
+        picker.Click += (_, _) => menu.IsOpen = true;
+        soundRow = InfoRow(title, picker);
+        return Card(toggle, soundRow);
     }
     /// The credits that count as low; empty follows a tenth of the month's credits.
     private Grid CreditsLowRow(string provider)
@@ -297,6 +337,11 @@ internal sealed partial class SettingsWindow
         var preferences = session.Current; var snapshot = engine?.LatestSnapshot;
         bool connected = engine != null && !engine.IsConnectionClosed && !providerConnectionClosed && snapshot != null;
         bool enabled = !busy && !session.RequiresRestart;
+        alertSoundSwitch!.IsChecked = preferences.TaskAlertSound;
+        soundRow!.Visibility = preferences.TaskAlertSound ? Visibility.Visible : Visibility.Collapsed;
+        soundPicker!.Content = TaskAlertSounds.Resolve(preferences.TaskAlertSoundName, soundNames);
+        soundPicker.IsEnabled = enabled && soundNames.Count > 0;
+        AutomationProperties.SetName(soundPicker, ui.Text("main.notify.sound") + " " + soundPicker.Content);
         bool Module(string provider) => snapshot?.Modules?.FirstOrDefault(value => value.Provider == provider)?.Enabled
             ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == provider) ?? preferences.ProviderModes[provider] != "disabled";
         var warnings = NativeCompactBar.Shared.Read(preferences, ui.Language, NativeCompactBar.Providers(preferences, snapshot)).Components.FirstOrDefault(value => value.Id == "warnings");

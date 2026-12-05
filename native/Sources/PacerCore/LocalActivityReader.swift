@@ -24,6 +24,7 @@ public actor LocalActivityReader {
     private var originSizes: [URL: UInt64] = [:]
     private var ignoredIDs: Set<String> = []
     private var hooks = CodexHookState()
+    private var observingSince: Date?
     /// How long a thread whose turn ended stays followed after its last hook row.
     static let recentWindow: TimeInterval = 30 * 60
     /// Request IDs for hook permission requests.
@@ -53,7 +54,10 @@ public actor LocalActivityReader {
               let size = (attributes[.size] as? NSNumber)?.uint64Value else { return nil }
         return (String((attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0), size)
     }
-    public func reset() { cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll(); hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil }
+    public func reset() {
+        cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll()
+        hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil; observingSince = nil
+    }
     /// The next time a running cursor needs a read even if its file stays quiet.
     public private(set) var nextRunningExpiry: Date?
     /// The timestamp of the newest hook row the reader has seen.
@@ -62,6 +66,8 @@ public actor LocalActivityReader {
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
                      subagentStates: [String: SessionActivity.SubagentEvidence] = [:]) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+        let baseline = observingSince ?? now
+        observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
             var value = cursor
             if let id = value.activity.threadID, let evidence = subagentStates[id], evidence.state == "completed",
@@ -292,7 +298,11 @@ public actor LocalActivityReader {
         let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
         return (activities,
                 watchURLs + watched.sorted { (cursors[$0]?.activity.lastObserved ?? .distantPast) > (cursors[$1]?.activity.lastObserved ?? .distantPast) }, ignoredIDs,
-                requests.filter { !ignoredIDs.contains($0.activity.id) })
+                requests.filter { !ignoredIDs.contains($0.activity.id) }.map { request in
+                    var value = request
+                    value.isBackfill = request.detectedAt < baseline
+                    return value
+                })
     }
 
     /// How long a turn the hook opened counts as running without any word in its log;

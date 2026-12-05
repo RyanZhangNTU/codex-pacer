@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f2de29ce42bfa56196197f71cc0447f990b4c590ff3f723cd7c8129c11a23f9e",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "0365100957a1bf8fadcbaf1b4564e77f2797783963874006e5a8c41304c6f45b",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -1121,6 +1121,8 @@
     "main.module_off_hint": "This module is off. Turn it on with the switch at the top right.",
     "main.needs_attention": "Needs attention",
     "main.notifications.retention_moved": "Keep Ended Tasks is now set in Expanded Panel \u203a Task List.",
+    "main.notify.alert_sound": "Alert sound",
+    "main.notify.alert_sound_info": "Plays when a task finishes or needs you.",
     "main.notify.always": "Always",
     "main.notify.bar": "Collapsed Bar",
     "main.notify.budget": "Budget at 80% or over",
@@ -1139,6 +1141,7 @@
     "main.notify.reset_expiry_note": "When Codex banked resets expire within the lead time",
     "main.notify.reset_lead": "Remind ahead of reset expiry",
     "main.notify.reset_lead_info": "Resets expiring within this many days show the collapsed bar warning and, as set in the row above, a notification.",
+    "main.notify.sound": "Sound",
     "main.notify.spike": "Spend spike",
     "main.notify.unavailable": "Not available",
     "main.overview.details": "Details",

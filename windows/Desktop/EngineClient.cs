@@ -54,11 +54,13 @@ internal sealed class EngineClient : IAsyncDisposable
     private readonly HashSet<string> harnessModules = new(StringComparer.Ordinal);
     internal EngineSnapshot? LatestSnapshot => Volatile.Read(ref latestSnapshot);
     internal bool IsInitialized => initialized;
+    internal bool DemoAlertSound { get; private set; }
     internal int? ProcessId => process?.Id;
     /// <summary>True when this engine was started with its low addresses reserved; see <see cref="EngineLaunch"/>.</summary>
     internal bool IsAddressGuarded => launched?.Guarded == true;
     internal bool IsConnectionClosed => disposing || connectionClosed;
     internal event Action<EngineSnapshot>? Snapshot;
+    internal event Action? TaskAlertSound;
     internal event Action<string>? Status;
     internal event Action<EngineHostRequest>? HostRequest;
     internal event Action<EngineHostRequest>? ClaudeHostRequest;
@@ -70,7 +72,7 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
@@ -91,6 +93,8 @@ internal sealed class EngineClient : IAsyncDisposable
         if (demo) start.ArgumentList.Add("--demo");
         if (demo && demoSubagents) start.ArgumentList.Add("--demo-subagents");
         if (demo && demoCodexWindows) start.ArgumentList.Add("--demo-codex-windows");
+        DemoAlertSound = demo && demoAlertSound;
+        if (DemoAlertSound) start.ArgumentList.Add("--demo-alert-sound");
         if (demo && demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
         if (demo && demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
         if (demo && demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
@@ -283,6 +287,10 @@ internal sealed class EngineClient : IAsyncDisposable
         if (root.GetProperty("protocolVersion").GetInt32() != Version) throw new InvalidDataException("Protocol version mismatch.");
         switch (root.GetProperty("type").GetString())
         {
+            case "taskAlertSound":
+                if (!ready.Task.IsCompletedSuccessfully) throw new InvalidDataException("Task alert sound before handshake.");
+                Publish(() => TaskAlertSound?.Invoke());
+                break;
             case "hostRequest":
             case "hostCancel":
                 string? operation = root.GetProperty("operation").GetString();
