@@ -14,6 +14,24 @@ struct WindowsTestRunner {
         let isolated = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         precondition(SetEnvironmentVariableW(Array("KIMI_CODE_HOME".utf16) + [0], Array(isolated.path.utf16) + [0]))
         WindowsResources.configure()
+        XCTestObservationCenter.shared.addTestObserver(StandardErrorEcho())
         XCTMain(__allDiscoveredTests())
     }
+}
+
+/// GitHub's Windows runner shows none of the test runner's standard output, so
+/// failures also go to standard error. In CI each suite's start does too, which
+/// names the suite of a test that ends the process.
+private final class StandardErrorEcho: XCTestObservation {
+    private let suites = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+
+    func testSuiteWillStart(_ testSuite: XCTestSuite) {
+        if suites { write("Suite \(testSuite.name) started") }
+    }
+
+    func testCase(_ testCase: XCTestCase, didFailWithDescription description: String, inFile filePath: String?, atLine lineNumber: Int) {
+        write("FAIL \(testCase.name) at \(filePath ?? "?") line \(lineNumber): \(description)")
+    }
+
+    private func write(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
 }
