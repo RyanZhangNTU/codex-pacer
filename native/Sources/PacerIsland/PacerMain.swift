@@ -307,7 +307,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")
         if guideDemo { demoArguments.append("--demo-antigravity") }
         model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity")
-                            || demoArguments.contains("--demo-kimi-code") || demoArguments.contains("--demo-zcode") || demoArguments.contains("--demo-grok-build"),
+                            || demoArguments.contains("--demo-kimi-code") || demoArguments.contains("--demo-zcode") || demoArguments.contains("--demo-grok-build")
+                            || demoArguments.contains("--demo-minimax-code"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)

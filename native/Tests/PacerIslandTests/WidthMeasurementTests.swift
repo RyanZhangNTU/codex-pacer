@@ -11,6 +11,49 @@ final class WidthMeasurementTests: XCTestCase {
         var value: CGFloat = 0
     }
 
+    func testHarnessProgressGuideHintsFitTheMinimumPanelInBothLanguages() {
+        let installed = Date(timeIntervalSince1970: 100)
+        let missed = MissedProgressConversation(id: "sample", firstInputAt: installed.addingTimeInterval(1))
+        for language in AppLanguage.allCases {
+            let settings = Text(L10n.text("progress_guide.hint.open", language: language)).font(.system(size: 12, weight: .semibold))
+            // ProgressGuideHint reserves a dot, four gaps, a spacer, Settings and the dismiss button.
+            let insets = 2 * (IslandMetrics.edgeInset + IslandMetrics.rowInset - 4 + 10)
+            let controls = 7 + 4 * 8 + 6 + NSHostingView(rootView: settings.fixedSize()).fittingSize.width + 18
+            let available = IslandWidth.expandedRange.lowerBound - insets - controls
+            for module in HarnessRegistry.localHarnesses where module.descriptor.progressConnector {
+                let provider = module.descriptor.id
+                func check(_ setup: LocalHarnessProgressStatus, _ connection: LocalHarnessProgressConnection? = nil,
+                           on: Bool = true, approval: Bool = false, missedTask: MissedProgressConversation? = nil,
+                           app: HarnessProgressGuide.AppPresence? = nil, view: HarnessProgressGuide.AppView? = nil,
+                           opened: Bool = false) {
+                    guard let guide = HarnessProgressGuide(setup: setup, connection: connection, reported: false, ringOn: on,
+                        name: provider.displayName, provider: provider, addedAt: installed, app: app, view: view, openedConnectors: opened,
+                        pluginPlatform: module.installsProgressPlugin ? .macOS : nil, requestsApproval: approval,
+                        missedConversation: missedTask, language: language), guide.attention, let summary = guide.summary else { return }
+                    let text = IslandModel.progressAttentionTitle(summary, provider: provider)
+                    let width = NSHostingView(rootView: Text(text).font(.system(size: 12)).fixedSize()).fittingSize.width
+                    XCTAssertLessThanOrEqual(width, available, "\(language) \(guide.stage): \(text)")
+                }
+                for setup in [LocalHarnessProgressStatus.missingHome, .conflict, .failed, .removalPending] {
+                    check(setup)
+                    check(setup, on: false)
+                }
+                check(.configured)
+                check(.configured, approval: true)
+                check(.configured, missedTask: missed)
+                for connection in [LocalHarnessProgressConnection.disabled, .toolDisabled, .missing] { check(.configured, connection) }
+                for trust in [LocalHarnessProgressConnection.needsTrust, .retrust] {
+                    check(.configured, trust)
+                    check(.configured, trust, app: .notRunning)
+                    check(.configured, trust, app: .running(since: .distantPast))
+                    check(.configured, trust, opened: true)
+                    check(.configured, trust, view: .connectors)
+                    check(.configured, trust, view: .customConnectors)
+                }
+            }
+        }
+    }
+
     func testThreeProviderTaskToolbarMeasuresItsWholeEnglishAndChineseWidth() async throws {
         _ = NSApplication.shared
         let domain = testDefaultsName("TaskToolbarWidthTests")

@@ -342,6 +342,38 @@ public enum DemoScenario {
                      capturedAt: now, accountScope: nil, resetCredits: nil)
     }
 
+    package static func miniMaxTask(stage: DemoTaskStage, at now: Date) -> HarnessActivity {
+        let session = "demo-minimax-code", start = now.addingTimeInterval(-48)
+        var task = SessionActivity.observedSession(provider: .miniMax, session: session, stage: .thinking, at: start)
+        let state: SessionActivity.ObservedTurnState = switch stage {
+        case .thinking, .compacting: .working(.thinking)
+        case .tool: .waiting(.approval)
+        case .responding: .working(.responding)
+        case .completed: .finished
+        }
+        task.applyObservedTurn(state, id: "0", started: start, at: now, live: true)
+        task.applyObservedTitle(L10n.text("demo.review_notes"), project: nil)
+        if stage == .responding || stage == .completed {
+            task.reportProgress(stage == .completed ? 100 : 65, at: now, turnID: "0")
+            let measured = ResponsePerformance(responseID: "demo-response", turnID: "0", outputTokens: 180,
+                                               startedAt: now.addingTimeInterval(-6), completedAt: now, source: .requestUsage)
+            SessionPerformanceUpdate(id: task.id, turnID: "0", response: measured, firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &task)
+        }
+        var request = PendingAttentionRequest(id: "demo-minimax-code-approval", threadID: session, sourceHostID: nil, sourceName: nil,
+                                              kind: .approval, detectedAt: now, provider: .miniMax)
+        request.requestsProgressApproval = true
+        return .init(activities: [task], requests: stage == .tool ? [request] : [], status: .ready)
+    }
+
+    package static func miniMaxQuota(at now: Date) -> QuotaSnapshot {
+        let windows = [
+            QuotaWindow(id: "minimax-code/fiveHour", usedPercent: 28, durationMinutes: 300, resetsAt: now.addingTimeInterval(7200)),
+            QuotaWindow(id: "minimax-code/weekly", usedPercent: 32, durationMinutes: 10080, resetsAt: now.addingTimeInterval(3 * 86400)),
+        ]
+        return .init(buckets: [.init(id: "minimax-code", name: nil, plan: nil, windows: windows, credits: nil)],
+                     capturedAt: now, accountScope: nil, resetCredits: nil)
+    }
+
     static let demoWorkBuddySession = "00000000-0000-4000-8000-000000000006"
 
     /// A WorkBuddy task with its model, rate, credits and reported progress,

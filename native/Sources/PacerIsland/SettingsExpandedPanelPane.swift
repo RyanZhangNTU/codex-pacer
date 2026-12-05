@@ -106,7 +106,7 @@ struct SettingsExpandedPanelPane: View {
             L10n.text("main.panel.spend_tasks") + " · " + L10n.text("main.panel.spend_count", options.spendTasks)
         case .deepseekWeek:
             L10n.text("main.panel.week_line") + " · " + L10n.text(options.weekLine ? "main.panel.show" : "main.panel.hide")
-        case .kimiCode, .zcode: block.detail
+        case .kimiCode, .zcode, .miniMax: block.detail
         case .workbuddy, .workbuddyAI:
             L10n.text("credits.option.center") + " · " + L10n.text("credits.figure." + center(block).rawValue)
         default: periodsLabel(options.periods(for: block.provider ?? .codex))
@@ -413,6 +413,8 @@ struct SettingsExpandedPanelPane: View {
             Button(L10n.text("kimi-code.help.settings")) { openModule(.kimiCode) }.buttonStyle(.link)
         case .block(.zcode):
             Button(L10n.text("zcode.help.settings")) { openModule(.zcode) }.buttonStyle(.link)
+        case .block(.miniMax):
+            Button(L10n.text("minimax-code.help.settings")) { openModule(.miniMax) }.buttonStyle(.link)
         case .block(.workbuddy), .block(.workbuddyAI):
             if case .block(let block) = item, let provider = block.provider {
                 segments(L10n.text("credits.option.center"), stacked: true, selection: creditCenter(provider),

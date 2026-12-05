@@ -85,63 +85,8 @@ package struct MacAntigravityLocalHost: AntigravityLocalHost {
         return config
     }
 
-    static func read(_ post: URLRequest, configuration: URLSessionConfiguration, maximumBytes: Int) async throws -> (Int, Data) {
-        let (responses, completion) = AsyncThrowingStream<(Int, Data), Error>.makeStream()
-        let delegate = LocalOnlyDelegate(maximumBytes: maximumBytes, completion: completion)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let task = session.dataTask(with: post)
-        try Task.checkCancellation()
-        task.resume()
-        var iterator = responses.makeAsyncIterator()
-        guard let response = try await iterator.next() else { throw CancellationError() }
-        return response
-    }
-
-    // One request per session. Its serial delegate queue owns the buffer and
-    // delivers just one bounded result to the waiting task.
-    private final class LocalOnlyDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-        let maximumBytes: Int
-        let completion: AsyncThrowingStream<(Int, Data), Error>.Continuation
-        private var data = Data()
-        private var result: Result<(Int, Data), Error>?
-        init(maximumBytes: Int, completion: AsyncThrowingStream<(Int, Data), Error>.Continuation) {
-            self.maximumBytes = maximumBytes
-            self.completion = completion
-        }
-
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
-                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-            if let http = response as? HTTPURLResponse {
-                if http.statusCode != 200 {
-                    result = .success((http.statusCode, Data()))
-                } else if http.expectedContentLength > maximumBytes ||
-                    (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() != "identity" {
-                    result = .failure(AntigravityLocalClient.Failure.oversized)
-                }
-            } else { result = .failure(URLError(.badServerResponse)) }
-            completionHandler(result == nil ? .allow : .cancel)
-        }
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
-            guard result == nil else { return }
-            guard chunk.count <= maximumBytes - data.count else {
-                result = .failure(AntigravityLocalClient.Failure.oversized)
-                dataTask.cancel()
-                return
-            }
-            data.append(chunk)
-        }
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-            switch result ?? error.map({ .failure($0) }) ?? .success((200, data)) {
-            case .success(let response): completion.yield(response); completion.finish()
-            case .failure(let error): completion.finish(throwing: error)
-            }
-        }
-        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
-        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
-                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-            completionHandler(.cancelAuthenticationChallenge, nil)
-        }
+    static func read(_ request: URLRequest, configuration: URLSessionConfiguration, maximumBytes: Int) async throws -> (Int, Data) {
+        do { return try await MacBoundedHTTP.read(request, configuration: configuration, maximumBytes: maximumBytes) }
+        catch let error as URLError where error.code == .dataLengthExceedsMaximum { throw AntigravityLocalClient.Failure.oversized }
     }
 }

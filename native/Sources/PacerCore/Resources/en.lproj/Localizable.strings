@@ -1544,7 +1544,7 @@
 "progress_guide.summary.retrust" = "Progress ring: trust again";
 "progress_guide.summary.turned_off" = "Progress ring is off in %@";
 "progress_guide.summary.open_app" = "Progress ring: open %@ once";
-"progress_guide.summary.failed" = "Progress ring couldn’t be added";
+"progress_guide.summary.failed" = "Check progress settings.";
 "progress_guide.onboarding.one" = "%@ needs a few steps before its ring shows.";
 "progress_guide.onboarding.many" = "%@ each need a few steps before their rings show.";
 "progress_guide.onboarding.separator" = " and ";
@@ -1838,10 +1838,10 @@
 "progress_guide.plugin.reason" = "Antigravity asks before it uses an outside tool.";
 "progress_guide.plugin.scopes" = "Only option 3 lasts: option 1 asks again next time, and option 2 asks again in a new conversation.";
 "progress_guide.plugin.report" = "The ring now shows how much of each task is done.";
-"progress_guide.plugin.off" = "Turn on the codex-pacer plugin in Antigravity.";
+"progress_guide.plugin.off" = "Enable Antigravity’s codex-pacer plugin.";
 "progress_guide.plugin.setup" = "Set up the ring";
 "progress_guide.plugin.removing" = "Waiting to remove";
-"progress_guide.plugin.quit" = "Quit Antigravity to finish removing the progress tool.";
+"progress_guide.plugin.quit" = "Quit Antigravity to remove Pacer’s tool.";
 "progress_guide.plugin.needs_attention" = "Needs attention";
 "progress_guide.plugin.conflict" = "Move the files you want to keep out of the codex-pacer plugin folder before trying again.";
 "progress_guide.plugin.failed" = "Check that you can save files in the Antigravity plugins folder and try again.";
@@ -1850,6 +1850,7 @@
 "harness.weekly_remaining" = "%ld%% of weekly quota left";
 "progress_guide.plugin.allow_hint" = "Allow Pacer’s progress tool in Antigravity.";
 "progress_guide.plugin.conversation_hint" = "Start a new conversation in Antigravity.";
+"progress_guide.plugin.retry_hint" = "Retry the prompt in a new Antigravity chat.";
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
@@ -1888,14 +1889,14 @@
 "panel.block.kimi-code" = "Kimi Code quota";
 "panel.block_detail.kimi-code" = "See the quota left in each period.";
 "kimi-code.progress_ring_help" = "Allow Pacer’s progress tool when Kimi Code asks during a task.";
-"kimi-code.progress.start" = "Start a new Kimi Code task. When it asks to use Pacer’s progress tool, allow the call.";
-"kimi-code.progress.allow" = "Open the waiting task in Kimi Code and allow Pacer’s progress tool.";
+"kimi-code.progress.start" = "Start a new Kimi Code task.";
+"kimi-code.progress.allow" = "Allow Pacer’s progress tool in Kimi Code.";
 "kimi-code.progress.pending" = "Awaiting first report";
 "kimi-code.quota.monthTotal" = "Monthly total";
 "kimi-code.quota.monthCode" = "Monthly coding quota";
 "kimi-code.quota.unavailable" = "Couldn’t read usage from Kimi Code.";
+"kimi-code.quota.desktop_required" = "To see your quota, keep the Kimi Code desktop app open and signed in.";
 "kimi-code.help.settings" = "Open Kimi Code settings";
-"kimi-code.help" = "Turn on Kimi Code in the Module Library to follow desktop and CLI tasks. Select a task to open its conversation. For account quota, keep the signed-in Kimi Code desktop app open.";
 "kimi-code.quota.extra" = "Extra usage balance";
 "kimi-code.quota.monthlySpend" = "Extra usage this month";
 
@@ -1905,13 +1906,12 @@
 "panel.block.zcode" = "ZCode quota";
 "panel.block_detail.zcode" = "See the quota left in each period.";
 "zcode.progress_ring_help" = "Allow Pacer’s progress tool when ZCode asks during a task.";
-"zcode.progress.start" = "Allow Pacer’s progress tool if ZCode asks in your next task.";
-"zcode.progress.allow" = "Open the waiting task in ZCode and allow Pacer’s progress tool.";
+"zcode.progress.start" = "Start a new ZCode task.";
+"zcode.progress.allow" = "Allow Pacer’s progress tool in ZCode.";
 "zcode.progress.pending" = "Awaiting first report";
 "zcode.quota.monthlyTools" = "Monthly tools";
 "zcode.quota.unavailable" = "Couldn’t read usage from ZCode.";
 "zcode.help.settings" = "Open ZCode settings";
-"zcode.help" = "Select a ZCode task to open its workspace.";
 "zcode.open_workspace" = "Open Workspace";
 
 "module.grok-build.summary" = "Follow local tasks and subagents in the Agents window.";
@@ -1920,8 +1920,17 @@
 "panel.block.grok-build" = "Grok Build tasks";
 "panel.block_detail.grok-build" = "Local agent activity";
 "grok-build.progress_ring_help" = "Allow Pacer’s progress tool if Grok Build asks during a task.";
-"grok-build.progress.start" = "Start a task in Grok Build and allow Pacer’s progress tool if asked.";
+"grok-build.progress.start" = "Start a new Grok Build task.";
 "grok-build.progress.allow" = "Allow Pacer’s progress tool in Grok Build.";
 "grok-build.progress.pending" = "Awaiting first report";
-"grok-build.help.settings" = "Open Grok Build settings";
-"grok-build.help" = "Start a local task in the Grok Build Agents window. Select its row in Pacer to open the project folder in Grok Build. Turn on the progress ring in module settings to see the agent’s estimate.";
+"module.minimax-code.summary" = "Follow MiniMax Code tasks, approvals and quota.";
+"welcome.module.minimax-code_missing" = "MiniMax Code not found";
+"main.search.minimax-code" = "MiniMax mcode MiniMax Code CLI desktop tasks approvals progress quota";
+"panel.block.minimax-code" = "MiniMax Code quota";
+"panel.block_detail.minimax-code" = "See the quota left in each period.";
+"minimax-code.progress_ring_help" = "Allow Pacer’s progress tool when MiniMax Code asks during a task.";
+"minimax-code.progress.start" = "Start a MiniMax Code task.";
+"minimax-code.progress.allow" = "Allow progress in MiniMax Code.";
+"minimax-code.progress.pending" = "Awaiting first report";
+"minimax-code.quota.unavailable" = "Couldn’t read usage from MiniMax Code.";
+"minimax-code.help.settings" = "Open MiniMax Code settings";

@@ -26,12 +26,14 @@ extension XCTestCase {
             homes[definition.descriptor.id.rawValue] = definition.defaultHome(userHome: root).path
         }
         defaults.set(homes, forKey: IslandModel.harnessHomesKey)
-        return IslandModel(demo: demo, initiallyExpanded: initiallyExpanded, demoClock: demoClock, demoArguments: demoArguments,
+        let model = IslandModel(demo: demo, initiallyExpanded: initiallyExpanded, demoClock: demoClock, demoArguments: demoArguments,
             defaults: defaults, installation: installation ?? IslandModel.demoInstallation(demoArguments),
             historyDirectory: historyDirectory ?? root.appendingPathComponent("history"),
             antigravityAppSettings: antigravityAppSettings ?? .init(directory: root.appendingPathComponent("Antigravity")),
             claudeQuotaReads: claudeQuotaReads, completionDismissalStore: completionDismissalStore,
             claudeMonitor: claudeMonitor, claudeRemoteSetup: claudeRemoteSetup, deepseekMonitor: deepseekMonitor,
             durableMonitor: durableMonitor, codexHooks: codexHooks)
+        model.desktopApplicationResolver = { _ in nil }
+        return model
     }
 }

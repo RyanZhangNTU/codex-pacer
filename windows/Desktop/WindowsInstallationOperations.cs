@@ -11,7 +11,7 @@ using Microsoft.Win32;
 namespace CodexPacer.Windows;
 
 [Flags]
-internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16, KimiConfiguration = 32, ZCodeConfiguration = 64, GrokBuildConfiguration = 128 }
+internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16, KimiConfiguration = 32, ZCodeConfiguration = 64, GrokBuildConfiguration = 128, MiniMaxConfiguration = 256 }
 internal enum InstallShortcut { StartMenu, Desktop }
 
 internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity identity,
@@ -25,6 +25,12 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
     private string? Text(string name) => store.Read(identity.RegistryKey, name) is { Kind: RegistryValueKind.String, Value: string text } ? text : null;
     private bool OwnMarker => store.Read(identity.RegistryKey, "SchemaVersion") is { Kind: RegistryValueKind.DWord, Value: 1 };
     private static bool SamePath(string? a, string? b) => a != null && b != null && string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);
+
+    private const UninstallFailure HarnessFailures = UninstallFailure.LocalHarnessConfiguration | UninstallFailure.KimiConfiguration |
+        UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration | UninstallFailure.MiniMaxConfiguration;
+
+    internal static UninstallFailure DecodeHarnessCleanup(int flags) =>
+        (flags & ~(int)HarnessFailures) == 0 ? (UninstallFailure)flags : HarnessFailures;
 
     internal async Task PrepareAsync(string payloadIndex, CancellationToken cancellation)
     {
@@ -280,7 +286,8 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
                 var (preferences, unavailable) = new PreferencesStore(Path.Combine(identity.DataRoot, "preferences-v1.json"), recoverDamagedFiles: false).Load();
                 if (unavailable) throw new InvalidDataException("Repair the unreadable preferences before uninstalling.");
                 foreach (var (provider, flag) in new[] { ("kimi-code", UninstallFailure.KimiConfiguration),
-                    ("zcode", UninstallFailure.ZCodeConfiguration), ("grok-build", UninstallFailure.GrokBuildConfiguration) })
+                    ("zcode", UninstallFailure.ZCodeConfiguration), ("grok-build", UninstallFailure.GrokBuildConfiguration),
+                    ("minimax-code", UninstallFailure.MiniMaxConfiguration) })
                 {
                     string folder = "";
                     if (preferences.HarnessHomes.TryGetValue(provider, out var home) && !string.IsNullOrWhiteSpace(home))
@@ -291,17 +298,16 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
                     harnessCleanup = [.. harnessCleanup, folder];
                 }
             }
-            catch { failures |= UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration; }
+            catch { failures |= UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration | UninstallFailure.MiniMaxConfiguration; }
         }
         async Task<UninstallFailure> RunHarnessCleanup()
         {
-            const UninstallFailure harnessFailures = UninstallFailure.LocalHarnessConfiguration | UninstallFailure.KimiConfiguration | UninstallFailure.ZCodeConfiguration | UninstallFailure.GrokBuildConfiguration;
             try
             {
                 int flags = await RunForExitCodeAsync(hooks, harnessCleanup, TimeSpan.FromSeconds(10), cancellation);
-                return (flags & ~(int)harnessFailures) == 0 ? (UninstallFailure)flags : harnessFailures;
+                return DecodeHarnessCleanup(flags);
             }
-            catch { return harnessFailures; }
+            catch { return HarnessFailures; }
         }
         failures |= await RunHarnessCleanup();
         if (failures != UninstallFailure.None && !continueAfterFailure) return failures;

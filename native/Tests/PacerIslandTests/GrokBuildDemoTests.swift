@@ -20,7 +20,6 @@ import PacerCore
         model.setDemoStage(.completed)
         XCTAssertEqual(model.activities.first { $0.threadID == "demo-grok-build" }?.phase, .completed)
         XCTAssertNil(model.providerQuota(.grokBuild))
-        XCTAssertEqual(HelpTab.grokBuild.title, "Grok Build")
         var modules = ProviderModules.load(from: model.defaults)
         modules.setMode(.disabled, for: .grokBuild); modules.save(to: model.defaults)
         model.applySettings(sourceChanged: false)

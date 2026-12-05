@@ -79,7 +79,8 @@ public enum PacerEngine {
         let demoKimi = CommandLine.arguments.contains("--demo-kimi-code")
         let demoZCode = CommandLine.arguments.contains("--demo-zcode")
         let demoGrokBuild = CommandLine.arguments.contains("--demo-grok-build")
-        let demo = demoGrokBuild || demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
+        let demoMiniMax = CommandLine.arguments.contains("--demo-minimax-code")
+        let demo = demoMiniMax || demoGrokBuild || demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
         let demoAlert = CommandLine.arguments.firstIndex(of: "--demo-alert").flatMap { index in
             CommandLine.arguments.dropFirst(index + 1).first.flatMap(EngineDemoAlert.init(rawValue:))
         }
@@ -128,6 +129,7 @@ public enum PacerEngine {
             kimiQuota: demo || readOnly ? nil : WindowsKimiQuota.liveRead,
             zcodeDatabasePath: WindowsZCode.databaseOverride(ProcessInfo.processInfo.environment),
             zcodeQuota: demo || readOnly ? nil : WindowsZCodeQuota.liveRead,
+            miniMaxQuota: demo || readOnly ? nil : WindowsMiniMaxQuota.liveRead,
             localQuotaDirectory: demo || readOnly ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("CodexPacerIsland/CurrentCycle", isDirectory: true),
             quotaServices: demo ? nil : readOnly ? (quotaDiagnostics ? .readOnlyDiagnostics : nil) : .live, desktopServices: demo ? nil : .platformLive,
@@ -143,7 +145,7 @@ public enum PacerEngine {
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings, harnessAppInstalled: { $0.applicationInstalled() },
             demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
-            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, demoKimi: demoKimi, demoZCode: demoZCode, demoGrokBuild: demoGrokBuild)
+            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, demoKimi: demoKimi, demoZCode: demoZCode, demoGrokBuild: demoGrokBuild, demoMiniMax: demoMiniMax)
         await serve(runtime, input: EngineInput())
         WindowsOwnedProcesses.terminateForEngineExit()
     }
@@ -398,6 +400,7 @@ actor EngineRuntime {
         HarnessRegistry.legacyIDs + (clientSupportsHarnessModules ? localHarnesses.definitions.map(\.descriptor.id) : [])
     }
     private let zcodeDatabasePath: String?
+    private let miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)?
     private let zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)?
     private let kimiQuota: (@Sendable (URL) async throws -> Data)?
     private let antigravityHost: (any AntigravityLocalHost)?
@@ -416,7 +419,7 @@ actor EngineRuntime {
     private let localHarnessDefinitions: [LocalHarnessDefinition]
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .windows,
         io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost, kimiQuota: kimiQuota,
-                  zcodeDatabasePath: zcodeDatabasePath, zcodeQuota: zcodeQuota, now: now), registered: localHarnessDefinitions)
+                  zcodeDatabasePath: zcodeDatabasePath, zcodeQuota: zcodeQuota, miniMaxQuota: miniMaxQuota, now: now), registered: localHarnessDefinitions)
     private typealias ActivityAdapters = HarnessActivityAdapters<@Sendable () async -> Void>
     private lazy var activityAdapters: ActivityAdapters = makeActivityAdapters()
 
@@ -627,6 +630,7 @@ actor EngineRuntime {
          antigravityHost: (any AntigravityLocalHost)? = nil,
          kimiQuota: (@Sendable (URL) async throws -> Data)? = nil,
          zcodeDatabasePath: String? = nil, zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil,
+         miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)? = nil,
          localQuotaDirectory: URL? = nil,
          quotaServices: CodexQuotaServices? = nil,
          desktopServices: CodexDesktopServices? = nil,
@@ -660,11 +664,12 @@ actor EngineRuntime {
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
          harnessAppInstalled: @escaping @Sendable (WindowsHarnessApplication) -> Bool? = { _ in nil },
-         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false, demoKimi: Bool = false, demoZCode: Bool = false, demoGrokBuild: Bool = false) {
-        let samples: [(AgentProvider, Bool)] = [(.kimiCode, demoKimi), (.zcode, demoZCode), (.grokBuild, demoGrokBuild)]
+         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false, demoKimi: Bool = false, demoZCode: Bool = false, demoGrokBuild: Bool = false, demoMiniMax: Bool = false) {
+        let samples: [(AgentProvider, Bool)] = [(.kimiCode, demoKimi), (.zcode, demoZCode), (.grokBuild, demoGrokBuild), (.miniMax, demoMiniMax)]
         demoApplications = demo ? Set(samples.compactMap { $0.1 ? $0.0 : nil }) : []
         self.zcodeQuota = zcodeQuota; self.zcodeDatabasePath = zcodeDatabasePath
         self.kimiQuota = kimiQuota
+        self.miniMaxQuota = miniMaxQuota
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
@@ -1852,7 +1857,8 @@ actor EngineRuntime {
         if provider == .antigravity, let definition {
             module.launch = .init(scheme: "antigravity", publisher: "Google", executables: definition.windowsExecutables, connectorsPath: nil)
         } else if let app = WindowsHarnessApplication.forProvider(provider), let definition {
-            module.launch = .init(scheme: app.scheme, publisher: app.publisher, executables: definition.windowsExecutables, connectorsPath: nil)
+            module.launch = .init(scheme: app.scheme, publisher: app.publisher, executables: definition.windowsExecutables,
+                                  connectorsPath: nil, additionalPublishers: app.additionalPublishers.isEmpty ? nil : app.additionalPublishers)
         } else if let definition, let scheme = definition.conversationScheme, let publisher = definition.macSigningOrganization {
             module.launch = .init(scheme: scheme, publisher: publisher, executables: definition.windowsExecutables,
                                   connectorsPath: definition.connectorsPath)

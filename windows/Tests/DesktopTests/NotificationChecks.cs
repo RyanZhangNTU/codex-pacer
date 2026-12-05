@@ -137,13 +137,14 @@ internal static class NotificationChecks
                 "An authenticated Kimi notification can open the app after the session leaves the island");
         Check(kimiLaunches == 2 && !await kimiActivation.HandleAsync("openKimiCode"), "Opening Kimi requires a notification reference");
 
-        foreach (string action in new[] { "openZCode", "openGrokBuild" })
+        foreach (string action in new[] { "openZCode", "openGrokBuild", "openMiniMax" })
         {
             int launches = 0;
             var activation = new NotificationActions(Task.CompletedTask, () => false, () => { }, () => Task.CompletedTask, _ => false,
                 resolve: (_, _) => Task.FromResult(new EngineNotificationActivation(action, null)),
                 openZCode: () => Task.FromResult(action == "openZCode" && ++launches > 0),
-                openGrokBuild: () => Task.FromResult(action == "openGrokBuild" && ++launches > 0));
+                openGrokBuild: () => Task.FromResult(action == "openGrokBuild" && ++launches > 0),
+                openMiniMax: () => Task.FromResult(action == "openMiniMax" && ++launches > 0));
             foreach (string kind in new[] { "openTask", action })
                 Check(await activation.HandleReferenceAsync(NotificationPayload.Argument(kind, new string('f', 32))),
                     action + " opens the app after the task has left the island");

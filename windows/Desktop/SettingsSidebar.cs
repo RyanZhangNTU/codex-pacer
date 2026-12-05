@@ -217,7 +217,7 @@ internal sealed partial class SettingsWindow
                 "main.panel.periods", "main.panel.pace_tick", "main.panel.codex_resets", "main.panel.style",
                 "main.panel.arrange", "main.panel.details", "panel.block.antigravity", "panel.block.claude",
                 "panel.block.codex", "panel.block.deepseek", "panel.block.deepseekSpend", "panel.block.deepseekWeek",
-                "panel.block.kimi-code", "panel.block.zcode", "panel.block.tasks", "panel.block.workbuddy", "panel.block.workbuddy-ai", "panel.chip.cost",
+                "panel.block.kimi-code", "panel.block.zcode", "panel.block.minimax-code", "panel.block.tasks", "panel.block.workbuddy", "panel.block.workbuddy-ai", "panel.chip.cost",
                 "panel.chip.model", "panel.chip.rate", "panel.chip.source", "panel.chip.subagents", "panel.chip.turnTime",
                 "panel.field.cost", "panel.field.model", "panel.field.rate", "panel.field.source",
                 "panel.field.subagents", "panel.field.turnTime", "panel.group.deepseek", "panel.group.quota",

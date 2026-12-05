@@ -1544,7 +1544,7 @@
 "progress_guide.summary.retrust" = "进度圆环需要再信任一次";
 "progress_guide.summary.turned_off" = "进度圆环已在 %@ 里关闭";
 "progress_guide.summary.open_app" = "进度圆环：先打开一次 %@";
-"progress_guide.summary.failed" = "进度圆环没能添加";
+"progress_guide.summary.failed" = "检查进度圆环设置。";
 "progress_guide.onboarding.one" = "%@ 还要完成几步，圆环才会出现。";
 "progress_guide.onboarding.many" = "%@ 还要各自完成几步，圆环才会出现。";
 "progress_guide.onboarding.separator" = " 和 ";
@@ -1850,6 +1850,7 @@
 "harness.weekly_remaining" = "本周额度剩余 %ld%%";
 "progress_guide.plugin.allow_hint" = "在 Antigravity 中允许 Pacer 的进度工具。";
 "progress_guide.plugin.conversation_hint" = "在 Antigravity 中新建对话。";
+"progress_guide.plugin.retry_hint" = "在 Antigravity 新对话中重发提示词。";
 "antigravity.quota.low" = "%@ 的短期额度快用完了。";
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
@@ -1888,14 +1889,14 @@
 "panel.block.kimi-code" = "Kimi Code 额度";
 "panel.block_detail.kimi-code" = "查看各周期的剩余额度。";
 "kimi-code.progress_ring_help" = "任务中出现提示时，允许 Kimi Code 使用 Pacer 的进度工具。";
-"kimi-code.progress.start" = "新建一个 Kimi Code 任务。看到使用 Pacer 进度工具的提示时，允许此次调用。";
-"kimi-code.progress.allow" = "打开 Kimi Code 中等待审批的任务，允许使用 Pacer 的进度工具。";
+"kimi-code.progress.start" = "新建 Kimi Code 任务。";
+"kimi-code.progress.allow" = "允许 Kimi Code 使用 Pacer 进度工具。";
 "kimi-code.progress.pending" = "等待首次上报";
 "kimi-code.quota.monthTotal" = "月度总额度";
 "kimi-code.quota.monthCode" = "月度编程额度";
 "kimi-code.quota.unavailable" = "未能从 Kimi Code 读取用量。";
+"kimi-code.quota.desktop_required" = "要查看额度，请登录 Kimi Code 桌面应用并保持运行。";
 "kimi-code.help.settings" = "打开 Kimi Code 设置";
-"kimi-code.help" = "在模块库中开启 Kimi Code，即可查看桌面端和命令行任务。点选任务可打开对应会话。要查看账户额度，请保持已登录的 Kimi Code 桌面应用运行。";
 "kimi-code.quota.extra" = "额外用量余额";
 "kimi-code.quota.monthlySpend" = "本月额外用量";
 
@@ -1905,13 +1906,12 @@
 "panel.block.zcode" = "ZCode 额度";
 "panel.block_detail.zcode" = "查看各周期的剩余额度。";
 "zcode.progress_ring_help" = "任务中出现提示时，允许 ZCode 使用 Pacer 的进度工具。";
-"zcode.progress.start" = "如果 ZCode 在下个任务中询问，请允许使用 Pacer 进度工具。";
-"zcode.progress.allow" = "打开 ZCode 中等待审批的任务，允许使用 Pacer 的进度工具。";
+"zcode.progress.start" = "新建 ZCode 任务。";
+"zcode.progress.allow" = "允许 ZCode 使用 Pacer 进度工具。";
 "zcode.progress.pending" = "等待首次上报";
 "zcode.quota.monthlyTools" = "每月工具额度";
 "zcode.quota.unavailable" = "未能从 ZCode 读取用量。";
 "zcode.help.settings" = "打开 ZCode 设置";
-"zcode.help" = "点选 ZCode 任务即可打开其工作区。";
 "zcode.open_workspace" = "打开工作区";
 
 "module.grok-build.summary" = "查看智能体窗口中的本地任务和子智能体。";
@@ -1920,8 +1920,17 @@
 "panel.block.grok-build" = "Grok Build 任务";
 "panel.block_detail.grok-build" = "本地智能体活动";
 "grok-build.progress_ring_help" = "如果 Grok Build 在任务中询问，请允许使用 Pacer 的进度工具。";
-"grok-build.progress.start" = "在 Grok Build 中开始任务，出现提示时允许使用 Pacer 的进度工具。";
+"grok-build.progress.start" = "新建 Grok Build 任务。";
 "grok-build.progress.allow" = "请在 Grok Build 中允许使用 Pacer 的进度工具。";
-"grok-build.progress.pending" = "等待首次进度报告";
-"grok-build.help.settings" = "打开 Grok Build 模块设置";
-"grok-build.help" = "在 Grok Build 的智能体窗口开始本地任务。点按 Pacer 中的任务行即可在 Grok Build 中打开项目文件夹。在模块设置中开启进度环即可查看智能体报告的进度。";
+"grok-build.progress.pending" = "等待首次上报";
+"module.minimax-code.summary" = "查看 MiniMax Code 的任务、审批和额度。";
+"welcome.module.minimax-code_missing" = "未找到 MiniMax Code";
+"main.search.minimax-code" = "mcode MiniMax Code 命令行 桌面 任务 审批 进度 额度";
+"panel.block.minimax-code" = "MiniMax Code 额度";
+"panel.block_detail.minimax-code" = "查看各周期的剩余额度。";
+"minimax-code.progress_ring_help" = "任务中出现提示时，允许 MiniMax Code 使用 Pacer 的进度工具。";
+"minimax-code.progress.start" = "在 MiniMax Code 中开始一个任务。";
+"minimax-code.progress.allow" = "在 MiniMax Code 中允许上报进度。";
+"minimax-code.progress.pending" = "等待首次上报";
+"minimax-code.quota.unavailable" = "未能从 MiniMax Code 读取用量。";
+"minimax-code.help.settings" = "打开 MiniMax Code 设置";

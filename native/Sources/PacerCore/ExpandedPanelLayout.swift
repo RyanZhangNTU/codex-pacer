@@ -11,6 +11,7 @@ public struct ExpandedPanelLayout: Equatable, Codable, Sendable {
         case antigravity
         case kimiCode = "kimi-code"
         case zcode = "zcode"
+        case miniMax = "minimax-code"
         public var id: String { rawValue }
         public var label: String { L10n.text("panel.block." + rawValue) }
         public var detail: String { L10n.text("panel.block_detail." + rawValue) }

@@ -50,11 +50,11 @@ extension QuotaDashboardPresentation {
             remainingPercent = window.remainingPercent
             remainingTimePercent = allowPace ? window.remainingTimePercent(at: now) : nil
             pacePercent = allowPace ? window.pacePercent(at: now) : nil
-            valueText = remainingPercent.map { String(Int($0.rounded())) } ?? "—"
+            valueText = window.unlimited == true ? L10n.text("common.unlimited") : remainingPercent.map { String(Int($0.rounded())) } ?? "—"
             countdown = window.remainingSeconds(at: now).map(Self.countdown) ?? L10n.text("quota.reset_unknown")
             resetDate = window.resetsAt.map { L10n.text("quota.reset_date", L10n.date($0)) } ?? L10n.text("quota.reset_unknown")
             paceText = pacePercent.map { L10n.text("quota.pace_value", Int($0.rounded())) } ?? L10n.text("quota.pace_unknown")
-            accessibilityLabel = [label, remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) } ?? "—", countdown, paceText].joined(separator: ", ")
+            accessibilityLabel = [label, remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) } ?? valueText, countdown, paceText].joined(separator: ", ")
         }
         private static func countdown(_ seconds: TimeInterval) -> String {
             if seconds <= 0 { return L10n.text("quota.waiting_update") }

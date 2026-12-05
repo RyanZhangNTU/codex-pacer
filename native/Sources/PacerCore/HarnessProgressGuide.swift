@@ -105,7 +105,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             return
         }
         func text(_ key: String, _ arguments: CVarArg...) -> String { L10n.text("progress_guide." + key, arguments: arguments, language: language) }
-        let taskPermissionProvider = provider.flatMap { $0 == .kimiCode || $0 == .zcode || $0 == .grokBuild ? $0 : nil }
+        let taskPermissionProvider = provider.flatMap { $0 == .kimiCode || $0 == .zcode || $0 == .grokBuild || $0 == .miniMax ? $0 : nil }
         func taskPermissionText(_ key: String) -> String? {
             taskPermissionProvider.map { L10n.text($0.rawValue + "." + key, language: language) }
         }
@@ -330,9 +330,10 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         attention = tone == .attention || tone == .error
         switch stage {
         case .allowTool: summary = text("plugin.allow_hint")
-        case .conversationMissedTool: summary = conversation
+        case .conversationMissedTool: summary = text("plugin.retry_hint")
         case .newConversation: summary = text("plugin.conversation_hint")
         case .restartForPlugin: summary = text("plugin.restart")
+        case .conflict, .failed, .cleanupFailed: summary = text("summary.failed")
         default: summary = attention ? line : nil
         }
         waiting = [.newConversation, .conversationMissedTool, .restartForPlugin, .allowTool, .turnedOff, .removalPending].contains(stage)

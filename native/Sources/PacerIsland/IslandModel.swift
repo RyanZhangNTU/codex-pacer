@@ -112,7 +112,8 @@ final class IslandModel: ObservableObject {
         io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(),
                   kimiQuota: { try await MacKimiQuota.read(home: $0) },
                   zcodeDatabasePath: ZCodeHarness.databaseOverride(ProcessInfo.processInfo.environment),
-                  zcodeQuota: { try await MacZCodeQuota.read(home: $0) }, now: { Date() }))
+                  zcodeQuota: { try await MacZCodeQuota.read(home: $0) },
+                  miniMaxQuota: { try await MacMiniMaxQuota.read(home: $0) }, now: { Date() }))
     private var localHarnessActivities = HarnessActivitySources()
     @Published private var localHarnessRevision = 0
     /// Account credits by module, for each module that reads them from its bill.
@@ -1020,6 +1021,9 @@ final class IslandModel: ObservableObject {
                     if ticket.target.grokHooks != nil {
                         return await GrokBuildSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
                     }
+                    if id == .miniMax {
+                        return await MiniMaxSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
+                    }
                     let storage: any ClaudeHookStorage
                     if let profile = ticket.target.pluginProfile { storage = MacProgressPluginStorage(profile: profile) }
                     else { storage = MacClaudeHookStorage() }
@@ -1245,7 +1249,10 @@ final class IslandModel: ObservableObject {
         case .markReported?:
             localHarnessProgressStatuses[provider]?.reported = true
             let home = localHarnessHome(definition)
-            Task.detached(priority: .utility) { LocalHarnessProgressSetup.markReported(home, storage: MacClaudeHookStorage()) }
+            Task.detached(priority: .utility) {
+                let storage: any ClaudeHookStorage = provider == .miniMax ? MacProgressPluginStorage(profile: home) : MacClaudeHookStorage()
+                LocalHarnessProgressSetup.markReported(home, storage: storage)
+            }
         case nil: break
         }
     }
@@ -3240,7 +3247,7 @@ final class IslandModel: ObservableObject {
     func localHarnessHome(_ definition: LocalHarnessDefinition) -> URL {
         let chosen = (defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String])?[definition.descriptor.id.rawValue]
             .map { ($0 as NSString).expandingTildeInPath }.flatMap { $0.isEmpty ? nil : $0 }
-        return definition.resolveHome(override: chosen ?? ProcessInfo.processInfo.environment[definition.homeEnvironmentKey]) { $0.hasPrefix("/") }
+        return definition.resolveHome(override: chosen ?? definition.environmentHome(ProcessInfo.processInfo.environment)) { $0.hasPrefix("/") }
     }
     func localHarnessHome(_ provider: AgentProvider) -> URL? { localHarnesses.definition(for: provider).map(localHarnessHome) }
     private func bindLocalHarness(_ provider: AgentProvider) {
@@ -3663,6 +3670,11 @@ final class IslandModel: ObservableObject {
             quota.snapshot = DemoScenario.zcodeQuota(at: now)
             localQuota[.zcode] = quota
         }
+        if demoArguments?.contains("--demo-minimax-code") == true {
+            var quota = LocalHarnessQuotaState()
+            quota.snapshot = DemoScenario.miniMaxQuota(at: now)
+            localQuota[.miniMax] = quota
+        }
         makeDeepSeekDemo()
         configureHarnessAccounts()
         guard demoArguments != nil else { return }
@@ -3745,6 +3757,13 @@ final class IslandModel: ObservableObject {
             observed += sample.activities
             localHarnessActivities.replace(.grokBuild, with: sample)
             localHarnessProgressStatuses[.grokBuild] = .init(.configured, reported: stage == .responding || stage == .completed)
+        }
+        if demoArguments.contains("--demo-minimax-code"), isModuleEnabled(.miniMax) {
+            let sample = DemoScenario.miniMaxTask(stage: stage, at: now)
+            observed += sample.activities
+            demoRequests += sample.requests
+            localHarnessActivities.replace(.miniMax, with: sample)
+            localHarnessProgressStatuses[.miniMax] = .init(.configured, reported: stage == .completed || stage == .responding)
         }
         if demoArguments.contains("--demo-cloud") {
             let cloud = DemoScenario.claudeCloud(stage: stage, at: now)
