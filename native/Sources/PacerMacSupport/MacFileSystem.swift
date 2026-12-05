@@ -45,6 +45,9 @@ public struct MacFileSystem: CodexHookInspectionFiles {
         return try handle.read(upToCount: maximumBytes) ?? Data()
     }
     public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        try readRegularFile(url, from: 0, maximumBytes: maximumBytes)
+    }
+    public func readRegularFile(_ url: URL, from offset: UInt64, maximumBytes: Int) throws -> Data {
         let descriptor = try Self.openForInspection(url)
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
@@ -52,10 +55,13 @@ public struct MacFileSystem: CodexHookInspectionFiles {
         guard fstat(descriptor, &before) == 0, before.st_mode & S_IFMT == S_IFREG, before.st_size >= 0 else {
             throw CocoaError(.fileReadUnknown)
         }
-        guard before.st_size <= maximumBytes, before.st_size < Int.max else { throw CocoaError(.fileReadTooLarge) }
-        let data = try handle.read(upToCount: Int(before.st_size) + 1) ?? Data()
+        guard UInt64(before.st_size) >= offset, maximumBytes >= 0 else { throw CocoaError(.fileReadUnknown) }
+        let count = UInt64(before.st_size) - offset
+        guard count <= UInt64(maximumBytes), count < UInt64(Int.max) else { throw CocoaError(.fileReadTooLarge) }
+        if offset != 0 { try handle.seek(toOffset: offset) }
+        let data = try handle.read(upToCount: Int(count) + 1) ?? Data()
         var after = stat()
-        guard fstat(descriptor, &after) == 0, data.count == before.st_size, before.st_size == after.st_size,
+        guard fstat(descriptor, &after) == 0, data.count == count, before.st_size == after.st_size,
               before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec, before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,
               before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec, before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec else {
             throw CocoaError(.fileReadUnknown)

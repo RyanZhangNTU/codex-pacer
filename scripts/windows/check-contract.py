@@ -92,6 +92,10 @@ def shared_tests_contract(directory):
 
 def source_contract(name, text):
     text = swift_code(text)
+    # The editor supplies URI drive paths on Windows. Only this path-format constant may vary.
+    if name == "GrokBuildEvent.swift":
+        text = re.sub(r"(?m)^#if os\(Windows\)\nprivate let grokBuildWindowsPaths = true\n"
+                      r"#else\nprivate let grokBuildWindowsPaths = false\n#endif$", "", text, count=1)
     modules = Counter(IMPORT.findall(text))
     system = {module: count for module, count in modules.items() if module in SYSTEM_MODULES - AVAILABILITY_MODULES}
     if system:

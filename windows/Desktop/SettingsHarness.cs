@@ -35,8 +35,12 @@ internal sealed partial class SettingsWindow
     private string harnessCreditsKey = "";
     private Button? harnessAccountSignIn, harnessAccountOptions;
     private TextBlock? harnessQuotaAccount, harnessQuotaUsage;
+    // Kimi Code's quota comes from its signed-in desktop app; the Usage row says so while no reading exists.
+    private TextBlock? harnessQuotaHint;
     private Button? harnessOpenApp, harnessQuotaRefresh;
     private ComboBox? harnessGroup;
+    private StackPanel? harnessQuotaDetails;
+    private IReadOnlyList<QuotaDetail> harnessDetailValues = [];
     // Antigravity's "Keep in menu bar" guide, shown while it is off.
     private Grid? harnessBackground;
 
@@ -51,8 +55,8 @@ internal sealed partial class SettingsWindow
         harnessProgressChip = null; harnessProgressChipText = harnessProgressInfo = null; harnessProgressBody = null; harnessProgressKey = "";
         harnessAccountState = harnessAccountHelp = null; harnessCreditsBlock = null; harnessCreditsKey = "";
         harnessAccountSignIn = harnessAccountOptions = null;
-        harnessQuotaAccount = harnessQuotaUsage = null; harnessOpenApp = harnessQuotaRefresh = null; harnessGroup = null;
-        harnessBackground = null;
+        harnessQuotaAccount = harnessQuotaUsage = harnessQuotaHint = null; harnessOpenApp = harnessQuotaRefresh = null; harnessGroup = null;
+        harnessBackground = null; harnessQuotaDetails = null; harnessDetailValues = [];
     }
 
     private void BuildHarnessPage(string provider)
@@ -80,7 +84,7 @@ internal sealed partial class SettingsWindow
             rows.Add(harnessUsageRow);
             harnessCreditsBlock = new StackPanel(); Identify(harnessCreditsBlock, id + ".credits_block", ui.Text("harness.credits"));
         }
-        if (descriptor.QuotaGroups != null)
+        if (descriptor.QuotaGroups != null || descriptor.Balance == "quotaWindows")
         {
             StackPanel Actions(TextBlock label, Button button)
             {
@@ -106,7 +110,9 @@ internal sealed partial class SettingsWindow
                 { ShowIssue("windows.connection.refresh_failed"); }
             };
             rows.Add(InfoRow(ui.Text("provider.account"), Actions(harnessQuotaAccount, harnessOpenApp), id: id + ".account"));
-            rows.Add(InfoRow(ui.Text("provider.usage"), Actions(harnessQuotaUsage, harnessQuotaRefresh), id: id + ".usage"));
+            if (provider == "kimi-code") { harnessQuotaHint = Detail(""); harnessQuotaHint.Visibility = Visibility.Collapsed; Identify(harnessQuotaHint, id + ".usage_hint", ""); }
+            rows.Add(InfoRow(ui.Text("provider.usage"), Actions(harnessQuotaUsage, harnessQuotaRefresh), detail: harnessQuotaHint, id: id + ".usage"));
+            if (provider is "kimi-code" or "zcode" or "minimax-code") rows.Add(harnessQuotaDetails = new StackPanel());
             // Antigravity quits with its window, and its quota stops, unless "Keep in menu bar" is on.
             if (provider == "antigravity") rows.Add(harnessBackground = BuildBackgroundRow(id));
         }
@@ -699,16 +705,32 @@ internal sealed partial class SettingsWindow
         harnessOff!.Visibility = !closed && !module.Enabled ? Visibility.Visible : Visibility.Collapsed;
         harnessSections!.Visibility = closed || module.Enabled ? Visibility.Visible : Visibility.Collapsed;
         RefreshHarnessAccount(editable && module.Enabled);
-        if (harnessGroup != null && module.QuotaGroups is { } groups)
+        if (harnessQuotaUsage != null)
         {
             var snapshot = engine?.LatestSnapshot;
             var reading = snapshot?.QuotaDashboard?.Providers.FirstOrDefault(value => value.Provider == module.Provider);
             var full = snapshot?.GroupedQuota?.FirstOrDefault(value => value.Provider == module.Provider);
-            harnessQuotaAccount!.Text = full?.AccountScope != null ? ui.Text("harness.account.signed_in") : "";
-            harnessQuotaUsage!.Text = reading?.GroupWeeks?.FirstOrDefault(value => value.Id == groups.Selected)?.Remaining ?? "—";
+            harnessQuotaAccount!.Text = full?.Plan ?? (full?.AccountScope != null ? ui.Text("harness.account.signed_in") : "");
+            harnessQuotaUsage.Text = reading?.FiveHour.FreshnessText ?? "—";
+            SetHarnessText(harnessQuotaHint, full == null && reading?.History?.Refreshing != true ? ui.Text("kimi-code.quota.desktop_required") : "");
+            if (harnessQuotaDetails != null)
+            {
+                var details = full?.Details ?? Array.Empty<QuotaDetail>();
+                if (!harnessDetailValues.SequenceEqual(details))
+                {
+                    harnessQuotaDetails.Children.Clear();
+                    foreach (var row in details) harnessQuotaDetails.Children.Add(InfoRow(row.Label, Detail(row.Value)));
+                    harnessDetailValues = details;
+                }
+                harnessQuotaDetails.Visibility = details.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            }
             harnessOpenApp!.IsEnabled = editable && !demo && module.HasApplication == true;
             harnessQuotaRefresh!.IsEnabled = editable && module.Enabled && reading?.History?.Refreshing != true;
-            harnessGroup.IsEnabled = editable; harnessGroup.SelectedValue = groups.Selected;
+            if (harnessGroup != null && module.QuotaGroups is { } groups)
+            {
+                harnessQuotaUsage.Text = reading?.GroupWeeks?.FirstOrDefault(value => value.Id == groups.Selected)?.Remaining ?? "—";
+                harnessGroup.IsEnabled = editable; harnessGroup.SelectedValue = groups.Selected;
+            }
         }
         if (harnessBackground != null)
             harnessBackground.Visibility = !closed && module.Enabled && module.KeepsRunningInBackground == false ? Visibility.Visible : Visibility.Collapsed;

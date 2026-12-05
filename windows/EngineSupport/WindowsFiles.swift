@@ -56,6 +56,10 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
         guard url.isFileURL else { return nil }
         var info = pacer_file_metadata()
         guard pacer_read_file_metadata(WindowsFiles.wide(url), followingSymbolicLinks ? 1 : 0, &info) != 0 else { return nil }
+        return Self.metadata(info)
+    }
+
+    private static func metadata(_ info: pacer_file_metadata) -> PlatformFileMetadata {
         func date(_ ticks: UInt64) -> Date { Date(timeIntervalSince1970: Double(ticks) / 10_000_000 - 11_644_473_600) }
         return .init(identity: "\(info.volume):\(info.file_low):\(info.file_high)", size: info.size,
             modified: date(info.modified), created: date(info.created), isRegularFile: info.regular != 0, isDirectory: info.directory != 0,
@@ -122,7 +126,16 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
     }
 
     public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
-        let file = CreateFileW(WindowsFiles.wide(url), DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_DELETE),
+        try readRegularFile(url, from: 0, maximumBytes: maximumBytes)
+    }
+
+    public func readRegularFile(_ url: URL, from offset: UInt64, maximumBytes: Int) throws -> Data {
+        try readRegularFile(url, from: offset, maximumBytes: maximumBytes, currentUserOnly: false)
+    }
+    func readRegularFile(_ url: URL, from offset: UInt64 = 0, maximumBytes: Int, currentUserOnly: Bool,
+                         afterRead: () throws -> Void = {}) throws -> Data {
+        let access = DWORD(GENERIC_READ) | (currentUserOnly ? DWORD(READ_CONTROL) : 0)
+        let file = CreateFileW(WindowsFiles.wide(url), access, DWORD(FILE_SHARE_READ | FILE_SHARE_DELETE),
             nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS), nil)
         guard let file, file != INVALID_HANDLE_VALUE else {
             let error = GetLastError()
@@ -135,13 +148,35 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
               info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0 else {
             throw CocoaError(.fileReadUnknown)
         }
-        let size = UInt64(info.nFileSizeHigh) << 32 | UInt64(info.nFileSizeLow)
-        guard maximumBytes >= 0, size <= UInt64(maximumBytes), let count = DWORD(exactly: size) else {
-            throw CocoaError(.fileReadTooLarge)
+        if currentUserOnly {
+            guard info.nNumberOfLinks == 1 else { throw CocoaError(.fileReadUnknown) }
+            var owner: PSID?, descriptor: PSECURITY_DESCRIPTOR?
+            guard GetSecurityInfo(file, SE_FILE_OBJECT, DWORD(OWNER_SECURITY_INFORMATION), &owner, nil, nil, nil, &descriptor) == ERROR_SUCCESS
+            else { throw CocoaError(.fileReadNoPermission) }
+            defer { if let descriptor { _ = LocalFree(descriptor) } }
+            guard let owner else { throw CocoaError(.fileReadNoPermission) }
+            try WindowsLocalProfileOwner.validate(owner, allowsAdministrators: false)
         }
-        if count == 0 { return Data() }
+        var raw = pacer_file_metadata()
+        guard pacer_handle_metadata(file, 0, &raw) != 0, raw.regular != 0, raw.size >= offset else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let before = Self.metadata(raw), length = raw.size - offset
+        guard maximumBytes >= 0, length <= UInt64(maximumBytes), let count = DWORD(exactly: length),
+              let position = Int64(exactly: offset) else { throw CocoaError(.fileReadTooLarge) }
+        if offset > 0 {
+            var distance = LARGE_INTEGER()
+            distance.QuadPart = position
+            guard SetFilePointerEx(file, distance, nil, DWORD(FILE_BEGIN)) else { throw CocoaError(.fileReadUnknown) }
+        }
         var bytes = Data(count: Int(count)), received: DWORD = 0
-        guard bytes.withUnsafeMutableBytes({ ReadFile(file, $0.baseAddress, count, &received, nil) }), received == count else {
+        if count > 0 {
+            guard bytes.withUnsafeMutableBytes({ ReadFile(file, $0.baseAddress, count, &received, nil) }), received == count else {
+                throw CocoaError(.fileReadUnknown)
+            }
+        }
+        try afterRead()
+        guard let after = metadata(url, followingSymbolicLinks: false), before == after, before.changeTicks == after.changeTicks else {
             throw CocoaError(.fileReadUnknown)
         }
         return bytes

@@ -24,6 +24,8 @@ def isolated_environment(root):
         folder = root / part
         folder.mkdir(exist_ok=True)
         env[key] = str(folder)
+    env["KIMI_CODE_HOME"] = str(root / "kimi-code")
+    env["ZCODE_CONFIG_DIR"] = str(root / "zcode")
     env.update(HOMEDRIVE=root.drive, HOMEPATH=str(root / "profile")[len(root.drive):],
                PATH=str(Path(env["SystemRoot"]) / "System32"))
     return env

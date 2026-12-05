@@ -33,7 +33,7 @@ final class ProviderDisplayTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defaults.set(true, forKey: "monitorSSH")
         defaults.set(0, forKey: "completedRetentionMinutes")
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: true, claudeInstalled: true))
         model.activities = []
         model.selectProvider(.codex); model.quota = nil; model.history = QuotaCycleHistory()
@@ -120,7 +120,7 @@ final class ProviderDisplayTests: XCTestCase {
         reads.webSession = { ClaudeWebSession(cookieHeader: "sessionKey=fixture-cookie", sessionHash: String(repeating: "a", count: 64)) }
         reads.web = { _ in throw ClaudeQuotaError.organizationSelectionRequired }
         reads.organizations = { _ in choices }
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false), claudeQuotaReads: reads)
         var logins = 0, selections = 0
         model.onClaudeLogin = { logins += 1 }
@@ -282,7 +282,7 @@ final class ProviderDisplayTests: XCTestCase {
             defaults.set(0, forKey: "completedRetentionMinutes")
             // This non-demo fixture's own defaults leave system notifications
             // off, so receiving the synthetic lifecycle cannot deliver one.
-            let model = IslandModel(defaults: defaults,
+            let model = makeIslandModel(defaults: defaults,
                 installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
             let completed = activity(.claude, session: "019a0000-0000-7000-8000-000000000023", at: Date(),
                 completed: true, hostID: "remote-ssh-discovered:synthetic")
@@ -359,7 +359,7 @@ final class ProviderDisplayTests: XCTestCase {
                     throw ClaudeQuotaError.unavailable
                 }
                 reads.web = { _ in webCalls += 1; return snapshot }
-                let model = IslandModel(defaults: defaults,
+                let model = makeIslandModel(defaults: defaults,
                     installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false), claudeQuotaReads: reads)
                 model.selectProvider(.claude); model.retryQuotaConnection()
                 await fulfillment(of: [started], timeout: TestWait.limit)

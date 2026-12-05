@@ -22,7 +22,7 @@ final class QuotaCoordinationIslandTests: XCTestCase {
         var reads = ClaudeQuotaReadDependencies()
         reads.passive = { _ in nil }; reads.webSession = { nil }
         reads.compatibility = { _ in throw ClaudeQuotaError.unavailable }
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false), claudeQuotaReads: reads,
             completionDismissalStore: .init(fileURL: root.appendingPathComponent("dismissals.json")))
         var made = 0

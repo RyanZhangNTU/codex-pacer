@@ -14,7 +14,7 @@ final class IslandMoveTests: XCTestCase {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defaults.set(directory.path, forKey: "codexHome")
         defaults.set(directory.path, forKey: "claudeHome")
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false),
             historyDirectory: directory,
             completionDismissalStore: CompletionDismissalStore(fileURL: directory.appendingPathComponent("dismissals.json")))
@@ -208,7 +208,7 @@ final class IslandMoveTests: XCTestCase {
         model.islandHideMode = .always
         model.islandAlertPopups = false
         XCTAssertEqual(defaults.string(forKey: "islandHideMode"), "always")
-        let reopened = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let reopened = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: []))
         XCTAssertEqual(reopened.islandHideMode, .always)
         XCTAssertFalse(reopened.islandAlertPopups)
         await reopened.shutdown()

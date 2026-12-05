@@ -9,6 +9,7 @@ typedef struct {
     int64_t changed;
     int regular, directory;
 } pacer_file_metadata;
+int pacer_handle_metadata(void *file, int follow_links, pacer_file_metadata *metadata);
 int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_metadata *metadata);
 int pacer_read_credential(const uint16_t *name, uint8_t *bytes, size_t capacity);
 int pacer_write_credential(const uint16_t *name, const uint8_t *bytes, size_t count);
@@ -65,7 +66,10 @@ int pacer_harness_registry_path(size_t index, uint16_t *path, size_t capacity);
 int pacer_antigravity_product_matches(const uint16_t *path);
 int pacer_antigravity_uninstall_entry(uint32_t *index, uint16_t *icon, uint16_t *command, uint32_t capacity);
 int pacer_loopback_listener(uint32_t pid, uint16_t port);
-int pacer_http_local_post(void *stream, uint16_t port, const uint16_t *path, const uint16_t *headers,
+int pacer_stdio_needs_guard(void);
+int pacer_run_guarded_stdio(void);
+int pacer_signed_by(const uint16_t *path, const uint16_t *publisher);
+int pacer_http_local_request(void *stream, int post, uint16_t port, const uint16_t *path, const uint16_t *headers,
                           const uint8_t *body, size_t length, uint64_t deadline_ms, uint32_t *status);
 int pacer_url_handler_path(const uint16_t *scheme, size_t index, uint16_t *path, size_t capacity);
 int pacer_codex_package_path(size_t index, uint16_t *path, size_t capacity);

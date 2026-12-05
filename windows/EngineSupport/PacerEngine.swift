@@ -8,9 +8,36 @@ enum EngineDemoAlert: String, Sendable { case completed, interrupted, approval, 
 
 public enum PacerEngine {
     public static func run(codexHookPlatform: (URL) -> any CodexHookPlatform) async {
-        if CommandLine.arguments.dropFirst().first == TaskProgressReporter.localHarnessArgument {
+        let mode = CommandLine.arguments.dropFirst().first
+        let hook = mode == KimiSetup.argument || mode == ZCodeSetup.argument || mode == GrokBuildSetup.argument
+        if (hook || mode == TaskProgressReporter.localHarnessArgument), pacer_stdio_needs_guard() != 0 {
+            let status = pacer_run_guarded_stdio()
+            exit(mode == GrokBuildSetup.argument ? 0 : status)
+        }
+        if hook {
+            guard CommandLine.arguments.count == 3 else { return }
             await EngineInput().runBlockingCommand {
-                TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, read: EngineInput.read)
+                let path = CommandLine.arguments[2]
+                guard WindowsURLHandler.localDrivePath(path) else { return }
+                let home = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+                let storage = WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true)
+                if mode == GrokBuildSetup.argument {
+                    guard WindowsGrokBuild.isUserHome(home) else { return }
+                    GrokBuildSetup.receive(home: home, files: WindowsFileSystem(), storage: storage, read: EngineInput.read)
+                } else if mode == ZCodeSetup.argument { ZCodeSetup.receive(home: home, storage: storage, read: EngineInput.read) }
+                else { KimiSetup.receive(home: home, storage: storage, read: EngineInput.read) }
+            }
+            return
+        }
+        if mode == TaskProgressReporter.localHarnessArgument {
+            await EngineInput().runBlockingCommand {
+                TaskProgressReporter.serveLocalHarnessIfRequested(arguments: CommandLine.arguments, flagEnabled: { flag in
+                    let home = flag.deletingLastPathComponent().deletingLastPathComponent()
+                    let storage = WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true)
+                    let on = LocalHarnessProgressSetup.on
+                    guard (try? storage.validate(flag)) != nil else { return false }
+                    return (try? WindowsFileSystem().readRegularFile(flag, maximumBytes: on.count)) == on
+                }, read: EngineInput.read)
             }
             return
         }
@@ -49,7 +76,11 @@ public enum PacerEngine {
         }
         let demoAntigravity = CommandLine.arguments.contains("--demo-antigravity")
         let demoAntigravityGuide = CommandLine.arguments.contains("--demo-antigravity-guide")
-        let demo = demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
+        let demoKimi = CommandLine.arguments.contains("--demo-kimi-code")
+        let demoZCode = CommandLine.arguments.contains("--demo-zcode")
+        let demoGrokBuild = CommandLine.arguments.contains("--demo-grok-build")
+        let demoMiniMax = CommandLine.arguments.contains("--demo-minimax-code")
+        let demo = demoMiniMax || demoGrokBuild || demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
         let demoAlert = CommandLine.arguments.firstIndex(of: "--demo-alert").flatMap { index in
             CommandLine.arguments.dropFirst(index + 1).first.flatMap(EngineDemoAlert.init(rawValue:))
         }
@@ -95,6 +126,10 @@ public enum PacerEngine {
             dismissalStore: readOnly ? nil : .applicationDefault,
             notificationStore: notificationStore,
             antigravityHost: demo || readOnly ? nil : WindowsAntigravityLocalHost(),
+            kimiQuota: demo || readOnly ? nil : WindowsKimiQuota.liveRead,
+            zcodeDatabasePath: WindowsZCode.databaseOverride(ProcessInfo.processInfo.environment),
+            zcodeQuota: demo || readOnly ? nil : WindowsZCodeQuota.liveRead,
+            miniMaxQuota: demo || readOnly ? nil : WindowsMiniMaxQuota.liveRead,
             localQuotaDirectory: demo || readOnly ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("CodexPacerIsland/CurrentCycle", isDirectory: true),
             quotaServices: demo ? nil : readOnly ? (quotaDiagnostics ? .readOnlyDiagnostics : nil) : .live, desktopServices: demo ? nil : .platformLive,
@@ -108,11 +143,11 @@ public enum PacerEngine {
             managesCodexProgress: !demo && !readOnly, managesDeepSeekProgress: !demo && !readOnly, managesLocalHarnessProgress: !demo && !readOnly,
             codexProgressPaths: .init(root: progressRoot), allowsStorageRecovery: !readOnly,
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
-            antigravityAppSettings: antigravitySettings,
+            antigravityAppSettings: antigravitySettings, harnessAppInstalled: { $0.applicationInstalled() },
             demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
             demoCodexWindows: demo && CommandLine.arguments.contains("--demo-codex-windows"), demoAlert: demoAlert,
             demoAlertSound: CommandLine.arguments.contains("--demo-alert-sound"),
-            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
+            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, demoKimi: demoKimi, demoZCode: demoZCode, demoGrokBuild: demoGrokBuild, demoMiniMax: demoMiniMax)
         await serve(runtime, input: EngineInput())
         WindowsOwnedProcesses.terminateForEngineExit()
     }
@@ -369,6 +404,10 @@ actor EngineRuntime {
     private var supportedProviders: [AgentProvider] {
         HarnessRegistry.legacyIDs + (clientSupportsHarnessModules ? localHarnesses.definitions.map(\.descriptor.id) : [])
     }
+    private let zcodeDatabasePath: String?
+    private let miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)?
+    private let zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)?
+    private let kimiQuota: (@Sendable (URL) async throws -> Data)?
     private let antigravityHost: (any AntigravityLocalHost)?
     private let localQuotaDirectory: URL?
     private var localQuotaStores: [AgentProvider: QuotaHistoryStore] = [:]
@@ -384,7 +423,8 @@ actor EngineRuntime {
     private var harnessQuotaGroups: [String: String] = [:]
     private let localHarnessDefinitions: [LocalHarnessDefinition]
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .windows,
-        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost, now: now), registered: localHarnessDefinitions)
+        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost, kimiQuota: kimiQuota,
+                  zcodeDatabasePath: zcodeDatabasePath, zcodeQuota: zcodeQuota, miniMaxQuota: miniMaxQuota, now: now), registered: localHarnessDefinitions)
     private typealias ActivityAdapters = HarnessActivityAdapters<@Sendable () async -> Void>
     private lazy var activityAdapters: ActivityAdapters = makeActivityAdapters()
 
@@ -423,7 +463,8 @@ actor EngineRuntime {
     private var lastInstallationDetection = Date.distantPast
     private let detectInstallation: @Sendable () async -> ProviderInstallationDetection
     private let antigravityAppInstalled: (@Sendable () -> Bool)?
-    private var detectedAntigravityApp: Bool?
+    private var detectedApplications: [AgentProvider: Bool] = [:]
+    private let harnessAppInstalled: @Sendable (WindowsHarnessApplication) -> Bool?
     /// Antigravity's settings file, and its "Keep in menu bar" while the
     /// module is on: without it, closing the window quits Antigravity.
     private let antigravityAppSettings: (@Sendable () -> URL?)?
@@ -585,6 +626,7 @@ actor EngineRuntime {
     private let demoAlert: EngineDemoAlert?
     private var demoAlertTimer: Task<Void, Never>?
     private var demoAlertSample: HarnessActivity?
+    private let demoApplications: Set<AgentProvider>
     private let demoAntigravity: Bool
     private let demoAntigravityGuide: Bool
 
@@ -592,6 +634,9 @@ actor EngineRuntime {
          dismissalStore: CompletionDismissalStore? = .applicationDefault,
          notificationStore: EngineNotificationRegistry.Store? = nil,
          antigravityHost: (any AntigravityLocalHost)? = nil,
+         kimiQuota: (@Sendable (URL) async throws -> Data)? = nil,
+         zcodeDatabasePath: String? = nil, zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil,
+         miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)? = nil,
          localQuotaDirectory: URL? = nil,
          quotaServices: CodexQuotaServices? = nil,
          desktopServices: CodexDesktopServices? = nil,
@@ -624,8 +669,15 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
+         harnessAppInstalled: @escaping @Sendable (WindowsHarnessApplication) -> Bool? = { _ in nil },
          demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
-         demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
+         demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false,
+         demoKimi: Bool = false, demoZCode: Bool = false, demoGrokBuild: Bool = false, demoMiniMax: Bool = false) {
+        let samples: [(AgentProvider, Bool)] = [(.kimiCode, demoKimi), (.zcode, demoZCode), (.grokBuild, demoGrokBuild), (.miniMax, demoMiniMax)]
+        demoApplications = demo ? Set(samples.compactMap { $0.1 ? $0.0 : nil }) : []
+        self.zcodeQuota = zcodeQuota; self.zcodeDatabasePath = zcodeDatabasePath
+        self.kimiQuota = kimiQuota
+        self.miniMaxQuota = miniMaxQuota
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
@@ -657,6 +709,7 @@ actor EngineRuntime {
         self.detectInstallation = installationDetection
         self.antigravityAppInstalled = antigravityAppInstalled
         self.antigravityAppSettings = antigravityAppSettings
+        self.harnessAppInstalled = harnessAppInstalled
         self.activityState = ActivityApplicationState(inbox: CompletionInbox(dismissalStore: demo ? nil : dismissalStore))
         self.notificationRegistry = .init(store: notificationStore, now: now())
         #if os(Windows)
@@ -745,7 +798,8 @@ actor EngineRuntime {
                 failure(id: command.id, code: "staleNotification"); return true
             }
             let entry = saved.target.flatMap { target in notificationNavigation.entries.values.first { EngineNotificationRegistry.target($0) == target } }
-            guard kind != "openTask" || entry.map(navigationIsCurrent) == true,
+            let appAction = kind == "openTask" && entry == nil ? WindowsHarnessApplication.forProvider(saved.provider)?.notificationAction : nil
+            guard kind != "openTask" || appAction != nil || entry.map(navigationIsCurrent) == true,
                   notificationRegistry.consume(reference, source: notificationSource(saved.provider, scope: saved.scope), kind: kind, at: now()) != nil else {
                 failure(id: command.id, code: "staleNotification"); return true
             }
@@ -754,7 +808,7 @@ actor EngineRuntime {
                 let protocolVersion = EngineProtocol.version, type = "result", ok = true
                 let id: String, value: EngineNotificationActivation
             }
-            if let bytes = try? JSONEncoder().encode(Result(id: command.id, value: .init(kind: kind, link: entry?.link))) { output(bytes + Data([10])) }
+            if let bytes = try? JSONEncoder().encode(Result(id: command.id, value: .init(kind: appAction ?? kind, link: entry?.link))) { output(bytes + Data([10])) }
             return true
         case "prepareActivityOpen":
             guard let context = command.params?.context, context.utf8.count <= 128,
@@ -799,6 +853,9 @@ actor EngineRuntime {
                 if target.provider == .antigravity {
                     // A demo shows its own chat window; opening the real app could record private conversations.
                     plan = demo ? try await navigationServices.resolve(input) : .init(applicationContext: context, provider: target.provider)
+                } else if let app = WindowsHarnessApplication.forProvider(target.provider) {
+                    plan = demo ? try await navigationServices.resolve(input) : app.navigation(context, target.threadID,
+                        harnessActivities[target.provider]?.conversationURLs[target.id])
                 } else if localHarnesses.definition(for: target.provider) != nil {
                     guard let url = harnessActivities[target.provider]?.conversationURLs[target.id] else {
                         throw ActivityNavigationError.unavailable
@@ -990,7 +1047,10 @@ actor EngineRuntime {
             guard home.utf8.count <= 32768, !home.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
                 failure(id: command.id, code: "invalidCommand"); return true
             }
-            let fallback = local.map { demo ? $0.defaultHome(userHome: defaultCodexHome.deletingLastPathComponent()) : $0.defaultHome() } ?? (provider == .claude ? defaultClaudeHome : defaultDeepseekHome), isDemo = demo
+            let fallback = local.map { definition in
+                if demo { return definition.defaultHome(userHome: defaultCodexHome.deletingLastPathComponent()) }
+                return WindowsHarnessApplication.inheritedHome(definition)
+            } ?? (provider == .claude ? defaultClaudeHome : defaultDeepseekHome), isDemo = demo
             let report = await Task.detached(priority: .utility) {
                 EngineProviderHomeReport.inspect(provider: provider, home: home, fallback: fallback, demo: isDemo)
             }.value
@@ -1250,7 +1310,7 @@ actor EngineRuntime {
 
     private func configure(_ parameters: EngineCommand.Parameters?) async throws -> ApplicationLifecycleCoordinator.Plan {
         var parameters = parameters ?? EngineCommand.Parameters()
-        if demoAntigravity, clientSupportsHarnessModules, !initialized, parameters.providerModes == nil, parameters.enabledProviders == nil {
+        if demoAntigravity || !demoApplications.isEmpty, clientSupportsHarnessModules, !initialized, parameters.providerModes == nil, parameters.enabledProviders == nil {
             parameters.providerModes = [:]
         }
         // Validate the entire update before replacing any source state.
@@ -1318,17 +1378,20 @@ actor EngineRuntime {
             }
         }
         var detected = installation
-        var foundApp = detectedAntigravityApp
+        var foundApps = detectedApplications
         if parameters.providerModes != nil {
             let previous = generation
             // The demo's computer has the three original apps; WorkBuddy shows in
             // the demo once turned on, so the reference scenes stay as they were.
             if demo {
-                detected = .init(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true, additional: demoAntigravity ? [.antigravity] : [])
-                foundApp = demoAntigravity
+                var additional = demoApplications
+                if demoAntigravity { additional.insert(.antigravity) }
+                detected = .init(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true, additional: additional)
+                foundApps = Dictionary(uniqueKeysWithValues: WindowsHarnessApplication.registered.map { ($0.provider, additional.contains($0.provider)) })
+                foundApps[.antigravity] = demoAntigravity
             } else {
                 lastInstallationDetection = now()
-                (detected, foundApp) = await detectModules(homes: selectedHomes ?? harnessHomeOverrides)
+                (detected, foundApps) = await detectModules(homes: selectedHomes ?? harnessHomeOverrides)
             }
             guard generation == previous else { throw EngineCommand.Failure.invalid }
         }
@@ -1382,7 +1445,7 @@ actor EngineRuntime {
         }
         // A moved data folder resets its monitor through the lifecycle plan below.
         if let selectedHomes { harnessHomeOverrides = selectedHomes }
-        moduleSettings = updatedSettings; installation = detected; detectedAntigravityApp = foundApp
+        moduleSettings = updatedSettings; installation = detected; detectedApplications = foundApps
         if parameters.providerModes != nil { moduleConfigurationActive = true }
         else if explicitProviders != nil { moduleConfigurationActive = false }
         if let selectedProviders {
@@ -1485,8 +1548,7 @@ actor EngineRuntime {
     private func localHarnessHome(_ definition: LocalHarnessDefinition) -> URL {
         if let override = harnessHomeOverrides[definition.descriptor.id] { return override }
         if demo { return definition.defaultHome(userHome: defaultCodexHome.deletingLastPathComponent()) }
-        return definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: ProcessInfo.processInfo.environment),
-                isAbsolute: WindowsCodexExecutableDiscovery.absolute)
+        return WindowsHarnessApplication.inheritedHome(definition)
     }
 
     private func bindQuotaMonitor() async {
@@ -1772,10 +1834,10 @@ actor EngineRuntime {
             module.brand = .init(registered.brand); module.website = registered.website
             module.balance = registered.balance?.rawValue
         }
+        module.applicationInstalled = detectedApplications[provider]
         if provider == .antigravity {
-            module.applicationInstalled = detectedAntigravityApp
             // The demo shows the guide as most Windows installations need it.
-            module.keepsRunningInBackground = !enabled.contains(provider) || detectedAntigravityApp == false ? nil
+            module.keepsRunningInBackground = !enabled.contains(provider) || detectedApplications[.antigravity] == false ? nil
                 : demo ? (demoAntigravity ? false : nil) : antigravityKeepsRunning
         }
         module.progressApprovals = EngineModule.approvalIDs(for: provider, in: harnessActivities[provider])
@@ -1789,7 +1851,7 @@ actor EngineRuntime {
             let state = localProgressStatuses[provider]
             module.progressGuide = HarnessProgressGuide(setup: state?.setup, connection: state?.connection, reported: state?.reported ?? false,
                 ringOn: enabled.contains(provider) && !disabledHarnessProgress.contains(provider), name: descriptor.name,
-                addedAt: state?.addedAt, removedAt: state?.removedAt, app: localHarnessApps[provider], view: localHarnessViews[provider],
+                provider: provider, addedAt: state?.addedAt, removedAt: state?.removedAt, app: localHarnessApps[provider], view: localHarnessViews[provider],
                 openedConnectors: openedHarnessConnectors[provider] != nil, pluginPlatform: definition?.installsProgressPlugin == true ? .windows : nil,
                 requestsApproval: harnessActivities[provider]?.requestsProgressApproval == true,
                 missedConversation: harnessActivities[provider]?.missedProgressConversation)
@@ -1805,6 +1867,9 @@ actor EngineRuntime {
         }
         if provider == .antigravity, let definition {
             module.launch = .init(scheme: "antigravity", publisher: "Google", executables: definition.windowsExecutables, connectorsPath: nil)
+        } else if let app = WindowsHarnessApplication.forProvider(provider), let definition {
+            module.launch = .init(scheme: app.scheme, publisher: app.publisher, executables: definition.windowsExecutables,
+                                  connectorsPath: nil, additionalPublishers: app.additionalPublishers.isEmpty ? nil : app.additionalPublishers)
         } else if let definition, let scheme = definition.conversationScheme, let publisher = definition.macSigningOrganization {
             module.launch = .init(scheme: scheme, publisher: publisher, executables: definition.windowsExecutables,
                                   connectorsPath: definition.connectorsPath)
@@ -1849,12 +1914,17 @@ actor EngineRuntime {
 
     /// A data folder chosen in Settings counts as an installation once it
     /// holds the app's data.
-    private func detectModules(homes: [AgentProvider: URL]) async -> (ProviderInstallationDetection, Bool?) {
+    private func detectModules(homes: [AgentProvider: URL]) async -> (ProviderInstallationDetection, [AgentProvider: Bool]) {
         let modules = withCustomHomes(await detectInstallation(), homes)
-        guard modules.isInstalled(.antigravity) else { return (modules, false) }
-        // A data directory enables monitoring even after the desktop app has been removed.
-        guard let check = antigravityAppInstalled else { return (modules, nil) }
-        return (modules, await Task.detached(priority: .utility) { check() }.value)
+        let antigravity = antigravityAppInstalled, check = harnessAppInstalled
+        return await Task.detached(priority: .utility) {
+            var apps: [AgentProvider: Bool] = [:]
+            apps[.antigravity] = modules.isInstalled(.antigravity) ? antigravity?() : false
+            for app in WindowsHarnessApplication.registered {
+                apps[app.provider] = modules.isInstalled(app.provider) ? check(app) : false
+            }
+            return (modules, apps)
+        }.value
     }
 
     private func withCustomHomes(_ detection: ProviderInstallationDetection, _ homes: [AgentProvider: URL]) -> ProviderInstallationDetection {
@@ -1873,15 +1943,18 @@ actor EngineRuntime {
         let reporter = EngineCodexSourceReport.path(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL)
         let wanted = enabled.contains(provider) && !disabledHarnessProgress.contains(provider)
         if inspectOnly {
-            guard wanted, localProgressStatuses[provider]?.setup == .configured, localProgressTasks[provider] == nil else { return }
+            guard WindowsHarnessApplication.forProvider(provider) == nil, wanted, localProgressStatuses[provider]?.setup == .configured, localProgressTasks[provider] == nil else { return }
         }
-        guard let target = definition.progressTarget(dataHome: home, reporter: reporter, enabled: wanted) else { return }
+        guard var target = definition.progressTarget(dataHome: home, reporter: reporter, enabled: wanted) else { return }
+        let application = WindowsHarnessApplication.forProvider(provider)
+        application?.configureHooks(&target, enabled: enabled.contains(provider), reporter: reporter)
         let reportAt = harnessActivities[provider]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
         guard let ticket = localProgressQueues[provider, default: .init()].request(target, force: force || inspectOnly) else { return }
         if !inspectOnly { localProgressStatuses[provider] = wanted ? .init(.settingUp) : nil }
         let paths = codexProgressPaths, prepare = prepareReporter
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
+                if let application { return await application.sync(ticket) }
                 let storage: any ClaudeHookStorage = definition.installsProgressPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
                 return await LocalHarnessProgressSetup.sync(ticket, storage: storage,
                     connection: definition.progressConnection, inspectOnly: inspectOnly, reportAt: reportAt, prepare: { home in
@@ -1919,7 +1992,11 @@ actor EngineRuntime {
         } else if state.setup == .configured, !state.reported, snapshot.activities.contains(where: { $0.selfReportedProgress != nil }) {
             localProgressStatuses[provider]?.reported = true
             let home = localHarnessHome(definition)
-            Task.detached(priority: .utility) { LocalHarnessProgressSetup.markReported(home, storage: WindowsLocalProfileStorage()) }
+            Task.detached(priority: .utility) {
+                let storage: any ClaudeHookStorage = WindowsHarnessApplication.forProvider(provider) != nil
+                    ? WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true) : WindowsLocalProfileStorage()
+                LocalHarnessProgressSetup.markReported(home, storage: storage)
+            }
         }
     }
 
@@ -2432,9 +2509,9 @@ actor EngineRuntime {
            now().timeIntervalSince(lastInstallationDetection) >= 600 {
             let previous = generation
             lastInstallationDetection = now()
-            let (detected, foundApp) = await detectModules(homes: harnessHomeOverrides)
+            let (detected, foundApps) = await detectModules(homes: harnessHomeOverrides)
             guard active, generation == previous, !Task.isCancelled else { return }
-            installation = detected; detectedAntigravityApp = foundApp
+            installation = detected; detectedApplications = foundApps
             let next = moduleSettings.enabledProviders(detection: detected, supported: supportedProviders)
             if next != enabled {
                 for provider in enabled.subtracting(next) { inbox.remove(provider: provider) }
@@ -3261,6 +3338,19 @@ actor EngineRuntime {
                 let cloud = DemoScenario.claudeCloud(stage: stage, at: date)
                 rows += cloud.activities; requests = cloud.attention
             }
+            for app in WindowsHarnessApplication.registered where demoApplications.contains(app.provider) && enabled.contains(app.provider) {
+                let provider = app.provider, sample = app.demoTask(stage, date)
+                rows += sample.activities; requests += sample.requests
+                harnessActivities.replace(provider, with: sample)
+                if let quota = app.demoQuota?(date) {
+                    var reading = LocalHarnessQuotaState()
+                    reading.snapshot = quota
+                    localQuota[provider] = reading
+                    localQuotaHistory[provider, default: .init()].receive(snapshot: quota, history: reading.history, warning: nil)
+                }
+                localProgressStatuses[provider] = disabledHarnessProgress.contains(provider) ? nil :
+                    .init(.configured, reported: stage == .completed || stage == .responding)
+            }
             if demoAntigravity, enabled.contains(.antigravity) {
                 var sample = DemoScenario.antigravityTasks(at: date, requestsProgressApproval: !demoAntigravityGuide || stage == .responding)
                 sample.scope = "demo-antigravity"
@@ -3604,8 +3694,10 @@ actor EngineRuntime {
         var fullQuotas: [AgentProvider: QuotaSnapshot] = [:]
         for definition in localHarnesses.definitions where enabled.contains(definition.descriptor.id) {
             let provider = definition.descriptor.id
-            guard let groups = definition.descriptor.quotaGroups, let full = localQuota[provider]?.snapshot else { continue }
-            snapshots[provider] = groups.selected(full, saved: harnessQuotaGroups[groups.defaultsKey])
+            guard let full = localQuota[provider]?.snapshot else { continue }
+            if let groups = definition.descriptor.quotaGroups {
+                snapshots[provider] = groups.selected(full, saved: harnessQuotaGroups[groups.defaultsKey])
+            } else { snapshots[provider] = full }
             fullQuotas[provider] = full
             groupedQuota.append(EngineGroupedQuota(full, provider: provider, at: date))
         }
@@ -3697,6 +3789,7 @@ actor EngineRuntime {
             navigation.update(activities: visibleActivities, requests: visibleRequests, inbox: inbox,
                 cloudContext: cloudNavigationContext) { activity in
                 guard !activity.isInternalReview, !activity.isIgnoredCodexSession else { return false }
+                if WindowsHarnessApplication.forProvider(activity.provider) != nil { return demo || detectedApplications[activity.provider] == true }
                 if activity.provider == .deepseek || activity.provider == .antigravity { return true }
                 if demo { return true }
                 if localHarnesses.definition(for: activity.provider) != nil {
@@ -3726,7 +3819,8 @@ actor EngineRuntime {
             let hidden = activityState.hiddenActivityIDs(activityVisibility)
             candidates.removeAll { hidden.contains($0.canonicalized().id) }
             notificationNavigation.update(activities: candidates, requests: visibleRequests, inbox: inbox, cloudContext: cloudNavigationContext) {
-                ([.codex, .claude, .antigravity].contains($0.provider) || harnessActivities[$0.provider]?.conversationURLs[$0.id] != nil)
+                (WindowsHarnessApplication.forProvider($0.provider) != nil ? demo || detectedApplications[$0.provider] == true :
+                    [.codex, .claude, .antigravity].contains($0.provider) || harnessActivities[$0.provider]?.conversationURLs[$0.id] != nil)
                     && !$0.isInternalReview && !$0.isIgnoredCodexSession
             }
             for (context, operation) in navigationOpens where navigationEntry(context: context) == nil {
@@ -4004,6 +4098,8 @@ actor EngineRuntime {
             }
         case .deepseek:
             fields += [deepseekSettings.selection.rawValue, DeepSeekAuthMode.detect(home: deepseekHome)?.rawValue ?? ""]
+        case _ where WindowsHarnessApplication.forProvider(provider) != nil:
+            guard enabled.contains(provider), demo || detectedApplications[provider] == true else { return nil }
         default:
             let local = scope == "quota" && provider.quotaGroups != nil
             guard let source = local ? localQuota[provider]?.snapshot?.accountScope : harnessActivities[provider]?.scope else { return nil }
@@ -4036,10 +4132,11 @@ actor EngineRuntime {
         let scope = entry?.target.sourceHostID == DurableActivityCatalog.hostID ? DurableActivityCatalog.hostID
             : entry?.target.claudeCloud != nil ? "cloud" : deepseek ? "wallet" : notice.kind == .lowQuota ? "quota" : "local"
         guard let source = notificationSource(provider, scope: scope) else { value.actions = []; return value }
-        if provider == .antigravity {
+        let appAction = provider == .antigravity ? "openAntigravity" : WindowsHarnessApplication.forProvider(provider)?.notificationAction
+        if let kind = appAction {
             // An ending names its task: open it like a row click, which clears the ended card.
             // A notice whose task has already left the island, or a request, just opens the app.
-            if let activityID = notice.taskActivityID,
+            if let activityID = notice.taskActivityID ?? (provider == .antigravity ? nil : requested),
                let taskEntry = notificationNavigation.entries.values.first(where: { $0.members.contains { $0.id == activityID } }) {
                 let target = EngineNotificationRegistry.target(taskEntry)
                 let action = EngineNotice.Action(kind: "openTask", title: provider.taskOpenLabel,
@@ -4047,7 +4144,6 @@ actor EngineRuntime {
                 value.defaultAction = action; value.actions = [action]
                 return value
             }
-            let kind = "openAntigravity"
             let action = EngineNotice.Action(kind: kind, title: L10n.text("activity.open_app", provider.displayName),
                 reference: notificationRegistry.issue(kind: kind, provider: provider, source: source, scope: scope, target: nil, now: date))
             value.defaultAction = action; value.actions = [action]

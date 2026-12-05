@@ -53,7 +53,7 @@ final class CodexHookHostTests: XCTestCase {
         let executable = try hooks.map { _ in try CodexHookHostFixture.executable(in: home).path } ?? "/nonexistent/codex"
         defaults.set(executable, forKey: "codexExecutable")
         defaults.set(false, forKey: "systemNotifications")
-        let model = IslandModel(demo: false, defaults: defaults, installation: .init(codexInstalled: true, claudeInstalled: false),
+        let model = makeIslandModel(demo: false, defaults: defaults, installation: .init(codexInstalled: true, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: home.deletingLastPathComponent().appendingPathComponent("dismissals.json")),
             durableMonitor: durable, codexHooks: hooks?.dependencies)
         model.hostApplicationResolver = { _, _, _ in [:] }

@@ -5,7 +5,7 @@ import Foundation
 package struct JSONFieldView {
     enum Failure: Error { case malformed, limit }
     private let data: Data
-    private let range: Range<Int>
+    let range: Range<Int>
     /// Set only by our streaming decoder, never by a field in the wire data.
     let projectedItems: Bool
     package static func document(_ data: Data, maximumBytes: Int = 16 * 1024 * 1024, projectedItems: Bool = false) throws -> Self {

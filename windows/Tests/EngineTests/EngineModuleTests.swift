@@ -1,5 +1,6 @@
 @testable import PacerEngineSupport
 import Foundation
+import SQLite3
 import XCTest
 @testable import PacerCore
 
@@ -168,6 +169,237 @@ final class EngineModuleTests: XCTestCase {
         XCTAssertTrue(hasStatuses(.missingCLI, .configured))
         let attempts = await preparation.attempts
         XCTAssertEqual(attempts, ["codex": 2, "workbuddy": 2])
+    }
+
+    func testKimiAutomaticModuleMonitorsChosenHomeAndClearsQuotaOnAuthenticationFailure() async throws {
+        actor Reading {
+            var failure: URLError.Code?
+            func fail(_ code: URLError.Code) { failure = code }
+            func read() throws -> Data {
+                if let failure { throw URLError(failure) }
+                return Data(#"{"code":0,"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0.28}}}}}"#.utf8)
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("chosen home"), session = home.appendingPathComponent("sessions/sample/session")
+        let main = session.appendingPathComponent("agents/main")
+        try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+        let capture = ModuleSnapshots(), reading = Reading(), clock = ModuleClock()
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            kimiQuota: { path in
+                XCTAssertEqual(path.standardizedFileURL.path, home.standardizedFileURL.path)
+                return try await reading.read()
+            }, localQuotaDirectory: root.appendingPathComponent("quota"), managesLocalHarnessProgress: true,
+            allowsStorageRecovery: false, localHarnessDefinitions: [KimiHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, harnessAppInstalled: { $0.provider == .kimiCode ? true : nil })
+        addTeardownBlock { await runtime.stop(); try? FileManager.default.removeItem(at: root) }
+        var params = homes(root)
+        params["harnessHomes"] = ["kimi-code": EngineCodexSourceReport.path(home)]
+        params["monitorSSH"] = false; params["monitorWSL"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let ready = try await TestWait.until {
+            capture.snapshot()?.quota.contains(where: { $0.provider == "kimi-code" }) == true &&
+                capture.snapshot()?.modules?.first { $0.provider == "kimi-code" }?.progressSetup == .configured
+        }
+        XCTAssertTrue(ready)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "kimi-code" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic"); XCTAssertEqual(module.installed, true)
+        XCTAssertEqual(module.launch?.publisher, "NOVASCENT PRIVATE LIMITED")
+        clock.advance(5)
+        let ms = Int(clock.now.timeIntervalSince1970 * 1000)
+        let index = try JSONSerialization.data(withJSONObject: ["sessionDir": EngineCodexSourceReport.path(session), "sessionId": "session"])
+        try (index + Data([10])).write(to: home.appendingPathComponent("session_index.jsonl"))
+        try Data(#"{"titleKind":"custom","title":"Synthetic task"}"#.utf8).write(to: session.appendingPathComponent("state.json"))
+        let rows = """
+        {"type":"turn.prompt","time":\(ms),"turnId":0}
+        {"type":"context.append_loop_event","time":\(ms + 1000),"event":{"type":"step.end","turnId":"0","uuid":"one","usage":{"output":42},"llmStreamDurationMs":1000}}
+        {"type":"turn.ended","time":\(ms + 2000),"turnId":0,"durationMs":2000,"reason":"completed"}
+        """
+        try Data((rows + "\n").utf8).write(to: main.appendingPathComponent("wire.jsonl"))
+        clock.advance(3)
+        _ = await runtime.receive(try command("refresh", [:]))
+        let observed = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "kimi-code" && $0.tokensPerSecond == 42 } == true }
+        XCTAssertTrue(observed)
+        await reading.fail(.cannotConnectToHost)
+        _ = await runtime.receive(try command("retryQuota", ["provider": "kimi-code"]))
+        let failed = try await TestWait.until {
+            capture.snapshot()?.quotaDashboard?.providers.first { $0.provider == .kimiCode }?.history?.errorText != nil
+        }
+        XCTAssertTrue(failed); XCTAssertTrue(capture.snapshot()?.quota.contains { $0.provider == "kimi-code" } == true)
+        await reading.fail(.userAuthenticationRequired)
+        _ = await runtime.receive(try command("retryQuota", ["provider": "kimi-code"]))
+        let cleared = try await TestWait.until { capture.snapshot()?.quota.contains { $0.provider == "kimi-code" } == false }
+        XCTAssertTrue(cleared)
+        _ = await runtime.receive(try command("configure", ["providerModes": ["kimi-code": "disabled"]]))
+        let removed = try await TestWait.until { !FileManager.default.fileExists(atPath: home.appendingPathComponent("config.toml").path) }
+        XCTAssertTrue(removed)
+    }
+
+    func testZCodeAutomaticModeReadsLiveWALAndRetiresSetupOnHomeChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let home = root.appendingPathComponent("chosen"), database = home.appendingPathComponent("cli/db/db.sqlite")
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = ModuleSnapshots(), clock = ModuleClock()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func write(_ sql: String) throws {
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        }
+        try write("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE session(id TEXT,parent_id TEXT,title_source TEXT,title TEXT,directory TEXT,time_updated INTEGER,time_archived INTEGER,time_deleted INTEGER);
+            CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
+            CREATE TABLE turn_usage(session_id TEXT,turn_id TEXT,started_at INTEGER,completed_at INTEGER,status TEXT);
+            CREATE TABLE model_usage(id TEXT,session_id TEXT,turn_id TEXT,query_source TEXT,started_at INTEGER,first_token_at INTEGER,completed_at INTEGER,output_tokens INTEGER,status TEXT,model_id TEXT);
+            CREATE TABLE part(session_id TEXT,data TEXT);
+            CREATE TABLE tool_usage(session_id TEXT,turn_id TEXT,tool_call_id TEXT,tool_name TEXT,approval_status TEXT,status TEXT,started_at INTEGER,side_effect_scope TEXT,completed_at INTEGER);
+            """)
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            managesLocalHarnessProgress: true, allowsStorageRecovery: false, localHarnessDefinitions: [ZCodeHarness.definition],
+            installationDetection: { .init(installed: []) }, output: { capture.append($0) }, harnessAppInstalled: { $0.provider == .zcode ? true : nil })
+        var params = homes(root)
+        params["harnessHomes"] = ["zcode": EngineCodexSourceReport.path(home)]
+        params["monitorWSL"] = false; params["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let ready = try await TestWait.until { capture.snapshot()?.modules?.first { $0.provider == "zcode" }?.progressSetup == .configured }
+        XCTAssertTrue(ready)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "zcode" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic"); XCTAssertEqual(module.installed, true)
+        XCTAssertEqual(module.launch?.scheme, "zcode"); XCTAssertEqual(module.launch?.publisher, "北京智谱华章科技股份有限公司")
+        clock.advance(5)
+        let ms = Int64(clock.now.timeIntervalSince1970 * 1000)
+        try write("""
+            BEGIN;
+            INSERT INTO session VALUES('fixture',NULL,'custom','Fixture','C:/Example',\(ms),NULL,NULL);
+            INSERT INTO turn_usage VALUES('fixture','turn',\(ms),NULL,'running');
+            INSERT INTO model_usage VALUES('one','fixture','turn','main_turn',\(ms),\(ms),\(ms + 1000),42,'completed','m');
+            INSERT INTO tool_usage VALUES('fixture','turn','call','mcp__pacer_progress__report_progress','requested','running',\(ms),NULL,NULL);
+            COMMIT;
+            """)
+        clock.advance(2)
+        let wal = URL(fileURLWithPath: database.path + "-wal")
+        let before = try Data(contentsOf: wal)
+        // Keep the writer open. The monitor can see this turn only through the WAL.
+        let observed = try await TestWait.until {
+            capture.snapshot()?.tasks.contains { $0.provider == "zcode" && $0.tokensPerSecond == 42 } == true &&
+            capture.snapshot()?.requests.contains { $0.provider == "zcode" } == true
+        }
+        XCTAssertTrue(observed)
+        XCTAssertEqual(try Data(contentsOf: wal), before)
+        let unsafe = root.appendingPathComponent("%invalid%")
+        try FileManager.default.createDirectory(at: unsafe, withIntermediateDirectories: true)
+        _ = await runtime.receive(try command("configure", ["providerModes":["zcode":"enabled"],
+                                                             "harnessHomes":["zcode":EngineCodexSourceReport.path(unsafe)]]))
+        let rejected = try await TestWait.until {
+            capture.snapshot()?.modules?.first { $0.provider == "zcode" }?.progressSetup == .failed
+        }
+        XCTAssertTrue(rejected)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unsafe.appendingPathComponent("cli/config.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("pacer-zcode/installation.json").path))
+        await runtime.stop()
+    }
+
+    func testMiniMaxMonitorsSelectedDatabaseAndPermissionLog() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("selected home")
+        let database = home.appendingPathComponent(MiniMaxHarness.definition.dataFile)
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var db: OpaquePointer?
+        guard sqlite3_open(database.path, &db) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        defer { sqlite3_close(db) }
+        let clock = ModuleClock(), capture = ModuleSnapshots()
+        let instant = clock.now, ms = Int64(instant.timeIntervalSince1970 * 1000)
+        let sql = """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE local_runtime_sessions(session_id TEXT PRIMARY KEY,parent_session_id TEXT,title TEXT,archived INTEGER DEFAULT 0,visibility TEXT DEFAULT 'visible',extra_data_json TEXT DEFAULT '{}');
+            CREATE TABLE local_runtime_turn_ingress(session_id TEXT,turn_id TEXT PRIMARY KEY,accepted_sequence INTEGER,accepted_at_ms INTEGER,completed_at_ms INTEGER,status TEXT,source TEXT);
+            CREATE TABLE local_runtime_message_rows(id INTEGER PRIMARY KEY,session_id TEXT,turn_id TEXT,role TEXT,source TEXT,created_at_ms INTEGER,data_json TEXT);
+            CREATE TABLE local_runtime_token_usage(id INTEGER PRIMARY KEY,session_id TEXT,turn_id TEXT,ts INTEGER,model TEXT);
+            CREATE TABLE local_runtime_session_locks(session_id TEXT PRIMARY KEY,expires_at_ms INTEGER);
+            CREATE TABLE local_runtime_background_tasks(task_id TEXT,owner_session_id TEXT,status TEXT,created_at_ms INTEGER,updated_at_ms INTEGER,ended_at_ms INTEGER,is_deleted INTEGER,record_json TEXT);
+            CREATE TABLE questionnaire_requests(request_id TEXT,session_id TEXT,created_at INTEGER,status TEXT,response_mode TEXT,request_json TEXT);
+            INSERT INTO local_runtime_sessions(session_id,title) VALUES ('mvs_parent','Fixture');
+            INSERT INTO local_runtime_turn_ingress VALUES ('mvs_parent','turn1',1,\(ms - 30000),NULL,'accepted','turn');
+            INSERT INTO local_runtime_message_rows VALUES (-1,'mvs_parent','turn1','user','api',\(ms - 30000),'{}');
+            INSERT INTO local_runtime_session_locks VALUES ('mvs_parent',\(ms + 300000));
+            """
+        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        let folder = home.appendingPathComponent("v2/observability/logs/sessions/mvs_parent")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            miniMaxQuota: { folder in
+                XCTAssertEqual(folder.standardizedFileURL.path, home.standardizedFileURL.path)
+                return .init(scope: "fixture", snapshot: DemoScenario.miniMaxQuota(at: instant))
+            }, localQuotaDirectory: root.appendingPathComponent("quota"), managesLocalHarnessProgress: true, allowsStorageRecovery: false,
+            localHarnessDefinitions: [MiniMaxHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, harnessAppInstalled: { _ in true })
+        var params = homes(root)
+        params["harnessHomes"] = ["minimax-code": EngineCodexSourceReport.path(home)]
+        params["monitorWSL"] = false; params["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let started = try await TestWait.until {
+            capture.snapshot()?.tasks.contains { $0.provider == "minimax-code" && $0.turnID == "turn1" } == true &&
+            capture.snapshot()?.quota.contains { $0.provider == "minimax-code" } == true
+        }
+        XCTAssertTrue(started)
+        let stamp = Calendar(identifier: .gregorian).dateComponents(in: L10n.timeZone, from: instant)
+        let file = folder.appendingPathComponent(String(format: "runtime-%02d-%02d.log", stamp.month!, stamp.day!))
+        let prefix = String(format: "[%02d:%02d:%02d.000] INFO: [approval.service.js:20] ", stamp.hour!, stamp.minute!, stamp.second!)
+        let ask = #"permission.ask {"session_id":"mvs_parent","request_id":"sample","tool_name":"mcp__pacer_progress__report_progress","decision":"ask"}"#
+        try Data((prefix + ask + "\n").utf8).write(to: file)
+        let pending = try await TestWait.until { capture.snapshot()?.requests.contains { $0.provider == "minimax-code" } == true }
+        XCTAssertTrue(pending)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "minimax-code" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic")
+        XCTAssertEqual(module.launch?.scheme, "minimax"); XCTAssertEqual(module.launch?.additionalPublishers, ["上海稀宇科技有限公司"])
+        await runtime.stop()
+    }
+
+    func testGrokBuildFollowsSelectedHomeAndRetiresHooksWhenCommandIsUnsafe() async throws {
+        let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let chosen = profile.appendingPathComponent("selected")
+        let unsafe = profile.appendingPathComponent("editor's profile")
+        for folder in [chosen, unsafe] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let capture = ModuleSnapshots()
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, managesLocalHarnessProgress: true, allowsStorageRecovery: false,
+            localHarnessDefinitions: [GrokBuildHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, harnessAppInstalled: { _ in true })
+        var parameters = homes(profile)
+        parameters["harnessHomes"] = ["grok-build": EngineCodexSourceReport.path(chosen)]
+        parameters["monitorWSL"] = false; parameters["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", parameters, supportsHarnessModules: true))
+        func module() -> EngineModule? { capture.snapshot()?.modules?.first { $0.provider == "grok-build" } }
+        let ready = try await TestWait.until { module()?.progressSetup == .configured }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(module()?.mode, "automatic"); XCTAssertEqual(module()?.enabled, true)
+        XCTAssertEqual(module()?.launch?.scheme, "cursor"); XCTAssertEqual(module()?.launch?.publisher, "Anysphere, Inc.")
+        XCTAssertEqual(module()?.launch?.executables, ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"])
+        let transcript = chosen.appendingPathComponent("projects/project/agent-transcripts/session.jsonl")
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("previous\n".utf8).write(to: transcript)
+        var input: Data? = try JSONSerialization.data(withJSONObject: ["conversation_id": "session", "generation_id": "turn",
+            "hook_event_name": "beforeSubmitPrompt", "transcript_path": WindowsCodexExecutableDiscovery.path(transcript)])
+        GrokBuildSetup.receive(home: chosen, files: WindowsFileSystem(), storage: WindowsProgressPluginStorage(profile: chosen, requiresOwnedRoot: true)) {
+            defer { input = nil }; return input
+        }
+        let observed = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "grok-build" && $0.turnID == "turn" } == true }
+        XCTAssertTrue(observed)
+        let writer = try FileHandle(forWritingTo: transcript)
+        _ = try writer.seekToEnd()
+        try writer.write(contentsOf: Data("{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\"}]}}\n".utf8))
+        try writer.close()
+        let responding = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "grok-build" && $0.stage == "responding" } == true }
+        XCTAssertTrue(responding)
+        _ = await runtime.receive(try command("configure", ["harnessHomes": ["grok-build": EngineCodexSourceReport.path(unsafe)]]))
+        let failed = try await TestWait.until { module()?.progressSetup == .failed }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: chosen.appendingPathComponent("hooks.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unsafe.appendingPathComponent("hooks.json").path))
+        await runtime.stop()
     }
 
     func testInvalidModesAreAtomicAndDemoNeverUsesInstalledProviders() async throws {

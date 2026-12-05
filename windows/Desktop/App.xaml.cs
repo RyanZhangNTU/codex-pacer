@@ -39,7 +39,7 @@ public partial class App : Application
     private string? demoAlert;
     private bool demoAlertHold;
     private bool demoAlertSound;
-    private bool demoSubagents, demoCodexWindows, demoAntigravity, demoAntigravityGuide;
+    private bool demoSubagents, demoCodexWindows, demoKimi, demoZCode, demoGrokBuild, demoMiniMax, demoAntigravity, demoAntigravityGuide;
     private readonly HashSet<string> shownProgressApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> shownMissedConversations = new(StringComparer.Ordinal);
     private string? demoPreferencesFile;
@@ -91,7 +91,11 @@ public partial class App : Application
         }
         demoAntigravity = e.Args.Contains("--demo-antigravity");
         demoAntigravityGuide = e.Args.Contains("--demo-antigravity-guide");
-        demo = demoAntigravity || demoAntigravityGuide || e.Args.Contains("--demo");
+        demoKimi = e.Args.Contains("--demo-kimi-code");
+        demoZCode = e.Args.Contains("--demo-zcode");
+        demoGrokBuild = e.Args.Contains("--demo-grok-build");
+        demoMiniMax = e.Args.Contains("--demo-minimax-code");
+        demo = demoMiniMax || demoGrokBuild || demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || e.Args.Contains("--demo");
         demoSubagents = demo && e.Args.Contains("--demo-subagents");
         demoCodexWindows = demo && e.Args.Contains("--demo-codex-windows");
         int alertIndex = Array.IndexOf(e.Args, "--demo-alert");
@@ -339,7 +343,11 @@ public partial class App : Application
                 await engine.SendAsync("completeActivityOpen", new { context = link.Context }); return true;
             },
             provider => { Dispatcher.Invoke(() => OpenProviderSettings(provider)); return true; },
-            () => WindowsConversationApplication.OpenApplicationAsync("antigravity"));
+            () => WindowsConversationApplication.OpenApplicationAsync("antigravity"),
+            () => demo ? Task.FromResult(false) : WindowsConversationApplication.OpenApplicationAsync("kimi-code"),
+            () => demo ? Task.FromResult(false) : WindowsConversationApplication.OpenApplicationAsync("zcode"),
+            () => demo ? Task.FromResult(false) : WindowsConversationApplication.OpenApplicationAsync("grok-build"),
+            () => demo ? Task.FromResult(false) : WindowsConversationApplication.OpenApplicationAsync("minimax-code"));
         notifications = new NotificationSession(settingsSession,
             demo ? new DemoSystemNotifications() : new WindowsSystemNotifications(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico")),
             action => Dispatcher.InvokeAsync(action), action => _ = notificationActions.HandleReferenceAsync(action), demo, () => applications.CanOpenHarness);
@@ -409,6 +417,7 @@ public partial class App : Application
             }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
+                demoKimi: demoKimi, demoZCode: demoZCode, demoGrokBuild: demoGrokBuild, demoMiniMax: demoMiniMax,
                 demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows);
             ShellProjection.Ready();
             engineReady.TrySetResult();
@@ -555,6 +564,10 @@ public partial class App : Application
             if (demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
             if (demoAlertHold) start.ArgumentList.Add("--demo-alert-hold");
             if (demoAlertSound) start.ArgumentList.Add("--demo-alert-sound");
+            if (demoMiniMax) start.ArgumentList.Add("--demo-minimax-code");
+            if (demoGrokBuild) start.ArgumentList.Add("--demo-grok-build");
+            if (demoZCode) start.ArgumentList.Add("--demo-zcode");
+            if (demoKimi) start.ArgumentList.Add("--demo-kimi-code");
             if (demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
             if (demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         }

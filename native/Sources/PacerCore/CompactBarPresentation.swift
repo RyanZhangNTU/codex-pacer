@@ -30,8 +30,10 @@ public enum CompactBarPresentation {
     }
     /// Remaining quota at or below this many percent is low, as in the expanded panel.
     public static let lowQuota = 15.0
-    public static func rateIsVisible(context: CompactBarContext, attached: Bool, strip: Bool, showsStatus: Bool, language: AppLanguage) -> Bool {
-        !showsStatus || strip || !attached || language != .english || !context.attention
+    public static func rateIsVisible(context: CompactBarContext, attached: Bool, strip: Bool, showsStatus: Bool, language: AppLanguage,
+                                     providers: [AgentProvider] = []) -> Bool {
+        let supportsRate = providers.isEmpty || providers.contains { HarnessRegistry.descriptor(for: $0)?.hasRateDisplay == true }
+        return supportsRate && context.rateUnavailable != true && (!showsStatus || strip || !attached || language != .english || !context.attention)
     }
     public struct Options: Codable, Equatable, Sendable {
         public var singleTask: SingleTask
@@ -454,7 +456,7 @@ public enum CompactBarPresentation {
             DeepSeekDialPresentation.amount(wallet?.todayTotal ?? 0), language: language)
         let showsStatus = layout.components.contains(.status)
         let stripRateVisible = context.map { rateIsVisible(context: $0, attached: request.attached, strip: true,
-            showsStatus: showsStatus, language: language) } ?? false
+            showsStatus: showsStatus, language: language, providers: request.providers) } ?? false
         let componentValues = CompactIslandLayout.Component.allCases.map { component -> Component in
             var text: String?, stripText: String?, unit: String?, stripUnit: String?
             var help = "", accessibility = "", visible = component.isAvailable(for: providers), values: [Entry] = []
@@ -477,7 +479,7 @@ public enum CompactBarPresentation {
                 let figure = CompactStripFigure.rate(shown)
                 unit = "t/s"; stripText = figure.number; stripUnit = figure.unit
                 visible = context.map { rateIsVisible(context: $0, attached: request.attached, strip: request.strip,
-                    showsStatus: showsStatus, language: language) } ?? false
+                    showsStatus: showsStatus, language: language, providers: request.providers) } ?? false
                 accessibility = (shown.map { String(format: "%.0f", $0) } ?? "0") + " t/s"
                 if let shown {
                     help = average

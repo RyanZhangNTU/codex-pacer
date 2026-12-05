@@ -380,8 +380,10 @@ public partial class IslandWindow
         var dashboard = snapshot.QuotaDashboard is { SchemaVersion: 1 } data ? data : null;
         var layout = expandedQuotaStyle == "classic" ? section.Classic : section.Split;
         var options = panelOptions;
+        var bars = layout?.Kind switch { "legacyCodex" => dashboard?.LegacyCodex, "reportedWindows" => dashboard?.ReportedWindows?.GetValueOrDefault(section.Providers[0]), _ => null };
         DashboardProvider? Reading(string provider) => dashboard?.Providers.FirstOrDefault(value => value.Provider == provider);
         string? Help(string provider) => snapshot.Sources.FirstOrDefault(source => source.Provider == provider && source.Transport == "app-server")?.Reason;
+        var reported = layout?.Kind == "reportedWindows" ? snapshot.GroupedQuota?.FirstOrDefault(q => q.Provider == section.Providers[0]) : null;
         bool deepseek = section.Providers.Contains("deepseek") || layout?.Slots.Any(slot => slot.Provider == "deepseek") == true;
         var creditModules = section.Providers.Where(provider => ReportsCredits(snapshot, provider)).ToArray();
         bool accountCredits = creditModules.Length > 0;
@@ -391,7 +393,7 @@ public partial class IslandWindow
         {
             resets = resetAccount == null ? null : new { resetAccount.PanelText, resetAccount.PanelCountText, resetAccount.PanelTimeText, resetAccount.ExpirySoon },
             section, layout, style = expandedQuotaStyle, deepseekPanelStyle, options = options.Key, panelBudgetDial,
-            readings = section.Providers.Select(Reading), legacy = layout?.Kind == "legacyCodex" ? dashboard?.LegacyCodex : null,
+            readings = section.Providers.Select(Reading), bars, plan = reported?.Plan, creditsBalance = reported?.Credits,
             quota = snapshot.Quota.Where(value => section.Providers.Contains(value.Provider)), help = section.Providers.Select(Help),
             gauges = section.Providers.Select(provider => panel?.Gauge(provider)), wallet = deepseek ? snapshot.Wallet : null,
             connection = deepseek ? snapshot.DeepseekConnection : null, web = deepseek && canConnectDeepSeekWeb?.Invoke() == true,
@@ -401,8 +403,15 @@ public partial class IslandWindow
         slots.Children.Clear(); slots.ColumnDefinitions.Clear(); slots.RowDefinitions.Clear();
         var resets = resetAccount == null ? null : ResetCapsule(resetAccount, new Thickness(0, 6, 0, 0), alternate: true);
         string connectUnavailable = ui.Text(demo ? "windows.deepseek.demo_web_help" : "windows.deepseek.runtime_required");
-        if (layout?.Kind == "legacyCodex" && dashboard?.LegacyCodex is { } legacy)
-            slots.Children.Add(new LegacyQuotaView(legacy, ui, Help("codex"), QuotaStatus(Reading("codex"))));
+        if (bars != null)
+        {
+            string provider = section.Providers[0];
+            slots.Children.Add(new LegacyQuotaView(bars, ui, Help(provider), QuotaStatus(Reading(provider)), provider, reported?.Plan, reported?.Credits));
+        }
+        else if (layout?.Kind == "reportedWindows")
+        {
+            if (QuotaStatus(Reading(section.Providers[0])) is { } status) slots.Children.Add(status);
+        }
         else if (layout?.Kind == "classicRings" && dashboard != null)
             slots.Children.Add(new ClassicQuotaView(layout, section.Providers.Select(Reading).OfType<DashboardProvider>().ToArray(), snapshot.Quota, snapshot.Wallet, ui,
                 QuotaStatus, DeepSeekConnectAction(snapshot), connectUnavailable, DeepSeekStatus(snapshot), options, panelBudgetDial,

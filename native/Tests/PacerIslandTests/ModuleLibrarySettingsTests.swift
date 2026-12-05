@@ -8,7 +8,7 @@ final class ModuleLibrarySettingsTests: XCTestCase {
     private func model(installed: Set<AgentProvider> = []) throws -> (IslandModel, UserDefaults) {
         let domain = testDefaultsName("module-library-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: installed.contains(.codex), claudeInstalled: installed.contains(.claude),
                                                         deepseekInstalled: installed.contains(.deepseek), additional: installed))
         addTeardownBlock {
@@ -24,7 +24,7 @@ final class ModuleLibrarySettingsTests: XCTestCase {
         modules.setMode(.enabled, for: .workbuddy)
         let library = model.moduleLibrary(modules)
         XCTAssertEqual(library.prominent.map(\.provider), [.claude, .workbuddy], "Found or turned on, in registry order")
-        XCTAssertEqual(library.collapsed.map(\.provider), [.codex, .deepseek, .workbuddyAI, .antigravity])
+        XCTAssertEqual(library.collapsed.map(\.provider), [.codex, .deepseek, .workbuddyAI, .antigravity, .kimiCode, .zcode, .grokBuild, .miniMax])
         let services = SettingsPane.groups(services: library.prominent.map(\.provider))[1]
         XCTAssertEqual(services, [.claude, SettingsPane(provider: .workbuddy), .modules, .collaboration, .remote], "The library follows the services, then Collaboration and Remote")
         XCTAssertEqual(SettingsDestination(stored: "codex")?.pane, .codex, "A hidden built-in page still opens from saved state")

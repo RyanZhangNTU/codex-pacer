@@ -21,7 +21,7 @@ public enum QuotaDashboardPresentation {
         public var accessibilityLabel: String { self == .fiveHour ? L10n.text("quota.hours", 5) : L10n.text("quota.days", 7) }
     }
     public enum Availability: String, Codable, Sendable { case available, stale, unavailable, missingPeriod, proOnly }
-    public enum Kind: String, Codable, Sendable { case splitRings, splitSingle, classicRings, legacyCodex, deepseekSolo }
+    public enum Kind: String, Codable, Sendable { case splitRings, splitSingle, classicRings, legacyCodex, deepseekSolo, reportedWindows }
     public struct Slot: Codable, Equatable, Identifiable, Sendable {
         public let provider: AgentProvider
         public let period: Period?
@@ -121,6 +121,7 @@ public enum QuotaDashboardPresentation {
                               preservingOrder: Bool = false, details: Bool = true,
                               periods: (AgentProvider) -> ExpandedPanelOptions.Periods = { _ in .both }) -> Layout {
         let ordered = order(providers, preservingOrder: preservingOrder)
+        if ordered.count == 1, ordered.first?.usesReportedQuotaWindows == true { return Layout(kind: .reportedWindows, slots: []) }
         if usesLegacyCodexDisplay(providers: ordered, snapshot: snapshots[.codex], style: style) { return Layout(kind: .legacyCodex, slots: []) }
         if ordered == [.deepseek] { return Layout(kind: .deepseekSolo, slots: []) }
         let drawn = Self.slots(providers: ordered, style: style, preservingOrder: preservingOrder, periods: periods)

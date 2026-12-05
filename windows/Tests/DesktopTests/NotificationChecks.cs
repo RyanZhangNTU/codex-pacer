@@ -128,6 +128,29 @@ internal static class NotificationChecks
             Check(await taskActivation.HandleReferenceAsync(ending) && opened == link && launches == 1,
                 "A completion opens its task through the task route, not the app-only action");
         }
+        int kimiLaunches = 0;
+        var kimiActivation = new NotificationActions(Task.CompletedTask, () => false, () => { }, () => Task.CompletedTask, _ => false,
+            resolve: (_, _) => Task.FromResult(new EngineNotificationActivation("openKimiCode", null)),
+            openKimiCode: () => { kimiLaunches++; return Task.FromResult(true); });
+        foreach (string kind in new[] { "openKimiCode", "openTask" })
+            Check(await kimiActivation.HandleReferenceAsync(NotificationPayload.Argument(kind, new string('e', 32))),
+                "An authenticated Kimi notification can open the app after the session leaves the island");
+        Check(kimiLaunches == 2 && !await kimiActivation.HandleAsync("openKimiCode"), "Opening Kimi requires a notification reference");
+
+        foreach (string action in new[] { "openZCode", "openGrokBuild", "openMiniMax" })
+        {
+            int launches = 0;
+            var activation = new NotificationActions(Task.CompletedTask, () => false, () => { }, () => Task.CompletedTask, _ => false,
+                resolve: (_, _) => Task.FromResult(new EngineNotificationActivation(action, null)),
+                openZCode: () => Task.FromResult(action == "openZCode" && ++launches > 0),
+                openGrokBuild: () => Task.FromResult(action == "openGrokBuild" && ++launches > 0),
+                openMiniMax: () => Task.FromResult(action == "openMiniMax" && ++launches > 0));
+            foreach (string kind in new[] { "openTask", action })
+                Check(await activation.HandleReferenceAsync(NotificationPayload.Argument(kind, new string('f', 32))),
+                    action + " opens the app after the task has left the island");
+            Check(launches == 2 && !await activation.HandleAsync(action), action + " requires a notification reference");
+        }
+
         var payload = new NotificationContent("secret/task/path", "A < B", "Reply & approve <tag>", [new("topUp", "Top <Up>", new string('a', 32)), new("malicious&action=topUp", "Bad", new string('b', 32))]);
         XElement xml = XElement.Parse(NotificationPayload.Xml(payload));
         Check(xml.Descendants("text").Select(value => value.Value).SequenceEqual(new[] { "A < B", "Reply & approve <tag>" })

@@ -92,6 +92,7 @@ final class SettingsWindowTests: XCTestCase {
     /// tab fits under the About header in this launch's language. The window's
     /// minimum height is the control that shows the measurement sees content.
     func testEveryHelpTabFitsTheDefaultWindowWithoutScrolling() throws {
+        XCTAssertEqual(HelpTab.allCases, [.bar, .task, .everyday, .collaboration])
         _ = NSApplication.shared
         let width = SettingsWindow.defaultContentSize.width - MainWindowSidebar.width - 1
         func overflow(_ tab: HelpTab, height: CGFloat) throws -> CGFloat {

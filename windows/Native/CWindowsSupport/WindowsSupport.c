@@ -142,6 +142,11 @@ int pacer_url_handler_path(const uint16_t *scheme, size_t index, uint16_t *path,
     size_t end = 1, limit = bytes / sizeof(WCHAR);
     while (end < limit && command[end] != 0 && command[end] != L'"') end++;
     if (end == limit || command[end] != L'"') return 0;
+    if (wcscmp((LPCWSTR)scheme, L"minimax") == 0) {
+        static const WCHAR suffix[] = L" \"%1\"";
+        if (bytes != (end + 1) * sizeof(WCHAR) + sizeof(suffix) ||
+            memcmp(command + end + 1, suffix, sizeof(suffix)) != 0) return 0;
+    }
     size_t length = end - 1;
     if (length == 0 || length >= capacity) return 0;
     memcpy(path, command + 1, length * sizeof(uint16_t)); path[length] = 0; return 1;

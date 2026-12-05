@@ -86,6 +86,26 @@ final class WindowsProviderInstallationTests: XCTestCase {
         XCTAssertTrue(WindowsPackageLocations.find(family: String(repeating: "x", count: 255)).isEmpty)
         XCTAssertTrue(WindowsPackageLocations.find(family: "bad\0family").isEmpty)
     }
+    func testKimiDetectionUsesTheSelectedDataHomeOrInstalledApplication() throws {
+        let profile = try root(); defer { try? FileManager.default.removeItem(at: profile) }
+        let local = profile.appendingPathComponent("local"), custom = profile.appendingPathComponent("custom")
+        var environment = ["LOCALAPPDATA": WindowsCodexExecutableDiscovery.path(local)]
+        func detected() -> Bool {
+            WindowsProviderInstallation.detect(userHome: profile, environment: environment, applicationURLs: nil, systemBinDirectories: [],
+                packageLocations: { _ in [] }, registeredHandlers: { _ in [] }, antigravityApp: { _ in nil }).isInstalled(.kimiCode)
+        }
+        XCTAssertFalse(detected())
+        try FileManager.default.createDirectory(at: profile.appendingPathComponent(".kimi-code"), withIntermediateDirectories: true)
+        XCTAssertTrue(detected())
+        environment["kimi_code_home"] = WindowsCodexExecutableDiscovery.path(custom)
+        XCTAssertFalse(detected())
+        try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
+        XCTAssertTrue(detected())
+        try FileManager.default.removeItem(at: custom)
+        try executable(local.appendingPathComponent("Programs/Kimi Code/Kimi Code.exe"))
+        XCTAssertTrue(detected())
+    }
+
     func testWorkBuddyInstalledToAChosenFolderIsFoundThroughItsLinkHandler() throws {
         let home = try root(); defer { try? FileManager.default.removeItem(at: home) }
         let standard = home.appendingPathComponent("standard folders")
@@ -104,7 +124,7 @@ final class WindowsProviderInstallationTests: XCTestCase {
         }
         XCTAssertEqual(found([:]), [], "Nothing in the standard folders and no handler finds nothing")
         XCTAssertEqual(found(["workbuddy": [WindowsCodexExecutableDiscovery.path(app)]]), [.workbuddy])
-        XCTAssertEqual(Set(schemes), ["workbuddy", "workbuddy-ai"], "Each edition asks for its own link scheme")
+        XCTAssertEqual(Set(schemes), ["workbuddy", "workbuddy-ai", "kimi-code", "zcode", "cursor", "minimax"], "Each edition asks for its own link scheme")
         XCTAssertEqual(found(["workbuddy-ai": [WindowsCodexExecutableDiscovery.path(app)]]), [], "An edition's handler must name its own executable")
         XCTAssertEqual(found(["workbuddy": [#"\\server\share\WorkBuddy.exe"#, "WorkBuddy.exe"]]), [], "Shares and relative paths are not installations")
         XCTAssertEqual(found(["workbuddy": [WindowsCodexExecutableDiscovery.path(notAnApp)]]), [], "A file that is not a program is not an installation")

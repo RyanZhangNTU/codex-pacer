@@ -16,9 +16,9 @@ final class DeepSeekHistoryCredentialTests: XCTestCase {
             (Data(repeating: 0xaa, count: 131), "Test Using Larger Than Block-Size Key - Hash Key First", "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
         ]
         for (key, message, expected) in vectors {
-            XCTAssertEqual(hex(DeepSeekHistoryCredential.authenticationCode(message: Data(message.utf8), key: key)), expected)
+            XCTAssertEqual(hex(HMACSHA256.authenticationCode(message: Data(message.utf8), key: key)), expected)
         }
-        let shortened = DeepSeekHistoryCredential.authenticationCode(message: Data("Test With Truncation".utf8), key: Data(repeating: 0x0c, count: 20))
+        let shortened = HMACSHA256.authenticationCode(message: Data("Test With Truncation".utf8), key: Data(repeating: 0x0c, count: 20))
         XCTAssertEqual(hex(shortened.prefix(16)), "a3b6167473100ee06e0c796c2955552b")
     }
 

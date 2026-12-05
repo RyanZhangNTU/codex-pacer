@@ -8,11 +8,13 @@ using System.Windows.Media;
 
 namespace CodexPacer.Windows;
 
-/// The original Codex-only multi-bucket bars, including nonstandard windows.
+/// Draws one bar per reported window, including monthly limits.
 internal sealed class LegacyQuotaView : StackPanel
 {
-    internal LegacyQuotaView(LegacyQuotaDashboard data, UiText ui, string? help = null, FrameworkElement? status = null)
+    internal LegacyQuotaView(LegacyQuotaDashboard data, UiText ui, string? help = null, FrameworkElement? status = null, string provider = "codex",
+        string? plan = null, string? credits = null)
     {
+        var accent = PacerPalette.Provider(provider);
         string details = string.Join("\n\n", new[] { data.Help, help }.Where(value => !string.IsNullOrWhiteSpace(value)));
         Margin = new Thickness(9, 0, 9, 0); AutomationProperties.SetHelpText(this, details);
         if (!data.Fresh)
@@ -21,6 +23,14 @@ internal sealed class LegacyQuotaView : StackPanel
             freshness.Children.Add(new IconGlyph { Symbol = "clock.arrow.circlepath", Ink = PacerPalette.Attention, Width = 11, Height = 11, Margin = new Thickness(0, 0, 5, 0) });
             freshness.Children.Add(Label(ui.Text("common.not_updated"), 11, PacerPalette.Attention, FontWeights.Medium));
             Children.Add(freshness);
+        }
+        if (plan != null) Children.Add(Label(plan, 12, accent, FontWeights.SemiBold));
+        if (credits != null)
+        {
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
+            var balance = Label(credits, 11, PacerPalette.Secondary);
+            DockPanel.SetDock(balance, Dock.Right); row.Children.Add(balance);
+            row.Children.Add(Label(ui.Text("harness.credits"), 11, PacerPalette.Secondary)); Children.Add(row);
         }
         foreach (var bucket in data.Buckets)
         {
@@ -31,12 +41,12 @@ internal sealed class LegacyQuotaView : StackPanel
                 var reading = new QuotaReadingHost { Margin = new Thickness(0, group.Children.Count > 0 ? 14 : 0, 0, 0) };
                 // The island draws its headings in its current tone.
                 reading.Children.Add(new LegacyQuotaHeading(window) { Primary = PacerPalette.Primary, Secondary = PacerPalette.Secondary });
-                reading.Children.Add(new LegacyQuotaTrack(window, data.Fresh ? PacerPalette.Codex : PacerPalette.Secondary)
+                reading.Children.Add(new LegacyQuotaTrack(window, data.Fresh ? accent : PacerPalette.Secondary)
                     { Margin = new Thickness(0, 8, 0, 0) });
                 var footer = new Grid { Margin = new Thickness(0, 8, 0, 0) };
                 footer.ColumnDefinitions.Add(new()); footer.ColumnDefinitions.Add(new() { Width = new GridLength(8) }); footer.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
                 var reset = Label(window.Countdown, 11, PacerPalette.Secondary); footer.Children.Add(reset);
-                Brush ink = window.PacePercent is < 85 ? PacerPalette.LegacyPace : window.PacePercent is > 115 ? PacerPalette.Codex : PacerPalette.Secondary;
+                Brush ink = window.PacePercent is < 85 ? PacerPalette.LegacyPace : window.PacePercent is > 115 ? accent : PacerPalette.Secondary;
                 var pace = Label(window.PaceText, 11, ink); Grid.SetColumn(pace, 2); footer.Children.Add(pace); reading.Children.Add(footer);
                 AutomationProperties.SetName(reading, window.AccessibilityLabel);
                 AutomationProperties.SetHelpText(reading, window.ResetDate + "\n" + ui.Text("quota.track_help"));

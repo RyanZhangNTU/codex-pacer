@@ -112,9 +112,11 @@ package struct LocalHarnessDefinition: Sendable {
     package let descriptor: HarnessDescriptor
     package let platforms: Set<HarnessPlatform>
     package let home: String
+    package var environmentKey: String?
     package var detectsDataDirectory = false
     package let dataFile: String
     package let windowsExecutables: [String]
+    package var macCLIName: String?
     package var macApplicationNames: [String] = []
     package var macBundleIdentifiers: Set<String> = []
     package var macSigningOrganization: String?
@@ -146,8 +148,15 @@ package struct LocalHarnessDefinition: Sendable {
         userHome.appendingPathComponent(home, isDirectory: true)
     }
 
+    package func environmentHome(_ environment: [String: String]) -> String? {
+        if descriptor.id == .miniMax {
+            return MiniMaxHarness.environmentHome(environment)
+        }
+        return environment[homeEnvironmentKey]
+    }
+
     package var homeEnvironmentKey: String {
-        descriptor.id.rawValue.uppercased().replacingOccurrences(of: "-", with: "_") + "_CONFIG_DIR"
+        environmentKey ?? (descriptor.id.rawValue.uppercased().replacingOccurrences(of: "-", with: "_") + "_CONFIG_DIR")
     }
 
     /// The app's data file counts as an installation, like DeepSeek's sessions
@@ -173,9 +182,18 @@ package struct LocalHarnessIO: Sendable {
     let now: @Sendable () -> Date
 
     let antigravity: (any AntigravityLocalHost)?
+    let kimiQuota: (@Sendable (URL) async throws -> Data)?
+    let zcodeDatabasePath: String?
+    let zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)?
+    let miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)?
 
-    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil, now: @escaping @Sendable () -> Date) {
+    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
+                 kimiQuota: (@Sendable (URL) async throws -> Data)? = nil, zcodeDatabasePath: String? = nil,
+                 zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil,
+                 miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)? = nil, now: @escaping @Sendable () -> Date) {
         self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
+        self.kimiQuota = kimiQuota; self.zcodeDatabasePath = zcodeDatabasePath; self.zcodeQuota = zcodeQuota
+        self.miniMaxQuota = miniMaxQuota
     }
 }
 
@@ -255,7 +273,8 @@ package struct LocalHarnessMonitors: Sendable {
         let id = definition.descriptor.id
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
-        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity, now: io.now))
+        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
+            kimiQuota: io.kimiQuota, zcodeDatabasePath: io.zcodeDatabasePath, zcodeQuota: io.zcodeQuota, miniMaxQuota: io.miniMaxQuota, now: io.now))
         monitors[id] = monitor
         return monitor
     }

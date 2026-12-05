@@ -28,6 +28,167 @@ internal static class ModuleLibraryChecks
         new("workbuddy-ai", "automatic", false, false, "WorkBuddy AI", Website: "https://example.test/international", Prominent: false)
     ];
 
+    internal static async Task RunKimi(string language, bool dark)
+    {
+        static Task Until(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        const string provider = "kimi-code", prefix = "settings.kimi-code.";
+        var ui = UiText.For(language == "zh-Hans");
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), demoKimi: true, referenceFixture: true);
+        EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == provider);
+        await Until(() => Module()?.ProgressGuide?.Stage == "newConversation", "Kimi Code demo did not start");
+        Check(Module() is { Mode: "automatic", Enabled: true, Installed: true, Brand.Dark: "#EDC85C", Brand.Light: "#896900" }
+            && ProviderIcon.Source(provider) != null && ProviderIcon.Source(provider, outline: true) != null, "Kimi Code demo branding and mode");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement =>
+            Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Until(() => Visible<Button>(Prefix + provider) != null, "Kimi Code tile is missing");
+            await Invoke(Visible<Button>(Prefix + provider)!);
+            await Until(() => Visible<TextBlock>(prefix + "progress_line")?.Text == ui.Text("kimi-code.progress.start"),
+                "The Kimi Code page should explain permission in the first task");
+            Check(Visible<CheckBox>(prefix + "enabled")?.IsChecked == true && Visible<CheckBox>(prefix + "progress")?.IsChecked == true &&
+                Visible<FrameworkElement>(prefix + "locations") != null && Visible<Button>(prefix + "refresh") != null,
+                "The Kimi Code page needs its module, progress, data folder and quota controls");
+            Check(engine.LatestSnapshot!.QuotaDashboard?.ReportedWindows?.GetValueOrDefault(provider)?.Buckets.Single().Windows.Count == 2 &&
+                engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets[0].Windows.Count == 2,
+                "The demo shows five-hour and monthly quota");
+            await Until(() => Visible<Button>(prefix + "refresh") != null && Visible<TextBlock>(prefix + "usage_hint") == null,
+                "A Kimi Code quota reading needs no desktop-app guidance on its Usage row");
+            await engine.SendAsync("demoStage", new { demoStage = 1 });
+            await Until(() => Visible<TextBlock>(prefix + "progress_line")?.Text == ui.Text("kimi-code.progress.allow") &&
+                engine.LatestSnapshot?.Requests.Any(r => r.Provider == provider) == true, "The waiting task should show the permission step");
+            await engine.SendAsync("demoStage", new { demoStage = 2 });
+            await Until(() => Module()?.ProgressGuide?.Stage == "ready", "The first progress call should finish setup");
+            Check(!initial.ProviderModes.ContainsKey(provider), "The demo must leave the saved module choice automatic");
+        }
+        finally { window.Close(); }
+        await CheckKimiWithoutQuota(language, dark);
+    }
+
+    // Kimi Code's quota comes from its signed-in desktop app. Without a reading, the Usage row says so, as on the Mac.
+    private static async Task CheckKimiWithoutQuota(string language, bool dark)
+    {
+        static Task Until(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        const string provider = "kimi-code", prefix = "settings.kimi-code.";
+        var ui = UiText.For(language == "zh-Hans");
+        // The plain demo has no Kimi Code app, so turning the module on leaves it without quota.
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false,
+            ProviderModes = new() { ["codex"] = "automatic", ["claude"] = "disabled", ["deepseek"] = "disabled", [provider] = "enabled" } };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), referenceFixture: true);
+        await Until(() => engine.LatestSnapshot?.Modules?.Any(m => m.Provider == provider && m.Enabled) == true, "Kimi Code did not turn on without its demo");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement =>
+            Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Until(() => Visible<Button>(Prefix + provider) != null, "Kimi Code tile is missing");
+            await Invoke(Visible<Button>(Prefix + provider)!);
+            string hint = ui.Text("kimi-code.quota.desktop_required");
+            await Until(() => Visible<TextBlock>(prefix + "usage_hint") is { } label && label.Text == hint && AutomationProperties.GetName(label) == hint
+                && Visible<Button>(prefix + "refresh") != null && engine.LatestSnapshot?.GroupedQuota?.Any(q => q.Provider == provider) != true,
+                "Without a quota reading, Kimi Code's Usage row asks for its signed-in desktop app");
+        }
+        finally { window.Close(); }
+    }
+
+    internal static async Task RunZCode(string language, bool dark)
+    {
+        var ui = UiText.For(language == "zh-Hans");
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), referenceFixture: true, demoZCode: true);
+        EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == "zcode");
+        Task Wait(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        await Wait(() => Module()?.ProgressGuide?.Stage == "newConversation", "ZCode demo did not start");
+        Check(Module() is { Mode: "automatic", Installed: true, Enabled: true, Brand.Dark: "#F19BBC", Brand.Light: "#A33162" } &&
+            ProviderIcon.Source("zcode") != null && ProviderIcon.Source("zcode", outline: true) != null, "ZCode branding and automatic detection");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement => Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Wait(() => Visible<Button>(Prefix + "zcode") != null, "Missing ZCode library tile");
+            await Invoke(Visible<Button>(Prefix + "zcode")!);
+            const string id = "settings.zcode.";
+            await Wait(() => Visible<TextBlock>(id + "progress_line")?.Text == ui.Text("zcode.progress.start"), "Missing ZCode progress instructions");
+            Check(Visible<CheckBox>(id + "progress")?.IsChecked == true && Visible<CheckBox>(id + "enabled")?.IsChecked == true &&
+                Visible<FrameworkElement>(id + "locations") != null && Visible<Button>(id + "refresh") != null, "Missing data folder or module controls");
+            Check(engine.LatestSnapshot?.QuotaDashboard?.ReportedWindows?.GetValueOrDefault("zcode")?.Buckets.Single().Windows.Count == 3,
+                "The ZCode demo needs five-hour, weekly and monthly tool quota");
+            await engine.SendAsync("demoStage", new { demoStage = 1 });
+            await Wait(() => Visible<TextBlock>(id + "progress_line")?.Text == ui.Text("zcode.progress.allow") &&
+                engine.LatestSnapshot?.Requests.Any(r => r.Provider == "zcode") == true, "Missing in-task approval");
+            await engine.SendAsync("demoStage", new { demoStage = 2 });
+            await Wait(() => Module()?.ProgressGuide?.Stage == "ready", "ZCode progress was never acknowledged");
+            Check(!initial.ProviderModes.ContainsKey("zcode"), "The ZCode demo changed the initial preference");
+        }
+        finally { window.Close(); }
+    }
+
+    internal static Task RunMiniMax(string language, bool dark) =>
+        CheckProgressModule("minimax-code", language, dark, "#B2DE78", "#517719");
+
+    internal static Task RunGrokBuild(string language, bool dark) =>
+        CheckProgressModule("grok-build", language, dark, "#CCD5DC", "#53616A");
+
+    private static async Task CheckProgressModule(string provider, string language, bool dark, string darkBrand, string lightBrand)
+    {
+        string page = "settings." + provider + ".", tile = Prefix + provider;
+        static Task Wait(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        var ui = UiText.For(language == "zh-Hans");
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), referenceFixture: true, demoMiniMax: provider == "minimax-code", demoGrokBuild: provider == "grok-build");
+        EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == provider);
+        await Wait(() => Module()?.ProgressGuide?.Stage == "newConversation", provider + " demo did not start");
+        Check(Module() is { Mode: "automatic", Installed: true, Enabled: true, Brand: { } brand } &&
+            brand.Dark == darkBrand && brand.Light == lightBrand && ProviderIcon.Source(provider) != null && ProviderIcon.Source(provider, outline: true) != null, provider + " branding and default mode");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement => Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Wait(() => Visible<Button>(tile + ".info") != null, "Missing " + provider + " library tile");
+            await Invoke(Visible<Button>(tile + ".info")!);
+            await Wait(() => Visible<TextBlock>(tile + ".summary")?.Text == ui.Text("module." + provider + ".summary"), "Missing " + provider + " summary");
+            await Invoke(Visible<Button>(tile)!);
+            await Wait(() => Visible<TextBlock>(page + "progress_line")?.Text == ui.Text(provider + ".progress.start"),
+                "Missing in-task permission instructions");
+            Check(Visible<CheckBox>(page + "enabled")?.IsChecked == true && Visible<CheckBox>(page + "progress")?.IsChecked == true &&
+                Visible<FrameworkElement>(page + "locations") != null, "Missing data folder or module controls");
+            if (provider == "minimax-code")
+                Check(Visible<Button>(page + "refresh") != null &&
+                    engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets.Single().Windows.Count == 2,
+                    "Missing MiniMax Code quota windows or refresh button");
+            await Invoke(Visible<Button>(page + "progress.info")!);
+            await Wait(() => Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(provider + ".progress_ring_help")),
+                "Missing progress permission help");
+            await engine.SendAsync("demoStage", new { demoStage = 2 });
+            await Wait(() => Module()?.ProgressGuide?.Stage == "ready" && engine.LatestSnapshot?.Tasks.Any(t => t.Provider == provider) == true,
+                provider + " did not report progress");
+            Check(!initial.ProviderModes.ContainsKey(provider), provider + " demo changed the saved mode");
+        }
+        finally { window.Close(); }
+    }
+
     internal static async Task Run(string language, bool dark, string output)
     {
         var ui = UiText.For(language == "zh-Hans");

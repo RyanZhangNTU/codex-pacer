@@ -63,7 +63,7 @@ final class CompactComponentDisplayTests: XCTestCase {
         }
     }
     func testLatestTTFTUsesMeasurementTimeAndSurvivesToolsNewTurnsAndRemovedCards() async throws {
-        let model = IslandModel(), now = Date()
+        let model = makeIslandModel(installation: .init(installed: [.codex])), now = Date()
         model.now = now
         let firstID = "019a0000-0000-7000-8000-000000000001", secondID = "019a0000-0000-7000-8000-000000000002"
         var older = activity(firstID, start: now.addingTimeInterval(-20), first: now.addingTimeInterval(-18))
@@ -89,17 +89,10 @@ final class CompactComponentDisplayTests: XCTestCase {
         await model.shutdown()
     }
     func testWarningsAreConditionalAndSSHWarningRespectsDisabledMonitoring() throws {
-        let defaults = UserDefaults.standard, old = defaults.object(forKey: "monitorSSH")
-        let oldLayout = defaults.object(forKey: CompactIslandLayout.defaultsKey)
-        defer {
-            if let old { defaults.set(old, forKey: "monitorSSH") } else { defaults.removeObject(forKey: "monitorSSH") }
-            if let oldLayout { defaults.set(oldLayout, forKey: CompactIslandLayout.defaultsKey) }
-            else { defaults.removeObject(forKey: CompactIslandLayout.defaultsKey) }
-        }
-        defaults.set(true, forKey: "monitorSSH")
         let now = Date()
-        let model = IslandModel(demo: true, demoClock: { now }, defaults: defaults,
-            installation: .init(codexInstalled: true, claudeInstalled: false))
+        let model = makeIslandModel(demo: true, demoClock: { now }, installation: .init(codexInstalled: true, claudeInstalled: false))
+        let defaults = model.defaults
+        defaults.set(true, forKey: "monitorSSH")
         model.quota = try snapshot(used: 50, at: now, minutes: 300)
         var status = RuntimeStreamStatus(); status.connected = true
         model.streamStatuses = ["local": RuntimeStreamStatus(), "remote-ssh-discovered:fixture": status]
@@ -131,9 +124,9 @@ final class CompactComponentDisplayTests: XCTestCase {
         XCTAssertFalse(CompactIslandComponent.activeWarnings(model).contains(.ssh))
     }
     func testQuotaLabelFollowsPercentageChoiceAndTimeRemainingIsClamped() throws {
-        let defaults = UserDefaults.standard, old = defaults.object(forKey: "compactMetric")
-        defer { if let old { defaults.set(old, forKey: "compactMetric") } else { defaults.removeObject(forKey: "compactMetric") } }
-        let model = IslandModel(), now = Date(); model.now = now
+        let model = makeIslandModel(installation: .init(installed: [.codex])), now = Date()
+        model.now = now
+        let defaults = model.defaults
         model.quota = try snapshot(used: 57, at: now)
         defaults.set("remaining", forKey: "compactMetric")
         XCTAssertEqual(model.compactQuotaText(.codex), "43%")

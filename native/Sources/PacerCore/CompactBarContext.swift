@@ -109,6 +109,8 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
     public let firstOutputs: [Double]?
     /// Running tasks with a measured rate, the divisor of the per-task average.
     public let measuredTasks: Int?
+    /// True when all active groups belong to modules without output-rate evidence.
+    let rateUnavailable: Bool?
     private let status: Status
     private let displayStatus: Status
     /// The stage of the most recently active running task.
@@ -127,6 +129,8 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         rate = overview.displayedRate; rateFresh = overview.rateIsFresh; running = !overview.running.isEmpty
         let measured = groups.filter { $0.isRunning && $0.displayedRate(at: now) != nil }.count
         measuredTasks = running ? measured : nil
+        let active = overview.running + overview.waiting
+        rateUnavailable = !active.isEmpty && active.allSatisfy { HarnessRegistry.descriptor(for: $0.provider)?.hasRateDisplay == false } ? true : nil
         activeCount = overview.running.count + overview.waiting.count
         attention = !requests.isEmpty || !overview.waiting.isEmpty
         // A running task's words follow its row (`SessionActivity.detail`): a

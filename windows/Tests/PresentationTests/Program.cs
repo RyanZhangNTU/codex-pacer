@@ -27,6 +27,12 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        Environment.SetEnvironmentVariable("MINIMAX_DATA_DIR", Path.Combine(Path.GetTempPath(), "pacer-minimax-code-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("GROK_BUILD_CONFIG_DIR", Path.Combine(Path.GetTempPath(), "pacer-grok-build-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("KIMI_CODE_HOME", Path.Combine(Path.GetTempPath(), "pacer-kimi-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("ZCODE_CONFIG_DIR", Path.Combine(Path.GetTempPath(), "pacer-zcode-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("ZCODE_SESSION_DB", null);
+        Environment.SetEnvironmentVariable("ZCODE_SESSION_DB_PATH", null);
         bool fullscreen = args is ["--fullscreen-fixture"] or ["--fullscreen-fixture", "--windowed"];
         bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
@@ -102,6 +108,10 @@ internal static class Program
                         foreach (bool dark in new[] { false, true })
                         {
                             scenario = language + "/dark=" + dark;
+                            await Attempt(nameof(ModuleLibraryChecks.RunKimi), () => ModuleLibraryChecks.RunKimi(language, dark));
+                            await Attempt(nameof(ModuleLibraryChecks.RunMiniMax), () => ModuleLibraryChecks.RunMiniMax(language, dark));
+                            await Attempt(nameof(ModuleLibraryChecks.RunGrokBuild), () => ModuleLibraryChecks.RunGrokBuild(language, dark));
+                            await Attempt(nameof(ModuleLibraryChecks.RunZCode), () => ModuleLibraryChecks.RunZCode(language, dark));
                             await Attempt(nameof(ModuleLibraryChecks), () => ModuleLibraryChecks.Run(language, dark, output));
                         }
                     scenario = "common";

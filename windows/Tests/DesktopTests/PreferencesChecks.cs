@@ -243,6 +243,28 @@ internal static class PreferencesChecks
                 && !store.Save(original with { DeepSeekBalanceSource = "foreign" }),
                 "Invalid or nonfinite spending preferences cannot replace saved settings");
             Check(before.SequenceEqual(File.ReadAllBytes(file)), "Rejected settings must leave the last valid file intact");
+            // A module mode is saved under its own key, which a later save keeps, so this runs after the byte comparison.
+            foreach (string mode in new[] { "automatic", "enabled", "disabled" })
+            {
+                var kimi = original with { LastSettingsPane = "harness.kimi-code", ProviderModes = new(original.ProviderModes) { ["kimi-code"] = mode },
+                    DisabledHarnessProgress = ["kimi-code"], HarnessHomes = new() { ["kimi-code"] = root } };
+                Check(store.Save(kimi), "Save the Kimi Code module settings");
+                var kimiSaved = store.Load().Value;
+                Check(kimiSaved.LastSettingsPane == kimi.LastSettingsPane && kimiSaved.ProviderModes["kimi-code"] == mode &&
+                    kimiSaved.DisabledHarnessProgress is ["kimi-code"] && kimiSaved.HarnessHomes["kimi-code"] == root,
+                    "Kimi Code keeps its folder and progress preference across module mode changes");
+            }
+            foreach (string provider in new[] { "zcode", "grok-build", "minimax-code" })
+            foreach (string mode in new[] { "automatic", "enabled", "disabled" })
+            {
+                var settings = original with { LastSettingsPane = "harness." + provider, HarnessHomes = new() { [provider] = root },
+                    DisabledHarnessProgress = [provider], ProviderModes = new(original.ProviderModes) { [provider] = mode, ["kimi-code"] = "disabled" } };
+                Check(store.Save(settings), "Save " + provider + " settings");
+                var savedModule = store.Load().Value;
+                Check(savedModule.LastSettingsPane == settings.LastSettingsPane && savedModule.HarnessHomes[provider] == root &&
+                    savedModule.DisabledHarnessProgress.SequenceEqual([provider]) && savedModule.ProviderModes[provider] == mode &&
+                    savedModule.ProviderModes["kimi-code"] == "disabled", provider + " keeps its folder, ring and independent module mode");
+            }
             File.WriteAllText(file, "{\"schemaVersion\":1,\"position\":\"bottomRight\"}");
             var legacy = store.Load();
             Check(legacy.Value.ShowEmbeddedClaudeSessions, "An older profile without the Claude embedding key keeps sessions visible");

@@ -61,7 +61,7 @@ package struct MacProgressPluginStorage: ProgressPluginStorage {
     package func isReadable(_ url: URL) -> Bool { exists(url) }
 
     package func read(_ url: URL) throws -> Data { try read(url, maximumBytes: 2 * 1024 * 1024) }
-    private func read(_ url: URL, maximumBytes: Int) throws -> Data {
+    func read(_ url: URL, maximumBytes: Int, privateFile: Bool = false) throws -> Data {
         try parent(url) { fd, name in
             let file = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
             guard file >= 0 else { throw failure() }
@@ -69,7 +69,7 @@ package struct MacProgressPluginStorage: ProgressPluginStorage {
             defer { try? handle.close() }
             var info = stat()
             guard fstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                  info.st_nlink == 1, info.st_uid == getuid(), info.st_size <= maximumBytes else { throw unsafe }
+                  info.st_nlink == 1, info.st_uid == getuid(), (!privateFile || info.st_mode & 0o077 == 0), info.st_size <= maximumBytes else { throw unsafe }
             return try handle.read(upToCount: maximumBytes + 1) ?? Data()
         }
     }

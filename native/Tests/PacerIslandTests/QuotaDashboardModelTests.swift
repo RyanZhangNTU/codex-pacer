@@ -15,7 +15,7 @@ final class QuotaDashboardModelTests: XCTestCase {
         ProviderModules(codexMode: .enabled, claudeMode: .enabled).save(to: defaults)
         if let initialPeriod { defaults.set(initialPeriod, forKey: "quotaDashboardPeriod") }
         let clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         for provider in HarnessRegistry.legacyIDs { model.selectProvider(provider); model.quota = nil }
         model.selectProvider(.codex)
@@ -280,7 +280,7 @@ extension QuotaDashboardModelTests {
         defer { removeTestDefaults(domain) }
         var modules = ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .disabled)
         modules.setMode(.enabled, for: .antigravity); modules.save(to: defaults)
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false))
         model.now = now
         let sample = snapshot([bucket("gemini", [window("antigravity:gemini-weekly", minutes: 10080, used: 10)]),

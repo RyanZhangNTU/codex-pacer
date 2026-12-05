@@ -61,7 +61,7 @@ struct TaskRowView: View {
         L10n.text("performance.first_output", activity.firstTokenLatency.map { String(format: "%.1f s", $0) } ?? "—")
     }
     private var performanceText: String {
-        let speed = rate.map { String(format: "%.1f t/s", $0.value) } ?? (phase == .running ? L10n.text("performance.awaiting_usage") : "—")
+        let speed = rate.map { String(format: "%.1f t/s", $0.value) } ?? (presentation.ratePlaceholder ?? "—")
         // A cloud run's first output is only known when its turn ends.
         return activity.claudeCloud != nil && phase == .running ? speed : speed + "  ·  " + latencyText
     }
@@ -140,7 +140,7 @@ struct TaskRowView: View {
                      showsSubagentDots ? presentation.subagentDotsAccessibility : (subagents > 0 ? subagentText : nil), presentation.delegatedCount > 0 ? presentation.delegatedCountText : nil]
         let model = [modelLabel, effortLabel.map { L10n.text("model.effort_help", $0) }].compactMap { $0 }.joined(separator: " ")
         return activity.provider.displayName + ", " + L10n.text("activity.row_accessibility", name,
-            state.compactMap { $0 }.joined(separator: ", "), sourceName ?? L10n.text("common.local")) + ", " + model + (activity.claudeCloud == nil || rate != nil ? ", " + performanceText : "")
+            state.compactMap { $0 }.joined(separator: ", "), sourceName ?? L10n.text("common.local")) + ", " + model + (HarnessRegistry.descriptor(for: activity.provider)?.hasRateDisplay == true && (activity.claudeCloud == nil || rate != nil) ? ", " + performanceText : "")
             + (presentation.costAccessibility.map { ", " + $0 } ?? "")
     }
 
@@ -284,12 +284,12 @@ struct TaskRowView: View {
                         Text(" t/s").font(.system(size: 10, weight: .medium)).foregroundStyle(palette.tertiary)
                     }
                 }
-            } else if showsRate, activity.claudeCloud == nil, phase == .running {
-                Text(L10n.text("performance.awaiting_usage")).font(.system(size: 11, weight: .medium))
+            } else if showsRate, let placeholder = presentation.ratePlaceholder {
+                Text(placeholder).font(.system(size: 11, weight: .medium))
                     .foregroundStyle(palette.tertiary)
             }
             if showTime, let turnTime, options.shows(.turnTime) {
-                if showsRate, rate != nil || (activity.claudeCloud == nil && phase == .running) {
+                if showsRate, rate != nil || presentation.ratePlaceholder != nil {
                     Text(" · ").font(.system(size: 11, weight: .medium)).foregroundStyle(palette.tertiary)
                         .opacity(guideFocus == nil ? 1 : 0.16)
                 }

@@ -24,18 +24,43 @@ struct SettingsHarnessSections: View {
                                 rescan: { model.refreshLocalHarness(provider) })
             if descriptor.hasQuotaWindows {
                 CardRow(title: L10n.text("provider.account")) {
-                    if model.fullQuota(provider)?.accountScope != nil {
+                    if provider == .miniMax, let plan = model.fullQuota(provider)?.buckets.first?.plan {
+                        Text(plan).foregroundStyle(.secondary)
+                    } else if model.fullQuota(provider)?.accountScope != nil {
                         Text(L10n.text("harness.account.signed_in")).font(.system(size: 12.5)).foregroundStyle(.secondary)
                     }
                     Button(L10n.text("activity.open_app", provider.displayName)) { model.openDesktopApplication(provider) }
                         .buttonStyle(.main).disabled(model.desktopApplications[provider] == nil)
                 }
-                CardRow(title: L10n.text("provider.usage")) {
-                    let window = model.providerWindow(provider, period: .weekly)
-                    Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now))
-                        .foregroundStyle(.secondary)
+                let needsKimiDesktop = provider == .kimiCode && model.fullQuota(provider) == nil && !model.providerRefreshing(provider)
+                CardRow(title: L10n.text("provider.usage"), detail: needsKimiDesktop ? L10n.text("kimi-code.quota.desktop_required") : nil) {
+                    if provider.usesReportedQuotaWindows {
+                        Text(model.providerFreshnessText(provider)).foregroundStyle(.secondary)
+                    } else {
+                        let window = model.providerWindow(provider, period: .weekly)
+                        Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now)).foregroundStyle(.secondary)
+                    }
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))
+                }
+                if provider.usesReportedQuotaWindows, let snapshot = model.fullQuota(provider) {
+                    if provider == .kimiCode, let wallet = snapshot.buckets.first?.extraUsage {
+                        CardRow(title: L10n.text("kimi-code.quota.extra")) { Text(wallet.amount(wallet.balanceCents)) }
+                        CardRow(title: L10n.text("kimi-code.quota.monthlySpend")) {
+                            Text([wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]
+                                .compactMap { $0 }.joined(separator: " / "))
+                        }
+                    }
+                    if provider == .miniMax, let balance = snapshot.credits?.balance {
+                        CardRow(title: L10n.text("harness.credits")) { Text(balance).foregroundStyle(.secondary) }
+                    }
+                    ForEach(snapshot.windows) { window in
+                        CardRow(title: window.label) {
+                            Text(window.remainingSeconds(at: model.now) == 0 ? L10n.text("quota.expired") :
+                                window.remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) } ?? (window.unlimited == true ? L10n.text("common.unlimited") : "—"))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if provider == .antigravity, model.showsAntigravityBackgroundGuide {
                     ModuleStatusRow(title: L10n.text("antigravity.background.title"), state: L10n.text("antigravity.background.off"),

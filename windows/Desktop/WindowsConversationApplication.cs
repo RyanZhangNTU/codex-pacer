@@ -23,8 +23,9 @@ internal sealed class WindowsConversationApplication
     private readonly Func<uint, ulong, bool> host;
     private readonly Func<string, Uri, bool> signedHandler;
     private readonly Func<string, Task<bool>> openApplication;
+    private readonly Func<string, string, Task<bool>> openWorkspace;
     /// `Executables` are the app's file names; it may be installed to any local folder.
-    private sealed record RegisteredApplication(string Scheme, string Publisher, string[] Executables, string? ConnectorsPath);
+    private sealed record RegisteredApplication(string Scheme, string[] Publishers, string[] Executables, string[] Locations, string? ConnectorsPath);
     // The engine advertises launch capabilities. The desktop validates the executable before each launch.
     private static volatile IReadOnlyDictionary<string, RegisteredApplication> RegisteredApplications = new Dictionary<string, RegisteredApplication>(StringComparer.Ordinal);
     internal static void Register(IEnumerable<EngineModule>? modules)
@@ -34,16 +35,19 @@ internal sealed class WindowsConversationApplication
         {
             if (module.Launch is not { } launch || !DesktopPreferences.ValidProviderId(module.Provider)
                 || !Regex.IsMatch(launch.Scheme, "^[a-z][a-z0-9+.-]{0,31}$") || launch.Publisher.Length is 0 or > 256) continue;
-            string[] names = launch.Executables.Where(path => path.Length is > 0 and <= 260 && !Path.IsPathRooted(path) && !path.Contains(".."))
-                .Select(path => Path.GetFileName(path.Replace('/', '\\'))).Where(name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            string[] locations = launch.Executables.Where(path => path.Length is > 0 and <= 260 && !Path.IsPathRooted(path) && !path.Contains(".."))
+                .ToArray();
+            string[] names = locations.Select(path => Path.GetFileName(path.Replace('/', '\\'))).Where(name => name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (names.Length == 0) continue;
             string? connectors = launch.ConnectorsPath is { } value && Regex.IsMatch(value, "^[a-z][a-z0-9/-]{0,63}$") ? value : null;
-            next[module.Provider] = new(launch.Scheme, launch.Publisher, names, connectors);
+            var publishers = (launch.AdditionalPublishers ?? []).Prepend(launch.Publisher).ToArray();
+            if (publishers.Any(name => string.IsNullOrWhiteSpace(name) || name.Length > 256)) continue;
+            next[module.Provider] = new(launch.Scheme, publishers, names, locations, connectors);
         }
         if (!next.Keys.Order().SequenceEqual(RegisteredApplications.Keys.Order()) || next.Any(pair => !RegisteredApplications.TryGetValue(pair.Key, out var known)
-            || known.Scheme != pair.Value.Scheme || known.Publisher != pair.Value.Publisher || known.ConnectorsPath != pair.Value.ConnectorsPath
-            || !known.Executables.SequenceEqual(pair.Value.Executables))) RegisteredApplications = next;
+            || known.Scheme != pair.Value.Scheme || !known.Publishers.SequenceEqual(pair.Value.Publishers) || known.ConnectorsPath != pair.Value.ConnectorsPath
+            || !known.Locations.SequenceEqual(pair.Value.Locations))) RegisteredApplications = next;
     }
     internal static bool CanOpenApplication(string provider) => RegisteredApplications.ContainsKey(provider);
     internal static bool CanOpenConnectors(string provider) => provider != "antigravity" && RegisteredApplications.TryGetValue(provider, out var handler) && handler.ConnectorsPath != null;
@@ -58,8 +62,8 @@ internal sealed class WindowsConversationApplication
 
     private static async Task<bool> OpenProviderAsync(string provider, Uri? destination)
     {
-        if (!RegisteredApplications.TryGetValue(provider, out var application) || (provider == "antigravity" && destination != null)) return false;
-        try { return await Task.Run(() => ResolveApplication(provider, application) is string path && Start(path, destination)); }
+        if (!RegisteredApplications.TryGetValue(provider, out var application) || (provider is ("antigravity" or "minimax-code") && destination != null)) return false;
+        try { return await Task.Run(() => ResolveApplication(provider, application) is string path && Start(path, destination, provider == "zcode")); }
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
 
@@ -149,12 +153,13 @@ internal sealed class WindowsConversationApplication
 
     internal WindowsConversationApplication(Func<string, bool> registered,
         Func<string, Uri, Task<bool>>? protocol = null, Func<Uri, Task<bool>>? web = null, Func<uint, ulong, bool>? host = null,
-        Func<string, Uri, bool>? signedHandler = null, Func<string, Task<bool>>? openApplication = null)
+        Func<string, Uri, bool>? signedHandler = null, Func<string, Task<bool>>? openApplication = null, Func<string, string, Task<bool>>? openWorkspace = null)
     {
         this.registered = registered; this.protocol = protocol ?? WindowsProtocolLauncher.OpenAsync; this.web = web ?? WindowsProtocolLauncher.OpenWebAsync;
         this.host = host ?? ((pid, started) => HostActivate.Value(pid, started) == 1);
         this.openApplication = openApplication ?? OpenApplicationAsync;
-        this.signedHandler = signedHandler ?? ((provider, uri) => RegisteredApplications.TryGetValue(provider, out var handler) && OpenSignedHandler(handler, uri));
+        this.openWorkspace = openWorkspace ?? OpenWorkspaceAsync;
+        this.signedHandler = signedHandler ?? ((provider, uri) => RegisteredApplications.TryGetValue(provider, out var handler) && OpenSignedHandler(provider, handler, uri));
     }
     private static readonly Lazy<ActivateHost> HostActivate = new(() => NativeMotion.SharedExport<ActivateHost>(
         Path.Combine(AppContext.BaseDirectory, "Engine"), "pacer_host_window_activate"));
@@ -165,7 +170,14 @@ internal sealed class WindowsConversationApplication
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
         {
-            if (plan.Provider == "antigravity")
+            if (plan.Provider == "grok-build")
+            {
+                if (plan.Kind != "application" || plan.Url != null || plan.WebUrl != null || plan.Pid != null ||
+                    plan.Started != null || plan.Terminal != null || !CanOpenApplication(plan.Provider)) return false;
+                return plan.Workspace is string folder ? await openWorkspace(plan.Provider, folder) : await openApplication(plan.Provider);
+            }
+            if (plan.Workspace != null) return false;
+            if (plan.Provider is "antigravity" or "minimax-code" || ((plan.Provider is "kimi-code" or "zcode") && plan.Url == null))
                 return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
                     plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
             if (RegisteredApplications.ContainsKey(plan.Provider))
@@ -186,10 +198,39 @@ internal sealed class WindowsConversationApplication
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
     internal static bool IsHostPlan(EngineNavigationPlan plan) => Guid.TryParse(plan.Context, out _) && plan.Provider is "claude" or "codex"
-        && plan.Kind == "host" && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0;
+        && plan.Kind == "host" && plan.Workspace == null && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0;
     internal static bool TryDestination(string provider, string? value, string? fallbackValue, out Uri? uri, out Uri? fallback)
     {
         uri = null; fallback = null;
+        if (provider is "grok-build" or "minimax-code") return false;
+        if (provider == "zcode")
+        {
+            const string prefix = "zcode://workspace/open?path=";
+            if (!RegisteredApplications.ContainsKey(provider) || fallbackValue != null || value == null || value.Length > 3 * 32768 + prefix.Length ||
+                !value.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            string encoded = value[prefix.Length..];
+            if (!Regex.IsMatch(encoded, @"\A(?:[A-Za-z0-9._~!$'()*,;=:@/?-]|%[A-Fa-f0-9]{2})+\z", RegexOptions.CultureInvariant)) return false;
+            var bytes = new byte[encoded.Length];
+            int count = 0;
+            for (int i = 0; i < encoded.Length; i++)
+            {
+                if (encoded[i] == '%')
+                {
+                    bytes[count++] = (byte)((Uri.FromHex(encoded[i + 1]) << 4) | Uri.FromHex(encoded[i + 2]));
+                    i += 2;
+                }
+                else bytes[count++] = (byte)encoded[i];
+            }
+            if (count > 32768) return false;
+            string workspace;
+            try { workspace = new System.Text.UTF8Encoding(false, true).GetString(bytes, 0, count); }
+            catch (System.Text.DecoderFallbackException) { return false; }
+            if (workspace.Any(char.IsControl) ||
+                !(Regex.IsMatch(workspace, @"\A[A-Za-z]:[\\/]", RegexOptions.CultureInvariant) ||
+                  workspace.StartsWith('/') && !workspace.StartsWith("//", StringComparison.Ordinal)) ||
+                !Uri.TryCreate(value, UriKind.Absolute, out uri)) return false;
+            return true;
+        }
         if (value == null || value.Length > 2048 || !Uri.TryCreate(value, UriKind.Absolute, out var candidate) ||
             !string.IsNullOrEmpty(candidate.UserInfo) || candidate.Port != -1 || !string.IsNullOrEmpty(candidate.Fragment)) return false;
         string? key = null, argument = null;
@@ -224,6 +265,11 @@ internal sealed class WindowsConversationApplication
                 }
             }
         }
+        else if (provider == "kimi-code")
+        {
+            if (!RegisteredApplications.ContainsKey(provider) || fallbackValue != null ||
+                !Regex.IsMatch(value, @"\Akimi-code://sessions/[A-Za-z0-9_-]{1,128}\z", RegexOptions.CultureInvariant)) return false;
+        }
         else if (provider != "antigravity" && RegisteredApplications.TryGetValue(provider, out var application))
         {
             if (candidate.Scheme != application.Scheme || candidate.Host != "chat" || candidate.Query.Length != 0 ||
@@ -235,37 +281,106 @@ internal sealed class WindowsConversationApplication
         uri = candidate; return true;
     }
 
-    private static string? ResolveApplication(string provider, RegisteredApplication application) =>
-        provider == "antigravity" ? WindowsAntigravityInstallation.Resolve() : ResolveSignedHandler(application);
-
-    private static bool OpenSignedHandler(RegisteredApplication application, Uri? uri)
+    internal static string? LocalWorkspace(string value)
     {
-        return ResolveSignedHandler(application) is string path && Start(path, uri);
+        if (Regex.IsMatch(value, @"\A/[A-Za-z]:/")) value = value[1..];
+        if (value.Length > 32767 || value.Any(char.IsControl) || !Regex.IsMatch(value, @"\A[A-Za-z]:[\\/]")) return null;
+        try
+        {
+            string path = Path.GetFullPath(char.ToUpperInvariant(value[0]) + value[1..]);
+            if (new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) return null;
+            var directory = new DirectoryInfo(path);
+            // Walk outward from the root so even a junction to a share is never traversed.
+            var parents = new Stack<DirectoryInfo>();
+            for (DirectoryInfo? part = directory; part != null; part = part.Parent) parents.Push(part);
+            foreach (var part in parents)
+                if (!part.Exists || part.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+            return directory.FullName;
+        }
+        catch (Exception error) when (Recoverable(error) || error is NotSupportedException) { return null; }
     }
 
-    private static bool Start(string path, Uri? uri)
+    private static Task<bool> OpenWorkspaceAsync(string provider, string folder) => Task.Run(() =>
     {
-        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(path)! };
-        if (uri != null) start.ArgumentList.Add(uri.AbsoluteUri);
-        using var process = Process.Start(start);
+        if (!RegisteredApplications.TryGetValue(provider, out var application) ||
+            ResolveSignedHandler(provider, application) is not string path) return false;
+        using var process = Process.Start(WorkspaceStartInfo(path, folder));
+        return process != null;
+    });
+
+    internal static ProcessStartInfo WorkspaceStartInfo(string executable, string folder)
+    {
+        var start = StartInfo(executable, null, false);
+        if (LocalWorkspace(folder) is string path) start.ArgumentList.Add(path);
+        return start;
+    }
+
+    private static string? ResolveApplication(string provider, RegisteredApplication application) =>
+        provider == "antigravity" ? WindowsAntigravityInstallation.Resolve() : ResolveSignedHandler(provider, application);
+
+    private static bool OpenSignedHandler(string provider, RegisteredApplication application, Uri? uri)
+    {
+        return ResolveSignedHandler(provider, application) is string path && Start(path, uri, provider == "zcode");
+    }
+
+    private static bool Start(string path, Uri? uri, bool separator)
+    {
+        using var process = Process.Start(StartInfo(path, uri, separator));
         return process != null;
     }
-    /// The app Pacer may start: the registered handler, exactly `"path" "%1"`,
-    /// on a local drive, named as the app's executable and signed by its
-    /// publisher. The folder is whichever one the user installed it to.
-    private static string? ResolveSignedHandler(RegisteredApplication application)
+
+    internal static ProcessStartInfo StartInfo(string path, Uri? uri, bool separator)
+    {
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(path)! };
+        if (uri != null)
+        {
+            if (separator) start.ArgumentList.Add("--");
+            start.ArgumentList.Add(uri.AbsoluteUri);
+        }
+        return start;
+    }
+
+    internal static string? RegisteredPath(string? command, bool separator, bool openUrl = false)
+    {
+        if (command == null) return null;
+        string suffix = openUrl ? " --open-url -- \"%1\"" : separator ? " -- \"%1\"" : " \"%1\"";
+        var match = Regex.Match(command, "\\A\"([^\"\\r\\n]+)\"" + Regex.Escape(suffix) + "\\z", RegexOptions.CultureInvariant);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    private static string? ResolveSignedHandler(string provider, RegisteredApplication application)
     {
         using var key = Registry.ClassesRoot.OpenSubKey(application.Scheme + @"\shell\open\command");
-        if (key?.GetValue(null) is not string registeredCommand) return null;
-        var handler = Regex.Match(registeredCommand, "\\A\"([^\"\\r\\n]+)\" \"%1\"\\z", RegexOptions.CultureInvariant);
-        if (!handler.Success || LocalHandlerPath(handler.Groups[1].Value, application.Executables) is not string path) return null;
-        if (new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable) || !File.Exists(path) || !UpdateAuthenticode.VerifySigner(path, encoded =>
+        var paths = new List<string>();
+        if (RegisteredPath(key?.GetValue(null) as string, provider == "zcode", provider == "grok-build") is string handler) paths.Add(handler);
+        if (provider == "zcode" && Environment.GetEnvironmentVariable("ZCODE_WINDOWS_APP_INSTALL_DIR") is { Length: > 0 } custom &&
+            Path.IsPathFullyQualified(custom)) paths.Add(Path.Combine(custom, "ZCode.exe"));
+        if (provider is "zcode" or "grok-build" or "minimax-code")
         {
-            using var signer = X509CertificateLoader.LoadCertificate(encoded);
-            return signer.GetNameInfo(X509NameType.SimpleName, false) == application.Publisher;
-        })) return null;
-        return path;
+            foreach (string relative in application.Locations)
+            {
+                string[] roots = relative.StartsWith("Programs/", StringComparison.Ordinal) ? ["LOCALAPPDATA"] :
+                    provider == "zcode" ? ["ProgramFiles", "ProgramFiles(x86)"] : ["ProgramFiles"];
+                foreach (string variable in roots)
+                    if (Environment.GetEnvironmentVariable(variable) is { Length: > 0 } root && Path.IsPathFullyQualified(root))
+                        paths.Add(Path.Combine(root, relative));
+            }
+        }
+        foreach (string candidate in paths)
+        {
+            if (LocalHandlerPath(candidate, application.Executables) is not string path || !File.Exists(path) ||
+                new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) continue;
+            if (UpdateAuthenticode.VerifySigner(path, encoded =>
+            {
+                using var signer = X509CertificateLoader.LoadCertificate(encoded);
+                return AcceptsPublisher(provider, signer.GetNameInfo(X509NameType.SimpleName, false));
+            })) return path;
+        }
+        return null;
     }
+    internal static bool AcceptsPublisher(string provider, string leafName) => RegisteredApplications.TryGetValue(provider, out var app) &&
+        app.Publishers.Contains(leafName, StringComparer.Ordinal);
+
     /// The full path when it is on a drive letter and names one of the app's
     /// executables; shares, relative paths and other programs are refused.
     internal static string? LocalHandlerPath(string value, IReadOnlyCollection<string> names)

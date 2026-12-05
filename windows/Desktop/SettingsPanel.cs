@@ -223,6 +223,11 @@ internal sealed partial class SettingsWindow
         foreach (string provider in QuotaWindowModules().Concat(CreditModules()))
         {
             var quota = new StackPanel();
+            if (provider is "kimi-code" or "zcode" or "minimax-code")
+            {
+                quota.Children.Add(Link("panel.block." + provider, provider + ".help.settings", "panel.link." + provider, provider));
+                panelInspectorPanels[provider] = quota; body.Children.Add(quota); continue;
+            }
             bool account = CreditModules().Contains(provider);
             if (!account)
                 quota.Children.Add(Stacked(provider + "Periods", "main.panel.periods", PanelSegmentChoices(provider + "Periods", "main.panel.periods",
@@ -544,6 +549,7 @@ internal sealed partial class SettingsWindow
         return id switch
         {
             "tasks" => ui.Text("main.panel.page_size") + " " + options.PageSize + " · " + ui.Text(options.OneLine ? "main.panel.row_one" : "main.panel.row_two"),
+            "kimi-code" or "zcode" or "minimax-code" => ui.Text("panel.block_detail." + id),
             "codex" or "claude" or "antigravity" => ui.Text(options.Periods(id) switch { "weekly" => "main.panel.periods_weekly", "fiveHour" => "main.panel.periods_five", _ => "main.panel.periods_both" }),
             "deepseek" => Both("main.panel.dial", ui.Text(options.DeepseekDial == "day" ? "main.panel.dial_day" : "main.panel.dial_budget")),
             "deepseekSpend" => Both("main.panel.spend_tasks", ui.Text("main.panel.spend_count").Replace("%ld", count, StringComparison.Ordinal)),

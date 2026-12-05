@@ -7,9 +7,15 @@ import Security
 @MainActor package enum MacLocalHarnessApplication {
     package static func find(provider: AgentProvider, destination: URL) -> URL? {
         guard let definition = HarnessRegistry.localHarnesses.first(where: { $0.descriptor.id == provider }),
-              let scheme = definition.conversationScheme, destination.scheme == scheme, destination.host == "chat",
-              let session = UUID(uuidString: String(destination.path.dropFirst())),
-              destination.absoluteString == scheme + "://chat/" + session.uuidString.lowercased() else { return nil }
+              let scheme = definition.conversationScheme, destination.scheme == scheme else { return nil }
+        let id = String(destination.path.dropFirst())
+        if provider == .kimiCode {
+            guard KimiHarness.destination(session: id) == destination else { return nil }
+        } else if provider == .zcode {
+            guard ZCodeHarness.validDestination(destination) else { return nil }
+        } else {
+            guard let session = UUID(uuidString: id), destination.absoluteString == scheme + "://chat/" + session.uuidString.lowercased() else { return nil }
+        }
         return candidates(for: definition).first { Self.isTrusted($0, definition: definition) }
     }
 
@@ -53,9 +59,12 @@ import Security
         }
     }
 
-    /// Opens the app itself, so it makes its settings folder.
-    package static func openApplication(provider: AgentProvider) async -> Bool {
+    /// A verified local workspace opens as a folder document in the signed app.
+    package static func openApplication(provider: AgentProvider, workspace: URL? = nil) async -> Bool {
         guard let application = await find(provider: provider) else { return false }
+        if let workspace, workspace.isFileURL, workspace.host?.isEmpty != false,
+           MacFileSystem().metadata(workspace)?.isDirectory == true,
+           await open([workspace], with: application) { return true }
         return await open([], with: application)
     }
 

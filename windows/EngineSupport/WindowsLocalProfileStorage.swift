@@ -14,7 +14,7 @@ public struct WindowsLocalProfileStorage: ClaudeHookStorage {
 
     public func validate(_ url: URL) throws { try validate(url, checksOwner: true) }
 
-    func validate(_ url: URL, checksOwner: Bool) throws {
+    func validate(_ url: URL, checksOwner: Bool, allowsAdministrators: Bool = true) throws {
         guard url.isFileURL, url.path.utf16.count < 32760,
               url.path.dropFirst().hasPrefix(":/"), !url.path.contains("\0") else {
             throw ClaudeHookInstaller.Failure.unsafePath
@@ -42,7 +42,7 @@ public struct WindowsLocalProfileStorage: ClaudeHookStorage {
             throw ClaudeHookInstaller.Failure.unsafePath
         }
         defer { if let descriptor { _ = LocalFree(descriptor) } }
-        try WindowsLocalProfileOwner.validate(owner)
+        try WindowsLocalProfileOwner.validate(owner, allowsAdministrators: allowsAdministrators)
     }
     public func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
     public func isDirectory(_ url: URL) -> Bool {
@@ -73,12 +73,26 @@ package struct WindowsProgressPluginStorage: ProgressPluginStorage {
     /// gives it to Administrators or SYSTEM. It must still be a plain folder;
     /// everything Pacer reads or writes below it keeps the owner check.
     private let profile: URL
-    package init(profile: URL = FileManager.default.homeDirectoryForCurrentUser) { self.profile = profile.standardizedFileURL }
+    private let requiresOwnedRoot: Bool
+    package init(profile: URL = FileManager.default.homeDirectoryForCurrentUser, requiresOwnedRoot: Bool = false) {
+        self.profile = profile.standardizedFileURL
+        self.requiresOwnedRoot = requiresOwnedRoot
+    }
 
     package func validate(_ url: URL) throws {
         let isProfile = url.standardizedFileURL.path.trimmingCharacters(in: ["/"])
             .caseInsensitiveCompare(profile.path.trimmingCharacters(in: ["/"])) == .orderedSame
-        try base.validate(url, checksOwner: !isProfile)
+        if requiresOwnedRoot {
+            let root = profile.pathComponents
+            let path = url.standardizedFileURL
+            guard path.pathComponents.starts(with: root) else { throw ClaudeHookInstaller.Failure.unsafePath }
+            var ancestor = path
+            while ancestor.pathComponents.count > root.count {
+                ancestor.deleteLastPathComponent()
+                try base.validate(ancestor)
+            }
+        }
+        try base.validate(url, checksOwner: requiresOwnedRoot || !isProfile)
         guard base.exists(url), !base.isDirectory(url) else { return }
         let file = CreateFileW(WindowsLocalProfileStorage.wide(url), DWORD(FILE_READ_ATTRIBUTES),
             DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE), nil, DWORD(OPEN_EXISTING),
@@ -95,7 +109,39 @@ package struct WindowsProgressPluginStorage: ProgressPluginStorage {
     package func isDirectory(_ url: URL) -> Bool { base.isDirectory(url) }
     package func isReadable(_ url: URL) -> Bool { base.isReadable(url) }
     package func read(_ url: URL) throws -> Data { try validate(url); return try base.read(url) }
-    package func createDirectory(_ url: URL, permissions: UInt16) throws { try base.createDirectory(url, permissions: permissions) }
+    /// Hold each ancestor while opening a credential file. A directory cannot be
+    /// renamed or changed to a junction between the ownership check and the read.
+    func readCurrentUserFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        let file = url.standardizedFileURL, root = profile.pathComponents
+        guard requiresOwnedRoot, file.pathComponents.starts(with: root), file.pathComponents.count > root.count,
+              WindowsURLHandler.localDrivePath(WindowsCodexExecutableDiscovery.path(file)) else { throw ClaudeHookInstaller.Failure.unsafePath }
+        var directory = file.deletingLastPathComponent(), ancestors: [URL] = []
+        while directory.path.count > 3 {
+            let parent = directory.deletingLastPathComponent()
+            guard parent != directory else { throw ClaudeHookInstaller.Failure.unsafePath }
+            ancestors.append(directory)
+            directory = parent
+        }
+        var handles: [HANDLE] = []
+        defer { for handle in handles.reversed() { CloseHandle(handle) } }
+        for ancestor in ancestors.reversed() {
+            guard let handle = CreateFileW(WindowsFiles.wide(ancestor), DWORD(FILE_READ_ATTRIBUTES), DWORD(FILE_SHARE_READ),
+                nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil),
+                handle != INVALID_HANDLE_VALUE else { throw ClaudeHookInstaller.Failure.unsafePath }
+            handles.append(handle)
+            var info = BY_HANDLE_FILE_INFORMATION()
+            guard GetFileInformationByHandle(handle, &info),
+                  info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == DWORD(FILE_ATTRIBUTE_DIRECTORY)
+            else { throw ClaudeHookInstaller.Failure.unsafePath }
+            if ancestor.pathComponents.count >= root.count {
+                try base.validate(ancestor, checksOwner: true, allowsAdministrators: false)
+            }
+        }
+        return try WindowsFileSystem().readRegularFile(file, maximumBytes: maximumBytes, currentUserOnly: true)
+    }
+    package func createDirectory(_ url: URL, permissions: UInt16) throws {
+        try validate(url); try base.createDirectory(url, permissions: permissions)
+    }
     package func replace(_ url: URL, with data: Data, permissions: UInt16) throws {
         try validate(url); try base.replace(url, with: data, permissions: permissions)
     }

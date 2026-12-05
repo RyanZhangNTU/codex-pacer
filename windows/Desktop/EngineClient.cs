@@ -72,7 +72,8 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false,
+        bool demoKimi = false, bool demoZCode = false, bool demoGrokBuild = false, bool demoMiniMax = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
@@ -96,6 +97,10 @@ internal sealed class EngineClient : IAsyncDisposable
         DemoAlertSound = demo && demoAlertSound;
         if (DemoAlertSound) start.ArgumentList.Add("--demo-alert-sound");
         if (demo && demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
+        if (demo && demoMiniMax) start.ArgumentList.Add("--demo-minimax-code");
+        if (demo && demoGrokBuild) start.ArgumentList.Add("--demo-grok-build");
+        if (demo && demoZCode) start.ArgumentList.Add("--demo-zcode");
+        if (demo && demoKimi) start.ArgumentList.Add("--demo-kimi-code");
         if (demo && demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
         if (demo && demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         if (referenceFixture) start.ArgumentList.Add("--reference-fixture");

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using CodexPacer.Windows;
@@ -98,6 +99,79 @@ internal static class ConversationApplicationChecks
             appOnly with { Pid = 12 }, appOnly with { Started = 34 }, appOnly with { Terminal = "fixture" } })
             Check(!await antigravity.OpenAsync(mixed), "Antigravity accepted navigation arguments");
         Check(opens == 1, "Only the argument-free application plan reaches the launcher");
+        WindowsConversationApplication.Register([new("kimi-code", "automatic", true, true,
+            Launch: new("kimi-code", "NOVASCENT PRIVATE LIMITED", ["Programs/Kimi Code/Kimi Code.exe"], null))]);
+        int signedLaunches = 0, appLaunches = 0;
+        var kimi = new WindowsConversationApplication(_ => false,
+            signedHandler: (provider, uri) => ++signedLaunches == 1 && provider == "kimi-code" && uri.AbsolutePath == "/parent_1",
+            openApplication: provider => Task.FromResult(++appLaunches == 1 && provider == "kimi-code"));
+        var kimiPlan = appOnly with { Provider = "kimi-code" };
+        Check(await kimi.OpenAsync(kimiPlan) && await kimi.OpenAsync(kimiPlan with { Url = "kimi-code://sessions/parent_1" }),
+            "Kimi Code opens its signed app with or without a session");
+        foreach (string invalid in new[] { "kimi-code://chat/parent_1", "kimi-code://sessions/parent_1.child", "kimi-code://sessions/a?b",
+            "kimi-code://sessions/%2f", "kimi-code://sessions/a/../parent_1", "https://sessions/parent_1" })
+            Check(!await kimi.OpenAsync(kimiPlan with { Url = invalid }), "Only a canonical Kimi session URL reaches the signed handler");
+        Check(signedLaunches == 1 && appLaunches == 1, "Invalid destinations never launch the app");
+        WindowsConversationApplication.Register([new("zcode", "automatic", true, true,
+            Launch: new("zcode", "北京智谱华章科技股份有限公司", ["Programs/ZCode/ZCode.exe"], null))]);
+        const string path = @"C:\Apps\ZCode.exe";
+        Check(WindowsConversationApplication.RegisteredPath($"\"{path}\" -- \"%1\"", true) == path &&
+            WindowsConversationApplication.RegisteredPath($"\"{path}\" \"%1\"", true) == null,
+            "ZCode uses the registered URL separator");
+        const string workspace = "zcode://workspace/open?path=C:%5CProject%20A%2BB";
+        var withWorkspace = WindowsConversationApplication.StartInfo(path, new Uri(workspace), true);
+        Check(!withWorkspace.UseShellExecute && withWorkspace.FileName == path && withWorkspace.ArgumentList is ["--", var urlArgument] &&
+            urlArgument == new Uri(workspace).AbsoluteUri && WindowsConversationApplication.StartInfo(path, null, true).ArgumentList.Count == 0,
+            "Only a workspace launch passes the URL after a separate -- argument");
+        var zcode = new WindowsConversationApplication(_ => false, signedHandler: (provider, uri) => provider == "zcode" && uri.OriginalString == workspace,
+            openApplication: provider => Task.FromResult(provider == "zcode"));
+        var plan = appOnly with { Provider = "zcode" };
+        Check(await zcode.OpenAsync(plan) && await zcode.OpenAsync(plan with { Url = workspace }), "ZCode opens its app or workspace");
+        foreach (string invalid in new[] { "zcode://workspace/open?path=relative", "zcode://workspace/open?path=%2F%2Fserver",
+            "zcode://workspace/open?path=C:/a&x=b", "zcode://workspace/open?path=C:/x%0a", "zcode://workspace/open?path=C:/x#",
+            "zcode://workspace/other/../open?path=C:/x", "zcode://share/import?path=C:/x", "zcode://workspace/open?path=C:/x%zz", "zcode://workspace/open?path=C:/%FF" })
+            Check(!WindowsConversationApplication.TryDestination("zcode", invalid, null, out _, out _), "Unexpected workspace URL accepted");
+        Check(!await zcode.OpenAsync(plan with { Url = workspace, WebUrl = web }), "ZCode rejects a web fallback");
+        const string miniMaxExe = @"C:\Programs\MiniMax Code\MiniMax Code.exe";
+        WindowsConversationApplication.Register([new("minimax-code", "automatic", true, true,
+            Launch: new("minimax", "NANONOBLE PTE. LTD.", ["Programs/MiniMax Code/MiniMax Code.exe"], null, ["上海稀宇科技有限公司"]))]);
+        Check(WindowsConversationApplication.RegisteredPath($"\"{miniMaxExe}\" \"%1\"", false) == miniMaxExe &&
+            WindowsConversationApplication.RegisteredPath($"\"{miniMaxExe}\" -- \"%1\"", false) == null, "MiniMax handler grammar");
+        Check(WindowsConversationApplication.AcceptsPublisher("minimax-code", "NANONOBLE PTE. LTD.") &&
+            WindowsConversationApplication.AcceptsPublisher("minimax-code", "上海稀宇科技有限公司") &&
+            !WindowsConversationApplication.AcceptsPublisher("minimax-code", "MiniMax"), "MiniMax accepts its two signing identities");
+        var miniMax = new WindowsConversationApplication(_ => false, openApplication: p => Task.FromResult(p == "minimax-code"));
+        var miniMaxPlan = appOnly with { Provider = "minimax-code" };
+        Check(await miniMax.OpenAsync(miniMaxPlan) && !await miniMax.OpenAsync(miniMaxPlan with { Workspace = @"C:\Project" }) &&
+            !await miniMax.OpenAsync(miniMaxPlan with { Url = "minimax://workspace/open" }) &&
+            !await miniMax.OpenAsync(miniMaxPlan with { WebUrl = web }), "MiniMax tasks activate the app without a destination");
+        WindowsConversationApplication.Register([new("grok-build", "automatic", true, true,
+            Launch: new("cursor", "Anysphere, Inc.", ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"], null))]);
+        const string editor = @"C:\Programs\cursor\Cursor.exe";
+        Check(WindowsConversationApplication.RegisteredPath($"\"{editor}\" --open-url -- \"%1\"", false, true) == editor &&
+            WindowsConversationApplication.RegisteredPath($"\"{editor}\" \"%1\"", false, true) == null, "Grok Build handler grammar");
+        var directory = Directory.CreateTempSubdirectory("grok 项目 & ");
+        try
+        {
+            string folder = directory.FullName;
+            string uriPath = "/" + folder.Replace('\\', '/');
+            var start = WindowsConversationApplication.WorkspaceStartInfo(editor, uriPath);
+            Check(!start.UseShellExecute && start.FileName == editor && start.ArgumentList is [var argument] &&
+                string.Equals(argument, folder, StringComparison.OrdinalIgnoreCase), "A local workspace is one argument");
+            string regular = Path.Combine(folder, "file");
+            File.WriteAllText(regular, "fixture");
+            foreach (string invalid in new[] { @"\\server\share", @"\\?\C:\folder", "relative", "C:relative", "cursor://chat/session",
+                Path.Combine(folder, "absent"), regular })
+                Check(WindowsConversationApplication.WorkspaceStartInfo(editor, invalid).ArgumentList.Count == 0, "Invalid workspace must activate only");
+            var grok = new WindowsConversationApplication(_ => false, openApplication: p => Task.FromResult(p == "grok-build"),
+                openWorkspace: (p, selected) => Task.FromResult(p == "grok-build" && selected == folder));
+            var grokPlan = appOnly with { Provider = "grok-build" };
+            Check(await grok.OpenAsync(grokPlan) && await grok.OpenAsync(grokPlan with { Workspace = folder }), "Grok Build task destinations");
+            foreach (var invalid in new[] { grokPlan with { Url = "cursor://chat/" + session }, grokPlan with { WebUrl = web },
+                grokPlan with { Url = new Uri(folder).AbsoluteUri }, grokPlan with { Pid = 12 }, grokPlan with { Terminal = "fixture" } })
+                Check(!await grok.OpenAsync(invalid), "Unexpected Grok Build navigation plan");
+        }
+        finally { directory.Delete(true); }
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

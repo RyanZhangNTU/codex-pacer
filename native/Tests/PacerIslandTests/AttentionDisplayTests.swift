@@ -6,7 +6,7 @@ import PacerCore
 final class AttentionDisplayTests: XCTestCase {
     func testAsyncRequestKeepsRunningTasksAndPersistsUntilExplicitResolution() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let model = IslandModel(demo: true, demoClock: { now })
+        let model = makeIslandModel(demo: true, demoClock: { now })
         let before = model.activities
         let request = PendingAttentionRequest(id: "synthetic-question", threadID: "019a0000-0000-7000-8000-000000000001",
             sourceHostID: "remote-ssh-discovered:test", sourceName: "Synthetic", kind: .input, detectedAt: now)
@@ -42,10 +42,8 @@ final class AttentionDisplayTests: XCTestCase {
         XCTAssertEqual(model.headerActivity(), quiet)
     }
     func testConnectionWarningDoesNotHideUnreadCompletion() throws {
-        let oldSSH = UserDefaults.standard.object(forKey: "monitorSSH")
-        defer { if let oldSSH { UserDefaults.standard.set(oldSSH, forKey: "monitorSSH") } else { UserDefaults.standard.removeObject(forKey: "monitorSSH") } }
-        UserDefaults.standard.set(true, forKey: "monitorSSH")
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
+        model.defaults.set(true, forKey: "monitorSSH")
         model.setDemoStage(.completed)
         let mixed = model.headerActivity(singleTask: .stage)
         let ending = try XCTUnwrap(mixed.ending)
@@ -66,7 +64,7 @@ final class AttentionDisplayTests: XCTestCase {
         XCTAssertEqual(model.headerDisplayStatus, L10n.text("activity.done_compact"))
     }
     func testAttentionJoinsMatchingTaskWithoutDuplicatesAndRetainsUnmatchedRouting() {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         let task = model.activities[0]
         let request = PendingAttentionRequest(id: "matching", threadID: task.threadID!, sourceHostID: task.sourceHostID,
             sourceName: nil, kind: .input, detectedAt: model.now)
@@ -83,7 +81,7 @@ final class AttentionDisplayTests: XCTestCase {
         XCTAssertNil(model.attentionKind(for: task))
     }
     func testHeaderFollowsLatestTaskAndIgnoresQuotaOrConnectionWarnings() {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         let badge = model.headerActivity(singleTask: .stage)
         XCTAssertEqual(badge.core, .count(2), "Several tasks show their count even when a single task would show its stage")
         XCTAssertEqual(badge.orbit.values.reduce(0, +), model.running.count)

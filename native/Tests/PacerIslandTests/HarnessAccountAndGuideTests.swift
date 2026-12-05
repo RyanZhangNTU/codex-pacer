@@ -64,7 +64,7 @@ final class HarnessAccountAndGuideTests: XCTestCase {
     func testGuideFloatShowsPendingWordsAndClosesWithNothingToSay() throws {
         let domain = testDefaultsName("harness-guide-float-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: [.workbuddy]))
         addTeardownBlock {
             await model.shutdown()
             removeTestDefaults(domain)
@@ -138,7 +138,7 @@ final class HarnessAccountAndGuideTests: XCTestCase {
 
         let domain = testDefaultsName("codex-hooks-guide-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: [.codex]))
         addTeardownBlock {
             await model.shutdown()
             removeTestDefaults(domain)

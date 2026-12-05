@@ -36,7 +36,7 @@ extension ProviderInstallationDetection {
         // A local module's data file counts too, like Harness's sessions: in its
         // default folder, the folder its environment names or the one chosen in Settings.
         func localData(_ definition: LocalHarnessDefinition) -> Bool {
-            let chosen = [harnessHomes[definition.descriptor.id.rawValue], environment[definition.homeEnvironmentKey]]
+            let chosen = [harnessHomes[definition.descriptor.id.rawValue], definition.environmentHome(environment)]
                 .compactMap { $0.map { ($0 as NSString).expandingTildeInPath } }.filter { $0.hasPrefix("/") }
             return ([definition.defaultHome(userHome: userHome)] + chosen.map { URL(fileURLWithPath: $0, isDirectory: true) })
                 .contains(where: definition.hasLocalData)
@@ -53,13 +53,30 @@ extension ProviderInstallationDetection {
                 return types.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains(scheme) == true }
             }
         }
+        func miniMaxSupportFolder(_ definition: LocalHarnessDefinition) -> Bool {
+            guard definition.descriptor.id == .miniMax else { return false }
+            let support = userHome.appendingPathComponent("Library/Application Support", isDirectory: true)
+            return ["MiniMax Agent", "MiniMax"].contains {
+                MacFileSystem().metadata(support.appendingPathComponent($0))?.isDirectory == true
+            }
+        }
+        func localCLI(_ definition: LocalHarnessDefinition) -> Bool {
+            guard let name = definition.macCLIName else { return false }
+            if cliInstalled(name) { return true }
+            if definition.descriptor.id == .miniMax {
+                let location = environment["MCODE_INSTALL_DIR"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+                    ?? userHome.appendingPathComponent(".minimax-code")
+                return CodexExecutableResolver.isExecutableFile(location.appendingPathComponent("bin/mcode"))
+            }
+            return false
+        }
         let additional = HarnessRegistry.localHarnesses.filter { definition in
             guard definition.platforms.contains(.macOS) else { return false }
             return definition.macBundleIdentifiers.contains { identifier in
                 definition.macApplicationNames.contains {
                     appInstalled(definition.descriptor.id, bundleID: identifier, name: $0)
                 }
-            } || namedApp(definition) || localData(definition)
+            } || namedApp(definition) || localData(definition) || localCLI(definition) || miniMaxSupportFolder(definition)
         }.map(\.descriptor.id)
         return Self(codexInstalled: codex, claudeInstalled: claude, deepseekInstalled: deepseek, additional: Set(additional))
     }

@@ -316,6 +316,7 @@ struct EngineModuleLaunch: Codable, Equatable {
     let publisher: String
     let executables: [String]
     let connectorsPath: String?
+    var additionalPublishers: [String]? = nil
 }
 
 struct EngineModuleBrand: Codable, Equatable {
@@ -372,12 +373,17 @@ struct EngineQuota: Codable, Equatable {
                     $0 <= 0 ? L10n.text("dashboard.countdown_waiting") : EngineTaskRow.duration($0)
                 }, verdict: verdict, verdictText: verdict.map { L10n.text("quota.verdict." + $0) },
                 pressing: !expired && (window.remainingPercent.map { $0 <= 15 } == true || verdict == "fast"),
-                valueText: window.remainingPercent.map { String(Int($0.rounded())) } ?? "—")
+                valueText: window.unlimited == true ? L10n.text("common.unlimited") : window.remainingPercent.map { String(Int($0.rounded())) } ?? "—")
         }
     }
 }
 
 struct EngineGroupedQuota: Codable, Equatable {
+    struct Detail: Codable, Equatable {
+        let label: String, value: String
+    }
+    let details: [Detail]?
+    let plan: String?, credits: String?
     struct Bucket: Codable, Equatable {
         let id: String
         let name: String?
@@ -392,6 +398,23 @@ struct EngineGroupedQuota: Codable, Equatable {
         self.provider = provider.rawValue
         capturedAt = value.capturedAt.timeIntervalSince1970
         accountScope = value.accountScope
+        plan = provider == .miniMax ? value.buckets.first?.plan : nil
+        credits = provider == .miniMax ? value.credits?.balance : nil
+        if provider.usesReportedQuotaWindows {
+            var rows: [Detail] = []
+            if provider == .kimiCode, let wallet = value.buckets.first?.extraUsage {
+                rows.append(.init(label: L10n.text("kimi-code.quota.extra"), value: wallet.amount(wallet.balanceCents)))
+                let spent = [wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]
+                rows.append(.init(label: L10n.text("kimi-code.quota.monthlySpend"), value: spent.compactMap { $0 }.joined(separator: " / ")))
+            }
+            if let credits { rows.append(.init(label: L10n.text("harness.credits"), value: credits)) }
+            for window in value.windows {
+                let remaining = window.remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) }
+                    ?? (window.unlimited == true ? L10n.text("common.unlimited") : "—")
+                rows.append(.init(label: window.label, value: window.remainingSeconds(at: now) == 0 ? L10n.text("quota.expired") : remaining))
+            }
+            details = rows
+        } else { details = nil }
         buckets = value.buckets.map { bucket in
             Bucket(id: bucket.id, name: bucket.name, windows: EngineQuota(value.showing(bucket), provider: provider, at: now).windows)
         }

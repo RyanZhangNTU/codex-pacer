@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 /// A local salt binds numeric wallet history without storing the credential.
 public final class DeepSeekHistoryCredential: Sendable {
@@ -41,28 +40,20 @@ public final class DeepSeekHistoryCredential: Sendable {
         do {
             var salt = try loadSalt()
             if salt?.count != 32 {
-                var generator = SystemRandomNumberGenerator()
-                let value = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) })
+                let value = HMACSHA256.randomKey()
                 try saveSalt(value)
                 guard try loadSalt() == value else { return nil }
                 salt = value
             }
             guard let salt else { return nil }
             let message = Data((domain + "\0" + identity).utf8)
-            return Self.authenticationCode(message: message, key: salt).prefix(bytes).map { String(format: "%02x", $0) }.joined()
+            return HMACSHA256.authenticationCode(message: message, key: salt).prefix(bytes).map { String(format: "%02x", $0) }.joined()
         } catch { return nil }
     }
     static func isValid(_ value: String) -> Bool {
         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    /// RFC 2104 over each host's existing SHA-256 provider.
-    static func authenticationCode(message: Data, key: Data) -> [UInt8] {
-        var block = key.count > 64 ? Array(SHA256.hash(data: key)) : Array(key)
-        block += repeatElement(0, count: 64 - block.count)
-        let inner = Array(SHA256.hash(data: block.map { $0 ^ 0x36 } + message))
-        return Array(SHA256.hash(data: block.map { $0 ^ 0x5c } + inner))
-    }
     private final class DefaultsSalt: @unchecked Sendable {
         // UserDefaults is thread-safe; the outer lock serializes salt creation.
         private let defaults: UserDefaults

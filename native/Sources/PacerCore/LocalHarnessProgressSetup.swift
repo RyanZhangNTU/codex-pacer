@@ -39,6 +39,9 @@ package enum LocalHarnessProgressSetup {
         let ruleDirectory: String?
         let reporter: String
         let enabled: Bool
+        package var kimiHooks: KimiSetup.Hooks?
+        package var zcodeHooks: ZCodeSetup.Hooks?
+        package var grokHooks: GrokBuildSetup.Hooks?
 
         package init(home: URL, configFile: String, reporter: String, enabled: Bool, ruleDirectory: String? = nil) {
             self.pluginProfile = nil
@@ -183,7 +186,8 @@ package enum LocalHarnessProgressSetup {
         let ruleFile = rules?.appendingPathComponent("codex-pacer-progress.mdc")
         let nativeArguments = target.nativeCommand.arguments
         let command = prepared?.executable ?? target.reporter, arguments = prepared?.arguments ?? nativeArguments
-        let entry: [String: Any] = ["type": "stdio", "command": command, "args": arguments]
+        let transportKey = target.kimiHooks == nil ? "type" : "transport"
+        let entry: [String: Any] = [transportKey: "stdio", "command": command, "args": arguments]
         do {
             for path in [target.home, directory, flag, config] { try storage.validate(path) }
             guard storage.isDirectory(target.home) else { return target.enabled ? .missingHome : nil }
@@ -244,7 +248,7 @@ package enum LocalHarnessProgressSetup {
                 if native && matchNativeReporter && URL(fileURLWithPath: oldCommand).standardizedFileURL.path.caseInsensitiveCompare(
                     URL(fileURLWithPath: target.reporter).standardizedFileURL.path) != .orderedSame { return nil }
                 let owned = native || preparedReporter(oldCommand, oldArgs, target.home)
-                if !owned || reporterEntry(object) == nil {
+                if !owned || reporterEntry(object, transportKey: transportKey) == nil {
                     return target.enabled || owned ? .conflict : nil
                 }
             }
@@ -285,9 +289,9 @@ package enum LocalHarnessProgressSetup {
 
     /// WorkBuddy can add a disabled flag to an otherwise unchanged entry.
     /// Reject all other additions, which can change how the command runs.
-    private static func reporterEntry(_ object: [String: Any]?) -> (command: String, arguments: [String], disabled: Bool)? {
-        guard let object, Set(object.keys).isSubset(of: ["type", "command", "args", "disabled"]),
-              object["type"] as? String == "stdio", let command = object["command"] as? String,
+    private static func reporterEntry(_ object: [String: Any]?, transportKey: String = "type") -> (command: String, arguments: [String], disabled: Bool)? {
+        guard let object, Set(object.keys).isSubset(of: [transportKey, "command", "args", "disabled"]),
+              object[transportKey] as? String == "stdio", let command = object["command"] as? String,
               let arguments = object["args"] as? [String] else { return nil }
         if let disabled = object["disabled"] {
             guard let bytes = try? JSONSerialization.data(withJSONObject: disabled, options: [.fragmentsAllowed]),
