@@ -287,6 +287,33 @@ public enum DemoScenario {
         return state
     }
 
+    package static func kimiTask(stage: DemoTaskStage, at now: Date) -> HarnessActivity {
+        let session = "demo-kimi", start = now.addingTimeInterval(-48)
+        var task = SessionActivity.observedSession(provider: .kimiCode, session: session, stage: .thinking, at: start)
+        let state: SessionActivity.ObservedTurnState = switch stage {
+        case .thinking, .compacting: .working(.thinking)
+        case .tool: .waiting(.approval)
+        case .responding: .working(.responding)
+        case .completed: .finished
+        }
+        task.applyObservedTurn(state, id: "0", started: start, at: now, live: true)
+        task.applyObservedTitle(L10n.text("demo.review_notes"), project: nil)
+        if stage == .responding || stage == .completed { task.reportProgress(stage == .completed ? 100 : 65, at: now, turnID: "0") }
+        var request = PendingAttentionRequest(id: "demo-kimi-approval", threadID: session, sourceHostID: nil, sourceName: nil,
+                                              kind: .approval, detectedAt: now, provider: .kimiCode)
+        request.requestsProgressApproval = true
+        return .init(activities: [task], requests: stage == .tool ? [request] : [], status: .ready)
+    }
+
+    package static func kimiQuota(at now: Date) -> QuotaSnapshot {
+        let windows = [
+            QuotaWindow(id: "kimi-code/limit5h", usedPercent: 28, durationMinutes: 300, resetsAt: now.addingTimeInterval(7200)),
+            QuotaWindow(id: "kimi-code/monthTotal", usedPercent: 47, durationMinutes: nil, resetsAt: now.addingTimeInterval(12 * 86400))
+        ]
+        return .init(buckets: [.init(id: "kimi-code", name: nil, plan: nil, windows: windows, credits: nil)],
+                     capturedAt: now, accountScope: nil, resetCredits: nil)
+    }
+
     static let demoWorkBuddySession = "00000000-0000-4000-8000-000000000006"
 
     /// A WorkBuddy task with its model, rate, credits and reported progress,

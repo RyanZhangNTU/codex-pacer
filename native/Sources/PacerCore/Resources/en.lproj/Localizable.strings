@@ -1881,3 +1881,20 @@
 "island_alert.summary.completed" = "%ld finished";
 "duration.seconds" = "%ld sec";
 "duration.minutes_seconds" = "%ld min %ld sec";
+
+"module.kimi-code.summary" = "Follow Kimi Code tasks, approvals and quota.";
+"welcome.module.kimi-code_missing" = "Kimi Code not found";
+"main.search.kimi-code" = "Moonshot Kimi Code CLI desktop tasks approvals progress quota";
+"panel.block.kimi-code" = "Kimi Code quota";
+"panel.block_detail.kimi-code" = "See the quota left in each period.";
+"kimi-code.progress_ring_help" = "Allow Pacer’s progress tool when Kimi Code asks during a task.";
+"kimi-code.progress.start" = "Start a new Kimi Code task. When it asks to use Pacer’s progress tool, allow the call.";
+"kimi-code.progress.allow" = "Open the waiting task in Kimi Code and allow Pacer’s progress tool.";
+"kimi-code.progress.pending" = "Awaiting first report";
+"kimi-code.quota.monthTotal" = "Monthly total";
+"kimi-code.quota.monthCode" = "Monthly coding quota";
+"kimi-code.quota.unavailable" = "Couldn’t read usage from Kimi Code.";
+"kimi-code.help.settings" = "Open Kimi Code settings";
+"kimi-code.help" = "Turn on Kimi Code in the Module Library to follow desktop and CLI tasks. Select a task to open its conversation. For account quota, keep the signed-in Kimi Code desktop app open.";
+"kimi-code.quota.extra" = "Extra usage balance";
+"kimi-code.quota.monthlySpend" = "Extra usage this month";

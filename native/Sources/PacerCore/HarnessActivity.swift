@@ -112,9 +112,11 @@ package struct LocalHarnessDefinition: Sendable {
     package let descriptor: HarnessDescriptor
     package let platforms: Set<HarnessPlatform>
     package let home: String
+    package var environmentKey: String?
     package var detectsDataDirectory = false
     package let dataFile: String
     package let windowsExecutables: [String]
+    package var macCLIName: String?
     package var macApplicationNames: [String] = []
     package var macBundleIdentifiers: Set<String> = []
     package var macSigningOrganization: String?
@@ -147,7 +149,7 @@ package struct LocalHarnessDefinition: Sendable {
     }
 
     package var homeEnvironmentKey: String {
-        descriptor.id.rawValue.uppercased().replacingOccurrences(of: "-", with: "_") + "_CONFIG_DIR"
+        environmentKey ?? (descriptor.id.rawValue.uppercased().replacingOccurrences(of: "-", with: "_") + "_CONFIG_DIR")
     }
 
     /// The app's data file counts as an installation, like DeepSeek's sessions
@@ -172,10 +174,12 @@ package struct LocalHarnessIO: Sendable {
     let events: any ActivityFileEvents
     let now: @Sendable () -> Date
 
+    let kimiQuota: (@Sendable (URL) async throws -> Data)?
     let antigravity: (any AntigravityLocalHost)?
 
-    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil, now: @escaping @Sendable () -> Date) {
-        self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
+    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
+                 kimiQuota: (@Sendable (URL) async throws -> Data)? = nil, now: @escaping @Sendable () -> Date) {
+        self.files = files; self.events = events; self.now = now; self.antigravity = antigravity; self.kimiQuota = kimiQuota
     }
 }
 
@@ -255,7 +259,7 @@ package struct LocalHarnessMonitors: Sendable {
         let id = definition.descriptor.id
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
-        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity, now: io.now))
+        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity, kimiQuota: io.kimiQuota, now: io.now))
         monitors[id] = monitor
         return monitor
     }

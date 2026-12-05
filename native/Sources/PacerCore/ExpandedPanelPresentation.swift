@@ -41,8 +41,8 @@ public enum ExpandedPanelPresentation {
                 result.append(Section(kind: .tasks))
             case .quota:
                 var group = [block.provider ?? .codex]
-                if options.quotaArrange == .pair {
-                    while index < visible.count, visible[index].isQuota, let provider = visible[index].provider {
+                if options.quotaArrange == .pair, block != .kimiCode {
+                    while index < visible.count, visible[index] != .kimiCode, visible[index].isQuota, let provider = visible[index].provider {
                         group.append(provider); index += 1
                     }
                 }

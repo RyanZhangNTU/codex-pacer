@@ -24,6 +24,7 @@ struct CodexHookTOML {
     private var rest: Substring.UnicodeScalarView
     private let invalid = CodexHookUncertainty.unsupportedConfig
     init(_ text: String) { rest = text[...].unicodeScalars }
+    var position: String.Index { rest.startIndex }
     var atEnd: Bool { rest.isEmpty }
 
     mutating func take(_ scalar: Unicode.Scalar) -> Bool {
