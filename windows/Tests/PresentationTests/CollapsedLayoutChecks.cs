@@ -96,7 +96,7 @@ internal static class CollapsedLayoutChecks
         try
         {
             island.ApplyPreferences(preferences); island.Show(); window.Show();
-            await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language, referenceFixture: true);
+            await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language, referenceFixture: true, demoCodexWindows: true);
             await Pump(); await island.WaitForPresentationAsync();
             var editor = SelfAndDescendants(window).OfType<CompactLayoutEditorView>().Single();
             Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < 0.5 && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < 0.5 && editor.ActualWidth <= SettingsWindow.ColumnWidth,
@@ -170,10 +170,10 @@ internal static class CollapsedLayoutChecks
             Select(Find<RadioButton>(window, "compact.option.ringDim.off"));
             await Until(() => !CompactChoices.Parse(session.Current.CompactComponentOptions).RingDim);
             await island.WaitForPresentationAsync();
-            Check(SelfAndDescendants(island).OfType<CompactQuotaGlyph>().All(glyph => glyph.Highlighted == null), "With alternate dimming off, no ring dims");
+            Check(SelfAndDescendants(island).OfType<CompactQuotaGlyph>().All(glyph => !glyph.Linked), "With alternate dimming off, no ring dims");
             Select(Find<RadioButton>(window, "compact.option.ringDim.on"));
             await Until(() => CompactChoices.Parse(session.Current.CompactComponentOptions).RingDim);
-            Select(Find<ComboBox>(window, "compact.ring.0"), "deepseek"); await Until(() => session.Current.QuotaRingOuter == "deepseek");
+            await CheckRingSettings(window, island, session, language, everyProvider, context);
             Check(configurations == 0, "Readout and ring choices cannot restart sources");
             island.Reveal(); await island.WaitForPresentationAsync();
             var header = ((StackPanel)island.FindName("HeaderLeading")).Children.Cast<Button>()
@@ -210,11 +210,13 @@ internal static class CollapsedLayoutChecks
             PressKey(window, hidden, Key.Right); await Pump();
             Check(session.Current.CompactLayout == old && saves == oldSaves + 1, "Cached handles from a removed pane cannot reorder");
             await window.NavigateAsync("layout", "collapsedBar"); await Pump();
-            string? beforeRestore = session.Current.CompactLayout;
+            string? beforeRestore = session.Current.CompactLayout, optionsBeforeRestore = session.Current.CompactComponentOptions;
             Invoke(Find<Button>(window, "compact.restore"));
             await Until(() => session.Current.CompactLayout != beforeRestore && Find<Button>(window, "compact.restore").IsEnabled);
-            Check(session.Current.CompactSingleTask == "count" && session.Current.CompactMetric == "pace" && session.Current.QuotaRingOuter == "deepseek",
-                "Restore Arrangement must retain the independent display choices, like the original");
+            Check(session.Current.CompactSingleTask == "count" && session.Current.CompactMetric == "pace"
+                && session.Current.CompactComponentOptions == optionsBeforeRestore
+                && CompactChoices.Parse(session.Current.CompactComponentOptions).SecondReading != null,
+                "Restore Arrangement must retain the independent display choices and ring readings, like the original");
             var warning = Find<Button>(window, "compact.component.warnings.toggle"); Invoke(warning);
             await Until(() => Equals(warning.Tag, "add") && warning.IsEnabled);
             await window.NavigateAsync("reminders"); await Pump();
@@ -296,6 +298,116 @@ internal static class CollapsedLayoutChecks
             PacerPalette.ApplyTone(false);
         }
     }
+    private static async Task CheckRingSettings(SettingsWindow window, IslandWindow island, PreferencesSession session,
+        string language, string[] providers, JsonElement context)
+    {
+        var ui = UiText.For(language == "zh-Hans");
+        var glyph = (CompactQuotaGlyph)island.FindName("QuotaGlyph");
+        var strip = (CompactQuotaGlyph)island.FindName("StripQuotaGlyph");
+        var quota = (AlternatingQuotaText)island.FindName("QuotaLabel");
+        await Until(() => quota.HasCurrent && glyph.Linked && glyph.Highlighted != null && glyph.Highlighted == quota.CurrentReading);
+        var style = Find<ComboBox>(window, "compact.ringLayout");
+        Check(AutomationProperties.GetName(style) == ui.Text("appearance.style") && style.Items.Count == 4, "The gauge offers four styles");
+        Check(!Find<TextBlock>(window, "compact.window_label.codex").IsVisible, "The gauge has its own reading menus");
+        var first = new CompactReadingId("codex", "5h");
+        var second = new CompactReadingId("codex", "7d");
+        await PickReading("outer", first);
+        await PickReading("inner", second);
+        foreach (var (layout, arrangement, slots) in new[]
+        {
+            ("concentric", "concentric", new[] { "outer", "inner" }), ("single", "single", new[] { "ring" }),
+            ("sideBySide", "side", new[] { "left", "right" }), ("split", "split", new[] { "first", "second" })
+        })
+        {
+            Select(style, layout);
+            // Two readings of one service still take turns; split and a single ring have nothing to dim.
+            bool dims = layout is "concentric" or "sideBySide";
+            await Until(() => style.IsEnabled && VisibleSlots().SequenceEqual(slots) && glyph.Arrangement == arrangement && strip.Arrangement == arrangement
+                && Find<RadioButton>(window, "compact.option.ringDim.on").IsVisible == dims && glyph.Linked == dims
+                && (!dims || quota.HasCurrent && glyph.Highlighted == quota.CurrentReading));
+            var read = await NativeCompactBar.Shared.ReadAsync(session.Current, language, providers, context);
+            var entries = read.Components.Single(item => item.Id == "quota").Entries;
+            Check(read.CanDimQuotaRings == dims && entries.Select(entry => entry.Reading).SequenceEqual(read.Rings.Select(ring => ring.Reading)),
+                "The quota value follows the rings' readings in slot order, two readings of one service included");
+            Check(read.Rings[0].Reading == first && read.Rings[0].Remaining == 62 && read.Choices.SecondReading == second,
+                "The Codex five-hour demo reading is 62% and Single keeps the other selection");
+            Check(read.Rings.Length == slots.Length && (slots.Length == 1 || read.Rings[1].Reading == second && read.Rings[1].Remaining == 43),
+                "The weekly demo reading is 43% in every two-ring style");
+            if (layout == "sideBySide")
+            {
+                var vertical = await NativeCompactBar.Shared.ReadAsync(session.Current, language, providers, context, strip: true);
+                string Name(CompactProjection data) => data.Components.Single(item => item.Id == "quotaGauge").Accessibility;
+                var rowHost = Find<Button>(island, "compact.row.quotaGauge");
+                var stripHost = Find<Button>(island, "compact.strip.quotaGauge");
+                Check(glyph.Width > glyph.Height && strip.Height > strip.Width, "Side-by-side rings stack on the strip");
+                Check(Name(vertical) != Name(read) && AutomationProperties.GetName(rowHost) == Name(read) && AutomationProperties.GetName(stripHost) == Name(vertical),
+                    "The bar speaks left and right, and the strip speaks top and bottom");
+                Check(Equals(rowHost.ToolTip, ui.Text("layout.gauge_help")) && Equals(stripHost.ToolTip, rowHost.ToolTip), "Both gauges explain arc length on hover");
+            }
+            if (layout == "single") CheckRingTrack(read);
+            if (layout == "concentric") CheckRingLink(read, first, second);
+        }
+        await PickReading("first", null);
+        Check(!JsonNode.Parse(session.Current.CompactComponentOptions!)!.AsObject().ContainsKey("firstReading") &&
+            CompactChoices.Parse(session.Current.CompactComponentOptions).SecondReading == second, "Automatic clears just the selected slot");
+        var fallback = await NativeCompactBar.Shared.ReadAsync(session.Current with { CompactComponentOptions = """{"ringLayout":"split"}""" },
+            language, ["codex", "claude"]);
+        var preview = new CompactQuotaGlyph();
+        preview.Update(fallback, null);
+        Check(fallback.Choices.RingLayout == "split" && preview.Arrangement == "concentric", "The glyph follows Core's fallback when Automatic cannot split");
+
+        IEnumerable<string> VisibleSlots() => SelfAndDescendants(window).OfType<Button>().Where(button => button.IsVisible)
+            .Select(AutomationProperties.GetAutomationId).Where(id => id.StartsWith("compact.reading.", StringComparison.Ordinal))
+            .Select(id => id["compact.reading.".Length..]);
+
+        async Task PickReading(string slot, CompactReadingId? id)
+        {
+            var button = Find<Button>(window, "compact.reading." + slot);
+            await Until(() => button.IsVisible && button.IsEnabled);
+            Invoke(button);
+            var menu = button.ContextMenu!;
+            await Until(() => menu.IsOpen && menu.Items.Count > 0);
+            var items = menu.Items.OfType<MenuItem>().ToArray();
+            Check(Equals(items[0].Header, ui.Text("provider.automatic")) && items[0].IsEnabled, "Automatic opens each list");
+            Check(items.Where(item => !item.IsEnabled).Select(item => item.Header).Take(2).SequenceEqual(new[] { "Codex", "Claude" }),
+                "Disabled service headings follow registry order");
+            var choice = items.Single(item => item.IsEnabled && Equals(item.Tag, id));
+            ((IInvokeProvider)new MenuItemAutomationPeer(choice).GetPattern(PatternInterface.Invoke)).Invoke();
+            string label = id == null ? ui.Text("provider.automatic") : "Codex · " + choice.Header;
+            await Until(() => Equals(button.Tag, id) && button.Content is TextBlock text && text.Text == label && button.IsEnabled);
+        }
+    }
+
+    private static void CheckRingLink(CompactProjection projection, CompactReadingId first, CompactReadingId second)
+    {
+        var glyph = new CompactQuotaGlyph();
+        glyph.Update(projection with { Rings = [new("codex", 62, false, Reading: first), new("codex", 43, false, Reading: second)] }, null);
+        bool Lit(bool link, CompactReadingId? reading, params double[] expected)
+        {
+            glyph.Highlight(link, reading);
+            var paints = DrawingInspection.Render(glyph, 20, 20);
+            return paints.Count == expected.Length && paints.Zip(expected).All(pair => Math.Abs(pair.First.Opacity - pair.Second) < 0.001);
+        }
+        Check(Lit(true, first, 1, 1, 0.42, 0.42) && Lit(true, second, 0.42, 0.42, 1, 1) && Lit(true, null, 0.42, 0.42, 0.42, 0.42)
+            && Lit(false, null, 1, 1, 1, 1), "Two readings of one service dim in turn by reading; a value that names no ring steps both back");
+    }
+
+    private static void CheckRingTrack(CompactProjection projection)
+    {
+        var glyph = new CompactQuotaGlyph();
+        IReadOnlyList<DrawingInspection.Paint> Draw(double? remaining, bool exhausted = false, double? time = null)
+        {
+            var ring = new CompactRing("codex", remaining, false, Time: time, Exhausted: exhausted);
+            glyph.Update(projection with { Rings = [ring] }, null);
+            return DrawingInspection.Render(glyph, 20, 20);
+        }
+        var track = Draw(null, time: 0.5).Single();
+        Check(track.Opacity == 0.5 && track.Drawing is GeometryDrawing { Pen.DashStyle.Dashes.Count: > 0 },
+            "An unknown percentage draws one dimmed dashed track even when a time is supplied");
+        Check(Draw(0.5).Count == 2 && Draw(0.4, exhausted: true).Count == 1 && Draw(0).Count == 1,
+            "A positive reading draws a fill only while the quota has not been exhausted");
+    }
+
     private static void PaleText(DependencyObject root, string where)
     {
         var pale = SelfAndDescendants(root).OfType<TextBlock>().Where(text => text.IsVisible && !string.IsNullOrWhiteSpace(text.Text)
@@ -318,7 +430,7 @@ internal static class CollapsedLayoutChecks
         target.RaiseEvent(input); return input.Handled;
     }
     private static Task Until(Func<bool> condition, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string expected = "")
-        => PresentationWait.UntilAsync(condition, "The compact editor did not reach " + expected);
+        => PresentationWait.UntilAsync(condition, "The compact editor did not reach " + expected, TimeSpan.FromSeconds(20));
     private static async Task Pump() { await Task.Delay(30); await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle); }
     private static void Check(bool condition, string message) { if (!condition) throw new InvalidOperationException(message); }
     private sealed class Startup : IStartupRegistration { public StartupRegistrationState Read() => new(false, true); public bool Set(bool enabled) => true; }

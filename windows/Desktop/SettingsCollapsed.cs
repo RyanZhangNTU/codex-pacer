@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -17,10 +18,9 @@ internal sealed partial class SettingsWindow
     private readonly Dictionary<string, ComboBox> compactChoices = new();
     private readonly Dictionary<string, FrameworkElement> compactWindowRows = new();
     private readonly Dictionary<string, TextBlock> compactWindowValues = new();
-    private TextBlock? compactNoProviders, compactRingDetail;
-    private Button? compactAutomatic;
+    private TextBlock? compactNoProviders;
+    private readonly List<(StackPanel Row, TextBlock Title, Button Menu, TextBlock Value)> compactReadings = new();
     private CompactProjection? compactProjection;
-    private string compactProviderSignature = "";
     private bool revealQuotaGauge;
 
     private void OnShellProjectionChanged(string method)
@@ -45,10 +45,10 @@ internal sealed partial class SettingsWindow
     {
         compactEditor?.CancelGesture(); if (compactEditor != null) compactEditor.IsEnabled = false;
         compactEditor = null; compactGroups.Clear(); compactRows.Clear(); compactOptions.Clear(); compactChoices.Clear();
-        compactWindowRows.Clear(); compactWindowValues.Clear(); compactNoProviders = compactRingDetail = null;
-        compactAutomatic = null; compactProjection = null; compactProviderSignature = "";
+        compactWindowRows.Clear(); compactWindowValues.Clear(); compactNoProviders = null;
+        compactReadings.Clear(); compactProjection = null;
         compactTiles.Clear(); compactInspector = null; compactInspectorTitle = compactInspectorDetail = null; compactInspectorToggle = null; compactInspectorIcon = null; compactNotice = null;
-        compactInspectorPanels.Clear(); compactWindowsPanel = null; compactRingsCustom = null;
+        compactInspectorPanels.Clear(); compactWindowsPanel = null;
         compactSegments.Clear(); compactOptionRows.Clear();
         if (!CollapsedEditorOpen) revealQuotaGauge = false;
     }
@@ -68,7 +68,7 @@ internal sealed partial class SettingsWindow
         {
             if (sourceClosed || !CollapsedEditorOpen || !ReferenceEquals(compactInspector, inspector)) return;
             inspector.BringIntoView();
-            if (compactChoices.TryGetValue("ring.0", out var ring)) ring.Focus();
+            if (compactReadings.Count > 0) compactReadings[0].Menu.Focus();
         }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
     private string[] CompactProviders() => NativeCompactBar.Providers(session.Current, engine?.LatestSnapshot);
@@ -84,12 +84,9 @@ internal sealed partial class SettingsWindow
     private TextBlock? compactInspectorTitle, compactInspectorDetail;
     private Button? compactInspectorToggle;
     private StackPanel? compactWindowsPanel;
-    private FrameworkElement? compactRingsCustom;
     private string? compactSelected;
 
     private Button? compactInfoButton;
-    private readonly Button?[] compactRingInfo = new Button?[2];
-    private readonly Border?[] compactRingBoxes = new Border?[2];
     private readonly Dictionary<string, RadioButton> compactMetric = new();
     // Each component choice's segments, by option and value.
     private readonly Dictionary<string, Dictionary<string, RadioButton>> compactSegments = new();
@@ -153,7 +150,7 @@ internal sealed partial class SettingsWindow
     }
 
     /// The selected component's card: its name with info, Add or Remove, then the
-    /// options that change it. The quota windows follow every component that shows a quota.
+    /// options that change it.
     private StackPanel BuildCompactInspector()
     {
         var body = new StackPanel();
@@ -247,39 +244,18 @@ internal sealed partial class SettingsWindow
             ("pair", "layout.option.quota_multiple.pair"), ("lowest", "layout.option.quota_multiple.lowest")], value => Choose("quotaMultiple", value), "layout.option.quota_multiple")));
         compactInspectorPanels["quota"] = quota; body.Children.Add(quota);
         var rings = new StackPanel();
-        rings.Children.Add(Choice("ringLayout", "layout.option.ring_layout", CompactChoice("ringLayout", [("concentric", "layout.option.ring_layout.concentric"),
-            ("sideBySide", "layout.option.ring_layout.sideBySide"), ("split", "layout.option.ring_layout.split")], value => Choose("ringLayout", value), "layout.option.ring_layout")));
-        for (int index = 0; index < 2; index++)
-        {
-            int slot = index;
-            var combo = CompactChoice("ring." + index, [], value => Change(async p =>
-            {
-                var current = await NativeCompactBar.Shared.ReadAsync(p, ui.Language, NativeCompactBar.Providers(p, engine?.LatestSnapshot));
-                return p with { QuotaRingOuter = slot == 0 ? value : current.RingChoices[0], QuotaRingInner = slot == 1 ? value : current.RingChoices[1] };
-            }));
-            // A ring set to DeepSeek explains its budget behind ⓘ, as on the Mac.
-            var ringRow = Option(index == 0 ? "layout.ring_outer" : "layout.ring_inner", combo, ui.Text("layout.ring_deepseek"), "compact.ring." + index);
-            compactRingInfo[index] = (Button)((WrapPanel)((StackPanel)ringRow.Children[0]).Children[0]).Children[1];
-            compactRingBoxes[index] = ringRow.Children.OfType<Border>().Single(child => Grid.GetRow(child) == 1);
-            rings.Children.Add(Hair()); rings.Children.Add(ringRow);
-        }
-        compactRingDetail = Label("", 12); compactRingDetail.TextWrapping = TextWrapping.Wrap; compactRingDetail.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarning");
-        compactRingDetail.Margin = new Thickness(14, 0, 14, 10); Identify(compactRingDetail, "compact.ring.detail", ""); rings.Children.Add(compactRingDetail);
-        compactAutomatic = new Button { Content = ui.Text("layout.ring_automatic"), VerticalAlignment = VerticalAlignment.Center };
-        Identify(compactAutomatic, "compact.ring.automatic", ui.Text("layout.ring_automatic"));
-        compactAutomatic.Click += async (_, _) => { if (compactAutomatic.IsVisible && CollapsedEditorOpen) await Change(p => p with { QuotaRingOuter = "", QuotaRingInner = "" }); };
-        editors.Add(compactAutomatic);
-        var custom = new StackPanel(); custom.Children.Add(Hair()); custom.Children.Add(InfoRow(ui.Text("main.collapsed.rings_custom"), compactAutomatic));
-        compactRingsCustom = custom; rings.Children.Add(custom);
+        rings.Children.Add(Choice("ringLayout", "appearance.style", CompactChoice("ringLayout",
+            [("single", "layout.option.ring_layout.single"), ("concentric", "layout.option.ring_layout.concentric"),
+             ("sideBySide", "layout.option.ring_layout.sideBySide"), ("split", "layout.option.ring_layout.split")],
+            value => Choose("ringLayout", value), "appearance.style")));
+        rings.Children.Add(CompactReadingRow("firstReading"));
+        rings.Children.Add(CompactReadingRow("secondReading"));
         rings.Children.Add(Choice("paceTick", "layout.option.pace_tick", CompactOptionSegments("paceTick", "layout.option.pace_tick",
             OnOff("layout.option.show", "layout.option.hide"), value => Choose("paceTick", value == "on"))));
         rings.Children.Add(Choice("lowColor", "layout.option.low_color", CompactOptionSegments("lowColor", "layout.option.low_color",
             OnOff("layout.option.low_color.on", "layout.option.low_color.off"), value => Choose("lowColor", value == "on")), ui.Text("layout.option.low_color_hint")));
         rings.Children.Add(Choice("ringDim", "layout.option.ring_dim", CompactOptionSegments("ringDim", "layout.option.ring_dim",
             OnOff("layout.option.ring_dim.on", "layout.option.ring_dim.off"), value => Choose("ringDim", value == "on")), ui.Text("layout.option.ring_dim_hint")));
-        // The DeepSeek ring's budget period lives with the rings, as its other settings do.
-        rings.Children.Add(Choice("deepseekRing", "layout.option.deepseek_ring", CompactOptionSegments("deepseekRing", "layout.option.deepseek_ring",
-            [("day", "layout.option.deepseek_ring.day"), ("week", "layout.option.deepseek_ring.week")], value => Change(p => p with { DeepSeekRingPeriod = value }))));
         compactInspectorPanels["quotaGauge"] = rings; body.Children.Add(rings);
         var clock = new StackPanel();
         clock.Children.Add(Choice("clockShow", "layout.option.clock_show", CompactOptionSegments("clockShow", "layout.option.clock_show",
@@ -384,7 +360,7 @@ internal sealed partial class SettingsWindow
         var combo = new ComboBox { MinWidth = 96, SelectedValuePath = "Tag", VerticalAlignment = VerticalAlignment.Center };
         foreach (var item in options) combo.Items.Add(new ComboBoxItem { Tag = item.Value, Content = ui.Text(item.Key) });
         string title = ui.Text(titleKey ?? (id.StartsWith("metric.", StringComparison.Ordinal) ? "settings.compact_metric"
-            : id == "ring.0" ? "layout.ring_outer" : id == "ring.1" ? "layout.ring_inner" : "settings.window_weekly"));
+            : "settings.window_weekly"));
         Identify(combo, "compact." + id, title); compactChoices[id] = combo; editors.Add(combo);
         combo.SelectionChanged += async (_, _) =>
         {
@@ -398,6 +374,76 @@ internal sealed partial class SettingsWindow
         };
         return combo;
     }
+
+    private StackPanel CompactReadingRow(string field)
+    {
+        var title = Label("");
+        title.TextWrapping = TextWrapping.Wrap;
+        var value = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 144 };
+        var button = new Button { Content = value, ContentTemplate = null, VerticalAlignment = VerticalAlignment.Center };
+        var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom, Language = Language,
+            MaxHeight = 420, Style = (Style)FindResource("SettingsConnectionMenu") };
+        menu.Resources.MergedDictionaries.Add(Resources);
+        var itemStyle = (Style)FindResource("SettingsConnectionMenuItem");
+        button.ContextMenu = menu;
+        button.Click += (_, _) => menu.IsOpen = true;
+        menu.Opened += (_, _) =>
+        {
+            menu.Items.Clear();
+            AddReading(null, ui.Text("provider.automatic"));
+            foreach (var service in (compactProjection?.RingReadings ?? []).GroupBy(reading => reading.Id.Provider))
+            {
+                menu.Items.Add(new Separator());
+                menu.Items.Add(new MenuItem { Header = ProviderName(service.Key), IsEnabled = false, Style = itemStyle });
+                foreach (var reading in service) AddReading(reading.Id, reading.Label);
+            }
+        };
+        void AddReading(CompactReadingId? id, string label)
+        {
+            var item = new MenuItem { Header = label, Tag = id, IsCheckable = true, IsChecked = Equals(button.Tag, id), Style = itemStyle };
+            item.Click += async (_, _) =>
+            {
+                if (!sourceClosed && CollapsedEditorOpen && button.IsVisible && button.IsEnabled && !busy)
+                    await Change(p => p with { CompactComponentOptions = CompactChoices.With(p.CompactComponentOptions, field, id) });
+            };
+            menu.Items.Add(item);
+        }
+        var row = new StackPanel { Children = { Hairline(14), Row(title, button) } };
+        editors.Add(button);
+        compactReadings.Add((row, title, button, value));
+        return row;
+    }
+
+    private void RefreshCompactReadings(CompactProjection projection)
+    {
+        var choices = projection.Choices;
+        string[] slots = choices.RingLayout switch
+        {
+            "single" => ["ring"], "sideBySide" => ["left", "right"], "split" => ["first", "second"], _ => ["outer", "inner"]
+        };
+        for (int i = 0; i < compactReadings.Count; i++)
+        {
+            var (row, title, button, value) = compactReadings[i];
+            row.Visibility = i < slots.Length ? Visibility.Visible : Visibility.Collapsed;
+            if (i >= slots.Length) continue;
+            title.Text = ui.Text("layout.ring_slot." + slots[i]);
+            var id = i == 0 ? choices.FirstReading : choices.SecondReading;
+            button.Tag = id;
+            value.Text = id == null ? ui.Text("provider.automatic") : ProviderName(id.Provider) + " · " +
+                (projection.RingReadings?.FirstOrDefault(reading => reading.Id == id)?.Label ?? MissingReadingLabel(id));
+            Identify(button, "compact.reading." + slots[i], title.Text + " · " + value.Text);
+        }
+    }
+
+    // A saved service or budget may be disabled when the card opens.
+    private string MissingReadingLabel(CompactReadingId id) => id.Measure switch
+    {
+        "5h" => ui.Text("settings.window_five_hour"), "7d" => ui.Text("settings.window_weekly"),
+        "monthlyCredits" => ui.Text("layout.reading.monthly_credits"),
+        "dailyBudget" => ui.Text("deepseek.budget.daily"), "weeklyBudget" => ui.Text("deepseek.budget.weekly"),
+        _ => id.Measure.StartsWith("window:", StringComparison.Ordinal) ? id.Measure["window:".Length..] : ui.Text("quota.generic_window")
+    };
+
     private void RefreshCollapsed()
     {
         if (compactEditor == null) return;
@@ -439,7 +485,7 @@ internal sealed partial class SettingsWindow
         // A component off the bar keeps its settings to change now; they apply once it is added.
         ShowLibraryNotice(compactNotice!, chosen != null && !placed ? ui.Text("main.library.not_added") : null, locked: false);
         foreach (var panel in compactInspectorPanels) if (panel.Key != "box") panel.Value.Visibility = panel.Key == selected ? Visibility.Visible : Visibility.Collapsed;
-        compactWindowsPanel!.Visibility = selected is "quota" or "quotaGauge" or "timeRemaining" ? Visibility.Visible : Visibility.Collapsed;
+        compactWindowsPanel!.Visibility = selected is "quota" or "timeRemaining" ? Visibility.Visible : Visibility.Collapsed;
         compactChoices["singleTask"].SelectedValue = session.Current.CompactSingleTask;
         foreach (var segment in compactMetric) segment.Value.IsChecked = segment.Key == session.Current.CompactMetric;
         // Choices read back from the projection, which has already applied each fallback.
@@ -450,35 +496,14 @@ internal sealed partial class SettingsWindow
         Pick("multiCore", choices.MultiCore); Pick("endMark", choices.EndMark ? "on" : "off"); Pick("statusWidth", choices.StatusWidth);
         Pick("rateMeasure", choices.RateMeasure); Pick("firstOutput", choices.FirstOutput);
         Pick("paceTick", choices.PaceTick ? "on" : "off"); Pick("lowColor", choices.LowColor ? "on" : "off"); Pick("ringDim", choices.RingDim ? "on" : "off");
-        Pick("deepseekRing", session.Current.DeepSeekRingPeriod); Pick("clockShow", choices.ClockShow); Pick("timeStyle", choices.TimeStyle);
+        Pick("clockShow", choices.ClockShow); Pick("timeStyle", choices.TimeStyle);
         Pick("warningStyle", choices.WarningStyle); Pick("warningLimit", choices.WarningLimit == 2 ? "2" : "0");
         // The core's average needs the average ring.
         foreach (var segment in compactSegments["multiCore"].Values) segment.IsEnabled = choices.MultiRing == "average";
-        compactOptionRows["deepseekRing"].Visibility = providers.Contains("deepseek") && session.Current.DeepSeekDailyBudget != null
-            && session.Current.DeepSeekWeeklyBudget != null ? Visibility.Visible : Visibility.Collapsed;
-        string nextProviders = string.Join(",", providers);
-        if (compactProviderSignature != nextProviders || compactChoices["ring.0"].Items.Count == 0)
-        {
-            compactProviderSignature = nextProviders;
-            foreach (int index in new[] { 0, 1 })
-            {
-                var combo = compactChoices["ring." + index]; combo.Items.Clear();
-                foreach (string provider in providers) combo.Items.Add(new ComboBoxItem { Tag = provider, Content = PaneTitle(provider) });
-                combo.Items.Add(new ComboBoxItem { Tag = "none", Content = ui.Text("layout.ring_none") });
-            }
-        }
-        for (int index = 0; index < 2; index++) compactChoices["ring." + index].SelectedValue = projection.RingChoices[index];
-        bool hasWallet = providers.Contains("deepseek") && projection.RingChoices.Contains("deepseek");
-        bool budgets = engine?.LatestSnapshot?.Wallet?.Solo?.Budgets.Count > 0;
-        // Without a budget the ring has nothing to fill, which shows in amber; with one, ⓘ on its ring explains it.
-        compactRingDetail!.Visibility = hasWallet && !budgets ? Visibility.Visible : Visibility.Collapsed;
-        compactRingDetail.Text = ui.Text("layout.ring_deepseek_needs_budget");
-        for (int index = 0; index < 2; index++)
-        {
-            bool info = hasWallet && budgets && projection.RingChoices[index] == "deepseek";
-            if (compactRingInfo[index] is { } button) { button.Visibility = info ? Visibility.Visible : Visibility.Collapsed; if (!info && compactRingBoxes[index] is { } ringBox) SetInfoShown(button, ringBox, false); }
-        }
-        compactRingsCustom!.Visibility = session.Current.QuotaRingOuter.Length > 0 || session.Current.QuotaRingInner.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RefreshCompactReadings(projection);
+        var creditModules = CreditModules();
+        compactOptionRows["paceTick"].Visibility = projection.Rings.Any(ring => !creditModules.Contains(ring.Provider)) ? Visibility.Visible : Visibility.Collapsed;
+        compactOptionRows["ringDim"].Visibility = projection.CanDimQuotaRings == true ? Visibility.Visible : Visibility.Collapsed;
         foreach (string provider in compactWindowValues.Keys)
             compactWindowRows[provider].Visibility = providers.Contains(provider) && projection.Windows.Any(value => value.Provider == provider) ? Visibility.Visible : Visibility.Collapsed;
         foreach (var window in projection.Windows)
@@ -490,7 +515,7 @@ internal sealed partial class SettingsWindow
             compactWindowValues[window.Provider].Visibility = window.WeeklyOnly ? Visibility.Visible : Visibility.Collapsed;
         }
         // Each credits module's value: everything available, or the month's credits as an amount or a share.
-        foreach (string provider in CreditModules())
+        foreach (string provider in creditModules)
         {
             if (!compactWindowRows.TryGetValue("credits." + provider, out var creditsRow)) continue;
             creditsRow.Visibility = providers.Contains(provider) && selected == "quota" ? Visibility.Visible : Visibility.Collapsed;

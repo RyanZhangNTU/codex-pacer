@@ -7,9 +7,11 @@ namespace CodexPacer.Windows;
 
 internal sealed record CompactEdit(string Kind, string? Component = null, string? Lane = null, string? Before = null, int? Offset = null);
 // StripUnit is what StripText counts (%, ¥, k¥), drawn under it on the strip.
-internal sealed record CompactEntry(string Provider, string Text, string StripText, bool Dimmed, double? Value = null, bool? Low = null, string? StripUnit = null);
+internal sealed record CompactEntry(string Provider, string Text, string StripText, bool Dimmed, double? Value = null, bool? Low = null, string? StripUnit = null,
+    CompactReadingId? Reading = null);
 internal sealed record CompactRing(string Provider, double? Remaining, bool Dimmed, double? Time = null, bool? Low = null,
-    bool? Exhausted = null, string? Window = null);
+    bool? Exhausted = null, string? Window = null, CompactReadingId? Reading = null);
+internal sealed record CompactRingReading(CompactReadingId Id, string Label);
 internal sealed record CompactComponent(string Id, string Label, string ShortLabel, string Detail, string Symbol, string HideLabel,
     bool Available, bool Shown, bool Visible, bool StripEligible, string? Text, string? StripText,
     string? Unit, string? StripUnit, string Help, string Accessibility, CompactEntry[] Entries,
@@ -28,10 +30,12 @@ internal sealed record CompactProjection(int Version, string LayoutJSON, string[
     string[] EditorLeading, string[] EditorTrailing, string[] Leading, string[] Trailing,
     CompactComponent[] Components, CompactGroup[] Groups, CompactWindow[] Windows, CompactRing[] Rings,
     string[] RingChoices, bool GaugeClock, bool SingleTaskCount,
-    CompactChoices? ComponentOptions = null, CompactMetrics? Metrics = null, bool? SingleTaskPercent = null, CompactLanes? StripLanes = null)
+    CompactChoices? ComponentOptions = null, CompactMetrics? Metrics = null, bool? SingleTaskPercent = null, CompactLanes? StripLanes = null,
+    string? RingStyle = null, CompactRingReading[]? RingReadings = null, bool? CanDimQuotaRings = null)
 {
     internal CompactChoices Choices => ComponentOptions ?? CompactChoices.Default;
     internal CompactMetrics Sizes => Metrics ?? CompactMetrics.Standard;
+    internal bool LinksQuotaRings => Choices.RingDim && CanDimQuotaRings == true;
 }
 
 internal sealed class NativeCompactBar

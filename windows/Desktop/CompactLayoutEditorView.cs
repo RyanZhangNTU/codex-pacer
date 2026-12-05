@@ -199,7 +199,12 @@ internal sealed class CompactLayoutEditorView : Grid
                 var first = new CompactValueView(false, CompactInk.Stopwatch, 11, 12); first.Update(value.Text, value.Unit, PacerPalette.Primary, sizes); return first;
             case "warnings":
                 var warnings = new CompactWarningsView(); warnings.Update(snapshot?.CompactWarnings, choices.WarningStyle, choices.WarningLimit, sizes.Warning); return warnings;
-            case "quotaGauge": var gauge = new CompactQuotaGlyph(); gauge.Update(projection with { Metrics = sizes }, snapshot?.Wallet); return gauge;
+            case "quotaGauge":
+                var gauge = new CompactQuotaGlyph();
+                gauge.Update(projection with { Metrics = sizes }, snapshot?.Wallet);
+                if (projection.LinksQuotaRings && projection.Components.Single(item => item.Id == "quota").Entries is [var shown, ..])
+                    gauge.Highlight(true, shown.Reading);
+                return gauge;
             case "priceClock": var clock = new DeepSeekPriceClock { Compact = true, Width = sizes.Gauge, Height = sizes.Gauge }; clock.Update(snapshot?.Wallet); return clock;
             case "quota":
                 var quota = new AlternatingQuotaText { FontSize = sizes.Value, UnitSize = sizes.Unit, Pair = choices.QuotaMultiple == "pair" };

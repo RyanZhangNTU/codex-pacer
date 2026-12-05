@@ -97,11 +97,23 @@ internal static class DeepSeekSettingsChecks
             await Until(() => Find<TextBlock>(window, "settings.deepseek.ring_hint").Text == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.outer"));
             Check((string)Find<Button>(window, "settings.deepseek.ring_link").Content == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.change"), "The ring hint uses the shared chosen slot instead of provider count");
             Invoke(Find<Button>(window, "settings.deepseek.ring_link")); await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SettingsLayoutTab == "collapsedBar");
-            await Until(() => Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek");
-            Check(Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek", "The ring link opens the actual collapsed-bar editor");
-            Check(Find<RadioButton>(window, "compact.option.deepseekRing.week").IsChecked == true, "The rings' card shows the DeepSeek ring's budget period");
+            await PresentationWait.UntilAsync(() => Descendants(window).OfType<Button>().Any(button =>
+                button.IsVisible && AutomationProperties.GetAutomationId(button) == "compact.reading.outer"), "The ring link opens the gauge card", TimeSpan.FromSeconds(20));
+            var outer = Find<Button>(window, "compact.reading.outer");
+            var ui = UiText.For(language == "zh-Hans");
+            Check(outer.Content is TextBlock text && text.Text == ui.Text("provider.automatic"), "A migrated budget ring starts on Automatic");
+            Invoke(outer);
+            var menu = outer.ContextMenu!;
+            await Until(() => menu.IsOpen && menu.Items.OfType<MenuItem>().Any(item => item.Tag is CompactReadingId { Provider: "deepseek" }));
+            var periods = menu.Items.OfType<MenuItem>().Select(item => item.Tag).OfType<CompactReadingId>().Where(id => id.Provider == "deepseek").ToArray();
+            Check(periods.Select(id => id.Measure).SequenceEqual(new[] { "dailyBudget", "weeklyBudget" }), "Both configured budgets appear as DeepSeek readings");
+            var day = menu.Items.OfType<MenuItem>().Single(item => Equals(item.Tag, periods[0]));
+            ((IInvokeProvider)new MenuItemAutomationPeer(day).GetPattern(PatternInterface.Invoke)).Invoke();
+            await Until(() => CompactChoices.Parse(session.Current.CompactComponentOptions).FirstReading == periods[0] && outer.IsEnabled);
+            Check(session.Current.DeepSeekRingPeriod == "week", "Choosing the daily reading preserves the migrated weekly preference");
             await session.ChangeAsync(value => value with { ProviderModes = originalRings.ProviderModes, QuotaRingOuter = originalRings.QuotaRingOuter,
-                QuotaRingInner = originalRings.QuotaRingInner, CompactLayout = originalRings.CompactLayout, WarningKinds = originalRings.WarningKinds });
+                QuotaRingInner = originalRings.QuotaRingInner, CompactComponentOptions = originalRings.CompactComponentOptions,
+                CompactLayout = originalRings.CompactLayout, WarningKinds = originalRings.WarningKinds });
             await window.NavigateAsync("deepseek"); await Pump();
             daily = Find<TextBox>(window, "settings.deepseek.budget.daily"); weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
             budget = Find<RadioButton>(window, "settings.deepseek.mode.budget"); balance = Find<RadioButton>(window, "settings.deepseek.mode.balance");
