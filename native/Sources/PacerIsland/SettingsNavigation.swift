@@ -112,7 +112,8 @@ enum SettingsDestination: Hashable {
         case .page(.layout):
             keys = []
         case .page(.notifications):
-            keys = ["main.search.notifications", "settings.system_notifications", "main.notify.reply", "main.notify.end",
+            keys = ["main.search.notifications", "settings.system_notifications", "main.notify.alert_sound", "main.notify.sound",
+                    "main.notify.reply", "main.notify.end",
                     "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike", "main.notify.budget",
                     "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits"]
             labels += [CompactIslandLayout.Warning.fiveHour, .quotaDelay, .ssh].map(\.label)
