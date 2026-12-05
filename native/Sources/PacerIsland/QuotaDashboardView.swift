@@ -100,8 +100,7 @@ struct QuotaDashboardView: View {
             switch layout.kind {
             case .reportedWindows:
                 if let provider = providers.first(where: \.usesReportedQuotaWindows) {
-                    if let snapshot = model.providerQuota(provider) { ReportedQuotaView(model: model, snapshot: snapshot, provider: provider) }
-                    else { QuotaProviderStatusView(model: model, provider: provider) }
+                    ReportedQuotaView(model: model, snapshot: model.providerQuota(provider), provider: provider)
                 }
             case .legacyCodex:
                 if let snapshot = model.providerQuota(.codex) { ReportedQuotaView(model: model, snapshot: snapshot, provider: .codex) }
@@ -197,25 +196,24 @@ struct QuotaDialRow<Cell: View>: View {
 
 private struct ReportedQuotaView: View {
     @ObservedObject var model: IslandModel
-    let snapshot: QuotaSnapshot
+    let snapshot: QuotaSnapshot?
     let provider: AgentProvider
-    private var presentation: QuotaDashboardPresentation.Legacy {
-        .init(snapshot: snapshot, failed: model.providerQuotaError(provider) != nil,
-            selectedWindowID: model.defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)), now: model.now, provider: provider)
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !presentation.fresh {
-                Label(L10n.text("common.not_updated"), systemImage: StatusSymbols.freshness)
-                    .font(.system(size: 11, weight: .medium)).foregroundStyle(PacerPalette.attention)
-                    .accessibilityHint(presentation.help)
-            }
-            if provider == .miniMax, let balance = snapshot.credits?.balance {
-                LabeledContent(L10n.text("harness.credits"), value: balance)
-                    .font(.system(size: 11)).foregroundStyle(PacerPalette.secondary)
-            }
-            ForEach(presentation.buckets, id: \.id) { bucket in
+            if let snapshot {
+                let presentation = QuotaDashboardPresentation.Legacy(snapshot: snapshot, failed: model.providerQuotaError(provider) != nil,
+                    selectedWindowID: model.defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)), now: model.now, provider: provider)
+                if !presentation.fresh {
+                    Label(L10n.text("common.not_updated"), systemImage: StatusSymbols.freshness)
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(PacerPalette.attention)
+                        .accessibilityHint(presentation.help)
+                }
+                if provider == .miniMax, let balance = snapshot.credits?.balance {
+                    LabeledContent(L10n.text("harness.credits"), value: balance)
+                        .font(.system(size: 11)).foregroundStyle(PacerPalette.secondary)
+                }
+                ForEach(presentation.buckets, id: \.id) { bucket in
                     VStack(alignment: .leading, spacing: 14) {
                         if let title = bucket.title {
                             Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(PacerPalette.secondary)
@@ -226,6 +224,7 @@ private struct ReportedQuotaView: View {
                                 note: presentation.help)
                         }
                     }
+                }
             }
             QuotaProviderStatusView(model: model, provider: provider).frame(maxWidth: .infinity)
         }

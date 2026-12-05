@@ -330,9 +330,10 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         attention = tone == .attention || tone == .error
         switch stage {
         case .allowTool: summary = text("plugin.allow_hint")
-        case .conversationMissedTool: summary = conversation
+        case .conversationMissedTool: summary = text("plugin.retry_hint")
         case .newConversation: summary = text("plugin.conversation_hint")
         case .restartForPlugin: summary = text("plugin.restart")
+        case .conflict, .failed, .cleanupFailed: summary = text("summary.failed")
         default: summary = attention ? line : nil
         }
         waiting = [.newConversation, .conversationMissedTool, .restartForPlugin, .allowTool, .turnedOff, .removalPending].contains(stage)
