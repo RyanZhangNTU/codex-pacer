@@ -1343,7 +1343,7 @@
 "layout.option.metric" = "Shows";
 "layout.option.metric.remaining" = "Quota left";
 "layout.option.metric.pace" = "Pace";
-"layout.option.quota_multiple" = "With several services";
+"layout.option.quota_multiple" = "With several readings";
 "layout.option.quota_multiple.alternate" = "Rotate";
 "layout.option.quota_multiple.pair" = "Side by side";
 "layout.option.quota_multiple.lowest" = "Lowest";

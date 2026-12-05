@@ -272,10 +272,9 @@ struct CompactIslandComponent: View {
                 ForEach(Array(item.entries.enumerated()), id: \.offset) { _, entry in
                     CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: entry.provider.tint, size: metrics.value - 1,
                         splitsPercent: item.stripUnit == "%")
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L10n.text("provider.compact_time", entry.provider.displayName, entry.text))
                 }
             }.fixedSize(horizontal: true, vertical: false)
+                .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         }
     }
     private func valueColor(_ entry: CompactBarPresentation.Entry) -> Color {
@@ -299,16 +298,14 @@ struct CompactIslandComponent: View {
             CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry), splitsPercent: true)
         }
     }
-    /// The rotating value names one service at a time; the other ring steps
-    /// back with it, unless the rings' card turned that off.
     private var ringLink: QuotaRingsGlyph.Link? {
         guard choices.ringDim, output.canDimQuotaRings == true else { return nil }
-        return .init(order: output.component(.quota).entries.map(\.provider), animates: !layoutProbe)
+        return .init(order: output.component(.quota).entries.map(\.reading), animates: !layoutProbe)
     }
     private var rings: some View {
         QuotaRingsGlyph(rings: output.rings.map { ring in
             .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil, time: ring.time, low: ring.low == true,
-                exhausted: ring.exhausted == true, provider: ring.provider)
+                exhausted: ring.exhausted == true, reading: ring.reading)
         }, layout: output.ringStyle ?? choices.ringLayout, vertical: vertical, size: metrics.gauge, link: ringLink)
     }
     @ViewBuilder private var priceClock: some View {
@@ -362,11 +359,10 @@ struct CompactIslandComponent: View {
                 CompactGlyph(kind: .hourglass, scale: scale).padding(.bottom, scale)
                 ForEach(Array(item.entries.enumerated()), id: \.offset) { _, entry in
                     stripNumber(entry.stripText, color: entry.provider.tint, size: metrics.stripValue - 0.5)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L10n.text("provider.compact_time", entry.provider.displayName, entry.text))
                 }
                 if let unit = item.stripUnit { stripUnit(unit) }
             }
+            .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .warnings:
             CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit,
                 height: metrics.warning, vertical: true)

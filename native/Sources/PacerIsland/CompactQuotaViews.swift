@@ -262,12 +262,11 @@ struct QuotaRingsGlyph: NSViewRepresentable {
         var time: Double? = nil
         var low = false
         var exhausted = false
-        var provider: AgentProvider? = nil
+        var reading: CompactRingReading.ID? = nil
     }
-    /// The quota value's turns: the providers in order. The ring whose
-    /// provider is not showing dims.
+    /// Keep every quota turn, including those without a matching ring.
     struct Link: Equatable {
-        let order: [AgentProvider]
+        let order: [CompactRingReading.ID?]
         let animates: Bool
     }
     let rings: [Ring]
@@ -298,7 +297,7 @@ struct QuotaRingsGlyph: NSViewRepresentable {
         let palette = previewPalette ?? .current
         view.update(QuotaRingsView.Drawing(rings: rings.map { ring in
             .init(tint: NSColor(ring.tint), remaining: ring.remaining, stale: ring.stale, time: ring.time, low: ring.low,
-                exhausted: ring.exhausted, provider: ring.provider)
+                exhausted: ring.exhausted, reading: ring.reading)
         }, arrangement: arrangement, vertical: vertical,
             size: frameSize, unit: size / 20, tick: palette.tickInk, attention: NSColor(palette.attention),
             danger: NSColor(palette.danger), link: link))
@@ -308,7 +307,7 @@ struct QuotaRingsGlyph: NSViewRepresentable {
 
 final class QuotaRingsView: NSView {
     struct Ring: Equatable {
-        let tint: NSColor, remaining: Double?, stale: Bool, time: Double?, low: Bool, exhausted: Bool, provider: AgentProvider?
+        let tint: NSColor, remaining: Double?, stale: Bool, time: Double?, low: Bool, exhausted: Bool, reading: CompactRingReading.ID?
     }
     enum Arrangement: Equatable { case single, concentric, side, split }
     struct Drawing: Equatable {
@@ -431,17 +430,19 @@ final class QuotaRingsView: NSView {
         guard let drawing, let link = drawing.link, drawing.arrangement != .split, groups.count > 1, !link.order.isEmpty else {
             groups.forEach { $0.opacity = 1 }; return
         }
-        func emphasis(_ ring: Ring, _ shown: AgentProvider) -> Double { ring.provider == shown ? 1 : 0.42 }
-        let rings = Array(drawing.rings.prefix(2))
-        for (group, ring) in zip(groups, rings) { group.opacity = Float(emphasis(ring, link.order[0])) }
+        func emphasis(_ ring: Int, _ slot: Int) -> Double {
+            guard let reading = link.order[slot] else { return 0.42 }
+            return drawing.rings[ring].reading == reading ? 1 : 0.42
+        }
+        for (index, group) in groups.enumerated() { group.opacity = Float(emphasis(index, 0)) }
         let live = link.animates && link.order.count > 1 && window.map { $0.occlusionState.contains(.visible) || !$0.isVisible } == true
         guard live else { return }
         let slot = AlternatingQuotaText.interval, fade = AlternatingQuotaText.fade, count = link.order.count, total = slot * Double(count)
-        for (group, ring) in zip(groups, rings) {
-            var times: [Double] = [0], values: [Double] = [emphasis(ring, link.order[0])]
+        for (ring, group) in groups.enumerated() {
+            var times: [Double] = [0], values: [Double] = [emphasis(ring, 0)]
             for index in 0..<count {
-                let end = slot * Double(index + 1), next = link.order[(index + 1) % count]
-                times += [end - fade, end]; values += [emphasis(ring, link.order[index]), emphasis(ring, next)]
+                let end = slot * Double(index + 1)
+                times += [end - fade, end]; values += [emphasis(ring, index), emphasis(ring, (index + 1) % count)]
             }
             group.add(AlternatingQuotaView.loop("opacity", times: times, values: values, total: total), forKey: "link")
         }

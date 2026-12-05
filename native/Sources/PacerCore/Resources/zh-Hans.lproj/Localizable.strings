@@ -1343,7 +1343,7 @@
 "layout.option.metric" = "显示";
 "layout.option.metric.remaining" = "剩余额度";
 "layout.option.metric.pace" = "配速";
-"layout.option.quota_multiple" = "多个服务时";
+"layout.option.quota_multiple" = "有多个读数时";
 "layout.option.quota_multiple.alternate" = "轮播";
 "layout.option.quota_multiple.pair" = "并列";
 "layout.option.quota_multiple.lowest" = "最低值";

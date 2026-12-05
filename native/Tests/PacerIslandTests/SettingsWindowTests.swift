@@ -20,6 +20,7 @@ final class SettingsWindowTests: XCTestCase {
             choices.save(to: defaults)
             let output = model.compactPresentation()
             XCTAssertEqual(output.rings.map(\.remaining), style == .single ? [62] : [62, 43])
+            XCTAssertEqual(output.component(.quota).entries.map(\.value), output.rings.map(\.remaining))
             let pane = SettingsCollapsedBarPane(model: model, layout: .constant(.standard), selection: .constant(.quotaGauge),
                 singleTask: .constant(.stage), metric: .constant("remaining"), windowID: .constant("auto"), claudeWindowID: .constant("auto"),
                 options: .constant(choices), providers: [.codex, .claude], openNotifications: {})
@@ -38,7 +39,7 @@ final class SettingsWindowTests: XCTestCase {
             let labels = values(.staticText, in: host), menus = values(.menuButton, in: host)
             XCTAssertTrue(labels.contains(L10n.text(style == .single ? "layout.ring_slot.ring" : "layout.ring_slot.outer")))
             XCTAssertEqual(labels.contains(L10n.text("layout.ring_slot.inner")), style == .concentric)
-            XCTAssertFalse(labels.contains(L10n.text("layout.option.ring_dim")))
+            XCTAssertEqual(labels.contains(L10n.text("layout.option.ring_dim")), style == .concentric)
             XCTAssertTrue(menus.contains("Codex · " + L10n.text("settings.window_five_hour")))
             XCTAssertEqual(menus.contains("Codex · " + L10n.text("settings.window_weekly")), style == .concentric)
             window.close()

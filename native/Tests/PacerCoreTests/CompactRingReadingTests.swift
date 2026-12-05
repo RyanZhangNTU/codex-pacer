@@ -33,25 +33,75 @@ final class CompactRingReadingTests: XCTestCase {
             context: .init(activities: [], requests: [], completions: [], sources: sources, now: now), componentOptions: options.json)))
     }
 
-    func testStylesResolveEachSlotIndependentlyAndLeaveValueAndTimeOnTheirOwnPeriods() throws {
+    func testStylesUseResolvedSlotsForQuotaAndTimeAndPreserveAutomaticFigures() throws {
         for style in CompactComponentOptions.RingLayout.allCases {
             let single = style == .single
             let automatic = try project(style, nil, nil, sources: [codex, claude])
             XCTAssertEqual(automatic.ringStyle, style)
             XCTAssertEqual(automatic.rings.map(\.remaining), single ? [91] : style == .split ? [62, 91] : [91, 80])
+            XCTAssertEqual(automatic.component(.quota).entries.map(\.text), ["91%", "80%"])
+            XCTAssertEqual(automatic.component(.quota).accessibility, "Codex: 91% · Claude: 80%")
+            XCTAssertEqual(automatic.component(.timeRemaining).entries.map(\.text), ["25%", "75%"])
+            let automaticIDs: [ID?] = [ID(provider: .codex, measure: "7d"),
+                single || style == .split ? nil : ID(provider: .claude, measure: "7d")]
+            XCTAssertEqual(automatic.component(.quota).entries.map(\.reading), automaticIDs)
+            XCTAssertEqual(automatic.component(.timeRemaining).entries.map(\.reading), automaticIDs)
             for service in [AgentProvider.codex, .claude] {
                 let first = ID(provider: .codex, measure: "5h"), second = ID(provider: service, measure: "7d")
                 let output = try project(style, first, second, sources: [codex, claude])
                 XCTAssertEqual(output.rings.map(\.reading), single ? [first] : [first, second])
+                XCTAssertEqual(output.component(.quota).entries.map(\.reading), output.rings.map(\.reading))
+                XCTAssertEqual(output.component(.timeRemaining).entries.map(\.reading), output.rings.map(\.reading))
                 XCTAssertEqual(output.rings.map(\.remaining), single ? [62] : [62, service == .codex ? 91 : 80])
                 XCTAssertEqual(output.rings.map(\.time), single ? [0.5] : [0.5, service == .codex ? 0.25 : 0.75])
-                XCTAssertEqual(output.component(.quota).entries.map(\.text), ["91%", "80%"])
-                XCTAssertEqual(output.component(.timeRemaining).entries.map(\.text), ["25%", "75%"])
+                XCTAssertEqual(output.component(.quota).entries.map(\.value), output.rings.map(\.remaining))
+                XCTAssertEqual(output.component(.quota).entries.map(\.provider), single ? [.codex] : [.codex, service])
+                XCTAssertEqual(output.component(.timeRemaining).entries.map(\.text), single ? ["50%"] : ["50%", service == .codex ? "25%" : "75%"])
+                XCTAssertEqual(output.canDimQuotaRings, !single && style != .split)
             }
             let half = try project(style, .init(provider: .claude, measure: "5h"), nil, sources: [codex, claude])
             XCTAssertEqual(half.rings.map(\.remaining), single ? [15] : style == .split ? [15, 91] : [15, 80])
             XCTAssertEqual(half.rings.first?.low, true)
+            XCTAssertEqual(half.component(.quota).entries.map(\.value), half.rings.map(\.remaining))
+            XCTAssertEqual(half.component(.quota).entries.map(\.reading), half.rings.map(\.reading))
+            XCTAssertEqual(half.component(.quota).entries.first?.low, true)
         }
+    }
+
+    func testAutomaticRotationDimsOnlyWhenTwoEntriesMatchDifferentRings() throws {
+        let other = source(.antigravity, [window(10080, left: 40)])
+        for hasClaudeWindow in [true, false] {
+            let sources = [codex, hasClaudeWindow ? claude : source(.claude, []), other]
+            let output = try XCTUnwrap(P.project(.init(providers: sources.map(\.provider),
+                options: .init(rings: [.init(provider: .claude), .init(provider: .codex)]),
+                context: .init(activities: [], requests: [], completions: [], sources: sources, now: now))))
+            let codexID = ID(provider: .codex, measure: "7d"), claudeID = ID(provider: .claude, measure: "7d")
+            XCTAssertEqual(output.rings.map(\.reading), [hasClaudeWindow ? claudeID : nil, codexID])
+            XCTAssertEqual(output.component(.quota).entries.map(\.reading), hasClaudeWindow ? [codexID, claudeID, nil] : [codexID, nil])
+            XCTAssertEqual(output.component(.timeRemaining).entries.map(\.reading), [codexID, hasClaudeWindow ? claudeID : nil, nil])
+            XCTAssertEqual(output.canDimQuotaRings, hasClaudeWindow)
+        }
+    }
+
+    func testOutputRoundTripsWithReadingIDsAndWithLegacyEntriesThatOmitThem() throws {
+        let output = try project(.single, nil, nil, sources: [codex, claude])
+        let encoder = JSONEncoder(), decoder = JSONDecoder()
+        let data = try encoder.encode(output)
+        XCTAssertEqual(try decoder.decode(P.Output.self, from: data), output)
+        var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var components = try XCTUnwrap(wire["components"] as? [[String: Any]])
+        for index in components.indices {
+            let entries = try XCTUnwrap(components[index]["entries"] as? [[String: Any]])
+            guard !entries.isEmpty else { continue }
+            XCTAssertEqual(entries.first?["reading"] as? [String: String], ["provider": "codex", "measure": "7d"])
+            XCTAssertNil(entries.last?["reading"], "The extra Claude entry omits the key entirely")
+            components[index]["entries"] = entries.map { $0.filter { $0.key != "reading" } }
+        }
+        wire["components"] = components
+        let legacy = try decoder.decode(P.Output.self, from: JSONSerialization.data(withJSONObject: wire))
+        XCTAssertTrue(legacy.components.flatMap(\.entries).compactMap(\.reading).isEmpty)
+        XCTAssertEqual(legacy.rings, output.rings)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: encoder.encode(legacy)) as? NSDictionary, wire as NSDictionary)
     }
 
     func testMissingUnknownStaleAndFailedUseTheirOwnTracksInEveryStyle() throws {
@@ -62,6 +112,7 @@ final class CompactRingReadingTests: XCTestCase {
                 let output = try project(style, first, second, sources: [source(.codex, windows), claude])
                 let ring = try XCTUnwrap(output.rings.first)
                 XCTAssertEqual(ring.reading, first); XCTAssertNil(ring.remaining); XCTAssertNil(ring.exhausted); XCTAssertNil(ring.time)
+                XCTAssertEqual(output.component(.quota).entries.first?.text, "—")
                 XCTAssertTrue(output.component(.quotaGauge).accessibility.contains("Codex 5 hours, remaining quota unknown"))
                 if style != .single { XCTAssertEqual(output.rings.last?.remaining, 80); XCTAssertEqual(output.ringStyle, style) }
             }
@@ -71,6 +122,8 @@ final class CompactRingReadingTests: XCTestCase {
                 let ring = try XCTUnwrap(output.rings.first)
                 XCTAssertTrue(ring.dimmed); XCTAssertNil(ring.time)
                 XCTAssertEqual(ring.remaining, failed ? nil : 0); XCTAssertEqual(ring.exhausted, failed ? nil : true)
+                let entry = try XCTUnwrap(output.component(.quota).entries.first)
+                XCTAssertTrue(entry.dimmed); XCTAssertEqual(entry.value, ring.remaining); XCTAssertEqual(entry.low, failed ? nil : true)
                 if style != .single { XCTAssertEqual(output.rings.last?.dimmed, false); XCTAssertEqual(output.rings.last?.time, 0.75) }
             }
             let full = try project(style, first, second, sources: [source(.codex, [window(300, left: 100)]), claude])
@@ -97,7 +150,11 @@ final class CompactRingReadingTests: XCTestCase {
         XCTAssertEqual(readings.first { $0.id == modelID }?.label, "Sonnet · 7 days")
         let missing = try project(.single, .init(provider: .claude, measure: "7d"), nil, sources: sources)
         XCTAssertNil(missing.rings.first?.remaining, "A model-specific week never fills the global week")
-        XCTAssertEqual(output.component(.quota).entries.last?.value, 61, "Automatic still follows the selected group")
+        XCTAssertEqual(output.component(.quota).entries.map(\.value), [74, 39])
+        XCTAssertEqual(output.component(.quota).entries.map(\.reading), output.rings.map(\.reading))
+        XCTAssertTrue(output.component(.quota).accessibility.contains("Claude Sonnet · 7 days: 74%"))
+        let automatic = try project(.concentric, nil, nil, sources: sources)
+        XCTAssertEqual(automatic.component(.quota).entries.last?.value, 61, "Automatic still follows the selected group")
     }
 
     func testNewHarnessDiscoversItsWindowsAndOnlyRemembersTheCurrentAccountsMeasures() throws {
@@ -187,6 +244,10 @@ final class CompactRingReadingTests: XCTestCase {
             let result = try XCTUnwrap(P.project(.init(providers: modules, context: context), components: options))
             XCTAssertEqual(result.ringReadings?.map(\.id.measure), ["dailyBudget", "weeklyBudget", "monthlyCredits", "monthlyCredits"])
             XCTAssertEqual(result.rings.map(\.remaining), failed ? [nil, nil] : [20, 60])
+            XCTAssertEqual(result.component(.quota).entries.map(\.value), result.rings.map(\.remaining))
+            XCTAssertEqual(result.component(.quota).entries.map(\.reading), result.rings.map(\.reading))
+            XCTAssertEqual(result.component(.timeRemaining).entries.map(\.reading), [options.secondReading])
+            XCTAssertEqual(result.component(.quota).entries.map(\.dimmed), [failed, failed])
             XCTAssertEqual(result.rings.last?.time, failed ? nil : wallet.daily?.window.remainingTimePercent(at: now).map { $0 / 100 })
             XCTAssertTrue(result.rings.compactMap(\.exhausted).isEmpty)
             options.secondReading = .init(provider: .deepseek, measure: "weeklyBudget")
