@@ -123,3 +123,69 @@ final class MacAccountCookieJar {
         return true
     }
 }
+
+/// One bounded response, with redirects and credential challenges disabled.
+enum MacBoundedHTTP {
+    static func read(_ request: URLRequest, configuration: URLSessionConfiguration, maximumBytes: Int, serverTrust: Bool = false) async throws -> (Int, Data) {
+        let (responses, completion) = AsyncThrowingStream<(Int, Data), Error>.makeStream()
+        let delegate = Delegate(maximumBytes: maximumBytes, serverTrust: serverTrust, completion: completion)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: request)
+        try Task.checkCancellation()
+        task.resume()
+        var iterator = responses.makeAsyncIterator()
+        guard let response = try await iterator.next() else { throw CancellationError() }
+        return response
+    }
+
+    // One request per session. Its serial delegate queue owns the buffer and
+    // delivers just one bounded result to the waiting task.
+    private final class Delegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        let serverTrust: Bool
+        let maximumBytes: Int
+        let completion: AsyncThrowingStream<(Int, Data), Error>.Continuation
+        private var data = Data()
+        private var result: Result<(Int, Data), Error>?
+        init(maximumBytes: Int, serverTrust: Bool, completion: AsyncThrowingStream<(Int, Data), Error>.Continuation) {
+            self.serverTrust = serverTrust
+            self.maximumBytes = maximumBytes
+            self.completion = completion
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            if let http = response as? HTTPURLResponse {
+                if http.statusCode != 200 {
+                    result = .success((http.statusCode, Data()))
+                } else if http.expectedContentLength > maximumBytes ||
+                    (http.value(forHTTPHeaderField: "Content-Encoding") ?? "identity").lowercased() != "identity" {
+                    result = .failure(URLError(.dataLengthExceedsMaximum))
+                }
+            } else { result = .failure(URLError(.badServerResponse)) }
+            completionHandler(result == nil ? .allow : .cancel)
+        }
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            guard result == nil else { return }
+            guard chunk.count <= maximumBytes - data.count else {
+                result = .failure(URLError(.dataLengthExceedsMaximum))
+                dataTask.cancel()
+                return
+            }
+            data.append(chunk)
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            switch result ?? error.map({ .failure($0) }) ?? .success((200, data)) {
+            case .success(let response): completion.yield(response); completion.finish()
+            case .failure(let error): completion.finish(throwing: error)
+            }
+        }
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+        func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
+                        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+            let tls = serverTrust && challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
+            completionHandler(tls ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+        }
+    }
+}

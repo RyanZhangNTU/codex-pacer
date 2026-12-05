@@ -211,6 +211,10 @@ private struct ReportedQuotaView: View {
                     .font(.system(size: 11, weight: .medium)).foregroundStyle(PacerPalette.attention)
                     .accessibilityHint(presentation.help)
             }
+            if provider == .miniMax, let balance = snapshot.credits?.balance {
+                LabeledContent(L10n.text("harness.credits"), value: balance)
+                    .font(.system(size: 11)).foregroundStyle(PacerPalette.secondary)
+            }
             ForEach(presentation.buckets, id: \.id) { bucket in
                     VStack(alignment: .leading, spacing: 14) {
                         if let title = bucket.title {

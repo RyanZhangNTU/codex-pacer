@@ -38,15 +38,16 @@ final class DemoSettingsTests: XCTestCase {
         XCTAssertNil(snapshot.buckets.last?.windows.first?.resetsAt)
     }
 
-    func testKimiZCodeAndGrokBuildDemosKeepTheirOwnQuotaAndApprovalGuides() async throws {
-        let model = makeIslandModel(demo: true, demoArguments: ["--demo-kimi-code", "--demo-zcode", "--demo-grok-build"], defaults: try defaults())
+    func testKimiZCodeGrokBuildAndMiniMaxDemosKeepTheirOwnQuotaAndApprovalGuides() async throws {
+        let arguments = ["--demo-kimi-code", "--demo-zcode", "--demo-grok-build", "--demo-minimax-code"]
+        let model = makeIslandModel(demo: true, demoArguments: arguments, defaults: try defaults())
         model.setDemoStage(.thinking)
-        for provider in [AgentProvider.kimiCode, .zcode, .grokBuild] {
+        for provider in [AgentProvider.kimiCode, .zcode, .grokBuild, .miniMax] {
             XCTAssertEqual(model.progressGuideInfo(provider), L10n.text(provider.rawValue + ".progress_ring_help"))
             XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.start"))
         }
         model.setDemoStage(.tool)
-        for provider in [AgentProvider.kimiCode, .zcode] {
+        for provider in [AgentProvider.kimiCode, .zcode, .miniMax] {
             XCTAssertEqual(model.activities.first { $0.provider == provider }?.phase, .waitingForInput)
             XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.allow"))
         }
@@ -55,6 +56,7 @@ final class DemoSettingsTests: XCTestCase {
         XCTAssertEqual(model.providerQuota(.kimiCode)?.windows.map(\.id), ["kimi-code/limit5h", "kimi-code/monthTotal"])
         XCTAssertEqual(model.providerQuota(.zcode)?.windows.map(\.id), ["zcode/fiveHour", "zcode/weekly", "zcode/monthlyTools"])
         XCTAssertNil(model.providerQuota(.grokBuild))
+        XCTAssertEqual(model.providerQuota(.miniMax)?.windows.map(\.id), ["minimax-code/fiveHour", "minimax-code/weekly"])
         await model.shutdown()
     }
 
@@ -62,7 +64,7 @@ final class DemoSettingsTests: XCTestCase {
         let defaults = try defaults(), clock = now
         let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
         XCTAssertEqual(Set(model.enabledProviders), Set(HarnessRegistry.legacyIDs), "Demo automatic choices use synthetic installations")
-        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode, .grokBuild],
+        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode, .grokBuild, .miniMax],
                        "Other modules read as not found in the demo until turned on")
         for stage in DemoTaskStage.allCases {
             model.setDemoStage(stage)

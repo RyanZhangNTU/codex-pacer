@@ -3,6 +3,8 @@ import Foundation
 public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let usedPercent: Double?
+    /// Present only when a provider explicitly reports an unlimited window.
+    public let unlimited: Bool?
     public let durationMinutes: Int?
     public let resetsAt: Date?
 
@@ -46,7 +48,8 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
         return left >= 0 ? .remainingAtReset(left) : .runsOut(after: remaining / rate / 100 * Double(minutes) * 60)
     }
 
-    public init(id: String, usedPercent: Double?, durationMinutes: Int?, resetsAt: Date?) {
+    public init(id: String, usedPercent: Double?, durationMinutes: Int?, resetsAt: Date?, unlimited: Bool? = nil) {
+        self.unlimited = unlimited
         self.id = id
         self.usedPercent = usedPercent?.isFinite == true ? usedPercent : nil
         self.durationMinutes = durationMinutes

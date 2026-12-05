@@ -1925,3 +1925,15 @@
 "grok-build.progress.pending" = "Awaiting first report";
 "grok-build.help.settings" = "Open Grok Build settings";
 "grok-build.help" = "Start a local task in the Grok Build Agents window. Select its row in Pacer to open the project folder in Grok Build. Turn on the progress ring in module settings to see the agent’s estimate.";
+"module.minimax-code.summary" = "Follow MiniMax Code tasks, approvals and quota.";
+"welcome.module.minimax-code_missing" = "MiniMax Code not found";
+"main.search.minimax-code" = "MiniMax mcode MiniMax Code CLI desktop tasks approvals progress quota";
+"panel.block.minimax-code" = "MiniMax Code quota";
+"panel.block_detail.minimax-code" = "See the quota left in each period.";
+"minimax-code.progress_ring_help" = "Allow Pacer’s progress tool when MiniMax Code asks during a task.";
+"minimax-code.progress.start" = "Start a MiniMax Code task.";
+"minimax-code.progress.allow" = "Allow progress in MiniMax Code.";
+"minimax-code.progress.pending" = "Awaiting first report";
+"minimax-code.quota.unavailable" = "Couldn’t read usage from MiniMax Code.";
+"minimax-code.help.settings" = "Open MiniMax Code settings";
+"minimax-code.help" = "Select a task to bring MiniMax Code to the front.";

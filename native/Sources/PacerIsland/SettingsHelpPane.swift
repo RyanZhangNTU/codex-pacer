@@ -72,6 +72,11 @@ struct SettingsHelpPane: View {
                 Text(L10n.text("grok-build.help"))
                 Button(L10n.text("grok-build.help.settings")) { openPane?(.page(SettingsPane(provider: .grokBuild))) }.buttonStyle(.link)
             }
+        case .miniMax:
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.text("minimax-code.help"))
+                Button(L10n.text("minimax-code.help.settings")) { openPane?(.page(SettingsPane(provider: .miniMax))) }.buttonStyle(.link)
+            }
         case .bar: HelpBarGuide()
         case .task: TaskRowGuide(style: .help)
         case .everyday: HelpEverydayGuide(openPane: openPane)
@@ -82,13 +87,14 @@ struct SettingsHelpPane: View {
 
 /// Topics in the Help pane.
 enum HelpTab: CaseIterable {
-    case bar, task, everyday, collaboration, kimiCode, zcode, grokBuild
+    case bar, task, everyday, collaboration, kimiCode, zcode, grokBuild, miniMax
 
     var title: String {
         switch self {
         case .kimiCode: AgentProvider.kimiCode.displayName
         case .zcode: AgentProvider.zcode.displayName
         case .grokBuild: AgentProvider.grokBuild.displayName
+        case .miniMax: AgentProvider.miniMax.displayName
         case .bar: L10n.text("help.tab.bar")
         case .task: L10n.text("help.tab.task")
         case .everyday: L10n.text("help.tab.everyday")
@@ -133,6 +139,7 @@ private struct HelpTabBar: View {
         case .kimiCode: ProviderAppIcon(provider: .kimiCode, size: 15)
         case .zcode: ProviderAppIcon(provider: .zcode, size: 15)
         case .grokBuild: ProviderAppIcon(provider: .grokBuild, size: 15)
+        case .miniMax: ProviderAppIcon(provider: .miniMax, size: 15)
         case .bar: BarMark().frame(width: 15, height: 15).foregroundStyle(accent)
         case .task: TaskMark().frame(width: 15, height: 15).foregroundStyle(accent)
         case .everyday: Image(systemName: "cursorarrow").font(.system(size: 13, weight: .medium)).foregroundStyle(accent)

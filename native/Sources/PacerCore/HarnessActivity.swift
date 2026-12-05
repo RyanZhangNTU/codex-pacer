@@ -148,6 +148,13 @@ package struct LocalHarnessDefinition: Sendable {
         userHome.appendingPathComponent(home, isDirectory: true)
     }
 
+    package func environmentHome(_ environment: [String: String]) -> String? {
+        if descriptor.id == .miniMax {
+            return MiniMaxHarness.environmentHome(environment)
+        }
+        return environment[homeEnvironmentKey]
+    }
+
     package var homeEnvironmentKey: String {
         environmentKey ?? (descriptor.id.rawValue.uppercased().replacingOccurrences(of: "-", with: "_") + "_CONFIG_DIR")
     }
@@ -178,12 +185,15 @@ package struct LocalHarnessIO: Sendable {
     let kimiQuota: (@Sendable (URL) async throws -> Data)?
     let zcodeDatabasePath: String?
     let zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)?
+    let miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)?
 
     package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
                  kimiQuota: (@Sendable (URL) async throws -> Data)? = nil, zcodeDatabasePath: String? = nil,
-                 zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil, now: @escaping @Sendable () -> Date) {
+                 zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil,
+                 miniMaxQuota: (@Sendable (URL) async throws -> MiniMaxQuota.Reading)? = nil, now: @escaping @Sendable () -> Date) {
         self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
         self.kimiQuota = kimiQuota; self.zcodeDatabasePath = zcodeDatabasePath; self.zcodeQuota = zcodeQuota
+        self.miniMaxQuota = miniMaxQuota
     }
 }
 
@@ -264,7 +274,7 @@ package struct LocalHarnessMonitors: Sendable {
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
         let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
-            kimiQuota: io.kimiQuota, zcodeDatabasePath: io.zcodeDatabasePath, zcodeQuota: io.zcodeQuota, now: io.now))
+            kimiQuota: io.kimiQuota, zcodeDatabasePath: io.zcodeDatabasePath, zcodeQuota: io.zcodeQuota, miniMaxQuota: io.miniMaxQuota, now: io.now))
         monitors[id] = monitor
         return monitor
     }
