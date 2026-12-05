@@ -1913,3 +1913,15 @@
 "zcode.help.settings" = "打开 ZCode 设置";
 "zcode.help" = "点选 ZCode 任务即可打开其工作区。";
 "zcode.open_workspace" = "打开工作区";
+
+"module.grok-build.summary" = "查看智能体窗口中的本地任务和子智能体。";
+"welcome.module.grok-build_missing" = "未找到 Grok Build";
+"main.search.grok-build" = "Grok Build Cursor xAI 智能体窗口 任务 子智能体 进度";
+"panel.block.grok-build" = "Grok Build 任务";
+"panel.block_detail.grok-build" = "本地智能体活动";
+"grok-build.progress_ring_help" = "如果 Grok Build 在任务中询问，请允许使用 Pacer 的进度工具。";
+"grok-build.progress.start" = "在 Grok Build 中开始任务，出现提示时允许使用 Pacer 的进度工具。";
+"grok-build.progress.allow" = "请在 Grok Build 中允许使用 Pacer 的进度工具。";
+"grok-build.progress.pending" = "等待首次进度报告";
+"grok-build.help.settings" = "打开 Grok Build 模块设置";
+"grok-build.help" = "在 Grok Build 的智能体窗口开始本地任务。点按 Pacer 中的任务行即可在 Grok Build 中打开项目文件夹。在模块设置中开启进度环即可查看智能体报告的进度。";

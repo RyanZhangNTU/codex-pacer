@@ -1913,3 +1913,15 @@
 "zcode.help.settings" = "Open ZCode settings";
 "zcode.help" = "Select a ZCode task to open its workspace.";
 "zcode.open_workspace" = "Open Workspace";
+
+"module.grok-build.summary" = "Follow local tasks and subagents in the Agents window.";
+"welcome.module.grok-build_missing" = "Grok Build not found";
+"main.search.grok-build" = "Grok Build Cursor xAI Agents window tasks subagents progress";
+"panel.block.grok-build" = "Grok Build tasks";
+"panel.block_detail.grok-build" = "Local agent activity";
+"grok-build.progress_ring_help" = "Allow Pacer’s progress tool if Grok Build asks during a task.";
+"grok-build.progress.start" = "Start a task in Grok Build and allow Pacer’s progress tool if asked.";
+"grok-build.progress.allow" = "Allow Pacer’s progress tool in Grok Build.";
+"grok-build.progress.pending" = "Awaiting first report";
+"grok-build.help.settings" = "Open Grok Build settings";
+"grok-build.help" = "Start a local task in the Grok Build Agents window. Select its row in Pacer to open the project folder in Grok Build. Turn on the progress ring in module settings to see the agent’s estimate.";

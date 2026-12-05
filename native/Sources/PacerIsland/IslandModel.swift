@@ -1002,6 +1002,9 @@ final class IslandModel: ObservableObject {
             if id == .zcode {
                 target.zcodeHooks = .init(enabled: isModuleEnabled(id), command: ZCodeSetup.posixCommand(executable: executable.path, home: target.home))
             }
+            if id == .grokBuild {
+                target.grokHooks = .init(enabled: isModuleEnabled(id), command: GrokBuildSetup.posixCommand(executable: executable.path, home: target.home))
+            }
             let reportAt = localHarnessActivities[id]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
             guard let ticket = localHarnessProgressQueues[id, default: .init()].request(target, force: provider == id) else { continue }
             if !inspectOnly && !keepsState { localHarnessProgressStatuses[id] = enabled ? .init(.settingUp) : nil }
@@ -1012,6 +1015,9 @@ final class IslandModel: ObservableObject {
                     }
                     if ticket.target.zcodeHooks != nil {
                         return await ZCodeSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
+                    }
+                    if ticket.target.grokHooks != nil {
+                        return await GrokBuildSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
                     }
                     let storage: any ClaudeHookStorage
                     if let profile = ticket.target.pluginProfile { storage = MacProgressPluginStorage(profile: profile) }
@@ -3327,6 +3333,10 @@ final class IslandModel: ObservableObject {
         localHarnessRevision &+= 1
         return localHarnesses.detach()
     }
+    func grokBuildWorkspace(for activity: SessionActivity) -> URL? {
+        guard activity.provider == .grokBuild else { return nil }
+        return localHarnessActivities[.grokBuild]?.conversationURLs[activity.id]
+    }
     func localHarnessDestination(for activity: SessionActivity) -> (url: URL, application: URL)? {
         var destination = localHarnessActivities[activity.provider]?.conversationURLs[activity.id]
         if destination == nil, activity.provider == .kimiCode, let thread = activity.threadID {
@@ -3728,6 +3738,12 @@ final class IslandModel: ObservableObject {
             demoRequests += sample.requests
             localHarnessActivities.replace(.zcode, with: sample)
             localHarnessProgressStatuses[.zcode] = .init(.configured, reported: stage == .completed || stage == .responding)
+        }
+        if demoArguments.contains("--demo-grok-build"), isModuleEnabled(.grokBuild) {
+            let sample = DemoScenario.grokBuildTask(stage: stage, at: now)
+            observed += sample.activities
+            localHarnessActivities.replace(.grokBuild, with: sample)
+            localHarnessProgressStatuses[.grokBuild] = .init(.configured, reported: stage == .responding || stage == .completed)
         }
         if demoArguments.contains("--demo-cloud") {
             let cloud = DemoScenario.claudeCloud(stage: stage, at: now)

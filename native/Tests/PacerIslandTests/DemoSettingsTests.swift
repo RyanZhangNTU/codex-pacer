@@ -38,21 +38,23 @@ final class DemoSettingsTests: XCTestCase {
         XCTAssertNil(snapshot.buckets.last?.windows.first?.resetsAt)
     }
 
-    func testKimiAndZCodeDemosKeepTheirOwnQuotaAndApprovalGuides() async throws {
-        let model = makeIslandModel(demo: true, demoArguments: ["--demo-kimi-code", "--demo-zcode"], defaults: try defaults())
+    func testKimiZCodeAndGrokBuildDemosKeepTheirOwnQuotaAndApprovalGuides() async throws {
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo-kimi-code", "--demo-zcode", "--demo-grok-build"], defaults: try defaults())
         model.setDemoStage(.thinking)
-        let providers: [AgentProvider] = [.kimiCode, .zcode]
-        for provider in providers {
+        for provider in [AgentProvider.kimiCode, .zcode, .grokBuild] {
             XCTAssertEqual(model.progressGuideInfo(provider), L10n.text(provider.rawValue + ".progress_ring_help"))
             XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.start"))
         }
         model.setDemoStage(.tool)
-        for provider in providers {
+        for provider in [AgentProvider.kimiCode, .zcode] {
             XCTAssertEqual(model.activities.first { $0.provider == provider }?.phase, .waitingForInput)
             XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.allow"))
         }
+        XCTAssertTrue(model.activities.contains { $0.provider == .grokBuild && $0.parentThreadID == "demo-grok-build" })
+        XCTAssertEqual(model.progressGuide(.grokBuild)?.stage, .newConversation)
         XCTAssertEqual(model.providerQuota(.kimiCode)?.windows.map(\.id), ["kimi-code/limit5h", "kimi-code/monthTotal"])
         XCTAssertEqual(model.providerQuota(.zcode)?.windows.map(\.id), ["zcode/fiveHour", "zcode/weekly", "zcode/monthlyTools"])
+        XCTAssertNil(model.providerQuota(.grokBuild))
         await model.shutdown()
     }
 
@@ -60,7 +62,7 @@ final class DemoSettingsTests: XCTestCase {
         let defaults = try defaults(), clock = now
         let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
         XCTAssertEqual(Set(model.enabledProviders), Set(HarnessRegistry.legacyIDs), "Demo automatic choices use synthetic installations")
-        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode],
+        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode, .grokBuild],
                        "Other modules read as not found in the demo until turned on")
         for stage in DemoTaskStage.allCases {
             model.setDemoStage(stage)

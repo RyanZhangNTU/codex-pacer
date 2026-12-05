@@ -29,6 +29,15 @@ enum PacerMain {
             }
             return
         }
+        if arguments.dropFirst().first == GrokBuildSetup.argument {
+            if arguments.count == 3 {
+                let home = URL(fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL
+                GrokBuildSetup.receive(home: home, files: MacFileSystem(), storage: MacProgressPluginStorage(profile: home)) {
+                    try FileHandle.standardInput.read(upToCount: 32768)
+                }
+            }
+            return
+        }
         if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: arguments, flagEnabled: MacProgressPluginStorage.flagEnabled, read: {
             var buffer = [UInt8](repeating: 0, count: 4096)
             let count = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
@@ -298,7 +307,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")
         if guideDemo { demoArguments.append("--demo-antigravity") }
         model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity")
-                            || demoArguments.contains("--demo-kimi-code") || demoArguments.contains("--demo-zcode"),
+                            || demoArguments.contains("--demo-kimi-code") || demoArguments.contains("--demo-zcode") || demoArguments.contains("--demo-grok-build"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
@@ -462,7 +471,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             return showDemoDestination(title: L10n.text("demo.chat_title")) { DemoConversationView(activity: activity, onReturn: $0) }
         }
         if activity.provider.opensApplicationForTasks {
-            guard await MacLocalHarnessApplication.openApplication(provider: activity.provider) else { return .failed(L10n.text("activity.open_failed")) }
+            guard await MacLocalHarnessApplication.openApplication(provider: activity.provider, workspace: model.grokBuildWorkspace(for: activity)) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()
             return .openedApplication
         }

@@ -105,7 +105,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             return
         }
         func text(_ key: String, _ arguments: CVarArg...) -> String { L10n.text("progress_guide." + key, arguments: arguments, language: language) }
-        let taskPermissionProvider = provider.flatMap { $0 == .kimiCode || $0 == .zcode ? $0 : nil }
+        let taskPermissionProvider = provider.flatMap { $0 == .kimiCode || $0 == .zcode || $0 == .grokBuild ? $0 : nil }
         func taskPermissionText(_ key: String) -> String? {
             taskPermissionProvider.map { L10n.text($0.rawValue + "." + key, language: language) }
         }

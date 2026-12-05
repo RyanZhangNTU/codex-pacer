@@ -14,6 +14,7 @@ public struct AgentProvider: RawRepresentable, Hashable, CaseIterable, Codable, 
     public static let deepseek = Self(registeredID: "deepseek")
     public static let kimiCode = Self(registeredID: "kimi-code")
     public static let zcode = Self(registeredID: "zcode")
+    public static let grokBuild = Self(registeredID: "grok-build")
     public static let antigravity = Self(registeredID: "antigravity")
     public static let workbuddy = Self(registeredID: "workbuddy")
     public static let workbuddyAI = Self(registeredID: "workbuddy-ai")

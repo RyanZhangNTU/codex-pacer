@@ -8,6 +8,8 @@ public protocol PlatformFileSystem: Sendable {
     /// Read a complete regular file up to the byte limit. A handle-based implementation
     /// should open without following links or blocking on a FIFO, then check the open file.
     func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data
+    /// Read only the complete suffix beginning at an observed boundary.
+    func readRegularFile(_ url: URL, from offset: UInt64, maximumBytes: Int) throws -> Data
     func replace(_ url: URL, with data: Data) -> Bool
     /// Lists non-hidden entries; callers own validation, sorting and limits.
     func entries(in directory: URL) throws -> [URL]
@@ -19,13 +21,18 @@ extension PlatformFileSystem {
 
     /// Fallback for hosts without a handle-based reader. Reject changes across the read.
     public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
-        guard let before = metadata(url), before.isRegularFile else { throw CocoaError(.fileReadUnknown) }
-        guard maximumBytes >= 0, before.size <= UInt64(maximumBytes), before.size < UInt64(Int.max) else {
+        try readRegularFile(url, from: 0, maximumBytes: maximumBytes)
+    }
+
+    public func readRegularFile(_ url: URL, from offset: UInt64, maximumBytes: Int) throws -> Data {
+        guard let before = metadata(url), before.isRegularFile, before.size >= offset else { throw CocoaError(.fileReadUnknown) }
+        let count = before.size - offset
+        guard maximumBytes >= 0, count <= UInt64(maximumBytes), count < UInt64(Int.max) else {
             throw CocoaError(.fileReadTooLarge)
         }
-        let data = try read(url, offset: 0, maximumBytes: Int(before.size) + 1)
+        let data = try read(url, offset: offset, maximumBytes: Int(count) + 1)
         // Stricter than the stamp comparison: any status change across the read rejects it.
-        guard data.count == Int(before.size), let after = metadata(url), after == before,
+        guard data.count == Int(count), let after = metadata(url), after == before,
               after.changeTicks == before.changeTicks else { throw CocoaError(.fileReadUnknown) }
         return data
     }

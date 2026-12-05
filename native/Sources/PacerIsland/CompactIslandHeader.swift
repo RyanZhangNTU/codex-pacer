@@ -184,7 +184,7 @@ struct CompactIslandComponent: View {
                           snapshot: CompactBarSnapshot? = nil) -> Bool {
         if component == .tps {
             return CompactBarPresentation.rateIsVisible(context: snapshot?.context ?? model.compactTaskContext, attached: model.isAttached,
-                strip: model.sideDock != nil, showsStatus: showsStatus, language: L10n.language)
+                strip: model.sideDock != nil, showsStatus: showsStatus, language: L10n.language, providers: model.enabledProviders)
         }
         return (snapshot?.output.component(component) ?? model.compactComponent(component, showsStatus: showsStatus)).visible
     }
