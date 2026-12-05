@@ -342,7 +342,10 @@ internal static class CollapsedLayoutChecks
                 Check(glyph.Width > glyph.Height && strip.Height > strip.Width, "Side-by-side rings stack on the strip");
                 Check(Name(vertical) != Name(read) && AutomationProperties.GetName(rowHost) == Name(read) && AutomationProperties.GetName(stripHost) == Name(vertical),
                     "The bar speaks left and right, and the strip speaks top and bottom");
-                Check(Equals(rowHost.ToolTip, ui.Text("layout.gauge_help")) && Equals(stripHost.ToolTip, rowHost.ToolTip), "Both gauges explain arc length on hover");
+                // Like the Mac's accessibility hint: the collapsed bar shows no hover tooltip.
+                string arc = ui.Text("layout.gauge_help");
+                Check(rowHost.ToolTip == null && stripHost.ToolTip == null && AutomationProperties.GetHelpText(rowHost).Contains(arc, StringComparison.Ordinal)
+                    && AutomationProperties.GetHelpText(stripHost).Contains(arc, StringComparison.Ordinal), "Both gauges explain arc length to assistive technology");
             }
             if (layout == "single") CheckRingTrack(read);
             if (layout == "concentric") CheckRingLink(read, first, second);

@@ -145,7 +145,6 @@ public partial class IslandWindow
                 if (!slots.TryGetValue(item.Id, out var slot)) continue;
                 AutomationProperties.SetName(slot, item.Id == "activity" && runs != null ? item.Accessibility + " · " + runs : item.Accessibility);
                 AutomationProperties.SetHelpText(slot, item.Help);
-                if (item.Id == "quotaGauge") slot.ToolTip = data.GaugeClock ? null : ui.Text("layout.gauge_help");
             }
             CompactComponent Item(string id) => data.Components.Single(value => value.Id == id);
             var metrics = data.Sizes;
