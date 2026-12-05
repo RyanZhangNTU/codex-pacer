@@ -28,6 +28,47 @@ internal static class ModuleLibraryChecks
         new("workbuddy-ai", "automatic", false, false, "WorkBuddy AI", Website: "https://example.test/international", Prominent: false)
     ];
 
+    internal static async Task RunKimi(string language, bool dark)
+    {
+        static Task Until(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        const string provider = "kimi-code", prefix = "settings.kimi-code.";
+        var ui = UiText.For(language == "zh-Hans");
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), demoKimi: true, referenceFixture: true);
+        EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == provider);
+        await Until(() => Module()?.ProgressGuide?.Stage == "newConversation", "Kimi Code demo did not start");
+        Check(Module() is { Mode: "automatic", Enabled: true, Installed: true, Brand.Dark: "#EDC85C", Brand.Light: "#896900" }
+            && ProviderIcon.Source(provider) != null && ProviderIcon.Source(provider, outline: true) != null, "Kimi Code demo branding and mode");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement =>
+            Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Until(() => Visible<Button>(Prefix + provider) != null, "Kimi Code tile is missing");
+            await Invoke(Visible<Button>(Prefix + provider)!);
+            await Until(() => Visible<TextBlock>(prefix + "progress_line")?.Text == ui.Text("kimi-code.progress.start"),
+                "The Kimi Code page should explain permission in the first task");
+            Check(Visible<CheckBox>(prefix + "enabled")?.IsChecked == true && Visible<CheckBox>(prefix + "progress")?.IsChecked == true &&
+                Visible<FrameworkElement>(prefix + "locations") != null && Visible<Button>(prefix + "refresh") != null,
+                "The Kimi Code page needs its module, progress, data folder and quota controls");
+            Check(engine.LatestSnapshot!.QuotaDashboard?.KimiWindows?.Buckets.Single().Windows.Count == 2 &&
+                engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets[0].Windows.Count == 2,
+                "The demo shows five-hour and monthly quota");
+            await engine.SendAsync("demoStage", new { demoStage = 1 });
+            await Until(() => Visible<TextBlock>(prefix + "progress_line")?.Text == ui.Text("kimi-code.progress.allow") &&
+                engine.LatestSnapshot?.Requests.Any(r => r.Provider == provider) == true, "The waiting task should show the permission step");
+            await engine.SendAsync("demoStage", new { demoStage = 2 });
+            await Until(() => Module()?.ProgressGuide?.Stage == "ready", "The first progress call should finish setup");
+            Check(!initial.ProviderModes.ContainsKey(provider), "The demo must leave the saved module choice automatic");
+        }
+        finally { window.Close(); }
+    }
+
     internal static async Task Run(string language, bool dark, string output)
     {
         var ui = UiText.For(language == "zh-Hans");

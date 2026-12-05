@@ -377,6 +377,10 @@ struct EngineQuota: Codable, Equatable {
 }
 
 struct EngineGroupedQuota: Codable, Equatable {
+    struct Detail: Codable, Equatable {
+        let label: String, value: String
+    }
+    let details: [Detail]?
     struct Bucket: Codable, Equatable {
         let id: String
         let name: String?
@@ -391,6 +395,19 @@ struct EngineGroupedQuota: Codable, Equatable {
         self.provider = provider.rawValue
         capturedAt = value.capturedAt.timeIntervalSince1970
         accountScope = value.accountScope
+        if provider == .kimiCode {
+            var rows: [Detail] = []
+            if let wallet = value.buckets.first?.extraUsage {
+                rows.append(.init(label: L10n.text("kimi-code.quota.extra"), value: wallet.amount(wallet.balanceCents)))
+                let spent = [wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]
+                rows.append(.init(label: L10n.text("kimi-code.quota.monthlySpend"), value: spent.compactMap { $0 }.joined(separator: " / ")))
+            }
+            for window in value.windows {
+                let remaining = window.remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) } ?? "—"
+                rows.append(.init(label: window.label, value: window.remainingSeconds(at: now) == 0 ? L10n.text("quota.expired") : remaining))
+            }
+            details = rows
+        } else { details = nil }
         buckets = value.buckets.map { bucket in
             Bucket(id: bucket.id, name: bucket.name, windows: EngineQuota(value.showing(bucket), provider: provider, at: now).windows)
         }

@@ -98,6 +98,19 @@ internal static class ConversationApplicationChecks
             appOnly with { Pid = 12 }, appOnly with { Started = 34 }, appOnly with { Terminal = "fixture" } })
             Check(!await antigravity.OpenAsync(mixed), "Antigravity accepted navigation arguments");
         Check(opens == 1, "Only the argument-free application plan reaches the launcher");
+        WindowsConversationApplication.Register([new("kimi-code", "automatic", true, true,
+            Launch: new("kimi-code", "NOVASCENT PRIVATE LIMITED", ["Programs/Kimi Code/Kimi Code.exe"], null))]);
+        int signedLaunches = 0, appLaunches = 0;
+        var kimi = new WindowsConversationApplication(_ => false,
+            signedHandler: (provider, uri) => ++signedLaunches == 1 && provider == "kimi-code" && uri.AbsolutePath == "/parent_1",
+            openApplication: provider => Task.FromResult(++appLaunches == 1 && provider == "kimi-code"));
+        var kimiPlan = appOnly with { Provider = "kimi-code" };
+        Check(await kimi.OpenAsync(kimiPlan) && await kimi.OpenAsync(kimiPlan with { Url = "kimi-code://sessions/parent_1" }),
+            "Kimi Code opens its signed app with or without a session");
+        foreach (string invalid in new[] { "kimi-code://chat/parent_1", "kimi-code://sessions/parent_1.child", "kimi-code://sessions/a?b",
+            "kimi-code://sessions/%2f", "kimi-code://sessions/a/../parent_1", "https://sessions/parent_1" })
+            Check(!await kimi.OpenAsync(kimiPlan with { Url = invalid }), "Only a canonical Kimi session URL reaches the signed handler");
+        Check(signedLaunches == 1 && appLaunches == 1, "Invalid destinations never launch the app");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

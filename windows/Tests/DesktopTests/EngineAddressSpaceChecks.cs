@@ -35,6 +35,7 @@ internal static class EngineAddressSpaceChecks
             WithoutHighEntropy(executable, unrandomized);
             Environment.SetEnvironmentVariable("PATH", folder + ";" + path);
             await Diagnosed(unrandomized);
+            await StandaloneHelpers(unrandomized, root);
             await DetectedEngine(executable, unrandomized);
         }
         finally
@@ -80,6 +81,51 @@ internal static class EngineAddressSpaceChecks
         await stopped.Task.WaitAsync(TimeSpan.FromSeconds(20));
         string text = File.ReadAllText(Directory.GetFiles(directory).Single(file => new FileInfo(file).Length != 0));
         Check(text.Contains("process: " + id + "\n") && text.Contains("  exit: 0xFFFFFFFF"), "The host reads a guarded engine's exit as it does any other");
+    }
+
+    private static async Task StandaloneHelpers(string executable, string root)
+    {
+        string home = Path.Combine(root, "Pacer's " + new string('界', 48));
+        string receipts = Path.Combine(home, "pacer-kimi");
+        Directory.CreateDirectory(receipts);
+        File.WriteAllText(Path.Combine(receipts, "command"), "[]");
+        async Task<string> Run(string input, params string[] arguments)
+        {
+            var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (string argument in arguments) start.ArgumentList.Add(argument);
+            using var child = Process.Start(start)!;
+            await child.StandardInput.WriteLineAsync(input); child.StandardInput.Close();
+            var output = child.StandardOutput.ReadToEndAsync(); var errors = child.StandardError.ReadToEndAsync();
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            Check(child.ExitCode == 0 && (await errors).Length == 0, "Standalone helpers must finish quietly on a low heap");
+            return await output;
+        }
+        string hook = """{"hook_event_name":"PermissionRequest","agent_id":"main","session_id":"sample","turn_id":0,"tool_call_id":"one"}""";
+        Check((await Run(hook, "--kimi-permission-hook", home)).Length == 0 && Directory.GetFiles(receipts, "*.json").Length == 1,
+            "The guarded hook consumes stdin in its Unicode home");
+        string flag = Path.Combine(home, "pacer-progress", "enabled");
+        Directory.CreateDirectory(Path.GetDirectoryName(flag)!); File.WriteAllText(flag, "on\n");
+        string request = """{"jsonrpc":"2.0","method":"tools/list","id":1}""";
+        Check((await Run(request, "--task-progress-mcp", "--pacer-progress-flag", flag)).Contains("report_progress"),
+            "The guarded reporter preserves MCP stdout");
+
+        var wrapperStart = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true };
+        wrapperStart.ArgumentList.Add("--task-progress-mcp");
+        using var wrapper = Process.Start(wrapperStart)!;
+        try
+        {
+            await wrapper.StandardInput.WriteLineAsync(request);
+            await wrapper.StandardInput.FlushAsync();
+            Check((await wrapper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)))?.Contains("report_progress") == true,
+                "The guarded child must be serving MCP before its parent is terminated");
+            wrapper.Kill(entireProcessTree: false);
+            // Stdin stays open. EOF on stdout proves that the inner engine also released its pipe.
+            Check(await wrapper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20)) == null,
+                "Terminating the wrapper must stop its guarded child");
+        }
+        finally { wrapper.StandardInput.Close(); if (!wrapper.HasExited) wrapper.Kill(entireProcessTree: true); }
     }
 
     private static void WithoutHighEntropy(string source, string destination)

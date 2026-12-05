@@ -11,7 +11,7 @@ using Microsoft.Win32;
 namespace CodexPacer.Windows;
 
 [Flags]
-internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16 }
+internal enum UninstallFailure { None = 0, ClaudeConfiguration = 1, Registrations = 2, CodexConfiguration = 4, DeepSeekConfiguration = 8, LocalHarnessConfiguration = 16, KimiConfiguration = 32 }
 internal enum InstallShortcut { StartMenu, Desktop }
 
 internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity identity,
@@ -249,7 +249,7 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
         var failures = UninstallFailure.None;
         string hooks = Path.Combine(identity.Root, "Engine", "PacerInstallerHooks.exe");
         IReadOnlyList<string>? homes = null;
-        string[]? codexCleanup = null, deepseekCleanup = null, harnessCleanup = null;
+        string[]? codexCleanup = null, deepseekCleanup = null;
         string runtime = Path.Combine(identity.DataRoot, "ClaudeRuntime");
         static string[] HookArguments(string operation, string runtime, IReadOnlyList<string> homes) =>
             new[] { operation, runtime }.Concat(homes).ToArray();
@@ -271,13 +271,30 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
             if (deepseekCleanup != null) await RunAsync(hooks, deepseekCleanup, TimeSpan.FromSeconds(10), cancellation);
         }
         catch { failures |= UninstallFailure.DeepSeekConfiguration; }
-        try
+        string[] harnessCleanup = ["--check-uninstall-local-harness-progress", Path.Combine(identity.Root, "Engine", "PacerEngine.exe"),
+            Path.Combine(identity.DataRoot, "CodexProgressRuntime"), identity.QaScope == null ? "" : identity.DataRoot];
+        if (identity.QaScope == null)
         {
-            harnessCleanup = ["--check-uninstall-local-harness-progress", Path.Combine(identity.Root, "Engine", "PacerEngine.exe"),
-                Path.Combine(identity.DataRoot, "CodexProgressRuntime"), identity.QaScope == null ? "" : identity.DataRoot];
-            await RunAsync(hooks, harnessCleanup, TimeSpan.FromSeconds(10), cancellation);
+            try
+            {
+                var (preferences, unavailable) = new PreferencesStore(Path.Combine(identity.DataRoot, "preferences-v1.json"), recoverDamagedFiles: false).Load();
+                if (unavailable) throw new InvalidDataException("Repair the unreadable preferences before uninstalling.");
+                if (preferences.HarnessHomes.TryGetValue("kimi-code", out string? home) && !string.IsNullOrWhiteSpace(home))
+                    harnessCleanup = [.. harnessCleanup, WindowsInstallationIdentity.SafeRoot(home)];
+            }
+            catch { failures |= UninstallFailure.KimiConfiguration; }
         }
-        catch { failures |= UninstallFailure.LocalHarnessConfiguration; }
+        async Task<UninstallFailure> RunHarnessCleanup()
+        {
+            const UninstallFailure both = UninstallFailure.LocalHarnessConfiguration | UninstallFailure.KimiConfiguration;
+            try
+            {
+                int flags = await RunForExitCodeAsync(hooks, harnessCleanup, TimeSpan.FromSeconds(10), cancellation);
+                return (flags & ~(int)both) == 0 ? (UninstallFailure)flags : both;
+            }
+            catch { return both; }
+        }
+        failures |= await RunHarnessCleanup();
         if (failures != UninstallFailure.None && !continueAfterFailure) return failures;
         try { await WindowsMaintenanceSignal.StopAsync(identity.Executable, cancellation); }
         catch { return failures | UninstallFailure.Registrations; }
@@ -298,12 +315,8 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
             try { await RunAsync(hooks, deepseekCleanup, TimeSpan.FromSeconds(10), cancellation); }
             catch { failures |= UninstallFailure.DeepSeekConfiguration; }
         }
-        if (harnessCleanup != null)
-        {
-            harnessCleanup[0] = "--uninstall-local-harness-progress";
-            try { await RunAsync(hooks, harnessCleanup, TimeSpan.FromSeconds(10), cancellation); }
-            catch { failures |= UninstallFailure.LocalHarnessConfiguration; }
-        }
+        harnessCleanup[0] = "--uninstall-local-harness-progress";
+        failures |= await RunHarnessCleanup();
         if (failures != UninstallFailure.None && !continueAfterFailure) return failures;
         try { await RunAsync(identity.Executable, ["--uninstall-notifications"], TimeSpan.FromSeconds(10), cancellation); }
         catch { failures |= UninstallFailure.Registrations; }
@@ -408,6 +421,11 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
     }
     internal static async Task RunAsync(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellation)
     {
+        if (await RunForExitCodeAsync(executable, arguments, timeout, cancellation) != 0)
+            throw new IOException("The maintenance helper reported failure.");
+    }
+    private static async Task<int> RunForExitCodeAsync(string executable, IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellation)
+    {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         lifetime.CancelAfter(timeout);
         var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(executable)!,
@@ -425,7 +443,7 @@ internal sealed class WindowsInstallationOperations(WindowsInstallationIdentity 
         try
         {
             await Task.WhenAll(process.WaitForExitAsync(lifetime.Token), Drain(process.StandardOutput), Drain(process.StandardError));
-            if (process.ExitCode != 0) throw new IOException("The maintenance helper reported failure.");
+            return process.ExitCode;
         }
         catch
         {

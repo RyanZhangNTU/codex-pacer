@@ -179,7 +179,7 @@ internal sealed record HarnessUsage(int? ContextUsed, int? ContextCapacity, doub
 internal sealed record CodexSourceCandidate(string Path, string Source, string Label);
 internal sealed record CodexSourceReport(string Executable, string? SelectedExecutable, string? ExecutableIssue,
     IReadOnlyList<CodexSourceCandidate> Candidates, string Home, string EffectiveHome, string? HomeIssue, string HistoryTitle);
-internal sealed record EngineQuotaDashboard(int SchemaVersion, DashboardLayout Split, DashboardLayout Classic, IReadOnlyList<DashboardProvider> Providers, LegacyQuotaDashboard? LegacyCodex = null);
+internal sealed record EngineQuotaDashboard(int SchemaVersion, DashboardLayout Split, DashboardLayout Classic, IReadOnlyList<DashboardProvider> Providers, LegacyQuotaDashboard? LegacyCodex = null, LegacyQuotaDashboard? KimiWindows = null);
 internal sealed record LegacyQuotaDashboard(bool Fresh, string FreshnessText, string Help, IReadOnlyList<LegacyQuotaBucket> Buckets);
 internal sealed record LegacyQuotaBucket(string Id, string? Title, IReadOnlyList<LegacyQuotaWindow> Windows);
 internal sealed record LegacyQuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,
@@ -210,7 +210,8 @@ internal sealed record DashboardReading(string Provider, string Period, string A
     string? OtherPeriodText, string SplitHelp, string ClassicHelp, string AccessibilityLabel, string ClassicAccessibilityLabel,
     string PaceText = "—", string? ResetAtText = null, bool ProjectionEarly = false);
 internal sealed record EngineQuotaBucket(string Id, string? Name, IReadOnlyList<QuotaWindow> Windows);
-internal sealed record EngineGroupedQuota(string Provider, double CapturedAt, string? AccountScope, IReadOnlyList<EngineQuotaBucket> Buckets);
+internal sealed record QuotaDetail(string Label, string Value);
+internal sealed record EngineGroupedQuota(string Provider, double CapturedAt, string? AccountScope, IReadOnlyList<EngineQuotaBucket> Buckets, IReadOnlyList<QuotaDetail>? Details = null);
 internal sealed record EngineQuota(string Provider, double CapturedAt, bool Stale, IReadOnlyList<QuotaWindow> Windows);
 internal sealed record QuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,
     double? PacePercent, int? DurationMinutes, double? ResetsAt, string? Countdown = null,

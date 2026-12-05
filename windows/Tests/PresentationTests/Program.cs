@@ -27,6 +27,7 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        Environment.SetEnvironmentVariable("KIMI_CODE_HOME", Path.Combine(Path.GetTempPath(), "pacer-kimi-" + Guid.NewGuid().ToString("N")));
         bool fullscreen = args is ["--fullscreen-fixture"] or ["--fullscreen-fixture", "--windowed"];
         bool scene = args is ["scene", _];
         int fixture = Array.IndexOf(args, "--language");
@@ -102,6 +103,7 @@ internal static class Program
                         foreach (bool dark in new[] { false, true })
                         {
                             scenario = language + "/dark=" + dark;
+                            await Attempt(nameof(ModuleLibraryChecks.RunKimi), () => ModuleLibraryChecks.RunKimi(language, dark));
                             await Attempt(nameof(ModuleLibraryChecks), () => ModuleLibraryChecks.Run(language, dark, output));
                         }
                     scenario = "common";
