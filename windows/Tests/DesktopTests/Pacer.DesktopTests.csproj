@@ -26,6 +26,7 @@
     <Compile Include="../../Desktop/ConnectionActions.cs" Link="ConnectionActions.cs"/>
     <Compile Include="../../Desktop/DeepSeekWebReply.cs" Link="DeepSeekWebReply.cs"/>
     <Compile Include="../../Desktop/DesktopPreferences.cs" Link="DesktopPreferences.cs"/>
+    <Compile Include="../../Desktop/TaskAlertSounds.cs" Link="TaskAlertSounds.cs"/>
     <Compile Include="../../Desktop/PreferencesCodec.cs" Link="PreferencesCodec.cs"/>
     <Compile Include="../../Desktop/CompactChoices.cs" Link="CompactChoices.cs"/>
     <Compile Include="../../Desktop/PanelChoices.cs" Link="PanelChoices.cs"/>

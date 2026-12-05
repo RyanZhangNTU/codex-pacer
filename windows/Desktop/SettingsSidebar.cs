@@ -231,6 +231,7 @@ internal sealed partial class SettingsWindow
                 "main.panel.expand.hover", "main.panel.expand.click", "show_expand.hide", "main.panel.expand",
                 "show_expand.popups", "reminders.retention"],
             "notifications" => ["main.search.notifications", "settings.system_notifications", "main.notify.reply", "main.notify.end",
+                "main.notify.alert_sound", "main.notify.sound",
                 "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike",
                 "main.notify.budget", "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits",
                 "warning.fiveHour", "warning.quotaDelay", "warning.ssh"],

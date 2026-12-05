@@ -83,25 +83,31 @@ final class EngineDurableTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-dot-engine-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let date = Date(), feed = DurableTestFeed(), snapshots = DurableEngineSnapshots()
+        let date = Date(), feed = DurableTestFeed(), snapshots = AlertFrames()
         let runtime = EngineRuntime(demo: false, now: { date.addingTimeInterval(5) }, dismissalStore: nil,
-            desktopServices: feed.services, output: { snapshots.append($0) })
+            desktopServices: feed.services, output: { _ = snapshots.append($0) })
         _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"],
             "codexHome": EngineCodexSourceReport.path(root), "monitorDurable": true, "codexProgressRing": true]))
         try await started(feed, 1)
         await feed.history(scope, [turn(.inProgress, at: date, percent: 25)])
-        XCTAssertTrue(snapshots.all().last?.tasks.isEmpty == true, "Nothing shows before the catalog lists the thread")
+        XCTAssertTrue(snapshots.last?.tasks.isEmpty == true, "Nothing shows before the catalog lists the thread")
         await feed.publish(DurableActivityCatalog(scope: scope, threadIDs: [thread]))
         await feed.history(scope, [turn(.inProgress, at: date, percent: 25)])
-        let running = try XCTUnwrap(snapshots.all().last?.presentation.rows.first)
+        let running = try XCTUnwrap(snapshots.last?.presentation.rows.first)
         XCTAssertEqual(running.sourceLabel, "Dot"); XCTAssertEqual(running.progressFraction, 0.25)
 
-        await feed.history(scope, [turn(.completed, at: date, completed: 2, percent: 100, report: "r2")])
-        let ending = try XCTUnwrap(snapshots.all().last?.presentation.rows.first)
+        _ = await runtime.receive(try command("configure", ["taskAlertSound": true]))
+        XCTAssertEqual(snapshots.soundCount, 0)
+        let completion = turn(.completed, at: date, completed: 2, percent: 100, report: "r2")
+        await feed.history(scope, [completion])
+        let ending = try XCTUnwrap(snapshots.last?.presentation.rows.first)
         XCTAssertEqual(ending.sourceLabel, "Dot"); XCTAssertEqual(ending.phase, "completed"); XCTAssertTrue(ending.unread)
+        XCTAssertEqual(snapshots.soundCount, 1)
+        await feed.history(scope, [completion])
+        XCTAssertEqual(snapshots.soundCount, 1, "Polling the same ending cannot replay it")
         await feed.publish(nil)
         await feed.history(scope, [turn(.inProgress, at: date, percent: 30)])
-        XCTAssertTrue(snapshots.all().last?.tasks.isEmpty == true, "Revoking the account must remove the ending and reject a late report")
+        XCTAssertTrue(snapshots.last?.tasks.isEmpty == true, "Revoking the account must remove the ending and reject a late report")
         await runtime.stop()
     }
 }

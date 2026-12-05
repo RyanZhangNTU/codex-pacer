@@ -45,6 +45,7 @@ struct EngineCommand: Decodable {
         var monitorSSH: Bool?
         var sshHostsOff: SSHHostMonitoring?
         var deepseekSettings: EngineDeepSeekSettings?
+        var taskAlertSound: Bool?
         var reminderSettings: EngineReminderSettings?
         var expandedPanel: EngineExpandedPanelSettings?
         var claudeProgressRing: Bool?

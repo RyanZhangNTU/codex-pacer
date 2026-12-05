@@ -1051,6 +1051,9 @@
 "main.history.deepseek_empty" = "Shows after two days with spend.";
 "main.quota" = "Quota";
 "main.quota.trend" = "See Trend";
+"main.notify.alert_sound" = "Alert sound";
+"main.notify.alert_sound_info" = "Plays when a task finishes or needs you.";
+"main.notify.sound" = "Sound";
 "main.notify.reply" = "Needs your reply or approval";
 "main.notify.end" = "Task ends or stops";
 "main.notify.group.tasks" = "Tasks";

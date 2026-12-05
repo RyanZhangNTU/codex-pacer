@@ -38,6 +38,7 @@ public partial class App : Application
     private bool demo;
     private string? demoAlert;
     private bool demoAlertHold;
+    private bool demoAlertSound;
     private bool demoSubagents, demoAntigravity, demoAntigravityGuide;
     private readonly HashSet<string> shownProgressApprovals = new(StringComparer.Ordinal);
     private readonly HashSet<string> shownMissedConversations = new(StringComparer.Ordinal);
@@ -96,6 +97,7 @@ public partial class App : Application
         if (demo && alertIndex >= 0 && alertIndex + 1 < e.Args.Length &&
             e.Args[alertIndex + 1] is "completed" or "interrupted" or "approval" or "many") demoAlert = e.Args[alertIndex + 1];
         demoAlertHold = demoAlert != null && e.Args.Contains("--demo-alert-hold");
+        demoAlertSound = demo && e.Args.Contains("--demo-alert-sound");
         int themeIndex = Array.IndexOf(e.Args, "--theme");
         if (themeIndex >= 0)
         {
@@ -405,7 +407,7 @@ public partial class App : Application
                 engine.Snapshot += StartKernelWatchdog;
             }
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
-                claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert,
+                claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
                 demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture);
             ShellProjection.Ready();
             engineReady.TrySetResult();
@@ -550,6 +552,7 @@ public partial class App : Application
             if (demoSubagents) start.ArgumentList.Add("--demo-subagents");
             if (demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
             if (demoAlertHold) start.ArgumentList.Add("--demo-alert-hold");
+            if (demoAlertSound) start.ArgumentList.Add("--demo-alert-sound");
             if (demoAntigravity) start.ArgumentList.Add("--demo-antigravity");
             if (demoAntigravityGuide) start.ArgumentList.Add("--demo-antigravity-guide");
         }

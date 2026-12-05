@@ -222,7 +222,7 @@ struct DeepSeekActivityState: Sendable {
                 charge(cost, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
             }
             value.applyRuntime(event("item/started", ["itemId": call, "itemType": "commandExecution"]))
-            if kind == .question { ask(.input, session: session, item: call, at: record.at, value: &value, event: event) }
+            if kind == .question { ask(.input, session: session, item: call, at: record.at, isBackfill: attaching, value: &value, event: event) }
         case let .progressCall(turn, step, call, percent):
             lifecycle = false
             guard turn == state.turn, let seq = record.seq, seq > (state.startSeq ?? -1), state.reports.count < 128,
@@ -237,7 +237,7 @@ struct DeepSeekActivityState: Sendable {
             if opening {
                 guard state.nestedQuestions.count < 64, state.nestedQuestions[call] == nil else { break }
                 state.nestedQuestions[call] = root
-                ask(.input, session: session, item: call, at: record.at, value: &value, event: event)
+                ask(.input, session: session, item: call, at: record.at, isBackfill: attaching, value: &value, event: event)
             } else if state.nestedQuestions[call] == root {
                 state.nestedQuestions.removeValue(forKey: call)
                 requests.removeValue(forKey: key + ":" + call)
@@ -277,7 +277,7 @@ struct DeepSeekActivityState: Sendable {
         case let .approvalAsked(id, _):
             guard state.turn != nil, state.approvals.count < 64 else { break }
             state.approvals.insert(id)
-            ask(.approval, session: session, item: "approval-" + id, at: record.at, value: &value, event: event)
+            ask(.approval, session: session, item: "approval-" + id, at: record.at, isBackfill: attaching, value: &value, event: event)
         case .approvalDecided(let id):
             guard state.approvals.remove(id) != nil else { break }
             requests.removeValue(forKey: key + ":approval-" + id)
@@ -320,11 +320,12 @@ struct DeepSeekActivityState: Sendable {
         value.reportProgress(percent, at: max(record.at, value.currentProgress?.reportedAt ?? record.at), turnID: turn)
     }
 
-    private mutating func ask(_ kind: PendingAttentionRequest.Kind, session: String, item: String, at date: Date,
+    private mutating func ask(_ kind: PendingAttentionRequest.Kind, session: String, item: String, at date: Date, isBackfill: Bool,
                               value: inout SessionActivity, event: (String, [String: Any]) -> [String: Any]) {
         let id = AgentProvider.deepseek.activityID(sessionID: session) + ":" + item
         if requests[id]?.kind != kind {
-            requests[id] = PendingAttentionRequest(id: id, threadID: session, sourceHostID: nil, sourceName: nil, kind: kind, detectedAt: date, provider: .deepseek)
+            requests[id] = PendingAttentionRequest(id: id, threadID: session, sourceHostID: nil, sourceName: nil, kind: kind,
+                detectedAt: date, provider: .deepseek, isBackfill: isBackfill)
         }
         if requests.count > 128, let oldest = requests.min(by: { $0.value.detectedAt < $1.value.detectedAt })?.key { requests.removeValue(forKey: oldest) }
         value.applyRuntime(event("thread/status/changed", ["status": "active", "flags": [kind == .approval ? "waitingOnApproval" : "waitingOnUserInput"]]))

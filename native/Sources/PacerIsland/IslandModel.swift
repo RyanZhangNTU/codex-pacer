@@ -1420,6 +1420,19 @@ final class IslandModel: ObservableObject {
             if !islandAlertPopups { dismissAlert() }
         }
     }
+    @Published var taskAlertSound: Bool {
+        didSet { defaults.set(taskAlertSound, forKey: TaskAlertSoundPreferences.enabledKey) }
+    }
+    @Published private(set) var taskAlertSoundName: String
+    var taskAlertSoundPolicy = TaskAlertSoundPolicy()
+    let playTaskAlertSound: (String) -> Void
+    var allowsTaskAlertSound: Bool { !demo || demoArguments?.contains("--demo-alert-sound") == true }
+
+    func selectTaskAlertSound(_ name: String) {
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(name)
+        defaults.set(taskAlertSoundName, forKey: TaskAlertSoundPreferences.nameKey)
+        if taskAlertSound && allowsTaskAlertSound { playTaskAlertSound(taskAlertSoundName) }
+    }
     @Published var alert: IslandAlert?
     @Published var alertTaskID: String?
     var alertHasLanded = false
@@ -2258,7 +2271,8 @@ final class IslandModel: ObservableObject {
          claudeRemoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup(),
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
          durableMonitor: MacDurableMonitor = MacDurableMonitor(),
-         codexHooks: CodexHookHostDependencies? = nil) {
+         codexHooks: CodexHookHostDependencies? = nil,
+         playTaskAlertSound: @escaping (String) -> Void = MacTaskAlertSound.play) {
         self.defaults = defaults
         self.codexHookDependencies = codexHooks
         self.antigravityAppSettings = antigravityAppSettings
@@ -2266,6 +2280,9 @@ final class IslandModel: ObservableObject {
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
         islandHideMode = .load(from: defaults)
         islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
+        taskAlertSound = TaskAlertSoundPreferences.enabled(in: defaults)
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(defaults.string(forKey: TaskAlertSoundPreferences.nameKey))
+        self.playTaskAlertSound = playTaskAlertSound
         self.durableMonitor = durableMonitor
         self.compactLayout = .load(from: defaults)
         self.savedPanelLayout = .load(from: defaults)
@@ -3124,14 +3141,14 @@ final class IslandModel: ObservableObject {
     static func sameVisibleStreamState(_ lhs: [String: RuntimeStreamStatus], _ rhs: [String: RuntimeStreamStatus]) -> Bool {
         lhs.count == rhs.count && lhs.allSatisfy { key, value in rhs[key].map(value.sameState(as:)) == true }
     }
-    func applyActivityUpdate(_ update: ActivityApplicationUpdate, popups: Bool = true) {
+    func applyActivityUpdate(_ update: ActivityApplicationUpdate, alertOnArrival: Bool = true) {
         // A waiting phase and an explicit request can replace each other in
         // one snapshot. Lay out once both parts of its attention state agree.
         if attentionRequests != update.requests { attentionRequests = update.requests }
         if activities != update.activities { activities = update.activities }
         else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
-        if popups { presentTaskAlerts(update.notices) }
+        if alertOnArrival { presentTaskAlerts(update.notices) }
         refreshAlertSummary()
     }
     func observeAttentionRequests(_ requests: [PendingAttentionRequest]) {
@@ -3667,7 +3684,7 @@ final class IslandModel: ObservableObject {
     private func applyDemoSnapshot() {
         activityState.demoActivities = demoActivities.filter { !sshMonitoring.offIDs.contains($0.sourceHostID ?? "") }
         let update = activityState.applyDemoSnapshot(enabled: Set(enabledProviders), at: now, visibility: activityVisibility)
-        applyActivityUpdate(update, popups: false); present(update.notices)
+        applyActivityUpdate(update, alertOnArrival: false); present(update.notices)
     }
     func applyDemoAntigravityProgress(_ snapshot: HarnessActivity, setup: LocalHarnessProgressSetup.State) {
         guard demo else { return }
