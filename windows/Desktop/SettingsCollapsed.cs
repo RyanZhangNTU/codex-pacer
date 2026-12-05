@@ -381,8 +381,9 @@ internal sealed partial class SettingsWindow
         title.TextWrapping = TextWrapping.Wrap;
         var value = new TextBlock { TextWrapping = TextWrapping.Wrap, MaxWidth = 144 };
         var button = new Button { Content = value, ContentTemplate = null, VerticalAlignment = VerticalAlignment.Center };
+        // Every reading shows at once, as in the Mac's menu; the popup only scrolls when the screen is shorter.
         var menu = new ContextMenu { PlacementTarget = button, Placement = PlacementMode.Bottom, Language = Language,
-            MaxHeight = 420, Style = (Style)FindResource("SettingsConnectionMenu") };
+            Style = (Style)FindResource("SettingsConnectionMenu") };
         menu.Resources.MergedDictionaries.Add(Resources);
         var itemStyle = (Style)FindResource("SettingsConnectionMenuItem");
         button.ContextMenu = menu;
