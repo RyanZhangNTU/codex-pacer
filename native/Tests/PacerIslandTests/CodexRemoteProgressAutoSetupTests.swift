@@ -39,7 +39,7 @@ final class CodexRemoteProgressAutoSetupTests: XCTestCase {
         defaults.set(codexHome.path, forKey: "codexHome")
         defaults.set(true, forKey: "monitorSSH")
         ProviderModules(codexMode: .enabled, claudeMode: .disabled).save(to: defaults)
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
             claudeRemoteSetup: ClaudeRemoteSetup(executable: installer, timeout: 5))
         addTeardownBlock {

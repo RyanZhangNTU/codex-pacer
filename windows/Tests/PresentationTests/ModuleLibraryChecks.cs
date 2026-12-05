@@ -56,7 +56,7 @@ internal static class ModuleLibraryChecks
             Check(Visible<CheckBox>(prefix + "enabled")?.IsChecked == true && Visible<CheckBox>(prefix + "progress")?.IsChecked == true &&
                 Visible<FrameworkElement>(prefix + "locations") != null && Visible<Button>(prefix + "refresh") != null,
                 "The Kimi Code page needs its module, progress, data folder and quota controls");
-            Check(engine.LatestSnapshot!.QuotaDashboard?.KimiWindows?.Buckets.Single().Windows.Count == 2 &&
+            Check(engine.LatestSnapshot!.QuotaDashboard?.ReportedWindows?.GetValueOrDefault(provider)?.Buckets.Single().Windows.Count == 2 &&
                 engine.LatestSnapshot?.GroupedQuota?.Single(q => q.Provider == provider).Buckets[0].Windows.Count == 2,
                 "The demo shows five-hour and monthly quota");
             await engine.SendAsync("demoStage", new { demoStage = 1 });
@@ -65,6 +65,43 @@ internal static class ModuleLibraryChecks
             await engine.SendAsync("demoStage", new { demoStage = 2 });
             await Until(() => Module()?.ProgressGuide?.Stage == "ready", "The first progress call should finish setup");
             Check(!initial.ProviderModes.ContainsKey(provider), "The demo must leave the saved module choice automatic");
+        }
+        finally { window.Close(); }
+    }
+
+    internal static async Task RunZCode(string language, bool dark)
+    {
+        var ui = UiText.For(language == "zh-Hans");
+        var initial = new DesktopPreferences { LastSettingsPane = "modules", MonitorSSH = false };
+        await using var engine = new EngineClient();
+        await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language,
+            configuration: initial.EngineConfiguration(), referenceFixture: true, demoZCode: true);
+        EngineModule? Module() => engine.LatestSnapshot?.Modules?.SingleOrDefault(m => m.Provider == "zcode");
+        Task Wait(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message, TimeSpan.FromSeconds(20));
+        await Wait(() => Module()?.ProgressGuide?.Stage == "newConversation", "ZCode demo did not start");
+        Check(Module() is { Mode: "automatic", Installed: true, Enabled: true, Brand.Dark: "#F19BBC", Brand.Light: "#A33162" } &&
+            ProviderIcon.Source("zcode") != null && ProviderIcon.Source("zcode", outline: true) != null, "ZCode branding and automatic detection");
+        var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
+        var window = new SettingsWindow(ui, session, new DemoStartupRegistration(), true, dark, engine) { ShowActivated = false };
+        T? Visible<T>(string id) where T : FrameworkElement => Descendants(window).OfType<T>().FirstOrDefault(e => Id(e) == id && e.IsVisible);
+        try
+        {
+            window.Show();
+            await window.NavigateAsync("modules");
+            await Wait(() => Visible<Button>(Prefix + "zcode") != null, "Missing ZCode library tile");
+            await Invoke(Visible<Button>(Prefix + "zcode")!);
+            const string id = "settings.zcode.";
+            await Wait(() => Visible<TextBlock>(id + "progress_line")?.Text == ui.Text("zcode.progress.start"), "Missing ZCode progress instructions");
+            Check(Visible<CheckBox>(id + "progress")?.IsChecked == true && Visible<CheckBox>(id + "enabled")?.IsChecked == true &&
+                Visible<FrameworkElement>(id + "locations") != null && Visible<Button>(id + "refresh") != null, "Missing data folder or module controls");
+            Check(engine.LatestSnapshot?.QuotaDashboard?.ReportedWindows?.GetValueOrDefault("zcode")?.Buckets.Single().Windows.Count == 3,
+                "The ZCode demo needs five-hour, weekly and monthly tool quota");
+            await engine.SendAsync("demoStage", new { demoStage = 1 });
+            await Wait(() => Visible<TextBlock>(id + "progress_line")?.Text == ui.Text("zcode.progress.allow") &&
+                engine.LatestSnapshot?.Requests.Any(r => r.Provider == "zcode") == true, "Missing in-task approval");
+            await engine.SendAsync("demoStage", new { demoStage = 2 });
+            await Wait(() => Module()?.ProgressGuide?.Stage == "ready", "ZCode progress was never acknowledged");
+            Check(!initial.ProviderModes.ContainsKey("zcode"), "The ZCode demo changed the initial preference");
         }
         finally { window.Close(); }
     }

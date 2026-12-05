@@ -309,7 +309,7 @@ package enum KimiSetup {
             throw ClaudeHookInstaller.Failure.invalidSettings
         }
         let flag = LocalHarnessProgressSetup.flag(home), progress = flag.deletingLastPathComponent()
-        let files = UninstallFiles(storage, progressDirectory: progress)
+        let files = ProgressUninstallFiles(storage, assumingProgressDirectory: progress)
         let directory = directory(home), marker = marker(home)
         try files.validate(directory); try files.validate(marker)
         let recorded = try files.exists(marker) ? recordedCommands(files.read(marker)) : []
@@ -349,75 +349,6 @@ package enum KimiSetup {
         } catch ClaudeHookInstaller.Failure.changedSettings { changedRule = true }
         try files.finish(checkOnly: checkOnly)
         if changedRule { throw ClaudeHookInstaller.Failure.changedSettings }
-    }
-
-    // Confined to one synchronous uninstall. Validate every proposed deletion
-    // and replacement before touching any of the user's files.
-    private final class UninstallFiles: ClaudeHookStorage, @unchecked Sendable {
-        private let base: any ProgressPluginStorage
-        private let progressDirectory: URL
-        private struct Edit {
-            let file: URL
-            let replacement: Data?
-            let permissions: UInt16
-        }
-        private var originals: [URL: Data] = [:]
-        private var edits: [Edit] = []
-        private var removed: Set<URL> = []
-        private var emptyDirectories: [URL] = []
-
-        init(_ base: any ProgressPluginStorage, progressDirectory: URL) {
-            self.base = base; self.progressDirectory = progressDirectory
-        }
-        func validate(_ url: URL) throws { try base.validate(url) }
-        func exists(_ url: URL) -> Bool {
-            // Inspect mcp.json even if someone already deleted the flag folder.
-            // Its files still reflect their actual existence.
-            if url.standardizedFileURL.path == progressDirectory.standardizedFileURL.path { return true }
-            return !removed.contains(url) && base.exists(url)
-        }
-        func isDirectory(_ url: URL) -> Bool { base.isDirectory(url) }
-        func isReadable(_ url: URL) -> Bool { base.isReadable(url) }
-        func read(_ url: URL) throws -> Data { try read(url, maximumBytes: Int.max) }
-        func read(_ url: URL, maximumBytes: Int) throws -> Data {
-            try validate(url)
-            let data = try base.read(url)
-            guard data.count <= maximumBytes else { throw ClaudeHookInstaller.Failure.invalidSettings }
-            if let prior = originals[url], prior != data { throw ClaudeHookInstaller.Failure.changedSettings }
-            originals[url] = data
-            return data
-        }
-        func createDirectory(_ url: URL, permissions: UInt16) throws { throw ClaudeHookInstaller.Failure.changedSettings }
-        func replace(_ url: URL, with data: Data, permissions: UInt16) throws {
-            if originals[url] == nil { _ = try read(url) }
-            edits.append(.init(file: url, replacement: data, permissions: permissions))
-        }
-        func remove(_ url: URL) throws {
-            if originals[url] == nil { _ = try read(url) }
-            edits.append(.init(file: url, replacement: nil, permissions: 0))
-            removed.insert(url)
-        }
-        func pruneIfEmpty(_ directory: URL) throws {
-            if try base.names(in: directory).allSatisfy({ removed.contains(directory.appendingPathComponent($0)) }) {
-                emptyDirectories.append(directory)
-            }
-        }
-        func finish(checkOnly: Bool) throws {
-            func unchanged(_ file: URL) throws {
-                try base.validate(file)
-                guard try base.read(file) == originals[file] else { throw ClaudeHookInstaller.Failure.changedSettings }
-            }
-            for file in originals.keys { try unchanged(file) }
-            guard !checkOnly else { return }
-            for edit in edits {
-                try unchanged(edit.file)
-                if let data = edit.replacement { try base.replace(edit.file, with: data, permissions: edit.permissions) }
-                else { try base.remove(edit.file) }
-            }
-            for directory in emptyDirectories where try base.names(in: directory).isEmpty {
-                try base.removeEmptyDirectory(directory)
-            }
-        }
     }
 
     private static func validatedReceipt(_ file: URL, read: (URL) throws -> Data) -> KimiPermission? {

@@ -380,7 +380,7 @@ public partial class IslandWindow
         var dashboard = snapshot.QuotaDashboard is { SchemaVersion: 1 } data ? data : null;
         var layout = expandedQuotaStyle == "classic" ? section.Classic : section.Split;
         var options = panelOptions;
-        var bars = layout?.Kind switch { "legacyCodex" => dashboard?.LegacyCodex, "reportedWindows" => dashboard?.KimiWindows, _ => null };
+        var bars = layout?.Kind switch { "legacyCodex" => dashboard?.LegacyCodex, "reportedWindows" => dashboard?.ReportedWindows?.GetValueOrDefault(section.Providers[0]), _ => null };
         DashboardProvider? Reading(string provider) => dashboard?.Providers.FirstOrDefault(value => value.Provider == provider);
         string? Help(string provider) => snapshot.Sources.FirstOrDefault(source => source.Provider == provider && source.Transport == "app-server")?.Reason;
         bool deepseek = section.Providers.Contains("deepseek") || layout?.Slots.Any(slot => slot.Provider == "deepseek") == true;
@@ -409,7 +409,7 @@ public partial class IslandWindow
         }
         else if (layout?.Kind == "reportedWindows")
         {
-            if (QuotaStatus(Reading("kimi-code")) is { } status) slots.Children.Add(status);
+            if (QuotaStatus(Reading(section.Providers[0])) is { } status) slots.Children.Add(status);
         }
         else if (layout?.Kind == "classicRings" && dashboard != null)
             slots.Children.Add(new ClassicQuotaView(layout, section.Providers.Select(Reading).OfType<DashboardProvider>().ToArray(), snapshot.Quota, snapshot.Wallet, ui,

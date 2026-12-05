@@ -93,7 +93,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
     ///   - view: the page the app shows; nil when the host can't tell.
     ///   - openedConnectors: the user opened the connectors from the card.
     package init?(setup: LocalHarnessProgressStatus?, connection: LocalHarnessProgressConnection?, reported: Bool,
-                  ringOn: Bool, name: String, permissionInTask: Bool = false, addedAt: Date? = nil, removedAt: Date? = nil, app: AppPresence? = nil,
+                  ringOn: Bool, name: String, provider: AgentProvider? = nil, addedAt: Date? = nil, removedAt: Date? = nil, app: AppPresence? = nil,
                   view: AppView? = nil, openedConnectors: Bool = false, pluginPlatform: HarnessPlatform? = nil,
                   requestsApproval: Bool = false, missedConversation: MissedProgressConversation? = nil, language: AppLanguage? = nil) {
         if let pluginPlatform {
@@ -105,7 +105,11 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             return
         }
         func text(_ key: String, _ arguments: CVarArg...) -> String { L10n.text("progress_guide." + key, arguments: arguments, language: language) }
-        info = permissionInTask ? L10n.text("kimi-code.progress_ring_help", language: language) : text("info", name, name, name)
+        let taskPermissionProvider = provider.flatMap { $0 == .kimiCode || $0 == .zcode ? $0 : nil }
+        func taskPermissionText(_ key: String) -> String? {
+            taskPermissionProvider.map { L10n.text($0.rawValue + "." + key, language: language) }
+        }
+        info = taskPermissionText("progress_ring_help") ?? text("info", name, name, name)
         let stage: Stage
         if !ringOn {
             guard setup == .failed else { return nil }
@@ -118,7 +122,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             case .conflict: stage = .conflict
             case .failed, .removalPending: stage = .failed
             case .configured:
-                if permissionInTask {
+                if taskPermissionProvider != nil {
                     stage = requestsApproval ? .allowTool : reported ? .ready : .newConversation
                     break
                 }
@@ -174,7 +178,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         let flowChip = again ? text("chip.retrust") : left == 1 ? text("chip.trust") : text("chip.steps_left", left)
         switch stage {
         case .adding: chip = text("chip.adding"); tone = .neutral
-        case .newConversation, .allowTool: chip = L10n.text("kimi-code.progress.pending", language: language); tone = .attention
+        case .newConversation, .allowTool: chip = taskPermissionText("progress.pending") ?? flowChip; tone = .attention
         case .conversationMissedTool, .restartForPlugin, .removalPending, .reopen, .launch, .openConnectors, .opening, .customConnector, .trust: chip = flowChip; tone = .attention
         case .firstTask, .ready: chip = text("chip.ready"); tone = .success
         case .turnedOff, .toolOff: chip = text("chip.turned_off", name); tone = .attention
@@ -183,8 +187,8 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         case .unknown: chip = text("chip.unknown"); tone = .neutral
         }
         switch stage {
-        case .newConversation: line = L10n.text("kimi-code.progress.start", language: language)
-        case .allowTool: line = L10n.text("kimi-code.progress.allow", language: language)
+        case .newConversation: line = taskPermissionText("progress.start")
+        case .allowTool: line = taskPermissionText("progress.allow")
         case .firstTask: line = text("line.new_tasks", name)
         case .turnedOff: line = text("line.turned_off", name)
         case .toolOff: line = text("line.tool_off", name)

@@ -68,7 +68,7 @@ final class AppearanceAccentTests: XCTestCase {
         defer { removeTestDefaults(name) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defaults.set(false, forKey: "monitorSSH")
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: true, claudeInstalled: false, deepseekInstalled: false))
         defaults.set(PacerAccent.pink.rawValue, forKey: PacerAccent.defaultsKey)
         model.applySettings(sourceChanged: false)

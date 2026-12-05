@@ -193,7 +193,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
         func reopen() -> IslandModel {
-            IslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: []))
+            makeIslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: []))
         }
         let model = reopen()
         XCTAssertEqual(model.expandMode, .hover)

@@ -1898,3 +1898,18 @@
 "kimi-code.help" = "在模块库中开启 Kimi Code，即可查看桌面端和命令行任务。点选任务可打开对应会话。要查看账户额度，请保持已登录的 Kimi Code 桌面应用运行。";
 "kimi-code.quota.extra" = "额外用量余额";
 "kimi-code.quota.monthlySpend" = "本月额外用量";
+
+"module.zcode.summary" = "查看 ZCode 的任务、审批和额度。";
+"welcome.module.zcode_missing" = "未找到 ZCode";
+"main.search.zcode" = "智谱 Z.ai ZCode 命令行 桌面 任务 审批 进度 额度";
+"panel.block.zcode" = "ZCode 额度";
+"panel.block_detail.zcode" = "查看各周期的剩余额度。";
+"zcode.progress_ring_help" = "任务中出现提示时，允许 ZCode 使用 Pacer 的进度工具。";
+"zcode.progress.start" = "如果 ZCode 在下个任务中询问，请允许使用 Pacer 进度工具。";
+"zcode.progress.allow" = "打开 ZCode 中等待审批的任务，允许使用 Pacer 的进度工具。";
+"zcode.progress.pending" = "等待首次上报";
+"zcode.quota.monthlyTools" = "每月工具额度";
+"zcode.quota.unavailable" = "未能从 ZCode 读取用量。";
+"zcode.help.settings" = "打开 ZCode 设置";
+"zcode.help" = "点选 ZCode 任务即可打开其工作区。";
+"zcode.open_workspace" = "打开工作区";

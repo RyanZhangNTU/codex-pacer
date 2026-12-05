@@ -9,7 +9,7 @@ final class ActivityOpeningTests: XCTestCase {
     private final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
     private func completion() throws -> (IslandModel, SessionActivity, Clock) {
         let clock = Clock()
-        let model = IslandModel(demo: true, demoClock: { clock.now })
+        let model = makeIslandModel(demo: true, demoClock: { clock.now })
         model.setDemoStage(.completed)
         let activity = try XCTUnwrap(model.activities.first { $0.phase == .completed })
         XCTAssertTrue(model.isUnreadCompletion(activity))
@@ -58,7 +58,7 @@ final class ActivityOpeningTests: XCTestCase {
     }
 
     func testSubagentRowsAndTotalsRemainWhenAnotherTaskStartsOrToolsRun() throws {
-        let clock = Clock(), model = IslandModel(demo: true, demoClock: { clock.now })
+        let clock = Clock(), model = makeIslandModel(demo: true, demoClock: { clock.now })
         let formatter = ISO8601DateFormatter()
         func task(_ n: Int, parent: Int? = nil, tokens: Int = 600) throws -> SessionActivity {
             func id(_ value: Int) -> String { String(format: "019a0000-0000-7000-8000-%012d", value) }
@@ -186,7 +186,7 @@ final class ActivityOpeningTests: XCTestCase {
         defer { removeTestDefaults(domain) }
         func model(codex: ProviderModuleMode, demo: Bool = false) -> IslandModel {
             ProviderModules(codexMode: codex, claudeMode: .enabled).save(to: defaults)
-            return IslandModel(demo: demo, defaults: defaults,
+            return makeIslandModel(demo: demo, defaults: defaults,
                 installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         }
         let codexApp = URL(fileURLWithPath: "/Applications/Synthetic Codex.app")

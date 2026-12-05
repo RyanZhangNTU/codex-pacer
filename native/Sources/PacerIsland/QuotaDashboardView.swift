@@ -99,8 +99,10 @@ struct QuotaDashboardView: View {
         Group {
             switch layout.kind {
             case .reportedWindows:
-                if let snapshot = model.providerQuota(.kimiCode) { ReportedQuotaView(model: model, snapshot: snapshot, provider: .kimiCode) }
-                else { QuotaProviderStatusView(model: model, provider: .kimiCode) }
+                if let provider = providers.first(where: \.usesReportedQuotaWindows) {
+                    if let snapshot = model.providerQuota(provider) { ReportedQuotaView(model: model, snapshot: snapshot, provider: provider) }
+                    else { QuotaProviderStatusView(model: model, provider: provider) }
+                }
             case .legacyCodex:
                 if let snapshot = model.providerQuota(.codex) { ReportedQuotaView(model: model, snapshot: snapshot, provider: .codex) }
             case .deepseekSolo: DeepSeekSoloDashboard(model: model, spendBeside: spendBeside)

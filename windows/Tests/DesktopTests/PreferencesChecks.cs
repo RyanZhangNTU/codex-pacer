@@ -238,6 +238,16 @@ internal static class PreferencesChecks
                     kimiSaved.DisabledHarnessProgress is ["kimi-code"] && kimiSaved.HarnessHomes["kimi-code"] == root,
                     "Kimi Code keeps its folder and progress preference across module mode changes");
             }
+            foreach (string mode in new[] { "automatic", "enabled", "disabled" })
+            {
+                var zcode = original with { LastSettingsPane = "harness.zcode", HarnessHomes = new() { ["zcode"] = root },
+                    DisabledHarnessProgress = ["zcode"], ProviderModes = new(original.ProviderModes) { ["zcode"] = mode, ["kimi-code"] = "disabled" } };
+                Check(store.Save(zcode), "Save ZCode settings");
+                var savedZCode = store.Load().Value;
+                Check(savedZCode.LastSettingsPane == zcode.LastSettingsPane && savedZCode.HarnessHomes["zcode"] == root &&
+                    savedZCode.DisabledHarnessProgress is ["zcode"] && savedZCode.ProviderModes["zcode"] == mode &&
+                    savedZCode.ProviderModes["kimi-code"] == "disabled", "ZCode keeps its folder, ring and independent module mode");
+            }
             File.WriteAllText(file, "{\"schemaVersion\":1,\"position\":\"bottomRight\"}");
             var legacy = store.Load();
             Check(legacy.Value.ShowEmbeddedClaudeSessions, "An older profile without the Claude embedding key keeps sessions visible");

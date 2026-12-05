@@ -30,7 +30,7 @@ final class ClaudeCloudDisplayTests: XCTestCase {
         return Fixture(model: model(defaults, store), defaults: defaults, store: store)
     }
     private func model(_ defaults: UserDefaults, _ store: URL) -> IslandModel {
-        IslandModel(defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: true),
+        makeIslandModel(defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: true),
             completionDismissalStore: CompletionDismissalStore(fileURL: store))
     }
     private func thread(_ status: ClaudeCloudThreadStatus, working: Bool = false, unread: Bool = false, reply: Date = Date(),

@@ -31,7 +31,7 @@ struct SettingsHarnessSections: View {
                         .buttonStyle(.main).disabled(model.desktopApplications[provider] == nil)
                 }
                 CardRow(title: L10n.text("provider.usage")) {
-                    if provider == .kimiCode {
+                    if provider.usesReportedQuotaWindows {
                         Text(model.providerFreshnessText(provider)).foregroundStyle(.secondary)
                     } else {
                         let window = model.providerWindow(provider, period: .weekly)
@@ -40,8 +40,8 @@ struct SettingsHarnessSections: View {
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))
                 }
-                if provider == .kimiCode, let snapshot = model.fullQuota(provider) {
-                    if let wallet = snapshot.buckets.first?.extraUsage {
+                if provider.usesReportedQuotaWindows, let snapshot = model.fullQuota(provider) {
+                    if provider == .kimiCode, let wallet = snapshot.buckets.first?.extraUsage {
                         CardRow(title: L10n.text("kimi-code.quota.extra")) { Text(wallet.amount(wallet.balanceCents)) }
                         CardRow(title: L10n.text("kimi-code.quota.monthlySpend")) {
                             Text([wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]

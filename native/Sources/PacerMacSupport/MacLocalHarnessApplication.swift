@@ -11,6 +11,8 @@ import Security
         let id = String(destination.path.dropFirst())
         if provider == .kimiCode {
             guard KimiHarness.destination(session: id) == destination else { return nil }
+        } else if provider == .zcode {
+            guard ZCodeHarness.validDestination(destination) else { return nil }
         } else {
             guard let session = UUID(uuidString: id), destination.absoluteString == scheme + "://chat/" + session.uuidString.lowercased() else { return nil }
         }

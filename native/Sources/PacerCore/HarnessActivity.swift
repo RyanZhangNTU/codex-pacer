@@ -174,12 +174,16 @@ package struct LocalHarnessIO: Sendable {
     let events: any ActivityFileEvents
     let now: @Sendable () -> Date
 
-    let kimiQuota: (@Sendable (URL) async throws -> Data)?
     let antigravity: (any AntigravityLocalHost)?
+    let kimiQuota: (@Sendable (URL) async throws -> Data)?
+    let zcodeDatabasePath: String?
+    let zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)?
 
     package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
-                 kimiQuota: (@Sendable (URL) async throws -> Data)? = nil, now: @escaping @Sendable () -> Date) {
-        self.files = files; self.events = events; self.now = now; self.antigravity = antigravity; self.kimiQuota = kimiQuota
+                 kimiQuota: (@Sendable (URL) async throws -> Data)? = nil, zcodeDatabasePath: String? = nil,
+                 zcodeQuota: (@Sendable (URL) async throws -> ZCodeQuota.Reading)? = nil, now: @escaping @Sendable () -> Date) {
+        self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
+        self.kimiQuota = kimiQuota; self.zcodeDatabasePath = zcodeDatabasePath; self.zcodeQuota = zcodeQuota
     }
 }
 
@@ -259,7 +263,8 @@ package struct LocalHarnessMonitors: Sendable {
         let id = definition.descriptor.id
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
-        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity, kimiQuota: io.kimiQuota, now: io.now))
+        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
+            kimiQuota: io.kimiQuota, zcodeDatabasePath: io.zcodeDatabasePath, zcodeQuota: io.zcodeQuota, now: io.now))
         monitors[id] = monitor
         return monitor
     }

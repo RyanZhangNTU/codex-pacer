@@ -59,7 +59,7 @@ internal sealed class WindowsConversationApplication
     private static async Task<bool> OpenProviderAsync(string provider, Uri? destination)
     {
         if (!RegisteredApplications.TryGetValue(provider, out var application) || (provider == "antigravity" && destination != null)) return false;
-        try { return await Task.Run(() => ResolveApplication(provider, application) is string path && Start(path, destination)); }
+        try { return await Task.Run(() => ResolveApplication(provider, application) is string path && Start(path, destination, provider == "zcode")); }
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
 
@@ -154,7 +154,7 @@ internal sealed class WindowsConversationApplication
         this.registered = registered; this.protocol = protocol ?? WindowsProtocolLauncher.OpenAsync; this.web = web ?? WindowsProtocolLauncher.OpenWebAsync;
         this.host = host ?? ((pid, started) => HostActivate.Value(pid, started) == 1);
         this.openApplication = openApplication ?? OpenApplicationAsync;
-        this.signedHandler = signedHandler ?? ((provider, uri) => RegisteredApplications.TryGetValue(provider, out var handler) && OpenSignedHandler(handler, uri));
+        this.signedHandler = signedHandler ?? ((provider, uri) => RegisteredApplications.TryGetValue(provider, out var handler) && OpenSignedHandler(provider, handler, uri));
     }
     private static readonly Lazy<ActivateHost> HostActivate = new(() => NativeMotion.SharedExport<ActivateHost>(
         Path.Combine(AppContext.BaseDirectory, "Engine"), "pacer_host_window_activate"));
@@ -165,7 +165,7 @@ internal sealed class WindowsConversationApplication
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
         {
-            if (plan.Provider == "antigravity" || (plan.Provider == "kimi-code" && plan.Url == null))
+            if (plan.Provider == "antigravity" || ((plan.Provider is "kimi-code" or "zcode") && plan.Url == null))
                 return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
                     plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
             if (RegisteredApplications.ContainsKey(plan.Provider))
@@ -190,6 +190,34 @@ internal sealed class WindowsConversationApplication
     internal static bool TryDestination(string provider, string? value, string? fallbackValue, out Uri? uri, out Uri? fallback)
     {
         uri = null; fallback = null;
+        if (provider == "zcode")
+        {
+            const string prefix = "zcode://workspace/open?path=";
+            if (!RegisteredApplications.ContainsKey(provider) || fallbackValue != null || value == null || value.Length > 3 * 32768 + prefix.Length ||
+                !value.StartsWith(prefix, StringComparison.Ordinal)) return false;
+            string encoded = value[prefix.Length..];
+            if (!Regex.IsMatch(encoded, @"\A(?:[A-Za-z0-9._~!$'()*,;=:@/?-]|%[A-Fa-f0-9]{2})+\z", RegexOptions.CultureInvariant)) return false;
+            var bytes = new byte[encoded.Length];
+            int count = 0;
+            for (int i = 0; i < encoded.Length; i++)
+            {
+                if (encoded[i] == '%')
+                {
+                    bytes[count++] = (byte)((Uri.FromHex(encoded[i + 1]) << 4) | Uri.FromHex(encoded[i + 2]));
+                    i += 2;
+                }
+                else bytes[count++] = (byte)encoded[i];
+            }
+            if (count > 32768) return false;
+            string workspace;
+            try { workspace = new System.Text.UTF8Encoding(false, true).GetString(bytes, 0, count); }
+            catch (System.Text.DecoderFallbackException) { return false; }
+            if (workspace.Any(char.IsControl) ||
+                !(Regex.IsMatch(workspace, @"\A[A-Za-z]:[\\/]", RegexOptions.CultureInvariant) ||
+                  workspace.StartsWith('/') && !workspace.StartsWith("//", StringComparison.Ordinal)) ||
+                !Uri.TryCreate(value, UriKind.Absolute, out uri)) return false;
+            return true;
+        }
         if (value == null || value.Length > 2048 || !Uri.TryCreate(value, UriKind.Absolute, out var candidate) ||
             !string.IsNullOrEmpty(candidate.UserInfo) || candidate.Port != -1 || !string.IsNullOrEmpty(candidate.Fragment)) return false;
         string? key = null, argument = null;
@@ -241,35 +269,63 @@ internal sealed class WindowsConversationApplication
     }
 
     private static string? ResolveApplication(string provider, RegisteredApplication application) =>
-        provider == "antigravity" ? WindowsAntigravityInstallation.Resolve() : ResolveSignedHandler(application);
+        provider == "antigravity" ? WindowsAntigravityInstallation.Resolve() : ResolveSignedHandler(provider, application);
 
-    private static bool OpenSignedHandler(RegisteredApplication application, Uri? uri)
+    private static bool OpenSignedHandler(string provider, RegisteredApplication application, Uri? uri)
     {
-        return ResolveSignedHandler(application) is string path && Start(path, uri);
+        return ResolveSignedHandler(provider, application) is string path && Start(path, uri, provider == "zcode");
     }
 
-    private static bool Start(string path, Uri? uri)
+    private static bool Start(string path, Uri? uri, bool separator)
     {
-        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(path)! };
-        if (uri != null) start.ArgumentList.Add(uri.AbsoluteUri);
-        using var process = Process.Start(start);
+        using var process = Process.Start(StartInfo(path, uri, separator));
         return process != null;
     }
-    /// The app Pacer may start: the registered handler, exactly `"path" "%1"`,
-    /// on a local drive, named as the app's executable and signed by its
-    /// publisher. The folder is whichever one the user installed it to.
-    private static string? ResolveSignedHandler(RegisteredApplication application)
+
+    internal static ProcessStartInfo StartInfo(string path, Uri? uri, bool separator)
+    {
+        var start = new ProcessStartInfo(path) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(path)! };
+        if (uri != null)
+        {
+            if (separator) start.ArgumentList.Add("--");
+            start.ArgumentList.Add(uri.AbsoluteUri);
+        }
+        return start;
+    }
+
+    internal static string? RegisteredPath(string? command, bool separator)
+    {
+        if (command == null) return null;
+        string suffix = separator ? " -- \"%1\"" : " \"%1\"";
+        var match = Regex.Match(command, "\\A\"([^\"\\r\\n]+)\"" + Regex.Escape(suffix) + "\\z", RegexOptions.CultureInvariant);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    private static string? ResolveSignedHandler(string provider, RegisteredApplication application)
     {
         using var key = Registry.ClassesRoot.OpenSubKey(application.Scheme + @"\shell\open\command");
-        if (key?.GetValue(null) is not string registeredCommand) return null;
-        var handler = Regex.Match(registeredCommand, "\\A\"([^\"\\r\\n]+)\" \"%1\"\\z", RegexOptions.CultureInvariant);
-        if (!handler.Success || LocalHandlerPath(handler.Groups[1].Value, application.Executables) is not string path) return null;
-        if (new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable) || !File.Exists(path) || !UpdateAuthenticode.VerifySigner(path, encoded =>
+        var paths = new List<string>();
+        if (RegisteredPath(key?.GetValue(null) as string, provider == "zcode") is string handler) paths.Add(handler);
+        if (provider == "zcode")
         {
-            using var signer = X509CertificateLoader.LoadCertificate(encoded);
-            return signer.GetNameInfo(X509NameType.SimpleName, false) == application.Publisher;
-        })) return null;
-        return path;
+            foreach (var (variable, relative) in new[] { ("ZCODE_WINDOWS_APP_INSTALL_DIR", "ZCode.exe"),
+                ("LOCALAPPDATA", @"Programs\ZCode\ZCode.exe"), ("ProgramFiles", @"ZCode\ZCode.exe"), ("ProgramFiles(x86)", @"ZCode\ZCode.exe") })
+            {
+                if (Environment.GetEnvironmentVariable(variable) is { Length: > 0 } root && Path.IsPathFullyQualified(root))
+                    paths.Add(Path.Combine(root, relative));
+            }
+        }
+        foreach (string candidate in paths)
+        {
+            if (LocalHandlerPath(candidate, application.Executables) is not string path || !File.Exists(path) ||
+                new DriveInfo(path).DriveType is not (DriveType.Fixed or DriveType.Removable)) continue;
+            if (UpdateAuthenticode.VerifySigner(path, encoded =>
+            {
+                using var signer = X509CertificateLoader.LoadCertificate(encoded);
+                return signer.GetNameInfo(X509NameType.SimpleName, false) == application.Publisher;
+            })) return path;
+        }
+        return null;
     }
     /// The full path when it is on a drive letter and names one of the app's
     /// executables; shares, relative paths and other programs are refused.

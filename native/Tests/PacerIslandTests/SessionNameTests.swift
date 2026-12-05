@@ -5,7 +5,7 @@ import XCTest
 @MainActor
 final class SessionNameTests: XCTestCase {
     func testDeviceNameArrivingAfterRunningTaskUpdatesItsLabelWithoutReplacingActivity() async throws {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         let host = "remote-control:fixture", thread = UUID().uuidString.lowercased()
         let at = Date().timeIntervalSince1970 - 2
         var activity = SessionActivity(id: host + ":" + thread, sourceHost: "Remote Control", sourceHostID: host, phaseAwareRate: true)
@@ -25,7 +25,7 @@ final class SessionNameTests: XCTestCase {
         await model.shutdown()
     }
     func testLateDeviceNameAlsoReachesRetainedCompletionAndAttentionRows() async throws {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         let host = "remote-control:fixture", thread = UUID().uuidString.lowercased()
         let at = Date().timeIntervalSince1970 - 2
         var activity = SessionActivity(id: host + ":" + thread, sourceHost: "Remote Control", sourceHostID: host, phaseAwareRate: true)
@@ -48,7 +48,7 @@ final class SessionNameTests: XCTestCase {
         await model.shutdown()
     }
     func testRemoteNameAfterCompletionReachesTheDisplayedCard() async {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         let thread = UUID().uuidString.lowercased(), host = "remote-ssh-discovered:fixture"
         let at = Date().timeIntervalSince1970 - 2
         var activity = SessionActivity(id: host + ":" + thread, project: "Project", sourceHostID: host)

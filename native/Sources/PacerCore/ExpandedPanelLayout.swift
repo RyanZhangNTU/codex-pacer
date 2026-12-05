@@ -10,6 +10,7 @@ public struct ExpandedPanelLayout: Equatable, Codable, Sendable {
         case workbuddyAI = "workbuddy-ai"
         case antigravity
         case kimiCode = "kimi-code"
+        case zcode = "zcode"
         public var id: String { rawValue }
         public var label: String { L10n.text("panel.block." + rawValue) }
         public var detail: String { L10n.text("panel.block_detail." + rawValue) }
@@ -28,6 +29,7 @@ public struct ExpandedPanelLayout: Equatable, Codable, Sendable {
                 (descriptor.hasQuotaDisplay || descriptor.reportsAccountCredits) && self != .deepseekSpend && self != .deepseekWeek
             } ?? false
         }
+        package var canPairQuota: Bool { isQuota && provider?.usesReportedQuotaWindows == false }
         public var group: Group { self == .tasks ? .tasks : isQuota ? .quota : .deepseek }
         public var symbol: String {
             switch self {

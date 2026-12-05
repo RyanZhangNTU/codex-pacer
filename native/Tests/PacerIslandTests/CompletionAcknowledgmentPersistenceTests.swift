@@ -11,8 +11,8 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
         let defaults: UserDefaults
         let file: URL
         let host: String?
-        @MainActor func rebuild() -> IslandModel {
-            IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        @MainActor func rebuild(in test: XCTestCase) -> IslandModel {
+            test.makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
                 installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
                 completionDismissalStore: CompletionDismissalStore(fileURL: file))
         }
@@ -32,7 +32,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
         try JSONSerialization.data(withJSONObject: ["codex-managed-remote-connections": [["source": "discovered", "hostId": host, "alias": "family-fixture"]],
             "remote-connection-auto-connect-by-host-id": [host: true]]).write(to: directory.appendingPathComponent(".codex-global-state.json"))
         let file = directory.appendingPathComponent("dismissals.json")
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false), completionDismissalStore: CompletionDismissalStore(fileURL: file))
         return FamilyFixture(model: model, defaults: defaults, file: file, host: remote ? host : nil)
     }
@@ -98,7 +98,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
         publish(model)
         XCTAssertTrue(removed.isDisjoint(with: Set(model.activities.map(\.id))), "Reader replay cannot restore acknowledged endings")
         await model.shutdown()
-        let rebuilt = fixture.rebuild()
+        let rebuilt = fixture.rebuild(in: self)
         publish(rebuilt)
         XCTAssertTrue(removed.isDisjoint(with: Set(rebuilt.activities.map(\.id))), "The acknowledgment survives relaunch")
         fixture.defaults.set(true, forKey: IslandModel.showsEmbeddedCodexSessionsKey)
@@ -138,7 +138,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     ended.applyRuntime(["method": "turn/started", "threadId": session, "turnId": "synthetic-turn", "at": started.timeIntervalSince1970])
                     ended.applyRuntime(["method": "turn/completed", "threadId": session, "turnId": "synthetic-turn", "status": "completed", "at": started.timeIntervalSince1970 + 1])
                     func makeModel() -> IslandModel {
-                        IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+                        makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
                             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
                             completionDismissalStore: CompletionDismissalStore(fileURL: file))
                     }
@@ -190,7 +190,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     try configuration("/synthetic/first-home")
                     let file = directory.appendingPathComponent("dismissals.json")
                     let store = persist ? CompletionDismissalStore(fileURL: file) : nil
-                    let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+                    let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
                         installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false), completionDismissalStore: store)
                     let started = Date().addingTimeInterval(-2)
                     var ended = SessionActivity(id: AgentProvider.codex.activityID(sessionID: session, sourceHostID: host), sourceHostID: host)
@@ -223,7 +223,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     XCTAssertEqual(FileManager.default.fileExists(atPath: file.path), persist && !replaceHome && !waiting)
                     await model.shutdown()
                     if persist && replaceHome && !waiting {
-                        let rebuilt = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+                        let rebuilt = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults,
                             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false), completionDismissalStore: store)
                         rebuilt.receiveRemoteUpdate([ended], statuses: [:], unavailable: [], requests: [], names: [])
                         XCTAssertTrue(rebuilt.activities.contains { $0.id == ended.id })
@@ -256,7 +256,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     for ending in [parent, child, grandchild] { XCTAssertEqual(model.activities.contains { $0.id == ending.id }, !success) }
                     for ending in [unrelated, otherHost] { XCTAssertTrue(model.activities.contains { $0.id == ending.id }) }
                     await model.shutdown()
-                    let rebuilt = fixture.rebuild()
+                    let rebuilt = fixture.rebuild(in: self)
                     publishFamily(values, to: rebuilt)
                     for ending in [parent, child, grandchild] { XCTAssertEqual(rebuilt.activities.contains { $0.id == ending.id }, !success) }
                     for ending in [unrelated, otherHost] { XCTAssertTrue(rebuilt.activities.contains { $0.id == ending.id }) }
@@ -329,7 +329,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                     remoteHomes: fixture.host.map { [$0: "~/.claude"] } ?? [:])
                 inbox.observe([parent], at: Date(), retention: 0); inbox.dismiss(parent)
                 await fixture.model.shutdown()
-                let model = fixture.rebuild()
+                let model = fixture.rebuild(in: self)
                 let opaqueSession = "agent-opaque-observed"
                 var opaqueAncestor = SessionActivity(id: AgentProvider.claude.activityID(sessionID: opaqueSession, sourceHostID: fixture.host),
                     sourceHostID: fixture.host, provider: .claude, sessionID: opaqueSession)
@@ -355,7 +355,7 @@ final class CompletionAcknowledgmentPersistenceTests: XCTestCase {
                 XCTAssertEqual(model.activities.contains { $0.id == nested.id }, outcome != .openedConversation)
                 XCTAssertTrue(model.activities.contains { $0.id == opaqueAncestor.id }, "Navigating a late child does not acknowledge a different ancestor ending")
                 await model.shutdown()
-                let rebuilt = fixture.rebuild()
+                let rebuilt = fixture.rebuild(in: self)
                 publishFamily(values, to: rebuilt)
                 XCTAssertEqual(rebuilt.activities.contains { $0.id == child.id }, outcome != .openedConversation)
                 XCTAssertEqual(rebuilt.activities.contains { $0.id == nested.id }, outcome != .openedConversation)

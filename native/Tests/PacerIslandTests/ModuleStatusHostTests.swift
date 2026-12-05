@@ -20,7 +20,7 @@ final class ModuleStatusHostTests: XCTestCase {
         defaults.set(home.path, forKey: "codexHome"); defaults.set(false, forKey: "monitorSSH")
         defaults.set(false, forKey: "systemNotifications")
         if hooks != nil { defaults.set(try CodexHookHostFixture.executable(in: home).path, forKey: "codexExecutable") }
-        let model = IslandModel(demo: false, defaults: defaults, installation: .init(codexInstalled: true, claudeInstalled: false),
+        let model = makeIslandModel(demo: false, defaults: defaults, installation: .init(codexInstalled: true, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: home.appendingPathComponent("dismissals.json")), codexHooks: hooks?.dependencies)
         addTeardownBlock { await model.shutdown() }
         return model

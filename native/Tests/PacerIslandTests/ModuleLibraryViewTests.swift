@@ -14,7 +14,7 @@ final class ModuleLibraryViewTests: XCTestCase {
     }
 
     func testBothGroupsShowTheirTilesAndEachControlPerformsOnlyItsOwnAction() async throws {
-        let library = library(installed: [.codex, .claude, .antigravity, .kimiCode])
+        let library = library(installed: [.codex, .claude, .antigravity, .kimiCode, .zcode])
         XCTAssertEqual(library.notFound.map(\.provider), [.deepseek, .workbuddy, .workbuddyAI])
         for dark in [false, true] {
             var opened: [AgentProvider] = [], toggled: [AgentProvider] = [], sites: [URL] = []

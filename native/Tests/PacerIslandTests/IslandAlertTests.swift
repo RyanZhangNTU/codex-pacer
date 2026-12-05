@@ -13,7 +13,7 @@ final class IslandAlertTests: XCTestCase {
         let folder = URL(fileURLWithPath: defaultsName).deletingLastPathComponent()
         defaults.set(folder.path, forKey: "codexHome")
         defaults.set(folder.path, forKey: "claudeHome")
-        return IslandModel(demo: true, demoArguments: arguments, defaults: defaults,
+        return makeIslandModel(demo: true, demoArguments: arguments, defaults: defaults,
                            installation: .init(codexInstalled: true, claudeInstalled: true), historyDirectory: folder)
     }
 

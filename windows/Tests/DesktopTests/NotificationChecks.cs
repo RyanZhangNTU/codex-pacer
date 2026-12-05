@@ -137,6 +137,15 @@ internal static class NotificationChecks
                 "An authenticated Kimi notification can open the app after the session leaves the island");
         Check(kimiLaunches == 2 && !await kimiActivation.HandleAsync("openKimiCode"), "Opening Kimi requires a notification reference");
 
+        int zcodeLaunches = 0;
+        var zcodeActivation = new NotificationActions(Task.CompletedTask, () => false, () => { }, () => Task.CompletedTask, _ => false,
+            resolve: (_, _) => Task.FromResult(new EngineNotificationActivation("openZCode", null)),
+            openZCode: () => Task.FromResult(++zcodeLaunches > 0));
+        foreach (string kind in new[] { "openTask", "openZCode" })
+            Check(await zcodeActivation.HandleReferenceAsync(NotificationPayload.Argument(kind, new string('f', 32))),
+                "ZCode opens when the referenced task has left the island");
+        Check(zcodeLaunches == 2 && !await zcodeActivation.HandleAsync("openZCode"), "Opening ZCode requires a notification reference");
+
         var payload = new NotificationContent("secret/task/path", "A < B", "Reply & approve <tag>", [new("topUp", "Top <Up>", new string('a', 32)), new("malicious&action=topUp", "Bad", new string('b', 32))]);
         XElement xml = XElement.Parse(NotificationPayload.Xml(payload));
         Check(xml.Descendants("text").Select(value => value.Value).SequenceEqual(new[] { "A < B", "Reply & approve <tag>" })

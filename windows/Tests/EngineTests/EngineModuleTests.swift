@@ -1,5 +1,6 @@
 @testable import PacerEngineSupport
 import Foundation
+import SQLite3
 import XCTest
 @testable import PacerCore
 
@@ -190,7 +191,7 @@ final class EngineModuleTests: XCTestCase {
                 return try await reading.read()
             }, localQuotaDirectory: root.appendingPathComponent("quota"), managesLocalHarnessProgress: true,
             allowsStorageRecovery: false, localHarnessDefinitions: [KimiHarness.definition], installationDetection: { .init(installed: []) },
-            output: { capture.append($0) }, kimiAppInstalled: { true })
+            output: { capture.append($0) }, harnessAppInstalled: { $0.provider == .kimiCode ? true : nil })
         addTeardownBlock { await runtime.stop(); try? FileManager.default.removeItem(at: root) }
         var params = homes(root)
         params["harnessHomes"] = ["kimi-code": EngineCodexSourceReport.path(home)]
@@ -232,6 +233,72 @@ final class EngineModuleTests: XCTestCase {
         _ = await runtime.receive(try command("configure", ["providerModes": ["kimi-code": "disabled"]]))
         let removed = try await TestWait.until { !FileManager.default.fileExists(atPath: home.appendingPathComponent("config.toml").path) }
         XCTAssertTrue(removed)
+    }
+
+    func testZCodeAutomaticModeReadsLiveWALAndRetiresSetupOnHomeChange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let home = root.appendingPathComponent("chosen"), database = home.appendingPathComponent("cli/db/db.sqlite")
+        try FileManager.default.createDirectory(at: database.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let capture = ModuleSnapshots(), clock = ModuleClock()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(database.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func write(_ sql: String) throws {
+            guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
+        }
+        try write("""
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE session(id TEXT,parent_id TEXT,title_source TEXT,title TEXT,directory TEXT,time_updated INTEGER,time_archived INTEGER,time_deleted INTEGER);
+            CREATE TABLE message(id TEXT,session_id TEXT,time_created INTEGER,data TEXT);
+            CREATE TABLE turn_usage(session_id TEXT,turn_id TEXT,started_at INTEGER,completed_at INTEGER,status TEXT);
+            CREATE TABLE model_usage(id TEXT,session_id TEXT,turn_id TEXT,query_source TEXT,started_at INTEGER,first_token_at INTEGER,completed_at INTEGER,output_tokens INTEGER,status TEXT,model_id TEXT);
+            CREATE TABLE part(session_id TEXT,data TEXT);
+            CREATE TABLE tool_usage(session_id TEXT,turn_id TEXT,tool_call_id TEXT,tool_name TEXT,approval_status TEXT,status TEXT,started_at INTEGER,side_effect_scope TEXT,completed_at INTEGER);
+            """)
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            managesLocalHarnessProgress: true, allowsStorageRecovery: false, localHarnessDefinitions: [ZCodeHarness.definition],
+            installationDetection: { .init(installed: []) }, output: { capture.append($0) }, harnessAppInstalled: { $0.provider == .zcode ? true : nil })
+        var params = homes(root)
+        params["harnessHomes"] = ["zcode": EngineCodexSourceReport.path(home)]
+        params["monitorWSL"] = false; params["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let ready = try await TestWait.until { capture.snapshot()?.modules?.first { $0.provider == "zcode" }?.progressSetup == .configured }
+        XCTAssertTrue(ready)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "zcode" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic"); XCTAssertEqual(module.installed, true)
+        XCTAssertEqual(module.launch?.scheme, "zcode"); XCTAssertEqual(module.launch?.publisher, "北京智谱华章科技股份有限公司")
+        clock.advance(5)
+        let ms = Int64(clock.now.timeIntervalSince1970 * 1000)
+        try write("""
+            BEGIN;
+            INSERT INTO session VALUES('fixture',NULL,'custom','Fixture','C:/Example',\(ms),NULL,NULL);
+            INSERT INTO turn_usage VALUES('fixture','turn',\(ms),NULL,'running');
+            INSERT INTO model_usage VALUES('one','fixture','turn','main_turn',\(ms),\(ms),\(ms + 1000),42,'completed','m');
+            INSERT INTO tool_usage VALUES('fixture','turn','call','mcp__pacer_progress__report_progress','requested','running',\(ms),NULL,NULL);
+            COMMIT;
+            """)
+        clock.advance(2)
+        let wal = URL(fileURLWithPath: database.path + "-wal")
+        let before = try Data(contentsOf: wal)
+        // Keep the writer open. The monitor can see this turn only through the WAL.
+        let observed = try await TestWait.until {
+            capture.snapshot()?.tasks.contains { $0.provider == "zcode" && $0.tokensPerSecond == 42 } == true &&
+            capture.snapshot()?.requests.contains { $0.provider == "zcode" } == true
+        }
+        XCTAssertTrue(observed)
+        XCTAssertEqual(try Data(contentsOf: wal), before)
+        let unsafe = root.appendingPathComponent("%invalid%")
+        try FileManager.default.createDirectory(at: unsafe, withIntermediateDirectories: true)
+        _ = await runtime.receive(try command("configure", ["providerModes":["zcode":"enabled"],
+                                                             "harnessHomes":["zcode":EngineCodexSourceReport.path(unsafe)]]))
+        let rejected = try await TestWait.until {
+            capture.snapshot()?.modules?.first { $0.provider == "zcode" }?.progressSetup == .failed
+        }
+        XCTAssertTrue(rejected)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unsafe.appendingPathComponent("cli/config.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: home.appendingPathComponent("pacer-zcode/installation.json").path))
+        await runtime.stop()
     }
 
     func testInvalidModesAreAtomicAndDemoNeverUsesInstalledProviders() async throws {

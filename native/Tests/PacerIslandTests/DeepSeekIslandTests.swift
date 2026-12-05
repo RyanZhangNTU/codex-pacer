@@ -28,7 +28,7 @@ final class DeepSeekIslandTests: XCTestCase {
 
     func testTurnCostFollowsItsSettingAndDisablingDeepSeekKeepsTheOtherModule() async throws {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .enabled))
-        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         model.activities = []
         let session = "019a0000-0000-7000-8000-000000000a01"
         let codex = ended(.codex, session: session, cost: 0.5), deepseek = ended(.deepseek, session: session, cost: 0.42)
@@ -74,7 +74,7 @@ final class DeepSeekIslandTests: XCTestCase {
         defaults.set(root.appendingPathComponent("claude").path, forKey: "claudeHome")
         defaults.set(false, forKey: "monitorRemoteControl")
         defaults.set(false, forKey: "systemNotifications")
-        let model = IslandModel(demo: false, defaults: defaults,
+        let model = makeIslandModel(demo: false, defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
         model.hostApplicationResolver = { _, _, _ in [:] }
@@ -107,7 +107,7 @@ final class DeepSeekIslandTests: XCTestCase {
     func testBalanceReadsFollowTheChosenSourceAndStopAskingAfterARejectedKey() async throws {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
         defaults.set(DeepSeekBalanceSource.apiKey.rawValue, forKey: DeepSeekBalanceSource.defaultsKey)
-        let model = IslandModel(defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         var key: String? = nil, apiReads = 0, webReads = 0
         var reply: Result<Double, DeepSeekBalanceError> = .success(8.4)
         model.deepseekBalanceReads.apiKey = { key }
@@ -219,7 +219,7 @@ final class DeepSeekIslandTests: XCTestCase {
 
     func testRingsFollowTheModulesAndDeepSeekJoinsOnlyWithABudget() async throws {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .enabled))
-        let model = IslandModel(demo: true, defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(demo: true, defaults: defaults, installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         model.deepseekUsage = DeepSeekLocalUsage(); model.deepseekHistory = DeepSeekBalanceHistory()
         XCTAssertEqual(model.compactRingProviders, [.codex], "Without a budget DeepSeek has no ring")
         XCTAssertEqual(model.compactQuotaText(.deepseek), "¥86", "Its value is then the balance")
@@ -250,7 +250,7 @@ final class DeepSeekIslandTests: XCTestCase {
     func testSimultaneousSpikeAndBudgetCrossingsDeliverEveryNotificationOnce() async throws {
         let (defaults, _) = try defaults(.init(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
         defaults.set(true, forKey: "systemNotifications")
-        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         var delivered: [UNNotificationRequest] = []
         model.notifications = NotificationDelivery(defaults: defaults, authorizationStatus: { .authorized }, addRequest: { delivered.append($0) })
         let now = Date()
@@ -273,7 +273,7 @@ final class DeepSeekIslandTests: XCTestCase {
 
     func testBalanceHistoryWritesCoalesceUntilQuitAndAnEmptyHistoryClearsAtOnce() async throws {
         let (defaults, _) = try defaults(.init(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
-        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         var history = DeepSeekBalanceHistory()
         history.record(total: 100, at: Date(timeIntervalSince1970: 1_800_000_000), source: "web")
         model.saveDeepSeekHistory(history)
@@ -297,7 +297,7 @@ final class DeepSeekIslandTests: XCTestCase {
         history.record(total: 100, at: start, source: "web")
         history.record(total: 50, at: now, source: "web")
         history.save(to: defaults)
-        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         model.now = now
         XCTAssertEqual(model.deepseekWallet.elsewhereToday, 50, accuracy: 1e-9)
         model.deepseekBalanceReads.apiKey = { nil }
@@ -309,12 +309,12 @@ final class DeepSeekIslandTests: XCTestCase {
         XCTAssertEqual(model.deepseekWallet.daily?.spent ?? 0, 0, accuracy: 1e-9)
         await model.shutdown()
         history.save(to: defaults)
-        let relaunched = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let relaunched = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         XCTAssertNil(relaunched.deepseekHistory.since, "A persisted history from the other source is rejected before any balance read")
         await relaunched.shutdown()
         defaults.set("web", forKey: DeepSeekBalanceSource.defaultsKey)
         history.save(to: defaults)
-        let matching = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let matching = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         matching.now = now
         XCTAssertEqual(matching.deepseekWallet.elsewhereToday, 50, accuracy: 1e-9, "Relaunch retains the matching source's history")
         await matching.shutdown()
@@ -327,7 +327,7 @@ final class DeepSeekIslandTests: XCTestCase {
         history.record(total: 100, at: start, source: "web")
         history.record(total: 50, at: now, source: "web")
         history.save(to: defaults)
-        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         model.now = now
         XCTAssertNil(model.deepseekBalanceMode)
         XCTAssertEqual(model.deepseekHistory, history, "Unresolved startup detection does not delete the saved readings")
@@ -399,7 +399,7 @@ final class DeepSeekIslandTests: XCTestCase {
     private func balanceModel(source: DeepSeekBalanceSource) throws -> (IslandModel, UserDefaults) {
         let (defaults, _) = try defaults(ProviderModules(codexMode: .disabled, claudeMode: .disabled, deepseekMode: .enabled))
         defaults.set(source.rawValue, forKey: DeepSeekBalanceSource.defaultsKey)
-        let model = IslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
+        let model = makeIslandModel(defaults: defaults, installation: .init(codexInstalled: false, claudeInstalled: false))
         model.deepseekBalanceReads.apiKey = { "synthetic-balance-test-key" }
         return (model, defaults)
     }

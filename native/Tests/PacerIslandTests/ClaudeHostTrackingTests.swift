@@ -203,7 +203,7 @@ final class ClaudeHostTrackingTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         ProviderModules(codexMode: .disabled, claudeMode: claudeEnabled ? .enabled : .disabled).save(to: defaults)
         // Own defaults leave system notifications off; no monitor is started.
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false))
         model.hostApplicationResolver = { _, _, _ in [:] }
         return Fixture(model: model, defaults: defaults, domain: domain)

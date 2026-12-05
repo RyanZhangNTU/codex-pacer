@@ -34,7 +34,7 @@ final class CodexDelegationHostTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH")
         defaults.set(false, forKey: "systemNotifications")
         ProviderModules(codexMode: codex, claudeMode: .enabled, deepseekMode: .disabled).save(to: defaults)
-        let model = IslandModel(demo: false, defaults: defaults,
+        let model = makeIslandModel(demo: false, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: codex == .enabled, claudeInstalled: true),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")),
             claudeRemoteSetup: ClaudeRemoteSetup(executable: ssh, installationDirectory: root))
