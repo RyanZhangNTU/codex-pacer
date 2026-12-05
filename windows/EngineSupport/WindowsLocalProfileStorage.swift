@@ -109,6 +109,36 @@ package struct WindowsProgressPluginStorage: ProgressPluginStorage {
     package func isDirectory(_ url: URL) -> Bool { base.isDirectory(url) }
     package func isReadable(_ url: URL) -> Bool { base.isReadable(url) }
     package func read(_ url: URL) throws -> Data { try validate(url); return try base.read(url) }
+    /// Hold each ancestor while opening a credential file. A directory cannot be
+    /// renamed or changed to a junction between the ownership check and the read.
+    func readCurrentUserFile(_ url: URL, maximumBytes: Int) throws -> Data {
+        let file = url.standardizedFileURL, root = profile.pathComponents
+        guard requiresOwnedRoot, file.pathComponents.starts(with: root), file.pathComponents.count > root.count,
+              WindowsURLHandler.localDrivePath(WindowsCodexExecutableDiscovery.path(file)) else { throw ClaudeHookInstaller.Failure.unsafePath }
+        var directory = file.deletingLastPathComponent(), ancestors: [URL] = []
+        while directory.path.count > 3 {
+            let parent = directory.deletingLastPathComponent()
+            guard parent != directory else { throw ClaudeHookInstaller.Failure.unsafePath }
+            ancestors.append(directory)
+            directory = parent
+        }
+        var handles: [HANDLE] = []
+        defer { for handle in handles.reversed() { CloseHandle(handle) } }
+        for ancestor in ancestors.reversed() {
+            guard let handle = CreateFileW(WindowsFiles.wide(ancestor), DWORD(FILE_READ_ATTRIBUTES), DWORD(FILE_SHARE_READ),
+                nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT), nil),
+                handle != INVALID_HANDLE_VALUE else { throw ClaudeHookInstaller.Failure.unsafePath }
+            handles.append(handle)
+            var info = BY_HANDLE_FILE_INFORMATION()
+            guard GetFileInformationByHandle(handle, &info),
+                  info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) == DWORD(FILE_ATTRIBUTE_DIRECTORY)
+            else { throw ClaudeHookInstaller.Failure.unsafePath }
+            if ancestor.pathComponents.count >= root.count {
+                try base.validate(ancestor, checksOwner: true, allowsAdministrators: false)
+            }
+        }
+        return try WindowsFileSystem().readRegularFile(file, maximumBytes: maximumBytes, currentUserOnly: true)
+    }
     package func createDirectory(_ url: URL, permissions: UInt16) throws {
         try validate(url); try base.createDirectory(url, permissions: permissions)
     }

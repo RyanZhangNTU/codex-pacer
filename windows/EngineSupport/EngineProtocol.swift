@@ -395,9 +395,9 @@ struct EngineGroupedQuota: Codable, Equatable {
         self.provider = provider.rawValue
         capturedAt = value.capturedAt.timeIntervalSince1970
         accountScope = value.accountScope
-        if provider == .kimiCode {
+        if provider.usesReportedQuotaWindows {
             var rows: [Detail] = []
-            if let wallet = value.buckets.first?.extraUsage {
+            if provider == .kimiCode, let wallet = value.buckets.first?.extraUsage {
                 rows.append(.init(label: L10n.text("kimi-code.quota.extra"), value: wallet.amount(wallet.balanceCents)))
                 let spent = [wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]
                 rows.append(.init(label: L10n.text("kimi-code.quota.monthlySpend"), value: spent.compactMap { $0 }.joined(separator: " / ")))

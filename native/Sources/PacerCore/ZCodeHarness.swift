@@ -4,8 +4,8 @@ package enum ZCodeHarness {
     package static let definition = LocalHarnessDefinition(descriptor: .init(id: .zcode, name: "ZCode", symbol: "z.square",
         brand: .init(dark: .init(0xF19BBC), light: .init(0xA33162), accentLift: 0.75, accentLuminance: 0.24),
         website: URL(string: "https://zcode.z.ai/"), balance: .quotaWindows, hasRateDisplay: true, hasTaskProgress: true,
-        progressConnector: true), platforms: [.macOS], home: ".zcode",
-        dataFile: "cli/db/db.sqlite", windowsExecutables: [], macCLIName: "zcode", macApplicationNames: ["ZCode"],
+        progressConnector: true), platforms: [.macOS, .windows], home: ".zcode",
+        dataFile: "cli/db/db.sqlite", windowsExecutables: ["Programs/ZCode/ZCode.exe", "ZCode/ZCode.exe"], macCLIName: "zcode", macApplicationNames: ["ZCode"],
         macBundleIdentifiers: ["dev.zcode.app"], macTeamIdentifier: "8A5X4JJ39T", conversationScheme: "zcode",
         progressConfigFile: "cli/config.json", makeMonitor: { ZCodeMonitor(io: $0) })
 

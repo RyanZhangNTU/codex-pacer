@@ -111,6 +111,26 @@ internal static class ConversationApplicationChecks
             "kimi-code://sessions/%2f", "kimi-code://sessions/a/../parent_1", "https://sessions/parent_1" })
             Check(!await kimi.OpenAsync(kimiPlan with { Url = invalid }), "Only a canonical Kimi session URL reaches the signed handler");
         Check(signedLaunches == 1 && appLaunches == 1, "Invalid destinations never launch the app");
+        WindowsConversationApplication.Register([new("zcode", "automatic", true, true,
+            Launch: new("zcode", "北京智谱华章科技股份有限公司", ["Programs/ZCode/ZCode.exe"], null))]);
+        const string path = @"C:\Apps\ZCode.exe";
+        Check(WindowsConversationApplication.RegisteredPath($"\"{path}\" -- \"%1\"", true) == path &&
+            WindowsConversationApplication.RegisteredPath($"\"{path}\" \"%1\"", true) == null,
+            "ZCode uses the registered URL separator");
+        const string workspace = "zcode://workspace/open?path=C:%5CProject%20A%2BB";
+        var withWorkspace = WindowsConversationApplication.StartInfo(path, new Uri(workspace), true);
+        Check(!withWorkspace.UseShellExecute && withWorkspace.FileName == path && withWorkspace.ArgumentList is ["--", var urlArgument] &&
+            urlArgument == new Uri(workspace).AbsoluteUri && WindowsConversationApplication.StartInfo(path, null, true).ArgumentList.Count == 0,
+            "Only a workspace launch passes the URL after a separate -- argument");
+        var zcode = new WindowsConversationApplication(_ => false, signedHandler: (provider, uri) => provider == "zcode" && uri.OriginalString == workspace,
+            openApplication: provider => Task.FromResult(provider == "zcode"));
+        var plan = appOnly with { Provider = "zcode" };
+        Check(await zcode.OpenAsync(plan) && await zcode.OpenAsync(plan with { Url = workspace }), "ZCode opens its app or workspace");
+        foreach (string invalid in new[] { "zcode://workspace/open?path=relative", "zcode://workspace/open?path=%2F%2Fserver",
+            "zcode://workspace/open?path=C:/a&x=b", "zcode://workspace/open?path=C:/x%0a", "zcode://workspace/open?path=C:/x#",
+            "zcode://workspace/other/../open?path=C:/x", "zcode://share/import?path=C:/x", "zcode://workspace/open?path=C:/x%zz", "zcode://workspace/open?path=C:/%FF" })
+            Check(!WindowsConversationApplication.TryDestination("zcode", invalid, null, out _, out _), "Unexpected workspace URL accepted");
+        Check(!await zcode.OpenAsync(plan with { Url = workspace, WebUrl = web }), "ZCode rejects a web fallback");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

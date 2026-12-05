@@ -109,7 +109,7 @@ internal sealed partial class SettingsWindow
             };
             rows.Add(InfoRow(ui.Text("provider.account"), Actions(harnessQuotaAccount, harnessOpenApp), id: id + ".account"));
             rows.Add(InfoRow(ui.Text("provider.usage"), Actions(harnessQuotaUsage, harnessQuotaRefresh), id: id + ".usage"));
-            if (provider == "kimi-code") rows.Add(harnessQuotaDetails = new StackPanel());
+            if (provider is "kimi-code" or "zcode") rows.Add(harnessQuotaDetails = new StackPanel());
             // Antigravity quits with its window, and its quota stops, unless "Keep in menu bar" is on.
             if (provider == "antigravity") rows.Add(harnessBackground = BuildBackgroundRow(id));
         }

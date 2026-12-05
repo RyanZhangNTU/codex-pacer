@@ -38,9 +38,14 @@ def check(scratch):
     # combined target, WindowsFileSystem would be visible and this probe would pass.
     probe = scratch / "core-boundary-contract.swift"
     probe.write_text("let forbiddenHostReference = WindowsFileSystem()\n", encoding="utf-8")
+    # Core's absolute source paths exceed Windows' 32K command line, so name
+    # them relative to the Core directory the compiler runs in.
+    root = directory.resolve()
+    names = [str(path.resolve().relative_to(root)) if path.resolve().is_relative_to(root) else str(path.resolve()) for path in sources]
     try:
         result = subprocess.run([command["executable"], "-typecheck", "-module-name", "PacerCore", "-I", command["importPath"],
-                                 *compiler_arguments(command), *map(str, sources), str(probe)], capture_output=True, text=True, encoding="utf-8")
+                                 *compiler_arguments(command), *names, str(probe.resolve())], cwd=root,
+                                capture_output=True, text=True, encoding="utf-8")
         if result.returncode == 0 or "cannot find 'WindowsFileSystem' in scope" not in result.stderr:
             raise RuntimeError("Core/host boundary probe did not reject the Windows type: " + result.stderr[-4000:])
     finally:

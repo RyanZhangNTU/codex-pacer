@@ -151,6 +151,148 @@ package enum ZCodeSetup {
         return nil
     }
 
+    /// The journal may contain commands from another installation or an interrupted move.
+    /// Keep its shared state until the last recorded command and reporter are gone.
+    package static func uninstall(home: URL, executable: String, hookCommand: String?, storage: any ProgressPluginStorage,
+                                  checkOnly: Bool) throws {
+        let home = home.standardizedFileURL
+        try storage.validate(home)
+        guard storage.exists(home) else { return }
+        guard storage.isDirectory(home), LocalHarnessProgressSetup.validPath(executable) else {
+            throw ClaudeHookInstaller.Failure.invalidSettings
+        }
+        let folder = directory(home), marker = manifest(home)
+        let cli = home.appendingPathComponent("cli"), config = cli.appendingPathComponent("config.json")
+        let flag = LocalHarnessProgressSetup.flag(home), progress = flag.deletingLastPathComponent()
+        let files = ProgressUninstallFiles(storage)
+        let saved = try files.readIfPresent(marker), original = try files.readIfPresent(config)
+        var state = try saved.map { bytes in
+            try validateKeys(JSONFieldView.document(bytes, maximumBytes: 2 << 20))
+            return try JSONDecoder().decode(Manifest.self, from: bytes)
+        }
+        var json = ZCodeConfig(data: original ?? Data("{}".utf8))
+        let conflict = ClaudeHookInstaller.Failure.changedSettings
+        guard try json.value([])?.isObject == true else { throw ClaudeHookInstaller.Failure.invalidSettings }
+        let previous = state
+        var created = state?.created ?? []
+        let ownedCommand = hookCommand.flatMap { command in
+            state?.commands.first(where: { $0.utf8.elementsEqual(command.utf8) })
+        }
+        if let ownedCommand { state?.commands.remove(ownedCommand) }
+        let ownedReporter = state?.reporters.first(where: { $0.utf8.elementsEqual(executable.utf8) })
+        if let ownedReporter { state?.reporters.remove(ownedReporter) }
+        let removedHook = try removeHooks(from: &json, executable: executable, command: hookCommand, created: &created)
+        let servers = ["mcp", "servers"], server = servers + [CodexProgressEvidence.server]
+        var removedServer = false, anotherServer = false
+        if let value = try json.value(server) {
+            let fields = try value.fields()
+            if fields["command"]?.string(limit: 65536)?.utf8.elementsEqual(executable.utf8) == true {
+                try validateKeys(value)
+                let target = LocalHarnessProgressSetup.Target(home: home, configFile: "cli/config.json", reporter: executable, enabled: false)
+                guard try json.equals(value, ["type": "stdio", "command": executable, "args": target.nativeCommand.arguments]) else { throw conflict }
+                try json.set(server, to: nil)
+                removedServer = true
+            } else {
+                // A different executable keeps its flag and rule. An unrecognizable
+                // replacement for our recorded reporter requires manual review.
+                if ownedReporter != nil, fields["command"]?.string(limit: 65536) == nil { throw conflict }
+                anotherServer = fields["args"].flatMap { try? $0.elements().compactMap { $0.string(limit: 65536) } } ==
+                    [TaskProgressReporter.localHarnessArgument, LocalHarnessProgressSetup.managedArgument, flag.path]
+            }
+        }
+        let owns = ownedCommand != nil || ownedReporter != nil || removedHook || removedServer
+        guard owns else { return }
+        let lastHooks = state?.commands.isEmpty != false
+        let last = lastHooks && state?.reporters.isEmpty != false
+        if lastHooks, let previous {
+            let enabled = try json.value(["hooks", "enabled"])
+            let current = enabled?.boolean()
+            guard enabled == nil || current != nil, current == true || current == previous.priorEnabled else { throw conflict }
+            if current != previous.priorEnabled { try json.set(["hooks", "enabled"], to: previous.priorEnabled) }
+        }
+        for path in [["hooks","events"], ["hooks"], servers, ["mcp"]] { try json.prune(path, created: &created) }
+        state?.created = created
+        let empty = try json.value([])?.fields().isEmpty == true
+        if original != nil { try files.stage(config, previous?.createdFile == true && empty ? nil : json.data) }
+
+        var changedRule = false
+        if !anotherServer && (removedServer || last) {
+            for file in [flag, LocalHarnessProgressSetup.reportedMarker(home)] {
+                if let data = try files.readIfPresent(file) {
+                    guard data == LocalHarnessProgressSetup.on else { throw conflict }
+                    try files.stage(file, nil)
+                }
+            }
+            let instructions = home.appendingPathComponent("AGENTS.md")
+            if let data = try files.readIfPresent(instructions) {
+                guard let text = String(data: data, encoding: .utf8) else { throw ClaudeHookInstaller.Failure.invalidSettings }
+                let next = text.replacingOccurrences(of: rule, with: "", options: .literal)
+                changedRule = next.contains("<!-- Codex Pacer progress -->") || next.contains("<!-- /Codex Pacer progress -->")
+                if !changedRule, next != text { try files.stage(instructions, next.isEmpty && previous?.createdRule == true ? nil : Data(next.utf8)) }
+            }
+            try files.pruneExistingDirectory(progress)
+        }
+        if last, storage.isDirectory(folder) {
+            for name in try storage.names(in: folder) where ZCodeHook.isFilename(name) {
+                let file = folder.appendingPathComponent(name)
+                guard let bytes = try files.readIfPresent(file), let receipt = try? JSONDecoder().decode(ZCodeHook.self, from: bytes),
+                      receipt.filename == name else { throw conflict }
+                try files.stage(file, nil)
+            }
+        }
+        // Keep ownership until the config, flag and receipts have been retired.
+        if let state { try files.stage(marker, last ? nil : JSONEncoder().encode(state)) }
+        if last {
+            try files.pruneExistingDirectory(folder)
+            if previous?.createdCLI == true { try files.pruneExistingDirectory(cli) }
+        }
+        try files.finish(checkOnly: checkOnly)
+        if changedRule { throw conflict }
+    }
+
+    // Foundation dictionaries collapse duplicate keys. Check the original JSON
+    // before using dictionary equality to authorize removal of a managed entry.
+    private static func validateKeys(_ value: JSONFieldView) throws {
+        if value.isObject {
+            var seen = Set<String>()
+            try value.forEachField { key, child in
+                guard seen.insert(key).inserted else { throw ClaudeHookInstaller.Failure.changedSettings }
+                try validateKeys(child)
+            }
+        } else if value.isArray {
+            try value.forEachElement { try validateKeys($0) }
+        }
+    }
+
+    private static func removeHooks(from json: inout ZCodeConfig, executable: String, command: String?,
+                                    created: inout Set<String>) throws -> Bool {
+        guard let command, let groups = try json.value(["hooks", "events"]) else { return false }
+        let launchers = [CodexHookProgram.quote(executable) + " ", "\"" + executable + "\" ", executable + " "]
+        var removed = false
+        for (event, array) in try groups.fields() {
+            for group in try array.elements(maximumCount: 512) {
+                guard let hooks = try group.fields()["hooks"], hooks.isArray else { continue }
+                let matches = try json.equals(group, entry(event, command))
+                for hook in try hooks.elements(maximumCount: 512) {
+                    let fields = try hook.fields()
+                    guard let actual = fields["command"]?.string(limit: 65536) else { continue }
+                    let usesThisHook = actual.contains(argument) && launchers.contains { actual.utf8.starts(with: $0.utf8) }
+                    guard matches || usesThisHook else { continue }
+                    try validateKeys(group)
+                    guard events.contains(event), matches, fields["async"]?.boolean() == true,
+                          actual.utf8.elementsEqual(command.utf8) else { throw ClaudeHookInstaller.Failure.changedSettings }
+                    removed = true
+                }
+            }
+        }
+        for event in events {
+            let path = ["hooks", "events", event]
+            try json.editHook(path, owned: [entry(event, command)], install: nil)
+            try json.prune(path, created: &created)
+        }
+        return removed
+    }
+
     package static func receive(home: URL, storage: any ClaudeHookStorage, read: () throws -> Data?) {
         do {
             var bytes = Data()

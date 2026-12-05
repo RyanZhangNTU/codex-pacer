@@ -179,7 +179,7 @@ internal sealed record HarnessUsage(int? ContextUsed, int? ContextCapacity, doub
 internal sealed record CodexSourceCandidate(string Path, string Source, string Label);
 internal sealed record CodexSourceReport(string Executable, string? SelectedExecutable, string? ExecutableIssue,
     IReadOnlyList<CodexSourceCandidate> Candidates, string Home, string EffectiveHome, string? HomeIssue, string HistoryTitle);
-internal sealed record EngineQuotaDashboard(int SchemaVersion, DashboardLayout Split, DashboardLayout Classic, IReadOnlyList<DashboardProvider> Providers, LegacyQuotaDashboard? LegacyCodex = null, LegacyQuotaDashboard? KimiWindows = null);
+internal sealed record EngineQuotaDashboard(int SchemaVersion, DashboardLayout Split, DashboardLayout Classic, IReadOnlyList<DashboardProvider> Providers, LegacyQuotaDashboard? LegacyCodex = null, IReadOnlyDictionary<string, LegacyQuotaDashboard>? ReportedWindows = null);
 internal sealed record LegacyQuotaDashboard(bool Fresh, string FreshnessText, string Help, IReadOnlyList<LegacyQuotaBucket> Buckets);
 internal sealed record LegacyQuotaBucket(string Id, string? Title, IReadOnlyList<LegacyQuotaWindow> Windows);
 internal sealed record LegacyQuotaWindow(string Id, string Label, double? RemainingPercent, double? RemainingTimePercent,

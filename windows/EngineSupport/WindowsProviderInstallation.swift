@@ -91,8 +91,7 @@ enum WindowsProviderInstallation {
             if let supplied = applicationURLs?[definition.descriptor.id] { return supplied.contains(where: executable) }
             // Explicit application lists make installation probes deterministic in tests.
             guard applicationURLs == nil else { return false }
-            let roots = ["ProgramFiles", "LOCALAPPDATA"].compactMap { WindowsEnvironment.value($0, in: environment) }
-                .filter(WindowsCodexExecutableDiscovery.absolute)
+            let locations = WindowsHarnessApplication.locations(definition, environment: environment, acceptsRoot: WindowsCodexExecutableDiscovery.absolute)
             let home = definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: environment),
                 isAbsolute: WindowsCodexExecutableDiscovery.absolute, userHome: userHome)
             // An app installed to a folder of the user's choosing is found
@@ -103,7 +102,7 @@ enum WindowsProviderInstallation {
                 WindowsURLHandler.localDrivePath(path) && names.contains(URL(fileURLWithPath: path).lastPathComponent.lowercased())
                     && executable(URL(fileURLWithPath: path))
             }
-            return app(roots.map { URL(fileURLWithPath: $0) }, paths: definition.windowsExecutables) || handler || definition.hasLocalData(home: home)
+            return locations.contains(where: executable) || handler || definition.hasLocalData(home: home)
         }.map(\.descriptor.id)
         return .init(codexInstalled: codex, claudeInstalled: claude, deepseekInstalled: deepseek, additional: Set(additional))
     }

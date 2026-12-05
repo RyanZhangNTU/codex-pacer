@@ -10,6 +10,9 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         Environment.SetEnvironmentVariable("KIMI_CODE_HOME", Path.Combine(Path.GetTempPath(), "pacer-kimi-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("ZCODE_CONFIG_DIR", Path.Combine(Path.GetTempPath(), "pacer-zcode-" + Guid.NewGuid().ToString("N")));
+        Environment.SetEnvironmentVariable("ZCODE_SESSION_DB", null);
+        Environment.SetEnvironmentVariable("ZCODE_SESSION_DB_PATH", null);
         if (args is ["--watchdog-decisions"])
         { EngineKernelWatchdogChecks.Decisions(); Console.WriteLine("PASS kernel window and rolling restart budget"); return 0; }
         if (args is ["--watchdog-only", var watchdogEngine, var mode] && mode is "control" or "fixture")
