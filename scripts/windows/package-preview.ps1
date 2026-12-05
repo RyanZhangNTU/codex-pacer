@@ -3,6 +3,7 @@ $env:PACER_ARCHITECTURE = $Architecture
 if ($BuildOnly -and $Architecture -ne 'arm64') { throw 'The build-only preview path is reserved for the ARM64 matrix job.' }
 . (Join-Path $PSScriptRoot 'environment.ps1')
 . (Join-Path $PSScriptRoot 'version.ps1')
+$taskStaging = $null
 Push-Location $taskRoot
 try {
     python -S scripts/windows/check-contract.py
@@ -16,6 +17,8 @@ try {
     $taskName = 'CodexPacer-' + $taskVersion.version + '-windows-' + $Architecture + '-preview-' + $taskCommit.Substring(0,7)
     if ($taskDirty) { $taskName += '-worktree' }
     $taskOutput = Join-Path $taskRoot 'output/windows'
+    # Staging folders that a stopped run left behind.
+    Remove-PacerOldItems -Directory (Join-Path $taskOutput 'preview-staging') -Pattern '^[0-9a-f]{32}$' -Keep 0 -OlderThanHours 24
     $taskStaging = Join-Path $taskOutput ('preview-staging/' + [Guid]::NewGuid().ToString('N'))
     $taskApplication = Join-Path $taskStaging 'CodexPacer'
     New-Item -ItemType Directory -Path $taskApplication -Force | Out-Null
@@ -75,6 +78,14 @@ try {
     [IO.Compression.ZipFile]::CreateFromDirectory($taskApplication, $taskArchive, [IO.Compression.CompressionLevel]::Optimal, $false)
     $taskDigest = (Get-FileHash -LiteralPath $taskArchive -Algorithm SHA256).Hash.ToLowerInvariant()
     [IO.File]::WriteAllText(($taskArchive + '.sha256'), ($taskDigest + '  ' + [IO.Path]::GetFileName($taskArchive) + "`n"), [Text.UTF8Encoding]::new($false))
+    # Keep the three latest previews of this architecture for manual checks.
+    Remove-PacerOldItems -Directory $taskOutput -Pattern ('^CodexPacer-.+-windows-' + $Architecture + '-preview-.+\.zip$') -Keep 3 -OlderThanHours 1
+    Get-ChildItem -LiteralPath $taskOutput -File -Filter '*.zip.sha256' | Where-Object { !(Test-Path -LiteralPath ($_.FullName -replace '\.sha256$', '')) } |
+        Remove-Item -Force
     if (!$BuildOnly) { & (Join-Path $PSScriptRoot 'test-preview.ps1') -Archive $taskArchive }
     Write-Output $taskArchive
-} finally { Pop-Location }
+} finally {
+    # The ZIP holds the application; its staging copy is no longer needed.
+    if ($taskStaging -and $env:PACER_KEEP_TEMP -ne '1') { Remove-PacerFolder $taskStaging }
+    Pop-Location
+}
