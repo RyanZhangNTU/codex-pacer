@@ -6,6 +6,32 @@ import PacerCore
 
 final class QuotaDashboardLayoutTests: XCTestCase {
     @MainActor
+    func testReportedQuotaStatusWithoutSnapshotCentersInsideRowInset() throws {
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo-kimi-code"])
+        model.selectProvider(.kimiCode)
+        model.quota = nil
+        let width = IslandWidth.expandedRange.lowerBound - 2 * IslandMetrics.edgeInset
+        for error in [nil, String(repeating: "A quota read failed. ", count: 8)] {
+            model.errorMessage = error
+            let dashboard = QuotaDashboardView(model: model, providers: [.kimiCode])
+                .frame(width: width, alignment: .leading)
+            let image = try XCTUnwrap(ImageRenderer(content: dashboard).cgImage)
+            let pixels = NSBitmapImageRep(cgImage: image)
+            let visibleColumns = (0..<pixels.pixelsWide).filter { x in
+                (0..<pixels.pixelsHigh).contains { y in (pixels.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 }
+            }
+            let left = try XCTUnwrap(visibleColumns.first)
+            let right = pixels.pixelsWide - 1 - (try XCTUnwrap(visibleColumns.last))
+            XCTAssertGreaterThanOrEqual(CGFloat(min(left, right)), IslandMetrics.rowInset)
+            XCTAssertEqual(left, right, accuracy: 2)
+
+            let status = QuotaProviderStatusView(model: model, provider: .kimiCode)
+                .frame(width: width - 2 * IslandMetrics.rowInset)
+            XCTAssertEqual(image.height, try XCTUnwrap(ImageRenderer(content: status).cgImage).height + 4)
+        }
+    }
+
+    @MainActor
     private func renderRing(_ view: QuotaDashboardRingView, name: String) async throws -> Data {
         let host = NSHostingView(rootView: view.frame(width: 180, height: 180).background(Color.black).preferredColorScheme(.dark))
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 180, height: 180),
