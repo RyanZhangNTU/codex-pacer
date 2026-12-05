@@ -23,7 +23,7 @@ final class WidthMeasurementTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH"); defaults.set(false, forKey: "monitorRemoteControl")
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         for demo in [false, true] {
-            let model = IslandModel(demo: demo, demoClock: { now }, demoArguments: ["--demo-claude", "--demo-deepseek"], defaults: defaults,
+            let model = makeIslandModel(demo: demo, demoClock: { now }, demoArguments: ["--demo-claude", "--demo-deepseek"], defaults: defaults,
                 installation: .init(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true))
             if !demo {
                 model.now = now
@@ -81,7 +81,7 @@ final class WidthMeasurementTests: XCTestCase {
     }
 
     func testMeasurementsRelayoutOnlyWhenRoundedContentChanges() async {
-        let model = IslandModel(demo: true)
+        let model = makeIslandModel(demo: true)
         var layouts = 0
         model.onLayoutChange = { layouts += 1 }
         model.updateMeasuredCompactWidth(110.1)
@@ -106,7 +106,7 @@ final class WidthMeasurementTests: XCTestCase {
         let name = testDefaultsName("WidthMeasurementTests")
         let defaults = UserDefaults(suiteName: name)!
         defer { removeTestDefaults(name) }
-        let model = IslandModel(demo: true, defaults: defaults)
+        let model = makeIslandModel(demo: true, defaults: defaults)
         model.updateMeasuredCompactWidth(212)
         defaults.set(false, forKey: "showAppButtons")
         model.applySettings(sourceChanged: false)

@@ -121,7 +121,7 @@ public enum QuotaDashboardPresentation {
                               preservingOrder: Bool = false, details: Bool = true,
                               periods: (AgentProvider) -> ExpandedPanelOptions.Periods = { _ in .both }) -> Layout {
         let ordered = order(providers, preservingOrder: preservingOrder)
-        if ordered == [.kimiCode] { return Layout(kind: .reportedWindows, slots: []) }
+        if ordered.count == 1, ordered.first?.usesReportedQuotaWindows == true { return Layout(kind: .reportedWindows, slots: []) }
         if usesLegacyCodexDisplay(providers: ordered, snapshot: snapshots[.codex], style: style) { return Layout(kind: .legacyCodex, slots: []) }
         if ordered == [.deepseek] { return Layout(kind: .deepseekSolo, slots: []) }
         let drawn = Self.slots(providers: ordered, style: style, preservingOrder: preservingOrder, periods: periods)

@@ -40,6 +40,7 @@ package enum LocalHarnessProgressSetup {
         let reporter: String
         let enabled: Bool
         package var kimiHooks: KimiSetup.Hooks?
+        package var zcodeHooks: ZCodeSetup.Hooks?
 
         package init(home: URL, configFile: String, reporter: String, enabled: Bool, ruleDirectory: String? = nil) {
             self.pluginProfile = nil

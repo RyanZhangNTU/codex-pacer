@@ -62,6 +62,11 @@ struct SettingsHelpPane: View {
                 Text(L10n.text("kimi-code.help"))
                 Button(L10n.text("kimi-code.help.settings")) { openPane?(.page(SettingsPane(provider: .kimiCode))) }.buttonStyle(.link)
             }
+        case .zcode:
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L10n.text("zcode.help"))
+                Button(L10n.text("zcode.help.settings")) { openPane?(.page(SettingsPane(provider: .zcode))) }.buttonStyle(.link)
+            }
         case .bar: HelpBarGuide()
         case .task: TaskRowGuide(style: .help)
         case .everyday: HelpEverydayGuide(openPane: openPane)
@@ -72,11 +77,12 @@ struct SettingsHelpPane: View {
 
 /// Help's four topics.
 enum HelpTab: CaseIterable {
-    case bar, task, everyday, collaboration, kimiCode
+    case bar, task, everyday, collaboration, kimiCode, zcode
 
     var title: String {
         switch self {
         case .kimiCode: AgentProvider.kimiCode.displayName
+        case .zcode: AgentProvider.zcode.displayName
         case .bar: L10n.text("help.tab.bar")
         case .task: L10n.text("help.tab.task")
         case .everyday: L10n.text("help.tab.everyday")
@@ -119,6 +125,7 @@ private struct HelpTabBar: View {
     @ViewBuilder private func icon(_ tab: HelpTab) -> some View {
         switch tab {
         case .kimiCode: ProviderAppIcon(provider: .kimiCode, size: 15)
+        case .zcode: ProviderAppIcon(provider: .zcode, size: 15)
         case .bar: BarMark().frame(width: 15, height: 15).foregroundStyle(accent)
         case .task: TaskMark().frame(width: 15, height: 15).foregroundStyle(accent)
         case .everyday: Image(systemName: "cursorarrow").font(.system(size: 13, weight: .medium)).foregroundStyle(accent)

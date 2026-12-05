@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "3c3f1b55a5f986ce29daef6965518dd675deb5a8d4abd59fbca5412f38d21d2b",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "5280aae1298f0bc0ec494439a74ee9a647eec70804fb7b11f135250bb3ac4fab",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -1232,6 +1232,7 @@
     "main.search.support": "\u661f\u6807 \u8d5e\u52a9 \u5496\u5561 \u5fae\u4fe1 \u9700\u6c42 Bug",
     "main.search.workbuddy": "WorkBuddy \u79ef\u5206 \u8d26\u6237 \u767b\u5f55 \u5957\u9910 \u8fdb\u5ea6\u5706\u73af \u8fde\u63a5\u5668 \u6587\u4ef6\u5939",
     "main.search.workbuddy-ai": "WorkBuddy AI \u6d77\u5916\u7248 \u79ef\u5206 \u8d26\u6237 \u767b\u5f55 \u5957\u9910 \u8fdb\u5ea6\u5706\u73af \u8fde\u63a5\u5668 \u6587\u4ef6\u5939",
+    "main.search.zcode": "\u667a\u8c31 Z.ai ZCode \u547d\u4ee4\u884c \u684c\u9762 \u4efb\u52a1 \u5ba1\u6279 \u8fdb\u5ea6 \u989d\u5ea6",
     "main.search_clear": "\u6e05\u9664\u641c\u7d22",
     "main.search_empty": "\u6ca1\u6709\u7ed3\u679c",
     "main.section.display": "\u663e\u793a",
@@ -1283,6 +1284,7 @@
     "module.workbuddy-ai.summary": "\u67e5\u770b WorkBuddy AI \u7684\u4efb\u52a1\u3001\u79ef\u5206\u548c\u8fdb\u5ea6\u3002",
     "module.workbuddy-ai.title": "WorkBuddy AI\uff08\u6d77\u5916\u7248\uff09",
     "module.workbuddy.summary": "\u67e5\u770b WorkBuddy \u7684\u4efb\u52a1\u3001\u79ef\u5206\u548c\u8fdb\u5ea6\u3002",
+    "module.zcode.summary": "\u67e5\u770b ZCode \u7684\u4efb\u52a1\u3001\u5ba1\u6279\u548c\u989d\u5ea6\u3002",
     "modules.empty": "\u8fd9\u53f0\u7535\u8111\u4e0a\u8fd8\u6ca1\u6709\u627e\u5230\u670d\u52a1\u3002",
     "modules.get": "\u83b7\u53d6 %@",
     "modules.more_coming": "\u66f4\u591a\u670d\u52a1\u5373\u5c06\u63a8\u51fa",
@@ -1324,6 +1326,7 @@
     "panel.block.tasks": "\u4efb\u52a1\u5217\u8868",
     "panel.block.workbuddy": "WorkBuddy \u79ef\u5206",
     "panel.block.workbuddy-ai": "WorkBuddy AI \u79ef\u5206",
+    "panel.block.zcode": "ZCode \u989d\u5ea6",
     "panel.block_detail.actions": "\u653e\u5728\u7b2c\u4e00\u4e2a\u533a\u5757\u7684\u6807\u9898\u884c\uff1b\u5173\u6389\u7684\u6536\u8fdb \u22ef \u83dc\u5355\u3002",
     "panel.block_detail.antigravity": "\u67e5\u770b\u6240\u9009\u6a21\u578b\u8fd8\u5269\u591a\u5c11\u989d\u5ea6\u3002",
     "panel.block_detail.claude": "Claude \u7684 5 \u5c0f\u65f6\u4e0e 7 \u5929\u5269\u4f59\u989d\u5ea6\u3002\u6837\u5f0f\u3001\u6392\u5217\u3001\u8be6\u60c5\u548c\u523b\u5ea6\u5bf9\u6240\u6709\u989d\u5ea6\u751f\u6548\u3002",
@@ -1335,6 +1338,7 @@
     "panel.block_detail.tasks": "\u8fdb\u884c\u4e2d\u548c\u521a\u7ed3\u675f\u7684\u4efb\u52a1\uff0c\u70b9\u4e00\u884c\u56de\u5230\u5bf9\u8bdd\u3002",
     "panel.block_detail.workbuddy": "\u663e\u793a\u672c\u6708\u79ef\u5206\u3001\u989d\u5916\u79ef\u5206\uff0c\u4ee5\u53ca\u5237\u65b0\u548c\u5230\u671f\u65f6\u95f4\u3002",
     "panel.block_detail.workbuddy-ai": "\u663e\u793a\u672c\u6708\u79ef\u5206\u3001\u989d\u5916\u79ef\u5206\uff0c\u4ee5\u53ca\u5237\u65b0\u548c\u5230\u671f\u65f6\u95f4\u3002",
+    "panel.block_detail.zcode": "\u67e5\u770b\u5404\u5468\u671f\u7684\u5269\u4f59\u989d\u5ea6\u3002",
     "panel.chip.cost": "\u82b1\u8d39",
     "panel.chip.model": "\u6a21\u578b",
     "panel.chip.rate": "\u901f\u5ea6",
@@ -1725,6 +1729,7 @@
     "welcome.module.sign_in_detail": "\u767b\u5f55\u540e\u663e\u793a\u989d\u5ea6",
     "welcome.module.workbuddy-ai_missing": "\u672a\u627e\u5230 WorkBuddy AI",
     "welcome.module.workbuddy_missing": "\u672a\u627e\u5230 WorkBuddy",
+    "welcome.module.zcode_missing": "\u672a\u627e\u5230 ZCode",
     "welcome.modules.less": "\u6536\u8d77\u672a\u627e\u5230\u7684\u670d\u52a1",
     "welcome.modules.more": "\u53e6\u6709 %ld \u4e2a\u670d\u52a1\u672a\u5728\u8fd9\u53f0\u7535\u8111\u4e0a\u627e\u5230",
     "welcome.next": "\u4e0b\u4e00\u6b65",
@@ -2009,6 +2014,15 @@
     "workbuddy.login.signed_in": "\u5df2\u767b\u5f55 WorkBuddy",
     "workbuddy.login.signed_in_detail": "\u6b63\u5728\u8bfb\u53d6\u79ef\u5206\u2026",
     "workbuddy.login.title": "\u767b\u5f55 WorkBuddy",
-    "workbuddy.progress_ring_help": "WorkBuddy \u4f1a\u62a5\u544a\u5b8c\u6210\u4e86\u591a\u5c11\uff0c\u753b\u5728\u4efb\u52a1\u56fe\u6807\u5916\u5708\u3002Pacer \u4f1a\u628a\u8fdb\u5ea6\u5de5\u5177\u52a0\u5165 WorkBuddy \u7684\u8fde\u63a5\u5668\uff0c\u9700\u8981\u5728 WorkBuddy \u91cc\u4fe1\u4efb\u4e00\u6b21\u3002"
+    "workbuddy.progress_ring_help": "WorkBuddy \u4f1a\u62a5\u544a\u5b8c\u6210\u4e86\u591a\u5c11\uff0c\u753b\u5728\u4efb\u52a1\u56fe\u6807\u5916\u5708\u3002Pacer \u4f1a\u628a\u8fdb\u5ea6\u5de5\u5177\u52a0\u5165 WorkBuddy \u7684\u8fde\u63a5\u5668\uff0c\u9700\u8981\u5728 WorkBuddy \u91cc\u4fe1\u4efb\u4e00\u6b21\u3002",
+    "zcode.help": "\u70b9\u9009 ZCode \u4efb\u52a1\u5373\u53ef\u6253\u5f00\u5176\u5de5\u4f5c\u533a\u3002",
+    "zcode.help.settings": "\u6253\u5f00 ZCode \u8bbe\u7f6e",
+    "zcode.open_workspace": "\u6253\u5f00\u5de5\u4f5c\u533a",
+    "zcode.progress.allow": "\u6253\u5f00 ZCode \u4e2d\u7b49\u5f85\u5ba1\u6279\u7684\u4efb\u52a1\uff0c\u5141\u8bb8\u4f7f\u7528 Pacer \u7684\u8fdb\u5ea6\u5de5\u5177\u3002",
+    "zcode.progress.pending": "\u7b49\u5f85\u9996\u6b21\u4e0a\u62a5",
+    "zcode.progress.start": "\u5982\u679c ZCode \u5728\u4e0b\u4e2a\u4efb\u52a1\u4e2d\u8be2\u95ee\uff0c\u8bf7\u5141\u8bb8\u4f7f\u7528 Pacer \u8fdb\u5ea6\u5de5\u5177\u3002",
+    "zcode.progress_ring_help": "\u4efb\u52a1\u4e2d\u51fa\u73b0\u63d0\u793a\u65f6\uff0c\u5141\u8bb8 ZCode \u4f7f\u7528 Pacer \u7684\u8fdb\u5ea6\u5de5\u5177\u3002",
+    "zcode.quota.monthlyTools": "\u6bcf\u6708\u5de5\u5177\u989d\u5ea6",
+    "zcode.quota.unavailable": "\u672a\u80fd\u4ece ZCode \u8bfb\u53d6\u7528\u91cf\u3002"
   }
 }

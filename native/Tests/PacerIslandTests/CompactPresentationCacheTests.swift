@@ -16,7 +16,7 @@ final class CompactPresentationCacheTests: XCTestCase {
         let (defaults, suite) = try defaults()
         defer { removeTestDefaults(suite) }
         CompactIslandLayout(leading: [.activity, .status, .tps], trailing: [.quota]).save(to: defaults)
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: true, claudeInstalled: false, deepseekInstalled: false))
         model.now = Date(timeIntervalSince1970: 1_800_000_000)
         for showsStatus in [true, false, true, false] {
@@ -44,7 +44,7 @@ final class CompactPresentationCacheTests: XCTestCase {
         let (defaults, suite) = try defaults()
         defer { removeTestDefaults(suite) }
         CompactIslandLayout.standard.save(to: defaults)
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false, deepseekInstalled: false))
         model.now = Date(timeIntervalSince1970: 1_800_000_000)
         let first = model.compactPresentation(showsStatus: true)
@@ -56,7 +56,7 @@ final class CompactPresentationCacheTests: XCTestCase {
     func testInvalidProjectionAndMissingComponentsHideSafelyThenRecover() async throws {
         let (defaults, suite) = try defaults()
         defer { removeTestDefaults(suite) }
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false, deepseekInstalled: false))
         model.now = Date(timeIntervalSince1970: .infinity)
         XCTAssertEqual(model.compactPresentation(), .empty)
@@ -82,7 +82,7 @@ final class CompactPresentationCacheTests: XCTestCase {
         ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
         let tomorrow = Date().addingTimeInterval(86_400)
         let now = try XCTUnwrap(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: tomorrow))
-        let model = IslandModel(demo: true, demoClock: { now }, demoArguments: ["--demo-collapsed"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoClock: { now }, demoArguments: ["--demo-collapsed"], defaults: defaults)
         let thinking = model.compactBarSnapshot()
         XCTAssertEqual(thinking.output.leading, ["activity", "status", "tps"])
         XCTAssertEqual(thinking.output.component(.status).text, L10n.text("activity.thinking"))
@@ -127,7 +127,7 @@ final class CompactPresentationCacheTests: XCTestCase {
         defaults.set("future", forKey: "compactMetric")
         defaults.set("", forKey: QuotaRingSlot.outer.defaultsKey)
         defaults.set("future", forKey: QuotaRingSlot.inner.defaultsKey)
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: .init(codexInstalled: true, claudeInstalled: false, deepseekInstalled: false))
         _ = model.compactPresentation()
         let options = try XCTUnwrap(model.compactPresentationCache[true]?.request.options)

@@ -1898,3 +1898,18 @@
 "kimi-code.help" = "Turn on Kimi Code in the Module Library to follow desktop and CLI tasks. Select a task to open its conversation. For account quota, keep the signed-in Kimi Code desktop app open.";
 "kimi-code.quota.extra" = "Extra usage balance";
 "kimi-code.quota.monthlySpend" = "Extra usage this month";
+
+"module.zcode.summary" = "Follow ZCode tasks, approvals and quota.";
+"welcome.module.zcode_missing" = "ZCode not found";
+"main.search.zcode" = "Z.ai Zhipu ZCode CLI desktop tasks approvals progress quota";
+"panel.block.zcode" = "ZCode quota";
+"panel.block_detail.zcode" = "See the quota left in each period.";
+"zcode.progress_ring_help" = "Allow Pacer’s progress tool when ZCode asks during a task.";
+"zcode.progress.start" = "Allow Pacer’s progress tool if ZCode asks in your next task.";
+"zcode.progress.allow" = "Open the waiting task in ZCode and allow Pacer’s progress tool.";
+"zcode.progress.pending" = "Awaiting first report";
+"zcode.quota.monthlyTools" = "Monthly tools";
+"zcode.quota.unavailable" = "Couldn’t read usage from ZCode.";
+"zcode.help.settings" = "Open ZCode settings";
+"zcode.help" = "Select a ZCode task to open its workspace.";
+"zcode.open_workspace" = "Open Workspace";

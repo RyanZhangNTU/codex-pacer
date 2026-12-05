@@ -18,7 +18,7 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         var modules = ProviderModules()
         modules.setMode(enabled ? .enabled : .disabled, for: .antigravity)
         modules.save(to: defaults)
-        let model = IslandModel(demo: demo, demoArguments: demoArguments, defaults: defaults, installation: .init(installed: []),
+        let model = makeIslandModel(demo: demo, demoArguments: demoArguments, defaults: defaults, installation: .init(installed: []),
                                 historyDirectory: root, antigravityAppSettings: .init(directory: root))
         addTeardownBlock {
             await model.shutdown()

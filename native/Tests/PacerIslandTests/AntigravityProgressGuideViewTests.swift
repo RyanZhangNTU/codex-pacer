@@ -10,7 +10,7 @@ final class AntigravityProgressGuideViewTests: XCTestCase {
     private func demo(autoOpen: Bool = false) throws -> IslandModel {
         let domain = testDefaultsName("antigravity-guide")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: autoOpen ? ["--demo-antigravity", "--demo-antigravity-guide"] : ["--demo-antigravity"],
+        let model = makeIslandModel(demo: true, demoArguments: autoOpen ? ["--demo-antigravity", "--demo-antigravity-guide"] : ["--demo-antigravity"],
                                 defaults: defaults)
         addTeardownBlock {
             await model.harnessGuideFloat.close()

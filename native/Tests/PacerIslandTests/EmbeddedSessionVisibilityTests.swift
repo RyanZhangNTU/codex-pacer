@@ -148,7 +148,7 @@ final class EmbeddedSessionVisibilityTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH")
         ProviderModules(codexMode: provider == .codex ? .enabled : .disabled, claudeMode: provider == .claude ? .enabled : .disabled).save(to: defaults)
         let dismissals = root.appendingPathComponent("dismissals.json")
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: dismissals))
         model.hostApplicationResolver = { _, _, _ in [:] }

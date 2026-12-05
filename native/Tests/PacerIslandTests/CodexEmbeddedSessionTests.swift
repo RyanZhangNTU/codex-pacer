@@ -105,7 +105,7 @@ final class CodexEmbeddedSessionTests: XCTestCase {
         addTeardownBlock { removeTestDefaults(domain); try? FileManager.default.removeItem(at: root) }
         defaults.set(root.path, forKey: "codexHome"); defaults.set(false, forKey: "monitorSSH")
         ProviderModules(codexMode: .enabled, claudeMode: .disabled).save(to: defaults)
-        let model = IslandModel(demo: demo, defaults: defaults,
+        let model = makeIslandModel(demo: demo, defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
         model.hostApplicationResolver = { _, _, _ in [:] }

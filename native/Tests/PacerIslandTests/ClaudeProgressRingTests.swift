@@ -26,7 +26,7 @@ final class ClaudeProgressRingTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH")
         ProviderModules(codexMode: codex, claudeMode: .enabled).save(to: defaults)
         let clock = Date(timeIntervalSince1970: 1_800_000_000)
-        let model = IslandModel(demo: demo, demoClock: { clock }, demoArguments: demoArguments, defaults: defaults,
+        let model = makeIslandModel(demo: demo, demoClock: { clock }, demoArguments: demoArguments, defaults: defaults,
             installation: demo ? nil : ProviderInstallationDetection(codexInstalled: false, claudeInstalled: true),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
         model.hostApplicationResolver = { _, _, _ in [:] }
@@ -48,16 +48,16 @@ final class ClaudeProgressRingTests: XCTestCase {
     func testEveryProvidersRingIsOnUntilItsOwnSettingTurnsItOff() throws {
         let fixture = try fixture()
         func providers() -> Set<AgentProvider> { fixture.model.taskPresentationOptions(for: []).progressRingProviders }
-        XCTAssertEqual(providers(), [.claude, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode], "A user who never chose sees every ring")
+        XCTAssertEqual(providers(), [.claude, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode], "A user who never chose sees every ring")
         fixture.defaults.set(false, forKey: IslandModel.claudeProgressRingKey)
-        XCTAssertEqual(providers(), [.codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode])
+        XCTAssertEqual(providers(), [.codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode])
         fixture.defaults.set(false, forKey: IslandModel.deepseekProgressRingKey)
-        XCTAssertEqual(providers(), [.codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode])
+        XCTAssertEqual(providers(), [.codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode])
         fixture.defaults.set(["workbuddy"], forKey: IslandModel.disabledHarnessProgressKey)
-        XCTAssertEqual(providers(), [.codex, .workbuddyAI, .antigravity, .kimiCode], "Each edition's ring is off only once listed")
+        XCTAssertEqual(providers(), [.codex, .workbuddyAI, .antigravity, .kimiCode, .zcode], "Each edition's ring is off only once listed")
         fixture.defaults.set(["workbuddy", "workbuddy-ai"], forKey: IslandModel.disabledHarnessProgressKey)
-        XCTAssertEqual(providers(), [.codex, .antigravity, .kimiCode])
-        fixture.defaults.set(["workbuddy", "workbuddy-ai", "antigravity", "kimi-code"], forKey: IslandModel.disabledHarnessProgressKey)
+        XCTAssertEqual(providers(), [.codex, .antigravity, .kimiCode, .zcode])
+        fixture.defaults.set(["workbuddy", "workbuddy-ai", "antigravity", "kimi-code", "zcode"], forKey: IslandModel.disabledHarnessProgressKey)
         XCTAssertEqual(providers(), [.codex])
         fixture.defaults.set(false, forKey: IslandModel.codexProgressRingKey)
         XCTAssertEqual(providers(), [])

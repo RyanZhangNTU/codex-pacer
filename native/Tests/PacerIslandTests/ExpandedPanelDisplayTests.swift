@@ -20,7 +20,7 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         }
         defaults.set(false, forKey: "monitorSSH"); defaults.set(false, forKey: "monitorRemoteControl")
         configure(defaults)
-        let model = IslandModel(demo: false, defaults: defaults,
+        let model = makeIslandModel(demo: false, defaults: defaults,
             installation: .init(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true))
         model.now = now
         model.activities = DemoScenario.tasks(stage: .thinking, at: now)
@@ -224,19 +224,21 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         let all = pane([.codex, .claude, .deepseek])
         all.toggle(.claude)
         // Services that are off keep their hidden places, so turning one on later shows its block.
-        XCTAssertEqual(saved?.blocks, [.tasks, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode],
+        XCTAssertEqual(saved?.blocks, [.tasks, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode],
                        "The first edit saves the blocks as they then appeared")
         all.shift(.deepseek, by: -1)
-        XCTAssertEqual(saved?.blocks, [.tasks, .deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode])
+        XCTAssertEqual(saved?.blocks, [.tasks, .deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode])
         all.move(.tasks, before: nil)
-        XCTAssertEqual(saved?.blocks, [.deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .tasks])
+        XCTAssertEqual(saved?.blocks, [.deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode, .tasks])
         all.toggle(.claude)
-        XCTAssertEqual(saved?.blocks, [.claude, .deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .tasks],
+        XCTAssertEqual(saved?.blocks, [.claude, .deepseek, .codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode, .tasks],
                        "An added block goes before the first that usually follows it")
 
         XCTAssertEqual(SettingsExpandedPanelPane.rows([.tasks, .codex, .claude, .deepseekSpend, .deepseek], arrange: .pair),
                        [[.tasks], [.codex, .claude], [.deepseekSpend], [.deepseek]])
         XCTAssertEqual(SettingsExpandedPanelPane.rows([.codex, .claude], arrange: .stack), [[.codex], [.claude]])
+        XCTAssertEqual(SettingsExpandedPanelPane.rows([.codex, .kimiCode, .zcode, .claude], arrange: .pair),
+                       [[.codex], [.kimiCode], [.zcode], [.claude]])
 
         var choices = ExpandedPanelOptions()
         choices.pageSize = 5; choices.rowStyle = .oneLine; choices.setPeriods(.weekly, for: .claude)

@@ -66,7 +66,7 @@ final class CodexLogAttentionDisplayTests: XCTestCase {
         defaults.set(false, forKey: "monitorSSH")
         defaults.set(false, forKey: "monitorRemoteControl")
         ProviderModules(codexMode: .enabled, claudeMode: .disabled).save(to: defaults)
-        let model = IslandModel(defaults: defaults,
+        let model = makeIslandModel(defaults: defaults,
             installation: ProviderInstallationDetection(codexInstalled: false, claudeInstalled: false),
             completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
         model.hostApplicationResolver = { _, _, _ in [:] }

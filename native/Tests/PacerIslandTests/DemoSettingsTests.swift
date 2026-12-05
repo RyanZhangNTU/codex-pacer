@@ -23,7 +23,7 @@ final class DemoSettingsTests: XCTestCase {
 
     func testAntigravityDemoShowsItsFamilyApprovalFinalRateAndSeparateQuotaPools() throws {
         let defaults = try defaults()
-        let model = IslandModel(demo: true, demoClock: { self.now }, demoArguments: ["--demo-antigravity"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoClock: { self.now }, demoArguments: ["--demo-antigravity"], defaults: defaults)
         let rows = model.activities.filter { $0.provider == .antigravity }
         let child = try XCTUnwrap(rows.first { $0.parentThreadID != nil })
         XCTAssertTrue(rows.contains { $0.phase == .running && $0.threadID == child.parentThreadID })
@@ -38,11 +38,29 @@ final class DemoSettingsTests: XCTestCase {
         XCTAssertNil(snapshot.buckets.last?.windows.first?.resetsAt)
     }
 
+    func testKimiAndZCodeDemosKeepTheirOwnQuotaAndApprovalGuides() async throws {
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo-kimi-code", "--demo-zcode"], defaults: try defaults())
+        model.setDemoStage(.thinking)
+        let providers: [AgentProvider] = [.kimiCode, .zcode]
+        for provider in providers {
+            XCTAssertEqual(model.progressGuideInfo(provider), L10n.text(provider.rawValue + ".progress_ring_help"))
+            XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.start"))
+        }
+        model.setDemoStage(.tool)
+        for provider in providers {
+            XCTAssertEqual(model.activities.first { $0.provider == provider }?.phase, .waitingForInput)
+            XCTAssertEqual(model.progressGuide(provider)?.line, L10n.text(provider.rawValue + ".progress.allow"))
+        }
+        XCTAssertEqual(model.providerQuota(.kimiCode)?.windows.map(\.id), ["kimi-code/limit5h", "kimi-code/monthTotal"])
+        XCTAssertEqual(model.providerQuota(.zcode)?.windows.map(\.id), ["zcode/fiveHour", "zcode/weekly", "zcode/monthlyTools"])
+        await model.shutdown()
+    }
+
     func testSettingsPreserveDemoTasksStageRatesAndRequests() async throws {
         let defaults = try defaults(), clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
+        let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
         XCTAssertEqual(Set(model.enabledProviders), Set(HarnessRegistry.legacyIDs), "Demo automatic choices use synthetic installations")
-        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode],
+        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode, .zcode],
                        "Other modules read as not found in the demo until turned on")
         for stage in DemoTaskStage.allCases {
             model.setDemoStage(stage)
@@ -70,7 +88,7 @@ final class DemoSettingsTests: XCTestCase {
 
     func testContextLevelSettingReachesDemoRowsAndPersistsAfterReload() async throws {
         let defaults = try defaults()
-        let model = IslandModel(demo: true, demoClock: { self.now }, demoArguments: ["--demo"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoClock: { self.now }, demoArguments: ["--demo"], defaults: defaults)
         model.setDemoStage(.compacting)
         func compacting() throws -> ActivityTaskRowPresentation { try XCTUnwrap(model.taskPresentation.rows.first { $0.isCompacting }) }
         XCTAssertTrue(model.panelOptions.showContextLevel)
@@ -103,7 +121,7 @@ final class DemoSettingsTests: XCTestCase {
 
     func testSourceFixtureKeepsItsInjectedClockWithoutStartingDemoTasks() async throws {
         let defaults = try defaults(), clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
+        let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
                                 installation: .init(installed: [.codex, .claude]))
         XCTAssertEqual(model.now, clock)
         XCTAssertTrue(model.activities.isEmpty)
@@ -122,7 +140,7 @@ final class DemoSettingsTests: XCTestCase {
             })
             for provider in HarnessRegistry.legacyIDs { modules.setMode(enabled.contains(provider) ? .enabled : .disabled, for: provider) }
             modules.save(to: defaults)
-            let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
+            let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
             for stage in DemoTaskStage.allCases {
                 model.setDemoStage(stage)
                 XCTAssertEqual(Set(model.activities.map(\.provider)), enabled)
@@ -137,7 +155,7 @@ final class DemoSettingsTests: XCTestCase {
 
     func testModuleChangesRestoreTheSameDemoSnapshotAndUnreadState() async throws {
         let defaults = try defaults(), clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
+        let model = makeIslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
         for stage in [DemoTaskStage.tool, .completed] {
             model.setDemoStage(stage)
             let before = model.activities.sorted { $0.id < $1.id }, requests = model.pendingInputRequests
@@ -166,10 +184,10 @@ final class DemoWorkBuddyTests: XCTestCase {
         let domain = testDefaultsName("demo-workbuddy-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { removeTestDefaults(domain) }
-        let plain = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+        let plain = makeIslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
         XCTAssertFalse(plain.isModuleEnabled(.workbuddy), "The reference demo keeps WorkBuddy off and folded")
         XCTAssertNil(plain.harnessAccount(.workbuddy)?.reading)
-        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
         XCTAssertTrue(model.isModuleEnabled(.workbuddy))
         model.setDemoStage(.thinking)
         XCTAssertTrue(model.activities.contains { $0.provider == .workbuddy }, "Its demo task joins the others")
@@ -182,7 +200,7 @@ final class DemoWorkBuddyTests: XCTestCase {
     func testCreditsStayThroughSleepAndClearOnlyWhenTheModuleTurnsOff() async throws {
         let domain = testDefaultsName("demo-workbuddy-sleep")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
         defer { removeTestDefaults(domain) }
         let connection = try XCTUnwrap(model.harnessAccount(.workbuddy))
         let bill = try XCTUnwrap(connection.credits)
@@ -203,7 +221,7 @@ final class DemoWorkBuddyTests: XCTestCase {
     func testTheBarMarksCreditsLowAtTheModulesOwnLine() async throws {
         let domain = testDefaultsName("demo-workbuddy-low")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
         defer { removeTestDefaults(domain) }
         XCTAssertEqual(model.compactCredits.first { $0.provider == .workbuddy }?.low, false, "The demo bill is well above the default line")
         model.setCreditSettings(.workbuddy, HarnessCreditsSettings(center: .available, bar: .available, lowCredits: 1_000_000,
@@ -215,7 +233,7 @@ final class DemoWorkBuddyTests: XCTestCase {
     func testRestartingOverARunningTaskAsksFirstAndADemoNeverQuitsTheApp() async throws {
         let domain = testDefaultsName("demo-workbuddy-restart")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
+        let model = makeIslandModel(demo: true, demoArguments: ["--demo", "--demo-workbuddy"], defaults: defaults)
         defer { removeTestDefaults(domain) }
         model.setDemoStage(.thinking)
         XCTAssertTrue(model.visibleActivities.contains { $0.provider == .workbuddy && $0.phase == .running })

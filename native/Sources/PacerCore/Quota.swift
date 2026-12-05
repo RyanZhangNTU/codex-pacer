@@ -10,6 +10,7 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
     public var label: String {
         if id == "kimi-code/monthTotal" { return L10n.text("kimi-code.quota.monthTotal") }
         if id == "kimi-code/monthCode" { return L10n.text("kimi-code.quota.monthCode") }
+        if id == "zcode/monthlyTools" { return L10n.text("zcode.quota.monthlyTools") }
         guard let minutes = durationMinutes, minutes > 0 else { return L10n.text("quota.generic_window") }
         if minutes % 1440 == 0 { return L10n.text("quota.days", minutes / 1440) }
         if minutes % 60 == 0 { return L10n.text("quota.hours", minutes / 60) }

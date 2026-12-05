@@ -109,7 +109,10 @@ final class IslandModel: ObservableObject {
     private var hostTracking = HostApplicationTrackingState<HostApplication>()
     var lifecycle = ApplicationLifecycleCoordinator()
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .macOS,
-        io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(), kimiQuota: { try await MacKimiQuota.read(home: $0) }, now: { Date() }))
+        io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(),
+                  kimiQuota: { try await MacKimiQuota.read(home: $0) },
+                  zcodeDatabasePath: ZCodeHarness.databaseOverride(ProcessInfo.processInfo.environment),
+                  zcodeQuota: { try await MacZCodeQuota.read(home: $0) }, now: { Date() }))
     private var localHarnessActivities = HarnessActivitySources()
     @Published private var localHarnessRevision = 0
     /// Account credits by module, for each module that reads them from its bill.
@@ -996,6 +999,9 @@ final class IslandModel: ObservableObject {
             if id == .kimiCode {
                 target.kimiHooks = .init(enabled: isModuleEnabled(id), command: KimiSetup.posixCommand(executable: executable.path, home: target.home))
             }
+            if id == .zcode {
+                target.zcodeHooks = .init(enabled: isModuleEnabled(id), command: ZCodeSetup.posixCommand(executable: executable.path, home: target.home))
+            }
             let reportAt = localHarnessActivities[id]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
             guard let ticket = localHarnessProgressQueues[id, default: .init()].request(target, force: provider == id) else { continue }
             if !inspectOnly && !keepsState { localHarnessProgressStatuses[id] = enabled ? .init(.settingUp) : nil }
@@ -1003,6 +1009,9 @@ final class IslandModel: ObservableObject {
                 let status = await Task.detached(priority: .utility) {
                     if ticket.target.kimiHooks != nil {
                         return await KimiSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
+                    }
+                    if ticket.target.zcodeHooks != nil {
+                        return await ZCodeSetup.sync(ticket, storage: { MacProgressPluginStorage(profile: $0) })
                     }
                     let storage: any ClaudeHookStorage
                     if let profile = ticket.target.pluginProfile { storage = MacProgressPluginStorage(profile: profile) }
@@ -1246,7 +1255,7 @@ final class IslandModel: ObservableObject {
         guard let descriptor = HarnessRegistry.descriptor(for: provider), descriptor.progressConnector else { return nil }
         let state = localHarnessProgressStatuses[provider]
         return HarnessProgressGuide(setup: state?.setup, connection: state?.connection, reported: state?.reported ?? false,
-                                    ringOn: isModuleEnabled(provider) && showsHarnessProgress(provider), name: descriptor.name, permissionInTask: provider == .kimiCode,
+                                    ringOn: isModuleEnabled(provider) && showsHarnessProgress(provider), name: descriptor.name, provider: provider,
                                     addedAt: state?.addedAt, removedAt: state?.removedAt, app: localHarnessApps[provider],
                                     view: harnessAppViews[provider], openedConnectors: harnessOpenedConnectors[provider] != nil,
                                     pluginPlatform: localHarnesses.definition(for: provider)?.installsProgressPlugin == true ? .macOS : nil,
@@ -1257,7 +1266,7 @@ final class IslandModel: ObservableObject {
     /// The ⓘ text, also while the ring is off and there is no card to word it.
     func progressGuideInfo(_ provider: AgentProvider) -> String {
         guard let descriptor = HarnessRegistry.descriptor(for: provider) else { return "" }
-        return HarnessProgressGuide(setup: .settingUp, connection: nil, reported: false, ringOn: true, name: descriptor.name, permissionInTask: provider == .kimiCode,
+        return HarnessProgressGuide(setup: .settingUp, connection: nil, reported: false, ringOn: true, name: descriptor.name, provider: provider,
                                     pluginPlatform: localHarnesses.definition(for: provider)?.installsProgressPlugin == true ? .macOS : nil)?.info ?? ""
     }
 
@@ -1691,7 +1700,7 @@ final class IslandModel: ObservableObject {
     func canOpen(_ activity: SessionActivity) -> Bool {
         guard !activity.isIgnoredCodexSession else { return false }
         if let definition = localHarnesses.definition(for: activity.provider) {
-            if activity.provider == .kimiCode { return demo || desktopApplications[.kimiCode] != nil }
+            if activity.provider == .kimiCode || activity.provider == .zcode { return demo || desktopApplications[activity.provider] != nil }
             if definition.conversationScheme == nil { return desktopApplications[activity.provider] != nil }
             return providerDetected(activity.provider) && localHarnessActivities[activity.provider]?.conversationURLs[activity.id] != nil
         }
@@ -2073,7 +2082,7 @@ final class IslandModel: ObservableObject {
     /// The demo computer has the three original services; WorkBuddy reads as
     /// not found, so reference shots stay the same, unless `--demo-workbuddy`
     /// puts it there too. A module on in the demo adds its task and dial.
-    private static func demoInstallation(_ arguments: [String]?) -> ProviderInstallationDetection {
+    static func demoInstallation(_ arguments: [String]?) -> ProviderInstallationDetection {
         let modules = HarnessRegistry.localHarnesses.map(\.descriptor.id).filter { arguments?.contains("--demo-" + $0.rawValue) == true }
         return ProviderInstallationDetection(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true, additional: Set(modules))
     }
@@ -3638,6 +3647,11 @@ final class IslandModel: ObservableObject {
             quota.snapshot = DemoScenario.kimiQuota(at: now)
             localQuota[.kimiCode] = quota
         }
+        if demoArguments?.contains("--demo-zcode") == true {
+            var quota = LocalHarnessQuotaState()
+            quota.snapshot = DemoScenario.zcodeQuota(at: now)
+            localQuota[.zcode] = quota
+        }
         makeDeepSeekDemo()
         configureHarnessAccounts()
         guard demoArguments != nil else { return }
@@ -3707,6 +3721,13 @@ final class IslandModel: ObservableObject {
             demoRequests += sample.requests
             localHarnessActivities.replace(.kimiCode, with: sample)
             localHarnessProgressStatuses[.kimiCode] = .init(.configured, reported: stage == .completed || stage == .responding)
+        }
+        if demoArguments.contains("--demo-zcode"), isModuleEnabled(.zcode) {
+            let sample = DemoScenario.zcodeTask(stage: stage, at: now)
+            observed += sample.activities
+            demoRequests += sample.requests
+            localHarnessActivities.replace(.zcode, with: sample)
+            localHarnessProgressStatuses[.zcode] = .init(.configured, reported: stage == .completed || stage == .responding)
         }
         if demoArguments.contains("--demo-cloud") {
             let cloud = DemoScenario.claudeCloud(stage: stage, at: now)

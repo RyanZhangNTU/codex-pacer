@@ -26,7 +26,7 @@ final class NotificationDelivery {
             content.title = "Codex Pacer"
             let detail = hidden ? L10n.text("activity.hidden_local_name") : notice.detail
             content.body = L10n.text("notice.body", notice.title, detail)
-            if let provider = notice.taskProvider, provider.opensApplicationForTasks || provider == .kimiCode {
+            if let provider = notice.taskProvider, provider.opensApplicationForTasks || provider == .kimiCode || provider == .zcode {
                 content.userInfo["taskApplication"] = provider.rawValue
                 if let activity = notice.taskActivityID { content.userInfo["taskActivity"] = activity }
             }

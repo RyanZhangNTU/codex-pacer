@@ -13,18 +13,21 @@ public struct AgentProvider: RawRepresentable, Hashable, CaseIterable, Codable, 
     public static let claude = Self(registeredID: "claude")
     public static let deepseek = Self(registeredID: "deepseek")
     public static let kimiCode = Self(registeredID: "kimi-code")
+    public static let zcode = Self(registeredID: "zcode")
     public static let antigravity = Self(registeredID: "antigravity")
     public static let workbuddy = Self(registeredID: "workbuddy")
     public static let workbuddyAI = Self(registeredID: "workbuddy-ai")
     public static var allCases: [Self] { HarnessRegistry.ids }
 
     public var id: String { rawValue }
+    package var usesReportedQuotaWindows: Bool { self == .kimiCode || self == .zcode }
     package var quotaGroups: HarnessQuotaGroups? { HarnessRegistry.descriptor(for: self)?.quotaGroups }
     package var opensApplicationForTasks: Bool {
         HarnessRegistry.localHarnesses.contains { $0.descriptor.id == self && $0.conversationScheme == nil }
     }
     package var taskOpenLabel: String {
-        opensApplicationForTasks ? L10n.text("activity.open_app", displayName) : L10n.text("common.open_chat")
+        if self == .zcode { return L10n.text("zcode.open_workspace") }
+        return opensApplicationForTasks ? L10n.text("activity.open_app", displayName) : L10n.text("common.open_chat")
     }
     public var displayName: String { HarnessRegistry.descriptor(for: self)?.name ?? rawValue }
     public var taskSymbol: String { HarnessRegistry.descriptor(for: self)?.symbol ?? "circle" }

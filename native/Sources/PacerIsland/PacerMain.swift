@@ -20,6 +20,15 @@ enum PacerMain {
             }
             return
         }
+        if arguments.dropFirst().first == ZCodeSetup.argument {
+            if arguments.count == 3 {
+                let home = URL(fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL
+                ZCodeSetup.receive(home: home, storage: MacProgressPluginStorage(profile: home)) {
+                    try FileHandle.standardInput.read(upToCount: 32768)
+                }
+            }
+            return
+        }
         if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: arguments, flagEnabled: MacProgressPluginStorage.flagEnabled, read: {
             var buffer = [UInt8](repeating: 0, count: 4096)
             let count = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
@@ -288,7 +297,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         var demoArguments = CommandLine.arguments
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")
         if guideDemo { demoArguments.append("--demo-antigravity") }
-        model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity") || demoArguments.contains("--demo-kimi-code"),
+        model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity")
+                            || demoArguments.contains("--demo-kimi-code") || demoArguments.contains("--demo-zcode"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
@@ -462,12 +472,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             configuration.activates = true
             return await withCheckedContinuation { continuation in
                 NSWorkspace.shared.open([destination.url], withApplicationAt: destination.application, configuration: configuration) { _, error in
-                    continuation.resume(returning: error == nil ? .openedConversation : .failed(L10n.text("activity.open_failed")))
+                    let success: ActivityOpenOutcome = activity.provider == .zcode ? .openedApplication : .openedConversation
+                    continuation.resume(returning: error == nil ? success : .failed(L10n.text("activity.open_failed")))
                 }
             }
         }
-        if activity.provider == .kimiCode {
-            guard await MacLocalHarnessApplication.openApplication(provider: .kimiCode) else { return .failed(L10n.text("activity.open_failed")) }
+        if activity.provider == .kimiCode || activity.provider == .zcode {
+            guard await MacLocalHarnessApplication.openApplication(provider: activity.provider) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()
             return .openedApplication
         }
@@ -519,7 +530,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         Task { @MainActor [weak self] in
             guard let self else { return }
             if action == UNNotificationDefaultActionIdentifier, let provider = appID.flatMap(AgentProvider.init(rawValue:)),
-               provider.opensApplicationForTasks || provider == .kimiCode, self.model.isModuleEnabled(provider),
+               provider.opensApplicationForTasks || provider == .kimiCode || provider == .zcode, self.model.isModuleEnabled(provider),
                self.model.desktopApplications[provider] != nil {
                 // A notice about a task still on the island opens it as a row click does,
                 // which also clears an ended card; otherwise just open the app.
