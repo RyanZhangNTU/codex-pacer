@@ -3617,7 +3617,8 @@ final class IslandModel: ObservableObject {
     /// Each provider gets its own sample, whichever one Settings showed last.
     private func makeDemo() {
         redrawClock(demoClock())
-        for snapshot in DemoScenario.quota(.codex, at: now) { codexHistory.record(snapshot); codexQuota = snapshot }
+        let dualWindow = demoArguments?.contains("--demo-codex-windows") == true
+        for snapshot in DemoScenario.quota(.codex, at: now, codexFiveHour: dualWindow) { codexHistory.record(snapshot); codexQuota = snapshot }
         for snapshot in DemoScenario.quota(.claude, at: now) { claudeHistory.record(snapshot); claudeQuota = snapshot }
         if demoArguments?.contains("--demo-antigravity") == true {
             localQuota[.antigravity] = DemoScenario.antigravityQuota(at: now)

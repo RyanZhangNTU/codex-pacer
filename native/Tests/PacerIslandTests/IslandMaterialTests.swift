@@ -236,6 +236,42 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertNil(plain.attribute(.kern, at: 1, effectiveRange: nil), "A value without a unit is not spaced")
     }
 
+    func testRingStyleControlsTheActualLayersAndKeepsUnknownReadingsDashed() throws {
+        let rings = [
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: 62, stale: false, time: 0.25, provider: .codex),
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: nil, stale: true, provider: .codex)
+        ]
+        let size = CGSize(width: 20, height: 20)
+        let glyph = QuotaRingsGlyph(rings: rings, layout: .concentric)
+        XCTAssertEqual(glyph.frameSize, size)
+        let host = NSHostingView(rootView: glyph.frame(width: 20, height: 20))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func quotaView(_ view: NSView) -> QuotaRingsView? {
+            (view as? QuotaRingsView) ?? view.subviews.lazy.compactMap(quotaView).first
+        }
+        let view = try XCTUnwrap(quotaView(host))
+        let groups = try XCTUnwrap(view.layer?.sublayers)
+        XCTAssertEqual(groups.count, 2)
+        let bodies = try groups.map { try XCTUnwrap($0.sublayers?.first) }
+        let tracks = try bodies.map { try XCTUnwrap($0.sublayers?.first as? CAShapeLayer) }
+        for (track, width) in zip(tracks, [17.5, 10.9]) {
+            XCTAssertEqual(try XCTUnwrap(track.path).boundingBoxOfPath.width, width, accuracy: 0.02)
+            XCTAssertEqual(track.lineWidth, 2.1, accuracy: 0.01)
+        }
+        XCTAssertEqual(bodies.map { $0.sublayers?.count }, [3, 1], "Only the fresh reading has a fill and time tick")
+        XCTAssertEqual(tracks[0].strokeColor, tracks[1].strokeColor)
+        XCTAssertNil(tracks[0].lineDashPattern); XCTAssertNotNil(tracks[1].lineDashPattern)
+        XCTAssertEqual(view.ringOpacities, [1, 0.5])
+        let split = QuotaRingsGlyph(rings: rings, layout: .split)
+        XCTAssertEqual(split.arrangement, .split); XCTAssertEqual(split.frameSize, size)
+        XCTAssertEqual(QuotaRingsGlyph(rings: rings, layout: .sideBySide).frameSize.width, 36)
+        XCTAssertEqual(QuotaRingsGlyph(rings: [rings[0]], layout: .split).arrangement, .single)
+    }
+
     func testRingsDimInStepWithTheValueOnlyWhenAsked() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
         let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))

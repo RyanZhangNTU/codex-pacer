@@ -2,10 +2,50 @@ import AppKit
 import PacerCore
 import SwiftUI
 import XCTest
+import PacerTestSupport
 @testable import PacerIsland
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+    func testQuotaInspectorShowsTheChosenReadingAndOnlyTheSlotsUsedByItsStyle() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.rings")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-codex-windows", "--demo-collapsed"], defaults: defaults)
+        var choices = CompactComponentOptions()
+        choices.firstReading = .init(provider: .codex, measure: "5h")
+        choices.secondReading = .init(provider: .codex, measure: "7d")
+        for style in [CompactComponentOptions.RingLayout.concentric, .single] {
+            choices.ringLayout = style
+            choices.save(to: defaults)
+            let output = model.compactPresentation()
+            XCTAssertEqual(output.rings.map(\.remaining), style == .single ? [62] : [62, 43])
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(.standard), selection: .constant(.quotaGauge),
+                singleTask: .constant(.stage), metric: .constant("remaining"), windowID: .constant("auto"), claudeWindowID: .constant("auto"),
+                options: .constant(choices), providers: [.codex, .claude], openNotifications: {})
+            let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            func values(_ role: NSAccessibility.Role, in node: AnyObject) -> [String] {
+                let value: String? = node.accessibilityValue?()
+                let children = node.accessibilityChildren?() ?? []
+                return (node.accessibilityRole?() == role ? [value].compactMap { $0 } : []) +
+                    children.flatMap { values(role, in: $0 as AnyObject) }
+            }
+            let labels = values(.staticText, in: host), menus = values(.menuButton, in: host)
+            XCTAssertTrue(labels.contains(L10n.text(style == .single ? "layout.ring_slot.ring" : "layout.ring_slot.outer")))
+            XCTAssertEqual(labels.contains(L10n.text("layout.ring_slot.inner")), style == .concentric)
+            XCTAssertFalse(labels.contains(L10n.text("layout.option.ring_dim")))
+            XCTAssertTrue(menus.contains("Codex · " + L10n.text("settings.window_five_hour")))
+            XCTAssertEqual(menus.contains("Codex · " + L10n.text("settings.window_weekly")), style == .concentric)
+            window.close()
+        }
+        await model.shutdown()
+    }
+
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
         _ = NSApplication.shared
         let services: [AgentProvider] = [.codex, .claude, .deepseek]

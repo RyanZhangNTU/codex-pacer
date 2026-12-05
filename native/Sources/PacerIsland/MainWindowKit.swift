@@ -354,20 +354,27 @@ struct OutlineMenu<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let options: [(Value, String)]
+    var sections: [(String, [(Value, String)])] = []
+    var selectionLabel: String? = nil
     @State private var hovering = false
 
-    private var current: String { options.first { $0.0 == selection }?.1 ?? "—" }
+    private var current: String { selectionLabel ?? options.first { $0.0 == selection }?.1 ?? "—" }
+
+    private func items(_ choices: [(Value, String)]) -> some View {
+        ForEach(choices.indices, id: \.self) { index in
+            let value = choices[index].0
+            Toggle(choices[index].1, isOn: Binding(get: { selection == value }, set: { if $0 { selection = value } }))
+        }
+        .toggleStyle(.automatic)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         Menu {
-            // One checkable item per choice. The menu takes the card's switch
-            // style unless reset, which split each item in three and greyed it.
-            ForEach(options.indices, id: \.self) { index in
-                let value = options[index].0
-                Toggle(options[index].1, isOn: Binding(get: { selection == value }, set: { if $0 { selection = value } }))
+            items(options)
+            ForEach(sections.indices, id: \.self) { index in
+                Section(sections[index].0) { items(sections[index].1) }
             }
-            .toggleStyle(.automatic)
         } label: {
             HStack(spacing: 6) {
                 Text(current).font(.system(size: 12.5)).lineLimit(1)
@@ -378,7 +385,7 @@ struct OutlineMenu<Value: Hashable>: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.16)))
             .contentShape(shape)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty, vertical: true)
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
         .accessibilityValue(current)

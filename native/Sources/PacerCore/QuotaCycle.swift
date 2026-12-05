@@ -28,6 +28,7 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
     public private(set) var cycles: [QuotaCycle] = []
     public private(set) var accountScope: String?
     public private(set) var lastCapturedAt: Date?
+    public private(set) var knownRingWindows: [CompactRingWindow]?
     private var retention: TimeInterval { 7 * 86400 }
     public init() {}
     public mutating func prune(at now: Date) {
@@ -64,8 +65,13 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
 
     public mutating func record(_ snapshot: QuotaSnapshot, preservingMissingSeries: Bool = false) {
         guard let scope = snapshot.accountScope else { return }
-        if scope != accountScope { cycles.removeAll(); lastCapturedAt = nil; accountScope = scope }
+        if scope != accountScope { cycles.removeAll(); knownRingWindows = nil; lastCapturedAt = nil; accountScope = scope }
         guard snapshot.capturedAt >= (lastCapturedAt ?? .distantPast) else { return }
+        let reported = CompactRingWindow.reported(snapshot).map(\.0)
+        let previous = (knownRingWindows ?? []).filter { old in
+            !reported.contains { $0.bucket == old.bucket && $0.measure == old.measure }
+        }
+        knownRingWindows = Array((reported + previous).prefix(128))
         lastCapturedAt = snapshot.capturedAt
         prune(at: snapshot.capturedAt)
         let oldest = snapshot.capturedAt.addingTimeInterval(-retention)

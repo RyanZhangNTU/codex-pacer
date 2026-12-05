@@ -302,19 +302,14 @@ struct CompactIslandComponent: View {
     /// The rotating value names one service at a time; the other ring steps
     /// back with it, unless the rings' card turned that off.
     private var ringLink: QuotaRingsGlyph.Link? {
-        let shown = Set(output.leading + output.trailing)
-        guard choices.ringDim, choices.quotaMultiple == .alternate, output.rings.count > 1,
-              output.rings.allSatisfy({ $0.window == nil }),
-              shown.contains(CompactIslandLayout.Component.quota.rawValue), shown.contains(CompactIslandLayout.Component.quotaGauge.rawValue)
-        else { return nil }
-        let order = output.component(.quota).entries.map(\.provider)
-        return order.count > 1 ? .init(order: order, animates: !layoutProbe) : nil
+        guard choices.ringDim, output.canDimQuotaRings == true else { return nil }
+        return .init(order: output.component(.quota).entries.map(\.provider), animates: !layoutProbe)
     }
     private var rings: some View {
         QuotaRingsGlyph(rings: output.rings.map { ring in
-            .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed, time: ring.time, low: ring.low == true,
-                exhausted: ring.exhausted == true, window: ring.window, provider: ring.provider)
-        }, layout: choices.ringLayout, vertical: vertical, size: metrics.gauge, link: ringLink)
+            .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil, time: ring.time, low: ring.low == true,
+                exhausted: ring.exhausted == true, provider: ring.provider)
+        }, layout: output.ringStyle ?? choices.ringLayout, vertical: vertical, size: metrics.gauge, link: ringLink)
     }
     @ViewBuilder private var priceClock: some View {
         if let clock = snapshot.clock {
@@ -393,7 +388,7 @@ struct CompactIslandComponent: View {
             return L10n.text(clickToExpand ? "activity.header_toggle" : snapshot.hasPendingAttention ? "activity.header_open" : "activity.header_pin",
                 component == .activity ? item.help : snapshot.context.headerStatusText(language: L10n.language))
         case .priceClock: return ""
-        case .quotaGauge: return output.gaugeClock ? "" : item.help
+        case .quotaGauge: return output.gaugeClock ? "" : L10n.text("layout.gauge_help")
         default: return item.help
         }
     }

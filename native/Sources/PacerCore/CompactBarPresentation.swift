@@ -135,12 +135,13 @@ public enum CompactBarPresentation {
         public let low: Bool?
         /// Nothing left: the arc goes and the track turns red.
         public let exhausted: Bool?
-        /// "5h" or "7d" when the rings split one service's two windows.
+        /// Legacy period tag. Geometry comes from the projected style.
         public let window: String?
+        public let reading: CompactRingReading.ID?
         public init(provider: AgentProvider, remaining: Double?, dimmed: Bool, time: Double? = nil, low: Bool? = nil,
-                    exhausted: Bool? = nil, window: String? = nil) {
+                    exhausted: Bool? = nil, window: String? = nil, reading: CompactRingReading.ID? = nil) {
             self.provider = provider; self.remaining = remaining; self.dimmed = dimmed; self.time = time; self.low = low
-            self.exhausted = exhausted; self.window = window
+            self.exhausted = exhausted; self.window = window; self.reading = reading
         }
     }
     public struct Component: Codable, Equatable, Sendable {
@@ -187,6 +188,11 @@ public enum CompactBarPresentation {
         public let editorLeading: [String], editorTrailing: [String], leading: [String], trailing: [String]
         public let components: [Component], groups: [Group], windows: [Window]
         public let rings: [Ring]
+        /// The geometry after resolving automatic slots and legacy split fallbacks.
+        public let ringStyle: CompactComponentOptions.RingLayout?
+        public let ringReadings: [CompactRingReading]?
+        /// Whether separate services can dim in step with the rotating quota value.
+        public let canDimQuotaRings: Bool?
         public let ringChoices: [String]
         public let gaugeClock: Bool, singleTaskCount: Bool
         /// Every component's choices after per-field fallback.
@@ -206,7 +212,7 @@ public enum CompactBarPresentation {
                 ?? #"{"leading":[],"trailing":[],"version":\#(layout.version),"warnings":[]}"#
             return Self(version: 1, layoutJSON: layoutJSON, warnings: [],
                 editorLeading: [], editorTrailing: [], leading: [], trailing: [], components: [], groups: [], windows: [],
-                rings: [], ringChoices: ["none", "none"], gaugeClock: false, singleTaskCount: false,
+                rings: [], ringStyle: .single, ringReadings: [], canDimQuotaRings: false, ringChoices: ["none", "none"], gaugeClock: false, singleTaskCount: false,
                 componentOptions: CompactComponentOptions(), metrics: .standard, singleTaskPercent: false, stripLanes: nil)
         }()
 
@@ -225,7 +231,8 @@ public enum CompactBarPresentation {
               request.size.map({ $0.utf8.count <= 64 }) ?? true else { return nil }
         let choices = suppliedComponents ?? CompactComponentOptions.decode(request.componentOptions)
         let metrics = (request.size.flatMap(CompactBarSize.init(rawValue:)) ?? .standard).metrics
-        let ordered = HarnessRegistry.descriptors.filter { $0.balance != nil && request.providers.contains($0.id) }.map(\.id)
+        let modules = HarnessRegistry.descriptors.filter { $0.balance != nil && request.providers.contains($0.id) }
+        let ordered = modules.map(\.id)
         let providers = Set(ordered)
         var layout = suppliedLayout ?? (request.layout.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(CompactIslandLayout.self, from: $0) }?.normalized ?? .standard)
         if let warnings = request.warnings { layout.warnings = Set(warnings.compactMap(CompactIslandLayout.Warning.init(rawValue:))) }
@@ -262,10 +269,10 @@ public enum CompactBarPresentation {
         let date = context?.now ?? Date(timeIntervalSince1970: 0)
         func source(_ provider: AgentProvider) -> CompactBarContext.Source? { context?.sources.first { $0.provider == provider } }
         func selection(_ provider: AgentProvider) -> QuotaWindowSelection {
-            .init(saved: request.options.window(for: provider), snapshot: source(provider)?.snapshot)
+            .init(saved: request.options.window(for: provider), snapshot: source(provider)?.automaticSnapshot)
         }
         func selected(_ provider: AgentProvider) -> QuotaWindow? {
-            QuotaDashboardPresentation.selectedWindow(provider: provider, snapshot: source(provider)?.snapshot,
+            QuotaDashboardPresentation.selectedWindow(provider: provider, snapshot: source(provider)?.automaticSnapshot,
                 selection: request.options.window(for: provider))
         }
         let wallet = context?.wallet
@@ -285,38 +292,67 @@ public enum CompactBarPresentation {
             if values.count == 1, providers.contains(.deepseek) { values.append(.init(provider: .deepseek)) }
             ringChoices = values + Array(repeating: .none, count: 2 - values.count)
         } else { ringChoices = request.options.rings.map { $0 == .automatic ? .none : $0 } }
-        var ringProviders: [AgentProvider] = []
-        for choice in ringChoices {
-            guard let provider = choice.provider, providers.contains(provider),
-                  provider != .deepseek || wallet?.hasBudget == true, !ringProviders.contains(provider) else { continue }
-            ringProviders.append(provider)
-        }
-        func ring(_ provider: AgentProvider, window: QuotaWindow?, tag: String? = nil) -> Ring {
-            let remaining: Double?, dimmed: Bool
-            if provider == .deepseek { remaining = wallet?.budgetPercent; dimmed = wallet?.dimmed == true }
-            else if let account = credits(provider) { remaining = account.percent; dimmed = account.dimmed }
-            else {
-                remaining = source(provider)?.failed == true ? nil : window?.remainingPercent
-                dimmed = source(provider)?.snapshot?.isStale(at: date) == true || window?.resetsAt.map { $0 <= date } == true
-            }
+        let catalog = CompactRingCatalog(modules: modules, context: context, language: language)
+        func ring(_ provider: AgentProvider, remaining: Double?, dimmed: Bool, time: Double?,
+                  reading: CompactRingReading.ID?, tag: String? = nil) -> Ring {
             let exhausted = remaining.map { $0 < 0.5 } == true
             return .init(provider: provider, remaining: remaining, dimmed: dimmed,
-                time: choices.paceTick && !dimmed ? window?.remainingTimePercent(at: date).map { $0 / 100 } : nil,
+                time: choices.paceTick && !dimmed && remaining != nil ? time : nil,
                 low: !exhausted && choices.lowColor && remaining.map { $0 <= lowQuota } == true ? true : nil,
-                exhausted: exhausted ? true : nil, window: tag)
+                exhausted: exhausted ? true : nil, window: tag, reading: reading)
         }
-        var rings: [Ring] = ringProviders.map { ring($0, window: $0 == .deepseek ? wallet?.budgetWindow : selected($0)) }
-        // One service's two windows share the gauge when the split layout has both.
-        if choices.ringLayout == .split, let provider = ringProviders.first(where: windowed),
-           let windows = QuotaDashboardPresentation.bucket(provider: provider, snapshot: source(provider)?.snapshot)?.windows,
-           let five = windows.first(where: { $0.durationMinutes == 300 }), let week = windows.first(where: { $0.durationMinutes == 10080 }) {
-            rings = [ring(provider, window: five, tag: QuotaWindowSelection.fiveHour.rawValue),
-                     ring(provider, window: week, tag: QuotaWindowSelection.weekly.rawValue)]
+        func automaticRing(_ provider: AgentProvider, window: QuotaWindow?, tag: String? = nil) -> Ring {
+            let remaining: Double?, dimmed: Bool
+            if provider == .deepseek {
+                remaining = wallet?.failed == true ? nil : wallet?.budgetPercent
+                dimmed = wallet?.dimmed == true || wallet?.failed == true
+            } else if let account = credits(provider) {
+                remaining = account.dimmed ? nil : account.percent
+                dimmed = account.dimmed
+            } else {
+                remaining = source(provider)?.failed == true ? nil : window?.remainingPercent
+                dimmed = QuotaDashboardPresentation.isStale(snapshot: source(provider)?.automaticSnapshot, window: window, now: date)
+            }
+            let reading = window.flatMap { window in
+                catalog.items.first { $0.choice.id.provider == provider && $0.window == window }?.choice.id
+            } ?? (credits(provider)?.monthlyPercent == nil ? nil : .init(provider: provider, measure: "monthlyCredits"))
+            return ring(provider, remaining: remaining, dimmed: dimmed, time: window?.remainingTimePercent(at: date).map { $0 / 100 },
+                        reading: reading, tag: tag)
         }
+        var seen = Set<AgentProvider>()
+        var slots: [Ring?] = ringChoices.map { choice in
+            guard let provider = choice.provider, providers.contains(provider),
+                  provider != .deepseek || wallet?.hasBudget == true, seen.insert(provider).inserted else { return nil }
+            return automaticRing(provider, window: provider == .deepseek ? wallet?.budgetWindow : selected(provider))
+        }
+        let legacyBudget = seen.contains(.deepseek)
+        var style = choices.ringLayout
+        if style == .split {
+            let provider = slots.compactMap { $0?.provider }.first(where: windowed)
+            if let provider, let bucket = QuotaDashboardPresentation.bucket(provider: provider, snapshot: source(provider)?.automaticSnapshot),
+               let five = bucket.windows.first(where: { $0.durationMinutes == 300 }),
+               let week = bucket.windows.first(where: { $0.durationMinutes == 10080 }) {
+                slots = [automaticRing(provider, window: five, tag: "5h"), automaticRing(provider, window: week, tag: "7d")]
+            } else if choices.firstReading == nil && choices.secondReading == nil {
+                style = .concentric
+            }
+        }
+        if style == .single { slots = [slots.compactMap { $0 }.first] }
+        for (index, selection) in [choices.firstReading, choices.secondReading].prefix(slots.count).enumerated() {
+            guard let id = selection else { continue }
+            guard providers.contains(id.provider) else { slots[index] = nil; continue }
+            let item = catalog.items.first { $0.choice.id == id }
+            slots[index] = ring(id.provider, remaining: item?.remaining, dimmed: item?.dimmed ?? true, time: item?.time,
+                                reading: id, tag: ["5h", "7d"].contains(id.measure) ? id.measure : nil)
+        }
+        let rings = slots.compactMap { $0 }
+        if rings.count < 2 { style = .single }
         let clock = rings.isEmpty && providers.contains(.deepseek) && !layout.components.contains(.priceClock)
-        let usesBudget = layout.components.contains(.quotaGauge) && ringProviders.contains(.deepseek)
+        let legacySplit = choices.ringLayout == .split && choices.firstReading == nil && choices.secondReading == nil
+        let usesBudget = layout.components.contains(.quotaGauge) && wallet?.hasBudget == true &&
+            (legacySplit ? legacyBudget : rings.contains { $0.provider == .deepseek })
         func value(_ provider: AgentProvider) -> Double? {
-            quotaValue(provider: provider, snapshot: source(provider)?.snapshot, failed: source(provider)?.failed == true,
+            quotaValue(provider: provider, snapshot: source(provider)?.automaticSnapshot, failed: source(provider)?.failed == true,
                 metric: request.options.metric, selection: request.options.window(for: provider), now: date)
         }
         let known = ordered.filter {
@@ -343,7 +379,7 @@ public enum CompactBarPresentation {
             let raw = value(provider), number = percent(raw)
             return .init(provider: provider, text: number == "—" ? number : number + "%",
                 stripText: number, stripUnit: "%", dimmed: source(provider)?.failed == true ||
-                    QuotaDashboardPresentation.isStale(snapshot: source(provider)?.snapshot, window: selected(provider), now: date), value: raw,
+                    QuotaDashboardPresentation.isStale(snapshot: source(provider)?.automaticSnapshot, window: selected(provider), now: date), value: raw,
                 low: metric == .remaining && choices.lowColor && raw.map { $0 <= lowQuota } == true ? true : nil)
         }
         var entries = alternating.map(entry)
@@ -364,14 +400,18 @@ public enum CompactBarPresentation {
             return .init(provider: provider, text: number == "—" ? number : number + "%", stripText: number, dimmed: false, value: left)
         }
         func quotaName(_ provider: AgentProvider) -> String {
-            guard let groups = provider.quotaGroups, let id = source(provider)?.snapshot?.buckets.first?.id else { return provider.displayName }
+            guard let groups = provider.quotaGroups, let id = source(provider)?.automaticSnapshot?.buckets.first?.id else { return provider.displayName }
             return provider.displayName + " · " + groups.name(id, language: language)
         }
         let quotaHelp = ordered.map(entry).map { entry in L10n.text("provider.compact_quota", quotaName(entry.provider), entry.text, language: language) }.joined(separator: " · ")
-        let gaugeHelp = rings.map { ring in
-            L10n.text("provider.compact_quota", ring.window.map { quotaName(ring.provider) + " " + $0 } ?? quotaName(ring.provider),
-                ring.provider == .deepseek ? wallet?.budget ?? "—" : credits(ring.provider)?.text ?? ring.remaining.map { "\(Int(min(100, max(0, $0)).rounded()))%" } ?? "—", language: language)
-        }.joined(separator: " · ")
+        let positions = request.strip && style == .sideBySide ? ["top", "bottom"] : style.slotLabels
+        let gaugeHelp = zip(positions, rings).map { position, ring in
+            let measure = ring.reading.map(catalog.label)
+            let name = [ring.provider.displayName, measure].compactMap { $0 }.joined(separator: " ")
+            let reading = ring.remaining.map { L10n.text("layout.ring_reading.remaining", name, Int(min(100, max(0, $0)).rounded()), language: language) }
+                ?? L10n.text("layout.ring_reading.unknown", name, language: language)
+            return L10n.text("layout.ring_reading." + position, reading, language: language)
+        }.joined(separator: language == .english ? ". " : "。")
         let timeHelp = times.map { entry in L10n.text("provider.compact_time", quotaName(entry.provider), entry.text, language: language) }.joined(separator: " · ")
         let clockSummary = L10n.text("deepseek.clock_accessibility", L10n.text(wallet?.peakNow == true ? "deepseek.now.peak" : "deepseek.now.offpeak", language: language),
             DeepSeekDialPresentation.amount(wallet?.todayTotal ?? 0), language: language)
@@ -452,7 +492,7 @@ public enum CompactBarPresentation {
         }
         let stripLanes = Lanes(leading: runtime(.leading, strip: true), trailing: runtime(.trailing, strip: true))
         let windows: [Window] = ordered.filter(windowed).map { provider in
-            let snapshot = source(provider)?.snapshot
+            let snapshot = source(provider)?.automaticSnapshot
             let own = snapshot.flatMap { $0.buckets.first { $0.id == provider.rawValue } ?? $0.buckets.first }
             let weeklyOnly = own?.windows.contains(where: { $0.durationMinutes == 10080 }) == true && own?.windows.contains(where: { $0.durationMinutes == 300 }) == false
             return .init(provider: provider, label: L10n.text("provider.window_selection", provider.displayName, language: language),
@@ -463,7 +503,10 @@ public enum CompactBarPresentation {
             leading: request.strip ? stripLanes.leading : runtime(.leading, strip: false),
             trailing: request.strip ? stripLanes.trailing : runtime(.trailing, strip: false), components: componentValues,
             groups: CompactIslandLayout.Group.allCases.map { .init(id: $0.rawValue, label: L10n.text("layout.group." + $0.rawValue, language: language), components: $0.components.map(\.rawValue)) },
-            windows: windows, rings: rings, ringChoices: ringChoices.map(\.rawValue), gaugeClock: clock, singleTaskCount: request.options.singleTask == .count,
+            windows: windows, rings: rings, ringStyle: style, ringReadings: catalog.items.map(\.choice),
+            canDimQuotaRings: layout.components.isSuperset(of: [.quota, .quotaGauge]) && choices.quotaMultiple == .alternate &&
+                entries.count > 1 && style != .split && Set(rings.map(\.provider)).count == 2,
+            ringChoices: ringChoices.map(\.rawValue), gaugeClock: clock, singleTaskCount: request.options.singleTask == .count,
             componentOptions: choices, metrics: metrics,
             singleTaskPercent: request.options.singleTask == .percent, stripLanes: stripLanes)
     }
