@@ -7,7 +7,14 @@ $taskWork = [IO.Path]::GetFullPath((Join-Path $env:TEMP ('Codex Pacer 预览 ' +
 $taskExpectedWork = $taskWork
 $taskApp = Join-Path $taskWork '应用'
 $taskUnrelated = Join-Path $taskWork '工作目录'
-$taskOutput = Join-Path $taskRoot ('output/windows/preview-checks/' + [IO.Path]::GetFileNameWithoutExtension($taskArchive))
+$taskResults = Join-Path $taskRoot 'output/windows/preview-checks'
+# Results of earlier previews; keep the three latest besides this one.
+if (Test-Path -LiteralPath $taskResults) {
+    Get-ChildItem -LiteralPath $taskResults -Directory -Filter 'CodexPacer-*' | Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip 3 | Where-Object LastWriteTime -lt (Get-Date).AddHours(-1) |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+}
+$taskOutput = Join-Path $taskResults ([IO.Path]::GetFileNameWithoutExtension($taskArchive))
 New-Item -ItemType Directory -Path $taskApp,$taskUnrelated,$taskOutput -Force | Out-Null
 $taskChecks = @()
 try {
@@ -61,5 +68,6 @@ try {
 } finally {
     $taskResolved = [IO.Path]::GetFullPath((Resolve-Path -LiteralPath $taskWork).ProviderPath)
     if ($taskResolved -ne $taskExpectedWork -or (Get-Item -LiteralPath $taskResolved -Force).LinkType) { throw 'Unexpected preview cleanup directory.' }
-    Remove-Item -LiteralPath $taskResolved -Recurse -Force
+    if ($env:PACER_KEEP_TEMP -eq '1') { Write-Host "Kept the extracted preview in $taskResolved" }
+    else { Remove-Item -LiteralPath $taskResolved -Recurse -Force }
 }

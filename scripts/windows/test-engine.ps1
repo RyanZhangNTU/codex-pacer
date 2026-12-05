@@ -13,6 +13,7 @@ Push-Location $taskRoot
 $taskPreviousCatalogReference = $env:PACER_UI_CATALOG_REFERENCE
 $taskPreviousTestPython = $env:PACER_TEST_PYTHON
 $taskPreviousClaudePython = $env:PACER_CLAUDE_PYTHON_PACKAGE
+$taskTemporary = $null
 try {
     $env:PACER_DESKTOP_PIPE_FIXTURE = Get-DesktopPipeFixture
     $env:PACER_SSH_FIXTURE = Get-SSHFixture
@@ -26,8 +27,10 @@ try {
     $taskTests = @()
     if ($Filter) { $taskTests = @('--filter', $Filter) }
     $taskEntry = Join-Path $taskRoot 'windows/Tests/XCTestMain.swift'
-    swift test --build-system native --enable-xctest --disable-swift-testing --experimental-test-entry-point-path $taskEntry @taskSwiftFlags --package-path $taskStage --scratch-path $taskScratchPath @taskTests
+    # The source snapshot and the build cache stay in the user's TEMP; the build and the tests use a TEMP of their own.
+    $taskTemporary = Enter-PacerTemporary 'engine-tests'
+    swift test --build-system native --enable-xctest --disable-swift-testing --experimental-test-entry-point-path $taskEntry @taskSwiftFlags @taskSwiftCacheFlags --package-path $taskStage --scratch-path $taskScratchPath @taskTests
     if ($LASTEXITCODE -ne 0) { throw 'Windows engine tests failed.' }
     python -S scripts/windows/check-shared-compilation.py --scratch-path $taskScratchPath
     if ($LASTEXITCODE -ne 0) { throw 'Shared Core depends on host module members.' }
-} finally { $env:PACER_SSH_FIXTURE = $taskPreviousSSHFixture; $env:PACER_UI_CATALOG_REFERENCE = $taskPreviousCatalogReference; $env:PACER_TEST_PYTHON = $taskPreviousTestPython; $env:PACER_CLAUDE_PYTHON_PACKAGE = $taskPreviousClaudePython; $env:PACER_HARNESS_DESKTOP_FIXTURE = $taskPreviousHarnessFixture; $env:PACER_HARNESS_ELECTRON_FIXTURE = $taskPreviousElectronFixture; $env:PACER_DESKTOP_PIPE_FIXTURE = $taskPreviousPipeFixture; Pop-Location }
+} finally { Exit-PacerTemporary $taskTemporary; $env:PACER_SSH_FIXTURE = $taskPreviousSSHFixture; $env:PACER_UI_CATALOG_REFERENCE = $taskPreviousCatalogReference; $env:PACER_TEST_PYTHON = $taskPreviousTestPython; $env:PACER_CLAUDE_PYTHON_PACKAGE = $taskPreviousClaudePython; $env:PACER_HARNESS_DESKTOP_FIXTURE = $taskPreviousHarnessFixture; $env:PACER_HARNESS_ELECTRON_FIXTURE = $taskPreviousElectronFixture; $env:PACER_DESKTOP_PIPE_FIXTURE = $taskPreviousPipeFixture; Pop-Location }

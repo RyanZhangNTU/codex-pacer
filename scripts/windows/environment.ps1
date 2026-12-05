@@ -73,8 +73,77 @@ $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_CLI_HOME = Join-Path $taskRoot 'output/dotnet-home'
 $env:NUGET_PACKAGES = Join-Path $taskRoot 'output/nuget-packages'
 
+# The user's TEMP. The end of this file points TEMP at a folder of its own, and scripts started
+# from these scripts inherit the original through PACER_SYSTEM_TEMP.
+$taskSystemTemp = if ($env:PACER_SYSTEM_TEMP) { $env:PACER_SYSTEM_TEMP } else { [IO.Path]::GetTempPath() }
+$env:PACER_SYSTEM_TEMP = $taskSystemTemp
 # Sources are immutable snapshots; dependencies and object files reuse one isolated cache.
 $taskScratchPath = if ($env:PACER_WINDOWS_SCRATCH_PATH) { [IO.Path]::GetFullPath($env:PACER_WINDOWS_SCRATCH_PATH) } else {
-    Join-Path ([IO.Path]::GetTempPath()) ('codex-pacer-windows/build-6.4.2-' + $taskArchitecture.Name)
+    Join-Path $taskSystemTemp ('codex-pacer-windows/build-6.4.2-' + $taskArchitecture.Name)
 }
 $taskSwiftTargetFlags = @('--triple', $taskArchitecture.Triple)
+# SwiftPM keeps its shared manifest and repository cache under TEMP on Windows. Pin it there,
+# so a command that runs with another TEMP (below) still reuses the cache.
+$taskSwiftCacheFlags = @('--cache-path', (Join-Path $taskSystemTemp 'org.swift.swiftpm'))
+
+# Swift builds and the test suites leave folders in TEMP: driver scratch, fixtures and engine data.
+# Enter-PacerTemporary gives a command a TEMP of its own, and Exit-PacerTemporary deletes it after
+# success or failure. Set PACER_KEEP_TEMP=1 to keep the folder for inspection. The folder lives in
+# the shared tools folder below, so one left by a stopped run goes after a day.
+$taskTemporaryPrefix = 'pacer-run-'
+function Enter-PacerTemporary([Parameter(Mandatory)][string]$Label) {
+    $taskFolder = Join-Path $taskToolTemp ($taskTemporaryPrefix + $Label + '-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
+    New-PacerFolder $taskFolder
+    $taskState = [pscustomobject]@{ Folder = $taskFolder; Temp = $env:TEMP; Tmp = $env:TMP }
+    $env:TEMP = $taskFolder; $env:TMP = $taskFolder
+    return $taskState
+}
+function Exit-PacerTemporary($State) {
+    if (!$State) { return }
+    $env:TEMP = $State.Temp; $env:TMP = $State.Tmp
+    if ($env:PACER_KEEP_TEMP -eq '1') { Write-Host "Kept the temporary files of this run in $($State.Folder)"; return }
+    Remove-PacerFolder $State.Folder
+}
+# Creates a folder that belongs to the user. An elevated run (CI) would otherwise create folders
+# owned by Administrators.
+function New-PacerFolder([string]$Path) {
+    $null = New-Item -ItemType Directory -Path $Path
+    $taskAcl = Get-Acl -LiteralPath $Path
+    $taskAcl.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
+    Set-Acl -LiteralPath $Path -AclObject $taskAcl
+}
+# Deletes a folder without following links inside it. A process that is still exiting can hold a
+# file for a moment, so it retries before giving up with a warning.
+function Remove-PacerFolder([string]$Path, [int]$Attempts = 5) {
+    for ($taskAttempt = 1; Test-Path -LiteralPath $Path; $taskAttempt++) {
+        try {
+            Get-ChildItem -LiteralPath $Path -Recurse -Force -Attributes ReadOnly -ErrorAction SilentlyContinue |
+                ForEach-Object { $_.Attributes = $_.Attributes -band -bnot [IO.FileAttributes]::ReadOnly }
+            [IO.Directory]::Delete($Path, $true)
+        } catch {
+            if ($taskAttempt -ge $Attempts) {
+                if ($Attempts -gt 1) { Write-Warning "Could not remove ${Path}: $($_.Exception.Message)" }
+                return
+            }
+            Start-Sleep -Seconds 2
+        }
+    }
+}
+# Keeps the $Keep newest entries of $Directory whose names match $Pattern, and removes the
+# others once they are older than $OlderThanHours. Links are never followed or removed. An entry
+# that is still in use stays until a later run.
+function Remove-PacerOldItems([string]$Directory, [string]$Pattern, [int]$Keep, [double]$OlderThanHours) {
+    if (!(Test-Path -LiteralPath $Directory -PathType Container)) { return }
+    $taskCutoff = [DateTime]::Now.AddHours(-$OlderThanHours)
+    Get-ChildItem -LiteralPath $Directory -Force | Where-Object { $_.Name -match $Pattern -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+        Sort-Object LastWriteTime -Descending | Select-Object -Skip $Keep | Where-Object LastWriteTime -lt $taskCutoff |
+        ForEach-Object { if ($_.PSIsContainer) { Remove-PacerFolder $_.FullName -Attempts 1 } else { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue } }
+}
+
+# Tools leave files in TEMP that nobody removes: the .NET SDK an empty random folder per command,
+# MSBuild and compiler servers that outlive the command, installers and Python fixtures. Everything
+# these scripts start uses one TEMP of their own, whose entries go once a day has passed.
+$taskToolTemp = Join-Path $taskSystemTemp 'pacer-tools'
+if (!(Test-Path -LiteralPath $taskToolTemp)) { New-PacerFolder $taskToolTemp }
+Remove-PacerOldItems -Directory $taskToolTemp -Pattern '.' -Keep 0 -OlderThanHours 24
+$env:TEMP = $taskToolTemp; $env:TMP = $taskToolTemp
