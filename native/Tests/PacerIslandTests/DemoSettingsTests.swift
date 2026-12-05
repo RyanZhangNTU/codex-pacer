@@ -42,7 +42,7 @@ final class DemoSettingsTests: XCTestCase {
         let defaults = try defaults(), clock = now
         let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: arguments, defaults: defaults)
         XCTAssertEqual(Set(model.enabledProviders), Set(HarnessRegistry.legacyIDs), "Demo automatic choices use synthetic installations")
-        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity],
+        XCTAssertEqual(model.moduleLibrary(.load(from: defaults)).collapsed.map(\.provider), [.workbuddy, .workbuddyAI, .antigravity, .kimiCode],
                        "Other modules read as not found in the demo until turned on")
         for stage in DemoTaskStage.allCases {
             model.setDemoStage(stage)
@@ -103,7 +103,8 @@ final class DemoSettingsTests: XCTestCase {
 
     func testSourceFixtureKeepsItsInjectedClockWithoutStartingDemoTasks() async throws {
         let defaults = try defaults(), clock = now
-        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults)
+        let model = IslandModel(demo: true, demoClock: { clock }, demoArguments: nil, defaults: defaults,
+                                installation: .init(installed: [.codex, .claude]))
         XCTAssertEqual(model.now, clock)
         XCTAssertTrue(model.activities.isEmpty)
         XCTAssertEqual(model.providerQuota(.codex)?.capturedAt, clock)

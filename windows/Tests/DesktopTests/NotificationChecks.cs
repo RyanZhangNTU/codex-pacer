@@ -128,6 +128,15 @@ internal static class NotificationChecks
             Check(await taskActivation.HandleReferenceAsync(ending) && opened == link && launches == 1,
                 "A completion opens its task through the task route, not the app-only action");
         }
+        int kimiLaunches = 0;
+        var kimiActivation = new NotificationActions(Task.CompletedTask, () => false, () => { }, () => Task.CompletedTask, _ => false,
+            resolve: (_, _) => Task.FromResult(new EngineNotificationActivation("openKimiCode", null)),
+            openKimiCode: () => { kimiLaunches++; return Task.FromResult(true); });
+        foreach (string kind in new[] { "openKimiCode", "openTask" })
+            Check(await kimiActivation.HandleReferenceAsync(NotificationPayload.Argument(kind, new string('e', 32))),
+                "An authenticated Kimi notification can open the app after the session leaves the island");
+        Check(kimiLaunches == 2 && !await kimiActivation.HandleAsync("openKimiCode"), "Opening Kimi requires a notification reference");
+
         var payload = new NotificationContent("secret/task/path", "A < B", "Reply & approve <tag>", [new("topUp", "Top <Up>", new string('a', 32)), new("malicious&action=topUp", "Bad", new string('b', 32))]);
         XElement xml = XElement.Parse(NotificationPayload.Xml(payload));
         Check(xml.Descendants("text").Select(value => value.Value).SequenceEqual(new[] { "A < B", "Reply & approve <tag>" })

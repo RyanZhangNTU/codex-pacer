@@ -8,6 +8,8 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
 
     public var remainingPercent: Double? { usedPercent.map { 100 - min(100, max(0, $0)) } }
     public var label: String {
+        if id == "kimi-code/monthTotal" { return L10n.text("kimi-code.quota.monthTotal") }
+        if id == "kimi-code/monthCode" { return L10n.text("kimi-code.quota.monthCode") }
         guard let minutes = durationMinutes, minutes > 0 else { return L10n.text("quota.generic_window") }
         if minutes % 1440 == 0 { return L10n.text("quota.days", minutes / 1440) }
         if minutes % 60 == 0 { return L10n.text("quota.hours", minutes / 60) }
@@ -58,12 +60,30 @@ public enum QuotaProjection: Equatable, Sendable {
     case runsOut(after: TimeInterval)
 }
 
+/// The optional usage wallet is denominated in the provider's stated currency.
+public struct QuotaExtraUsage: Codable, Equatable, Sendable {
+    public let balanceCents: Int
+    public let totalCents: Int
+    public let monthlyUsedCents: Int
+    public let monthlyChargeLimitCents: Int?
+    public let currency: String
+
+    package func amount(_ cents: Int) -> String {
+        let formatter = NumberFormatter()
+        formatter.locale = L10n.locale
+        formatter.numberStyle = .currencyISOCode
+        formatter.currencyCode = currency
+        return formatter.string(from: NSDecimalNumber(decimal: Decimal(cents) / 100)) ?? "—"
+    }
+}
+
 public struct QuotaBucket: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String?
     public let plan: String?
     public let windows: [QuotaWindow]
     public let credits: CreditBalance?
+    public var extraUsage: QuotaExtraUsage? = nil
 }
 
 public struct QuotaSnapshot: Codable, Equatable, Sendable {

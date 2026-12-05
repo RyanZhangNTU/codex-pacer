@@ -15,7 +15,7 @@ typedef struct {
     volatile LONG error;
     volatile DWORD bytes, socket_type;
     DWORD status_code;
-    uint64_t deadline_ms; /* Absolute GetTickCount64 deadline for a local POST. */
+    uint64_t deadline_ms; /* Absolute GetTickCount64 deadline for a loopback request. */
     int failed, observed, socket_observed;
     BYTE buffer[16384];
 } PacerHTTPStream;
@@ -122,7 +122,7 @@ static int open_request(void *value, const uint16_t *host, uint16_t port, int se
     DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     DWORD disabled = WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
     DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
-    DWORD decompression = body ? 0 : WINHTTP_DECOMPRESSION_FLAG_ALL;
+    DWORD decompression = stream->deadline_ms ? 0 : WINHTTP_DECOMPRESSION_FLAG_ALL;
     if (!WinHttpSetOption(stream->request, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)) ||
         !WinHttpSetOption(stream->request, WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) ||
         !WinHttpSetOption(stream->request, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon, sizeof(logon)) ||
@@ -162,14 +162,15 @@ int pacer_http_stream_open(void *value, const uint16_t *host, uint16_t port, int
     return open_request(value, host, port, secure, path, headers, agent, proxy, timeout_ms, status, websocket, NULL, 0);
 }
 
-int pacer_http_local_post(void *value, uint16_t port, const uint16_t *path, const uint16_t *headers,
+int pacer_http_local_request(void *value, int post, uint16_t port, const uint16_t *path, const uint16_t *headers,
                           const uint8_t *body, size_t length, uint64_t deadline_ms, uint32_t *status) {
     PacerHTTPStream *stream = value;
-    if (!stream || !body || length > sizeof(stream->buffer)) return -1;
+    if (!stream || (length && (!post || !body)) || length > sizeof(stream->buffer)) return -1;
     if (GetTickCount64() >= deadline_ms) return -2;
     stream->deadline_ms = deadline_ms;
+    static const uint8_t empty_post = 0;
     return open_request(value, (const uint16_t *)L"127.0.0.1", port, 0, path, headers, (const uint16_t *)L"CodexPacer",
-                        NULL, 2000, status, 0, body, (DWORD)length);
+                        NULL, 2000, status, 0, post ? (body ? body : &empty_post) : NULL, (DWORD)length);
 }
 
 int pacer_http_stream_header(void *value, const uint16_t *name, uint16_t *output, size_t capacity) {

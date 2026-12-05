@@ -48,16 +48,16 @@ final class ClaudeProgressRingTests: XCTestCase {
     func testEveryProvidersRingIsOnUntilItsOwnSettingTurnsItOff() throws {
         let fixture = try fixture()
         func providers() -> Set<AgentProvider> { fixture.model.taskPresentationOptions(for: []).progressRingProviders }
-        XCTAssertEqual(providers(), [.claude, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity], "A user who never chose sees every ring")
+        XCTAssertEqual(providers(), [.claude, .codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode], "A user who never chose sees every ring")
         fixture.defaults.set(false, forKey: IslandModel.claudeProgressRingKey)
-        XCTAssertEqual(providers(), [.codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity])
+        XCTAssertEqual(providers(), [.codex, .deepseek, .workbuddy, .workbuddyAI, .antigravity, .kimiCode])
         fixture.defaults.set(false, forKey: IslandModel.deepseekProgressRingKey)
-        XCTAssertEqual(providers(), [.codex, .workbuddy, .workbuddyAI, .antigravity])
+        XCTAssertEqual(providers(), [.codex, .workbuddy, .workbuddyAI, .antigravity, .kimiCode])
         fixture.defaults.set(["workbuddy"], forKey: IslandModel.disabledHarnessProgressKey)
-        XCTAssertEqual(providers(), [.codex, .workbuddyAI, .antigravity], "Each edition's ring is off only once listed")
+        XCTAssertEqual(providers(), [.codex, .workbuddyAI, .antigravity, .kimiCode], "Each edition's ring is off only once listed")
         fixture.defaults.set(["workbuddy", "workbuddy-ai"], forKey: IslandModel.disabledHarnessProgressKey)
-        XCTAssertEqual(providers(), [.codex, .antigravity])
-        fixture.defaults.set(["workbuddy", "workbuddy-ai", "antigravity"], forKey: IslandModel.disabledHarnessProgressKey)
+        XCTAssertEqual(providers(), [.codex, .antigravity, .kimiCode])
+        fixture.defaults.set(["workbuddy", "workbuddy-ai", "antigravity", "kimi-code"], forKey: IslandModel.disabledHarnessProgressKey)
         XCTAssertEqual(providers(), [.codex])
         fixture.defaults.set(false, forKey: IslandModel.codexProgressRingKey)
         XCTAssertEqual(providers(), [])
@@ -169,7 +169,7 @@ final class ClaudeProgressRingTests: XCTestCase {
     }
 
     func testADemoNeverWritesTheSwitch() throws {
-        let fixture = try fixture(demo: true)
+        let fixture = try fixture(demoArguments: ["--demo"], demo: true)
         try FileManager.default.createDirectory(at: fixture.home.appendingPathComponent("pacer"), withIntermediateDirectories: true)
         fixture.defaults.set(true, forKey: IslandModel.claudeProgressRingKey)
         XCTAssertFalse(fixture.model.applyClaudeProgressSwitch(home: fixture.home, setupConfirmed: true))

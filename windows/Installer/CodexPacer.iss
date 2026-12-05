@@ -105,6 +105,8 @@ english.PacerCleanupDeepSeek=DeepSeek Harness progress reporting could not be re
 chinesesimplified.PacerCleanupDeepSeek=未能移除 DeepSeek Harness 进度上报。请在 Harness 数据目录（%USERPROFILE%\.dsh、DSH_HOME 或在 Pacer 中选择的目录）的 cordis.patch.yml 中，只删除从“# BEGIN Codex Pacer DeepSeek progress”到“# END Codex Pacer DeepSeek progress”的几行（包括这两行标记），然后删除该目录下的 pacer\deepseek-progress 文件夹。
 english.PacerCleanupLocalHarness=Could not remove Pacer’s progress tool from WorkBuddy. In WorkBuddy’s custom connectors, remove pacer_progress if its command points to this Pacer installation.
 chinesesimplified.PacerCleanupLocalHarness=未能移除 WorkBuddy 里的 Pacer 进度工具。请在 WorkBuddy 的自定义连接器中检查 pacer_progress。如果它指向当前卸载的 Pacer，请移除该条目。
+english.PacerCleanupKimi=Pacer could not clean up its Kimi Code configuration. Open the Kimi Code data folder. In config.toml, remove the [[hooks]] tables whose command runs this Pacer installation with --kimi-permission-hook. In mcp.json, remove its pacer_progress server. In AGENTS.md, remove the section from <!-- Codex Pacer progress --> through <!-- /Codex Pacer progress -->, including both marker lines.
+chinesesimplified.PacerCleanupKimi=Pacer 未能清理 Kimi Code 配置。请打开 Kimi Code 的数据文件夹。在 config.toml 中，删除通过 --kimi-permission-hook 调用当前卸载的 Pacer 的 [[hooks]] 表。在 mcp.json 中，删除指向此 Pacer 的 pacer_progress 服务。在 AGENTS.md 中，删除从 <!-- Codex Pacer progress --> 到 <!-- /Codex Pacer progress --> 的整段内容，包括首尾两行标记。
 english.PacerCleanupContinue=Continuing removes the application but preserves anything that could not be cleaned. Retained Pacer hooks may call a deleted program and cause Claude Code errors until you remove those Pacer entries manually. Preferences and read state are retained.
 chinesesimplified.PacerCleanupContinue=继续卸载会删除应用程序，但保留无法清理的内容。在你手动删除这些 Pacer 条目之前，保留的 Pacer hook 可能会调用已删除的程序，导致 Claude Code 报错。偏好设置和已读状态会保留。
 english.PacerCleanupTitle=Pacer cleanup could not finish
@@ -224,7 +226,7 @@ var
 begin
   Result := '';
   Flags := Code - 20;
-  if (Flags < 1) or (Flags > 31) then Flags := 31;
+  if (Flags < 1) or (Flags > 63) then Flags := 63;
   if (Flags and 1) <> 0 then
     Result := CustomMessage('PacerCleanupClaude') + #13#10#13#10 + CustomMessage('PacerCleanupClaudeManual') + #13#10#13#10 + CustomMessage('PacerCleanupRuntime') + #13#10#13#10;
   if (Flags and 2) <> 0 then
@@ -235,6 +237,8 @@ begin
     Result := Result + CustomMessage('PacerCleanupDeepSeek') + #13#10#13#10;
   if (Flags and 16) <> 0 then
     Result := Result + CustomMessage('PacerCleanupLocalHarness') + #13#10#13#10;
+  if (Flags and 32) <> 0 then
+    Result := Result + CustomMessage('PacerCleanupKimi') + #13#10#13#10;
   Result := Result + CustomMessage('PacerCleanupContinue');
 end;
 

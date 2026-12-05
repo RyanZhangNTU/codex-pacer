@@ -208,7 +208,7 @@ final class IslandMoveTests: XCTestCase {
         model.islandHideMode = .always
         model.islandAlertPopups = false
         XCTAssertEqual(defaults.string(forKey: "islandHideMode"), "always")
-        let reopened = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let reopened = IslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: []))
         XCTAssertEqual(reopened.islandHideMode, .always)
         XCTAssertFalse(reopened.islandAlertPopups)
         await reopened.shutdown()

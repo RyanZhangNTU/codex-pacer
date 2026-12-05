@@ -35,6 +35,7 @@ internal static class Program
                     if (failure.HasFlag(UninstallFailure.CodexConfiguration)) Console.Error.WriteLine("Pacer Codex progress cleanup failed. Check the Codex MCP settings.");
                     if (failure.HasFlag(UninstallFailure.DeepSeekConfiguration)) Console.Error.WriteLine("Pacer DeepSeek Harness progress cleanup failed. Check cordis.patch.yml in the Harness data folder.");
                     if (failure.HasFlag(UninstallFailure.LocalHarnessConfiguration)) Console.Error.WriteLine("Pacer could not remove its progress tool from the local Harness MCP settings.");
+                    if (failure.HasFlag(UninstallFailure.KimiConfiguration)) Console.Error.WriteLine("Pacer could not clean up its Kimi Code configuration.");
                     if (failure.HasFlag(UninstallFailure.Registrations)) Console.Error.WriteLine("Pacer Windows registration cleanup failed; retained items need manual cleanup.");
                     if (failure != UninstallFailure.None) WriteCleanupLog(identity, failure);
                     return failure == UninstallFailure.None ? 0 : 20 + (int)failure;
@@ -80,6 +81,7 @@ internal static class Program
                     if (failure.HasFlag(UninstallFailure.CodexConfiguration)) writer.WriteLine("Codex progress cleanup failed. In the affected Codex profiles, remove only the pacer_progress MCP entry that launches Pacer's CodexProgressRuntime.");
                     if (failure.HasFlag(UninstallFailure.DeepSeekConfiguration)) writer.WriteLine("DeepSeek Harness progress cleanup failed. In cordis.patch.yml in the Harness data folder (%USERPROFILE%/.dsh, DSH_HOME or the folder chosen in Pacer), remove only the lines from '# BEGIN Codex Pacer DeepSeek progress' to '# END Codex Pacer DeepSeek progress', including both marker lines. Then delete the pacer/deepseek-progress folder there.");
                     if (failure.HasFlag(UninstallFailure.LocalHarnessConfiguration)) writer.WriteLine("WorkBuddy progress cleanup failed. In WorkBuddy’s custom connectors, remove pacer_progress if its command points to this Pacer installation.");
+                    if (failure.HasFlag(UninstallFailure.KimiConfiguration)) writer.WriteLine("Kimi Code cleanup failed. In the Kimi Code data folder, remove the [[hooks]] tables in config.toml whose command runs this installation with --kimi-permission-hook. Remove its pacer_progress server from mcp.json. In AGENTS.md, remove the section from <!-- Codex Pacer progress --> through <!-- /Codex Pacer progress -->, including both marker lines.");
                     if (failure.HasFlag(UninstallFailure.Registrations)) writer.WriteLine("Windows registration cleanup failed. Check this installation's current-user Run/StartupApproved entry, Start menu and desktop shortcuts, Pacer installation marker and notification activation registration. Remove only entries still owned by this installation.");
                     writer.WriteLine("Silent uninstall stops before application file removal. Interactive uninstall offers Retry, Continue uninstall or Cancel.");
                 }

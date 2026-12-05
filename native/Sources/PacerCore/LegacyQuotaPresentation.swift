@@ -9,7 +9,7 @@ extension QuotaDashboardPresentation {
         public let help: String
         public let buckets: [LegacyBucket]
 
-        public init(snapshot: QuotaSnapshot, failed: Bool = false, selectedWindowID: String? = nil, now: Date) {
+        public init(snapshot: QuotaSnapshot, failed: Bool = false, selectedWindowID: String? = nil, now: Date, provider: AgentProvider = .codex) {
             let own = snapshot.buckets.first { $0.id == "codex" } ?? snapshot.buckets.first
             let selection = QuotaWindowSelection(saved: selectedWindowID, snapshot: snapshot)
             let selected = (selection == .fiveHour ? own?.windows.first { $0.durationMinutes == 300 } : nil)
@@ -22,7 +22,7 @@ extension QuotaDashboardPresentation {
             if expired { freshnessText = L10n.text("quota.expired") }
             else if !fresh { freshnessText = L10n.text("quota.age", max(1, elapsed / 60)) }
             else { freshnessText = elapsed < 10 ? L10n.text("quota.just_updated") : elapsed < 60 ? L10n.text("quota.seconds_ago", elapsed) : L10n.text("quota.minutes_ago", elapsed / 60) }
-            help = [L10n.text("quota.source_codex"), freshnessText].joined(separator: "\n")
+            help = [provider == .codex ? L10n.text("quota.source_codex") : provider.displayName, freshnessText].joined(separator: "\n")
             buckets = snapshot.buckets.filter { !$0.windows.isEmpty }.map { bucket in
                 LegacyBucket(id: bucket.id, title: snapshot.buckets.count > 1 ? bucket.name ?? bucket.id : nil,
                     windows: bucket.windows.map { LegacyWindow(window: $0, allowPace: fresh, now: now) })

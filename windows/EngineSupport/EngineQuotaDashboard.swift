@@ -18,6 +18,7 @@ struct EngineQuotaDashboard: Codable, Equatable {
     let classic: QuotaDashboardPresentation.Layout
     let providers: [Provider]
     let legacyCodex: QuotaDashboardPresentation.Legacy?
+    let kimiWindows: QuotaDashboardPresentation.Legacy?
 
     init(enabled: Set<AgentProvider>, snapshots: [AgentProvider: QuotaSnapshot], failed: Set<AgentProvider> = [],
          refreshing: Set<AgentProvider> = [], sourceText: [AgentProvider: String] = [:], errorText: [AgentProvider: String] = [:],
@@ -35,6 +36,9 @@ struct EngineQuotaDashboard: Codable, Equatable {
            }) {
             legacyCodex = .init(snapshot: snapshot, failed: failed.contains(.codex), now: now)
         } else { legacyCodex = nil }
+        kimiWindows = snapshots[.kimiCode].map {
+            .init(snapshot: $0, failed: failed.contains(.kimiCode), now: now, provider: .kimiCode)
+        }
         providers = ordered.map { provider in
             func reading(_ period: QuotaDashboardPresentation.Period) -> QuotaDashboardPresentation.Reading {
                 .init(provider: provider, period: period, snapshot: snapshots[provider], failed: failed.contains(provider),

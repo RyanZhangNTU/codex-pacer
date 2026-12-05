@@ -90,10 +90,12 @@ internal static class PresentationWait
         return processes.Length;
     }
 
-    internal static async Task UntilAsync(Func<bool> condition, string message)
+    internal static Task UntilAsync(Func<bool> condition, string message) => UntilAsync(condition, message, Limit);
+
+    internal static async Task UntilAsync(Func<bool> condition, string message, TimeSpan limit)
     {
         var clock = Stopwatch.StartNew();
-        while (!condition() && clock.Elapsed < Limit)
+        while (!condition() && clock.Elapsed < limit)
         {
             PresentationTestDisplay.Current?.ThrowIfFailed();
             await Task.Delay(20);

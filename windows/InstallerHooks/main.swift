@@ -34,9 +34,10 @@ do {
         try WindowsDeepSeekProgressCleanup.unregister(homes: arguments.dropFirst().map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL },
             checkOnly: arguments[0] == "--check-uninstall-deepseek-progress")
         result = 0
-    } else if harnessCleanup, arguments.count == 4 {
+    } else if harnessCleanup, (4...5).contains(arguments.count) {
         try WindowsLocalHarnessProgressCleanup.unregister(executable: arguments[1], runtimeRoot: arguments[2], fixtureRoot: arguments[3],
-            checkOnly: arguments[0] == "--check-uninstall-local-harness-progress")
+            checkOnly: arguments[0] == "--check-uninstall-local-harness-progress",
+            configuredKimiHome: arguments.count == 5 ? URL(fileURLWithPath: arguments[4], isDirectory: true) : nil)
         result = 0
     } else if arguments.count == 2, ["--uninstall", "--check-uninstall"].contains(arguments[0]) {
         try WindowsClaudeHookCleanup.uninstall(home: URL(fileURLWithPath: arguments[1], isDirectory: true),
@@ -64,6 +65,8 @@ do {
             result = report.state == "failed" ? 1 : 0
         }
     }
+} catch let failure as WindowsLocalHarnessProgressCleanup.Failure {
+    result = failure.exitCode
 } catch {
     // No paths, provider settings, account data or record contents in diagnostics.
     let provider = harnessCleanup || arguments.first == "--prepare-local-harness-progress" ? "local Harness" : deepseekCleanup ? "DeepSeek Harness"

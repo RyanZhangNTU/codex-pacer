@@ -93,7 +93,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
     ///   - view: the page the app shows; nil when the host can't tell.
     ///   - openedConnectors: the user opened the connectors from the card.
     package init?(setup: LocalHarnessProgressStatus?, connection: LocalHarnessProgressConnection?, reported: Bool,
-                  ringOn: Bool, name: String, addedAt: Date? = nil, removedAt: Date? = nil, app: AppPresence? = nil,
+                  ringOn: Bool, name: String, permissionInTask: Bool = false, addedAt: Date? = nil, removedAt: Date? = nil, app: AppPresence? = nil,
                   view: AppView? = nil, openedConnectors: Bool = false, pluginPlatform: HarnessPlatform? = nil,
                   requestsApproval: Bool = false, missedConversation: MissedProgressConversation? = nil, language: AppLanguage? = nil) {
         if let pluginPlatform {
@@ -105,7 +105,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             return
         }
         func text(_ key: String, _ arguments: CVarArg...) -> String { L10n.text("progress_guide." + key, arguments: arguments, language: language) }
-        info = text("info", name, name, name)
+        info = permissionInTask ? L10n.text("kimi-code.progress_ring_help", language: language) : text("info", name, name, name)
         let stage: Stage
         if !ringOn {
             guard setup == .failed else { return nil }
@@ -118,6 +118,10 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             case .conflict: stage = .conflict
             case .failed, .removalPending: stage = .failed
             case .configured:
+                if permissionInTask {
+                    stage = requestsApproval ? .allowTool : reported ? .ready : .newConversation
+                    break
+                }
                 // An app running since before Pacer last wrote its entry hasn't
                 // read it, whatever its approvals still say: the user may have
                 // turned the tool off or removed it there, then the ring off and
@@ -170,7 +174,8 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         let flowChip = again ? text("chip.retrust") : left == 1 ? text("chip.trust") : text("chip.steps_left", left)
         switch stage {
         case .adding: chip = text("chip.adding"); tone = .neutral
-        case .newConversation, .conversationMissedTool, .allowTool, .restartForPlugin, .removalPending, .reopen, .launch, .openConnectors, .opening, .customConnector, .trust: chip = flowChip; tone = .attention
+        case .newConversation, .allowTool: chip = L10n.text("kimi-code.progress.pending", language: language); tone = .attention
+        case .conversationMissedTool, .restartForPlugin, .removalPending, .reopen, .launch, .openConnectors, .opening, .customConnector, .trust: chip = flowChip; tone = .attention
         case .firstTask, .ready: chip = text("chip.ready"); tone = .success
         case .turnedOff, .toolOff: chip = text("chip.turned_off", name); tone = .attention
         case .openApp: chip = text("chip.open_app", name); tone = .attention
@@ -178,6 +183,8 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         case .unknown: chip = text("chip.unknown"); tone = .neutral
         }
         switch stage {
+        case .newConversation: line = L10n.text("kimi-code.progress.start", language: language)
+        case .allowTool: line = L10n.text("kimi-code.progress.allow", language: language)
         case .firstTask: line = text("line.new_tasks", name)
         case .turnedOff: line = text("line.turned_off", name)
         case .toolOff: line = text("line.tool_off", name)
@@ -198,10 +205,11 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         case .reopen: action = .restartApp; actionTitle = text("action.restart", name)
         default: action = nil; actionTitle = nil
         }
-        attention = [.reopen, .launch, .openConnectors, .opening, .customConnector, .trust, .turnedOff, .toolOff, .openApp, .conflict, .failed, .missing].contains(stage)
+        attention = [.newConversation, .allowTool, .reopen, .launch, .openConnectors, .opening, .customConnector, .trust, .turnedOff, .toolOff, .openApp, .conflict, .failed, .missing].contains(stage)
         switch stage {
         case .reopen, .launch, .openConnectors, .opening, .customConnector, .trust:
             summary = again ? text("summary.retrust") : left == 1 ? text("summary.trust") : text("summary.steps_left", left)
+        case .newConversation, .allowTool: summary = line
         case .turnedOff, .toolOff: summary = text("summary.turned_off", name)
         case .openApp: summary = text("summary.open_app", name)
         case .conflict, .failed, .missing: summary = text("summary.failed")
