@@ -9,9 +9,10 @@ enum EngineDemoAlert: String, Sendable { case completed, interrupted, approval, 
 public enum PacerEngine {
     public static func run(codexHookPlatform: (URL) -> any CodexHookPlatform) async {
         let mode = CommandLine.arguments.dropFirst().first
-        let hook = mode == KimiSetup.argument || mode == ZCodeSetup.argument
+        let hook = mode == KimiSetup.argument || mode == ZCodeSetup.argument || mode == GrokBuildSetup.argument
         if (hook || mode == TaskProgressReporter.localHarnessArgument), pacer_stdio_needs_guard() != 0 {
-            exit(pacer_run_guarded_stdio())
+            let status = pacer_run_guarded_stdio()
+            exit(mode == GrokBuildSetup.argument ? 0 : status)
         }
         if hook {
             guard CommandLine.arguments.count == 3 else { return }
@@ -20,7 +21,10 @@ public enum PacerEngine {
                 guard WindowsURLHandler.localDrivePath(path) else { return }
                 let home = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
                 let storage = WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true)
-                if mode == ZCodeSetup.argument { ZCodeSetup.receive(home: home, storage: storage, read: EngineInput.read) }
+                if mode == GrokBuildSetup.argument {
+                    guard WindowsGrokBuild.isUserHome(home) else { return }
+                    GrokBuildSetup.receive(home: home, files: WindowsFileSystem(), storage: storage, read: EngineInput.read)
+                } else if mode == ZCodeSetup.argument { ZCodeSetup.receive(home: home, storage: storage, read: EngineInput.read) }
                 else { KimiSetup.receive(home: home, storage: storage, read: EngineInput.read) }
             }
             return
@@ -74,7 +78,8 @@ public enum PacerEngine {
         let demoAntigravityGuide = CommandLine.arguments.contains("--demo-antigravity-guide")
         let demoKimi = CommandLine.arguments.contains("--demo-kimi-code")
         let demoZCode = CommandLine.arguments.contains("--demo-zcode")
-        let demo = demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
+        let demoGrokBuild = CommandLine.arguments.contains("--demo-grok-build")
+        let demo = demoGrokBuild || demoZCode || demoKimi || demoAntigravity || demoAntigravityGuide || CommandLine.arguments.contains("--demo")
         let demoAlert = CommandLine.arguments.firstIndex(of: "--demo-alert").flatMap { index in
             CommandLine.arguments.dropFirst(index + 1).first.flatMap(EngineDemoAlert.init(rawValue:))
         }
@@ -138,7 +143,7 @@ public enum PacerEngine {
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings, harnessAppInstalled: { $0.applicationInstalled() },
             demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
-            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, demoKimi: demoKimi, demoZCode: demoZCode)
+            demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, demoKimi: demoKimi, demoZCode: demoZCode, demoGrokBuild: demoGrokBuild)
         await serve(runtime, input: EngineInput())
         WindowsOwnedProcesses.terminateForEngineExit()
     }
@@ -612,7 +617,7 @@ actor EngineRuntime {
     private let demoAlert: EngineDemoAlert?
     private var demoAlertTimer: Task<Void, Never>?
     private var demoAlertSample: HarnessActivity?
-    private let demoKimi: Bool, demoZCode: Bool
+    private let demoApplications: Set<AgentProvider>
     private let demoAntigravity: Bool
     private let demoAntigravityGuide: Bool
 
@@ -655,9 +660,11 @@ actor EngineRuntime {
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
          harnessAppInstalled: @escaping @Sendable (WindowsHarnessApplication) -> Bool? = { _ in nil },
-         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false, demoKimi: Bool = false, demoZCode: Bool = false) {
-        self.zcodeQuota = zcodeQuota; self.zcodeDatabasePath = zcodeDatabasePath; self.demoZCode = demo && demoZCode
-        self.kimiQuota = kimiQuota; self.demoKimi = demo && demoKimi
+         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false, demoKimi: Bool = false, demoZCode: Bool = false, demoGrokBuild: Bool = false) {
+        let samples: [(AgentProvider, Bool)] = [(.kimiCode, demoKimi), (.zcode, demoZCode), (.grokBuild, demoGrokBuild)]
+        demoApplications = demo ? Set(samples.compactMap { $0.1 ? $0.0 : nil }) : []
+        self.zcodeQuota = zcodeQuota; self.zcodeDatabasePath = zcodeDatabasePath
+        self.kimiQuota = kimiQuota
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
@@ -1027,8 +1034,7 @@ actor EngineRuntime {
             }
             let fallback = local.map { definition in
                 if demo { return definition.defaultHome(userHome: defaultCodexHome.deletingLastPathComponent()) }
-                return definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: ProcessInfo.processInfo.environment),
-                    isAbsolute: WindowsCodexExecutableDiscovery.absolute)
+                return WindowsHarnessApplication.inheritedHome(definition)
             } ?? (provider == .claude ? defaultClaudeHome : defaultDeepseekHome), isDemo = demo
             let report = await Task.detached(priority: .utility) {
                 EngineProviderHomeReport.inspect(provider: provider, home: home, fallback: fallback, demo: isDemo)
@@ -1289,7 +1295,7 @@ actor EngineRuntime {
 
     private func configure(_ parameters: EngineCommand.Parameters?) async throws -> ApplicationLifecycleCoordinator.Plan {
         var parameters = parameters ?? EngineCommand.Parameters()
-        if demoAntigravity || demoKimi || demoZCode, clientSupportsHarnessModules, !initialized, parameters.providerModes == nil, parameters.enabledProviders == nil {
+        if demoAntigravity || !demoApplications.isEmpty, clientSupportsHarnessModules, !initialized, parameters.providerModes == nil, parameters.enabledProviders == nil {
             parameters.providerModes = [:]
         }
         // Validate the entire update before replacing any source state.
@@ -1363,12 +1369,11 @@ actor EngineRuntime {
             // The demo's computer has the three original apps; WorkBuddy shows in
             // the demo once turned on, so the reference scenes stay as they were.
             if demo {
-                var additional = Set<AgentProvider>()
+                var additional = demoApplications
                 if demoAntigravity { additional.insert(.antigravity) }
-                if demoKimi { additional.insert(.kimiCode) }
-                if demoZCode { additional.insert(.zcode) }
                 detected = .init(codexInstalled: true, claudeInstalled: true, deepseekInstalled: true, additional: additional)
-                foundApps = [.antigravity: demoAntigravity, .kimiCode: demoKimi, .zcode: demoZCode]
+                foundApps = Dictionary(uniqueKeysWithValues: WindowsHarnessApplication.registered.map { ($0.provider, additional.contains($0.provider)) })
+                foundApps[.antigravity] = demoAntigravity
             } else {
                 lastInstallationDetection = now()
                 (detected, foundApps) = await detectModules(homes: selectedHomes ?? harnessHomeOverrides)
@@ -1527,8 +1532,7 @@ actor EngineRuntime {
     private func localHarnessHome(_ definition: LocalHarnessDefinition) -> URL {
         if let override = harnessHomeOverrides[definition.descriptor.id] { return override }
         if demo { return definition.defaultHome(userHome: defaultCodexHome.deletingLastPathComponent()) }
-        return definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: ProcessInfo.processInfo.environment),
-                isAbsolute: WindowsCodexExecutableDiscovery.absolute)
+        return WindowsHarnessApplication.inheritedHome(definition)
     }
 
     private func bindQuotaMonitor() async {
@@ -1848,7 +1852,7 @@ actor EngineRuntime {
         if provider == .antigravity, let definition {
             module.launch = .init(scheme: "antigravity", publisher: "Google", executables: definition.windowsExecutables, connectorsPath: nil)
         } else if let app = WindowsHarnessApplication.forProvider(provider), let definition {
-            module.launch = .init(scheme: provider.rawValue, publisher: app.publisher, executables: definition.windowsExecutables, connectorsPath: nil)
+            module.launch = .init(scheme: app.scheme, publisher: app.publisher, executables: definition.windowsExecutables, connectorsPath: nil)
         } else if let definition, let scheme = definition.conversationScheme, let publisher = definition.macSigningOrganization {
             module.launch = .init(scheme: scheme, publisher: publisher, executables: definition.windowsExecutables,
                                   connectorsPath: definition.connectorsPath)
@@ -1925,23 +1929,15 @@ actor EngineRuntime {
             guard WindowsHarnessApplication.forProvider(provider) == nil, wanted, localProgressStatuses[provider]?.setup == .configured, localProgressTasks[provider] == nil else { return }
         }
         guard var target = definition.progressTarget(dataHome: home, reporter: reporter, enabled: wanted) else { return }
-        if provider == .kimiCode {
-            target.kimiHooks = .init(enabled: enabled.contains(provider), command: WindowsKimiCode.hookCommand(executable: reporter, home: home))
-        }
-        if provider == .zcode, let command = WindowsZCode.hookCommand(executable: reporter, home: home) {
-            target.zcodeHooks = .init(enabled: enabled.contains(provider), command: command)
-        }
+        let application = WindowsHarnessApplication.forProvider(provider)
+        application?.configureHooks(&target, enabled: enabled.contains(provider), reporter: reporter)
         let reportAt = harnessActivities[provider]?.activities.compactMap { $0.currentProgress?.reportedAt }.max()
         guard let ticket = localProgressQueues[provider, default: .init()].request(target, force: force || inspectOnly) else { return }
         if !inspectOnly { localProgressStatuses[provider] = wanted ? .init(.settingUp) : nil }
         let paths = codexProgressPaths, prepare = prepareReporter
         let task = Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
-                let anchored: @Sendable (URL) -> any ProgressPluginStorage = { WindowsProgressPluginStorage(profile: $0, requiresOwnedRoot: true) }
-                if provider == .zcode { return await ZCodeSetup.sync(ticket, storage: anchored) }
-                if ticket.target.kimiHooks != nil {
-                    return await KimiSetup.sync(ticket, storage: anchored)
-                }
+                if let application { return await application.sync(ticket) }
                 let storage: any ClaudeHookStorage = definition.installsProgressPlugin ? WindowsProgressPluginStorage() : WindowsLocalProfileStorage()
                 return await LocalHarnessProgressSetup.sync(ticket, storage: storage,
                     connection: definition.progressConnection, inspectOnly: inspectOnly, reportAt: reportAt, prepare: { home in
@@ -1980,7 +1976,8 @@ actor EngineRuntime {
             localProgressStatuses[provider]?.reported = true
             let home = localHarnessHome(definition)
             Task.detached(priority: .utility) {
-                let storage: any ClaudeHookStorage = provider == .zcode ? WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true) : WindowsLocalProfileStorage()
+                let storage: any ClaudeHookStorage = WindowsHarnessApplication.forProvider(provider) != nil
+                    ? WindowsProgressPluginStorage(profile: home, requiresOwnedRoot: true) : WindowsLocalProfileStorage()
                 LocalHarnessProgressSetup.markReported(home, storage: storage)
             }
         }
@@ -3324,14 +3321,16 @@ actor EngineRuntime {
                 let cloud = DemoScenario.claudeCloud(stage: stage, at: date)
                 rows += cloud.activities; requests = cloud.attention
             }
-            for provider in [AgentProvider.kimiCode, .zcode] where enabled.contains(provider) && (provider == .zcode ? demoZCode : demoKimi) {
-                let sample = provider == .zcode ? DemoScenario.zcodeTask(stage: stage, at: date) : DemoScenario.kimiTask(stage: stage, at: date)
+            for app in WindowsHarnessApplication.registered where demoApplications.contains(app.provider) && enabled.contains(app.provider) {
+                let provider = app.provider, sample = app.demoTask(stage, date)
                 rows += sample.activities; requests += sample.requests
                 harnessActivities.replace(provider, with: sample)
-                var reading = LocalHarnessQuotaState()
-                reading.snapshot = provider == .zcode ? DemoScenario.zcodeQuota(at: date) : DemoScenario.kimiQuota(at: date)
-                localQuota[provider] = reading
-                localQuotaHistory[provider, default: .init()].receive(snapshot: reading.snapshot, history: reading.history, warning: nil)
+                if let quota = app.demoQuota?(date) {
+                    var reading = LocalHarnessQuotaState()
+                    reading.snapshot = quota
+                    localQuota[provider] = reading
+                    localQuotaHistory[provider, default: .init()].receive(snapshot: quota, history: reading.history, warning: nil)
+                }
                 localProgressStatuses[provider] = disabledHarnessProgress.contains(provider) ? nil :
                     .init(.configured, reported: stage == .completed || stage == .responding)
             }

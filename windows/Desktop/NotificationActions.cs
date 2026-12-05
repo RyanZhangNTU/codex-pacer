@@ -10,7 +10,8 @@ namespace CodexPacer.Windows;
 internal sealed class NotificationActions(Task ready, Func<bool> stopping, Action showIsland,
     Func<Task> snoozeSpike, Func<Uri, bool> openLink, CancellationToken lifetime = default, Func<bool>? openHarness = null,
     Func<string, string, Task<EngineNotificationActivation>>? resolve = null, Func<EngineActivityLink, Task<bool>>? openTask = null,
-    Func<string, bool>? openSettings = null, Func<Task<bool>>? openAntigravity = null, Func<Task<bool>>? openKimiCode = null, Func<Task<bool>>? openZCode = null)
+    Func<string, bool>? openSettings = null, Func<Task<bool>>? openAntigravity = null, Func<Task<bool>>? openKimiCode = null, Func<Task<bool>>? openZCode = null,
+    Func<Task<bool>>? openGrokBuild = null)
 {
     internal static readonly Uri TopUpUri = new("https://platform.deepseek.com/top_up");
     private readonly System.Collections.Generic.HashSet<string> received = [];
@@ -29,6 +30,8 @@ internal sealed class NotificationActions(Task ready, Func<bool> stopping, Actio
                 return openKimiCode != null && await openKimiCode();
             if (action.Kind == "openZCode" && kind is ("openTask" or "openZCode"))
                 return openZCode != null && await openZCode();
+            if (action.Kind == "openGrokBuild" && kind is ("openTask" or "openGrokBuild"))
+                return openGrokBuild != null && await openGrokBuild();
             if (action.Kind != kind) return false;
             if (kind == "openAntigravity") return openAntigravity != null && await openAntigravity();
             if (kind == "openTask") return action.Link != null && openTask != null && await openTask(action.Link);

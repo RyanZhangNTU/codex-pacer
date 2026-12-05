@@ -46,6 +46,13 @@ class CoreBoundaryTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check(text)
 
+    def test_grok_event_allows_only_its_path_format_constant(self):
+        flag = "#if os(Windows)\nprivate let grokBuildWindowsPaths = true\n#else\nprivate let grokBuildWindowsPaths = false\n#endif"
+        self.assertEqual(contract.source_contract("GrokBuildEvent.swift", flag), 0)
+        for body in (flag + "\n#if os(Windows)\n#endif", flag.replace("= true", "= readSettings()")):
+            with self.assertRaises(ValueError):
+                contract.source_contract("GrokBuildEvent.swift", body)
+
     def test_embedded_helpers_comments_and_string_contents_are_not_swift_imports(self):
         text = 'import Foundation\nlet script = #"""\nimport os\nimport Darwin\n#if os(Windows)\n"""#\n/* import WinSDK */\n'
         self.assertEqual(self.check(text), 0)

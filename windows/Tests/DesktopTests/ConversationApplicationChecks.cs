@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using CodexPacer.Windows;
@@ -131,6 +132,33 @@ internal static class ConversationApplicationChecks
             "zcode://workspace/other/../open?path=C:/x", "zcode://share/import?path=C:/x", "zcode://workspace/open?path=C:/x%zz", "zcode://workspace/open?path=C:/%FF" })
             Check(!WindowsConversationApplication.TryDestination("zcode", invalid, null, out _, out _), "Unexpected workspace URL accepted");
         Check(!await zcode.OpenAsync(plan with { Url = workspace, WebUrl = web }), "ZCode rejects a web fallback");
+        WindowsConversationApplication.Register([new("grok-build", "automatic", true, true,
+            Launch: new("cursor", "Anysphere, Inc.", ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"], null))]);
+        const string editor = @"C:\Programs\cursor\Cursor.exe";
+        Check(WindowsConversationApplication.RegisteredPath($"\"{editor}\" --open-url -- \"%1\"", false, true) == editor &&
+            WindowsConversationApplication.RegisteredPath($"\"{editor}\" \"%1\"", false, true) == null, "Grok Build handler grammar");
+        var directory = Directory.CreateTempSubdirectory("grok 项目 & ");
+        try
+        {
+            string folder = directory.FullName;
+            string uriPath = "/" + folder.Replace('\\', '/');
+            var start = WindowsConversationApplication.WorkspaceStartInfo(editor, uriPath);
+            Check(!start.UseShellExecute && start.FileName == editor && start.ArgumentList is [var argument] &&
+                string.Equals(argument, folder, StringComparison.OrdinalIgnoreCase), "A local workspace is one argument");
+            string regular = Path.Combine(folder, "file");
+            File.WriteAllText(regular, "fixture");
+            foreach (string invalid in new[] { @"\\server\share", @"\\?\C:\folder", "relative", "C:relative", "cursor://chat/session",
+                Path.Combine(folder, "absent"), regular })
+                Check(WindowsConversationApplication.WorkspaceStartInfo(editor, invalid).ArgumentList.Count == 0, "Invalid workspace must activate only");
+            var grok = new WindowsConversationApplication(_ => false, openApplication: p => Task.FromResult(p == "grok-build"),
+                openWorkspace: (p, selected) => Task.FromResult(p == "grok-build" && selected == folder));
+            var grokPlan = appOnly with { Provider = "grok-build" };
+            Check(await grok.OpenAsync(grokPlan) && await grok.OpenAsync(grokPlan with { Workspace = folder }), "Grok Build task destinations");
+            foreach (var invalid in new[] { grokPlan with { Url = "cursor://chat/" + session }, grokPlan with { WebUrl = web },
+                grokPlan with { Url = new Uri(folder).AbsoluteUri }, grokPlan with { Pid = 12 }, grokPlan with { Terminal = "fixture" } })
+                Check(!await grok.OpenAsync(invalid), "Unexpected Grok Build navigation plan");
+        }
+        finally { directory.Delete(true); }
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

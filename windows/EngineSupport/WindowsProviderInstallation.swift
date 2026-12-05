@@ -92,12 +92,12 @@ enum WindowsProviderInstallation {
             // Explicit application lists make installation probes deterministic in tests.
             guard applicationURLs == nil else { return false }
             let locations = WindowsHarnessApplication.locations(definition, environment: environment, acceptsRoot: WindowsCodexExecutableDiscovery.absolute)
-            let home = definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: environment),
-                isAbsolute: WindowsCodexExecutableDiscovery.absolute, userHome: userHome)
+            let home = WindowsHarnessApplication.inheritedHome(definition, environment: environment, userHome: userHome)
             // An app installed to a folder of the user's choosing is found
             // through the link handler it registers, by its executable's name.
             let names = Set(definition.windowsExecutables.compactMap { $0.split(separator: "/").last.map { $0.lowercased() } })
-            let registered = definition.conversationScheme.map(registeredHandlers) ?? []
+            let scheme = WindowsHarnessApplication.forProvider(definition.descriptor.id)?.scheme ?? definition.conversationScheme
+            let registered = scheme.map(registeredHandlers) ?? []
             let handler = registered.prefix(2).contains { path in
                 WindowsURLHandler.localDrivePath(path) && names.contains(URL(fileURLWithPath: path).lastPathComponent.lowercased())
                     && executable(URL(fileURLWithPath: path))

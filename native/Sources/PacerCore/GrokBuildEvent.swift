@@ -1,5 +1,11 @@
 import Foundation
 
+#if os(Windows)
+private let grokBuildWindowsPaths = true
+#else
+private let grokBuildWindowsPaths = false
+#endif
+
 /// A hook receipt contains routing metadata only. In particular neither the hook
 /// request nor its MCP arguments/result are serialized to the receipt directory.
 struct GrokBuildEvent: Codable, Equatable, Sendable {
@@ -34,6 +40,11 @@ struct GrokBuildEvent: Codable, Equatable, Sendable {
         return suffix.first == "-" && UUID(uuidString: String(suffix.dropFirst().dropLast(5))) != nil
     }
 
+    private static func workspacePath(_ path: String) -> String {
+        if grokBuildWindowsPaths, path.range(of: #"^/[A-Za-z]:/"#, options: .regularExpression) != nil { return String(path.dropFirst()) }
+        return path
+    }
+
     static func decode(_ data: Data, at: Date, home: URL, files: any PlatformFileSystem) -> Self? {
         // PowerShell can prefix the UTF-8 payload with a BOM.
         let json = data.starts(with: [0xEF, 0xBB, 0xBF]) ? Data(data.dropFirst(3)) : data
@@ -61,10 +72,13 @@ struct GrokBuildEvent: Codable, Equatable, Sendable {
         switch kind {
         case .start:
             if let roots = try? fields["workspace_roots"]?.elements(maximumCount: 1),
-               let path = roots.first?.string(limit: 4097), path.utf8.count <= 4096,
-               LocalHarnessProgressSetup.validPath(path), !path.hasPrefix("//"), !path.contains("\u{FFFD}"),
-               !path.contains("?") || files.metadata(URL(fileURLWithPath: path, isDirectory: true))?.isDirectory == true {
-                event.workspace = path
+               let root = roots.first?.string(limit: 4097) {
+                let path = workspacePath(root)
+                if path.utf8.count <= 4096,
+                   LocalHarnessProgressSetup.validPath(path), !path.hasPrefix("//"), !path.contains("\u{FFFD}"),
+                   !path.contains("?") || files.metadata(URL(fileURLWithPath: path, isDirectory: true))?.isDirectory == true {
+                    event.workspace = path
+                }
             }
             event.model = fields["model"]?.string(limit: 120)
             event.transcript = GrokBuildTranscript.capture(path: fields["transcript_path"]?.string(limit: 4097),
@@ -97,6 +111,10 @@ struct GrokBuildTranscript: Codable, Equatable, Sendable {
     let identity: String?
     let offset: UInt64
 
+    private static func sameComponent(_ lhs: String, _ rhs: String) -> Bool {
+        grokBuildWindowsPaths ? lhs.caseInsensitiveCompare(rhs) == .orderedSame : lhs == rhs
+    }
+
     static func capture(path: String?, home: URL, conversation: String, child: String?, files: any PlatformFileSystem) -> Self? {
         let projects = home.appendingPathComponent("projects", isDirectory: true)
         let layouts = [[conversation + ".jsonl"], [conversation, conversation + ".jsonl"]]
@@ -111,7 +129,8 @@ struct GrokBuildTranscript: Codable, Equatable, Sendable {
             if let path, LocalHarnessProgressSetup.validPath(path) {
                 let parts = URL(fileURLWithPath: path, isDirectory: false).pathComponents
                 let relative = Array(parts.dropFirst(projects.pathComponents.count))
-                if parts.starts(with: projects.pathComponents), relative.count >= 3, relative[1] == "agent-transcripts",
+                if parts.starts(with: projects.pathComponents, by: sameComponent), relative.count >= 3,
+                   sameComponent(relative[1], "agent-transcripts"),
                    layouts.contains(Array(relative.dropFirst(2))), let direct = anchor(relative) { return direct }
             }
             // A lossy PowerShell encoding can change any component of the supplied path.
@@ -137,7 +156,7 @@ struct GrokBuildTranscript: Codable, Equatable, Sendable {
 
     func url(in home: URL, files: any PlatformFileSystem) -> URL? {
         guard files.metadata(home)?.isDirectory == true,
-              (3...5).contains(components.count), components[1] == "agent-transcripts",
+              (3...5).contains(components.count), Self.sameComponent(components[1], "agent-transcripts"),
               components.last?.hasSuffix(".jsonl") == true,
               components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 &&
                   !$0.contains("/") && !$0.contains("\\") && !$0.contains(":") }) else { return nil }

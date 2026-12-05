@@ -9,6 +9,7 @@ typedef struct {
     int64_t changed;
     int regular, directory;
 } pacer_file_metadata;
+int pacer_handle_metadata(void *file, int follow_links, pacer_file_metadata *metadata);
 int pacer_read_file_metadata(const uint16_t *path, int follow_links, pacer_file_metadata *metadata);
 int pacer_read_credential(const uint16_t *name, uint8_t *bytes, size_t capacity);
 int pacer_write_credential(const uint16_t *name, const uint8_t *bytes, size_t count);

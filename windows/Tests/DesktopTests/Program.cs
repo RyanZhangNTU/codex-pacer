@@ -9,6 +9,7 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        Environment.SetEnvironmentVariable("GROK_BUILD_CONFIG_DIR", Path.Combine(Path.GetTempPath(), "pacer-grok-build-" + Guid.NewGuid().ToString("N")));
         Environment.SetEnvironmentVariable("KIMI_CODE_HOME", Path.Combine(Path.GetTempPath(), "pacer-kimi-" + Guid.NewGuid().ToString("N")));
         Environment.SetEnvironmentVariable("ZCODE_CONFIG_DIR", Path.Combine(Path.GetTempPath(), "pacer-zcode-" + Guid.NewGuid().ToString("N")));
         Environment.SetEnvironmentVariable("ZCODE_SESSION_DB", null);

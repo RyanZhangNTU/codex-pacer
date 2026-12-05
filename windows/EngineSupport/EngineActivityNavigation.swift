@@ -7,10 +7,11 @@ struct EngineNavigationPlan: Codable, Equatable, Sendable {
     let context: String, provider: String, kind: String
     let url: String?, webURL: String?
     let pid: UInt32?, started: UInt64?
+    var workspace: String? = nil
     var terminal: String? = nil
     // This capability never crosses the protocol boundary.
     var hostApplication: ActivityHostApplication? = nil
-    enum CodingKeys: String, CodingKey { case context, provider, kind, url, webURL, pid, started, terminal }
+    enum CodingKeys: String, CodingKey { case context, provider, kind, url, webURL, pid, started, terminal, workspace }
     init(context: String, provider: AgentProvider, terminal: String, kind: String = "terminal") {
         self.context = context; self.provider = provider.rawValue; self.kind = kind; self.terminal = terminal
         url = nil; webURL = nil; pid = nil; started = nil

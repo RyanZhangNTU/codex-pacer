@@ -4,7 +4,8 @@ package enum GrokBuildHarness {
     static let definition = LocalHarnessDefinition(descriptor: .init(id: .grokBuild, name: "Grok Build", symbol: "cube",
         brand: .init(dark: .init(0xCCD5DC), light: .init(0x53616A), accentLift: 0.82, accentLuminance: 0.26),
         website: URL(string: "https://x.ai/build"), hasTaskProgress: true, progressConnector: true),
-        platforms: [.macOS], home: ".cursor", detectsDataDirectory: true, dataFile: "hooks.json", windowsExecutables: [],
+        platforms: [.macOS, .windows], home: ".cursor", detectsDataDirectory: true, dataFile: "hooks.json",
+        windowsExecutables: ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"],
         macApplicationNames: ["Grok Build", "Cursor"], macBundleIdentifiers: ["com.todesktop.230313mzl4w4u92"],
         macTeamIdentifier: "VDXQ22DGB9", progressConfigFile: "mcp.json", makeMonitor: { GrokBuildMonitor(io: $0) })
 

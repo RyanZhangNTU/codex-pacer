@@ -2,6 +2,16 @@
 import argparse,json
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[2]
+
+
+def check_grok_icons():
+    # WPF embeds the shared files directly under Assets/Providers.
+    sources = ROOT / "native/Sources/PacerCore/Resources"
+    for name in ("provider-grok-build.png", "provider-grok-build-outline.png"):
+        if not (sources / name).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"):
+            raise SystemExit("Invalid Grok Build provider icon: " + name)
+
+
 def outputs():
     for language in ("en","zh-Hans"):
         catalog=json.loads((ROOT/f"windows/EngineSupport/Resources/Localization/Catalogs/{language}.json").read_text(encoding="utf8"))
@@ -14,6 +24,7 @@ def outputs():
         "summaryScript":(resources/"workbuddy-account-credits.js").read_text(encoding="utf8")}
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("--check",action="store_true");args=parser.parse_args()
+    check_grok_icons()
     for path,value in outputs():
         data=json.dumps(value,ensure_ascii=False,sort_keys=True,indent=2)+"\n"
         if args.check:

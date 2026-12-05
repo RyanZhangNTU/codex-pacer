@@ -96,7 +96,7 @@ final class EngineProtocolTests: XCTestCase {
                 output: { capture.append($0) })
             await runtime.hello()
             let hello = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(capture.all().first)) as? [String: Any])
-            XCTAssertEqual(hello["harnessModules"] as? [String], ["workbuddy", "workbuddy-ai", "antigravity", "kimi-code", "zcode"])
+            XCTAssertEqual(hello["harnessModules"] as? [String], ["workbuddy", "workbuddy-ai", "antigravity", "kimi-code", "zcode", "grok-build"])
             let modes = Dictionary(uniqueKeysWithValues: HarnessRegistry.legacyIDs.map { ($0.rawValue, "disabled") })
             var parameters: [String: Any] = ["providerModes": modes, "codexHome": profile.appendingPathComponent("codex").path,
                 "claudeHome": profile.appendingPathComponent("claude").path, "deepseekHome": profile.appendingPathComponent("deepseek").path]

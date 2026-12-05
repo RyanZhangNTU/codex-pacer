@@ -301,6 +301,50 @@ final class EngineModuleTests: XCTestCase {
         await runtime.stop()
     }
 
+    func testGrokBuildFollowsSelectedHomeAndRetiresHooksWhenCommandIsUnsafe() async throws {
+        let profile = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let chosen = profile.appendingPathComponent("selected")
+        let unsafe = profile.appendingPathComponent("editor's profile")
+        for folder in [chosen, unsafe] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: profile) }
+        let capture = ModuleSnapshots()
+        let runtime = EngineRuntime(demo: false, dismissalStore: nil, managesLocalHarnessProgress: true, allowsStorageRecovery: false,
+            localHarnessDefinitions: [GrokBuildHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, harnessAppInstalled: { _ in true })
+        var parameters = homes(profile)
+        parameters["harnessHomes"] = ["grok-build": EngineCodexSourceReport.path(chosen)]
+        parameters["monitorWSL"] = false; parameters["monitorSSH"] = false
+        _ = await runtime.receive(try command("initialize", parameters, supportsHarnessModules: true))
+        func module() -> EngineModule? { capture.snapshot()?.modules?.first { $0.provider == "grok-build" } }
+        let ready = try await TestWait.until { module()?.progressSetup == .configured }
+        XCTAssertTrue(ready)
+        XCTAssertEqual(module()?.mode, "automatic"); XCTAssertEqual(module()?.enabled, true)
+        XCTAssertEqual(module()?.launch?.scheme, "cursor"); XCTAssertEqual(module()?.launch?.publisher, "Anysphere, Inc.")
+        XCTAssertEqual(module()?.launch?.executables, ["Programs/cursor/Cursor.exe", "cursor/Cursor.exe"])
+        let transcript = chosen.appendingPathComponent("projects/project/agent-transcripts/session.jsonl")
+        try FileManager.default.createDirectory(at: transcript.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("previous\n".utf8).write(to: transcript)
+        var input: Data? = try JSONSerialization.data(withJSONObject: ["conversation_id": "session", "generation_id": "turn",
+            "hook_event_name": "beforeSubmitPrompt", "transcript_path": WindowsCodexExecutableDiscovery.path(transcript)])
+        GrokBuildSetup.receive(home: chosen, files: WindowsFileSystem(), storage: WindowsProgressPluginStorage(profile: chosen, requiresOwnedRoot: true)) {
+            defer { input = nil }; return input
+        }
+        let observed = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "grok-build" && $0.turnID == "turn" } == true }
+        XCTAssertTrue(observed)
+        let writer = try FileHandle(forWritingTo: transcript)
+        _ = try writer.seekToEnd()
+        try writer.write(contentsOf: Data("{\"role\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\"}]}}\n".utf8))
+        try writer.close()
+        let responding = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "grok-build" && $0.stage == "responding" } == true }
+        XCTAssertTrue(responding)
+        _ = await runtime.receive(try command("configure", ["harnessHomes": ["grok-build": EngineCodexSourceReport.path(unsafe)]]))
+        let failed = try await TestWait.until { module()?.progressSetup == .failed }
+        XCTAssertTrue(failed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: chosen.appendingPathComponent("hooks.json").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unsafe.appendingPathComponent("hooks.json").path))
+        await runtime.stop()
+    }
+
     func testInvalidModesAreAtomicAndDemoNeverUsesInstalledProviders() async throws {
         let capture = ModuleSnapshots()
         let runtime = EngineRuntime(demo: true, now: { Date(timeIntervalSince1970: 1_800_000_000) },
