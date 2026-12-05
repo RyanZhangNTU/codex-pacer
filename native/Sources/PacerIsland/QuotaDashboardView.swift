@@ -98,8 +98,11 @@ struct QuotaDashboardView: View {
         let layout = layout
         Group {
             switch layout.kind {
+            case .reportedWindows:
+                if let snapshot = model.providerQuota(.kimiCode) { ReportedQuotaView(model: model, snapshot: snapshot, provider: .kimiCode) }
+                else { QuotaProviderStatusView(model: model, provider: .kimiCode) }
             case .legacyCodex:
-                if let snapshot = model.providerQuota(.codex) { LegacyCodexQuotaView(model: model, snapshot: snapshot) }
+                if let snapshot = model.providerQuota(.codex) { ReportedQuotaView(model: model, snapshot: snapshot, provider: .codex) }
             case .deepseekSolo: DeepSeekSoloDashboard(model: model, spendBeside: spendBeside)
             case .classicRings: ClassicQuotaDashboardView(model: model, providers: providers, slots: layout.slots)
             case .splitSingle:
@@ -190,12 +193,13 @@ struct QuotaDialRow<Cell: View>: View {
     }
 }
 
-private struct LegacyCodexQuotaView: View {
+private struct ReportedQuotaView: View {
     @ObservedObject var model: IslandModel
     let snapshot: QuotaSnapshot
+    let provider: AgentProvider
     private var presentation: QuotaDashboardPresentation.Legacy {
-        .init(snapshot: snapshot, failed: model.providerQuotaError(.codex) != nil,
-            selectedWindowID: model.defaults.string(forKey: "quotaWindowID"), now: model.now)
+        .init(snapshot: snapshot, failed: model.providerQuotaError(provider) != nil,
+            selectedWindowID: model.defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)), now: model.now, provider: provider)
     }
 
     var body: some View {
@@ -212,12 +216,12 @@ private struct LegacyCodexQuotaView: View {
                         }
                         ForEach(bucket.windows, id: \.id) { window in
                             QuotaWindowView(reading: window,
-                                accent: presentation.fresh ? AgentProvider.codex.tint : PacerPalette.secondary, secondary: PacerPalette.secondary,
+                                accent: presentation.fresh ? provider.tint : PacerPalette.secondary, secondary: PacerPalette.secondary,
                                 note: presentation.help)
                         }
                     }
             }
-            QuotaProviderStatusView(model: model, provider: .codex).frame(maxWidth: .infinity)
+            QuotaProviderStatusView(model: model, provider: provider).frame(maxWidth: .infinity)
         }
         .padding(.horizontal, IslandMetrics.rowInset).padding(.bottom, 4)
     }

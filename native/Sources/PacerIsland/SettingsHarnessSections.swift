@@ -31,11 +31,30 @@ struct SettingsHarnessSections: View {
                         .buttonStyle(.main).disabled(model.desktopApplications[provider] == nil)
                 }
                 CardRow(title: L10n.text("provider.usage")) {
-                    let window = model.providerWindow(provider, period: .weekly)
-                    Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now))
-                        .foregroundStyle(.secondary)
+                    if provider == .kimiCode {
+                        Text(model.providerFreshnessText(provider)).foregroundStyle(.secondary)
+                    } else {
+                        let window = model.providerWindow(provider, period: .weekly)
+                        Text(QuotaDashboardPresentation.weeklyUsage(window, at: model.now)).foregroundStyle(.secondary)
+                    }
                     Button(L10n.text("common.refresh")) { model.retryQuotaConnection(for: provider) }
                         .buttonStyle(.main).disabled(model.providerRefreshing(provider))
+                }
+                if provider == .kimiCode, let snapshot = model.fullQuota(provider) {
+                    if let wallet = snapshot.buckets.first?.extraUsage {
+                        CardRow(title: L10n.text("kimi-code.quota.extra")) { Text(wallet.amount(wallet.balanceCents)) }
+                        CardRow(title: L10n.text("kimi-code.quota.monthlySpend")) {
+                            Text([wallet.amount(wallet.monthlyUsedCents), wallet.monthlyChargeLimitCents.map(wallet.amount)]
+                                .compactMap { $0 }.joined(separator: " / "))
+                        }
+                    }
+                    ForEach(snapshot.windows) { window in
+                        CardRow(title: window.label) {
+                            Text(window.remainingSeconds(at: model.now) == 0 ? L10n.text("quota.expired") :
+                                window.remainingPercent.map { L10n.text("quota.remaining", Int($0.rounded())) } ?? "—")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 if provider == .antigravity, model.showsAntigravityBackgroundGuide {
                     ModuleStatusRow(title: L10n.text("antigravity.background.title"), state: L10n.text("antigravity.background.off"),
