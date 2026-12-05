@@ -441,6 +441,9 @@ internal sealed partial class SettingsWindow
         "5h" => ui.Text("settings.window_five_hour"), "7d" => ui.Text("settings.window_weekly"),
         "monthlyCredits" => ui.Text("layout.reading.monthly_credits"),
         "dailyBudget" => ui.Text("deepseek.budget.daily"), "weeklyBudget" => ui.Text("deepseek.budget.weekly"),
+        "window:kimi-code/monthTotal" => ui.Text("kimi-code.quota.monthTotal"),
+        "window:kimi-code/monthCode" => ui.Text("kimi-code.quota.monthCode"),
+        "window:zcode/monthlyTools" => ui.Text("zcode.quota.monthlyTools"),
         _ => id.Measure.StartsWith("window:", StringComparison.Ordinal) ? id.Measure["window:".Length..] : ui.Text("quota.generic_window")
     };
 

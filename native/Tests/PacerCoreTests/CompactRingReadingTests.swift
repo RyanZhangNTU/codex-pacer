@@ -157,6 +157,33 @@ final class CompactRingReadingTests: XCTestCase {
         XCTAssertEqual(automatic.component(.quota).entries.last?.value, 61, "Automatic still follows the selected group")
     }
 
+    func testReportedQuotaRingsFollowThePlanAndNameItsMonthlyWindows() throws {
+        let kimi = try KimiQuota.decode(Data(#"{"code":0,"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0.1},"monthCode":{"usedRatio":0.25},"monthTotal":{"usedRatio":0.5}}}}}"#.utf8), at: now)
+        let sources: [CompactBarContext.Source] = [
+            .init(provider: .kimiCode, snapshot: kimi, failed: false),
+            .init(provider: .zcode, snapshot: DemoScenario.zcodeQuota(at: now), failed: false),
+            .init(provider: .miniMax, snapshot: DemoScenario.miniMaxQuota(at: now), failed: false),
+            .init(provider: .grokBuild, snapshot: nil, failed: false)
+        ]
+        let coding = ID(provider: .kimiCode, measure: "window:kimi-code/monthCode")
+        let tools = ID(provider: .zcode, measure: "window:zcode/monthlyTools")
+        for language in AppLanguage.allCases {
+            let output = try project(.concentric, coding, tools, sources: sources, language: language)
+            let readings = try XCTUnwrap(output.ringReadings)
+            let kimiReadings = readings.filter { $0.id.provider == .kimiCode }
+            XCTAssertEqual(kimiReadings.map(\.id.measure), ["5h", "window:kimi-code/monthTotal", coding.measure])
+            XCTAssertEqual(kimiReadings.map(\.label), ["settings.window_five_hour", "kimi-code.quota.monthTotal", "kimi-code.quota.monthCode"]
+                .map { L10n.text($0, language: language) })
+            XCTAssertEqual(readings.filter { $0.id.provider == .zcode }.map(\.id.measure), ["5h", "7d", tools.measure])
+            XCTAssertEqual(readings.first { $0.id == tools }?.label, L10n.text("zcode.quota.monthlyTools", language: language))
+            XCTAssertEqual(readings.filter { $0.id.provider == .miniMax }.map(\.id.measure), ["5h", "7d"])
+            XCTAssertFalse(readings.contains { $0.id.provider == .grokBuild })
+            XCTAssertEqual(output.rings.map(\.reading), [coding, tools])
+            XCTAssertEqual(output.rings.map(\.remaining), [75, 53])
+            XCTAssertEqual(output.component(.quota).entries.map(\.value), [75, 53])
+        }
+    }
+
     func testNewHarnessDiscoversItsWindowsAndOnlyRemembersTheCurrentAccountsMeasures() throws {
         let provider = AgentProvider(registeredID: "future")
         let module = HarnessDescriptor(id: provider, name: "Future", symbol: "circle", balance: .quotaWindows)

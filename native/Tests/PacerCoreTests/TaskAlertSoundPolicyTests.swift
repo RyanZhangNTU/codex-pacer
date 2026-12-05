@@ -52,6 +52,35 @@ final class TaskAlertSoundPolicyTests: XCTestCase {
         XCTAssertNotNil(policy.consume([laterWait], enabled: true, uptime: 6))
     }
 
+    func testLocalHarnessEndingsAndReportedApprovalsReachTheSoundPolicy() {
+        let samples: [(AgentProvider, (DemoTaskStage, Date) -> HarnessActivity)] = [
+            (.kimiCode, DemoScenario.kimiTask), (.zcode, DemoScenario.zcodeTask),
+            (.grokBuild, DemoScenario.grokBuildTask), (.miniMax, DemoScenario.miniMaxTask)
+        ]
+        for (provider, sample) in samples {
+            var state = ActivityApplicationState(), policy = TaskAlertSoundPolicy()
+            func arrivals(_ stage: DemoTaskStage, after seconds: TimeInterval) -> [Item] {
+                let date = now.addingTimeInterval(seconds)
+                state.replaceHarness(provider, with: sample(stage, date))
+                let update = state.reconcile(at: date, retention: 300, visibility: .init())
+                let tasks = state.presentation(at: date)
+                return state.alertItems(for: update.notices, tasks: tasks)
+            }
+            XCTAssertTrue(arrivals(.thinking, after: 0).isEmpty)
+            let waiting = arrivals(.tool, after: 3)
+            if provider == .grokBuild {
+                XCTAssertTrue(waiting.isEmpty, "A Grok Build tool stage supplies no approval request")
+            } else {
+                XCTAssertEqual(waiting.map(\.kind), [.waiting], provider.rawValue)
+                XCTAssertNotNil(policy.consume(waiting, enabled: true, uptime: 3), provider.rawValue)
+            }
+            let ended = arrivals(.completed, after: 6)
+            XCTAssertEqual(ended.map(\.kind), [.completed], provider.rawValue)
+            XCTAssertNotNil(policy.consume(ended, enabled: true, uptime: 6), provider.rawValue)
+            XCTAssertNil(policy.consume(ended, enabled: true, uptime: 9), provider.rawValue)
+        }
+    }
+
     func testNewestFreshTaskLeadsMixedBatchAndConsumesEveryArrival() throws {
         var policy = TaskAlertSoundPolicy()
         let end = try XCTUnwrap(phase(task(.finished), .completed))

@@ -70,7 +70,7 @@ struct CompactRingCatalog {
             switch module.balance {
             case .quotaWindows:
                 let live = CompactRingWindow.reported(source?.snapshot)
-                let groups = module.quotaGroups?.ids ?? [provider.rawValue]
+                let groups = provider.usesReportedQuotaWindows ? [] : (module.quotaGroups?.ids ?? [provider.rawValue])
                 let standard = groups.flatMap { bucket in
                     ["5h", "7d"].map { CompactRingWindow(bucket: bucket, name: nil, measure: $0, minutes: nil) }
                 }
@@ -124,16 +124,17 @@ struct CompactRingCatalog {
         case "dailyBudget": period = L10n.text("deepseek.budget.daily", language: language)
         case "weeklyBudget": period = L10n.text("deepseek.budget.weekly", language: language)
         default:
-            if let minutes, minutes > 0 {
+            let windowID = id.measure.hasPrefix("window:") ? String(id.measure.dropFirst("window:".count)) : nil
+            if let windowID, let name = QuotaWindow.namedLabel(for: windowID, language: language) {
+                period = name
+            } else if let minutes, minutes > 0 {
                 if minutes.isMultiple(of: 1440) { period = L10n.text("quota.days", minutes / 1440, language: language) }
                 else if minutes.isMultiple(of: 60) { period = L10n.text("quota.hours", minutes / 60, language: language) }
                 else { period = L10n.text("quota.minutes", minutes, language: language) }
                 // Extra limits can have identical durations within the same pool.
-                if id.measure.hasPrefix("window:") {
-                    period += " · " + id.measure.dropFirst("window:".count)
-                }
+                if let windowID { period += " · " + windowID }
             } else {
-                period = id.measure.hasPrefix("window:") ? String(id.measure.dropFirst("window:".count)) : L10n.text("quota.generic_window", language: language)
+                period = windowID ?? L10n.text("quota.generic_window", language: language)
             }
         }
         let group = id.bucket.map { bucket in

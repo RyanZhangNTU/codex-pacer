@@ -10,13 +10,19 @@ public struct QuotaWindow: Codable, Equatable, Sendable, Identifiable {
 
     public var remainingPercent: Double? { usedPercent.map { 100 - min(100, max(0, $0)) } }
     public var label: String {
-        if id == "kimi-code/monthTotal" { return L10n.text("kimi-code.quota.monthTotal") }
-        if id == "kimi-code/monthCode" { return L10n.text("kimi-code.quota.monthCode") }
-        if id == "zcode/monthlyTools" { return L10n.text("zcode.quota.monthlyTools") }
+        if let name = Self.namedLabel(for: id, language: L10n.language) { return name }
         guard let minutes = durationMinutes, minutes > 0 else { return L10n.text("quota.generic_window") }
         if minutes % 1440 == 0 { return L10n.text("quota.days", minutes / 1440) }
         if minutes % 60 == 0 { return L10n.text("quota.hours", minutes / 60) }
         return L10n.text("quota.minutes", minutes)
+    }
+    static func namedLabel(for id: String, language: AppLanguage) -> String? {
+        switch id {
+        case "kimi-code/monthTotal": L10n.text("kimi-code.quota.monthTotal", language: language)
+        case "kimi-code/monthCode": L10n.text("kimi-code.quota.monthCode", language: language)
+        case "zcode/monthlyTools": L10n.text("zcode.quota.monthlyTools", language: language)
+        default: nil
+        }
     }
     public func remainingTimePercent(at now: Date) -> Double? {
         guard let minutes = durationMinutes, minutes > 0, let reset = resetsAt, reset > now else { return nil }
