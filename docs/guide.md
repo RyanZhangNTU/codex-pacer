@@ -54,6 +54,8 @@ Alerts stay for about five seconds. Point at one to pause it, rest a moment to s
 
 Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring shows the average progress by default; it can also show the services that are running, or one segment per task.
 
+When you choose a reading for a quota ring, the quota number follows that choice even if you hide the rings. For example, choose the Codex 5-hour and 7-day windows to see both values together, rotate between them, or show the lower one. The reset times follow those windows too.
+
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
 ## The expanded island

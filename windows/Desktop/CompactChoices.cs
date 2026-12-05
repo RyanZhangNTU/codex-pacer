@@ -6,6 +6,8 @@ using System.Text.Json.Serialization;
 
 namespace CodexPacer.Windows;
 
+internal sealed record CompactReadingId(string Provider, string Measure, string? Bucket = null);
+
 // Core's CompactComponentOptions on the Windows side: the collapsed bar's
 // per-component choices. The engine normalizes every field again; the shell
 // reads them the same way and changes one field at a time.
@@ -16,7 +18,8 @@ internal sealed record CompactChoices
     private static readonly JsonSerializerOptions Json = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        NumberHandling = JsonNumberHandling.Strict
+        NumberHandling = JsonNumberHandling.Strict,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
     public int Version { get; init; } = 1;
@@ -29,6 +32,8 @@ internal sealed record CompactChoices
     public string FirstOutput { get; init; } = "latest";
     public string QuotaMultiple { get; init; } = "alternate";
     public string RingLayout { get; init; } = "concentric";
+    public CompactReadingId? FirstReading { get; init; }
+    public CompactReadingId? SecondReading { get; init; }
     public bool PaceTick { get; init; } = true;
     public bool LowColor { get; init; } = true;
     public bool RingDim { get; init; } = true;
@@ -46,6 +51,15 @@ internal sealed record CompactChoices
         string Text(string key, string standard, params string[] allowed)
             => values[key] is JsonValue value && value.TryGetValue(out string? text) && allowed.Contains(text) ? text! : standard;
         bool Flag(string key, bool standard) => values[key] is JsonValue value && value.TryGetValue(out bool flag) ? flag : standard;
+        CompactReadingId? Reading(string key)
+        {
+            try
+            {
+                var id = values[key]?.Deserialize<CompactReadingId>(Json);
+                return id is { Provider: not null, Measure: not null } && ModuleIds.Valid(id.Provider) ? id : null;
+            }
+            catch (JsonException) { return null; }
+        }
         int limit = values["warningLimit"] is JsonValue number && number.TryGetValue(out int read) && read is >= 0 and <= 6 ? read : fallback.WarningLimit;
         return new CompactChoices
         {
@@ -57,7 +71,9 @@ internal sealed record CompactChoices
             RateMeasure = Text("rateMeasure", fallback.RateMeasure, "total", "average"),
             FirstOutput = Text("firstOutput", fallback.FirstOutput, "latest", "median"),
             QuotaMultiple = Text("quotaMultiple", fallback.QuotaMultiple, "alternate", "pair", "lowest"),
-            RingLayout = Text("ringLayout", fallback.RingLayout, "concentric", "sideBySide", "split"),
+            RingLayout = Text("ringLayout", fallback.RingLayout, "single", "concentric", "sideBySide", "split"),
+            FirstReading = Reading("firstReading"),
+            SecondReading = Reading("secondReading"),
             PaceTick = Flag("paceTick", fallback.PaceTick),
             LowColor = Flag("lowColor", fallback.LowColor),
             RingDim = Flag("ringDim", fallback.RingDim),
@@ -71,16 +87,18 @@ internal sealed record CompactChoices
     /// The saved text with one choice changed. Every other field stays exactly
     /// as saved, even a value this version cannot read, so one damaged field
     /// never resets the rest; unreadable text starts from the defaults.
-    internal static string With(string? json, string field, object value)
+    internal static string With(string? json, string field, object? value)
     {
         var values = Read(json) ?? new JsonObject();
         if (!values.ContainsKey("version")) values["version"] = 1;
-        values[field] = value switch
+        if (value == null) values.Remove(field);
+        else values[field] = value switch
         {
             bool flag => JsonValue.Create(flag),
             int number => JsonValue.Create(number),
             string text => JsonValue.Create(text),
-            _ => throw new ArgumentException("A component choice is text, a switch or a number.", nameof(value))
+            CompactReadingId reading => JsonSerializer.SerializeToNode(reading, Json),
+            _ => throw new ArgumentException("Unsupported component choice.", nameof(value))
         };
         return values.ToJsonString();
     }

@@ -12,9 +12,7 @@ struct SettingsCollapsedBarPane: View {
     @Binding var metric: String
     @Binding var windowID: String
     @Binding var claudeWindowID: String
-    @Binding var quotaRings: [String]
     @Binding var options: CompactComponentOptions
-    @Binding var deepseekBudgets: DeepSeekBudgetSettings
     let providers: [AgentProvider]
     let openNotifications: () -> Void
     /// Where the DeepSeek page's ring link lands.
@@ -94,7 +92,6 @@ struct SettingsCollapsedBarPane: View {
 
     // MARK: Settings of the selected component
 
-    private var deepseekHasBudget: Bool { !deepseekBudgets.isEmpty }
     private var show: [(Bool, String)] { [(true, L10n.text("layout.option.show")), (false, L10n.text("layout.option.hide"))] }
 
     /// Only what changes the selected component; the quota windows follow
@@ -132,22 +129,21 @@ struct SettingsCollapsedBarPane: View {
             windowPickers
             creditFigurePickers
         case .quotaGauge:
-            CardPicker(title: L10n.text("layout.option.ring_layout"), selection: $options.ringLayout,
+            let output = model.compactPresentation()
+            CardPicker(title: L10n.text("appearance.style"), selection: $options.ringLayout,
                        options: CompactComponentOptions.RingLayout.allCases.map { ($0, L10n.text("layout.option.ring_layout." + $0.rawValue)) })
-            ringPickers
-            OptionSegments(title: L10n.text("layout.option.pace_tick"), selection: $options.paceTick, options: show)
+            readingPickers(output.ringReadings ?? [])
+            if output.rings.contains(where: { HarnessRegistry.descriptor(for: $0.provider)?.reportsAccountCredits != true }) {
+                OptionSegments(title: L10n.text("layout.option.pace_tick"), selection: $options.paceTick, options: show)
+            }
             OptionSegments(title: L10n.text("layout.option.low_color"), hint: L10n.text("layout.option.low_color_hint"),
                            selection: $options.lowColor,
                            options: [(true, L10n.text("layout.option.low_color.on")), (false, L10n.text("layout.option.low_color.off"))])
-            OptionSegments(title: L10n.text("layout.option.ring_dim"), hint: L10n.text("layout.option.ring_dim_hint"),
-                           selection: $options.ringDim,
-                           options: [(true, L10n.text("layout.option.ring_dim.on")), (false, L10n.text("layout.option.ring_dim.off"))])
-            // The DeepSeek ring's budget period lives with the rings, as its other settings do.
-            if providers.contains(.deepseek), deepseekBudgets.active.daily != nil, deepseekBudgets.active.weekly != nil {
-                OptionSegments(title: L10n.text("layout.option.deepseek_ring"), selection: $deepseekBudgets.ringPeriod,
-                               options: [(.day, L10n.text("layout.option.deepseek_ring.day")), (.week, L10n.text("layout.option.deepseek_ring.week"))])
+            if output.canDimQuotaRings == true {
+                OptionSegments(title: L10n.text("layout.option.ring_dim"), hint: L10n.text("layout.option.ring_dim_hint"),
+                               selection: $options.ringDim,
+                               options: [(true, L10n.text("layout.option.ring_dim.on")), (false, L10n.text("layout.option.ring_dim.off"))])
             }
-            windowPickers
         case .priceClock:
             OptionSegments(title: L10n.text("layout.option.clock_show"), selection: $options.clockShow,
                            options: CompactComponentOptions.ClockShow.allCases.map { ($0, L10n.text("layout.option.clock_show." + $0.rawValue)) })
@@ -218,42 +214,24 @@ struct SettingsCollapsedBarPane: View {
         }
     }
 
-    /// Which service each ring shows. Unset follows the services in order.
-    @ViewBuilder private var ringPickers: some View {
-        // As the bar chooses: quota windows, then account credits with a reading, then a wallet.
-        let automatic: [AgentProvider] = {
-            let windows = providers.filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }
-            let credits = providers.filter { model.harnessAccount($0)?.reading?.percent != nil }
-            var result = Array((windows + credits).prefix(2))
-            if result.count == 1, providers.contains(.deepseek) { result.append(.deepseek) }
-            return result
-        }()
-        let current = QuotaRingSlot.allCases.map { slot -> String in
-            let saved = quotaRings[slot.rawValue]
-            if saved.isEmpty, quotaRings.allSatisfy(\.isEmpty) { return slot.rawValue < automatic.count ? automatic[slot.rawValue].rawValue : "none" }
-            return saved.isEmpty ? "none" : saved
+    @ViewBuilder private func readingPickers(_ readings: [CompactRingReading]) -> some View {
+        let sections = providers.compactMap { provider -> (String, [(CompactRingReading.ID?, String)])? in
+            let choices = readings.filter { $0.id.provider == provider }
+            return choices.isEmpty ? nil : (provider.displayName, choices.map { ($0.id, $0.label) })
         }
-        let showsDeepSeek = current.contains(AgentProvider.deepseek.rawValue) && providers.contains(.deepseek)
-        ForEach(QuotaRingSlot.allCases, id: \.self) { slot in
-            CardPicker(title: L10n.text(slot == .outer ? "layout.ring_outer" : "layout.ring_inner"),
-                       info: showsDeepSeek && current[slot.rawValue] == AgentProvider.deepseek.rawValue && deepseekHasBudget
-                           ? L10n.text("layout.ring_deepseek") : nil,
-                       selection: Binding(get: { current[slot.rawValue] }, set: { value in
-                           quotaRings = current; quotaRings[slot.rawValue] = value
-                       }),
-                       options: providers.filter { HarnessRegistry.descriptor(for: $0)?.balance != nil }.map { ($0.rawValue, $0.displayName) }
-                           + [("none", L10n.text("layout.ring_none"))])
-        }
-        if showsDeepSeek, !deepseekHasBudget {
-            Text(L10n.text("layout.ring_deepseek_needs_budget")).font(.system(size: 12)).foregroundStyle(MainPalette.attention)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if quotaRings.contains(where: { !$0.isEmpty }) {
-            CardRow(title: L10n.text("main.collapsed.rings_custom")) {
-                Button(L10n.text("layout.ring_automatic")) { quotaRings = QuotaRingSlot.allCases.map { _ in "" } }.buttonStyle(.main)
+        ForEach(Array(options.ringLayout.slotLabels.enumerated()), id: \.offset) { index, position in
+            let selection = index == 0 ? $options.firstReading : $options.secondReading
+            let title = L10n.text("layout.ring_slot." + position)
+            let current = selection.wrappedValue.map { id in
+                id.provider.displayName + " · " + (readings.first { $0.id == id }?.label ?? CompactRingReading.label(for: id))
+            }
+            CardRow(title: title) {
+                OutlineMenu(title: title, selection: selection, options: [(nil, L10n.text("provider.automatic"))],
+                            sections: sections, selectionLabel: current)
             }
         }
     }
+
 }
 
 /// A choice stacked over its segments, so three of them fit the inspector's

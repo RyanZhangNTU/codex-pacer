@@ -55,13 +55,29 @@ internal static class PreferencesChecks
                 && restored.Value.ProviderModes["codex"] == "disabled" && restored.Value.ProviderModes["claude"] == "automatic"
                 && restored.Value.HideProjects && !restored.Value.ShowAppButtons && !restored.Value.ShowEmbeddedCodexSessions && restored.Value.RetentionMinutes == 60, "Unicode source choices, module modes and display preferences must survive relaunch");
             // The collapsed bar's size, component choices and the new materials, under the Mac's keys.
-            var choices = new CompactChoices { MultiRing = "average", RingDim = false, WarningLimit = 0 }.ToJson();
+            var first = new CompactReadingId("codex", "5h");
+            var second = new CompactReadingId("claude", "window:model-week", "claude/model/abc");
+            var ringOptions = new CompactChoices { RingLayout = "single", FirstReading = first, SecondReading = second, RingDim = false, WarningLimit = 0 };
+            var choices = ringOptions.ToJson();
             Check(store.Save(original with { CompactBarSize = "large", CompactComponentOptions = choices, IslandAppearance = "graphite", CompactSingleTask = "percent" }),
                 "The bar size, component choices, graphite and the percent core must save");
             var sized = store.Load().Value; string saved = File.ReadAllText(file);
             Check(sized.CompactBarSize == "large" && sized.CompactComponentOptions == choices && sized.IslandAppearance == "graphite" && sized.CompactSingleTask == "percent"
                 && saved.Contains("\"compactBarSize\": \"large\"") && saved.Contains("\"compactComponentOptions\": \"" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(choices)) + "\""),
                 "Component choices are stored as the Mac's data and survive relaunch");
+            Check(CompactChoices.Parse(sized.CompactComponentOptions) == ringOptions, "A single ring retains both saved readings across relaunch");
+            using (var automatic = JsonDocument.Parse(CompactChoices.With(choices, "secondReading", null)))
+            {
+                var options = automatic.RootElement;
+                Check(!options.TryGetProperty("secondReading", out _) && !options.GetProperty("firstReading").TryGetProperty("bucket", out _),
+                    "Automatic and the service's own bucket are omitted from the saved choices");
+            }
+            var invalidStyle = CompactChoices.With(choices, "ringLayout", "future");
+            Check(CompactChoices.Parse(invalidStyle) == ringOptions with { RingLayout = "concentric" },
+                "An unknown ring style preserves both readings");
+            var edited = CompactChoices.With(invalidStyle, "firstReading", second);
+            Check(CompactChoices.Parse(edited) == ringOptions with { RingLayout = "concentric", FirstReading = second },
+                "Editing one slot keeps the other slot's full reading ID");
             // The expanded panel's blocks and choices, also as the Mac's data; damage reads as unset.
             const string panelLayout = "{\"blocks\":[\"claude\",\"tasks\"],\"version\":1}";
             string panelOptions = PanelChoices.With(PanelChoices.With(null, "rowFields", new[] { "rate", "model" }), "pageSize", 5);

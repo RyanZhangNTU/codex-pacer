@@ -357,11 +357,7 @@ internal sealed class QuotaCell : StackPanel
     }
 }
 
-/// The collapsed bar's quota rings, the expanded panel's open gauge in small:
-/// 290° from the lower left with the opening at the bottom, a track in the
-/// service's colour, a white tick where the window's time stands, amber when
-/// low and a red track when used up. Two services nest, sit side by side, or
-/// one service splits its 5-hour and weekly windows.
+/// Collapsed quota rings use an open arc and a white tick for the remaining time.
 public sealed class CompactQuotaGlyph : FrameworkElement
 {
     internal bool? PreviewLight { get; init; }
@@ -371,42 +367,64 @@ public sealed class CompactQuotaGlyph : FrameworkElement
     private EngineWallet? clock;
     private string layout = "concentric";
     private bool vertical;
-    private string? focus;
+    private bool linked;
+    private CompactReadingId? focus;
     private double size = 20;
     internal int RingCount => rings.Length;
     internal bool ShowsPriceClock => clock != null;
     /// How the rings are arranged now: single, concentric, side or split.
-    internal string Arrangement => clock != null ? "clock" : rings.Length == 0 ? "none" : Split ? "split" : rings.Length == 1 ? "single" : Side ? "side" : "concentric";
-    private bool Split => rings.Length == 2 && rings.All(ring => ring.Window != null);
-    private bool Side => rings.Length == 2 && !Split && layout == "sideBySide";
+    internal string Arrangement => clock != null ? "clock" : rings.Length == 0 ? "none" : rings.Length == 1 ? "single"
+        : layout switch { "single" => "single", "sideBySide" => "side", "split" => "split", _ => "concentric" };
     internal void Update(CompactProjection value, EngineWallet? wallet, bool strip = false)
     {
         var nextClock = value.GaugeClock ? wallet : null;
+        string style = value.RingStyle ?? value.Choices.RingLayout;
         // Equal rings in the same tone draw nothing new.
-        if (rings.SequenceEqual(value.Rings) && DeepSeekPriceClock.SameDrawing(clock, nextClock) && layout == value.Choices.RingLayout
+        if (rings.SequenceEqual(value.Rings) && DeepSeekPriceClock.SameDrawing(clock, nextClock) && layout == style
             && vertical == strip && size == value.Sizes.Gauge && tone == (PacerPalette.Accent, PacerPalette.Light)) return;
         tone = (PacerPalette.Accent, PacerPalette.Light);
         rings = value.Rings.ToArray(); clock = nextClock;
-        layout = value.Choices.RingLayout; vertical = strip; size = value.Sizes.Gauge;
+        layout = style; vertical = strip; size = value.Sizes.Gauge;
         double unit = size / 20;
-        Width = Side && !vertical ? 36 * unit : size; Height = Side && vertical ? 36 * unit : size;
+        Width = Arrangement == "side" && !vertical ? 36 * unit : size; Height = Arrangement == "side" && vertical ? 36 * unit : size;
         InvalidateVisual();
     }
     private (string, bool)? tone;
-    /// While the quota value takes turns, the other service's ring steps back.
-    internal string? Highlighted { get => focus; set { if (focus == value) return; focus = value; InvalidateVisual(); } }
+    /// While the quota value takes turns, only the ring of the reading it names
+    /// stays bright; a value that names no ring steps both back, as on the Mac.
+    internal void Highlight(bool link, CompactReadingId? reading)
+    {
+        if (linked == link && focus == reading) return;
+        linked = link; focus = reading; InvalidateVisual();
+    }
+    internal bool Linked => linked;
+    internal CompactReadingId? Highlighted => linked ? focus : null;
     protected override void OnRender(DrawingContext drawing)
     {
         double unit = size / 20;
         drawing.PushTransform(new ScaleTransform(unit, unit));
+        var centre = new Point(10, 10);
         if (clock != null) DeepSeekPriceClock.DrawCompact(drawing, clock, 20);
-        else if (Split) { DrawSplit(drawing, rings[0], 204, 132); DrawSplit(drawing, rings[1], 348, 204); }
-        else if (Side) { Gauge(drawing, rings[0], vertical ? new(10, 8) : new(8, 10), 6.3, 2.1); Gauge(drawing, rings[1], vertical ? new(10, 28) : new(28, 10), 6.3, 2.1); }
-        else if (rings.Length == 1) Gauge(drawing, rings[0], new(10, 10), 8.5, 3);
-        else for (int index = 0; index < rings.Length; index++) Gauge(drawing, rings[index], new(10, 10), index == 0 ? 8.75 : 5.45, 2.1);
+        else switch (Arrangement)
+        {
+            case "single":
+                Gauge(drawing, rings[0], centre, 8.5, 3);
+                break;
+            case "concentric":
+                Gauge(drawing, rings[0], centre, 8.75, 2.1);
+                Gauge(drawing, rings[1], centre, 5.45, 2.1);
+                break;
+            case "side":
+                Gauge(drawing, rings[0], vertical ? new(10, 8) : new(8, 10), 6.3, 2.1);
+                Gauge(drawing, rings[1], vertical ? new(10, 28) : new(28, 10), 6.3, 2.1);
+                break;
+            case "split":
+                Gauge(drawing, rings[0], centre, 8, 2.1, 204, 132, 2.1);
+                Gauge(drawing, rings[1], centre, 8, 2.1, 348, 204, 2.1);
+                break;
+        }
         drawing.Pop();
     }
-    private double Emphasis(CompactRing ring) => (ring.Dimmed ? 0.5 : 1) * (focus != null && focus != ring.Provider && rings.Length > 1 && !Split ? 0.42 : 1);
     [ThreadStatic] private static System.Collections.Generic.Dictionary<(Brush, double), Brush>? tracks;
     private Brush Track(CompactRing ring)
         => ring.Exhausted == true ? Faded(PacerPalette.Danger, 0.4) : Faded(Shade(ring.Provider), 0.26);
@@ -420,24 +438,17 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         return cache[(source, opacity)] = brush;
     }
     private Brush Fill(CompactRing ring) => ring.Low == true ? PacerPalette.Attention : Shade(ring.Provider);
-    private void Gauge(DrawingContext drawing, CompactRing ring, Point centre, double radius, double stroke)
+    private void Gauge(DrawingContext drawing, CompactRing ring, Point centre, double radius, double stroke,
+        double start = Start, double span = Sweep, double tickHalfLength = 2)
     {
-        drawing.PushOpacity(Emphasis(ring));
-        // A ring without a reading, or with an old one, has a dashed track and no tick.
-        RingDrawing.Arc(drawing, centre, radius, Start, Sweep, Track(ring), stroke, false, ring.Dimmed || ring.Remaining == null);
-        if (ring.Remaining is double percent && percent > 0.5)
-            RingDrawing.Arc(drawing, centre, radius, Start, Sweep * Math.Clamp(percent / 100, 0, 1), Fill(ring), stroke);
-        if (ring.Time is double time && !ring.Dimmed) Tick(drawing, centre, Start + Sweep * Math.Clamp(time, 0, 1), radius - 2, radius + 2);
-        drawing.Pop();
-    }
-    private void DrawSplit(DrawingContext drawing, CompactRing ring, double start, double span)
-    {
-        var centre = new Point(10, 10);
-        drawing.PushOpacity(Emphasis(ring));
-        RingDrawing.Arc(drawing, centre, 8, start, span, Track(ring), 2.1, false, ring.Dimmed || ring.Remaining == null);
-        if (ring.Remaining is double percent && percent > 0.5)
-            RingDrawing.Arc(drawing, centre, 8, start, span * Math.Clamp(percent / 100, 0, 1), Fill(ring), 2.1);
-        if (ring.Time is double time && !ring.Dimmed) Tick(drawing, centre, start + span * Math.Clamp(time, 0, 1), 5.9, 10.1);
+        bool faded = ring.Dimmed || ring.Remaining == null;
+        bool steppedBack = linked && rings.Length > 1 && Arrangement != "split" && (focus == null || ring.Reading != focus);
+        drawing.PushOpacity((faded ? 0.5 : 1) * (steppedBack ? 0.42 : 1));
+        RingDrawing.Arc(drawing, centre, radius, start, span, Track(ring), stroke, false, faded);
+        if (ring.Exhausted != true && ring.Remaining is double percent && percent > 0)
+            RingDrawing.Arc(drawing, centre, radius, start, span * Math.Clamp(percent / 100, 0, 1), Fill(ring), stroke);
+        if (ring.Time is double time && !faded)
+            Tick(drawing, centre, start + span * Math.Clamp(time, 0, 1), radius - tickHalfLength, radius + tickHalfLength);
         drawing.Pop();
     }
     private void Tick(DrawingContext drawing, Point centre, double angle, double inner, double outer)

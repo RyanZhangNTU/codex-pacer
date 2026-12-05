@@ -23,8 +23,6 @@ struct SettingsView: View {
     @State private var deepseekLowBalance = IslandModel.deepseekLowLine(in: .standard)
     @State private var deepseekSpikeLimit = DeepSeekBudgetSettings.amount(IslandModel.deepseekSpikeLimitKey, in: .standard)
     @State private var deepseekBudgets = DeepSeekBudgetSettings.load()
-    /// "" follows the modules; a provider or "none" was chosen.
-    @State private var quotaRings = QuotaRingSlot.allCases.map { UserDefaults.standard.string(forKey: $0.defaultsKey) ?? "" }
     @AppStorage(IslandModel.deepseekTurnCostKey) private var showsDeepSeekTurnCost = true
     @AppStorage(IslandModel.deepseekSpeedSourceKey) private var deepseekSpeedSource = DeepSeekSpeedSource.local.rawValue
     @State private var showsResetExpiryDetails: Set<AgentProvider> = []
@@ -383,8 +381,8 @@ struct SettingsView: View {
         switch navigation.layoutTab {
         case .collapsedBar:
             SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection, singleTask: $singleTask,
-                metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID, quotaRings: $quotaRings,
-                options: $componentOptions, deepseekBudgets: $deepseekBudgets,
+                metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID,
+                options: $componentOptions,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
         case .expandedPanel:
             SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
@@ -638,8 +636,7 @@ struct SettingsView: View {
             monitorSSH: monitorSSH, monitorDurable: monitorDurable, showEmbeddedClaudeSessions: showEmbeddedClaudeSessions,
             showEmbeddedCodexSessions: showEmbeddedCodexSessions, showClaudeCloudProjects: showClaudeCloudProjects, claudeProgressRing: claudeProgressRing, deepseekSource: deepseekSource, deepseekLowBalance: deepseekLowBalance,
             codexProgressRing: codexProgressRing, deepseekProgressRing: deepseekProgressRing,
-            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekSpikeLimit: deepseekSpikeLimit, deepseekBudgets: deepseekBudgets,
-            quotaRings: quotaRings)
+            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekSpikeLimit: deepseekSpikeLimit, deepseekBudgets: deepseekBudgets)
     }
 
     private func scheduleApply() {
@@ -688,10 +685,6 @@ struct SettingsView: View {
         }
         defaults.removeObject(forKey: IslandModel.legacyDeepSeekLowBalanceKey)
         deepseekBudgets.save(to: defaults)
-        for slot in QuotaRingSlot.allCases {
-            let value = quotaRings[slot.rawValue]
-            if value.isEmpty { defaults.removeObject(forKey: slot.defaultsKey) } else { defaults.set(value, forKey: slot.defaultsKey) }
-        }
         model.applySettings(sourceChanged: false)
     }
 
@@ -784,7 +777,6 @@ private struct LiveSettings: Equatable {
     var deepseekSpeedSource: String
     var deepseekSpikeLimit: Double?
     var deepseekBudgets: DeepSeekBudgetSettings
-    var quotaRings: [String]
 }
 
 /// System Settings style navigation tile.

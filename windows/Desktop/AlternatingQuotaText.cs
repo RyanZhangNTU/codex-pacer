@@ -24,7 +24,8 @@ public sealed class AlternatingQuotaText : Grid
     internal const int FadeFrameRate = 15;
     /// Unit, on the strip, is drawn under its own number and moves with it. Ink names a theme
     /// brush that replaces the service's colour, e.g. the panel's reset capsule.
-    internal readonly record struct Item(string Provider, string Text, bool Dimmed, bool Low = false, string? Unit = null, string? Ink = null);
+    internal readonly record struct Item(string Provider, string Text, bool Dimmed, bool Low = false, string? Unit = null, string? Ink = null,
+        CompactReadingId? Reading = null);
     /// A value never shrinks below this share of its size to fit the strip, as on the Mac.
     internal const double MinimumScale = 0.6;
     private readonly List<FrameworkElement> layers = [];
@@ -32,10 +33,16 @@ public sealed class AlternatingQuotaText : Grid
     private Item[] items = [];
     private bool lastPair, lastVertical;
     private double lastUnit;
-    private string? currentProvider;
+    private (int Index, Item Item)? current;
     /// The service whose value shows now, or null for none or a pair.
-    internal string? CurrentProvider => currentProvider;
-    internal event Action<string?>? CurrentChanged;
+    internal string? CurrentProvider => current?.Item.Provider;
+    /// The ring reading the shown value names. Null when none or a pair shows,
+    /// or when the value names no ring.
+    internal CompactReadingId? CurrentReading => current?.Item.Reading;
+    /// One value shows on its own, so the rings can follow it.
+    internal bool HasCurrent => current != null;
+    /// Raised on every turn, including between two readings of one service.
+    internal event Action? CurrentChanged;
     /// Unit size; NaN follows the value at 10/13 of its size.
     public double UnitSize { get; set; } = double.NaN;
     /// All values side by side instead of taking turns.
@@ -138,13 +145,14 @@ public sealed class AlternatingQuotaText : Grid
         // included; left to the next turn, a new reading would show two values
         // in one place until then.
         if (restart || cycle == null) Refresh(); else Step();
-        Report(Pair || items.Length == 0 ? null : items[Math.Clamp(ShownIndex, 0, items.Length - 1)].Provider);
+        Report(Pair || items.Length == 0 ? null : Math.Clamp(ShownIndex, 0, items.Length - 1));
     }
     private int ShownIndex { get { for (int index = 0; index < layers.Count; index++) if (layers[index].Opacity >= 0.5) return index; return 0; } }
-    private void Report(string? provider)
+    private void Report(int? index)
     {
-        if (provider == currentProvider) return;
-        currentProvider = provider; CurrentChanged?.Invoke(provider);
+        (int, Item)? next = index is int shown && shown >= 0 && shown < items.Length ? (shown, items[shown]) : null;
+        if (EqualityComparer<(int, Item)?>.Default.Equals(next, current)) return;
+        current = next; CurrentChanged?.Invoke();
     }
     private FrameworkElement Build(Item item)
     {
@@ -187,7 +195,7 @@ public sealed class AlternatingQuotaText : Grid
             layers[index].Opacity = Pair || index == resting ? 1 : 0;
             offsets[index].BeginAnimation(TranslateTransform.YProperty, null); offsets[index].Y = 0;
         }
-        if (!Pair && items.Length > 0) Report(items[Math.Clamp(resting, 0, items.Length - 1)].Provider);
+        if (!Pair && items.Length > 0) Report(Math.Clamp(resting, 0, items.Length - 1));
     }
     private void Refresh()
     {
@@ -215,7 +223,7 @@ public sealed class AlternatingQuotaText : Grid
                 layers[index].Opacity = index == frame.Current ? 1 : 0;
                 offsets[index].BeginAnimation(TranslateTransform.YProperty, null); offsets[index].Y = 0;
             }
-            Report(items.ElementAtOrDefault(frame.Current).Provider);
+            Report(frame.Current);
             nextFade = frame.NextFade;
             wake.Interval = TimeSpan.FromSeconds(plan.NextWakeAfter); wake.Start();
             if (plan.Slot > settledSlot)
@@ -247,7 +255,7 @@ public sealed class AlternatingQuotaText : Grid
                 { BeginTime = TimeSpan.FromSeconds(plan.WaitBeforeFade), FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             Timeline.SetDesiredFrameRate(slide, FadeFrameRate);
             fades.Add(new(slide, clock => offset.ApplyAnimationClock(TranslateTransform.YProperty, clock)));
-            if (incoming) Report(items.ElementAtOrDefault(index).Provider);
+            if (incoming) Report(index);
         }
         FadeStartedForAutomation?.Invoke(TimeSpan.FromSeconds(plan.WaitBeforeFade + frame.FadeRemaining));
     }

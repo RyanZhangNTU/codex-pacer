@@ -22,9 +22,15 @@ public partial class IslandWindow
     private readonly StackPanel compactTime = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel compactStripTime = new() { HorizontalAlignment = HorizontalAlignment.Center };
     private readonly TextBlock compactStripQuotaUnit = CompactInk.Text(9, FontWeights.Medium, CompactInk.Unit);
-    private (EngineSnapshot? Snapshot, CompactProjection Row, CompactProjection? LegacyStrip, string? Placeholder)? compactDisplay;
+    private (EngineSnapshot? Snapshot, CompactProjection Row, CompactProjection? Strip, string? Placeholder)? compactDisplay;
     private CompactMetrics compactSizes = CompactMetrics.Standard;
     private bool quotaLinked, stripQuotaLinked;
+    // Paired by reading, not service: two readings of one service still take turns.
+    private void LinkQuotaRings()
+    {
+        QuotaGlyph.Highlight(quotaLinked && QuotaLabel.HasCurrent, QuotaLabel.CurrentReading);
+        StripQuotaGlyph.Highlight(stripQuotaLinked && StripQuota.HasCurrent, StripQuota.CurrentReading);
+    }
     private double measuredStripHeight = 135;
     private (double Header, double Strip)? laidOutCompactSize;
     /// The bar size's index in Core's `CompactBarSize.allCases`, for the native layout.
@@ -46,8 +52,8 @@ public partial class IslandWindow
         Add("quotaGauge", QuotaGlyph, StripQuotaGlyph); Add("priceClock", compactClock, compactStripClock);
         Add("quota", QuotaLabel, quotaColumn); Add("timeRemaining", compactTime, compactStripTime);
         // While the value takes turns, the rings show whose value it is.
-        QuotaLabel.CurrentChanged += provider => QuotaGlyph.Highlighted = quotaLinked ? provider : null;
-        StripQuota.CurrentChanged += provider => StripQuotaGlyph.Highlighted = stripQuotaLinked ? provider : null;
+        QuotaLabel.CurrentChanged += LinkQuotaRings;
+        StripQuota.CurrentChanged += LinkQuotaRings;
         void Add(string id, FrameworkElement row, FrameworkElement column)
         {
             compactRow[id] = Host(id, row, false); compactColumn[id] = Host(id, column, true);
@@ -77,23 +83,24 @@ public partial class IslandWindow
         // restarting its rotation and retargeting the collapse motion.
         var horizontal = NativeCompactBar.Shared.Read(compactPreferences, ui.Language, providers, latest?.CompactContext, attached: displayMode == 1);
         bool pending = NativeCompactBar.Shared.LastPending;
-        // Once an older engine is known, start both queries together. Starting the strip after
-        // the row finishes can evict the row's reply when the projection cache is full.
-        CompactProjection? legacyStrip = null;
-        if (horizontal.StripLanes == null && (horizontal.Components.Length > 0 || compactDisplay?.LegacyStrip != null))
+        // Side-by-side readings have different spoken positions on the strip.
+        // Older engines also need a separate query for their strip lanes.
+        CompactProjection? stripProjection = null;
+        if (horizontal.RingStyle == "sideBySide" ||
+            (horizontal.StripLanes == null && (horizontal.Components.Length > 0 || compactDisplay?.Strip != null)))
         {
-            legacyStrip = NativeCompactBar.Shared.Read(compactPreferences, ui.Language, providers, latest?.CompactContext, strip: true);
+            stripProjection = NativeCompactBar.Shared.Read(compactPreferences, ui.Language, providers, latest?.CompactContext, strip: true);
             pending |= NativeCompactBar.Shared.LastPending;
         }
         if (pending && compactDisplay is { Row.Components.Length: > 0 }) return false;
-        var vertical = legacyStrip ?? horizontal;
-        string[] stripLeading = horizontal.StripLanes?.Leading ?? legacyStrip?.Leading ?? [];
-        string[] stripTrailing = horizontal.StripLanes?.Trailing ?? legacyStrip?.Trailing ?? [];
+        var vertical = stripProjection ?? horizontal;
+        string[] stripLeading = horizontal.StripLanes?.Leading ?? vertical.Leading;
+        string[] stripTrailing = horizontal.StripLanes?.Trailing ?? vertical.Trailing;
         string? placeholderText = horizontal.Components.Length > 0 ? null
             : ShellProjection.HasFailure("projectCompactBar") ? ui.Text("windows.connection.refresh_failed") : "…";
         if (projectionOnly && compactDisplay is { } shown && ReferenceEquals(shown.Row, horizontal)
-            && ReferenceEquals(shown.LegacyStrip, legacyStrip) && ReferenceEquals(shown.Snapshot, latest) && shown.Placeholder == placeholderText) return false;
-        compactDisplay = (latest, horizontal, legacyStrip, placeholderText);
+            && ReferenceEquals(shown.Strip, stripProjection) && ReferenceEquals(shown.Snapshot, latest) && shown.Placeholder == placeholderText) return false;
+        compactDisplay = (latest, horizontal, stripProjection, placeholderText);
         var sizes = compactSizes = horizontal.Sizes;
         var choices = horizontal.Choices;
         Badge.SetSize(sizes.Badge); StripBadge.SetSize(sizes.Badge);
@@ -105,9 +112,9 @@ public partial class IslandWindow
         }
         UpdateValues(horizontal, false); UpdateValues(vertical, true);
         QuotaGlyph.Update(horizontal, latest?.Wallet); StripQuotaGlyph.Update(vertical, latest?.Wallet, strip: true);
-        quotaLinked = Linked(horizontal, horizontal.Leading, horizontal.Trailing);
-        stripQuotaLinked = Linked(vertical, stripLeading, stripTrailing);
-        QuotaGlyph.Highlighted = quotaLinked ? QuotaLabel.CurrentProvider : null; StripQuotaGlyph.Highlighted = stripQuotaLinked ? StripQuota.CurrentProvider : null;
+        quotaLinked = horizontal.LinksQuotaRings;
+        stripQuotaLinked = vertical.LinksQuotaRings;
+        LinkQuotaRings();
         foreach (var clock in new[] { compactClock, compactStripClock }) { clock.Width = clock.Height = sizes.Gauge; clock.Update(latest?.Wallet); }
         WarningGlyphs.Update(latest?.CompactWarnings, choices.WarningStyle, choices.WarningLimit, sizes.Warning, DecorationsAnimate);
         StripWarnings.Update(latest?.CompactWarnings, choices.WarningStyle, choices.WarningLimit, sizes.Warning, DecorationsAnimate);
@@ -125,12 +132,8 @@ public partial class IslandWindow
                 Style = (Style)FindResource("CompactComponentButton") };
             HeaderLeading.Children.Add(placeholder);
         }
-        // The ring the alternating value is not naming dims, unless the rings' card turned that off.
         return true;
 
-        static bool Linked(CompactProjection data, string[] leading, string[] trailing) => data.Choices.RingDim
-            && data.Choices.QuotaMultiple == "alternate" && data.Rings.Length > 1 && data.Rings.All(ring => ring.Window == null)
-            && (leading.Contains("quota") || trailing.Contains("quota")) && (leading.Contains("quotaGauge") || trailing.Contains("quotaGauge"));
         void UpdateValues(CompactProjection data, bool column)
         {
             var slots = column ? compactColumn : compactRow;
@@ -161,7 +164,7 @@ public partial class IslandWindow
             values.MaximumDisplayWidth = column ? Math.Max(16, metrics.StripWidth - 6) : double.PositiveInfinity;
             // One unit shared by every value sits in its own line under them; mixed units travel with their values.
             values.Update(quota.Entries.Select(entry => new AlternatingQuotaText.Item(entry.Provider, column ? entry.StripText : entry.Text,
-                entry.Dimmed, entry.Low == true, column && quota.StripUnit == null ? entry.StripUnit : null)).ToArray(), DecorationsAnimate);
+                entry.Dimmed, entry.Low == true, column && quota.StripUnit == null ? entry.StripUnit : null, Reading: entry.Reading)).ToArray(), DecorationsAnimate);
             if (column)
             {
                 compactStripQuotaUnit.FontSize = metrics.StripUnit; compactStripQuotaUnit.Text = quota.StripUnit ?? "";

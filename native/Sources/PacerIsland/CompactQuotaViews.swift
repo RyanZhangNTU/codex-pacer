@@ -249,9 +249,7 @@ final class AlternatingQuotaView: NSView {
     }
 }
 
-/// Remaining quota as open rings, the gap at the bottom: two services nested
-/// or side by side, or one service's 5-hour and weekly windows sharing one
-/// ring. The track takes the service's color, the arc turns amber when low
+/// Remaining quota as open rings with a gap at the bottom. The track takes the service's color, the arc turns amber when low
 /// and the track red when nothing is left; a white tick marks the share of
 /// the window's time still left. An old or missing reading dashes the track
 /// and fades. While the quota value takes turns, the ring it is not naming
@@ -264,14 +262,11 @@ struct QuotaRingsGlyph: NSViewRepresentable {
         var time: Double? = nil
         var low = false
         var exhausted = false
-        /// "5h" or "7d" when one service's windows split the ring.
-        var window: String? = nil
-        var provider: AgentProvider? = nil
+        var reading: CompactRingReading.ID? = nil
     }
-    /// The quota value's turns: the providers in order. The ring whose
-    /// provider is not showing dims.
+    /// Keep every quota turn, including those without a matching ring.
     struct Link: Equatable {
-        let order: [AgentProvider]
+        let order: [CompactRingReading.ID?]
         let animates: Bool
     }
     let rings: [Ring]
@@ -282,8 +277,16 @@ struct QuotaRingsGlyph: NSViewRepresentable {
 
     @Environment(\.pacerPreviewPalette) private var previewPalette
 
-    private var side: Bool { rings.count == 2 && layout == .sideBySide && !split }
-    private var split: Bool { rings.count == 2 && rings.allSatisfy { $0.window != nil } }
+    private var side: Bool { rings.count == 2 && layout == .sideBySide }
+    var arrangement: QuotaRingsView.Arrangement {
+        guard rings.count == 2 else { return .single }
+        switch layout {
+        case .single: return .single
+        case .concentric: return .concentric
+        case .sideBySide: return .side
+        case .split: return .split
+        }
+    }
     var frameSize: CGSize {
         let unit = size / 20
         return CGSize(width: side && !vertical ? 36 * unit : size, height: side && vertical ? 36 * unit : size)
@@ -294,8 +297,8 @@ struct QuotaRingsGlyph: NSViewRepresentable {
         let palette = previewPalette ?? .current
         view.update(QuotaRingsView.Drawing(rings: rings.map { ring in
             .init(tint: NSColor(ring.tint), remaining: ring.remaining, stale: ring.stale, time: ring.time, low: ring.low,
-                exhausted: ring.exhausted, provider: ring.provider)
-        }, arrangement: split ? .split : rings.count == 1 ? .single : side ? .side : .concentric, vertical: vertical,
+                exhausted: ring.exhausted, reading: ring.reading)
+        }, arrangement: arrangement, vertical: vertical,
             size: frameSize, unit: size / 20, tick: palette.tickInk, attention: NSColor(palette.attention),
             danger: NSColor(palette.danger), link: link))
     }
@@ -304,7 +307,7 @@ struct QuotaRingsGlyph: NSViewRepresentable {
 
 final class QuotaRingsView: NSView {
     struct Ring: Equatable {
-        let tint: NSColor, remaining: Double?, stale: Bool, time: Double?, low: Bool, exhausted: Bool, provider: AgentProvider?
+        let tint: NSColor, remaining: Double?, stale: Bool, time: Double?, low: Bool, exhausted: Bool, reading: CompactRingReading.ID?
     }
     enum Arrangement: Equatable { case single, concentric, side, split }
     struct Drawing: Equatable {
@@ -400,7 +403,7 @@ final class QuotaRingsView: NSView {
             track.lineCap = .round
             if ring.stale || ring.remaining == nil { track.lineDashPattern = [NSNumber(value: 2 * k), NSNumber(value: 5 * k)] }
             body.addSublayer(track)
-            if let remaining = ring.remaining, remaining > 0.5 {
+            if let remaining = ring.remaining, !ring.exhausted, remaining > 0 {
                 let fill = CAShapeLayer()
                 fill.path = arc(span * min(1, max(0, remaining / 100))); fill.fillColor = nil; fill.lineWidth = stroke * k
                 fill.strokeColor = (ring.low ? drawing.attention : ring.tint).cgColor; fill.lineCap = .round
@@ -427,17 +430,19 @@ final class QuotaRingsView: NSView {
         guard let drawing, let link = drawing.link, drawing.arrangement != .split, groups.count > 1, !link.order.isEmpty else {
             groups.forEach { $0.opacity = 1 }; return
         }
-        func emphasis(_ ring: Ring, _ shown: AgentProvider) -> Double { ring.provider == shown ? 1 : 0.42 }
-        let rings = Array(drawing.rings.prefix(2))
-        for (group, ring) in zip(groups, rings) { group.opacity = Float(emphasis(ring, link.order[0])) }
+        func emphasis(_ ring: Int, _ slot: Int) -> Double {
+            guard let reading = link.order[slot] else { return 0.42 }
+            return drawing.rings[ring].reading == reading ? 1 : 0.42
+        }
+        for (index, group) in groups.enumerated() { group.opacity = Float(emphasis(index, 0)) }
         let live = link.animates && link.order.count > 1 && window.map { $0.occlusionState.contains(.visible) || !$0.isVisible } == true
         guard live else { return }
         let slot = AlternatingQuotaText.interval, fade = AlternatingQuotaText.fade, count = link.order.count, total = slot * Double(count)
-        for (group, ring) in zip(groups, rings) {
-            var times: [Double] = [0], values: [Double] = [emphasis(ring, link.order[0])]
+        for (ring, group) in groups.enumerated() {
+            var times: [Double] = [0], values: [Double] = [emphasis(ring, 0)]
             for index in 0..<count {
-                let end = slot * Double(index + 1), next = link.order[(index + 1) % count]
-                times += [end - fade, end]; values += [emphasis(ring, link.order[index]), emphasis(ring, next)]
+                let end = slot * Double(index + 1)
+                times += [end - fade, end]; values += [emphasis(ring, index), emphasis(ring, (index + 1) % count)]
             }
             group.add(AlternatingQuotaView.loop("opacity", times: times, values: values, total: total), forKey: "link")
         }

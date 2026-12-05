@@ -73,9 +73,10 @@ extension IslandModel {
         let tasks = taskPresentation
         let wallet = compactWallet
         let context = CompactBarContext(activities: activities, requests: pendingInputRequests, completions: tasks.pendingCompletions,
-            sources: quotaProviders.filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }.map {
-                .init(provider: $0, snapshot: providerQuota($0), failed: providerQuotaError($0) != nil)
-            }, wallet: wallet.map { .init($0, preferred: deepseekRingPeriod) },
+            sources: quotaProviders.filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }.map { provider in
+                .init(provider: provider, snapshot: fullQuota(provider), failed: providerQuotaError(provider) != nil,
+                      selectedBucketID: provider.quotaGroups.map { selectedGroup(provider, $0) }, history: providerHistory(provider))
+            }, wallet: wallet.map { .init($0, preferred: deepseekRingPeriod, failed: deepseekBalanceError != nil) },
             credits: compactCredits,
             firstOutput: latestFirstOutputLatency, warnings: warningItems(warnings: compactLayout.warnings, wallet: wallet),
             groups: tasks.groups, overview: tasks.overview, firstOutputs: activityState.firstOutputHistory.values, now: now)
