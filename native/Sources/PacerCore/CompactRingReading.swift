@@ -80,7 +80,12 @@ struct CompactRingCatalog {
                     let id = CompactRingReading.ID(provider: provider, measure: definition.measure, bucket: bucket)
                     guard seen.insert(id).inserted else { continue }
                     let match = live.first { $0.0.bucket == definition.bucket && $0.0.measure == definition.measure }
-                    let window = match?.1
+                    // An extra window can become the only one with its period on a later read.
+                    let window: QuotaWindow?
+                    if definition.measure.hasPrefix("window:") {
+                        let windowID = definition.measure.dropFirst("window:".count)
+                        window = source?.snapshot?.buckets.first { $0.id == definition.bucket }?.windows.first { $0.id == windowID }
+                    } else { window = match?.1 }
                     let failed = source?.failed == true
                     append(id.measure, bucket: bucket, name: match?.0.name ?? definition.name, minutes: definition.minutes,
                            window: window, remaining: failed ? nil : window?.remainingPercent,
@@ -111,7 +116,7 @@ struct CompactRingCatalog {
     static func label(_ id: CompactRingReading.ID, name: String? = nil, minutes: Int? = nil,
                       module: HarnessDescriptor? = nil, language: AppLanguage) -> String {
         let module = module ?? HarnessRegistry.descriptor(for: id.provider)
-        let period: String
+        var period: String
         switch id.measure {
         case "5h": period = L10n.text("settings.window_five_hour", language: language)
         case "7d": period = L10n.text("settings.window_weekly", language: language)
@@ -123,6 +128,10 @@ struct CompactRingCatalog {
                 if minutes.isMultiple(of: 1440) { period = L10n.text("quota.days", minutes / 1440, language: language) }
                 else if minutes.isMultiple(of: 60) { period = L10n.text("quota.hours", minutes / 60, language: language) }
                 else { period = L10n.text("quota.minutes", minutes, language: language) }
+                // Extra limits can have identical durations within the same pool.
+                if id.measure.hasPrefix("window:") {
+                    period += " · " + id.measure.dropFirst("window:".count)
+                }
             } else {
                 period = id.measure.hasPrefix("window:") ? String(id.measure.dropFirst("window:".count)) : L10n.text("quota.generic_window", language: language)
             }

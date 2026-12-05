@@ -71,7 +71,7 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
         let previous = (knownRingWindows ?? []).filter { old in
             !reported.contains { $0.bucket == old.bucket && $0.measure == old.measure }
         }
-        knownRingWindows = Array((reported + previous).prefix(128))
+        knownRingWindows = reported + previous
         lastCapturedAt = snapshot.capturedAt
         prune(at: snapshot.capturedAt)
         let oldest = snapshot.capturedAt.addingTimeInterval(-retention)

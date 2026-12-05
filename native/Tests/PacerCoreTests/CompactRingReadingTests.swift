@@ -124,6 +124,19 @@ final class CompactRingReadingTests: XCTestCase {
         XCTAssertFalse(catalog().items.contains { $0.choice.id == custom })
     }
 
+    func testAnotherWindowWithTheSamePeriodKeepsItsIdentityWhenTheFirstDisappears() throws {
+        let extra = ID(provider: .codex, measure: "window:burst")
+        let first = window(300, left: 91, id: "standard"), burst = window(300, left: 34, id: "burst")
+        var history = QuotaCycleHistory()
+        for windows in [[first, burst], [burst]] {
+            let snapshot = QuotaSnapshot(buckets: [bucket("codex", windows)], capturedAt: now, accountScope: "fixture", resetCredits: nil)
+            history.record(snapshot)
+            let result = try project(.single, extra, nil, sources: [.init(provider: .codex, snapshot: snapshot, failed: false, history: history)])
+            XCTAssertEqual(result.rings.first?.remaining, 34)
+            XCTAssertTrue(result.ringReadings?.first { $0.id == extra }?.label.contains("burst") == true)
+        }
+    }
+
     func testLegacySlotsAndPeriodPreferencesKeepTheirOrderValuesAndSplitFallback() throws {
         let services: [AgentProvider] = [.codex, .claude]
         let slots: [P.RingChoice] = [.automatic, .none, .init(provider: .codex), .init(provider: .claude)]
