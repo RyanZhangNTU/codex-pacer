@@ -63,10 +63,12 @@ struct WelcomeView: View {
             VStack(spacing: 0) {
                 WelcomePageTitle(key: "welcome.placement.title")
                 HStack(alignment: .top, spacing: Self.modeSpacing) {
-                    modeCard(attached: true, title: L10n.text("settings.notch"),
+                    modeCard(mode: .notch, title: L10n.text("settings.notch"),
                              detail: L10n.text("welcome.placement.island_detail"))
-                    modeCard(attached: false, title: L10n.text("appearance.free_move"),
+                    modeCard(mode: .floating, title: L10n.text("appearance.free_move"),
                              detail: L10n.text("welcome.placement.free_detail"))
+                    modeCard(mode: .menuBar, title: L10n.text("appearance.menu_bar"),
+                             detail: L10n.text("welcome.placement.menu_bar_detail"))
                 }
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
 
@@ -77,6 +79,7 @@ struct WelcomeView: View {
                 }
                 .padding(.top, 14)
                 .animation(WelcomeMotion.fade, value: canHide)
+                .animation(WelcomeMotion.fade, value: isMenuBarNow)
                 .animation(WelcomeMotion.fade, value: model.islandHideMode)
                 .animation(WelcomeMotion.fade, value: model.expandMode)
             }
@@ -96,27 +99,39 @@ struct WelcomeView: View {
                                                hardwareNotchWidth: model.screenNotchSize.width, size: CompactBarSize.load()).attached
     }
 
-    /// As in Settings: the top centre, or a moved island resting against a screen edge.
-    private var canHide: Bool { attachesNow || model.dockedEdge != nil }
+    private var isMenuBarNow: Bool {
+        _ = displayModeValue
+        return IslandDisplayMode.load() == .menuBar
+    }
 
-    private func chooseMode(attached: Bool) {
-        if attached {
+    private var currentPlacementMode: WelcomePlacementPreview.Mode {
+        isMenuBarNow ? .menuBar : attachesNow ? .notch : .floating
+    }
+
+    /// As in Settings: the top centre, or a moved island resting against a screen edge.
+    private var canHide: Bool { !isMenuBarNow && (attachesNow || model.dockedEdge != nil) }
+
+    private func chooseMode(_ mode: WelcomePlacementPreview.Mode) {
+        switch mode {
+        case .notch:
             IslandDisplayMode.notch.save()
-        } else {
+        case .floating:
             // Free Move starts where Appearance would: the saved spot, or a
             // corner when the island leaves the notch.
             IslandPosition.custom(saved: IslandPosition.saved(), attached: attachesNow).save()
             IslandDisplayMode.floating.save()
+        case .menuBar:
+            IslandDisplayMode.menuBar.save()
         }
         model.applySettings(sourceChanged: false)
     }
 
-    private func modeCard(attached: Bool, title: String, detail: String) -> some View {
-        let selected = attachesNow == attached
+    private func modeCard(mode: WelcomePlacementPreview.Mode, title: String, detail: String) -> some View {
+        let selected = currentPlacementMode == mode
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Button { withAnimation(WelcomeMotion.fade) { chooseMode(attached: attached) } } label: {
+        return Button { withAnimation(WelcomeMotion.fade) { chooseMode(mode) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                WelcomePlacementPreview(attached: attached)
+                WelcomePlacementPreview(mode: mode)
                 HStack(spacing: 8) {
                     Text(title).font(.system(size: 14, weight: .semibold))
                     Spacer(minLength: 4)
@@ -645,6 +660,81 @@ struct WelcomeDragScene: View {
             Capsule().fill(Color.white.opacity(0.35)).frame(width: 44, height: 9)
         }
         .padding(.horizontal, 14)
+    }
+}
+
+/// Menu Bar: the pointer clicks the Pacer icon in the top-right menu bar and
+/// the dropdown panel opens beneath it. Reduce Motion shows it open.
+struct WelcomeMenuBarScene: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let width: CGFloat
+    private static let screen = WelcomeScreen.size
+    private static let icon = CGPoint(x: 454, y: 16)
+    private static let closed = CGRect(x: 414, y: screen.height - 46, width: 80, height: 8)
+    private static let opened = CGRect(x: 244, y: screen.height - 252, width: 266, height: 214)
+    private static let period: TimeInterval = 5
+    private static let clicksAt: TimeInterval = 0.9, closesAt: TimeInterval = 3.3
+    private static let opening = IslandMotion(from: .resting(at: closed, expanded: false), to: opened, opening: true, start: 1.05)
+    private static let closing = IslandMotion(from: .resting(at: opened, expanded: true), to: closed, opening: false, start: closesAt)
+
+    var body: some View {
+        let scale = width / Self.screen.width
+        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
+            let time = reduceMotion ? 1.8 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period)
+            scene(at: time)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: width, height: Self.screen.height * scale, alignment: .topLeading)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func scene(at time: TimeInterval) -> some View {
+        let sample = time < Self.closesAt ? Self.opening.sample(at: time) : Self.closing.sample(at: time)
+        let frame = sample.frame
+        let showsPanel = time >= 1.05 && (sample.expansion > 0.02 || sample.content > 0.02)
+        let pulse = (Self.clicksAt..<1.25).contains(time) ? (time - Self.clicksAt) / 0.35 : nil
+        return ZStack(alignment: .topLeading) {
+            WelcomeScreen.desk
+            HStack(spacing: 12) {
+                Circle().fill(.white.opacity(0.35)).frame(width: 8, height: 8)
+                Image(systemName: "p.circle.fill").font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(showsPanel ? 0.22 : 0)))
+                Capsule().fill(.white.opacity(0.45)).frame(width: 28, height: 7)
+            }
+            .position(x: Self.icon.x + 12, y: Self.icon.y)
+            if showsPanel {
+                WelcomePanelContent().opacity(sample.content)
+                    .offset(y: -26)
+                    .frame(width: frame.width, height: frame.height, alignment: .top)
+                    .modifier(IslandSurface(appearance: .classic, attached: false, expanded: false, progress: sample.expansion))
+                    .offset(x: frame.minX, y: Self.screen.height - frame.maxY)
+            }
+            if let pulse {
+                let diameter = 14 + 28 * WelcomeScreen.ease(pulse)
+                Circle().strokeBorder(.white, lineWidth: 2).opacity(0.9 * (1 - pulse))
+                    .frame(width: diameter, height: diameter)
+                    .offset(x: Self.icon.x - diameter / 2, y: Self.icon.y - diameter / 2)
+            }
+            WelcomePointer().frame(width: 26, height: 42).offset(pointerPosition(at: time))
+        }
+        .frame(width: Self.screen.width, height: Self.screen.height, alignment: .topLeading)
+    }
+
+    private func pointerPosition(at time: TimeInterval) -> CGSize {
+        let away = CGSize(width: Self.screen.width * 0.66, height: Self.screen.height * 0.72)
+        let over = CGSize(width: Self.icon.x, height: Self.icon.y)
+        let fraction: Double
+        switch time {
+        case ..<0.3: fraction = 0
+        case ..<Self.clicksAt: fraction = WelcomeScreen.ease((time - 0.3) / (Self.clicksAt - 0.3))
+        case ..<3.0: fraction = 1
+        case ..<3.5: fraction = 1 - WelcomeScreen.ease((time - 3.0) / 0.5)
+        default: fraction = 0
+        }
+        return CGSize(width: away.width + (over.width - away.width) * fraction, height: away.height + (over.height - away.height) * fraction)
     }
 }
 

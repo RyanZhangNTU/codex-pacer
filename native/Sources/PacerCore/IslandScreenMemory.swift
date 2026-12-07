@@ -67,6 +67,7 @@ public struct IslandScreenMemory: Equatable, Sendable {
                               defaults: UserDefaults, now: Date = Date()) -> Bool {
         var memory = load(from: defaults)
         let current = Place.current(in: defaults)
+        if current.mode == .menuBar { return false }
         var target = memory.place(for: display) ?? current
         if memory.place(for: display) == nil, switched, hasNotch { target.mode = .notch }
         memory.remember(target, for: display, name: name, at: now)

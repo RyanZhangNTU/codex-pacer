@@ -1438,8 +1438,8 @@ final class IslandModel: ObservableObject {
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
     private(set) var hiddenHoverFeedback = false
-    /// The top centre or an edge dock can hide; a free bar never does.
-    var canHideCollapsed: Bool { IslandHiddenGeometry.canHide(attached: isAttached, edge: dockedEdge) }
+    /// The top centre or an edge dock can hide; a free bar or menu bar never does.
+    var canHideCollapsed: Bool { !isMenuBar && IslandHiddenGeometry.canHide(attached: isAttached, edge: dockedEdge) }
     var showsHiddenIsland: Bool { alert == nil && hidesWhenAttached && canHideCollapsed && !expanded && !pinned && !islandMoving }
 
     /// Read the same task families and retained endings as the task list.
@@ -1466,6 +1466,10 @@ final class IslandModel: ObservableObject {
     @Published var settingsRevision = 0
     @Published var isAttached = false {
         didSet { if !isAttached && !expanded { cancelHover() } }
+    }
+    /// Menu bar mode shows an icon in the system menu bar and a dropdown panel on click.
+    @Published var isMenuBar = false {
+        didSet { if isMenuBar && !expanded { cancelHover() } }
     }
     /// Attached to a real hardware notch, where the collapsed bar is pure black.
     @Published var atHardwareNotch = false
@@ -1500,8 +1504,8 @@ final class IslandModel: ObservableObject {
     /// bar from its top left.
     var onBeginMove: ((CGPoint) -> Void)?
     var onEndMoveGesture: (() -> Void)?
-    /// The notch island and an island behind an update prompt stay put.
-    var canMoveIsland: Bool { !isAttached && !interactionSuspended && (alert == nil || islandMoving) }
+    /// The notch island, menu bar dropdown and an island behind an update prompt stay put.
+    var canMoveIsland: Bool { !isAttached && !isMenuBar && !interactionSuspended && (alert == nil || islandMoving) }
     func setIslandMoving(_ moving: Bool) {
         guard moving != islandMoving else { return }
         islandMoving = moving
@@ -2265,6 +2269,7 @@ final class IslandModel: ObservableObject {
         sshMonitoring = SSHHostMonitoring(defaults: defaults)
         expandMode = defaults.string(forKey: IslandExpandMode.defaultsKey).flatMap(IslandExpandMode.init(rawValue:)) ?? .hover
         islandHideMode = .load(from: defaults)
+        isMenuBar = IslandDisplayMode.load(from: defaults).isMenuBar && !(demo && demoArguments?.contains("--demo-notch") == true)
         islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
         self.durableMonitor = durableMonitor
         self.compactLayout = .load(from: defaults)
@@ -2445,6 +2450,7 @@ final class IslandModel: ObservableObject {
             if changed { trackAlertPointer(entered) }
             return
         }
+        guard !isMenuBar else { return }
         hoverWork?.cancel()
         let work: DispatchWorkItem
         if entered {
@@ -3321,6 +3327,7 @@ final class IslandModel: ObservableObject {
             ? Self.demoInstallation(demoArguments)
             : .detect(harnessHomes: defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String] ?? [:]))
         modules = .load(from: defaults)
+        isMenuBar = displayMode.isMenuBar && !(demo && demoArguments?.contains("--demo-notch") == true)
         creditSettings = Self.loadCreditSettings(defaults)
         PacerAccent.current = PacerAccent(defaults: defaults)
         // Light Liquid Glass turns the whole island light before it redraws.

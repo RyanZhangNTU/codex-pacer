@@ -168,4 +168,20 @@ public enum IslandGeometry {
         let anchor = Anchor(horizontal: left ? .left : right ? .right : .center, vertical: up ? .bottom : .top)
         return Arrangement(frame: windowFrame(expanded ? panel : bar, anchor: anchor), anchor: anchor, opensUp: up)
     }
+
+    /// Places the Menu Bar mode dropdown panel directly below the status item
+    /// button (or at the top-right of `visible` when no button frame exists),
+    /// clamped cleanly inside `visible`.
+    public static func menuBarDropdownFrame(anchor: CGRect?, visible: CGRect, width: CGFloat, contentHeight: CGFloat) -> CGRect {
+        let margin: CGFloat = 8
+        let topGap: CGFloat = 6
+        let resolvedWidth = max(1, min(max(1, visible.width - 2 * margin), width.isFinite ? max(1, width) : IslandWidth.expandedRange.lowerBound))
+        let resolvedHeight = min(max(1, contentHeight.isFinite ? contentHeight : 394), max(1, visible.height - topGap - margin))
+        let topEdge = anchor.flatMap { $0.isEmpty ? nil : $0.minY } ?? visible.maxY
+        let clampedTop = min(visible.maxY - topGap, max(visible.minY + margin + resolvedHeight, topEdge - topGap))
+        let preferredMidX = anchor.flatMap { $0.isEmpty ? nil : $0.midX } ?? (visible.maxX - margin - resolvedWidth / 2)
+        let minX = min(max(preferredMidX - resolvedWidth / 2, visible.minX + margin), max(visible.minX + margin, visible.maxX - margin - resolvedWidth))
+        return windowFrame(CGRect(x: minX, y: clampedTop - resolvedHeight, width: resolvedWidth, height: resolvedHeight),
+                           anchor: Anchor(horizontal: .left, vertical: .top))
+    }
 }

@@ -105,7 +105,8 @@ enum SettingsDestination: Hashable {
             keys = ["main.search.appearance_look", "appearance.theme", "appearance.material", "appearance.glass_transparency",
                     "appearance.accent", "appearance.bar_size"]
         case .page(.position):
-            keys = PositionRow.allCases.map(\.rawValue) + ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display"]
+            keys = PositionRow.allCases.map(\.rawValue) + ["main.search.position", "appearance.free_move", "appearance.free_move_detail",
+                                                          "appearance.menu_bar", "appearance.menu_bar_detail", "settings.main_display"]
         case .page(.collapseExpand):
             keys = CollapseExpandRow.allCases.map(\.rawValue) + ["main.search.collapseExpand", "show_expand.never", "show_expand.idle",
                     "show_expand.always", "main.panel.expand.hover", "main.panel.expand.click"]

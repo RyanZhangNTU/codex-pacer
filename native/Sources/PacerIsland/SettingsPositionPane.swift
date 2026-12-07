@@ -24,6 +24,7 @@ struct SettingsPositionPane: View {
     @Binding var fullscreen: Bool
     @Binding var positionPerDisplay: Bool
 
+    private var isMenuBar: Bool { displayMode == .menuBar }
     private var attachesHere: Bool {
         displayMode.attaches(at: model.screenNotchSize)
     }
@@ -39,7 +40,7 @@ struct SettingsPositionPane: View {
 
     var body: some View {
         MainCard(titleTrailing: currentDisplay) {
-            ForEach(PositionRow.allCases.filter { $0 != .reset || !attachesHere }, id: \.self) { row in
+            ForEach(PositionRow.allCases.filter { $0 != .reset || (!attachesHere && !isMenuBar) }, id: \.self) { row in
                 control(row)
             }
         }
@@ -53,10 +54,15 @@ struct SettingsPositionPane: View {
                 SettingsPictureChoice(title: title, selected: attachesHere, artHeight: nil) { displayMode = .notch } art: {
                     ModeScene { WelcomeHoverScene(width: $0) }
                 }
-                SettingsPictureChoice(title: L10n.text("appearance.free_move"), selected: !attachesHere, artHeight: nil) {
+                SettingsPictureChoice(title: L10n.text("appearance.free_move"), selected: !attachesHere && !isMenuBar, artHeight: nil) {
                     customBinding.wrappedValue = customPosition
                 } art: {
                     ModeScene { WelcomeDragScene(width: $0) }
+                }
+                SettingsPictureChoice(title: L10n.text("appearance.menu_bar"), selected: isMenuBar, artHeight: nil) {
+                    displayMode = .menuBar
+                } art: {
+                    ModeScene { WelcomeMenuBarScene(width: $0) }
                 }
             }
             .padding(.vertical, 6)
@@ -70,9 +76,11 @@ struct SettingsPositionPane: View {
                        options: [(0, L10n.text("settings.main_display"))] + NSScreen.screens.map { screen in
                            ((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, screen.localizedName)
                        })
+                .disabled(isMenuBar)
         case .memory:
             CardToggle(title: title, info: L10n.text("appearance.position_per_display_info"),
                        isOn: $positionPerDisplay)
+                .disabled(isMenuBar)
         case .fullscreen:
             CardToggle(title: title, isOn: $fullscreen)
         }

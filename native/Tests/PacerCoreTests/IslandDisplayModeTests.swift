@@ -15,6 +15,9 @@ final class IslandDisplayModeTests: XCTestCase {
         IslandDisplayMode.notch.save(to: defaults)
         XCTAssertEqual(IslandDisplayMode.load(from: defaults), .notch)
         XCTAssertFalse(defaults.bool(forKey: "floatingIsland"))
+        IslandDisplayMode.menuBar.save(to: defaults)
+        XCTAssertEqual(IslandDisplayMode.load(from: defaults), .menuBar)
+        XCTAssertFalse(defaults.bool(forKey: "floatingIsland"))
         IslandDisplayMode.floating.save(to: defaults)
         XCTAssertEqual(IslandDisplayMode.load(from: defaults), .floating)
         XCTAssertTrue(defaults.bool(forKey: "floatingIsland"))
@@ -34,6 +37,32 @@ final class IslandDisplayModeTests: XCTestCase {
         XCTAssertEqual(floating.notchWidth, 0)
         XCTAssertEqual(floating.topHeight, 36)
         XCTAssertEqual(floating.stripWidth, 32); XCTAssertTrue(floating.sizeAdjustable)
+        let menuBar = IslandDisplayMode.menuBar.layout(safeAreaTop: 37, hardwareNotchWidth: 185)
+        XCTAssertFalse(menuBar.attached)
+        XCTAssertFalse(menuBar.atHardwareNotch)
+        XCTAssertEqual(menuBar.notchWidth, 0)
+        XCTAssertTrue(menuBar.sizeAdjustable)
+    }
+
+    func testMenuBarDropdownFrameStaysBelowMenuBarAndClampsInsideVisibleArea() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 875)
+        let rightIcon = CGRect(x: 1380, y: 875, width: 28, height: 25)
+        let rightFrame = IslandGeometry.menuBarDropdownFrame(anchor: rightIcon, visible: visible, width: 420, contentHeight: 480)
+        XCTAssertEqual(rightFrame.maxX, visible.maxX - 8)
+        XCTAssertEqual(rightFrame.maxY, visible.maxY - 6)
+        XCTAssertEqual(rightFrame.width, 420)
+        XCTAssertEqual(rightFrame.height, 480)
+
+        let leftIcon = CGRect(x: 10, y: 875, width: 28, height: 25)
+        let leftFrame = IslandGeometry.menuBarDropdownFrame(anchor: leftIcon, visible: visible, width: 420, contentHeight: 480)
+        XCTAssertEqual(leftFrame.minX, visible.minX + 8)
+        XCTAssertEqual(leftFrame.maxY, visible.maxY - 6)
+
+        let smallVisible = CGRect(x: 0, y: 0, width: 380, height: 260)
+        let clamped = IslandGeometry.menuBarDropdownFrame(anchor: nil, visible: smallVisible, width: 420, contentHeight: 480)
+        XCTAssertLessThanOrEqual(clamped.width, smallVisible.width - 16)
+        XCTAssertLessThanOrEqual(clamped.height, smallVisible.height - 14)
+        XCTAssertGreaterThanOrEqual(clamped.minY, smallVisible.minY + 8)
     }
 
     func testEveryBarButOneOnAHardwareNotchFollowsTheSavedSize() {

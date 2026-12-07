@@ -13,7 +13,7 @@ struct SettingsCollapseExpandPane: View {
     let attachesHere: Bool
     @Binding var retention: Int
     /// The top centre, or a moved island resting against a screen edge.
-    private var canHide: Bool { IslandHiddenGeometry.canHide(attached: attachesHere, edge: model.dockedEdge) }
+    private var canHide: Bool { !model.isMenuBar && IslandHiddenGeometry.canHide(attached: attachesHere, edge: model.dockedEdge) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
@@ -52,9 +52,10 @@ struct CollapseExpandControl: View {
                     .disabled(!canHide)
             }
         case .expand:
-            CardRow(title: title) {
+            CardRow(title: title, detail: model.isMenuBar ? L10n.text("show_expand.island_only") : nil) {
                 MainSegmented(options: IslandExpandMode.allCases.map { ($0, L10n.text("main.panel.expand." + $0.rawValue)) },
                               selection: $model.expandMode, label: title)
+                    .disabled(model.isMenuBar)
             }
         case .popups:
             CardToggle(title: title, info: L10n.text("show_expand.popups_info"),

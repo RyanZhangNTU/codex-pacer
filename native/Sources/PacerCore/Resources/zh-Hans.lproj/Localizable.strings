@@ -318,7 +318,7 @@
 "show_expand.island_only" = "只在顶部中央或贴着屏幕边时可用";
 "show_expand.popups" = "弹出提醒";
 "show_expand.popups_info" = "任务结束，或有任务等你批准、回复时，灵动岛会短暂弹出一条提醒，约 5 秒后收回。鼠标移上去会停住，再停一下就展开完整面板；点一下打开那个对话。系统通知在「通知」里另外设置。";
-"main.search.position" = "屏幕 全屏 显示器 屏幕记忆 刘海 位置";
+"main.search.position" = "屏幕 全屏 显示器 屏幕记忆 刘海 位置 菜单栏 任务栏 图标 下拉";
 "main.search.collapseExpand" = "隐藏 保留 结束任务 展开 提醒 悬停 点击";
 "main.search.appearance_look" = "主题 材质 玻璃 透明度 强调色 折叠栏大小 样式";
 "appearance.position" = "位置";
@@ -348,6 +348,8 @@
 "appearance.screen_position" = "屏幕位置";
 "appearance.free_move" = "自由拖动";
 "appearance.free_move_detail" = "按住状态栏拖动，靠近屏幕边缘松手会吸附。";
+"appearance.menu_bar" = "菜单栏";
+"appearance.menu_bar_detail" = "在顶部菜单栏显示图标，点击图标查看下拉面板。";
 "appearance.position_reset" = "回到顶部中央";
 "position.center" = "中间";
 "position.topLeft" = "左上";
@@ -697,6 +699,9 @@
 "welcome.placement.title" = "放在哪里，怎么出现";
 "welcome.placement.island_detail" = "在屏幕顶部中央，和刘海连在一起。";
 "welcome.placement.free_detail" = "拖到任意位置，靠近屏幕边会吸附成一条。";
+"welcome.placement.menu_bar_detail" = "在菜单栏显示图标，点击查看下拉面板。";
+"menu_bar.open_panel" = "显示下拉面板";
+"menu_bar.close_panel" = "收起下拉面板";
 "settings.open_at_login" = "登录时打开";
 "settings.open_at_login_detail" = "登录 Mac 时自动启动 Codex Pacer";
 "settings.login_item_approval" = "macOS 尚未允许 Codex Pacer 登录时打开，可在“系统设置 > 通用 > 登录项”中允许。";

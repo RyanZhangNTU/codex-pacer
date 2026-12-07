@@ -18,6 +18,10 @@ final class PanelController: NSObject {
     private let hardwareCameraFrame: (NSScreen) -> CGRect
     private let mediaTime: () -> TimeInterval
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
+    private let statusBar: NSStatusBar
+    private var statusItem: NSStatusItem?
+    private var statusIconState: MenuBarStatusIconState?
+    private var wasMenuBarMode = false
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var displayLink: CADisplayLink?
@@ -47,12 +51,14 @@ final class PanelController: NSObject {
     init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
          mediaTime: @escaping () -> TimeInterval = CACurrentMediaTime,
          makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) },
-         hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil) {
+         hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil,
+         statusBar: NSStatusBar = .system) {
         self.model = model
         self.screens = screens
         self.hardwareCameraFrame = hardwareCameraFrame ?? Self.cameraFrame(on:)
         self.mediaTime = mediaTime
         self.makeDisplayLink = makeDisplayLink
+        self.statusBar = statusBar
         let presentation = IslandPresentation()
         self.presentation = presentation
         hosting = NSHostingView(rootView: IslandView(model: model, presentation: presentation))
@@ -100,14 +106,16 @@ final class PanelController: NSObject {
             Task { @MainActor in
                 // Clicks elsewhere while collapsed have nothing to close.
                 guard let self, self.move != nil || self.model.expanded || self.model.pinned,
-                      !self.panel.frame.contains(NSEvent.mouseLocation) else { return }
+                      !self.panel.frame.contains(NSEvent.mouseLocation),
+                      !self.isMouseInStatusItem() else { return }
                 self.cancelMove()
                 self.model.close()
             }
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
-            if let self, self.model.expandMode == .click, self.move == nil, self.model.expanded || self.model.pinned,
-               Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview) {
+            if let self, (self.model.expandMode == .click || self.model.isMenuBar), self.move == nil, self.model.expanded || self.model.pinned,
+               Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview),
+               !self.isEventInStatusItem(event) {
                 self.cancelMove()
                 self.model.close()
             }
@@ -128,7 +136,9 @@ final class PanelController: NSObject {
             return event
         }) { monitors.append(monitor) }
         layout(animated: false)
-        panel.orderFrontRegardless()
+        if !model.isMenuBar || model.expanded || model.alert != nil {
+            panel.orderFrontRegardless()
+        }
         if model.pinned { panel.makeKey() }
     }
 
@@ -188,9 +198,19 @@ final class PanelController: NSObject {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
         if !model.expanded { panel.resignKey() }
-        guard let screen = selectedScreen else { return }
-        let hardware = hardwareCameraFrame(screen)
-        let demoNotch = model.isDemo && hardware.height == 0 && CommandLine.arguments.contains("--demo-notch")
+        guard let fallbackScreen = selectedScreen else { return }
+        let hardwareFallback = hardwareCameraFrame(fallbackScreen)
+        let demoNotch = model.isDemo && hardwareFallback.height == 0 && CommandLine.arguments.contains("--demo-notch")
+        let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
+        if mode == .menuBar {
+            layoutMenuBar(fallbackScreen: fallbackScreen, animated: animated)
+            return
+        }
+        removeStatusItem()
+        wasMenuBarMode = false
+        if model.isMenuBar { model.isMenuBar = false }
+        let screen = fallbackScreen
+        let hardware = hardwareFallback
         let camera = demoNotch
             ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
         syncDisplayChoice(screen)
@@ -199,7 +219,6 @@ final class PanelController: NSObject {
         _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
-        let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
             size: CompactBarSize.load(from: model.defaults))
         if model.isAttached != layout.attached { model.isAttached = layout.attached }
@@ -337,6 +356,211 @@ final class PanelController: NSObject {
             stopMotion()
             apply(target)
         }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    // MARK: Menu Bar Mode
+
+    private var statusItemButtonScreenFrame: CGRect? {
+        guard let button = statusItem?.button, let window = button.window else { return nil }
+        return window.convertToScreen(button.convert(button.bounds, to: nil))
+    }
+
+    private func isMouseInStatusItem() -> Bool {
+        statusItemButtonScreenFrame?.contains(NSEvent.mouseLocation) == true
+    }
+
+    private func isEventInStatusItem(_ event: NSEvent) -> Bool {
+        guard let buttonWindow = statusItem?.button?.window else { return false }
+        return event.window === buttonWindow
+    }
+
+    private func ensureStatusItem() {
+        guard statusItem == nil else { return }
+        let item = statusBar.statusItem(withLength: NSStatusItem.squareLength)
+        if let button = item.button {
+            button.target = self
+            button.action = #selector(statusItemClicked(_:))
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+            button.imagePosition = .imageOnly
+            button.setAccessibilityLabel("Codex Pacer")
+        }
+        statusItem = item
+        statusIconState = nil
+    }
+
+    private func removeStatusItem() {
+        guard let statusItem else { return }
+        statusBar.removeStatusItem(statusItem)
+        self.statusItem = nil
+        statusIconState = nil
+    }
+
+    private func updateStatusItem() {
+        guard let button = statusItem?.button else { return }
+        let state = MenuBarStatusIconState(
+            hasAttention: !model.pendingInputRequests.isEmpty,
+            isActive: !model.overview.running.isEmpty,
+            hasUnreadCompletion: !model.pendingCompletions.isEmpty
+        )
+        if statusIconState != state {
+            statusIconState = state
+            button.image = MenuBarStatusIcon.image(for: state)
+        }
+        let tip = MenuBarStatusIcon.toolTip(for: model)
+        if button.toolTip != tip { button.toolTip = tip }
+    }
+
+    @objc private func statusItemClicked(_ sender: Any?) {
+        guard let button = statusItem?.button else { return }
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseDown || event?.type == .rightMouseUp
+            || (event?.type == .leftMouseDown && event?.modifierFlags.contains(.control) == true)
+        if isRightClick {
+            if model.expanded { model.close() }
+            showStatusItemMenu(from: button)
+            return
+        }
+        guard !model.interactionSuspended else { return }
+        if model.expanded {
+            model.close()
+        } else {
+            show()
+        }
+    }
+
+    private func showStatusItemMenu(from button: NSStatusBarButton) {
+        guard let statusItem else { return }
+        let menu = NSMenu()
+        let openItem = NSMenuItem(title: L10n.text("menu_bar.open_panel"), action: #selector(toggleMenuBarDropdown), keyEquivalent: "")
+        openItem.target = self
+        menu.addItem(openItem)
+        let refreshItem = NSMenuItem(title: L10n.text("common.refresh"), action: #selector(refreshFromStatusMenu), keyEquivalent: "")
+        refreshItem.target = self
+        refreshItem.isEnabled = !model.enabledProviders.allSatisfy { model.providerRefreshing($0) }
+        menu.addItem(refreshItem)
+        menu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: L10n.text("common.settings_menu"), action: #selector(openSettingsFromStatusMenu), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
+        menu.addItem(.separator())
+        let quitItem = NSMenuItem(title: L10n.text("common.quit"), action: #selector(quitFromStatusMenu), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+        statusItem.menu = menu
+        button.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    @objc private func toggleMenuBarDropdown() {
+        guard !model.interactionSuspended else { return }
+        if model.expanded { model.close() } else { show() }
+    }
+    @objc private func refreshFromStatusMenu() {
+        model.refreshQuota()
+        model.refreshTaskSources()
+    }
+    @objc private func openSettingsFromStatusMenu() {
+        model.onSettings?(nil)
+    }
+    @objc private func quitFromStatusMenu() {
+        model.onQuit?()
+    }
+
+    private func layoutMenuBar(fallbackScreen: NSScreen, animated: Bool) {
+        ensureStatusItem()
+        updateStatusItem()
+        let screen = statusItem?.button?.window?.screen ?? fallbackScreen
+        let hardware = hardwareCameraFrame(screen)
+        if model.screenNotchSize != hardware.size { model.screenNotchSize = hardware.size }
+        if !model.isMenuBar { model.isMenuBar = true }
+        if model.isAttached { model.isAttached = false }
+        if model.atHardwareNotch { model.atHardwareNotch = false }
+        if model.notchWidth != 0 { model.notchWidth = 0 }
+        if model.sideDock != nil { model.sideDock = nil }
+        if model.opensUp { model.opensUp = false }
+        if model.dockedEdge != nil { model.dockedEdge = nil }
+        let dropdownWidth = IslandWidth.sidePanel(contentWidth: model.measuredContentWidth)
+        let buttonFrame = statusItemButtonScreenFrame
+        let expandedFrame = IslandGeometry.menuBarDropdownFrame(anchor: buttonFrame, visible: screen.visibleFrame,
+            width: dropdownWidth, contentHeight: model.panelContentHeight)
+        let anchorBar = CGRect(x: expandedFrame.midX - 60, y: expandedFrame.maxY - 8, width: 120, height: 8)
+        let alertSize = IslandAlertMotion.size(summary: model.alert?.summary.isEmpty == false)
+        let alertTopY = min(buttonFrame?.minY ?? screen.visibleFrame.maxY, screen.visibleFrame.maxY) - 6
+        let alertCenterX = buttonFrame?.midX ?? (screen.visibleFrame.maxX - 24)
+        let alertAnchorRect = CGRect(x: alertCenterX - 18, y: alertTopY - alertSize.height / 2, width: 36, height: 1)
+        let alertPlacement = IslandAlertPlacement.place(.island(alertAnchorRect, edge: .free, anchor: .topCenter),
+            size: alertSize, screen: screen.frame, visible: screen.visibleFrame)
+        let rest: IslandMotion.Rest = model.alert != nil ? .alert : (model.expanded ? .panel : .bar)
+        let frame: CGRect = switch rest {
+        case .alert: alertPlacement.frame
+        case .panel: expandedFrame
+        case .bar, .hidden, .hiddenHover: anchorBar
+        }
+        if let alert = model.alert, presentation.alert?.id != alert.id || presentation.alert?.summary != alert.summary {
+            presentation.alert = alert
+        }
+        if presentation.alertCameraCenter != screen.frame.midX { presentation.alertCameraCenter = screen.frame.midX }
+        if rest == .alert, presentation.alertPlacement != alertPlacement { presentation.alertPlacement = alertPlacement }
+        let material = rest == .alert ? model.appearance.alertMaterial(camera: false) : model.appearance
+        let appearance = NSAppearance(named: material.isLight ? .aqua : .darkAqua)
+        if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
+        if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }
+        panel.collectionBehavior = model.showInFullscreen ? [.canJoinAllSpaces, .fullScreenAuxiliary] : [.canJoinAllSpaces]
+        if !panel.hasShadow { panel.hasShadow = true }
+        let key = DisplayIdentity.key(screen)
+        let hiddenRest = !model.expanded && model.alert == nil
+        if hiddenRest && (!wasMenuBarMode || !panel.isVisible || !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
+            wasMenuBarMode = true
+            displayKey = key
+            self.anchor = .topCenter
+            stopMotion()
+            panel.resignKey()
+            panel.orderOut(nil)
+            decoration?.orderOut(nil)
+            alertDepth?.orderOut(nil)
+            apply(.resting(at: anchorBar, rest: .bar, hasBlackHeader: false))
+            return
+        }
+        if !hiddenRest && (!wasMenuBarMode || !panel.isVisible) {
+            let seed = IslandTransition.Sample.resting(at: anchorBar, rest: .bar, hasBlackHeader: false)
+            self.anchor = .topCenter
+            displayKey = key
+            apply(seed)
+            panel.orderFrontRegardless()
+        }
+        wasMenuBarMode = true
+        let current = presentation.sample
+        let target = IslandTransition.Sample.resting(at: frame, rest: rest, hasBlackHeader: false)
+        let moving: IslandGeometry.Anchor = rest == .alert ? alertPlacement.anchor : .topCenter
+        let sameAnchor = moving == self.anchor && displayKey == key
+        displayKey = key
+        self.anchor = moving
+        if animated && sameAnchor {
+            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if let motion, motion.target.frame == frame, motion.rest == rest, motion.reduceMotion == reduceMotion,
+               !motion.hasBlackHeader { return }
+            if current.finished, (current.alert != nil) == (rest == .alert), current.frame == frame,
+               current.expansion == target.expansion, current.blackOpacity == target.blackOpacity {
+                stopMotion()
+                if hiddenRest { panel.orderOut(nil) }
+                return
+            }
+            motion = IslandTransition(from: current, to: frame, rest: rest,
+                                      hasBlackHeader: false, anchor: moving, start: mediaTime(), reduceMotion: reduceMotion)
+            motionRevision += 1
+            if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
+                let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
+                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
+                                                                maximum: refreshRate, preferred: refreshRate)
+                displayLink = link
+                link.add(to: .main, forMode: .common)
+            }
+        } else {
+            stopMotion()
+            apply(target)
+            if hiddenRest { panel.orderOut(nil) }
+        }
     }
 
     @objc private func step(_ link: CADisplayLink) { advanceMotion(to: link.targetTimestamp) }
@@ -421,6 +645,12 @@ final class PanelController: NSObject {
     private func stopMotion() {
         motionRevision += 1
         displayLink?.invalidate(); displayLink = nil; motion = nil
+        if model.isMenuBar && !model.expanded && model.alert == nil {
+            panel.resignKey()
+            panel.orderOut(nil)
+            decoration?.orderOut(nil)
+            alertDepth?.orderOut(nil)
+        }
     }
 
     // MARK: Free Move
@@ -507,6 +737,7 @@ final class PanelController: NSObject {
 
     func stop() {
         cancelMove()
+        removeStatusItem()
         snapPreview?.close(); snapPreview = nil
         if let decoration { panel.removeChildWindow(decoration); decoration.close() }
         decoration = nil

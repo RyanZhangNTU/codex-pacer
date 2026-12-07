@@ -31,7 +31,13 @@ struct IslandView: View {
     private var fullIsland: some View {
         let sample = presentation.sample
         return Group {
-            if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
+            if model.isMenuBar {
+                menuBarDropdown
+            } else if let dock = model.sideDock, let side = dock.side {
+                docked(dock, side: side)
+            } else {
+                centered
+            }
         }
         // The black bar at a hardware notch draws the dark tone even under light glass. The
         // tokens are read as views draw, so a change of tone redraws them all.
@@ -53,6 +59,20 @@ struct IslandView: View {
             }
         }
         .modifier(IslandSurface(model: model, presentation: presentation))
+    }
+
+    private var menuBarDropdown: some View {
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .overlay(alignment: .top) {
+                if model.expanded || presentation.contentVisibility > 0 {
+                    revealed(IslandExpandedContent(model: model, topInset: 12)
+                        .frame(width: max(0, presentation.canvas.width - 2 * IslandMetrics.edgeInset),
+                               height: max(0, presentation.canvas.height), alignment: .top)
+                        .padding(.horizontal, IslandMetrics.edgeInset)
+                        .offset(y: -(1 - presentation.contentVisibility) * 6))
+                }
+            }
     }
 
     /// The bar holds the window's top edge, or its bottom edge when the island
@@ -353,11 +373,11 @@ struct IslandPanelControls: View {
                 IslandIconButton(symbol: "checkmark.rectangle.stack", title: L10n.text("activity.mark_all_read", language: language)) { model.markAllRead() }
                     .disabled(!model.canMarkAllRead)
             }
-            if actions.contains(.pin) {
+            if actions.contains(.pin), !model.isMenuBar {
                 IslandIconButton(symbol: model.pinned ? "pin.fill" : "pin", title: pinTitle, active: model.pinned) { model.togglePin() }
             }
             // A Free Move shortcut: the notch island has no place to return from.
-            if actions.contains(.recenter), !model.isAttached {
+            if actions.contains(.recenter), !model.isAttached, !model.isMenuBar {
                 IslandIconButton(symbol: "arrow.up.to.line", title: L10n.text("appearance.position_reset", language: language)) {
                     model.resetIslandPlacement()
                 }
@@ -397,7 +417,7 @@ struct IslandPanelControls: View {
         if !actions.contains(.markRead) {
             Button(L10n.text("activity.mark_all_read", language: language)) { model.markAllRead() }.disabled(!model.canMarkAllRead)
         }
-        if !actions.contains(.pin) { Button(pinTitle) { model.togglePin() } }
+        if !actions.contains(.pin), !model.isMenuBar { Button(pinTitle) { model.togglePin() } }
         if !actions.contains(.settings) { Button(L10n.text("common.settings", language: language)) { model.onSettings?(nil) } }
         if !apps.isEmpty || !model.panelOptions.menuActions.isEmpty { Divider() }
         Button(L10n.text("common.refresh", language: language)) { model.refreshQuota(); model.refreshTaskSources() }
