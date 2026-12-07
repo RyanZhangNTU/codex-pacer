@@ -17,6 +17,7 @@ python scripts/windows/test_contract.py
 - Builds stage an immutable source snapshot outside OneDrive and reuse an isolated SwiftPM cache under the temporary directory. `output/windows/engine-location.json` records the snapshot, cache and configuration; the executable is `<scratch>/x86_64-unknown-windows-msvc/<configuration>/PacerEngine.exe`.
 - Parallel worktrees should set `PACER_WINDOWS_SCRATCH_PATH` so one build cannot replace another worktree's test executable or resources.
 - Toolchains outside the worktree are named with `PACER_SWIFT_ROOT`, `PACER_WINDOWS_SDK_ROOT` and `PACER_DOTNET_ROOT`.
+- Each checkout keeps its own .NET CLI home in `output/dotnet-home`. `environment.ps1` sets `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0`, so a first build in a new worktree no longer adds that home's `.dotnet\tools` folder to the user `PATH`. Dozens of such entries made the user `PATH` too long for the Visual Studio developer shell, and engine builds then failed to find `vcruntime.h`.
 - SwiftPM's native build system prints deprecation and `debug` symlink notices; those are build-tool notices, not compiler warnings. CI fails on compiler warnings in both the test and build logs.
 
 ## Protocol

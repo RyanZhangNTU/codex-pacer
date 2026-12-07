@@ -71,6 +71,8 @@ if (Test-Path -LiteralPath (Join-Path $taskDotnet 'dotnet.exe')) {
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 $env:DOTNET_CLI_HOME = Join-Path $taskRoot 'output/dotnet-home'
+# Each checkout has its own CLI home; its first run must not add a tools folder to the user PATH.
+$env:DOTNET_ADD_GLOBAL_TOOLS_TO_PATH = '0'
 $env:NUGET_PACKAGES = Join-Path $taskRoot 'output/nuget-packages'
 
 # Sources are immutable snapshots; dependencies and object files reuse one isolated cache.
