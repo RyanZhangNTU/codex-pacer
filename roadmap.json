@@ -1,15 +1,19 @@
 {
-  "updated": "2026-12-02",
-  "release": "4.9.0",
+  "updated": "2026-12-08",
+  "release": "4.10.0",
   "stages": [["计划", "Plan"], ["设计", "Design"], ["开发", "Build"], ["测试", "Test"], ["发布", "Ship"]],
   "groups": [
     {
-      "key": "ship",
-      "title": "下个版本",
-      "subtitle": "Next release",
+      "key": "progress",
+      "title": "正在做",
+      "subtitle": "In progress",
       "items": [
-        {"title": "灵动岛空闲时可自动隐藏", "en": "Auto-hide the island when idle", "refs": ["#322"], "stage": 5},
-        {"title": "任务完成时全新动画提醒", "en": "New animated alert when a task finishes", "refs": ["#322", "#328"], "stage": 5}
+        {"title": "新增提醒声音", "en": "Alert sounds", "refs": ["#331"], "stage": 4},
+        {"title": "折叠栏额度圆环可自选显示内容", "en": "Choose what each collapsed quota ring shows", "refs": ["#345"], "stage": 4},
+        {"title": "支持 Kimi Code", "en": "Kimi Code support", "refs": ["#314"], "stage": 4},
+        {"title": "支持 ZCode", "en": "ZCode support", "refs": ["#314"], "stage": 4},
+        {"title": "支持 Grok Build（原 Cursor）", "en": "Grok Build (formerly Cursor) support", "refs": ["#296"], "stage": 4},
+        {"title": "支持 MiniMax Code", "en": "MiniMax Code support", "refs": ["#349"], "stage": 4}
       ]
     },
     {
@@ -18,7 +22,6 @@
       "subtitle": "Up next: features",
       "items": [
         {"title": "移动端伴侣：手机上实时看 Agent 进度", "en": "Mobile companion: watch agents live on your phone", "refs": [], "stage": 2},
-        {"title": "新增提醒声音", "en": "Alert sounds", "refs": ["#331"], "stage": 1},
         {"title": "更强大的跨 Agent 协作", "en": "Deeper collaboration across your coding agents", "refs": [], "stage": 1},
         {"title": "在灵动岛里直接与对话互动", "en": "Interact with your chats right from the island", "refs": [], "stage": 1},
         {"title": "更精确、更全面的统计与分析", "en": "More precise and complete stats and insights", "refs": [], "stage": 1},
@@ -30,10 +33,7 @@
       "title": "接下来 · 更多 Harness",
       "subtitle": "Up next: more harnesses",
       "items": [
-        {"title": "支持 Cursor", "en": "Cursor support", "refs": ["#296"], "stage": 1},
-        {"title": "支持豆包", "en": "Doubao support", "refs": ["#301"], "stage": 1},
-        {"title": "支持 Kimi Code", "en": "Kimi Code support", "refs": ["#314"], "stage": 1},
-        {"title": "支持 ZCode", "en": "ZCode support", "refs": ["#314"], "stage": 1}
+        {"title": "支持豆包", "en": "Doubao support", "refs": ["#301"], "stage": 1}
       ]
     }
   ]
