@@ -102,11 +102,11 @@ final class PanelController: NSObject {
                 guard let self, self.move != nil || self.model.expanded || self.model.pinned,
                       !self.panel.frame.contains(NSEvent.mouseLocation) else { return }
                 self.cancelMove()
-                self.model.close()
+                if !self.model.pinned { self.model.close() }
             }
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
-            if let self, self.model.expandMode == .click, self.move == nil, self.model.expanded || self.model.pinned,
+            if let self, !self.model.pinned, self.model.expandMode == .click, self.move == nil, self.model.expanded,
                Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview) {
                 self.cancelMove()
                 self.model.close()

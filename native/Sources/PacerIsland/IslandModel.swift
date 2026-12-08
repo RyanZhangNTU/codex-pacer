@@ -77,6 +77,7 @@ private final class CodexHookManagedHome: @unchecked Sendable {
 
 @MainActor
 final class IslandModel: ObservableObject {
+    let herdrMonitor = HerdrMonitor()
     @Published private var codexQuota: QuotaSnapshot? {
         didSet {
             if oldValue?.windows.count != codexQuota?.windows.count { onLayoutChange?() }
@@ -785,6 +786,15 @@ final class IslandModel: ObservableObject {
 
     /// Opens Codex's settings with the floating guide beside it on `screen`, the one Settings is on.
     func openCodexHooksGuide(screen: NSScreen?) {
+        let selected = CodexExecutableResolver.discover(customPath: defaults.string(forKey: "codexExecutable") ?? "").selected?.url.path
+        if let selected, !selected.contains(".app/Contents/") {
+            let alert = NSAlert()
+            alert.messageText = "Codex CLI"
+            alert.informativeText = L10n.text("codex.hooks.cli_guide", selected)
+            alert.addButton(withTitle: L10n.text("common.close"))
+            alert.runModal()
+            return
+        }
         codexHooksGuideFloat.show(on: screen)
         NSWorkspace.shared.open(CodexHookTrustWatch.settingsURL, configuration: NSWorkspace.OpenConfiguration()) { [weak float = codexHooksGuideFloat] _, error in
             guard error != nil else { return }
@@ -2322,6 +2332,7 @@ final class IslandModel: ObservableObject {
         if demo, let sample = DemoAlert(arguments: demoArguments) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.popDemoAlert(sample) }
         }
+        if !demo { herdrMonitor.start() }
         syncCodexProgressSwitch()
         syncCodexHooks(.startup)
         syncDeepSeekProgressSwitch()
@@ -2371,6 +2382,7 @@ final class IslandModel: ObservableObject {
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
         sleepGeneration += 1
+        herdrMonitor.stop()
         // Credits stay through sleep; a failed read after waking dims them, and notices stay as they were.
         dismissAlert()
         clock?.invalidate(); clock = nil
@@ -2410,6 +2422,7 @@ final class IslandModel: ObservableObject {
         redrawClock(); performLifecycle(plan)
         scheduleClock()
         syncCodexHooks(.wake)
+        if !demo { herdrMonitor.start() }
     }
     /// Elapsed times, countdowns and rate expiry change with time alone.
     func redrawClock(_ date: Date = Date()) { now = date; objectWillChange.send() }
@@ -3454,6 +3467,7 @@ final class IslandModel: ObservableObject {
     }
 
     func shutdown() async {
+        herdrMonitor.stop()
         // A saved opt-out also takes effect if the settings view has not yet
         // applied its pending changes.
         if codexProgressQueue.target?.enabled == true, !showsCodexProgressRing { syncCodexProgressSwitch() }

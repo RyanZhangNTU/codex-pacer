@@ -15,11 +15,6 @@ public struct MacExecutablePlatform: ExecutablePlatform {
                             applicationURLs: [URL]?, systemBinDirectories: [String]?) -> [ExecutableSearchPath] {
         var paths: [(String, String)] = []
         let apps = applicationURLs ?? MacApplicationCatalog().locations(for: .codex, userHome: userHome)
-        for app in apps.prefix(12) {
-            for executable in Self.appExecutables {
-                paths.append((app.appendingPathComponent(executable).path, L10n.text("cli.source_app")))
-            }
-        }
         paths.append((userHome.appendingPathComponent(".local/bin/codex").path, L10n.text("cli.source_user")))
         for directory in systemBinDirectories ?? ["/opt/homebrew/bin", "/usr/local/bin"] {
             paths.append((URL(fileURLWithPath: directory).appendingPathComponent("codex").path, L10n.text("cli.source_system")))
@@ -29,6 +24,11 @@ public struct MacExecutablePlatform: ExecutablePlatform {
         }
         for directory in Self.managerBinDirectories(environment: environment, userHome: userHome) {
             paths.append((URL(fileURLWithPath: directory).appendingPathComponent("codex").path, L10n.text("cli.source_manager")))
+        }
+        for app in apps.prefix(12) {
+            for executable in Self.appExecutables {
+                paths.append((app.appendingPathComponent(executable).path, L10n.text("cli.source_app")))
+            }
         }
         return paths.map { ExecutableSearchPath(url: URL(fileURLWithPath: $0.0), source: $0.1) }
     }

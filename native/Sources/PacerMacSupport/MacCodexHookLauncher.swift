@@ -44,10 +44,14 @@ public struct MacCodexHookLauncher: CodexHookLauncher {
     }
 }
 
-/// The CLI that runs Desktop's turns takes priority over a standalone CLI.
+/// An explicit CLI selection takes priority for hook setup as well as quota reads.
 public enum MacCodexHookSetup {
     public static func discover(customExecutable: String, includingAlternatives: Bool = false)
         -> (selected: CodexExecutableResolver.Candidate?, discovery: CodexExecutableResolver.Report) {
+        if !customExecutable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let report = CodexExecutableResolver.discover(customPath: customExecutable)
+            return (report.selected, report)
+        }
         let running = MacDurableExecutor.findRunning().flatMap { MacDurableExecutor.verifiedCLI(in: $0.application) }
         if let bundled = running ?? CodexApplicationResolver.find().flatMap(MacDurableExecutor.verifiedCLI(in:)) {
             let report = CodexExecutableResolver.discover(customPath: bundled.path)

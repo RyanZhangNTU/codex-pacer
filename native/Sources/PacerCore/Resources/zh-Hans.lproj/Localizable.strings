@@ -1,4 +1,15 @@
 // Codex Pacer interface strings. Protocol identifiers and user content remain unchanged.
+"herdr.disconnected" = "已断连";
+"herdr.offline" = "暂时无法连接 Herdr App。以下为上次状态，打开 Herdr 后自动重连。";
+"herdr.empty" = "Herdr App 中暂无 Agent";
+"herdr.stale" = "上次状态";
+"herdr.local" = "本机";
+"herdr.status.working" = "运行中";
+"herdr.status.blocked" = "需要处理";
+"herdr.status.done" = "本轮完成 · 未读";
+"herdr.status.idle" = "空闲";
+"herdr.status.unknown" = "状态未知";
+"herdr.status_help" = "状态来自 Herdr App。“本轮完成”表示有尚未查看的已完成轮次，不代表整个任务已完成。";
 "claude.login.title" = "登录 Claude";
 "claude.login.prompt" = "登录 Claude，显示额度";
 "claude.login.prompt_detail" = "登录完成后，这个窗口会自动关闭。";
@@ -189,7 +200,7 @@
 "cli.source_manual" = "手动选择";
 "cli.source_system" = "Homebrew / 系统安装";
 "cli.source_user" = "用户安装";
-"cli.test_recovery" = "请在设置中测试此 CLI，或重新选择 Codex.app。";
+"cli.test_recovery" = "请在设置中测试 CLI 连接，或重新选择 codex 可执行文件。";
 "cli.timeout" = "%1$@超时：%2$g 秒内未收到回复（%3$@）。\n请检查网络、代理及 CLI 是否正常运行，然后重试。";
 "cli.too_large" = "单条响应超过 4 MB 限制。";
 "cli.unsupported_account" = "当前 Codex 使用%1$@；该登录方式不提供 ChatGPT 订阅额度。\n请使用 ChatGPT 账户登录 Codex，再重新读取额度。";
@@ -1634,7 +1645,9 @@
 "codex.hooks.running" = "Codex 任务跟踪已开启。";
 "codex.hooks.needs_update" = "请更新 Codex，才能跟踪任务。";
 "codex.hooks.failed" = "未能设置 Codex 任务跟踪。";
-"codex.hooks.info" = "Codex 会在运行 hook 前请你审核。点“打开 Codex”，在“设置 → 钩子”里信任 Codex Pacer；也可以在对话输入框旁点“审查钩子”。只需一次，之后 Pacer 更新不用再允许。";
+"common.close" = "关闭";
+"codex.hooks.cli_guide" = "当前使用：%1$@\n\n请在终端启动或重启 Codex CLI，按 CLI 的 hook 审核提示允许 Codex Pacer。额度读取无需此授权；任务监测需要 hook 获得允许。";
+"codex.hooks.info" = "Codex 会在运行 hook 前请你审核。CLI 用户请在终端启动或重启 codex，按 hook 审核提示允许 Codex Pacer。桌面版用户可在“设置 → 钩子”里信任 Codex Pacer。只需一次。";
 "codex.hooks.notice_title" = "在 Codex 中允许 Pacer";
 "codex.hooks.notice_body" = "Codex 现在需要你批准，Pacer 才能跟踪它的任务。";
 "codex.hooks.open" = "打开 Codex";

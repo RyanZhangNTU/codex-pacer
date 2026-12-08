@@ -1,4 +1,15 @@
 // Codex Pacer interface strings. Protocol identifiers and user content remain unchanged.
+"herdr.disconnected" = "Disconnected";
+"herdr.offline" = "Cannot reach Herdr App. Showing the last snapshot; open Herdr to reconnect.";
+"herdr.empty" = "No agents in Herdr App";
+"herdr.stale" = "Last seen";
+"herdr.local" = "Local";
+"herdr.status.working" = "Working";
+"herdr.status.blocked" = "Needs attention";
+"herdr.status.done" = "Turn done · unread";
+"herdr.status.idle" = "Idle";
+"herdr.status.unknown" = "Unknown";
+"herdr.status_help" = "Status comes from Herdr App. Done means an unread completed turn, not completion of the entire task.";
 "claude.login.title" = "Sign in to Claude";
 "claude.login.prompt" = "Sign in to show Claude quota";
 "claude.login.prompt_detail" = "This window closes by itself once you’re signed in.";
@@ -189,7 +200,7 @@
 "cli.source_manual" = "Manual selection";
 "cli.source_system" = "Homebrew / system installation";
 "cli.source_user" = "User installation";
-"cli.test_recovery" = "Test this CLI in Settings or select Codex.app again.";
+"cli.test_recovery" = "Test the CLI connection in Settings or select the codex executable again.";
 "cli.timeout" = "%1$@ timed out: no response within %2$g seconds (%3$@).\nCheck the network, proxy and CLI, then retry.";
 "cli.too_large" = "One response exceeded the 4 MB limit.";
 "cli.unsupported_account" = "Codex uses %1$@, which does not provide ChatGPT subscription quota.\nSign in to Codex with a ChatGPT account, then read quota again.";
@@ -1634,7 +1645,9 @@
 "codex.hooks.running" = "Codex task tracking is on.";
 "codex.hooks.needs_update" = "Update Codex to track its tasks.";
 "codex.hooks.failed" = "Codex task tracking could not be set up.";
-"codex.hooks.info" = "Codex asks you to review hooks before they run. Click Open Codex and trust Codex Pacer under Settings → Hooks, or click Review hooks next to a chat's message box. You only do this once; Pacer updates keep them allowed.";
+"common.close" = "Close";
+"codex.hooks.cli_guide" = "Selected CLI: %1$@\n\nStart or restart Codex CLI in your terminal and follow its hook review prompt to allow Codex Pacer. Quota reads do not need this approval; task monitoring requires approved hooks.";
+"codex.hooks.info" = "Codex asks you to review hooks before they run. CLI users: start or restart codex in a terminal and allow Codex Pacer when prompted to review hooks. Desktop users can trust Codex Pacer under Settings → Hooks. You only do this once.";
 "codex.hooks.notice_title" = "Allow Pacer in Codex";
 "codex.hooks.notice_body" = "Codex now needs your approval before Pacer can track its tasks.";
 "codex.hooks.open" = "Open Codex";

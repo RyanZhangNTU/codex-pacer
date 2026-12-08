@@ -29,6 +29,16 @@ final class CodexExecutableResolverTests: XCTestCase {
         XCTAssertEqual(discover(app.path).selected?.url, cli.standardizedFileURL)
         XCTAssertEqual(discover(apps: [app]).selected?.url, cli.standardizedFileURL)
     }
+    func testStandaloneCliPrecedesDiscoveredDesktopAndExplicitAppStillWins() throws {
+        let bundled = try executable("Applications/Codex.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex")
+        let app = root.appendingPathComponent("Applications/Codex.app")
+        let standalone = try executable(".local/bin/codex")
+        XCTAssertEqual(discover(apps: [app]).selected?.url, standalone.standardizedFileURL)
+        XCTAssertEqual(discover(app.path, apps: [app]).selected?.url, bundled.standardizedFileURL)
+        XCTAssertEqual(MacCodexHookSetup.discover(customExecutable: standalone.path).selected?.url,
+                       standalone.standardizedFileURL)
+        XCTAssertNil(MacCodexHookSetup.discover(customExecutable: root.appendingPathComponent("missing/codex").path).selected)
+    }
     func testNvmIsFoundWithoutShellPathAndNewestVersionWins() throws {
         _ = try executable(".nvm/versions/node/v9.9.0/bin/codex")
         _ = try executable(".nvm/versions/node/v22.0.0/bin/codex")
