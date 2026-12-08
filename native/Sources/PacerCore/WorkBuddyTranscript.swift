@@ -129,8 +129,9 @@ struct WorkBuddyTranscript {
     /// `catchUpLimit`, starts again at the latest request, which a long turn's
     /// transcript holds a megabyte or more back. Without one in reach, it reads
     /// the last `readLimit` and waits for the next request before reporting.
-    mutating func read(_ file: URL, session: String, files: any PlatformFileSystem, now: Date) throws {
-        guard let metadata = files.metadata(file), metadata.isRegularFile else {
+    mutating func read(_ file: URL, session: String, files: any PlatformFileSystem, now: Date,
+                       metadata supplied: PlatformFileMetadata? = nil) throws {
+        guard let metadata = supplied ?? files.metadata(file), metadata.isRegularFile else {
             self = Self()
             return
         }

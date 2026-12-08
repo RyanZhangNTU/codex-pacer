@@ -781,8 +781,16 @@ final class ClaudeCloudProjectTests: XCTestCase {
                        "only its session can say a run with an idle row has ended")
         XCTAssertEqual(state.sessionsToRead(projects: [project], threads: [project.id: [thread(.needsInput)]], at: at(40)), ["cse_worker1"])
 
+        let burst = (0..<20).map { index in
+            thread(.working, working: true, sessions: ["cse_crowded\(index)"], id: "cmsg_crowded\(index)")
+        }
+        let crowded = state.sessionsToRead(projects: [project], threads: [project.id: burst], at: at(50))
+        XCTAssertEqual(crowded.count, 16)
+        XCTAssertTrue(crowded.contains("cse_worker1"), "Unseen sessions cannot use all the slots ahead of the off-page tracked run")
+
         let moved = ClaudeCloudProject(id: project.id, name: project.name, coordinatorSessionID: project.coordinatorSessionID, lastActivityAt: at(50))
-        XCTAssertEqual(state.sessionsToRead(projects: [moved], threads: [:], at: at(60)), ["cse_coordinator1"])
+        XCTAssertEqual(Set(state.sessionsToRead(projects: [moved], threads: [:], at: at(60))), ["cse_worker1", "cse_coordinator1"],
+                       "A missing project thread page doesn't prevent direct reads")
         let many = (0..<40).map { ClaudeCloudThread(id: "cmsg_thread\($0)x", projectID: project.id, status: .needsInput, sessionIDs: ["cse_worker\($0)x"]) }
         XCTAssertEqual(state.sessionsToRead(projects: [project], threads: [project.id: many], at: at(60)).count, 16)
     }
@@ -825,9 +833,10 @@ final class ClaudeCloudProjectTests: XCTestCase {
 
         let bound = (0..<5).map { "cse_bound\($0)x" }
         let shared = thread(.working, working: true, sessions: bound)
+        var multiSessionThread = ClaudeCloudProjectState()
         var sharedRead = Set<String>()
         for step in 0..<3 {
-            sharedRead.formUnion(state.sessionsToRead(projects: [project], threads: [project.id: [shared]], at: at(Double(step)), limit: 2))
+            sharedRead.formUnion(multiSessionThread.sessionsToRead(projects: [project], threads: [project.id: [shared]], at: at(Double(step)), limit: 2))
         }
         XCTAssertTrue(Set(bound).isSubset(of: sharedRead), "the fourth bound session must get a turn too")
     }
@@ -1067,6 +1076,53 @@ final class ClaudeCloudProjectTests: XCTestCase {
         let paths = await seen.paths
         XCTAssertTrue(paths.allSatisfy { $0.hasPrefix("/v1/code/") })
         XCTAssertTrue(paths.contains("/v1/code/sessions/cse_worker1"))
+    }
+
+    func testMonitorFollowsAnOlderProjectAndReadsItsOffPageThreadDirectly() async throws {
+        final class Sink: @unchecked Sendable { var activity: SessionActivity? }
+        let sink = Sink(), clock = Box(base), requests = Requests()
+        let monitor = ClaudeCloudProjectMonitor(cookieProvider: { Self.cookies() }, transport: { [self] request in
+            let path = request.url!.path
+            await requests.add(path)
+            let elapsed = clock.date.timeIntervalSince(base)
+            let body: [String: Any]
+            if path == "/v1/code/channels" {
+                var projects: [[String: Any]] = [["id": "chan_project1", "name": "Tracked project"]]
+                if elapsed > 0 {
+                    let stamp = ISO8601DateFormatter().string(from: clock.date)
+                    projects = (0..<20).map { ["id": "chan_competing\($0)", "last_message_at": stamp] } + projects
+                }
+                body = ["channels": projects]
+            } else if path == "/v1/code/channels/chan_project1/threads", elapsed == 0 {
+                body = ["sections": [["data": [["id": "cmsg_thread1", "thread_status": "working",
+                                                 "bound_sessions": [["id": "cse_worker1"]]]]]]]
+            } else if path.hasSuffix("/threads") {
+                XCTAssertEqual(request.url?.query, "limit=20")
+                let crowded = (0..<20).map { ["id": "cmsg_unrelated\($0)", "thread_status": "archived"] }
+                body = ["sections": [["data": crowded]]]
+            } else if path == "/v1/code/sessions/cse_worker1" {
+                body = ["session": ["id": "cse_worker1", "worker_status": elapsed == 0 ? "running" : elapsed < 40 ? "requires_action" : "idle",
+                                    "external_metadata": ["post_turn_summary": ["status_category": "completed"]]]]
+            } else {
+                XCTAssertTrue(path.hasSuffix("/events"))
+                body = ["data": []]
+            }
+            return (try JSONSerialization.data(withJSONObject: body), response(request.url, 200))
+        }, now: { clock.date })
+        await monitor.observe { activities, _, _ in sink.activity = activities.first { $0.threadID == "cmsg_thread1" } }
+        _ = await monitor.pollOnce()
+        XCTAssertEqual(sink.activity?.phase, .running)
+        clock.date = at(20)
+        _ = await monitor.pollOnce()
+        XCTAssertEqual(sink.activity?.phase, .waitingForInput)
+        clock.date = at(60)
+        _ = await monitor.pollOnce()
+        XCTAssertEqual(sink.activity?.phase, .completed)
+        let paths = await requests.paths
+        XCTAssertEqual(paths.filter { $0 == "/v1/code/sessions/cse_worker1" }.count, 3)
+        XCTAssertEqual(paths.filter { $0 == "/v1/code/channels/chan_project1/threads" }.count, 3)
+        XCTAssertEqual(paths.filter { $0.hasSuffix("/threads") }.count, 33, "Each crowded pass stays within 16 projects")
+        await monitor.shutdown()
     }
 
     func testMonitorReadsAnEndingsSpeedInTheSamePassAndOnlyOnce() async throws {

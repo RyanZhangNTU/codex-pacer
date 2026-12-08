@@ -17,14 +17,17 @@ package final class DurableCatalogReader {
     /// A connection stays open until its account, executor or socket changes.
     /// Renewing it starts a CLI for a token, so the hosts do so at most hourly.
     package static let connectionLifetime: TimeInterval = 3600
-    /// How often a read pages to the limit on a long-lived connection.
-    package static let fullScanInterval: TimeInterval = 120
+    /// Pause between completed background scans.
+    private static let fullScanInterval: TimeInterval = 120
+    private static let maximumRecentThreads = 64
 
     private let socket: any DurableCatalogSocket
     private let scope: String
     private let environmentID: String
     private var nextID = 0
-    private var lastFullScan: Date?
+    private var sweepCursor: String?
+    private var nextSweepAt = Date.distantPast
+    private var recent: [String: DurableActivityCatalog.Entry] = [:]
 
     package init(socket: any DurableCatalogSocket, scope: String, environmentID: String) {
         self.socket = socket; self.scope = scope; self.environmentID = environmentID
@@ -40,34 +43,58 @@ package final class DurableCatalogReader {
         try await socket.send(Data(#"{"method":"initialized","params":{}}"#.utf8))
     }
 
-    /// Rows arrive newest first. The first read on a connection, and one every
-    /// `fullScanInterval` after it, pages up to the limit, so an active thread
-    /// with an old update is found within that interval. Other reads stop after
-    /// a page older than the recent window once every retained thread has been seen.
-    package func read(retaining previous: DurableActivityCatalog?, now: () -> Date = { Date() }) async throws -> Result {
-        let retained = previous?.scope == scope ? previous?.threadIDs ?? [] : []
-        let started = now()
-        let stopsEarly = lastFullScan.map { started.timeIntervalSince($0) < Self.fullScanInterval } ?? false
-        var entries: [DurableActivityCatalog.Entry] = [], cursor: String?, unseen = retained
-        for _ in 0..<4 {
+    /// Read the head on every poll. Continue an older inventory across
+    /// polls using the other page slots, even if intervening pages have no
+    /// threads for this executor.
+    package func read(retaining previous: DurableActivityCatalog?, activeTurns: Set<String> = [],
+                      now: () -> Date = { Date() }) async throws -> Result {
+        let tracked = previous.flatMap { $0.scope == scope ? $0.activeThreadIDs.union(activeTurns) : nil } ?? []
+        let started = now(), sweeping = started >= nextSweepAt
+        var observed: [String: DurableActivityCatalog.Entry] = [:]
+        var cursor: String?
+        var visited: Set<String> = [], listed: Set<String> = []
+        for index in 0..<4 {
             var params: [String: Any] = [
                 "limit": 50, "archived": false, "useStateDbOnly": true, "sortKey": "updated_at", "sortDirection": "desc"
             ]
             if let cursor { params["cursor"] = cursor }
-            let date = now()
             let page = try DurableActivityCatalog.page(await request("thread/list", params: params),
-                environmentID: environmentID, retaining: retained, now: date)
-            for entry in page.entries where entries.count < 64 && !entries.contains(where: { $0.id == entry.id }) {
-                entries.append(entry)
+                environmentID: environmentID, retaining: tracked, now: started)
+            for entry in page.entries where !listed.contains(entry.id) { observed[entry.id] = entry }
+            listed.formUnion(page.listedIDs)
+            let next = index == 0 && sweeping ? sweepCursor ?? page.nextCursor : page.nextCursor
+            guard let next, visited.insert(next).inserted else {
+                cursor = nil
+                break
             }
-            unseen.subtract(page.threadIDs)
-            guard let next = page.nextCursor, entries.count < 64, next != cursor else { break }
-            if stopsEarly, unseen.isEmpty, let oldest = page.oldestUpdate,
-               oldest < date.addingTimeInterval(-DurableActivityCatalog.recentWindow) { break }
             cursor = next
+            if !sweeping, let oldest = page.oldestUpdate,
+               oldest < started.addingTimeInterval(-DurableActivityCatalog.recentWindow) { break }
         }
-        if !stopsEarly { lastFullScan = started }
-        return Result(catalog: .init(scope: scope, threadIDs: entries.map(\.id)), entries: entries)
+        for id in tracked.subtracting(listed).sorted() {
+            do {
+                let reply = try await request("thread/read", params: ["threadId": id, "includeTurns": false])
+                observed[id] = try DurableActivityCatalog.thread(reply, id: id, environmentID: environmentID)
+            } catch RequestFailure.threadMissing {
+                // Deleted or no longer accessible to the bound account.
+            }
+        }
+        if sweeping {
+            sweepCursor = cursor
+            if cursor == nil { nextSweepAt = started.addingTimeInterval(Self.fullScanInterval) }
+        }
+
+        let cutoff = started.addingTimeInterval(-DurableActivityCatalog.recentWindow)
+        recent = recent.filter {
+            !listed.contains($0.key) && !tracked.contains($0.key) && !$0.value.active && ($0.value.updatedAt ?? .distantPast) >= cutoff
+        }
+        recent.merge(observed) { _, newest in newest }
+        let ranked = recent.values.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        let pinned = ranked.filter { tracked.contains($0.id) }
+        let entries = pinned + ranked.lazy.filter { !tracked.contains($0.id) }.prefix(max(0, Self.maximumRecentThreads - pinned.count))
+        recent = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        let active = Set(entries.lazy.filter(\.active).map(\.id))
+        return Result(catalog: .init(scope: scope, threadIDs: entries.map(\.id), activeThreadIDs: active), entries: entries)
     }
 
     package func latestTurn(_ thread: DurableActivityCatalog.Entry) async throws -> DurableTurnHistory? {
@@ -90,6 +117,8 @@ package final class DurableCatalogReader {
         return nil
     }
 
+    private enum RequestFailure: Error { case threadMissing }
+
     private func request(_ method: String, params: [String: Any]) async throws -> JSONFieldView {
         nextID += 1
         let id = nextID, socket = socket
@@ -103,10 +132,15 @@ package final class DurableCatalogReader {
             try Task.checkCancellation()
             try await socket.send(bytes)
             for _ in 0..<256 {
-                let fields = try JSONFieldView.document(await socket.receive()).fields(["id", "result"])
+                let fields = try JSONFieldView.document(await socket.receive()).fields(["id", "result", "error"])
                 guard fields["id"]?.integer() == id else { continue }
-                guard let result = fields["result"] else { throw CodexClientError.invalidResponse }
-                return result
+                if let result = fields["result"] { return result }
+                if method == "thread/read", let error = fields["error"], error.isObject,
+                   let message = try error.fields(["message"])["message"]?.string(limit: 512)?.lowercased(),
+                   message.contains("not found") || message.contains("does not exist") {
+                    throw RequestFailure.threadMissing
+                }
+                throw CodexClientError.invalidResponse
             }
             throw CodexClientError.invalidResponse
         } onCancel: {
@@ -131,6 +165,7 @@ package struct DurableHistoryPoll {
     package init() {}
 
     /// A turn seen in flight is still being followed.
+    package var activeThreadIDs: Set<String> { Set(polls.compactMap { $0.value.activeTurn != nil ? $0.key : nil }) }
     package var followsActiveTurn: Bool { polls.values.contains { $0.activeTurn != nil } }
 
     package mutating func reset(startingNow: Bool) {
@@ -150,9 +185,15 @@ package struct DurableHistoryPoll {
         }.sorted {
             (polls[$0.id]?.checkedAt ?? .distantPast) < (polls[$1.id]?.checkedAt ?? .distantPast)
         }
-        let receipts = candidates.isEmpty ? [:] : readReceipts(now)
+        // Reserve history reads for turns already in flight while still
+        // making progress through newly discovered sessions.
+        let active = activeThreadIDs
+        let followed = Array(candidates.lazy.filter { active.contains($0.id) }.prefix(2))
+        let followedIDs = Set(followed.map(\.id))
+        let selected = followed + candidates.lazy.filter { !followedIDs.contains($0.id) }.prefix(4 - followed.count)
+        let receipts = selected.isEmpty ? [:] : readReceipts(now)
         var history: [DurableTurnHistory] = []
-        for entry in candidates.prefix(4) {
+        for entry in selected {
             try Task.checkCancellation()
             if Date().timeIntervalSince(now) >= 6 { break }
             let previous = polls[entry.id]

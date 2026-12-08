@@ -428,6 +428,50 @@ final class DeepSeekActivityTests: XCTestCase {
         }
     }
 
+    func testLiveLogSurvivesNewerMetadataPastTheStateLimit() {
+        var state = DeepSeekActivityState()
+        feed(&state, [header, line("turn/start", seq: 1, at: 0, ["turn": 1])])
+        for n in 0..<515 {
+            let date = peak.addingTimeInterval(1 + Double(n) / 100)
+            state.consume(.init(seq: n, at: date, event: .title("Fixture")), session: "synthetic-\(n)", attaching: true, now: date)
+        }
+        XCTAssertEqual(state.activities.count, 512)
+        XCTAssertEqual(state.openSessions(now: peak.addingTimeInterval(120)), [session])
+    }
+
+    func testDiscoveryRanksLogsAcrossWorkspacesAndKeepsAQuietTrackedLog() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let manager = FileManager.default, now = Date()
+        defer { try? manager.removeItem(at: home) }
+        func makeLog(_ path: String, data: Data, modified: Date) throws -> URL {
+            let log = home.appendingPathComponent("sessions/" + path + "/" + DeepSeekSessionReader.logName)
+            try manager.createDirectory(at: log.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: log)
+            try manager.setAttributes([.modificationDate: modified], ofItemAtPath: log.path)
+            return log
+        }
+        let target = try makeLog("old-workspace/target", data: opening, modified: now)
+        try manager.setAttributes([.modificationDate: now.addingTimeInterval(-3600)],
+                                  ofItemAtPath: target.deletingLastPathComponent().deletingLastPathComponent().path)
+        for i in 0..<65 {
+            _ = try makeLog("workspace-\(i)/unrelated", data: Data([0xff]), modified: now.addingTimeInterval(-20))
+        }
+        var reader = DeepSeekSessionReader(files: TestFileSystem())
+        let initial = reader.read(home: home, discover: true, now: now)
+        XCTAssertTrue(initial.lines.contains { $0.session == session })
+        for i in 0..<256 {
+            _ = try makeLog("workspace-0/extra-\(i)", data: Data([0xff]), modified: now.addingTimeInterval(1))
+        }
+        _ = reader.read(home: home, discover: true, retaining: [session], now: now.addingTimeInterval(2))
+        XCTAssertEqual(reader.lockURLs(sessions: [session])[session]?.deletingLastPathComponent().resolvingSymlinksInPath().path,
+                       target.deletingLastPathComponent().resolvingSymlinksInPath().path)
+        let writer = try FileHandle(forWritingTo: target)
+        try writer.seekToEnd(); try writer.write(contentsOf: closing); try writer.close()
+        let ending = reader.read(home: home, discover: false, now: now.addingTimeInterval(3))
+        XCTAssertEqual(ending.lines.count, 2)
+        XCTAssertFalse(ending.lines.contains(where: \.attaching))
+    }
+
     func testReaderAttachesExistingLogAndReadsLaterFramesLive() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-dsh-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: home) }
