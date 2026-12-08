@@ -12,6 +12,76 @@ final class DurableActivityStateTests: XCTestCase {
             report: percent.map { .init(id: report, percent: $0, at: start.addingTimeInterval(started + 5)) })
     }
 
+    private actor CatalogSocket: DurableCatalogSocket {
+        let tracked: String
+        let deep: String
+        var requests: [String] = []
+        var poll = 0
+        var reply = Data()
+
+        init(tracked: String, deep: String) { self.tracked = tracked; self.deep = deep }
+
+        func send(_ bytes: Data) throws {
+            let request = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let params = try XCTUnwrap(request["params"] as? [String: Any])
+            let method = try XCTUnwrap(request["method"] as? String)
+            let stamp = 1_800_000_000
+            let moved = "00000000-0000-4000-8000-000000000000"
+            func row(_ id: String, executor: String, active: Bool = false, updated: Int = 1_800_000_000) -> [String: Any] {
+                ["id": id, "threadSource": "aeon", "environments": [["environmentId": executor]],
+                 "updatedAt": updated, "status": ["type": active ? "active" : "idle"]]
+            }
+            let result: [String: Any]
+            if method == "thread/read" {
+                XCTAssertEqual(params["threadId"] as? String, tracked)
+                XCTAssertEqual(params["includeTurns"] as? Bool, false)
+                requests.append("exact")
+                result = ["thread": row(tracked, executor: poll == 2 ? "mine" : "transferred", updated: stamp - 500)]
+            } else {
+                XCTAssertEqual(method, "thread/list")
+                XCTAssertEqual(params["limit"] as? Int, 50)
+                let cursor = params["cursor"] as? String
+                if cursor == nil { poll += 1 }
+                requests.append(cursor ?? "head")
+                if poll == 1 {
+                    result = ["data": [row(tracked, executor: "mine", active: true), row(moved, executor: "mine")]]
+                } else {
+                    let page = cursor.flatMap(Int.init) ?? 0
+                    if page == 4 {
+                        result = ["data": [row(deep, executor: "mine", active: true, updated: stamp - 900)]]
+                    } else {
+                        // Ineligible rows can fill entire pages even though they have newer activity.
+                        let rows = (0..<50).map { index in
+                            row(String(format: "00000000-0000-4000-8000-%012d", page * 50 + index),
+                                executor: "other", updated: stamp - 100 - page)
+                        }
+                        result = ["data": rows, "nextCursor": String(page + 1)]
+                    }
+                }
+            }
+            reply = try JSONSerialization.data(withJSONObject: ["id": try XCTUnwrap(request["id"]), "result": result])
+        }
+
+        func receive() -> Data { reply }
+        nonisolated func close() {}
+    }
+
+    func testCatalogRechecksTrackedThreadsAndContinuesPastFourPages() async throws {
+        let socket = CatalogSocket(tracked: thread, deep: other)
+        let reader = DurableCatalogReader(socket: socket, scope: "synthetic", environmentID: "mine")
+        let time = Date(timeIntervalSince1970: 1_800_000_000)
+        let first = try await reader.read(retaining: nil, now: { time })
+        XCTAssertEqual(first.catalog.activeThreadIDs, [thread])
+        XCTAssertEqual(first.catalog.threadIDs.count, 2)
+        let second = try await reader.read(retaining: first.catalog, now: { time.addingTimeInterval(120) })
+        XCTAssertEqual(second.catalog.threadIDs, [thread])
+        XCTAssertEqual(second.entries.first?.active, false, "The exact read observes the thread's new state")
+        let third = try await reader.read(retaining: second.catalog, activeTurns: [thread], now: { time.addingTimeInterval(135) })
+        XCTAssertEqual(third.catalog.threadIDs, [other], "A transferred thread loses eligibility and the next page is read")
+        let requests = await socket.requests
+        XCTAssertEqual(requests, ["head", "head", "1", "2", "3", "exact", "head", "4", "exact"])
+    }
+
     func testTheCatalogAndLatestTurnsAloneMakeDotTasks() {
         var state = DurableActivityState()
         state.observe([turn("t1", .inProgress)], scope: "a", at: start.addingTimeInterval(10))
