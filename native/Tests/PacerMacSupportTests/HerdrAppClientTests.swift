@@ -4,6 +4,43 @@ import XCTest
 import PacerMacSupport
 
 final class HerdrAppClientTests: XCTestCase {
+    func testRemoteSessionTitleIsMatchedByFullTerminalAddress() {
+        let agents = ["a/t1", "b/t1", "t1"].map { terminal in
+            HerdrAgent(id: terminal, terminal: terminal, app: "codex", name: nil,
+                machine: terminal == "t1" ? nil : String(terminal.prefix(1)), space: "Workspace", tab: "1", status: .working)
+        }
+        let response = Data(#"{"id":1,"result":{"terminals":[{"address":"a/t1","title":"Session Alpha","status":{"app":"codex"},"argv":["private"],"prompt":"private"},{"address":"b/t1","title":"Session Beta","status":{"app":"codex"}},{"address":"t1","title":"Local session","status":{"app":"codex"}}]}}"#.utf8)
+        let enriched = HerdrAppClient.applyingTerminalTitles(response, to: agents)
+        XCTAssertEqual(enriched.map(\.displayTitle), ["Session Alpha", "Session Beta", "Workspace"])
+        XCTAssertEqual(enriched.map(\.id), agents.map(\.id))
+        XCTAssertEqual(enriched.map(\.status), agents.map(\.status))
+        for malformed in [#"{"id":2,"result":{"terminals":[]}}"#, #"{"id":1,"error":{"message":"private"}}"#, "invalid"] {
+            XCTAssertEqual(HerdrAppClient.applyingTerminalTitles(Data(malformed.utf8), to: agents), agents)
+        }
+    }
+
+    func testDisplayTitlePrecedenceAndNumericTabFallback() {
+        func agent(name: String? = nil, tab: String = "1", title: String? = nil) -> HerdrAgent {
+            .init(id: "test", terminal: "t1", app: "codex", name: name, machine: "remote",
+                  space: "Workspace", tab: tab, status: .working, title: title)
+        }
+        XCTAssertEqual(agent(name: "Pane", title: "Session").displayTitle, "Session")
+        XCTAssertEqual(agent(name: "Pane").displayTitle, "Pane")
+        XCTAssertEqual(agent(tab: "Named tab").displayTitle, "Named tab")
+        XCTAssertEqual(agent().displayTitle, "Workspace")
+        XCTAssertEqual(agent(name: "  ", title: " \n ").displayTitle, "Workspace")
+        XCTAssertEqual(agent(title: String(repeating: "x", count: 500)).displayTitle.count, 240)
+    }
+
+    func testCoreSocketPathRespectsExplicitSocketAndStateDirectory() {
+        let home = URL(fileURLWithPath: "/test-home")
+        XCTAssertEqual(HerdrAppClient.coreSocketPath(environment: [:], home: home),
+            "/test-home/.local/state/herdr-core/default/default.sock")
+        XCTAssertEqual(HerdrAppClient.coreSocketPath(environment: ["HC_SOCKET": "/custom.sock"], home: home), "/custom.sock")
+        XCTAssertEqual(HerdrAppClient.coreSocketPath(environment: ["XDG_STATE_HOME": "/state", "HC_SCOPE": "request-scope"], home: home),
+            "/state/herdr-core/default/default.sock")
+    }
+
     func testDecodeKeepsOnlyStatusBearingTerminalsAndDisplayMetadata() throws {
         let data = Data(#"""
         {"spaces":[{"id":"s1","name":"Workspace","machine":"remote","folder":"private-folder",

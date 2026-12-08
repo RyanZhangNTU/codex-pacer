@@ -78,6 +78,7 @@ private final class CodexHookManagedHome: @unchecked Sendable {
 @MainActor
 final class IslandModel: ObservableObject {
     let herdrMonitor = HerdrMonitor()
+    private var herdrActivityState = HerdrActivityState()
     @Published private var codexQuota: QuotaSnapshot? {
         didSet {
             if oldValue?.windows.count != codexQuota?.windows.count { onLayoutChange?() }
@@ -1693,6 +1694,8 @@ final class IslandModel: ObservableObject {
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)))
     }
     func canOpen(_ activity: SessionActivity) -> Bool {
+        // Herdr 快照没有 Codex thread ID，不能生成指向 Codex Desktop 的会话链接。
+        if activity.id.hasPrefix("herdr:") { return false }
         guard !activity.isIgnoredCodexSession else { return false }
         if let definition = localHarnesses.definition(for: activity.provider) {
             if definition.conversationScheme == nil { return desktopApplications[activity.provider] != nil }
@@ -2323,6 +2326,9 @@ final class IslandModel: ObservableObject {
         expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
         pinned = expanded
         if demo { makeDemo() }
+        herdrMonitor.onUpdate = { [weak self] agents, connected in
+            self?.receiveHerdrUpdate(agents, connected: connected)
+        }
         updateCollapsedVisibility()
     }
 
@@ -3190,8 +3196,16 @@ final class IslandModel: ObservableObject {
               let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
         return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
+    func receiveHerdrUpdate(_ agents: [HerdrAgent], connected: Bool) {
+        now = Date()
+        herdrActivityState.update(agents, connected: connected, at: now)
+        combineActivities()
+    }
+
     private func combineActivities() {
         let oldHeight = panelContentHeight
+        let herdr = isModuleEnabled(.codex) && monitorsSSH ? herdrActivityState.activities : []
+        activityState.remoteActivities = sshActivities + durableActivities + herdr
         activityState.codexDelegations = codexDelegationLinks(at: now)
         let update = activityState.reconcile(at: now, retention: completedRetention, visibility: activityVisibility)
         applyActivityUpdate(update)

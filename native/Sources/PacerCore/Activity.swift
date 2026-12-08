@@ -581,7 +581,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         return activity
     }
 
-    enum ObservedTurnState {
+    package enum ObservedTurnState {
         case working(ActivityStage)
         case waiting(PendingAttentionRequest.Kind)
         case finished
@@ -590,7 +590,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// A source may attach a proven turn to a session without synthesizing
     /// provider-specific events or claiming live output measurements.
-    mutating func applyObservedTurn(_ state: ObservedTurnState, id: String, started: Date, at date: Date,
+    package mutating func applyObservedTurn(_ state: ObservedTurnState, id: String, started: Date, at date: Date,
                                     live: Bool, model: String? = nil, effort: String? = nil) {
         beginTurn(id, at: started, observed: false)
         if let model {
@@ -611,12 +611,16 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             phase = .interrupted
             turnFailed = failed
         }
-        if !live { suppressHistoricalCompletionNotifications() }
+        if !live {
+            // 首次观察或补读的结束状态不应重放完成通知。
+            isHistoricalCompletion = [.completed, .interrupted].contains(phase)
+            suppressHistoricalCompletionNotifications()
+        }
     }
 
     /// A session with its own title reads like other services' tasks, and Hide
     /// Project Names hides it the same way; without one, the module's name stands in.
-    mutating func applyObservedTitle(_ value: String?, project: String?) {
+    package mutating func applyObservedTitle(_ value: String?, project: String?) {
         updateTitle(value)
         if let project, !project.isEmpty { self.project = String(project.prefix(240)) }
         if title != nil { observedSessionLabel = nil }

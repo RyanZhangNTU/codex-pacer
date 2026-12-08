@@ -14,9 +14,10 @@ public struct HerdrAgent: Sendable, Equatable, Identifiable {
     public let space: String
     public let tab: String
     public let status: Status
+    public let title: String?
 
     public init(id: String, terminal: String, app: String?, name: String?, machine: String?,
-                space: String, tab: String, status: Status) {
+                space: String, tab: String, status: Status, title: String? = nil) {
         self.id = id
         self.terminal = terminal
         self.app = app
@@ -25,6 +26,19 @@ public struct HerdrAgent: Sendable, Equatable, Identifiable {
         self.space = space
         self.tab = tab
         self.status = status
+        self.title = Self.displayText(title)
+    }
+
+    public var displayTitle: String {
+        let tabName = Self.displayText(tab).flatMap { $0.allSatisfy(\.isNumber) ? nil : $0 }
+        return title ?? Self.displayText(name) ?? tabName ?? Self.displayText(space) ?? app ?? "Agent"
+    }
+
+    private static func displayText(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let text = String(value.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) })
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : String(text.prefix(240))
     }
 }
 
@@ -57,7 +71,7 @@ public enum HerdrSnapshot {
                     return HerdrAgent(id: id, terminal: terminal.terminal, app: terminal.app,
                                       name: terminal.name, machine: space.machine,
                                       space: space.name, tab: tab.name,
-                                      status: HerdrAgent.Status(rawValue: status) ?? .unknown)
+                                      status: HerdrAgent.Status(rawValue: status) ?? .unknown, title: terminal.title)
                 }
             }
         }
@@ -86,6 +100,7 @@ public enum HerdrSnapshot {
         let status: String?
         let app: String?
         let name: String?
+        let title: String?
     }
 }
 
@@ -105,7 +120,56 @@ public enum HerdrAppClient {
         return directory.appendingPathComponent("herdr-app.sock").path
     }
 
-    public static func read(socketPath: String) throws -> [HerdrAgent] {
+    /// 只定位已有 core 的 socket，不启动或修改 Herdr 的服务。
+    public static func coreSocketPath(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String {
+        if let path = environment["HC_SOCKET"], !path.isEmpty { return path }
+        let state = environment["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? home.appendingPathComponent(".local/state")
+        return state.appendingPathComponent("herdr-core/default/default.sock").path
+    }
+
+    /// 标题来源不可用时保留状态快照，继续使用可读的备用名称。
+    public static func read(socketPath: String, coreSocketPath: String? = nil) throws -> [HerdrAgent] {
+        let agents = try HerdrSnapshot.decode(readResponse(socketPath: socketPath, request: "{\"ls\":true}\n"))
+        guard agents.contains(where: { $0.machine != nil && $0.app == "codex" }),
+              let core = coreSocketPath ?? (socketPath == Self.socketPath() ? Self.coreSocketPath() : nil),
+              let data = try? readResponse(socketPath: core,
+                  request: "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n") else { return agents }
+        return applyingTerminalTitles(data, to: agents)
+    }
+
+    public static func applyingTerminalTitles(_ data: Data, to agents: [HerdrAgent]) -> [HerdrAgent] {
+        // 只取匹配终端的标题；命令参数、屏幕内容等字段不进入任务模型。
+        guard let response = try? JSONDecoder().decode(CoreResponse.self, from: data), response.id == 1 else { return agents }
+        var titles: [String: String] = [:]
+        for terminal in response.result.terminals where terminal.status?.app == "codex" {
+            if let title = terminal.title { titles[terminal.address] = title }
+        }
+        return agents.map { agent in
+            if agent.title != nil { return agent }
+            guard agent.machine != nil, agent.app == "codex", let title = titles[agent.terminal],
+                  !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return agent }
+            return HerdrAgent(id: agent.id, terminal: agent.terminal, app: agent.app, name: agent.name,
+                machine: agent.machine, space: agent.space, tab: agent.tab, status: agent.status, title: title)
+        }
+    }
+
+    private struct CoreResponse: Decodable {
+        let id: Int
+        let result: CoreResult
+    }
+    private struct CoreResult: Decodable { let terminals: [CoreTerminal] }
+    private struct CoreTerminal: Decodable {
+        let address: String
+        let title: String?
+        let status: CoreStatus?
+    }
+    private struct CoreStatus: Decodable { let app: String? }
+
+    private static func readResponse(socketPath: String, request: String) throws -> Data {
         guard !Thread.isMainThread else { throw HerdrAppError.mainThreadIO }
         let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
         var address = sockaddr_un()
@@ -141,7 +205,7 @@ public enum HerdrAppClient {
                   socketError == 0 else { throw HerdrAppError.connectionFailed }
         }
 
-        let request = Array("{\"ls\":true}\n".utf8)
+        let request = Array(request.utf8)
         var sent = 0
         while sent < request.count {
             try checkDeadline(deadline)
@@ -171,7 +235,7 @@ public enum HerdrAppClient {
                     guard response.count + newline <= limit else { throw HerdrAppError.responseTooLarge }
                     response.append(contentsOf: chunk.prefix(newline))
                     try checkDeadline(deadline)
-                    return try HerdrSnapshot.decode(response)
+                    return response
                 }
                 guard response.count + count <= limit else { throw HerdrAppError.responseTooLarge }
                 response.append(contentsOf: chunk)

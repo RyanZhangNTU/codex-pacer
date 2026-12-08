@@ -8,6 +8,7 @@ final class HerdrMonitor: ObservableObject {
     @Published private(set) var agents: [HerdrAgent] = []
     @Published private(set) var connected = false
     @Published private(set) var discovered = false
+    var onUpdate: (([HerdrAgent], Bool) -> Void)?
     private var polling: Task<Void, Never>?
     private var generation = 0
     private let read: @Sendable (String) throws -> [HerdrAgent]
@@ -54,6 +55,8 @@ final class HerdrMonitor: ObservableObject {
     }
 
     private func receive(_ result: Result<[HerdrAgent], Error>, path: String) {
+        let previousAgents = agents
+        let wasConnected = connected
         switch result {
         case .success(let agents):
             if self.agents != agents { self.agents = agents }
@@ -63,6 +66,7 @@ final class HerdrMonitor: ObservableObject {
             connected = false
             if FileManager.default.fileExists(atPath: path) { discovered = true }
         }
+        if agents != previousAgents || connected != wasConnected { onUpdate?(agents, connected) }
     }
 
     deinit {
@@ -74,6 +78,7 @@ final class HerdrMonitor: ObservableObject {
         polling?.cancel()
         polling = nil
         connected = false
+        onUpdate?(agents, false)
     }
 }
 
@@ -99,9 +104,7 @@ struct HerdrSection: View {
                         HStack(spacing: 8) {
                             Circle().fill(tint(agent.status)).frame(width: 6, height: 6)
                             Text(agent.app ?? "Agent").font(.system(size: 12, weight: .semibold))
-                            if let name = agent.name, !name.isEmpty {
-                                Text(name).font(.system(size: 12)).lineLimit(1)
-                            }
+                            Text(agent.displayTitle).font(.system(size: 12)).lineLimit(1)
                             Spacer(minLength: 4)
                             Text(monitor.connected ? L10n.text("herdr.status.\(agent.status.rawValue)") : L10n.text("herdr.stale"))
                                 .font(.system(size: 11)).foregroundStyle(monitor.connected ? tint(agent.status) : PacerPalette.secondary)
