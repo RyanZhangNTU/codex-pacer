@@ -105,6 +105,19 @@ final class EngineShellProjectionTests: XCTestCase {
         let other = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(EngineShellProjection.reply(decode(wire)))) as? [String: Any])
         XCTAssertNotEqual((other["value"] as? [String: Any])?["digest"] as? String, digest)
     }
+    func testPreferenceAcknowledgementAcceptsPayloadsUpToTheKeyLimit() throws {
+        func reply(keys: Int) throws -> Data? {
+            var object: [String: Any] = ["schemaVersion": 1]
+            for index in 1..<keys { object["syntheticOption\(index)"] = index }
+            var wire = try envelope(.init(providers: [.codex])); wire["method"] = "validatePreferences"
+            var params = try XCTUnwrap(wire["params"] as? [String: Any]), shell = try XCTUnwrap(params["shell"] as? [String: Any])
+            shell["preferences"] = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+            params["shell"] = shell; wire["params"] = params
+            return EngineShellProjection.reply(try decode(wire))
+        }
+        XCTAssertNotNil(try reply(keys: EngineShellProjection.maximumPreferenceKeys))
+        XCTAssertNil(try reply(keys: EngineShellProjection.maximumPreferenceKeys + 1))
+    }
     func testMalformedOrFuturePreferenceAcknowledgementFailsWithoutChangingProjection() throws {
         for json in ["not JSON", "[]", "{}", "{\"schemaVersion\":999}"] {
             var wire = try envelope(.init(providers: [.codex])); wire["method"] = "validatePreferences"

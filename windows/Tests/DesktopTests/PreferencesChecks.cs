@@ -5,6 +5,10 @@ internal static class PreferencesChecks
 {
     internal static DesktopPreferences Run()
     {
+        // Branches that each add an option must not push the merged payload past the engine's limit.
+        int keys = PreferencesAcknowledgement.Payload(new DesktopPreferences { CompactBarConfiguration = "{}" }).Count;
+        Check(keys <= PreferencesAcknowledgement.KeyLimit - 16,
+            $"The preference acknowledgement keeps room below the engine's key limit ({keys} of {PreferencesAcknowledgement.KeyLimit})");
         string root = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "pacer-prefs-" + Guid.NewGuid().ToString("N")));
         string file = Path.Combine(root, "preferences.json");
         // Maintenance's inspection mode must remain read-only, including on damage.

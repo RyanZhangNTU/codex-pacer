@@ -4,6 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Threading.Tasks;
 
 namespace CodexPacer.Windows;
@@ -12,7 +13,10 @@ namespace CodexPacer.Windows;
 internal static class PreferencesAcknowledgement
 {
     private sealed record Reply(string Digest, string ConfigurationJSON, string[] Warnings);
-    internal static async Task<DesktopPreferences> ValidateAsync(EngineClient engine, DesktopPreferences value, TimeSpan? timeout = null)
+    /// The engine rejects a payload with more keys (EngineShellProjection.maximumPreferenceKeys).
+    internal const int KeyLimit = 128;
+
+    internal static JsonObject Payload(DesktopPreferences value)
     {
         // The protocol bounds the number of keys. Keep desktop navigation and island-only choices local.
         var preferences = JsonSerializer.SerializeToNode(value, PreferencesCodec.Json)!.AsObject();
@@ -21,7 +25,12 @@ internal static class PreferencesAcknowledgement
         // without sending a second escaped copy through the command pipe.
         if (value.CompactBarConfiguration is { } configuration)
             preferences["compactBarConfiguration"] = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(configuration)));
-        string json = preferences.ToJsonString(PreferencesCodec.Json);
+        return preferences;
+    }
+
+    internal static async Task<DesktopPreferences> ValidateAsync(EngineClient engine, DesktopPreferences value, TimeSpan? timeout = null)
+    {
+        string json = Payload(value).ToJsonString(PreferencesCodec.Json);
         var snapshot = engine.LatestSnapshot;
         var reply = await engine.QueryAsync<Reply>("validatePreferences", new { shell = new
         {
