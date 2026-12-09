@@ -18,7 +18,6 @@ python scripts/windows/build-shell-resources.py --check
 
 - `test-presentation.ps1 -Group` takes one or more groups. `all` runs the groups in `AllGroups` (`windows/Tests/PresentationTests/Program.cs`); CI splits them across three jobs, and the platform contract checks that each group sits in exactly one job. Add a new group to both places.
 - Use `-Display virtual` to run on the only non-primary monitor, including a virtual display with no physical screen. If there are several, pass a device name such as `-Display '\\.\DISPLAY20'`. The runner and its child windows use that display. Checks that need native keyboard focus, foreground dismissal or mouse input are listed as skips and counted once per check. Omit `-Display` to run them normally.
-- On a machine with the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), keep its display detached between runs: windows that open on it, or that Windows moves there, are invisible. `virtual-display.ps1 -Action Detach` detaches it, `-Action Attach` attaches it to the right of the other displays, and `-Action Status` reports it. Neither needs administrator rights or removes the driver. With `-Display virtual`, `test-presentation.ps1` attaches a detached display for the run and detaches it afterwards, also after a failure.
 - Groups outside `all` run only when named: `collaboration` (Settings → Collaboration and Codex for Claude's island rows, also part of `settings` and `island`), `deepseek`, `displaySettings`, `persistence`, `position`, `progress`, `quotaIdle` and `ssh`. `position` moves the real pointer and restores it afterwards.
 - Screen tests use offline engines and synthetic data, never real accounts. Close other screen tests first; captures go to the ignored `output/windows` and are not committed.
 - The scripts clean up after themselves:
@@ -133,7 +132,7 @@ The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot
 
 Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
+Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
