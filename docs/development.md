@@ -5,7 +5,7 @@ This is the developer reference for the Mac app and the shared Swift Core. It re
 ## Build, run and demo
 
 - Use Xcode 26 or newer; the app's minimum is macOS 14.
-- `make test TEST_FILTER='SuiteName|OtherSuite'` while developing, `make test` for the full suite, and `make build` when you need an app for UI checks. Sources and outputs are copied to `/private/tmp`; dependencies resolve from `Package.resolved` into a reusable per-user cache. Which checks a change needs is set by the [validation scope](releasing.md#validation-scope).
+- `make test TEST_FILTER='SuiteName|OtherSuite'` while developing, `make test` for the full suite, and `make build` when you need an app for UI checks. Sources and outputs are copied to `/private/tmp`; dependencies resolve from `Package.resolved` into a reusable per-user cache. Test copies are removed when the run ends unless `PACER_KEEP_TEST_DIR=1`, and `PACER_KEEP_BUILD_DIR=1` keeps a failed build for inspection. Successful builds keep only the app, and later runs prune builds older than two days while keeping the three most recent apps. Which checks a change needs is set by the [validation scope](releasing.md#validation-scope).
 - `make build` prints the app path. Development builds are ad hoc signed. Quit the installed Pacer first: every copy shares the singleton lock in `~/Library/Application Support/CodexPacerIsland`.
 - `native/Info.plist` is the version source. The executable is `CodexPacerIsland`; the product is Codex Pacer.
 
