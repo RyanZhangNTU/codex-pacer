@@ -91,18 +91,23 @@ internal static class AntigravityPresentationChecks
             await PresentationWait.UntilAsync(() => Find<Button>(island, "compact.row." + quota.Id) is { } slot &&
                 UIElementAutomationPeer.CreatePeerForElement(slot)?.GetName() == quota.Accessibility,
                 "The quota instance announces the service and its projected reading");
-            Check(quota.Quota is { RingStyle: "single" } && quota.Entries.Single().Text == "100%",
-                "The single weekly ring and number follow the selected Antigravity group");
+            // Each demo group reports a five-hour and a weekly window, so one service splits its ring like Codex.
+            var service = projection.QuotaServices.Single(s => s.Provider == Provider);
+            Check(service.Periods.SequenceEqual(["5h", "7d"]) && quota.Quota is { RingStyle: "split", Rings.Length: 2 }
+                && quota.Entries.Single().Text == "100%",
+                $"The split ring and weekly number follow the selected Antigravity group (periods {string.Join("+", service.Periods)}, "
+                + $"style {quota.Quota?.RingStyle}, rings {quota.Quota?.Rings.Length}, numbers {string.Join(",", quota.Entries.Select(e => e.Text))})");
 
             await settings.NavigateAsync("layout", "collapsedBar");
             await Wait(settings, "compact.chip." + quota.Id);
             settings.SelectCompactComponent(quota.Id);
-            await Wait(settings, "compact.quota.track.two");
-            Check(Find<RadioButton>(settings, "compact.quota.numberFrom.first") == null, "A weekly-only service has one number source");
+            await Wait(settings, "compact.quota.numberFrom.second");
+            Check(Find<RadioButton>(settings, "compact.quota.numberFrom.second")?.IsChecked == true,
+                "One Antigravity service takes its number from five hours or seven days, starting with seven days");
             Get<RadioButton>(settings, "compact.quota.track.two").IsChecked = true;
-            await Wait(settings, "compact.quota.service.1");
-            Check(Find<ComboBox>(settings, "compact.quota.period.0") == null && Texts(settings).Contains(ui.Text("settings.window_weekly")),
-                "A dual-service card displays the fixed weekly period as text");
+            await Wait(settings, "compact.quota.period.0");
+            Check(Find<ComboBox>(settings, "compact.quota.service.1") != null && Find<ComboBox>(settings, "compact.quota.period.0")?.Items.Count == 2,
+                "A dual-service card lets Antigravity choose either period");
             await settings.NavigateAsync("layout", "expandedPanel"); settings.SelectPanelBlock(Provider);
             await Wait(settings, "panel.option.antigravityPeriods.weekly");
             foreach (string style in new[] { "classic", "split" })
