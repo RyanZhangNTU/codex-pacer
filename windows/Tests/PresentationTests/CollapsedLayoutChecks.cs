@@ -342,8 +342,14 @@ internal static class CollapsedLayoutChecks
             Select(Visible<RadioButton>(field + "." + value)!);
             await Until(() => Ready() && saved() && Visible<RadioButton>(field + "." + value)?.IsChecked == true);
         }
+        string Q(string key) => ui.Text("layout.quota_component." + key);
+        string Period(string period) => ui.Text(period == "5h" ? "settings.window_five_hour" : "settings.window_weekly");
+        bool Shows(string text) => SelfAndDescendants(window).OfType<TextBlock>().Any(t => t.IsVisible && t.Text == text);
+        string Name(string provider) => migrated.QuotaServices.Single(service => service.Provider == provider).Name;
         await Service(0, "codex");
         await Pick("show", "ringAndNumber", () => Saved().Quotas[id].Show == "ringAndNumber");
+        Check(Visible<TextBlock>("hint")?.Text == Q("hint.split") && Shows(Name("codex") + " · " + Period("5h") + " + " + Period("7d")),
+            "One Codex service sums up both periods and says the ring splits between them");
         await Pick("numberFrom", "alternate", () => Saved().Quotas[id].NumberFrom == "alternate");
         var projected = await engine.ReadAsync(session.Current, language, providers, context);
         var component = projected.Components.Single(c => c.Id == id);
@@ -364,6 +370,10 @@ internal static class CollapsedLayoutChecks
         Check(Saved().Quotas[id].Second!.Provider == "codex", "Choosing the other service swaps both rows");
         Select(Visible<ComboBox>("period.1")!, "5h");
         await Until(() => Ready() && Saved().Quotas[id].Second!.Period == "5h");
+        var swapped = Saved().Quotas[id].First;
+        Check(Visible<TextBlock>("hint") == null
+            && Shows(Name(other) + " " + Period(swapped.Period) + " · " + Name("codex") + " " + Period("5h")),
+            "Two services sum up each service with its period and show no one-service hint");
         var dual = await engine.ReadAsync(session.Current, language, providers, context);
         Check(dual.Components.Single(c => c.Id == id).Quota is { RingStyle: "concentric", Rings.Length: 2 },
             "Two windowed services draw concentric rings");
@@ -382,6 +392,9 @@ internal static class CollapsedLayoutChecks
         await Pick("track", "one", () => Saved().Quotas[id].Second == null);
         await Service(0, "deepseek");
         Check(Visible<RadioButton>("number.pace") == null && Visible<RadioButton>("numberFrom.first") == null, "A wallet number has no metric or period picker");
+        Check(Saved().Quotas[id].Show == "numberOnly" && Visible<TextBlock>("hint")?.Text == Q("hint.budget")
+            && Shows(Name("deepseek") + " · " + ui.Text("deepseek.mode.balance")),
+            "A number-only DeepSeek service sums up as its balance and explains the budget ring");
         await Pick("paceTick", "false", () => Saved().Shared?.PaceTick == false);
         await Pick("lowColor", "false", () => Saved().Shared?.LowColor == false);
         Invoke(Find<Button>(window, "compact.inspector.toggle"));

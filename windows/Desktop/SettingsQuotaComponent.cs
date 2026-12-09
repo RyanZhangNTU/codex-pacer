@@ -48,6 +48,18 @@ internal sealed partial class SettingsWindow
             return dual ? service.Name + " " + content : service.Name + " · " + content;
         }
         quotaSummary!.Text = string.Join(" · ", selections.Select(Summary));
+        // One service explains what its ring and number show; two services do not.
+        string? Hint(CompactQuotaService service)
+        {
+            if (dual) return null;
+            if (!service.Windowed) return Q(service.Provider == "deepseek" ? "hint.budget" : "hint.credits");
+            return service.Periods.Length switch
+            {
+                1 => Q("hint.only").Replace("%@", Period(service.Periods[0])),
+                2 => Q(ring ? "hint.split" : "hint.periods"),
+                _ => null
+            };
+        }
         void Note(string text) { var note = Detail(text); note.Margin = new Thickness(0, 5, 0, 0); rows.Children.Add(note); }
         void Heading(string label)
         {
@@ -108,6 +120,11 @@ internal sealed partial class SettingsWindow
             var selected = selections[index]; var service = Service(selected);
             string label = Q(!dual ? "service" : index == 0 ? (ring ? "outer" : "service1") : ring ? "inner" : "service2");
             Heading(label);
+            if (Hint(service) is { } hint)
+            {
+                var line = Detail(hint); line.Margin = new Thickness(0, -2, 0, 6);
+                IdentifyControl(line, "hint", hint); rows.Children.Add(line);
+            }
             var row = new WrapPanel(); rows.Children.Add(row);
             row.Children.Add(Menu("service", index, label, selected.Provider, services.Select(s =>
                 (s.Provider, s.Enabled ? s.Name : Q("disabled_name").Replace("%@", s.Name))).ToArray()));
