@@ -9,6 +9,7 @@ public struct ExpandedPanelLayout: Equatable, Codable, Sendable {
         case tasks, codex, claude, deepseek, deepseekSpend, deepseekWeek, workbuddy
         case workbuddyAI = "workbuddy-ai"
         case antigravity
+        case kimiCode = "kimi-code"
         public var id: String { rawValue }
         public var label: String { L10n.text("panel.block." + rawValue) }
         public var detail: String { L10n.text("panel.block_detail." + rawValue) }

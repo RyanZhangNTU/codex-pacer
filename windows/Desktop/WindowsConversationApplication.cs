@@ -165,7 +165,7 @@ internal sealed class WindowsConversationApplication
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
         {
-            if (plan.Provider == "antigravity")
+            if (plan.Provider == "antigravity" || (plan.Provider == "kimi-code" && plan.Url == null))
                 return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
                     plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
             if (RegisteredApplications.ContainsKey(plan.Provider))
@@ -223,6 +223,11 @@ internal sealed class WindowsConversationApplication
                     if (!Uri.TryCreate(fallbackValue, UriKind.Absolute, out fallback) || fallback.AbsoluteUri != expected.AbsoluteUri) return false;
                 }
             }
+        }
+        else if (provider == "kimi-code")
+        {
+            if (!RegisteredApplications.ContainsKey(provider) || fallbackValue != null ||
+                !Regex.IsMatch(value, @"\Akimi-code://sessions/[A-Za-z0-9_-]{1,128}\z", RegexOptions.CultureInvariant)) return false;
         }
         else if (provider != "antigravity" && RegisteredApplications.TryGetValue(provider, out var application))
         {

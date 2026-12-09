@@ -51,6 +51,7 @@ What uninstall removes, and only when Pacer owns it:
 - **Codex progress and hooks:** Pacer revokes running reporters and removes its `pacer_progress` entry, its Dot progress plugin and its hooks plugin with the hook launcher and spool. Invalid TOML blocks uninstall. The reporter's runtime (`%LOCALAPPDATA%\CodexPacer\CodexProgressRuntime`) stays with user data.
 - **DeepSeek Harness:** in `%USERPROFILE%\.dsh` (or `DSH_HOME`) and the data folder chosen in Settings, only folders containing `pacer\deepseek-progress` are touched. Pacer's entries in `cordis.patch.yml` whose checksum still matches, the switch file and the marked reporter script are removed. A changed entry is kept and reported, with instructions to delete the two marker lines and everything between them.
 - **WorkBuddy:** Pacer removes its `pacer_progress` entry in `mcp.json` and its progress rule. It keeps other connectors and rules. The tool uses the same private runtime as Codex. Removing the enable file stops a running reporter from accepting progress.
+- **Kimi Code.** Pacer removes this installation’s permission hooks from `config.toml`, its `pacer_progress` server from `mcp.json` and its marked rule from `AGENTS.md`. Other hooks, servers and rules stay in place. Pacer removes its permission receipts when no other installation has hooks recorded in that folder. Invalid TOML blocks uninstall. If you edited the marked rule, Pacer keeps it and reports it for manual cleanup.
 
 ## Demo
 

@@ -63,7 +63,7 @@ final class CompactComponentDisplayTests: XCTestCase {
         }
     }
     func testLatestTTFTUsesMeasurementTimeAndSurvivesToolsNewTurnsAndRemovedCards() async throws {
-        let model = IslandModel(), now = Date()
+        let model = IslandModel(installation: .init(installed: [.codex])), now = Date()
         model.now = now
         let firstID = "019a0000-0000-7000-8000-000000000001", secondID = "019a0000-0000-7000-8000-000000000002"
         var older = activity(firstID, start: now.addingTimeInterval(-20), first: now.addingTimeInterval(-18))
@@ -133,7 +133,7 @@ final class CompactComponentDisplayTests: XCTestCase {
     func testQuotaLabelFollowsPercentageChoiceAndTimeRemainingIsClamped() throws {
         let defaults = UserDefaults.standard, old = defaults.object(forKey: "compactMetric")
         defer { if let old { defaults.set(old, forKey: "compactMetric") } else { defaults.removeObject(forKey: "compactMetric") } }
-        let model = IslandModel(), now = Date(); model.now = now
+        let model = IslandModel(installation: .init(installed: [.codex])), now = Date(); model.now = now
         model.quota = try snapshot(used: 57, at: now)
         defaults.set("remaining", forKey: "compactMetric")
         XCTAssertEqual(model.compactQuotaText(.codex), "43%")

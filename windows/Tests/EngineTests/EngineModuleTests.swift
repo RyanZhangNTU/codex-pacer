@@ -170,6 +170,70 @@ final class EngineModuleTests: XCTestCase {
         XCTAssertEqual(attempts, ["codex": 2, "workbuddy": 2])
     }
 
+    func testKimiAutomaticModuleMonitorsChosenHomeAndClearsQuotaOnAuthenticationFailure() async throws {
+        actor Reading {
+            var failure: URLError.Code?
+            func fail(_ code: URLError.Code) { failure = code }
+            func read() throws -> Data {
+                if let failure { throw URLError(failure) }
+                return Data(#"{"code":0,"data":{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0.28}}}}}"#.utf8)
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let home = root.appendingPathComponent("chosen home"), session = home.appendingPathComponent("sessions/sample/session")
+        let main = session.appendingPathComponent("agents/main")
+        try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+        let capture = ModuleSnapshots(), reading = Reading(), clock = ModuleClock()
+        let runtime = EngineRuntime(demo: false, now: { clock.now }, dismissalStore: nil,
+            kimiQuota: { path in
+                XCTAssertEqual(path.standardizedFileURL.path, home.standardizedFileURL.path)
+                return try await reading.read()
+            }, localQuotaDirectory: root.appendingPathComponent("quota"), managesLocalHarnessProgress: true,
+            allowsStorageRecovery: false, localHarnessDefinitions: [KimiHarness.definition], installationDetection: { .init(installed: []) },
+            output: { capture.append($0) }, kimiAppInstalled: { true })
+        addTeardownBlock { await runtime.stop(); try? FileManager.default.removeItem(at: root) }
+        var params = homes(root)
+        params["harnessHomes"] = ["kimi-code": EngineCodexSourceReport.path(home)]
+        params["monitorSSH"] = false; params["monitorWSL"] = false
+        _ = await runtime.receive(try command("initialize", params, supportsHarnessModules: true))
+        let ready = try await TestWait.until {
+            capture.snapshot()?.quota.contains(where: { $0.provider == "kimi-code" }) == true &&
+                capture.snapshot()?.modules?.first { $0.provider == "kimi-code" }?.progressSetup == .configured
+        }
+        XCTAssertTrue(ready)
+        let module = try XCTUnwrap(capture.snapshot()?.modules?.first { $0.provider == "kimi-code" })
+        XCTAssertTrue(module.enabled); XCTAssertEqual(module.mode, "automatic"); XCTAssertEqual(module.installed, true)
+        XCTAssertEqual(module.launch?.publisher, "NOVASCENT PRIVATE LIMITED")
+        clock.advance(5)
+        let ms = Int(clock.now.timeIntervalSince1970 * 1000)
+        let index = try JSONSerialization.data(withJSONObject: ["sessionDir": EngineCodexSourceReport.path(session), "sessionId": "session"])
+        try (index + Data([10])).write(to: home.appendingPathComponent("session_index.jsonl"))
+        try Data(#"{"titleKind":"custom","title":"Synthetic task"}"#.utf8).write(to: session.appendingPathComponent("state.json"))
+        let rows = """
+        {"type":"turn.prompt","time":\(ms),"turnId":0}
+        {"type":"context.append_loop_event","time":\(ms + 1000),"event":{"type":"step.end","turnId":"0","uuid":"one","usage":{"output":42},"llmStreamDurationMs":1000}}
+        {"type":"turn.ended","time":\(ms + 2000),"turnId":0,"durationMs":2000,"reason":"completed"}
+        """
+        try Data((rows + "\n").utf8).write(to: main.appendingPathComponent("wire.jsonl"))
+        clock.advance(3)
+        _ = await runtime.receive(try command("refresh", [:]))
+        let observed = try await TestWait.until { capture.snapshot()?.tasks.contains { $0.provider == "kimi-code" && $0.tokensPerSecond == 42 } == true }
+        XCTAssertTrue(observed)
+        await reading.fail(.cannotConnectToHost)
+        _ = await runtime.receive(try command("retryQuota", ["provider": "kimi-code"]))
+        let failed = try await TestWait.until {
+            capture.snapshot()?.quotaDashboard?.providers.first { $0.provider == .kimiCode }?.history?.errorText != nil
+        }
+        XCTAssertTrue(failed); XCTAssertTrue(capture.snapshot()?.quota.contains { $0.provider == "kimi-code" } == true)
+        await reading.fail(.userAuthenticationRequired)
+        _ = await runtime.receive(try command("retryQuota", ["provider": "kimi-code"]))
+        let cleared = try await TestWait.until { capture.snapshot()?.quota.contains { $0.provider == "kimi-code" } == false }
+        XCTAssertTrue(cleared)
+        _ = await runtime.receive(try command("configure", ["providerModes": ["kimi-code": "disabled"]]))
+        let removed = try await TestWait.until { !FileManager.default.fileExists(atPath: home.appendingPathComponent("config.toml").path) }
+        XCTAssertTrue(removed)
+    }
+
     func testInvalidModesAreAtomicAndDemoNeverUsesInstalledProviders() async throws {
         let capture = ModuleSnapshots()
         let runtime = EngineRuntime(demo: true, now: { Date(timeIntervalSince1970: 1_800_000_000) },

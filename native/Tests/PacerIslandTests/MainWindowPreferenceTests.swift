@@ -192,7 +192,9 @@ final class MainWindowPreferenceTests: XCTestCase {
     func testIslandExpandModeSurvivesReopeningAndFallsBackToHover() {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
-        func reopen() -> IslandModel { IslandModel(demo: true, demoArguments: nil, defaults: defaults) }
+        func reopen() -> IslandModel {
+            IslandModel(demo: true, demoArguments: nil, defaults: defaults, installation: .init(installed: []))
+        }
         let model = reopen()
         XCTAssertEqual(model.expandMode, .hover)
         for mode in [IslandExpandMode.click, .hover] {

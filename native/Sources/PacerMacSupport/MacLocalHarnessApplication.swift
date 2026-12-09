@@ -7,9 +7,13 @@ import Security
 @MainActor package enum MacLocalHarnessApplication {
     package static func find(provider: AgentProvider, destination: URL) -> URL? {
         guard let definition = HarnessRegistry.localHarnesses.first(where: { $0.descriptor.id == provider }),
-              let scheme = definition.conversationScheme, destination.scheme == scheme, destination.host == "chat",
-              let session = UUID(uuidString: String(destination.path.dropFirst())),
-              destination.absoluteString == scheme + "://chat/" + session.uuidString.lowercased() else { return nil }
+              let scheme = definition.conversationScheme, destination.scheme == scheme else { return nil }
+        let id = String(destination.path.dropFirst())
+        if provider == .kimiCode {
+            guard KimiHarness.destination(session: id) == destination else { return nil }
+        } else {
+            guard let session = UUID(uuidString: id), destination.absoluteString == scheme + "://chat/" + session.uuidString.lowercased() else { return nil }
+        }
         return candidates(for: definition).first { Self.isTrusted($0, definition: definition) }
     }
 

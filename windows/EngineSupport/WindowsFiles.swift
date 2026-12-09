@@ -122,7 +122,11 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
     }
 
     public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
-        let file = CreateFileW(WindowsFiles.wide(url), DWORD(GENERIC_READ), DWORD(FILE_SHARE_READ | FILE_SHARE_DELETE),
+        try readRegularFile(url, maximumBytes: maximumBytes, currentUserOnly: false)
+    }
+    func readRegularFile(_ url: URL, maximumBytes: Int, currentUserOnly: Bool) throws -> Data {
+        let access = DWORD(GENERIC_READ) | (currentUserOnly ? DWORD(READ_CONTROL) : 0)
+        let file = CreateFileW(WindowsFiles.wide(url), access, DWORD(FILE_SHARE_READ | FILE_SHARE_DELETE),
             nil, DWORD(OPEN_EXISTING), DWORD(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS), nil)
         guard let file, file != INVALID_HANDLE_VALUE else {
             let error = GetLastError()
@@ -134,6 +138,15 @@ public struct WindowsFileSystem: CodexHookInspectionFiles {
         guard GetFileType(file) == FILE_TYPE_DISK, GetFileInformationByHandle(file, &info),
               info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) == 0 else {
             throw CocoaError(.fileReadUnknown)
+        }
+        if currentUserOnly {
+            guard info.nNumberOfLinks == 1 else { throw CocoaError(.fileReadUnknown) }
+            var owner: PSID?, descriptor: PSECURITY_DESCRIPTOR?
+            guard GetSecurityInfo(file, SE_FILE_OBJECT, DWORD(OWNER_SECURITY_INFORMATION), &owner, nil, nil, nil, &descriptor) == ERROR_SUCCESS
+            else { throw CocoaError(.fileReadNoPermission) }
+            defer { if let descriptor { _ = LocalFree(descriptor) } }
+            guard let owner else { throw CocoaError(.fileReadNoPermission) }
+            try WindowsLocalProfileOwner.validate(owner, allowsAdministrators: false)
         }
         let size = UInt64(info.nFileSizeHigh) << 32 | UInt64(info.nFileSizeLow)
         guard maximumBytes >= 0, size <= UInt64(maximumBytes), let count = DWORD(exactly: size) else {

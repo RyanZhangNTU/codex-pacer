@@ -35,20 +35,20 @@ package struct MacAntigravityLocalHost: AntigravityLocalHost {
         let executable = URL(fileURLWithPath: String(cString: path))
         guard executable.lastPathComponent.hasPrefix("language_server"),
               executable.pathComponents.contains("Antigravity.app"),
-              trustedServer(pid), ownsListener(pid, port: httpPort) else { return nil }
+              Self.trustedServer(pid, requirement: "anchor apple generic and certificate leaf[subject.OU] = \"EQHXZ8M8AV\""), Self.ownsListener(pid, port: httpPort) else { return nil }
         return identity(pid, info)
     }
 
-    private func trustedServer(_ pid: Int32) -> Bool {
+    static func trustedServer(_ pid: Int32, requirement expression: String) -> Bool {
         var code: SecCode?, requirement: SecRequirement?
         let attributes = [kSecGuestAttributePid as String: NSNumber(value: pid)]
         guard SecCodeCopyGuestWithAttributes(nil, attributes as CFDictionary, [], &code) == errSecSuccess, let code,
-              SecRequirementCreateWithString("anchor apple generic and certificate leaf[subject.OU] = \"EQHXZ8M8AV\"" as CFString,
+              SecRequirementCreateWithString(expression as CFString,
                                              [], &requirement) == errSecSuccess, let requirement else { return false }
         return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
     }
 
-    private func ownsListener(_ pid: Int32, port: UInt16) -> Bool {
+    static func ownsListener(_ pid: Int32, port: UInt16) -> Bool {
         let needed = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, nil, 0)
         let stride = MemoryLayout<proc_fdinfo>.stride
         guard needed > 0, Int(needed) <= 8192 * stride else { return false }
@@ -69,15 +69,20 @@ package struct MacAntigravityLocalHost: AntigravityLocalHost {
 
     package func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data) {
         guard let url = URL(string: "http://127.0.0.1:\(request.port)\(request.path)") else { throw URLError(.badURL) }
+        let config = Self.localConfiguration()
+        var post = URLRequest(url: url); post.httpMethod = "POST"; post.httpBody = request.body
+        post.allHTTPHeaderFields = request.headers; post.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        return try await Self.read(post, configuration: config, maximumBytes: request.maximumBytes)
+    }
+
+    static func localConfiguration() -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil; config.httpCookieStorage = nil; config.urlCredentialStorage = nil
         config.httpShouldSetCookies = false; config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.connectionProxyDictionary = ["HTTPEnable": 0, "HTTPSEnable": 0, "SOCKSEnable": 0, "ProxyAutoConfigEnable": 0,
                                             "ProxyAutoDiscoveryEnable": 0]
         config.timeoutIntervalForRequest = 2; config.timeoutIntervalForResource = 2
-        var post = URLRequest(url: url); post.httpMethod = "POST"; post.httpBody = request.body
-        post.allHTTPHeaderFields = request.headers; post.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        return try await Self.read(post, configuration: config, maximumBytes: request.maximumBytes)
+        return config
     }
 
     static func read(_ post: URLRequest, configuration: URLSessionConfiguration, maximumBytes: Int) async throws -> (Int, Data) {

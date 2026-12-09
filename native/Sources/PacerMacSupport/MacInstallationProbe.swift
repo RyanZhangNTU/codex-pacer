@@ -59,7 +59,7 @@ extension ProviderInstallationDetection {
                 definition.macApplicationNames.contains {
                     appInstalled(definition.descriptor.id, bundleID: identifier, name: $0)
                 }
-            } || namedApp(definition) || localData(definition)
+            } || namedApp(definition) || localData(definition) || definition.macCLIName.map(cliInstalled) == true
         }.map(\.descriptor.id)
         return Self(codexInstalled: codex, claudeInstalled: claude, deepseekInstalled: deepseek, additional: Set(additional))
     }

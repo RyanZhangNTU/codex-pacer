@@ -65,49 +65,11 @@ struct WindowsAntigravityLocalHost: AntigravityLocalHost {
     }
 
     func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data) {
-        let deadline = GetTickCount64() + 2000
-        guard let stream = WindowsHTTPStream() else { throw URLError(.cannotConnectToHost) }
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let started = WindowsThread.start(name: "Antigravity quota and activity") {
-                    defer { stream.close() }
-                    do {
-                        let response = try Self.read(request, stream: stream, deadline: deadline)
-                        guard GetTickCount64() < deadline else { throw WindowsHTTPStream.Failure.timedOut }
-                        continuation.resume(returning: response)
-                    } catch {
-                        if GetTickCount64() >= deadline || (error as? WindowsHTTPStream.Failure) == .timedOut {
-                            continuation.resume(throwing: URLError(.timedOut))
-                        } else {
-                            continuation.resume(throwing: error)
-                        }
-                    }
-                }
-                if !started { continuation.resume(throwing: URLError(.cannotConnectToHost)) }
-            }
-        } onCancel: { stream.cancel() }
-    }
-
-    private static func read(_ request: AntigravityLocalRequest, stream: WindowsHTTPStream, deadline: UInt64) throws -> (Int, Data) {
-        var fields = request.headers
-        fields["Accept-Encoding"] = "identity"
-        let status = try stream.openLocalPost(port: request.port, path: request.path, headers: fields, body: request.body, deadline: deadline)
-        guard status == 200 else { return (status, Data()) }
-        guard let headers = stream.headers() else { throw URLError(.badServerResponse) }
-        for (name, value) in headers {
-            if name.lowercased() == "content-length", UInt64(value).map({ $0 <= request.maximumBytes }) != true {
-                throw AntigravityLocalClient.Failure.oversized
-            }
-            if name.lowercased() == "content-encoding", value.lowercased() != "identity" { throw AntigravityLocalClient.Failure.oversized }
-        }
-        var data = Data(), buffer = [UInt8](repeating: 0, count: 16384)
-        while true {
-            let now = GetTickCount64()
-            guard now < deadline else { throw WindowsHTTPStream.Failure.timedOut }
-            let count = try stream.read(into: &buffer, timeout: TimeInterval(deadline - now) / 1000).get()
-            if count == 0 { return (status, data) }
-            guard count <= request.maximumBytes - data.count else { throw AntigravityLocalClient.Failure.oversized }
-            data.append(contentsOf: buffer.prefix(count))
+        do {
+            return try await WindowsLoopbackHTTP.request(port: request.port, path: request.path, headers: request.headers,
+                body: request.body, maximumBytes: request.maximumBytes)
+        } catch let error as URLError where error.code == .dataLengthExceedsMaximum {
+            throw AntigravityLocalClient.Failure.oversized
         }
     }
 }

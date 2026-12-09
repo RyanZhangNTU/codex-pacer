@@ -11,6 +11,15 @@ private let showExistingIsland = Notification.Name("com.codexpacer.island.showEx
 enum PacerMain {
     @MainActor static func main() {
         let arguments = CommandLine.arguments
+        if arguments.dropFirst().first == KimiSetup.argument {
+            if arguments.count == 3 {
+                let home = URL(fileURLWithPath: arguments[2], isDirectory: true).standardizedFileURL
+                KimiSetup.receive(home: home, storage: MacProgressPluginStorage(profile: home)) {
+                    try FileHandle.standardInput.read(upToCount: 32768)
+                }
+            }
+            return
+        }
         if TaskProgressReporter.serveLocalHarnessIfRequested(arguments: arguments, flagEnabled: MacProgressPluginStorage.flagEnabled, read: {
             var buffer = [UInt8](repeating: 0, count: 4096)
             let count = Darwin.read(STDIN_FILENO, &buffer, buffer.count)
@@ -279,7 +288,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         var demoArguments = CommandLine.arguments
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")
         if guideDemo { demoArguments.append("--demo-antigravity") }
-        model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity"),
+        model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity") || demoArguments.contains("--demo-kimi-code"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
@@ -457,6 +466,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
                 }
             }
         }
+        if activity.provider == .kimiCode {
+            guard await MacLocalHarnessApplication.openApplication(provider: .kimiCode) else { return .failed(L10n.text("activity.open_failed")) }
+            model.close()
+            return .openedApplication
+        }
         if activity.provider == .claude {
             guard model.canOpen(activity) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()
@@ -505,7 +519,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         Task { @MainActor [weak self] in
             guard let self else { return }
             if action == UNNotificationDefaultActionIdentifier, let provider = appID.flatMap(AgentProvider.init(rawValue:)),
-               provider.opensApplicationForTasks, self.model.isModuleEnabled(provider),
+               provider.opensApplicationForTasks || provider == .kimiCode, self.model.isModuleEnabled(provider),
                self.model.desktopApplications[provider] != nil {
                 // A notice about a task still on the island opens it as a row click does,
                 // which also clears an ended card; otherwise just open the app.
