@@ -105,7 +105,20 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
         warningLimit = Self.warningLimits.contains(limit) ? limit : defaults.warningLimit
     }
 
+    var commonChoices: Self {
+        var result = Self()
+        result.multiRing = multiRing; result.multiCore = multiCore; result.endMark = endMark
+        result.statusShow = statusShow; result.statusWidth = statusWidth; result.rateMeasure = rateMeasure
+        result.firstOutput = firstOutput; result.clockShow = clockShow
+        result.warningStyle = warningStyle; result.warningLimit = warningLimit
+        return result
+    }
+
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeLegacyQuota: true)
+    }
+
+    func encode(to encoder: Encoder, includeLegacyQuota: Bool) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(Self.version, forKey: .version)
         try values.encode(multiRing, forKey: .multiRing)
@@ -115,14 +128,16 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
         try values.encode(statusWidth, forKey: .statusWidth)
         try values.encode(rateMeasure, forKey: .rateMeasure)
         try values.encode(firstOutput, forKey: .firstOutput)
-        try values.encode(quotaMultiple, forKey: .quotaMultiple)
-        try values.encode(ringLayout, forKey: .ringLayout)
-        try values.encodeIfPresent(firstReading, forKey: .firstReading)
-        try values.encodeIfPresent(secondReading, forKey: .secondReading)
-        try values.encode(paceTick, forKey: .paceTick)
-        try values.encode(lowColor, forKey: .lowColor)
-        try values.encode(ringDim, forKey: .ringDim)
-        try values.encode(timeStyle, forKey: .timeStyle)
+        if includeLegacyQuota {
+            try values.encode(quotaMultiple, forKey: .quotaMultiple)
+            try values.encode(ringLayout, forKey: .ringLayout)
+            try values.encodeIfPresent(firstReading, forKey: .firstReading)
+            try values.encodeIfPresent(secondReading, forKey: .secondReading)
+            try values.encode(paceTick, forKey: .paceTick)
+            try values.encode(lowColor, forKey: .lowColor)
+            try values.encode(ringDim, forKey: .ringDim)
+            try values.encode(timeStyle, forKey: .timeStyle)
+        }
         try values.encode(clockShow, forKey: .clockShow)
         try values.encode(warningStyle, forKey: .warningStyle)
         try values.encode(warningLimit, forKey: .warningLimit)

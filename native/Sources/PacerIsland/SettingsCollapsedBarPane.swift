@@ -6,42 +6,44 @@ import SwiftUI
 /// reach the real bar at once; what each component is sits behind ⓘ.
 struct SettingsCollapsedBarPane: View {
     @ObservedObject var model: IslandModel
-    @Binding var layout: CompactIslandLayout
-    @Binding var selection: CompactIslandLayout.Component?
-    @Binding var singleTask: ActivityBadgeSingleTask
-    @Binding var metric: String
-    @Binding var windowID: String
-    @Binding var claudeWindowID: String
-    @Binding var options: CompactComponentOptions
+    @Binding var layout: CompactBarConfiguration
+    @Binding var selection: CompactBarConfiguration.Item?
     let providers: [AgentProvider]
     let openNotifications: () -> Void
-    /// Where the DeepSeek page's ring link lands.
-    static let inspectorAnchor = "quotaGauge"
+    static let inspectorAnchor = "quotaComponent"
 
-    private var available: [CompactIslandLayout.Component] {
-        CompactIslandLayout.Group.allCases.flatMap(\.components).filter { $0.isAvailable(for: Set(providers)) }
+    private typealias Item = CompactBarConfiguration.Item
+    private typealias Quota = CompactBarConfiguration.Quota
+    private var enabled: Set<AgentProvider> { Set(providers) }
+    private var supported: [AgentProvider] { model.supportedModules.filter { HarnessRegistry.descriptor(for: $0)?.balance != nil } }
+    private var available: [Item] {
+        CompactIslandLayout.Group.allCases.flatMap(\.components).compactMap { Item(rawValue: $0.rawValue) }
+            .filter { $0.standardComponent?.isAvailable(for: enabled) == true }
     }
 
-    /// The chosen component, or the first one on the bar, so the settings
-    /// card always describes something.
-    private var selected: CompactIslandLayout.Component? {
-        if let selection, available.contains(selection) { return selection }
-        let placed = CompactIslandLayout.Lane.allCases.flatMap { layout.visibleComponents(in: $0, providers: Set(providers)) }
-        return placed.first ?? available.first
+    private var selected: Item? {
+        if let selection, available.contains(selection) || layout.components.contains(selection) { return selection }
+        return CompactIslandLayout.Lane.allCases.lazy.flatMap { layout.editorItems(in: $0, enabled: enabled) }.first ?? available.first
     }
 
     var body: some View {
-        CompactLayoutEditor(model: model, layout: $layout, providers: Set(providers),
+        CompactLayoutEditor(model: model, layout: $layout, providers: enabled,
                             selection: Binding(get: { selected }, set: { selection = $0 }))
         HStack(alignment: .top, spacing: 14) {
             library.frame(maxWidth: .infinity)
             if let selected {
-                ComponentInspector(component: selected, placed: layout.components.contains(selected), options: { settings(selected) },
-                                   toggle: { toggle(selected) })
+                ComponentInspector(component: selected, title: title(selected), placed: layout.components.contains(selected),
+                    options: { settings(selected) }, toggle: { toggle(selected) })
                     .frame(width: 264)
                     .id(Self.inspectorAnchor)
             }
         }
+    }
+
+    private func title(_ item: Item) -> String {
+        let quotas = layout.quotaItems
+        guard quotas.count > 1, let index = quotas.firstIndex(of: item) else { return item.label }
+        return L10n.text("layout.quota_component.numbered", index + 1)
     }
 
     // MARK: Library
@@ -52,15 +54,16 @@ struct SettingsCollapsedBarPane: View {
                 .padding(.leading, 4).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 14) {
                 ForEach(CompactIslandLayout.Group.allCases, id: \.self) { group in
-                    let items = group.components.filter { $0.isAvailable(for: Set(providers)) }
+                    let items = group.components.compactMap { Item(rawValue: $0.rawValue) }.filter(available.contains)
                     VStack(alignment: .leading, spacing: 7) {
                         Text(group.label).font(.system(size: 11.5)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-                        if items.isEmpty {
+                        if items.isEmpty && group != .quota {
                             Text(L10n.text("layout.no_quota_providers")).font(.system(size: 12)).foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                         } else {
                             LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
                                       alignment: .leading, spacing: 6) {
+                                if group == .quota { quotaTile }
                                 ForEach(items) { tile($0) }
                             }
                         }
@@ -74,7 +77,7 @@ struct SettingsCollapsedBarPane: View {
     }
 
     /// Clicking selects; the round button adds or removes.
-    private func tile(_ component: CompactIslandLayout.Component) -> some View {
+    private func tile(_ component: Item) -> some View {
         LibraryTile(label: component.label, symbol: component.symbol, placed: layout.components.contains(component),
                     selected: selected == component,
                     addLabel: L10n.text("main.library.add_to_bar", component.label),
@@ -82,96 +85,146 @@ struct SettingsCollapsedBarPane: View {
                     select: { selection = component }, toggle: { toggle(component) })
     }
 
-    private func toggle(_ component: CompactIslandLayout.Component) {
+    private func toggle(_ component: Item) {
         if layout.components.contains(component) {
             layout.hide(component)
+            if component.quotaID != nil { selection = layout.nextQuota(after: nil) }
         } else {
             layout.move(component, to: component.preferredLane)
         }
+    }
+
+    private var quotaTile: some View {
+        let label = L10n.text("layout.quota_component")
+        return LibraryTile(label: label, symbol: "circle.circle", placed: !layout.quotaItems.isEmpty,
+            selected: selected?.quotaID != nil, locked: enabled.intersection(supported).isEmpty || layout.quotaItems.count >= CompactBarConfiguration.maximumQuotas,
+            count: layout.quotaItems.count, addLabel: L10n.text("main.library.add_to_bar", label),
+            select: { selection = layout.nextQuota(after: selected) },
+            toggle: { if let item = layout.addQuota(enabled: enabled) { selection = item } })
     }
 
     // MARK: Settings of the selected component
 
     private var show: [(Bool, String)] { [(true, L10n.text("layout.option.show")), (false, L10n.text("layout.option.hide"))] }
 
-    /// Only what changes the selected component; the quota windows follow
-    /// every component that shows a quota.
-    @ViewBuilder private func settings(_ component: CompactIslandLayout.Component) -> some View {
+    @ViewBuilder private func settings(_ component: Item) -> some View {
         switch component {
+        case .quota:
+            quotaSettings(component)
         case .activity:
-            CardPicker(title: L10n.text("layout.option.single_core"), selection: $singleTask,
+            CardPicker(title: L10n.text("layout.option.single_core"), selection: $layout.singleTask,
                        options: ActivityBadgeSingleTask.allCases.map { ($0, L10n.text("layout.option.single_core." + $0.rawValue)) })
-            CardPicker(title: L10n.text("layout.option.multi_ring"), selection: $options.multiRing,
+            CardPicker(title: L10n.text("layout.option.multi_ring"), selection: $layout.options.multiRing,
                        options: CompactComponentOptions.MultiRing.allCases.map { ($0, L10n.text("layout.option.multi_ring." + $0.rawValue)) })
             // The core's average needs the average ring.
             OptionSegments(title: L10n.text("layout.option.multi_core"), hint: L10n.text("layout.option.multi_core_hint"),
-                           selection: $options.multiCore,
+                           selection: $layout.options.multiCore,
                            options: CompactComponentOptions.MultiCore.allCases.map { ($0, L10n.text("layout.option.multi_core." + $0.rawValue)) })
-                .disabled(options.multiRing != .average)
+                .disabled(layout.options.multiRing != .average)
             OptionSegments(title: L10n.text("layout.option.end_mark"), hint: L10n.text("layout.option.end_mark_hint"),
-                           selection: $options.endMark, options: show)
+                           selection: $layout.options.endMark, options: show)
         case .status:
-            CardPicker(title: L10n.text("layout.option.status_show"), selection: $options.statusShow,
+            CardPicker(title: L10n.text("layout.option.status_show"), selection: $layout.options.statusShow,
                        options: CompactComponentOptions.StatusShow.allCases.map { ($0, L10n.text("layout.option.status_show." + $0.rawValue)) })
-            OptionSegments(title: L10n.text("layout.option.status_width"), selection: $options.statusWidth,
+            OptionSegments(title: L10n.text("layout.option.status_width"), selection: $layout.options.statusWidth,
                            options: CompactComponentOptions.StatusWidth.allCases.map { ($0, L10n.text("layout.option.points", Int($0.points))) })
         case .tps:
-            OptionSegments(title: L10n.text("layout.option.rate_measure"), selection: $options.rateMeasure,
+            OptionSegments(title: L10n.text("layout.option.rate_measure"), selection: $layout.options.rateMeasure,
                            options: CompactComponentOptions.RateMeasure.allCases.map { ($0, L10n.text("layout.option.rate_measure." + $0.rawValue)) })
         case .firstOutput:
-            OptionSegments(title: L10n.text("layout.option.first_output"), selection: $options.firstOutput,
+            OptionSegments(title: L10n.text("layout.option.first_output"), selection: $layout.options.firstOutput,
                            options: CompactComponentOptions.FirstOutputValue.allCases.map { ($0, L10n.text("layout.option.first_output." + $0.rawValue)) })
-        case .quota:
-            OptionSegments(title: L10n.text("settings.compact_metric"), selection: $metric,
-                           options: [("remaining", L10n.text("settings.remaining_quota")), ("pace", L10n.text("settings.pace_percentage"))])
-            CardPicker(title: L10n.text("layout.option.quota_multiple"), selection: $options.quotaMultiple,
-                       options: CompactComponentOptions.QuotaMultiple.allCases.map { ($0, L10n.text("layout.option.quota_multiple." + $0.rawValue)) })
-            windowPickers
-            creditFigurePickers
-        case .quotaGauge:
-            let output = model.compactPresentation()
-            CardPicker(title: L10n.text("appearance.style"), selection: $options.ringLayout,
-                       options: CompactComponentOptions.RingLayout.allCases.map { ($0, L10n.text("layout.option.ring_layout." + $0.rawValue)) })
-            readingPickers(output.ringReadings ?? [])
-            if output.rings.contains(where: { HarnessRegistry.descriptor(for: $0.provider)?.reportsAccountCredits != true }) {
-                OptionSegments(title: L10n.text("layout.option.pace_tick"), selection: $options.paceTick, options: show)
-            }
-            OptionSegments(title: L10n.text("layout.option.low_color"), hint: L10n.text("layout.option.low_color_hint"),
-                           selection: $options.lowColor,
-                           options: [(true, L10n.text("layout.option.low_color.on")), (false, L10n.text("layout.option.low_color.off"))])
-            if output.canDimQuotaRings == true {
-                OptionSegments(title: L10n.text("layout.option.ring_dim"), hint: L10n.text("layout.option.ring_dim_hint"),
-                               selection: $options.ringDim,
-                               options: [(true, L10n.text("layout.option.ring_dim.on")), (false, L10n.text("layout.option.ring_dim.off"))])
-            }
         case .priceClock:
-            OptionSegments(title: L10n.text("layout.option.clock_show"), selection: $options.clockShow,
+            OptionSegments(title: L10n.text("layout.option.clock_show"), selection: $layout.options.clockShow,
                            options: CompactComponentOptions.ClockShow.allCases.map { ($0, L10n.text("layout.option.clock_show." + $0.rawValue)) })
-        case .timeRemaining:
-            OptionSegments(title: L10n.text("layout.option.time_style"), selection: $options.timeStyle,
-                           options: CompactComponentOptions.TimeStyle.allCases.map { ($0, L10n.text("layout.option.time_style." + $0.rawValue)) })
-            windowPickers
         case .warnings:
             warningKinds
-            OptionSegments(title: L10n.text("layout.option.warning_style"), selection: $options.warningStyle,
+            OptionSegments(title: L10n.text("layout.option.warning_style"), selection: $layout.options.warningStyle,
                            options: CompactComponentOptions.WarningStyle.allCases.map { ($0, L10n.text("layout.option.warning_style." + $0.rawValue)) })
-            OptionSegments(title: L10n.text("layout.option.warning_limit"), selection: $options.warningLimit,
+            OptionSegments(title: L10n.text("layout.option.warning_limit"), selection: $layout.options.warningLimit,
                            options: [(2, L10n.text("layout.option.warning_limit.two")), (0, L10n.text("layout.option.warning_limit.all"))])
         default:
             EmptyView()
         }
     }
 
-    /// Which figure each credits module's value shows: the month's percent, the
-    /// month's credits or everything available.
-    @ViewBuilder private var creditFigurePickers: some View {
-        ForEach(providers.filter { HarnessRegistry.descriptor(for: $0)?.reportsAccountCredits == true }, id: \.self) { provider in
-            CardPicker(title: provider.settingsTitle + " · " + L10n.text("credits.option.bar"),
-                       selection: Binding(get: { model.creditSettings(provider).bar }, set: { value in
-                           var settings = model.creditSettings(provider); settings.bar = value
-                           model.setCreditSettings(provider, settings)
-                       }),
-                       options: HarnessCreditsFigure.allCases.map { ($0, L10n.text("credits.figure." + $0.rawValue)) })
+    @ViewBuilder private func quotaSettings(_ item: Item) -> some View {
+        if let quota = layout.quota(item) {
+            let value = Binding(get: { layout.quota(item) ?? quota }, set: { layout.quotas[item.rawValue] = $0 })
+            let dual = quota.second != nil
+            let windowed = quota.services.filter { HarnessRegistry.descriptor(for: $0.provider)?.hasQuotaWindows == true }
+            ForEach(quota.disabledServices(enabled: enabled)) { provider in
+                LibraryNote(text: L10n.text("layout.quota_component.disabled", provider.displayName, provider.displayName))
+            }
+            OptionSegments(title: L10n.text("layout.quota_component.track"), selection: Binding(
+                get: { value.wrappedValue.second != nil },
+                set: { value.wrappedValue.trackTwo($0, enabled: enabled, supported: Set(supported)) }),
+                options: [(false, L10n.text("layout.quota_component.one")), (true, L10n.text("layout.quota_component.two"))])
+            serviceRow(value, index: 0, service: quota.first, dual: dual)
+            if let second = quota.second { serviceRow(value, index: 1, service: second, dual: true) }
+            OptionSegments(title: L10n.text("layout.quota_component.show"), selection: value.show,
+                options: Quota.Show.allCases.map { ($0, L10n.text("layout.quota_component.show." + $0.rawValue)) })
+            if quota.show != .ringOnly {
+                if !windowed.isEmpty {
+                    OptionSegments(title: L10n.text("layout.quota_component.number"), selection: value.number,
+                        options: [(.remaining, L10n.text("settings.remaining_quota")), (.pace, L10n.text("quota.pace"))])
+                }
+                if dual {
+                    if windowed.isEmpty { Text(L10n.text("layout.quota_component.number")).font(.system(size: 13)) }
+                    ForEach(quota.services.map(\.provider).filter { provider in !windowed.contains { $0.provider == provider } }) { provider in
+                        Text(L10n.text("layout.quota_component.balance", provider.displayName)).font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if dual || standardPeriods(quota.first.provider).count == 2 {
+                    let names = quota.second.map { [quota.first.provider.displayName, $0.provider.displayName] }
+                        ?? [periodLabel(.fiveHour), periodLabel(.weekly)]
+                    OptionSegments(title: L10n.text("layout.quota_component.source"),
+                        hint: quota.show == .numberOnly ? nil : L10n.text(dual ? "layout.quota_component.dim_ring" : "layout.quota_component.dim_arc"),
+                        selection: Binding(get: { value.wrappedValue.numberFrom },
+                            set: { value.wrappedValue.selectNumberFrom($0) }), options: [(.first, names[0]), (.second, names[1]),
+                            (.alternate, L10n.text("layout.quota_component.alternate"))])
+                }
+            }
+            Divider()
+            Text(L10n.text("layout.quota_component.shared")).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            OptionSegments(title: L10n.text("layout.option.pace_tick"), selection: $layout.shared.paceTick, options: show)
+            OptionSegments(title: L10n.text("layout.option.low_color"), hint: L10n.text("layout.option.low_color_hint"),
+                selection: $layout.shared.lowColor,
+                options: [(true, L10n.text("layout.option.low_color.on")), (false, L10n.text("layout.option.low_color.off"))])
+        }
+    }
+
+    private func standardPeriods(_ provider: AgentProvider) -> [QuotaDashboardPresentation.Period] {
+        Quota.periods(for: provider, snapshot: model.fullQuota(provider))
+    }
+
+    private func periodLabel(_ period: QuotaDashboardPresentation.Period) -> String {
+        L10n.text(period == .fiveHour ? "settings.window_five_hour" : "settings.window_weekly")
+    }
+
+    private func serviceRow(_ quota: Binding<Quota>, index: Int, service: Quota.Service, dual: Bool) -> some View {
+        let labels = quota.wrappedValue.show == .numberOnly ? ["service1", "service2"] : ["outer", "inner"]
+        let title = L10n.text("layout.quota_component." + (dual ? labels[index] : "service"))
+        let services = supported.contains(service.provider) ? supported : supported + [service.provider]
+        let periods = standardPeriods(service.provider)
+        return CardRow(title: title) {
+            OutlineMenu(title: title, selection: Binding(
+                get: { (index == 0 ? quota.wrappedValue.first : quota.wrappedValue.second ?? service).provider },
+                set: { quota.wrappedValue.selectService($0, row: index) }),
+                options: services.map { provider in
+                    (provider, enabled.contains(provider) ? provider.displayName
+                        : L10n.text("layout.quota_component.disabled_name", provider.displayName))
+                })
+            if dual, periods.count == 2 {
+                OutlineMenu(title: title + " · " + L10n.text("layout.quota_component.period"), selection: Binding(
+                    get: { index == 0 ? quota.wrappedValue.first.period : quota.wrappedValue.second?.period ?? service.period },
+                    set: { quota.wrappedValue.selectPeriod($0, row: index) }),
+                    options: periods.map { ($0, periodLabel($0)) })
+            } else if dual, let period = periods.first {
+                Text(periodLabel(period)).font(.system(size: 12.5)).foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -189,48 +242,6 @@ struct SettingsCollapsedBarPane: View {
         .buttonStyle(.plain)
     }
 
-    @ViewBuilder private var windowPickers: some View {
-        if providers.contains(.codex) { quotaWindowPicker(.codex, selection: $windowID) }
-        if providers.contains(.claude) { quotaWindowPicker(.claude, selection: $claudeWindowID) }
-        ForEach(providers.filter { ![.codex, .claude].contains($0) && HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }) { provider in
-            quotaWindowPicker(provider, selection: Binding(
-                get: { model.defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)) ?? "auto" },
-                set: { model.setQuotaPreference($0, key: QuotaWindowSelection.defaultsKey(for: provider)) }))
-        }
-    }
-
-    /// Which of the provider's limits the bar shows, 5 hours or 7 days. An
-    /// earlier saved window id shows as its period and is kept until a new
-    /// choice. A weekly-only account has nothing to choose, so it shows 7 days.
-    @ViewBuilder private func quotaWindowPicker(_ provider: AgentProvider, selection: Binding<String>) -> some View {
-        let title = L10n.text("provider.window_selection", provider.displayName)
-        if model.providerIsWeeklyOnly(provider) {
-            CardRow(title: title) { Text(QuotaWindowSelection.weekly.label).font(.system(size: 12.5)).foregroundStyle(.secondary) }
-        } else {
-            CardPicker(title: title, info: L10n.text("provider.window_info", provider.displayName), selection: Binding(
-                get: { QuotaWindowSelection(saved: selection.wrappedValue, snapshot: model.providerQuota(provider)) },
-                set: { selection.wrappedValue = $0.rawValue }),
-                options: QuotaWindowSelection.allCases.map { ($0, $0.label) })
-        }
-    }
-
-    @ViewBuilder private func readingPickers(_ readings: [CompactRingReading]) -> some View {
-        let sections = providers.compactMap { provider -> (String, [(CompactRingReading.ID?, String)])? in
-            let choices = readings.filter { $0.id.provider == provider }
-            return choices.isEmpty ? nil : (provider.displayName, choices.map { ($0.id, $0.label) })
-        }
-        ForEach(Array(options.ringLayout.slotLabels.enumerated()), id: \.offset) { index, position in
-            let selection = index == 0 ? $options.firstReading : $options.secondReading
-            let title = L10n.text("layout.ring_slot." + position)
-            let current = selection.wrappedValue.map { id in
-                id.provider.displayName + " · " + (readings.first { $0.id == id }?.label ?? CompactRingReading.label(for: id))
-            }
-            CardRow(title: title) {
-                OutlineMenu(title: title, selection: selection, options: [(nil, L10n.text("provider.automatic"))],
-                            sections: sections, selectionLabel: current)
-            }
-        }
-    }
 
 }
 
@@ -261,7 +272,8 @@ struct OptionSegments<Value: Hashable>: View {
 /// options that change it.
 private struct ComponentInspector<Options: View>: View {
     @Environment(\.pacerAccent) private var accent
-    let component: CompactIslandLayout.Component
+    let component: CompactBarConfiguration.Item
+    let title: String
     let placed: Bool
     @ViewBuilder let options: () -> Options
     let toggle: () -> Void
@@ -275,8 +287,8 @@ private struct ComponentInspector<Options: View>: View {
                         .frame(width: 26, height: 26)
                         .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .accessibilityHidden(true)
-                    Text(component.label).font(.system(size: 13.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
-                    InfoButton(title: component.label, isOn: $showsInfo)
+                    Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
+                    InfoButton(title: title, isOn: $showsInfo)
                     Spacer(minLength: 4)
                     if placed {
                         Button(L10n.text("main.collapsed.remove"), action: toggle).buttonStyle(.main)

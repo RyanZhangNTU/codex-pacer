@@ -7,23 +7,17 @@ import PacerTestSupport
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
-    func testQuotaInspectorShowsTheChosenReadingAndOnlyTheSlotsUsedByItsStyle() async throws {
+    func testQuotaInspectorUsesServiceRowsAndHidesRingHintsForNumberOnly() async throws {
         let suite = testDefaultsName("SettingsWindowTests.rings")
         defer { removeTestDefaults(suite) }
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-codex-windows", "--demo-collapsed"], defaults: defaults)
-        var choices = CompactComponentOptions()
-        choices.firstReading = .init(provider: .codex, measure: "5h")
-        choices.secondReading = .init(provider: .codex, measure: "7d")
-        for style in [CompactComponentOptions.RingLayout.concentric, .single] {
-            choices.ringLayout = style
-            choices.save(to: defaults)
-            let output = model.compactPresentation()
-            XCTAssertEqual(output.rings.map(\.remaining), style == .single ? [62] : [62, 43])
-            XCTAssertEqual(output.component(.quota).entries.map(\.value), output.rings.map(\.remaining))
-            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(.standard), selection: .constant(.quotaGauge),
-                singleTask: .constant(.stage), metric: .constant("remaining"), windowID: .constant("auto"), claudeWindowID: .constant("auto"),
-                options: .constant(choices), providers: [.codex, .claude], openNotifications: {})
+        var layout = CompactBarConfiguration.standard(enabled: [.codex, .claude])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        for show in [CompactBarConfiguration.Quota.Show.ringAndNumber, .numberOnly, .ringOnly] {
+            layout.quotas[item.rawValue]?.show = show
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+                providers: [.codex, .claude], openNotifications: {})
             let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
             let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -37,11 +31,12 @@ final class SettingsWindowTests: XCTestCase {
                     children.flatMap { values(role, in: $0 as AnyObject) }
             }
             let labels = values(.staticText, in: host), menus = values(.menuButton, in: host)
-            XCTAssertTrue(labels.contains(L10n.text(style == .single ? "layout.ring_slot.ring" : "layout.ring_slot.outer")))
-            XCTAssertEqual(labels.contains(L10n.text("layout.ring_slot.inner")), style == .concentric)
-            XCTAssertEqual(labels.contains(L10n.text("layout.option.ring_dim")), style == .concentric)
-            XCTAssertTrue(menus.contains("Codex · " + L10n.text("settings.window_five_hour")))
-            XCTAssertEqual(menus.contains("Codex · " + L10n.text("settings.window_weekly")), style == .concentric)
+            XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service1" : "layout.quota_component.outer")))
+            XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service2" : "layout.quota_component.inner")))
+            XCTAssertEqual(labels.contains(L10n.text("layout.quota_component.source")), show != .ringOnly)
+            XCTAssertEqual(labels.contains(L10n.text("layout.quota_component.dim_ring")), show == .ringAndNumber)
+            XCTAssertTrue(menus.contains("Codex"))
+            XCTAssertTrue(menus.contains(L10n.text("settings.window_weekly")))
             window.close()
         }
         await model.shutdown()

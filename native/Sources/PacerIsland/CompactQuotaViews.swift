@@ -427,7 +427,7 @@ final class QuotaRingsView: NSView {
     /// stays and so does its ring.
     private func refreshLink() {
         groups.forEach { $0.removeAnimation(forKey: "link") }
-        guard let drawing, let link = drawing.link, drawing.arrangement != .split, groups.count > 1, !link.order.isEmpty else {
+        guard let drawing, let link = drawing.link, !groups.isEmpty, link.order.count > 1 else {
             groups.forEach { $0.opacity = 1 }; return
         }
         func emphasis(_ ring: Int, _ slot: Int) -> Double {

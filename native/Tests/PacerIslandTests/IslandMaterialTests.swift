@@ -272,7 +272,7 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertEqual(QuotaRingsGlyph(rings: [rings[0]], layout: .split).arrangement, .single)
     }
 
-    func testRingsDimInStepWithTheValueOnlyWhenAsked() throws {
+    func testSplitAndConcentricRingsDimInStepWithTheValue() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
         let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
         window.contentView?.addSubview(view)
@@ -290,8 +290,8 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertEqual(view.linkOpacities, [1, 0.42], "The ring the value is not naming dims")
         draw(nil, readings: [five, week])
         XCTAssertEqual(view.linkOpacities, [1, 1], "Without linked dimming both rings stay at full strength")
-        draw(.init(order: [five, week], animates: true), .split, readings: [five, week])
-        XCTAssertEqual(view.linkOpacities, [1, 1], "Split arcs never dim in turn")
+        draw(.init(order: [five, week], animates: false), .split, readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [1, 0.42], "Split arcs dim in turn")
         draw(.init(order: [week, five], animates: false), readings: [five, week])
         XCTAssertEqual(view.linkOpacities, [0.42, 1], "Matching uses the window ID even when the entry order is reversed")
         draw(.init(order: [nil, week, five], animates: false), readings: [five, week])

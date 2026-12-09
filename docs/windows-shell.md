@@ -220,7 +220,7 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Display and fullscreen | `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
-| Collapsed bar | `compactIslandLayout`, `compactComponentOptions`, `compactBarSize`, `compactSingleTask`, `compactMetric` | Core's defaults, `standard`, `stage`, `remaining` |
+| Collapsed bar (current WPF editor) | `compactIslandLayout`, `compactComponentOptions`, `compactBarSize`, `compactSingleTask`, `compactMetric` | Core's defaults, `standard`, `stage`, `remaining` |
 | Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
 | Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
 | Quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
@@ -234,6 +234,8 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Modules | `providerModule.codex`, `providerModule.claude`, `providerModule.deepseek` | `automatic` |
 | Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
 | Welcome and What's New | `welcomeGuideVersion`, `whatsNewVersion` | `0`, unset |
+
+The engine supports the quota-component configuration ahead of the WPF editor port. When the shell adopts it, store `compactBarConfiguration` as base64-encoded UTF-8 JSON alongside the legacy keys in schema 2. Keep the legacy layout, options, ring, and window preferences available for downgrade. The new configuration carries component order, warnings, instance settings, and shared choices. The wallet context still uses the saved `deepseekRingPeriod` to select its budget window.
 
 Encoding rules:
 

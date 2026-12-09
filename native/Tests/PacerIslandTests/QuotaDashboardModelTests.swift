@@ -274,7 +274,7 @@ final class QuotaDashboardModelTests: XCTestCase {
 }
 
 extension QuotaDashboardModelTests {
-    func testAntigravityGroupDrivesMacGaugesAndLeavesBothPoolsInHistory() throws {
+    func testAntigravityGroupDrivesTheDashboardAndKeepsTheMainBucketInTheBar() throws {
         let domain = testDefaultsName("antigravity-gauges")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { removeTestDefaults(domain) }
@@ -291,12 +291,14 @@ extension QuotaDashboardModelTests {
         XCTAssertEqual(model.dashboardQuota(provider: .antigravity, period: .weekly).remainingPercent, 90)
         XCTAssertNil(model.providerWindow(.antigravity, period: .fiveHour))
         XCTAssertEqual(model.fiveHourAlert(.antigravity), .low(10))
-        XCTAssertEqual(model.compactPresentation().rings.first?.remaining, 90)
+        let item = try XCTUnwrap(model.compactLayout.quotaItems.first)
+        XCTAssertEqual(model.compactPresentation().item(item.rawValue)?.quota?.rings.first?.remaining, 90)
         model.setQuotaPreference("3p", key: AntigravityQuotaGroup.defaultsKey)
         model.setQuotaPreference("5h", key: QuotaWindowSelection.defaultsKey(for: .antigravity))
-        let bar = model.compactPresentation()
-        XCTAssertEqual(bar.rings.first?.remaining, 10)
-        XCTAssertEqual(bar.component(.quota).entries.first?.stripText, "10")
+        let bar = try XCTUnwrap(model.compactPresentation().item(item.rawValue))
+        XCTAssertEqual(bar.quota?.ringStyle, .single)
+        XCTAssertEqual(bar.quota?.rings.first?.remaining, 90)
+        XCTAssertEqual(bar.entries.first?.stripText, "90")
         XCTAssertEqual(model.dashboardQuota(provider: .antigravity, period: .weekly).remainingPercent, 60)
         let history = model.quotaHistoryPresentation(.antigravity)
         XCTAssertEqual(history.buckets.map(\.id), ["gemini", "3p"])

@@ -64,6 +64,8 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         /// What is left of the plan cycle, or of all credits without one, in percent.
         public let percent: Double?
         public let monthlyPercent: Double?
+        /// A host can send a placeholder before the first credit reading.
+        public let hasReading: Bool?
         public let dimmed: Bool
         /// At or below the low line the credit alerts use, whichever figure the
         /// bar shows: the month's share alone turned a bar of plentiful extra
@@ -72,6 +74,7 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         public init(provider: AgentProvider, credits: HarnessAccountCredits?, stale: Bool, now: Date, figure: HarnessCreditsFigure = .available,
                     settings: HarnessCreditsSettings = .default) {
             self.provider = provider
+            hasReading = credits != nil
             let reading = credits?.reading(at: now)
             text = reading.map { $0.compactFigure(figure) } ?? "—"
             let strip = reading.map { $0.stripFigure(figure) }

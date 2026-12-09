@@ -30,6 +30,12 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 - `codexHooks.updateAvailable` is true only while a seven-hook installation is running and the installed Codex supports both compaction events. Codex trusts the whole hook file, so ordinary setup and `retryCodexHooks` preserve those seven hooks. Send `updateCodexHooks` with no parameters to install all nine. The engine rejects the command when the update is unavailable. After the update, `codexHooks.pending` counts every installed hook awaiting approval. See [Codex hooks](development.md#codex-hooks) for capability detection and first setup.
 - While configuration suspends task projection, the engine holds at most four DeepSeek browser requests. Cancellation, a new binding, sleep and shutdown clear them.
 
+### Quota components
+
+The quota-component client opts in to `projectCompactBar` with `useQuotaComponents`. For migration, pass the released layout and options. Core uses the supplied enabled services and available readings to resolve the old rings. Save the returned `configurationJSON` under `compactBarConfiguration` and send it back as `configuration` for later projections. Use the instance IDs from the projected lanes and each component's own `quota` drawing. The current WPF client uses the legacy projection.
+
+The wallet context's `budgetWindow` carries the budget chosen by `deepseekRingPeriod`, with the other budget as fallback. The optional `credits[].hasReading` distinguishes a startup placeholder from a credit response whose percentage is unavailable. A placeholder remains eligible when Core migrates automatic rings.
+
 ## Shared Core and platform boundaries
 
 - `PacerCore` owns provider parsing, state, projections and lifecycle policy: source versions, work slots, the two-second host-scan cadence, sleep and wake order, and the 650 ms cleanup budget. Hosts run platform IO and connect native timers and power events.

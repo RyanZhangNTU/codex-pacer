@@ -67,6 +67,7 @@ public enum CompactBarPresentation {
             // A ring saved by a version with another module draws nothing here
             // instead of invalidating the whole bar; a malformed value still does.
             rings = try values.decode([String].self, forKey: .rings).map { value in
+                if value == "automatic" { return .automatic }
                 if let choice = RingChoice(rawValue: value) { return choice }
                 guard value.range(of: #"^[a-z][a-z0-9-]{0,47}\z"#, options: .regularExpression) != nil else {
                     throw DecodingError.dataCorruptedError(forKey: .rings, in: values, debugDescription: "Malformed ring")
@@ -100,13 +101,17 @@ public enum CompactBarPresentation {
         public var componentOptions: String?
         /// A `CompactBarSize` raw value; an unknown one draws the standard size.
         public var size: String?
+        /// The host opts in on its first projection, then saves the returned JSON.
+        public var useQuotaComponents: Bool?
+        public var configuration: String?
         public init(layout: String? = nil, warnings: [String]? = nil,
                     language: String = L10n.language.rawValue, providers: [AgentProvider], options: Options = .init(),
                     action: Action? = nil, context: CompactBarContext? = nil, attached: Bool = false, strip: Bool = false,
-                    componentOptions: String? = nil, size: String? = nil) {
+                    componentOptions: String? = nil, size: String? = nil, useQuotaComponents: Bool? = nil, configuration: String? = nil) {
             self.layout = layout; self.warnings = warnings; self.language = language; self.providers = providers; self.options = options
             self.action = action; self.context = context; self.attached = attached; self.strip = strip
             self.componentOptions = componentOptions; self.size = size
+            self.useQuotaComponents = useQuotaComponents; self.configuration = configuration
         }
     }
     public struct Entry: Codable, Equatable, Sendable {
@@ -156,15 +161,16 @@ public enum CompactBarPresentation {
         public let tone: String?
         /// The widest the text draws, in points, before its end fades.
         public let maxWidth: Double?
+        public let quota: QuotaDrawing?
 
         public init(id: String, label: String, shortLabel: String, detail: String, symbol: String, hideLabel: String,
                     available: Bool, shown: Bool, visible: Bool, stripEligible: Bool,
                     text: String?, stripText: String?, unit: String?, stripUnit: String?, help: String, accessibility: String,
-                    entries: [Entry], tone: String? = nil, maxWidth: Double? = nil) {
+                    entries: [Entry], tone: String? = nil, maxWidth: Double? = nil, quota: QuotaDrawing? = nil) {
             self.id = id; self.label = label; self.shortLabel = shortLabel; self.detail = detail; self.symbol = symbol; self.hideLabel = hideLabel
             self.available = available; self.shown = shown; self.visible = visible; self.stripEligible = stripEligible
             self.text = text; self.stripText = stripText; self.unit = unit; self.stripUnit = stripUnit; self.help = help; self.accessibility = accessibility
-            self.entries = entries; self.tone = tone; self.maxWidth = maxWidth
+            self.entries = entries; self.tone = tone; self.maxWidth = maxWidth; self.quota = quota
         }
 
         public static func hidden(_ component: CompactIslandLayout.Component) -> Self {
@@ -205,6 +211,10 @@ public enum CompactBarPresentation {
         public let singleTaskPercent: Bool?
         /// Strip order and visibility, using the same component values and their strip text.
         public let stripLanes: Lanes?
+        public var configurationJSON: String? = nil
+        public var addedQuota: String? = nil
+        public var quotaServices: [QuotaService]? = nil
+
 
         /// Invalid native input hides the bar's components until a valid projection arrives.
         public static let empty: Self = {
@@ -218,56 +228,94 @@ public enum CompactBarPresentation {
                 componentOptions: CompactComponentOptions(), metrics: .standard, singleTaskPercent: false, stripLanes: nil)
         }()
 
+        public func item(_ id: String) -> Component? { components.first { $0.id == id } }
+
         public func component(_ component: CompactIslandLayout.Component) -> Component {
             components.first { $0.id == component.rawValue } ?? .hidden(component)
         }
     }
 
     public static func project(_ request: Request, layout suppliedLayout: CompactIslandLayout? = nil,
-                               components suppliedComponents: CompactComponentOptions? = nil) -> Output? {
+                               components suppliedComponents: CompactComponentOptions? = nil, configuration suppliedConfiguration: CompactBarConfiguration? = nil) -> Output? {
+        let usesSavedConfiguration = suppliedConfiguration != nil || request.configuration != nil
         guard let language = AppLanguage(rawValue: request.language), request.providers.count <= HarnessRegistry.descriptors.count,
-              Set(request.providers).count == request.providers.count, request.options.valid,
-              request.warnings.map({ $0.count <= CompactIslandLayout.Warning.allCases.count && $0.allSatisfy { CompactIslandLayout.Warning(rawValue: $0) != nil } }) ?? true,
-              request.layout.map({ $0.utf8.count <= 8192 }) ?? true,
-              request.componentOptions.map({ $0.utf8.count <= CompactComponentOptions.byteLimit }) ?? true,
+              Set(request.providers).count == request.providers.count,
               request.size.map({ $0.utf8.count <= 64 }) ?? true else { return nil }
-        let choices = suppliedComponents ?? CompactComponentOptions.decode(request.componentOptions)
+        if !usesSavedConfiguration {
+            guard request.options.valid,
+                  request.warnings.map({ $0.count <= CompactIslandLayout.Warning.allCases.count && $0.allSatisfy { CompactIslandLayout.Warning(rawValue: $0) != nil } }) ?? true,
+                  request.layout.map({ $0.utf8.count <= 8192 }) ?? true,
+                  request.componentOptions.map({ $0.utf8.count <= CompactComponentOptions.byteLimit }) ?? true else { return nil }
+        }
+        let legacyChoices = request.configuration == nil && suppliedConfiguration == nil
+            ? suppliedComponents ?? CompactComponentOptions.decode(request.componentOptions) : .init()
         let metrics = (request.size.flatMap(CompactBarSize.init(rawValue:)) ?? .standard).metrics
         let modules = HarnessRegistry.descriptors.filter { $0.balance != nil && request.providers.contains($0.id) }
-        let ordered = modules.map(\.id)
-        let providers = Set(ordered)
-        var layout = suppliedLayout ?? (request.layout.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(CompactIslandLayout.self, from: $0) }?.normalized ?? .standard)
-        if let warnings = request.warnings { layout.warnings = Set(warnings.compactMap(CompactIslandLayout.Warning.init(rawValue:))) }
-        if let action = request.action {
-            if action.kind == "restore" { layout = .standard }
-            else if ["warning", "warningOff"].contains(action.kind), let raw = action.component, let warning = CompactIslandLayout.Warning(rawValue: raw) {
-                if action.kind == "warningOff" { layout.warnings.remove(warning) }
-                else if !layout.components.contains(.warnings) {
-                    layout.warnings = [warning]; layout.move(.warnings, to: .trailing, before: layout.trailing.first)
-                } else { layout.warnings.insert(warning) }
-            } else {
-                guard let raw = action.component, let component = CompactIslandLayout.Component(rawValue: raw) else { return nil }
-                switch action.kind {
-                case "hide": layout.hide(component)
-                case "show": layout.move(component, to: component.preferredLane)
-                case "move":
-                    guard let value = action.lane, let lane = CompactIslandLayout.Lane(rawValue: value),
-                          action.before == nil || action.before.flatMap(CompactIslandLayout.Component.init(rawValue:)) != nil else { return nil }
-                    layout.move(component, to: lane, before: action.before.flatMap(CompactIslandLayout.Component.init(rawValue:)))
-                case "shift":
-                    guard let offset = action.offset, (-10...10).contains(offset) else { return nil }
-                    layout.shift(component, by: offset, providers: providers)
-                default: return nil
-                }
-            }
-        }
-        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
-        guard let bytes = try? encoder.encode(layout), let canonical = String(data: bytes, encoding: .utf8) else { return nil }
+        let providers = Set(modules.map(\.id))
+        var layout = usesSavedConfiguration ? .standard : suppliedLayout ?? (request.layout.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONDecoder().decode(CompactIslandLayout.self, from: $0) }?.normalized ?? .standard)
         let context = request.context
         guard context.map({ $0.version == 1 && $0.sources.count <= HarnessRegistry.descriptors.count &&
             ($0.credits?.count ?? 0) <= HarnessRegistry.descriptors.count && $0.now.timeIntervalSince1970.isFinite && $0.warnings.count <= 16
             && ($0.firstOutputs?.count ?? 0) <= CompactFirstOutputHistory.limit }) ?? true
         else { return nil }
+        var configuration = suppliedConfiguration
+        var addedQuota: String?
+        if configuration != nil || request.useQuotaComponents == true || request.configuration != nil {
+            if configuration == nil {
+                if let json = request.configuration {
+                    guard let saved = CompactBarConfiguration.decode(json) else { return nil }
+                    configuration = saved
+                } else if request.layout != nil || request.componentOptions != nil || request.warnings != nil || request.options != Options() {
+                    if let warnings = request.warnings { layout.warnings = Set(warnings.compactMap(CompactIslandLayout.Warning.init(rawValue:))) }
+                    configuration = .migrate(layout: layout, options: request.options, choices: legacyChoices, enabled: providers, context: context)
+                } else { configuration = .standard(enabled: providers) }
+            }
+            if var config = configuration {
+                for source in context?.sources ?? [] {
+                    if let snapshot = source.snapshot, !source.failed {
+                        config.resolveLegacyPeriods(provider: source.provider, snapshot: snapshot)
+                    }
+                }
+                if let action = request.action {
+                    guard apply(action, to: &config, enabled: providers, addedQuota: &addedQuota) else { return nil }
+                }
+                configuration = config
+            }
+        } else {
+            if let warnings = request.warnings { layout.warnings = Set(warnings.compactMap(CompactIslandLayout.Warning.init(rawValue:))) }
+            if let action = request.action {
+                if action.kind == "restore" { layout = .standard }
+                else if ["warning", "warningOff"].contains(action.kind), let raw = action.component, let warning = CompactIslandLayout.Warning(rawValue: raw) {
+                    if action.kind == "warningOff" { layout.warnings.remove(warning) }
+                    else if !layout.components.contains(.warnings) {
+                        layout.warnings = [warning]; layout.move(.warnings, to: .trailing, before: layout.trailing.first)
+                    } else { layout.warnings.insert(warning) }
+                } else {
+                    guard let raw = action.component, let component = CompactIslandLayout.Component(rawValue: raw) else { return nil }
+                    switch action.kind {
+                    case "hide": layout.hide(component)
+                    case "show": layout.move(component, to: component.preferredLane)
+                    case "move":
+                        guard let value = action.lane, let lane = CompactIslandLayout.Lane(rawValue: value),
+                              action.before == nil || action.before.flatMap(CompactIslandLayout.Component.init(rawValue:)) != nil else { return nil }
+                        layout.move(component, to: lane, before: action.before.flatMap(CompactIslandLayout.Component.init(rawValue:)))
+                    case "shift":
+                        guard let offset = action.offset, (-10...10).contains(offset) else { return nil }
+                        layout.shift(component, by: offset, providers: providers)
+                    default: return nil
+                    }
+                }
+            }
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        guard let bytes = try? encoder.encode(layout), let canonical = String(data: bytes, encoding: .utf8) else { return nil }
+        if let configuration {
+            layout = .init(leading: configuration.leading.compactMap(\.standardComponent),
+                trailing: configuration.trailing.compactMap(\.standardComponent), warnings: configuration.warnings)
+        }
+        let choices = configuration?.options ?? legacyChoices
+        let singleTask = configuration?.singleTask ?? request.options.singleTask
+        let ordered = configuration == nil ? modules.map(\.id) : []
         let date = context?.now ?? Date(timeIntervalSince1970: 0)
         func source(_ provider: AgentProvider) -> CompactBarContext.Source? { context?.sources.first { $0.provider == provider } }
         func selection(_ provider: AgentProvider) -> QuotaWindowSelection {
@@ -285,16 +333,12 @@ public enum CompactBarPresentation {
         }
         let automatic = request.options.rings.allSatisfy { $0 == .automatic }
         let ringChoices: [RingChoice]
-        if automatic {
-            // Quota windows first, then account credits that have a reading.
-            let candidates = ordered.filter(windowed) + ordered.filter { credits($0)?.percent != nil }
-            var values = Array(candidates.prefix(2)).map(RingChoice.init(provider:))
-            // Settings names an enabled wallet even before it has a budget;
-            // the drawing below independently excludes undrawable rings.
-            if values.count == 1, providers.contains(.deepseek) { values.append(.init(provider: .deepseek)) }
+        if configuration != nil { ringChoices = [.none, .none] }
+        else if automatic {
+            let values = CompactBarConfiguration.legacyAutomatic(ordered: ordered, context: context).map(RingChoice.init(provider:))
             ringChoices = values + Array(repeating: .none, count: 2 - values.count)
         } else { ringChoices = request.options.rings.map { $0 == .automatic ? .none : $0 } }
-        let catalog = CompactRingCatalog(modules: modules, context: context, language: language)
+        let catalog = CompactRingCatalog(modules: configuration == nil ? modules : [], context: context, language: language)
         typealias Slot = (ring: Ring, window: QuotaWindow?)
         func ring(_ provider: AgentProvider, remaining: Double?, dimmed: Bool, time: Double?,
                   reading: CompactRingReading.ID?, tag: String? = nil) -> Ring {
@@ -353,7 +397,7 @@ public enum CompactBarPresentation {
         let resolved = slots.compactMap { $0 }
         let rings = resolved.map(\.ring)
         if rings.count < 2 { style = .single }
-        let clock = rings.isEmpty && providers.contains(.deepseek) && !layout.components.contains(.priceClock)
+        let clock = configuration == nil && rings.isEmpty && providers.contains(.deepseek) && !layout.components.contains(.priceClock)
         let legacySplit = choices.ringLayout == .split && choices.firstReading == nil && choices.secondReading == nil
         let usesBudget = layout.components.contains(.quotaGauge) && wallet?.hasBudget == true &&
             (legacySplit ? legacyBudget : rings.contains { $0.provider == .deepseek })
@@ -455,7 +499,8 @@ public enum CompactBarPresentation {
         let showsStatus = layout.components.contains(.status)
         let stripRateVisible = context.map { rateIsVisible(context: $0, attached: request.attached, strip: true,
             showsStatus: showsStatus, language: language) } ?? false
-        let componentValues = CompactIslandLayout.Component.allCases.map { component -> Component in
+        let kinds = CompactIslandLayout.Component.allCases.filter { configuration == nil || !CompactBarConfiguration.Item.legacyQuota.contains($0) }
+        let componentValues = kinds.map { component -> Component in
             var text: String?, stripText: String?, unit: String?, stripUnit: String?
             var help = "", accessibility = "", visible = component.isAvailable(for: providers), values: [Entry] = []
             var tone: String?, maxWidth: Double?
@@ -520,6 +565,41 @@ public enum CompactBarPresentation {
                 unit: unit, stripUnit: stripUnit, help: help, accessibility: accessibility, entries: values,
                 tone: tone, maxWidth: maxWidth)
         }
+        if let configuration {
+            let quotaValues = configuration.quotaItems.compactMap { item in
+                configuration.quota(item).map { quotaComponent(item, quota: $0, shared: configuration.shared,
+                    enabled: providers, context: context, language: language) }
+            }
+            let values = componentValues + quotaValues
+            let byID = Dictionary(uniqueKeysWithValues: values.map { ($0.id, $0) })
+            func lanes(strip: Bool) -> Lanes {
+                func visible(_ lane: CompactIslandLayout.Lane) -> [String] {
+                    configuration[lane].map(\.rawValue).filter { id in
+                        guard let component = byID[id] else { return false }
+                        if !strip { return component.visible }
+                        return component.stripEligible && (id == "tps" ? stripRateVisible : component.visible)
+                    }
+                }
+                return .init(leading: visible(.leading), trailing: visible(.trailing))
+            }
+            let visible = lanes(strip: request.strip), strip = lanes(strip: true)
+            var value = Output(version: 1, layoutJSON: canonical,
+                warnings: CompactIslandLayout.Warning.allCases.filter(configuration.warnings.contains).map(\.rawValue),
+                editorLeading: configuration.editorItems(in: .leading, enabled: providers).map(\.rawValue),
+                editorTrailing: configuration.editorItems(in: .trailing, enabled: providers).map(\.rawValue),
+                leading: visible.leading, trailing: visible.trailing, components: values,
+                groups: groups(language: language, quotaComponents: true), windows: [],
+                rings: [], ringStyle: nil, ringReadings: nil, canDimQuotaRings: nil, ringChoices: [], gaugeClock: false,
+                singleTaskCount: singleTask == .count, componentOptions: nil, metrics: metrics,
+                singleTaskPercent: singleTask == .percent, stripLanes: strip)
+            value.configurationJSON = configuration.json; value.addedQuota = addedQuota
+            value.quotaServices = HarnessRegistry.descriptors.filter { $0.balance != nil }.map { descriptor in
+                let id = descriptor.id
+                return .init(provider: id, name: id.displayName, enabled: providers.contains(id), windowed: descriptor.hasQuotaWindows,
+                    periods: CompactBarConfiguration.Quota.periods(for: id, snapshot: source(id)?.snapshot))
+            }
+            return value
+        }
         func runtime(_ lane: CompactIslandLayout.Lane, strip: Bool) -> [String] {
             layout[lane].filter { component in
                 guard let value = componentValues.first(where: { $0.id == component.rawValue }) else { return false }
@@ -539,7 +619,7 @@ public enum CompactBarPresentation {
             editorLeading: layout.visibleComponents(in: .leading, providers: providers).map(\.rawValue), editorTrailing: layout.visibleComponents(in: .trailing, providers: providers).map(\.rawValue),
             leading: request.strip ? stripLanes.leading : runtime(.leading, strip: false),
             trailing: request.strip ? stripLanes.trailing : runtime(.trailing, strip: false), components: componentValues,
-            groups: CompactIslandLayout.Group.allCases.map { .init(id: $0.rawValue, label: L10n.text("layout.group." + $0.rawValue, language: language), components: $0.components.map(\.rawValue)) },
+            groups: groups(language: language, quotaComponents: false),
             windows: windows, rings: rings, ringStyle: style, ringReadings: catalog.items.map(\.choice),
             canDimQuotaRings: layout.components.isSuperset(of: [.quota, .quotaGauge]) && choices.quotaMultiple == .alternate &&
                 style != .split && Set(entries.compactMap(\.reading)).count >= 2,
@@ -547,6 +627,49 @@ public enum CompactBarPresentation {
             componentOptions: choices, metrics: metrics,
             singleTaskPercent: request.options.singleTask == .percent, stripLanes: stripLanes)
     }
+    public struct QuotaService: Codable, Equatable, Sendable {
+        public let provider: AgentProvider
+        public let name: String
+        public let enabled: Bool
+        public let windowed: Bool
+        public let periods: [QuotaDashboardPresentation.Period]
+    }
+
+    private static func groups(language: AppLanguage, quotaComponents: Bool) -> [Group] {
+        CompactIslandLayout.Group.allCases.map { group in
+            .init(id: group.rawValue, label: L10n.text("layout.group." + group.rawValue, language: language),
+                components: quotaComponents && group == .quota ? ["quotaComponent", "priceClock"] : group.components.map(\.rawValue))
+        }
+    }
+
+    private static func apply(_ action: Action, to config: inout CompactBarConfiguration,
+                              enabled: Set<AgentProvider>, addedQuota: inout String?) -> Bool {
+        switch action.kind {
+        case "restore": config = .standard(enabled: enabled)
+        case "addQuota": addedQuota = config.addQuota(enabled: enabled)?.rawValue
+        case "warning", "warningOff":
+            guard let raw = action.component, let warning = CompactIslandLayout.Warning(rawValue: raw) else { return false }
+            config.setWarning(warning, on: action.kind == "warning")
+        default:
+            guard let raw = action.component, let item = CompactBarConfiguration.Item(rawValue: raw) else { return false }
+            switch action.kind {
+            case "hide": config.hide(item)
+            case "show":
+                guard item.standardComponent != nil else { return false }
+                config.move(item, to: item.preferredLane)
+            case "move":
+                guard let lane = action.lane.flatMap(CompactIslandLayout.Lane.init(rawValue:)),
+                      action.before == nil || action.before.flatMap(CompactBarConfiguration.Item.init(rawValue:)) != nil else { return false }
+                config.move(item, to: lane, before: action.before.flatMap(CompactBarConfiguration.Item.init(rawValue:)))
+            case "shift":
+                guard let offset = action.offset, (-10...10).contains(offset) else { return false }
+                config.shift(item, by: offset, enabled: enabled)
+            default: return false
+            }
+        }
+        return true
+    }
+
     public static func quotaValue(provider: AgentProvider, snapshot: QuotaSnapshot?, failed: Bool,
                                   metric: Metric, selection: String?, now: Date) -> Double? {
         let window = QuotaDashboardPresentation.selectedWindow(provider: provider, snapshot: snapshot, selection: selection)
