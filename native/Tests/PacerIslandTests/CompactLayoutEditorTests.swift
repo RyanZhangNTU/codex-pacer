@@ -103,7 +103,8 @@ final class CompactLayoutEditorTests: XCTestCase {
         let original = draft
         let binding = Binding(get: { draft }, set: { draft = $0 })
         func render(_ providers: [AgentProvider], name: String) async throws -> Data {
-            let view = CompactLayoutEditor(model: model, layout: binding, providers: Set(providers))
+            let view = CompactLayoutEditor(model: model, layout: binding, providers: Set(providers),
+                snapshot: model.compactBarSnapshot(preview: draft))
                 .padding(16).frame(width: 524).background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: view)
             let size = host.fittingSize

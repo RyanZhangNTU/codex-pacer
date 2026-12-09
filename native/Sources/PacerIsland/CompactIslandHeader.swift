@@ -268,12 +268,9 @@ struct CompactIslandComponent: View {
     private func quotaContent(_ item: CompactBarPresentation.Component) -> some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: metrics.gap))
         return layout {
-            if let drawing = item.quota, let style = drawing.ringStyle {
-                QuotaRingsGlyph(rings: drawing.rings.map { ring in
-                    .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil,
-                        time: ring.time, low: ring.low == true, exhausted: ring.exhausted == true, reading: ring.reading)
-                }, layout: style, vertical: vertical, size: metrics.gauge,
-                    link: drawing.dimOrder.map { .init(order: $0.map(Optional.some), animates: !layoutProbe) })
+            if let drawing = item.quota,
+               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: metrics.gauge, animates: !layoutProbe) {
+                glyph
             }
             if !item.entries.isEmpty { quotaNumber(item) }
         }

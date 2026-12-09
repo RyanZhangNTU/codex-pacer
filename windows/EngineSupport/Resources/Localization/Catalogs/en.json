@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "49d8c458f1b99ab7c224fc1c25370be952fd70b45a46e25095e002cb86485acf",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "9a5c5b1b252f1960cf24adb181d607e8ab2149334324b11c950f590cead53211",
     "windows/EngineSupport/Resources/Localization/en.json": "9c5c3afa9978273c9160fabc0506c301ea0cb77b9090d382d0ec78e963927bff"
   },
   "strings": {
@@ -1025,6 +1025,11 @@
     "layout.quota_component.dim_ring": "While alternating, the other ring dims.",
     "layout.quota_component.disabled": "%1$@ is off, so this component is hidden from the collapsed bar. Choose another service or turn %2$@ back on in service settings.",
     "layout.quota_component.disabled_name": "%@ (off)",
+    "layout.quota_component.hint.budget": "The ring shows the budget, the number the balance.",
+    "layout.quota_component.hint.credits": "The ring and number show credits.",
+    "layout.quota_component.hint.only": "Only %@.",
+    "layout.quota_component.hint.periods": "Has 5 hours and 7 days.",
+    "layout.quota_component.hint.split": "The ring splits into 5 hours and 7 days.",
     "layout.quota_component.inner": "Inner ring",
     "layout.quota_component.number": "Number",
     "layout.quota_component.numbered": "Quota %ld",

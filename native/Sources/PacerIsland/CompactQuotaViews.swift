@@ -305,6 +305,17 @@ struct QuotaRingsGlyph: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: QuotaRingsView, context: Context) -> CGSize? { frameSize }
 }
 
+extension QuotaRingsGlyph {
+    init?(drawing: CompactBarPresentation.QuotaDrawing, vertical: Bool = false, size: CGFloat, animates: Bool) {
+        guard !drawing.rings.isEmpty, let style = drawing.ringStyle else { return nil }
+        self.init(rings: drawing.rings.map { ring in
+            .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil,
+                time: ring.time, low: ring.low == true, exhausted: ring.exhausted == true, reading: ring.reading)
+        }, layout: style, vertical: vertical, size: size,
+            link: drawing.dimOrder.map { .init(order: $0.map(Optional.some), animates: animates) })
+    }
+}
+
 final class QuotaRingsView: NSView {
     struct Ring: Equatable {
         let tint: NSColor, remaining: Double?, stale: Bool, time: Double?, low: Bool, exhausted: Bool, reading: CompactRingReading.ID?

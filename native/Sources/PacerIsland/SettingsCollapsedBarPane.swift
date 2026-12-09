@@ -27,12 +27,16 @@ struct SettingsCollapsedBarPane: View {
     }
 
     var body: some View {
-        CompactLayoutEditor(model: model, layout: $layout, providers: enabled,
+        let snapshot = model.compactBarSnapshot(preview: layout)
+        CompactLayoutEditor(model: model, layout: $layout, providers: enabled, snapshot: snapshot,
                             selection: Binding(get: { selected }, set: { selection = $0 }))
         HStack(alignment: .top, spacing: 14) {
             library.frame(maxWidth: .infinity)
             if let selected {
+                let quota = layout.quota(selected)
                 ComponentInspector(component: selected, title: title(selected), placed: layout.components.contains(selected),
+                    drawing: snapshot.output.item(selected.rawValue)?.quota,
+                    summary: quota.map { QuotaInspectorText.summary(for: $0, periods: standardPeriods) },
                     options: { settings(selected) }, toggle: { toggle(selected) })
                     .frame(width: 264)
                     .id(Self.inspectorAnchor)
@@ -178,7 +182,7 @@ struct SettingsCollapsedBarPane: View {
                 }
                 if dual || standardPeriods(quota.first.provider).count == 2 {
                     let names = quota.second.map { [quota.first.provider.displayName, $0.provider.displayName] }
-                        ?? [periodLabel(.fiveHour), periodLabel(.weekly)]
+                        ?? [QuotaInspectorText.periodLabel(.fiveHour), QuotaInspectorText.periodLabel(.weekly)]
                     OptionSegments(title: L10n.text("layout.quota_component.source"),
                         hint: quota.show == .numberOnly ? nil : L10n.text(dual ? "layout.quota_component.dim_ring" : "layout.quota_component.dim_arc"),
                         selection: Binding(get: { value.wrappedValue.numberFrom },
@@ -200,16 +204,13 @@ struct SettingsCollapsedBarPane: View {
         Quota.periods(for: provider, snapshot: model.fullQuota(provider))
     }
 
-    private func periodLabel(_ period: QuotaDashboardPresentation.Period) -> String {
-        L10n.text(period == .fiveHour ? "settings.window_five_hour" : "settings.window_weekly")
-    }
-
     private func serviceRow(_ quota: Binding<Quota>, index: Int, service: Quota.Service, dual: Bool) -> some View {
-        let labels = quota.wrappedValue.show == .numberOnly ? ["service1", "service2"] : ["outer", "inner"]
+        let configuration = quota.wrappedValue
+        let labels = configuration.show == .numberOnly ? ["service1", "service2"] : ["outer", "inner"]
         let title = L10n.text("layout.quota_component." + (dual ? labels[index] : "service"))
         let services = supported.contains(service.provider) ? supported : supported + [service.provider]
         let periods = standardPeriods(service.provider)
-        return CardRow(title: title) {
+        return CardRow(title: title, detail: QuotaInspectorText.hint(for: configuration, periods: periods)) {
             OutlineMenu(title: title, selection: Binding(
                 get: { (index == 0 ? quota.wrappedValue.first : quota.wrappedValue.second ?? service).provider },
                 set: { quota.wrappedValue.selectService($0, row: index) }),
@@ -221,9 +222,10 @@ struct SettingsCollapsedBarPane: View {
                 OutlineMenu(title: title + " · " + L10n.text("layout.quota_component.period"), selection: Binding(
                     get: { index == 0 ? quota.wrappedValue.first.period : quota.wrappedValue.second?.period ?? service.period },
                     set: { quota.wrappedValue.selectPeriod($0, row: index) }),
-                    options: periods.map { ($0, periodLabel($0)) })
-            } else if dual, let period = periods.first {
-                Text(periodLabel(period)).font(.system(size: 12.5)).foregroundStyle(.secondary)
+                    options: periods.map { ($0, QuotaInspectorText.periodLabel($0)) })
+            } else if dual, let content = QuotaInspectorText.serviceContent(for: service, periods: periods,
+                show: configuration.show, dual: dual) {
+                Text(content).font(.system(size: 12.5)).foregroundStyle(.secondary)
             }
         }
     }
@@ -241,8 +243,62 @@ struct SettingsCollapsedBarPane: View {
         }
         .buttonStyle(.plain)
     }
+}
 
+enum QuotaInspectorText {
+    typealias Quota = CompactBarConfiguration.Quota
+    typealias Period = QuotaDashboardPresentation.Period
 
+    static func summary(for quota: Quota, periods: (AgentProvider) -> [Period], language: AppLanguage = L10n.language) -> String {
+        let dual = quota.second != nil
+        return quota.services.map { service in
+            let name = service.provider.displayName
+            guard let content = serviceContent(for: service, periods: periods(service.provider), show: quota.show,
+                dual: dual, language: language) else { return name }
+            return name + (dual ? " " : " · ") + content
+        }.joined(separator: " · ")
+    }
+
+    static func hint(for quota: Quota, periods: [Period], language: AppLanguage = L10n.language) -> String? {
+        guard quota.second == nil else { return nil }
+        switch HarnessRegistry.descriptor(for: quota.first.provider)?.balance {
+        case .wallet:
+            return L10n.text("layout.quota_component.hint.budget", language: language)
+        case .accountCredits:
+            return L10n.text("layout.quota_component.hint.credits", language: language)
+        case .quotaWindows:
+            guard let period = periods.first else { return nil }
+            if periods.count == 1 {
+                return L10n.text("layout.quota_component.hint.only", periodLabel(period, language: language), language: language)
+            }
+            return L10n.text(quota.show == .numberOnly ? "layout.quota_component.hint.periods" : "layout.quota_component.hint.split",
+                language: language)
+        case nil:
+            return nil
+        }
+    }
+
+    static func serviceContent(for service: Quota.Service, periods: [Period], show: Quota.Show,
+                               dual: Bool, language: AppLanguage = L10n.language) -> String? {
+        switch HarnessRegistry.descriptor(for: service.provider)?.balance {
+        case .wallet:
+            return L10n.text(show == .numberOnly ? "deepseek.mode.balance" : "deepseek.mode.budget", language: language)
+        case .accountCredits:
+            return L10n.text("harness.credits", language: language)
+        case .quotaWindows:
+            guard let first = periods.first else { return nil }
+            if dual {
+                return periodLabel(periods.contains(service.period) ? service.period : first, language: language)
+            }
+            return periods.map { periodLabel($0, language: language) }.joined(separator: " + ")
+        case nil:
+            return nil
+        }
+    }
+
+    static func periodLabel(_ period: Period, language: AppLanguage = L10n.language) -> String {
+        L10n.text(period == .fiveHour ? "settings.window_five_hour" : "settings.window_weekly", language: language)
+    }
 }
 
 /// A choice stacked over its segments, so three of them fit the inspector's
@@ -275,6 +331,8 @@ private struct ComponentInspector<Options: View>: View {
     let component: CompactBarConfiguration.Item
     let title: String
     let placed: Bool
+    let drawing: CompactBarPresentation.QuotaDrawing?
+    let summary: String?
     @ViewBuilder let options: () -> Options
     let toggle: () -> Void
     @State private var showsInfo = false
@@ -283,10 +341,16 @@ private struct ComponentInspector<Options: View>: View {
         MainCard(title: L10n.text("main.collapsed.selected")) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
-                    Image(systemName: component.symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(accent)
-                        .frame(width: 26, height: 26)
-                        .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .accessibilityHidden(true)
+                    Group {
+                        if let drawing, let glyph = QuotaRingsGlyph(drawing: drawing, size: 20, animates: false) {
+                            glyph
+                        } else {
+                            Image(systemName: component.symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(accent)
+                        }
+                    }
+                    .frame(width: 26, height: 26)
+                    .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .accessibilityHidden(true)
                     Text(title).font(.system(size: 13.5, weight: .semibold)).lineLimit(1).minimumScaleFactor(0.85)
                     InfoButton(title: title, isOn: $showsInfo)
                     Spacer(minLength: 4)
@@ -295,6 +359,9 @@ private struct ComponentInspector<Options: View>: View {
                     } else {
                         Button(L10n.text("main.collapsed.add"), action: toggle).buttonStyle(.mainProminent)
                     }
+                }
+                if let summary {
+                    Text(summary).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                 }
                 if showsInfo { InfoBox(text: component.detail) }
                 // Options of a component not on the bar are kept for when it is added.

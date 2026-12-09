@@ -1367,6 +1367,11 @@
 "layout.quota_component.one" = "单服务";
 "layout.quota_component.two" = "双服务";
 "layout.quota_component.service" = "服务";
+"layout.quota_component.hint.split" = "圆环分 5 小时和 7 天两段";
+"layout.quota_component.hint.periods" = "有 5 小时和 7 天";
+"layout.quota_component.hint.only" = "只有 %@";
+"layout.quota_component.hint.budget" = "圆环显示预算，数字显示余额";
+"layout.quota_component.hint.credits" = "圆环和数字显示积分";
 "layout.quota_component.service1" = "服务 1";
 "layout.quota_component.service2" = "服务 2";
 "layout.quota_component.outer" = "外环";

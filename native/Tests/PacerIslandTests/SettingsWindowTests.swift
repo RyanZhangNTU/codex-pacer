@@ -24,13 +24,7 @@ final class SettingsWindowTests: XCTestCase {
             window.contentView = host
             try await Task.sleep(for: .milliseconds(100))
             host.layoutSubtreeIfNeeded()
-            func values(_ role: NSAccessibility.Role, in node: AnyObject) -> [String] {
-                let value: String? = node.accessibilityValue?()
-                let children = node.accessibilityChildren?() ?? []
-                return (node.accessibilityRole?() == role ? [value].compactMap { $0 } : []) +
-                    children.flatMap { values(role, in: $0 as AnyObject) }
-            }
-            let labels = values(.staticText, in: host), menus = values(.menuButton, in: host)
+            let labels = accessibilityValues(.staticText, in: host), menus = accessibilityValues(.menuButton, in: host)
             XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service1" : "layout.quota_component.outer")))
             XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service2" : "layout.quota_component.inner")))
             XCTAssertEqual(labels.contains(L10n.text("layout.quota_component.source")), show != .ringOnly)
@@ -40,6 +34,52 @@ final class SettingsWindowTests: XCTestCase {
             window.close()
         }
         await model.shutdown()
+    }
+
+    func testQuotaInspectorShowsTheProjectedRingAndApplicableText() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.quotaInspector")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .enabled).save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-codex-windows"], defaults: defaults)
+        var layout = CompactBarConfiguration.standard(enabled: [.codex, .deepseek])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        let weekly = L10n.text("settings.window_weekly")
+        let fiveHour = L10n.text("settings.window_five_hour")
+        let split = L10n.text("layout.quota_component.hint.split")
+        let balance = L10n.text("deepseek.mode.balance")
+
+        func countRings(in view: NSView) -> Int {
+            (view is QuotaRingsView ? 1 : 0) + view.subviews.reduce(0) { $0 + countRings(in: $1) }
+        }
+
+        for dual in [false, true] {
+            layout.quotas[item.rawValue]?.second = dual ? .init(.deepseek) : nil
+            layout.quotas[item.rawValue]?.show = dual ? .numberOnly : .ringAndNumber
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+                providers: [.codex, .deepseek], openNotifications: {})
+            let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            let labels = accessibilityValues(.staticText, in: host)
+            let summary = dual ? "Codex \(weekly) · DeepSeek \(balance)" : "Codex · \(fiveHour) + \(weekly)"
+            XCTAssertTrue(labels.contains(summary))
+            XCTAssertEqual(labels.contains(split), !dual)
+            XCTAssertEqual(labels.contains(balance), dual)
+            XCTAssertEqual(countRings(in: host), dual ? 0 : 2, "The preview and inspector both draw the selected ring")
+        }
+        await model.shutdown()
+    }
+
+    private func accessibilityValues(_ role: NSAccessibility.Role, in node: AnyObject) -> [String] {
+        let value: String? = node.accessibilityValue?()
+        let children = node.accessibilityChildren?() ?? []
+        return (node.accessibilityRole?() == role ? [value].compactMap { $0 } : []) +
+            children.flatMap { accessibilityValues(role, in: $0 as AnyObject) }
     }
 
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {

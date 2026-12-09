@@ -10,6 +10,7 @@ struct CompactLayoutEditor: View {
     @ObservedObject var model: IslandModel
     @Binding var layout: CompactBarConfiguration
     let providers: Set<AgentProvider>
+    let snapshot: CompactBarSnapshot
     var selection: Binding<CompactBarConfiguration.Item?> = .constant(nil)
     @State private var dragged: CompactBarConfiguration.Item?
     @State private var dragLocation = CGPoint.zero
@@ -60,8 +61,7 @@ struct CompactLayoutEditor: View {
     }
 
     private var bar: some View {
-        let snapshot = model.compactBarSnapshot(preview: layout)
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             laneEditor(.leading, snapshot: snapshot)
             camera
             laneEditor(.trailing, snapshot: snapshot)
