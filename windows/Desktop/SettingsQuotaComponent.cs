@@ -37,13 +37,15 @@ internal sealed partial class SettingsWindow
         string Period(string period) => ui.Text(period == "5h" ? "settings.window_five_hour" : "settings.window_weekly");
         string BalanceLabel(CompactQuotaService service) => ui.Text(service.Provider == "deepseek"
             ? (ring ? "deepseek.mode.budget" : "deepseek.mode.balance") : "harness.credits");
+        // One service: "Codex · 5 hours + 7 days"; two: "Codex 7 days · DeepSeek Budget".
         string Summary(CompactServiceSelection row)
         {
             var service = Service(row);
-            if (!service.Windowed) return service.Name + " · " + BalanceLabel(service);
-            string periods = dual ? (service.Periods.Length > 0 ? Period(service.Periods.Length == 1 ? service.Periods[0] : row.Period) : "")
+            string content = !service.Windowed ? BalanceLabel(service)
+                : dual ? (service.Periods.Length > 0 ? Period(service.Periods.Length == 1 ? service.Periods[0] : row.Period) : "")
                 : string.Join(" + ", service.Periods.Select(Period));
-            return (service.Name + " " + periods).TrimEnd();
+            if (content.Length == 0) return service.Name;
+            return dual ? service.Name + " " + content : service.Name + " · " + content;
         }
         quotaSummary!.Text = string.Join(" · ", selections.Select(Summary));
         void Note(string text) { var note = Detail(text); note.Margin = new Thickness(0, 5, 0, 0); rows.Children.Add(note); }

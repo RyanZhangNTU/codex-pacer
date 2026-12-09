@@ -321,10 +321,13 @@ internal static class CollapsedLayoutChecks
         var title = Find<TextBlock>(window, "compact.inspector.title");
         Check(title.Text == Title(id), "Add selects and numbers the new quota instance");
         var tile = Find<Button>(window, "compact.component.quotaComponent");
-        Invoke(tile); Check(title.Text == Title(ids[0]), "The quota tile wraps to the first instance in lane order");
+        // A button's automation Invoke posts its click, so wait for the selection to follow.
+        Invoke(tile);
+        await Until(() => title.Text == Title(ids[0]));
         var chip = Find<FrameworkElement>(window, "compact.chip." + id);
         ((IInvokeProvider)UIElementAutomationPeer.CreatePeerForElement(chip)!.GetPattern(PatternInterface.Invoke)!).Invoke();
-        Check(title.Text == Title(id) && Visible<RadioButton>("number.pace") == null && Visible<RadioButton>("paceTick.true") != null,
+        await Until(() => title.Text == Title(id));
+        Check(Visible<RadioButton>("number.pace") == null && Visible<RadioButton>("paceTick.true") != null,
             "Selecting the ring-only preview opens its shared settings and hides its number choices");
 
         async Task Service(int index, string provider)
