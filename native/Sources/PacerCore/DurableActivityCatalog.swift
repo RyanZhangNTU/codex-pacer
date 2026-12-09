@@ -6,10 +6,16 @@ public struct DurableActivityCatalog: Equatable, Sendable {
     public static let hostID = "durable"
     public let scope: String
     public let threadIDs: Set<String>
+    package let activeThreadIDs: Set<String>
 
     public init(scope: String, threadIDs: [String]) {
+        self.init(scope: scope, threadIDs: threadIDs, activeThreadIDs: [])
+    }
+
+    package init(scope: String, threadIDs: [String], activeThreadIDs: Set<String>) {
         self.scope = scope
-        self.threadIDs = Set(threadIDs.prefix(64).compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+        self.threadIDs = Set(threadIDs.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
+        self.activeThreadIDs = activeThreadIDs.intersection(self.threadIDs)
     }
 
     /// An idle or finished thread takes part only while it is this recent.
@@ -17,6 +23,7 @@ public struct DurableActivityCatalog: Equatable, Sendable {
 
     public struct Page: Sendable {
         package let entries: [Entry]
+        package let listedIDs: Set<String>
         public var threadIDs: [String] { entries.map(\.id) }
         public let nextCursor: String?
         /// The oldest update among all rows on the page, of any source.
@@ -34,26 +41,42 @@ public struct DurableActivityCatalog: Equatable, Sendable {
                              now: Date = Date()) throws -> Page {
         let fields = try result.fields(["data", "nextCursor"])
         guard let data = fields["data"], data.isArray else { throw CodexClientError.invalidResponse }
-        let recent = now.addingTimeInterval(-recentWindow).timeIntervalSince1970
         var threads: [Entry] = [], oldest: Double?
-        for entry in try data.elements(maximumCount: 100) {
-            let row = try entry.fields(["id", "name", "threadSource", "updatedAt", "status", "environments", "ephemeral"])
-            let updated = row["updatedAt"]?.number()
-            if let updated { oldest = min(oldest ?? updated, updated) }
-            let status = try row["status"].flatMap { $0.isObject ? try $0.fields(["type"])["type"]?.string() : nil }
-            guard let environments = row["environments"], environments.isArray else { continue }
-            let local = try environments.elements(maximumCount: 32).contains { environment in
-                try environment.fields(["environmentId"])["environmentId"]?.string(limit: 128) == environmentID
+        var listedIDs = Set<String>()
+        for item in try data.elements(maximumCount: 100) {
+            let row = try item.fields(["id", "name", "threadSource", "updatedAt", "status", "environments", "ephemeral", "archived"])
+            if let updated = row["updatedAt"]?.number() { oldest = min(oldest ?? updated, updated) }
+            guard let id = threadID(row), listedIDs.insert(id).inserted else { continue }
+            if let thread = try entry(row, id: id, environmentID: environmentID),
+               thread.active || retaining.contains(thread.id) || (thread.updatedAt ?? .distantPast) >= now.addingTimeInterval(-recentWindow) {
+                threads.append(thread)
             }
-            guard local else { continue }
-            guard row["ephemeral"]?.boolean() != true,
-                  ["aeon", "aeon_child"].contains(row["threadSource"]?.string() ?? ""),
-                  let value = row["id"]?.string(limit: 36), let id = UUID(uuidString: value)?.uuidString.lowercased(),
-                  status == "active" || (updated ?? 0) >= recent || retaining.contains(id) else { continue }
-            threads.append(Entry(id: id, name: row["name"]?.string(limit: 512),
-                                 updatedAt: updated.map(Date.init(timeIntervalSince1970:)), active: status == "active"))
         }
-        return Page(entries: threads, nextCursor: fields["nextCursor"]?.string(limit: 1024),
+        return Page(entries: threads, listedIDs: listedIDs, nextCursor: fields["nextCursor"]?.string(limit: 1024),
                     oldestUpdate: oldest.map(Date.init(timeIntervalSince1970:)))
+    }
+
+    package static func thread(_ result: JSONFieldView, id: String, environmentID: String) throws -> Entry? {
+        guard let thread = try result.fields(["thread"])["thread"], thread.isObject else { throw CodexClientError.invalidResponse }
+        let row = try thread.fields(["id", "name", "threadSource", "updatedAt", "status", "environments", "ephemeral", "archived"])
+        guard threadID(row) == id else { return nil }
+        return try entry(row, id: id, environmentID: environmentID)
+    }
+
+    private static func threadID(_ row: [String: JSONFieldView]) -> String? {
+        row["id"]?.string(limit: 36).flatMap(UUID.init(uuidString:))?.uuidString.lowercased()
+    }
+
+    private static func entry(_ row: [String: JSONFieldView], id: String, environmentID: String) throws -> Entry? {
+        guard row["ephemeral"]?.boolean() != true, row["archived"]?.boolean() != true,
+              ["aeon", "aeon_child"].contains(row["threadSource"]?.string() ?? ""),
+              let environments = row["environments"], environments.isArray else { return nil }
+        let local = try environments.elements(maximumCount: 32).contains { environment in
+            try environment.fields(["environmentId"])["environmentId"]?.string(limit: 128) == environmentID
+        }
+        guard local else { return nil }
+        let status = try row["status"].flatMap { $0.isObject ? try $0.fields(["type"])["type"]?.string() : nil }
+        return Entry(id: id, name: row["name"]?.string(limit: 512),
+                     updatedAt: row["updatedAt"]?.number().map(Date.init(timeIntervalSince1970:)), active: status == "active")
     }
 }
