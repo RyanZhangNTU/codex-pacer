@@ -294,7 +294,7 @@ public enum CompactBarPresentation {
             }
             if var config = configuration {
                 for source in context?.sources ?? [] {
-                    if let snapshot = source.snapshot, !source.failed {
+                    if let snapshot = source.automaticSnapshot, !source.failed {
                         config.resolveLegacyPeriods(provider: source.provider, snapshot: snapshot)
                     }
                 }
@@ -618,7 +618,7 @@ public enum CompactBarPresentation {
             value.quotaServices = HarnessRegistry.descriptors.filter { $0.balance != nil }.map { descriptor in
                 let id = descriptor.id
                 return .init(provider: id, name: id.displayName, enabled: providers.contains(id), windowed: descriptor.hasQuotaWindows,
-                    periods: CompactBarConfiguration.Quota.periods(for: id, snapshot: source(id)?.snapshot))
+                    periods: CompactBarConfiguration.Quota.periods(for: id, snapshot: source(id)?.automaticSnapshot))
             }
             return value
         }

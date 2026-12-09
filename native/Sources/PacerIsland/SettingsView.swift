@@ -137,7 +137,7 @@ struct SettingsView: View {
             guard saved != compactLayout else { return }
             var draft = compactLayout
             for provider in model.enabledProviders {
-                if let snapshot = model.fullQuota(provider), model.providerQuotaError(provider) == nil {
+                if let snapshot = model.providerQuota(provider), model.providerQuotaError(provider) == nil {
                     draft.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
                 }
             }

@@ -2640,7 +2640,7 @@ final class IslandModel: ObservableObject {
             }
         }
         localQuota[provider] = shown; now = Date()
-        if shown.error == nil { resolveCompactPeriod(provider, snapshot: shown.snapshot) }
+        if shown.error == nil { resolveCompactPeriod(provider, snapshot: providerQuota(provider)) }
         present(notices); onLayoutChange?()
     }
 

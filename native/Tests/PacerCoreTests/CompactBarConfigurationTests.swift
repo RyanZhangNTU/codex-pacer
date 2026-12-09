@@ -149,6 +149,35 @@ final class CompactBarConfigurationTests: XCTestCase {
         XCTAssertNil(saved.quota(item)?.first.migrationWindowID)
     }
 
+    func testMigrationUsesTheSelectedQuotaGroupBeforeOrAfterTheFirstRead() throws {
+        let layout = CompactIslandLayout(trailing: [.quotaGauge, .quota])
+        let options = CompactBarPresentation.Options(moduleWindows: ["antigravity": "3p-5h"],
+            rings: [.init(provider: .antigravity), .init(provider: .codex)])
+        var choices = CompactComponentOptions(); choices.ringLayout = .split
+        let providers: Set<AgentProvider> = [.antigravity, .codex]
+        let gemini = QuotaBucket(id: "gemini", name: nil, plan: nil, windows: [
+            .init(id: "gemini-7d", usedPercent: 34, durationMinutes: 10080, resetsAt: nil)
+        ], credits: nil)
+        let thirdParty = QuotaBucket(id: "3p", name: nil, plan: nil, windows: [
+            .init(id: "3p-5h", usedPercent: 0, durationMinutes: 300, resetsAt: nil),
+            .init(id: "3p-7d", usedPercent: 0, durationMinutes: 10080, resetsAt: nil)
+        ], credits: nil)
+        let groups = QuotaSnapshot(buckets: [gemini, thirdParty], capturedAt: now, accountScope: nil, resetCredits: nil)
+        let context = CompactBarContext(activities: [], requests: [], completions: [], sources: [
+            .init(provider: .antigravity, snapshot: groups, failed: false, selectedBucketID: "3p"),
+            .init(provider: .codex, snapshot: snapshot(.codex, minutes: [300, 10080]), failed: false)
+        ], now: now)
+        let migrated = Configuration.migrate(layout: layout, options: options, choices: choices, enabled: providers, context: context)
+        let item = try XCTUnwrap(migrated.quotaItems.first)
+        XCTAssertEqual(migrated.quota(item), Quota(first: .init(.antigravity, period: .fiveHour), show: .ringAndNumber, numberFrom: .first))
+
+        let pending = Configuration.migrate(layout: layout, options: options, choices: choices, enabled: providers)
+        XCTAssertEqual(pending.quota(item)?.first.migrationWindowID, "3p-5h")
+        let output = try XCTUnwrap(CompactBarPresentation.project(.init(providers: [.antigravity, .codex],
+            context: context, configuration: pending.json)))
+        XCTAssertEqual(output.configurationJSON.flatMap(Configuration.decode), migrated)
+    }
+
     func testNonAdjacentAndCrossLaneNumbersPreserveTheirPositions() {
         for layout in [CompactIslandLayout(leading: [.quotaGauge, .activity, .quota], trailing: [.warnings]),
                        CompactIslandLayout(leading: [.activity, .quotaGauge], trailing: [.quota, .warnings])] {

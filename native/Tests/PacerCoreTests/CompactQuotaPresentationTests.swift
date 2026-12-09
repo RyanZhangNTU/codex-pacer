@@ -28,6 +28,30 @@ final class CompactQuotaPresentationTests: XCTestCase {
         XCTAssertEqual(legacy.quota?.rings.map(\.window), ["7d"])
     }
 
+    func testAntigravityUsesTheSelectedGroupForBothRingsAndTheWeeklyNumber() throws {
+        let gemini = QuotaBucket(id: "gemini", name: nil, plan: nil, windows: [
+            .init(id: "gemini-5h", usedPercent: 20, durationMinutes: 300, resetsAt: nil),
+            .init(id: "gemini-7d", usedPercent: 34, durationMinutes: 10080, resetsAt: now)
+        ], credits: nil)
+        let thirdParty = QuotaBucket(id: "3p", name: nil, plan: nil, windows: [
+            .init(id: "3p-5h", usedPercent: 0, durationMinutes: 300, resetsAt: nil),
+            .init(id: "3p-7d", usedPercent: 0, durationMinutes: 10080, resetsAt: nil)
+        ], credits: nil)
+        let snapshot = QuotaSnapshot(buckets: [gemini, thirdParty], capturedAt: now, accountScope: nil, resetCredits: nil)
+        let source = CompactBarContext.Source(provider: .antigravity, snapshot: snapshot, failed: false, selectedBucketID: "3p")
+        let quota = Quota(first: .init(.antigravity), show: .ringAndNumber)
+        let (output, id) = try output(quota, enabled: [.antigravity], sources: [source])
+        let item = try XCTUnwrap(output.item(id))
+        XCTAssertEqual(item.entries.map(\.text), ["100%"])
+        XCTAssertEqual(item.entries.map(\.dimmed), [false])
+        XCTAssertEqual(item.quota?.ringStyle, .split)
+        XCTAssertEqual(item.quota?.rings.map(\.window), ["5h", "7d"])
+        XCTAssertEqual(item.quota?.rings.map(\.remaining), [100, 100])
+        XCTAssertEqual(item.quota?.rings.map(\.dimmed), [false, false])
+        XCTAssertEqual(output.quotaServices?.first { $0.provider == .antigravity }?.periods, [.fiveHour, .weekly])
+        XCTAssertTrue(item.accessibility.contains("Claude and GPT"))
+    }
+
     func testMissingPeriodFallsBackToTheOneInTheMainBucket() throws {
         let codex = source(.codex, five: 80, extraWeek: 2)
         let quota = Quota(first: .init(.codex), show: .ringAndNumber, numberFrom: .second)
@@ -131,7 +155,7 @@ final class CompactQuotaPresentationTests: XCTestCase {
         let windows = [five.map { window($0, minutes: 300) }, week.map { window($0, minutes: 10080) }].compactMap { $0 }
         var buckets = [QuotaBucket(id: provider.rawValue, name: nil, plan: nil, windows: windows, credits: nil)]
         if let extraWeek { buckets.append(.init(id: "extra", name: "Extra", plan: nil, windows: [window(extraWeek, minutes: 10080)], credits: nil)) }
-        return .init(provider: provider, snapshot: .init(buckets: buckets, capturedAt: now, accountScope: nil, resetCredits: nil), failed: false, selectedBucketID: extraWeek == nil ? nil : "extra")
+        return .init(provider: provider, snapshot: .init(buckets: buckets, capturedAt: now, accountScope: nil, resetCredits: nil), failed: false)
     }
 
     private func wallet(budgets: DeepSeekBudgets = .init()) -> DeepSeekWallet {

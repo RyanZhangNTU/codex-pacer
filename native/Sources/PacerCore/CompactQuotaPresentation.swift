@@ -28,12 +28,10 @@ extension CompactBarPresentation {
                 exhausted: exhausted ? true : nil, window: Period(rawValue: id.measure)?.rawValue, reading: id)
         }
 
-        func windowReading(_ provider: AgentProvider, period: Period, source: CompactBarContext.Source?) -> Reading {
+        func windowReading(_ provider: AgentProvider, period: Period, snapshot: QuotaSnapshot?, failed: Bool) -> Reading {
             let id = CompactRingReading.ID(provider: provider, measure: period.rawValue)
-            let snapshot = source?.snapshot
             let window = QuotaDashboardPresentation.window(provider: provider, snapshot: snapshot, period: period)
             let remaining = window?.remainingPercent
-            let failed = source?.failed == true
             let dimmed = failed || window == nil || QuotaDashboardPresentation.isStale(snapshot: snapshot, window: window, now: now)
             let time = window?.remainingTimePercent(at: now).map { $0 / 100 }
             let value = quota.number == .pace ? (dimmed ? nil : window?.pacePercent(at: now)) : remaining
@@ -41,7 +39,12 @@ extension CompactBarPresentation {
             let entry = Entry(provider: provider, text: value == nil ? number : number + "%",
                 stripText: number, stripUnit: "%", dimmed: dimmed, value: value,
                 low: shared.lowColor && quota.number == .remaining && remaining.map { $0 <= lowQuota } == true ? true : nil, reading: id)
-            let name = provider.displayName + " · " + period.accessibilityLabel(language: language)
+            var names = [provider.displayName]
+            if let groups = provider.quotaGroups, let bucket = QuotaDashboardPresentation.bucket(provider: provider, snapshot: snapshot) {
+                names.append(groups.name(bucket.id, language: language))
+            }
+            names.append(period.accessibilityLabel(language: language))
+            let name = names.joined(separator: " · ")
             return (ring(id, remaining: failed ? nil : remaining, time: time, dimmed: dimmed), entry, name, id)
         }
 
@@ -69,12 +72,14 @@ extension CompactBarPresentation {
             let provider = service.provider
             guard HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true else { return [balanceReading(provider)] }
             let source = context?.sources.first { $0.provider == provider }
-            let periods = Quota.periods(for: provider, snapshot: source?.snapshot)
+            let snapshot = source?.automaticSnapshot
+            let failed = source?.failed == true
+            let periods = Quota.periods(for: provider, snapshot: snapshot)
             if split, periods.count == 2 {
-                return periods.map { windowReading(provider, period: $0, source: source) }
+                return periods.map { windowReading(provider, period: $0, snapshot: snapshot, failed: failed) }
             }
             let period = periods.contains(service.period) ? service.period : periods.first ?? service.period
-            return [windowReading(provider, period: period, source: source)]
+            return [windowReading(provider, period: period, snapshot: snapshot, failed: failed)]
         }
 
         let readings = closed.isEmpty ? quota.services.flatMap { serviceReadings($0, split: quota.second == nil) } : []

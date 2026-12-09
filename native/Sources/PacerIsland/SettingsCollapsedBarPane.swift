@@ -202,7 +202,7 @@ struct SettingsCollapsedBarPane: View {
     }
 
     private func standardPeriods(_ provider: AgentProvider) -> [QuotaDashboardPresentation.Period] {
-        Quota.periods(for: provider, snapshot: model.fullQuota(provider))
+        Quota.periods(for: provider, snapshot: model.providerQuota(provider))
     }
 
     @ViewBuilder private func serviceRow(_ quota: Binding<Quota>, index: Int, service: Quota.Service, dual: Bool) -> some View {

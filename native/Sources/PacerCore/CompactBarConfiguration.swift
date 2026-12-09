@@ -287,7 +287,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         func quota(_ providers: [AgentProvider], show: Quota.Show, singleRing: Bool = false) -> Quota? {
             let services = providers.prefix(2).map { provider in
                 let raw = options.window(for: provider)
-                let snapshot = source(provider)?.snapshot
+                let snapshot = source(provider)?.automaticSnapshot
                 let period = QuotaWindowSelection(saved: raw, snapshot: snapshot)
                 var service = Quota.Service(provider, period: period == .fiveHour ? .fiveHour : .weekly)
                 if HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true,
@@ -308,7 +308,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         case .concentric: gaugeServices = [Array(picked)]
         case .sideBySide: gaugeServices = picked.map { [$0] }
         case .split:
-            let split = picked.first { Quota.periods(for: $0, snapshot: source($0)?.snapshot).count == 2 }
+            let split = picked.first { Quota.periods(for: $0, snapshot: source($0)?.automaticSnapshot).count == 2 }
                 ?? picked.first { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true } ?? picked.first
             gaugeServices = split.map { [[$0]] } ?? []
         case .single: gaugeServices = picked.first.map { [[$0]] } ?? []
