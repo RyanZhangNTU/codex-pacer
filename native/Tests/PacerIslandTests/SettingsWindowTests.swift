@@ -75,11 +75,51 @@ final class SettingsWindowTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testSingleDeepSeekHasNoEmptyRowBeforeSharedQuotaSettings() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.singleDeepSeek")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, defaults: defaults)
+        var layout = CompactBarConfiguration.standard(enabled: [.deepseek])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        layout.quotas[item.rawValue] = .init(first: .init(.deepseek), show: .ringAndNumber)
+        let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+            providers: [.deepseek], openNotifications: {})
+        let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+
+        let elements = accessibilityElements(in: host)
+        func frame(for key: String, role: NSAccessibility.Role? = nil) throws -> CGRect {
+            let text = L10n.text("layout.quota_component." + key)
+            let label = try XCTUnwrap(elements.first {
+                guard role == nil || $0.accessibilityRole?() == role else { return false }
+                let value: String? = $0.accessibilityValue?()
+                return value == text || $0.accessibilityLabel?() == text
+            }, text)
+            return try XCTUnwrap(label.accessibilityFrame?())
+        }
+
+        let gap = try frame(for: "show", role: .staticText).minY - frame(for: "shared").maxY
+        // The control and row padding fit in this gap. A blank CardRows child adds at least 44 points.
+        XCTAssertGreaterThan(gap, 0)
+        XCTAssertLessThan(gap, 80)
+        await model.shutdown()
+    }
+
     private func accessibilityValues(_ role: NSAccessibility.Role, in node: AnyObject) -> [String] {
-        let value: String? = node.accessibilityValue?()
-        let children = node.accessibilityChildren?() ?? []
-        return (node.accessibilityRole?() == role ? [value].compactMap { $0 } : []) +
-            children.flatMap { accessibilityValues(role, in: $0 as AnyObject) }
+        accessibilityElements(in: node).compactMap { element -> String? in
+            guard element.accessibilityRole?() == role else { return nil }
+            return element.accessibilityValue?()
+        }
+    }
+
+    private func accessibilityElements(in node: AnyObject) -> [AnyObject] {
+        [node] + (node.accessibilityChildren?() ?? []).flatMap { accessibilityElements(in: $0 as AnyObject) }
     }
 
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {

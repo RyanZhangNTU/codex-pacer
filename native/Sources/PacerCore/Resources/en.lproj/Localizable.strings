@@ -1378,9 +1378,9 @@
 "layout.quota_component.inner" = "Inner ring";
 "layout.quota_component.period" = "Period";
 "layout.quota_component.show" = "Show";
-"layout.quota_component.show.ringAndNumber" = "Ring and number";
-"layout.quota_component.show.ringOnly" = "Ring only";
-"layout.quota_component.show.numberOnly" = "Number only";
+"layout.quota_component.show.ringAndNumber" = "Ring + number";
+"layout.quota_component.show.ringOnly" = "Ring";
+"layout.quota_component.show.numberOnly" = "Number";
 "layout.quota_component.number" = "Number";
 "layout.quota_component.source" = "Number from";
 "layout.quota_component.alternate" = "Alternate";

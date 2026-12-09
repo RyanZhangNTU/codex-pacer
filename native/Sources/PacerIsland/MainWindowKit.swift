@@ -583,17 +583,19 @@ struct MainSegmented<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var label: String = ""
-    var expands = false
+    var expandsToFitLabels = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        let layout = expandsToFitLabels ? AnyLayout(ProportionalSegments()) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let selected = option.value == selection
                 Button { selection = option.value } label: {
                     Text(option.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12).frame(maxWidth: expands ? .infinity : nil).frame(height: 24)
+                        .lineLimit(1).minimumScaleFactor(expandsToFitLabels ? 0.85 : 1)
+                        .padding(.horizontal, expandsToFitLabels ? 8 : 12)
+                        .frame(maxWidth: expandsToFitLabels ? .infinity : nil).frame(height: 24)
                         .background(selected ? MainPalette.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 1, y: 0.5)
                         .contentShape(Rectangle())
@@ -606,6 +608,28 @@ struct MainSegmented<Value: Hashable>: View {
         .background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
+    }
+}
+
+private struct ProportionalSegments: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let idealWidth = idealSizes.reduce(0) { $0 + $1.width }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+        return CGSize(width: width, height: idealSizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let idealWidths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let total = idealWidths.reduce(0, +)
+        guard total > 0 else { return }
+        var x = bounds.minX
+        for (subview, idealWidth) in zip(subviews, idealWidths) {
+            let width = bounds.width * idealWidth / total
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
     }
 }
 

@@ -156,7 +156,9 @@ struct SettingsCollapsedBarPane: View {
         if let quota = layout.quota(item) {
             let value = Binding(get: { layout.quota(item) ?? quota }, set: { layout.quotas[item.rawValue] = $0 })
             let dual = quota.second != nil
-            let windowed = quota.services.filter { HarnessRegistry.descriptor(for: $0.provider)?.hasQuotaWindows == true }
+            let showsNumber = quota.show != .ringOnly
+            let balanceProviders = quota.services.map(\.provider).filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows != true }
+            let hasWindowedService = balanceProviders.count < quota.services.count
             ForEach(quota.disabledServices(enabled: enabled)) { provider in
                 LibraryNote(text: L10n.text("layout.quota_component.disabled", provider.displayName, provider.displayName))
             }
@@ -168,31 +170,30 @@ struct SettingsCollapsedBarPane: View {
             if let second = quota.second { serviceRow(value, index: 1, service: second, dual: true) }
             OptionSegments(title: L10n.text("layout.quota_component.show"), selection: value.show,
                 options: Quota.Show.allCases.map { ($0, L10n.text("layout.quota_component.show." + $0.rawValue)) })
-            if quota.show != .ringOnly {
-                if !windowed.isEmpty {
-                    OptionSegments(title: L10n.text("layout.quota_component.number"), selection: value.number,
-                        options: [(.remaining, L10n.text("settings.remaining_quota")), (.pace, L10n.text("quota.pace"))])
-                }
-                if dual {
-                    if windowed.isEmpty { Text(L10n.text("layout.quota_component.number")).font(.system(size: 13)) }
-                    ForEach(quota.services.map(\.provider).filter { provider in !windowed.contains { $0.provider == provider } }) { provider in
-                        Text(L10n.text("layout.quota_component.balance", provider.displayName)).font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if dual || standardPeriods(quota.first.provider).count == 2 {
-                    let names = quota.second.map { [quota.first.provider.displayName, $0.provider.displayName] }
-                        ?? [QuotaInspectorText.periodLabel(.fiveHour), QuotaInspectorText.periodLabel(.weekly)]
-                    OptionSegments(title: L10n.text("layout.quota_component.source"),
-                        hint: quota.show == .numberOnly ? nil : L10n.text(dual ? "layout.quota_component.dim_ring" : "layout.quota_component.dim_arc"),
-                        selection: Binding(get: { value.wrappedValue.numberFrom },
-                            set: { value.wrappedValue.selectNumberFrom($0) }), options: [(.first, names[0]), (.second, names[1]),
-                            (.alternate, L10n.text("layout.quota_component.alternate"))])
+            if showsNumber, hasWindowedService {
+                OptionSegments(title: L10n.text("layout.quota_component.number"), selection: value.number,
+                    options: [(.remaining, L10n.text("settings.remaining_quota")), (.pace, L10n.text("quota.pace"))])
+            }
+            if showsNumber, dual, !hasWindowedService {
+                Text(L10n.text("layout.quota_component.number")).font(.system(size: 13))
+            }
+            if showsNumber, dual, !balanceProviders.isEmpty {
+                ForEach(balanceProviders) { provider in
+                    Text(L10n.text("layout.quota_component.balance", provider.displayName)).font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                 }
             }
-            Divider()
+            if showsNumber, dual || standardPeriods(quota.first.provider).count == 2 {
+                let names = quota.second.map { [quota.first.provider.displayName, $0.provider.displayName] }
+                    ?? [QuotaInspectorText.periodLabel(.fiveHour), QuotaInspectorText.periodLabel(.weekly)]
+                OptionSegments(title: L10n.text("layout.quota_component.source"),
+                    hint: quota.show == .numberOnly ? nil : L10n.text(dual ? "layout.quota_component.dim_ring" : "layout.quota_component.dim_arc"),
+                    selection: Binding(get: { value.wrappedValue.numberFrom },
+                        set: { value.wrappedValue.selectNumberFrom($0) }), options: [(.first, names[0]), (.second, names[1]),
+                        (.alternate, L10n.text("layout.quota_component.alternate"))])
+            }
             Text(L10n.text("layout.quota_component.shared")).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+                .foregroundStyle(.secondary).accessibilityAddTraits(.isHeader).padding(.top, 6)
             OptionSegments(title: L10n.text("layout.option.pace_tick"), selection: $layout.shared.paceTick, options: show)
             OptionSegments(title: L10n.text("layout.option.low_color"), hint: L10n.text("layout.option.low_color_hint"),
                 selection: $layout.shared.lowColor,
@@ -204,13 +205,14 @@ struct SettingsCollapsedBarPane: View {
         Quota.periods(for: provider, snapshot: model.fullQuota(provider))
     }
 
-    private func serviceRow(_ quota: Binding<Quota>, index: Int, service: Quota.Service, dual: Bool) -> some View {
+    @ViewBuilder private func serviceRow(_ quota: Binding<Quota>, index: Int, service: Quota.Service, dual: Bool) -> some View {
         let configuration = quota.wrappedValue
         let labels = configuration.show == .numberOnly ? ["service1", "service2"] : ["outer", "inner"]
         let title = L10n.text("layout.quota_component." + (dual ? labels[index] : "service"))
         let services = supported.contains(service.provider) ? supported : supported + [service.provider]
         let periods = standardPeriods(service.provider)
-        return CardRow(title: title, detail: QuotaInspectorText.hint(for: configuration, periods: periods)) {
+        let heading = Text(title).font(.system(size: 13)).fixedSize()
+        let controls = HStack(spacing: 6) {
             OutlineMenu(title: title, selection: Binding(
                 get: { (index == 0 ? quota.wrappedValue.first : quota.wrappedValue.second ?? service).provider },
                 set: { quota.wrappedValue.selectService($0, row: index) }),
@@ -226,6 +228,30 @@ struct SettingsCollapsedBarPane: View {
             } else if dual, let content = QuotaInspectorText.serviceContent(for: service, periods: periods,
                 show: configuration.show, dual: dual) {
                 Text(content).font(.system(size: 12.5)).foregroundStyle(.secondary)
+            }
+        }.fixedSize(horizontal: true, vertical: false)
+
+        if let detail = QuotaInspectorText.hint(for: configuration, periods: periods) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    heading
+                    Text(detail).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                controls
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    heading
+                    Spacer(minLength: 8)
+                    controls
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    heading
+                    controls
+                }
             }
         }
     }
@@ -318,7 +344,8 @@ struct OptionSegments<Value: Hashable>: View {
                     Text(hint).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }
-            MainSegmented(options: options.map { (value: $0.0, title: $0.1) }, selection: $selection, label: title, expands: true)
+            MainSegmented(options: options.map { (value: $0.0, title: $0.1) }, selection: $selection,
+                label: title, expandsToFitLabels: true)
         }
         .opacity(enabled ? 1 : 0.5)
     }
