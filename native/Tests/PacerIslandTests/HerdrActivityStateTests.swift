@@ -34,6 +34,7 @@ final class HerdrActivityStateTests: XCTestCase {
         XCTAssertEqual(state.activities.first?.sourceHost, "remote")
         XCTAssertEqual(state.activities.first?.title, "Task")
         XCTAssertNil(state.activities.first?.threadID)
+        XCTAssertEqual(state.terminal(for: state.activities[0]), "term")
         state.update([agent(.blocked)], connected: true, at: now.addingTimeInterval(5))
         XCTAssertEqual(state.activities.first?.phase, .waitingForInput)
         XCTAssertEqual(state.activities.first?.turnStartedAt, now)
@@ -48,6 +49,7 @@ final class HerdrActivityStateTests: XCTestCase {
         state.update([agent(.working)], connected: true, at: now)
         state.update([], connected: false, at: now.addingTimeInterval(1))
         XCTAssertEqual(state.activities.first?.phase, .unknown)
+        XCTAssertNil(state.terminal(for: state.activities[0]))
         state.update([agent(.working)], connected: true, at: now.addingTimeInterval(2))
         XCTAssertEqual(state.activities.first?.phase, .running)
         state.update([agent(.idle)], connected: true, at: now.addingTimeInterval(3))
@@ -78,6 +80,33 @@ final class HerdrActivityStateTests: XCTestCase {
 
 @MainActor
 final class HerdrActivityIntegrationTests: XCTestCase {
+    func testCompletedRemoteTaskOpensAndClearsOnlyAfterSuccess() async throws {
+        let (model, _) = try fixture()
+        model.receiveHerdrUpdate([agent(.working)], connected: true)
+        model.receiveHerdrUpdate([agent(.done)], connected: true)
+        let ended = try XCTUnwrap(model.activities.first { $0.phase == .completed })
+        XCTAssertTrue(model.canOpen(ended))
+        model.onOpenActivity = { _ in .failed("Synthetic failure") }
+        model.open(ended)
+        let failed = try await TestWait.until { model.navigationError != nil }
+        XCTAssertTrue(failed)
+        XCTAssertTrue(model.activities.contains { $0.id == ended.id })
+        var openedTerminal: String?
+        model.onOpenActivity = { activity in
+            openedTerminal = model.herdrTerminal(for: activity)
+            return .openedConversation
+        }
+        model.open(ended)
+        let opened = try await TestWait.until { !model.activities.contains { $0.id == ended.id } }
+        XCTAssertTrue(opened)
+        XCTAssertEqual(openedTerminal, "term")
+        model.receiveHerdrUpdate([agent(.done)], connected: true)
+        XCTAssertFalse(model.activities.contains { $0.id == ended.id })
+        model.receiveHerdrUpdate([], connected: false)
+        XCTAssertFalse(model.canOpen(ended))
+        await model.shutdown()
+    }
+
     func testPollingPublishesRemoteTaskAndStopClearsActiveCount() async throws {
         let (model, _) = try fixture()
         let snapshot = [agent(.working)]
@@ -102,7 +131,9 @@ final class HerdrActivityIntegrationTests: XCTestCase {
         XCTAssertEqual(model.running.count, 1)
         XCTAssertEqual(model.visibleActivities.count, 1)
         let activity = try XCTUnwrap(model.activities.first)
-        XCTAssertFalse(model.canOpen(activity))
+        XCTAssertTrue(model.canOpen(activity))
+        XCTAssertEqual(model.herdrTerminal(for: activity), "term")
+        XCTAssertNil(activity.threadURL)
         XCTAssertEqual(model.headerActivity().activeCount, 1)
 
         model.receiveRemoteUpdate([], statuses: [:], unavailable: [], requests: [], names: [])

@@ -442,6 +442,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return showDemoDestination(title: L10n.text("demo.chat_title")) { DemoConversationView(activity: activity, onReturn: $0) }
         }
+        if activity.id.hasPrefix("herdr:") {
+            guard let terminal = model.herdrTerminal(for: activity) else { return .failed(L10n.text("activity.open_failed")) }
+            model.close()
+            return await HerdrConversationOpener.open(terminal: terminal)
+        }
         if activity.provider.opensApplicationForTasks {
             guard await MacLocalHarnessApplication.openApplication(provider: activity.provider) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()

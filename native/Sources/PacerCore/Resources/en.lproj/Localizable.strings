@@ -10,6 +10,7 @@
 "herdr.status.idle" = "Idle";
 "herdr.status.unknown" = "Unknown";
 "herdr.status_help" = "Status comes from Herdr App. Done means an unread completed turn, not completion of the entire task.";
+"herdr.open_help" = "Open this agent in Herdr";
 "claude.login.title" = "Sign in to Claude";
 "claude.login.prompt" = "Sign in to show Claude quota";
 "claude.login.prompt_detail" = "This window closes by itself once you’re signed in.";

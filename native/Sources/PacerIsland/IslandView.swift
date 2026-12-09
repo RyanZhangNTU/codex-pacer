@@ -172,7 +172,7 @@ private struct IslandExpandedContent: View {
                 }
                 IslandPanelSection(model: model, section: section, showsNavigationError: section.id == errorHolder)
             }
-            HerdrSection(monitor: model.herdrMonitor)
+            HerdrSection(model: model, monitor: model.herdrMonitor)
             if model.enabledProviders.isEmpty {
                 Hairline().padding(.horizontal, IslandMetrics.rowInset).padding(.vertical, 10)
                 HStack(spacing: 12) {

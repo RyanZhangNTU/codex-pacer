@@ -52,6 +52,7 @@ public enum HerdrAppError: Error, Sendable, Equatable {
     case responseTooLarge
     case truncatedResponse
     case invalidResponse
+    case focusFailed
 }
 
 public enum HerdrSnapshot {
@@ -168,6 +169,41 @@ public enum HerdrAppClient {
         let status: CoreStatus?
     }
     private struct CoreStatus: Decodable { let app: String? }
+
+    /// 只切换已存在的远端 Codex 终端；确认 Herdr 的实际焦点后才算跳转成功。
+    public static func focus(terminal: String, socketPath: String) throws {
+        try focusTerminal(terminal, socketPath: socketPath) { $0.machine != nil && $0.app == "codex" }
+    }
+
+    /// 列表中的本地、远端 Agent 共用定位流程，并核对当前终端仍属于点击的列表项。
+    public static func focusAgent(_ agent: HerdrAgent, socketPath: String) throws {
+        try focusTerminal(agent.terminal, socketPath: socketPath) { $0.id == agent.id && $0.app == agent.app }
+    }
+
+    private static func focusTerminal(_ terminal: String, socketPath: String, matches: (HerdrAgent) -> Bool) throws {
+        guard !Thread.isMainThread else { throw HerdrAppError.mainThreadIO }
+        guard !terminal.isEmpty, terminal.utf8.count <= 512,
+              !terminal.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else { throw HerdrAppError.focusFailed }
+        try Task.checkCancellation()
+        let agents = try HerdrSnapshot.decode(readResponse(socketPath: socketPath, request: "{\"ls\":true}\n"))
+        guard agents.contains(where: { $0.terminal == terminal && matches($0) }) else {
+            throw HerdrAppError.focusFailed
+        }
+        let command = try JSONSerialization.data(withJSONObject: ["do": "agent.focus", "args": ["terminal": terminal]])
+        try Task.checkCancellation()
+        let responseData = try readResponse(socketPath: socketPath, request: String(decoding: command, as: UTF8.self) + "\n")
+        guard let response = try? JSONDecoder().decode(FocusResponse.self, from: responseData), response.ok else {
+            throw HerdrAppError.focusFailed
+        }
+        try Task.checkCancellation()
+        let statusData = try readResponse(socketPath: socketPath, request: "{\"status\":true}\n")
+        guard let status = try? JSONDecoder().decode(FocusStatus.self, from: statusData), status.agent == terminal else {
+            throw HerdrAppError.focusFailed
+        }
+    }
+
+    private struct FocusResponse: Decodable { let ok: Bool }
+    private struct FocusStatus: Decodable { let agent: String? }
 
     private static func readResponse(socketPath: String, request: String) throws -> Data {
         guard !Thread.isMainThread else { throw HerdrAppError.mainThreadIO }

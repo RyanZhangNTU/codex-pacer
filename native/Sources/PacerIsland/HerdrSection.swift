@@ -8,6 +8,7 @@ final class HerdrMonitor: ObservableObject {
     @Published private(set) var agents: [HerdrAgent] = []
     @Published private(set) var connected = false
     @Published private(set) var discovered = false
+    private(set) var connectionRevision = 0
     var onUpdate: (([HerdrAgent], Bool) -> Void)?
     private var polling: Task<Void, Never>?
     private var generation = 0
@@ -66,7 +67,12 @@ final class HerdrMonitor: ObservableObject {
             connected = false
             if FileManager.default.fileExists(atPath: path) { discovered = true }
         }
+        if connected != wasConnected { connectionRevision += 1 }
         if agents != previousAgents || connected != wasConnected { onUpdate?(agents, connected) }
+    }
+
+    func canOpen(_ agent: HerdrAgent) -> Bool {
+        connected && agents.contains { $0.id == agent.id && $0.terminal == agent.terminal && $0.app == agent.app }
     }
 
     deinit {
@@ -77,12 +83,14 @@ final class HerdrMonitor: ObservableObject {
         generation += 1
         polling?.cancel()
         polling = nil
+        if connected { connectionRevision += 1 }
         connected = false
         onUpdate?(agents, false)
     }
 }
 
 struct HerdrSection: View {
+    @ObservedObject var model: IslandModel
     @ObservedObject var monitor: HerdrMonitor
 
     var body: some View {
@@ -99,22 +107,36 @@ struct HerdrSection: View {
                 } else if monitor.agents.isEmpty {
                     Text(L10n.text("herdr.empty")).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
                 }
+                if let error = model.herdrNavigationError {
+                    Text(error).font(.system(size: 11)).foregroundStyle(PacerPalette.attention)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(monitor.agents) { agent in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Circle().fill(tint(agent.status)).frame(width: 6, height: 6)
-                            Text(agent.app ?? "Agent").font(.system(size: 12, weight: .semibold))
-                            Text(agent.displayTitle).font(.system(size: 12)).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(monitor.connected ? L10n.text("herdr.status.\(agent.status.rawValue)") : L10n.text("herdr.stale"))
-                                .font(.system(size: 11)).foregroundStyle(monitor.connected ? tint(agent.status) : PacerPalette.secondary)
+                    Button { model.openHerdrAgent(agent) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 8) {
+                                Circle().fill(tint(agent.status)).frame(width: 6, height: 6)
+                                Text(agent.app ?? "Agent").font(.system(size: 12, weight: .semibold))
+                                Text(agent.displayTitle).font(.system(size: 12)).lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text(monitor.connected ? L10n.text("herdr.status.\(agent.status.rawValue)") : L10n.text("herdr.stale"))
+                                    .font(.system(size: 11)).foregroundStyle(monitor.connected ? tint(agent.status) : PacerPalette.secondary)
+                                if model.openingHerdrAgentIDs.contains(agent.id) {
+                                    ProgressView().controlSize(.mini)
+                                } else {
+                                    Image(systemName: "arrow.up.right.square").font(.system(size: 10)).foregroundStyle(PacerPalette.secondary)
+                                }
+                            }
+                            Text("\(agent.machine ?? L10n.text("herdr.local")) · \(agent.space) · \(agent.tab) · \(agent.terminal)")
+                                .font(.system(size: 10)).foregroundStyle(PacerPalette.secondary).lineLimit(1)
                         }
-                        Text("\(agent.machine ?? L10n.text("herdr.local")) · \(agent.space) · \(agent.tab) · \(agent.terminal)")
-                            .font(.system(size: 10)).foregroundStyle(PacerPalette.secondary).lineLimit(1)
+                        .opacity(monitor.connected ? 1 : 0.5)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
-                    .opacity(monitor.connected ? 1 : 0.5)
-                    .padding(.vertical, 4)
-                    .help(L10n.text("herdr.status_help"))
+                    .buttonStyle(.plain)
+                    .disabled(!monitor.canOpen(agent) || model.openingHerdrAgentIDs.contains(agent.id))
+                    .help(L10n.text("herdr.open_help") + "\n" + L10n.text("herdr.status_help"))
                 }
             }
             .padding(.horizontal, IslandMetrics.rowInset)

@@ -62,7 +62,7 @@ To move the island, choose **Free Move** in **Position**, then drag the bar by i
 
 All your tasks share one list. Tasks that need you come first, then running tasks, then finished ones. Each row shows the task's title and current step, where it runs if not on this computer, its output speed, how long the turn has taken, and the model.
 
-- **Click a task** to open its conversation in the app that runs it.
+- **Click a task** to open its conversation in the app that runs it. Remote Codex tasks in Herdr switch to the corresponding workspace and terminal. You can also click any connected agent in the **Herdr** list below, including local and idle agents. A failed switch leaves a completed task in the list.
 - **A finished task** stays as a card until you open it, or until its retention time passes (30 minutes by default). Change **Keep ended tasks** in **Collapse & Expand**. **Mark All as Read** clears every finished card at once.
 - **A task whose status is unconfirmed** (Pacer lost track of it, for example because the app running it quit or crashed) clears the same way: open it, or use **Mark All as Read**. It comes back if the task starts working again.
 - **Each subagent has a dot.** The provider’s color means running, the attention color means it’s waiting for you, red means it failed, and grey means it ended. A one-line task shows up to five dots and a two-line task shows eight. While the task works, the two-line view lists up to three subagents, showing active ones first and then the most recently ended. The rest share a summary line. Only working subagents contribute to the task’s speed.

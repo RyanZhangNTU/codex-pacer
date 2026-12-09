@@ -10,6 +10,7 @@
 "herdr.status.idle" = "空闲";
 "herdr.status.unknown" = "状态未知";
 "herdr.status_help" = "状态来自 Herdr App。“本轮完成”表示有尚未查看的已完成轮次，不代表整个任务已完成。";
+"herdr.open_help" = "在 Herdr 中打开此 Agent 会话";
 "claude.login.title" = "登录 Claude";
 "claude.login.prompt" = "登录 Claude，显示额度";
 "claude.login.prompt_detail" = "登录完成后，这个窗口会自动关闭。";

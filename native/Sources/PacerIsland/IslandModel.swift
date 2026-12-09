@@ -77,8 +77,11 @@ private final class CodexHookManagedHome: @unchecked Sendable {
 
 @MainActor
 final class IslandModel: ObservableObject {
-    let herdrMonitor = HerdrMonitor()
+    let herdrMonitor: HerdrMonitor
     private var herdrActivityState = HerdrActivityState()
+    @Published private(set) var openingHerdrAgentIDs: Set<String> = []
+    @Published private(set) var herdrNavigationError: String?
+    var herdrAgentOpener: (HerdrAgent) async -> ActivityOpenOutcome = { await HerdrConversationOpener.openAgent($0) }
     @Published private var codexQuota: QuotaSnapshot? {
         didSet {
             if oldValue?.windows.count != codexQuota?.windows.count { onLayoutChange?() }
@@ -1694,8 +1697,7 @@ final class IslandModel: ObservableObject {
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)))
     }
     func canOpen(_ activity: SessionActivity) -> Bool {
-        // Herdr 快照没有 Codex thread ID，不能生成指向 Codex Desktop 的会话链接。
-        if activity.id.hasPrefix("herdr:") { return false }
+        if activity.id.hasPrefix("herdr:") { return herdrTerminal(for: activity) != nil }
         guard !activity.isIgnoredCodexSession else { return false }
         if let definition = localHarnesses.definition(for: activity.provider) {
             if definition.conversationScheme == nil { return desktopApplications[activity.provider] != nil }
@@ -1715,6 +1717,35 @@ final class IslandModel: ObservableObject {
         }
         return (demo || activity.threadURL != nil) && (demo || activity.sourceHostID != nil ||
             home.path == URL(fileURLWithPath: NSHomeDirectory() + "/.codex").standardizedFileURL.path)
+    }
+    func herdrTerminal(for activity: SessionActivity) -> String? {
+        guard isModuleEnabled(.codex), monitorsSSH else { return nil }
+        return herdrActivityState.terminal(for: activity)
+    }
+    func openHerdrAgent(_ agent: HerdrAgent) {
+        guard !stopped, !sleeping, !interactionSuspended, herdrMonitor.canOpen(agent),
+              !openingHerdrAgentIDs.contains(agent.id) else { return }
+        herdrNavigationError = nil
+        if let activity = activities.first(where: { herdrTerminal(for: $0) == agent.terminal }) {
+            // 已跟踪的任务沿用原来的跳转及完成卡已读处理。
+            open(activity)
+            return
+        }
+        let revision = herdrMonitor.connectionRevision
+        let open = herdrAgentOpener
+        openingHerdrAgentIDs.insert(agent.id)
+        close()
+        launchOwnedWork(.init(.navigation, identifier: "herdr-agent:" + agent.id)) { [weak self] _ in
+            guard let self else { return }
+            defer { self.openingHerdrAgentIDs.remove(agent.id) }
+            let outcome = await open(agent)
+            guard !Task.isCancelled, !self.stopped, !self.sleeping,
+                  self.herdrMonitor.connectionRevision == revision, self.herdrMonitor.canOpen(agent) else { return }
+            if case .failed(let error) = outcome {
+                self.herdrNavigationError = error
+                self.setExpanded(true)
+            }
+        }
     }
     private var measuredContentHeight: CGFloat?
     private(set) var measuredContentWidth: CGFloat = 0
@@ -2271,7 +2302,8 @@ final class IslandModel: ObservableObject {
          claudeRemoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup(),
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
          durableMonitor: MacDurableMonitor = MacDurableMonitor(),
-         codexHooks: CodexHookHostDependencies? = nil) {
+         codexHooks: CodexHookHostDependencies? = nil, herdrMonitor: HerdrMonitor? = nil) {
+        self.herdrMonitor = herdrMonitor ?? HerdrMonitor()
         self.defaults = defaults
         self.codexHookDependencies = codexHooks
         self.antigravityAppSettings = antigravityAppSettings
@@ -2326,7 +2358,7 @@ final class IslandModel: ObservableObject {
         expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
         pinned = expanded
         if demo { makeDemo() }
-        herdrMonitor.onUpdate = { [weak self] agents, connected in
+        self.herdrMonitor.onUpdate = { [weak self] agents, connected in
             self?.receiveHerdrUpdate(agents, connected: connected)
         }
         updateCollapsedVisibility()

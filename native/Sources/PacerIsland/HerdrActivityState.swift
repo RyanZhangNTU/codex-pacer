@@ -6,15 +6,25 @@ import PacerMacSupport
 struct HerdrActivityState {
     private struct Entry {
         var activity: SessionActivity
+        let terminal: String
         var status: HerdrAgent.Status
         var turn = 0
         var started: Date
     }
     private var entries: [String: Entry] = [:]
+    private var connected = false
 
     var activities: [SessionActivity] { entries.values.map(\.activity).sorted { $0.id < $1.id } }
 
+    func terminal(for activity: SessionActivity) -> String? {
+        guard connected, activity.provider == .codex else { return nil }
+        return entries.values.first {
+            $0.activity.id == activity.id && $0.activity.sourceHostID == activity.sourceHostID
+        }?.terminal
+    }
+
     mutating func update(_ agents: [HerdrAgent], connected: Bool, at now: Date) {
+        self.connected = connected
         guard connected else {
             for id in Array(entries.keys) { entries[id]?.activity.markSourceUnavailable() }
             return
@@ -54,6 +64,6 @@ struct HerdrActivityState {
         var activity = SessionActivity(id: "herdr:" + agent.id + ":terminal", project: agent.space,
             sourceHost: machine, sourceHostID: "herdr:" + machine)
         activity.setCodexOrigin(.init(embedded: true, ignored: false))
-        return Entry(activity: activity, status: agent.status, started: now)
+        return Entry(activity: activity, terminal: agent.terminal, status: agent.status, started: now)
     }
 }
