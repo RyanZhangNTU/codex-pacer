@@ -85,21 +85,24 @@ internal static class AntigravityPresentationChecks
             await PresentationWait.UntilAsync(() => Find<TextBlock>(island, "quota.antigravity.group")?.Text == thirdParty, "The island must switch groups");
             Check(Find<StackPanel>(island, "quota.antigravity.resetDetails") == null && Texts(settings).Any(t => t.Contains("100%")),
                 "A full group without a reset time must omit reset details and show full weekly usage");
-            var withCompactQuota = await NativeCompactBar.Shared.EditAsync(session.Current, language, [Provider], new("show", "quota"));
-            island.ApplyPreferences(withCompactQuota);
-            await PresentationWait.UntilAsync(() => Find<Button>(island, "compact.row.quota") is { } slot &&
-                UIElementAutomationPeer.CreatePeerForElement(slot)?.GetName().Contains(thirdParty) == true,
-                "The rendered compact quota button must announce the selected group");
-            var projection = await NativeCompactBar.Shared.ReadAsync(withCompactQuota, language, [Provider], engine.LatestSnapshot!.CompactContext);
-            var quota = projection.Components.Single(c => c.Id == "quota");
-            Check(quota.Help.Contains(thirdParty) && quota.Accessibility.Contains(thirdParty), "Compact help and accessibility must identify the selected group");
+            var projection = await NativeCompactBar.Shared.ReadAsync(session.Current, language, [Provider], engine.LatestSnapshot!.CompactContext);
+            var quota = projection.Components.Single(c => c.Quota != null);
+            island.ApplyPreferences(projection.Apply(session.Current));
+            await PresentationWait.UntilAsync(() => Find<Button>(island, "compact.row." + quota.Id) is { } slot &&
+                UIElementAutomationPeer.CreatePeerForElement(slot)?.GetName() == quota.Accessibility,
+                "The quota instance announces the service and its projected reading");
+            Check(quota.Quota is { RingStyle: "single" } && quota.Entries.Single().Text == "100%",
+                "The single weekly ring and number follow the selected Antigravity group");
 
-            await settings.NavigateAsync("layout", "collapsedBar"); settings.SelectCompactComponent("quota");
-            await Wait(settings, "compact.window.antigravity");
-            var window = Get<ComboBox>(settings, "compact.window.antigravity");
-            Check(window.Items.Count == 3, "The compact quota window must offer automatic, five-hour and weekly readings");
-            window.SelectedValue = "7d";
-            await PresentationWait.UntilAsync(() => session.Current.ModuleWindows.GetValueOrDefault(Provider) == "7d", "The module must save its compact window");
+            await settings.NavigateAsync("layout", "collapsedBar");
+            await Wait(settings, "compact.chip." + quota.Id);
+            settings.SelectCompactComponent(quota.Id);
+            await Wait(settings, "compact.quota.track.two");
+            Check(Find<RadioButton>(settings, "compact.quota.numberFrom.first") == null, "A weekly-only service has one number source");
+            Get<RadioButton>(settings, "compact.quota.track.two").IsChecked = true;
+            await Wait(settings, "compact.quota.service.1");
+            Check(Find<ComboBox>(settings, "compact.quota.period.0") == null && Texts(settings).Contains(ui.Text("settings.window_weekly")),
+                "A dual-service card displays the fixed weekly period as text");
             await settings.NavigateAsync("layout", "expandedPanel"); settings.SelectPanelBlock(Provider);
             await Wait(settings, "panel.option.antigravityPeriods.weekly");
             foreach (string style in new[] { "classic", "split" })

@@ -29,6 +29,47 @@ final class EngineShellProjectionTests: XCTestCase {
         XCTAssertNil(input.layout, "A projection edit cannot mutate the caller's saved layout")
         XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("PRIVATE synthetic content"))
     }
+    func testFreshQuotaComponentRequestOmitsLegacyOptions() throws {
+        var compact: [String: Any] = ["language": "en", "providers": ["deepseek"], "attached": false, "strip": false, "useQuotaComponents": true]
+        func command() throws -> EngineCommand {
+            try decode(["protocolVersion": 1, "id": "fresh", "method": "projectCompactBar", "params": ["shell": ["compact": compact]]])
+        }
+        let data = try XCTUnwrap(EngineShellProjection.reply(command()))
+        let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let value = try XCTUnwrap(reply["value"] as? [String: Any])
+        let json = try XCTUnwrap(value["configurationJSON"] as? String)
+        XCTAssertEqual(CompactBarConfiguration.decode(json), .standard(enabled: [.deepseek]))
+        compact.removeValue(forKey: "useQuotaComponents")
+        XCTAssertThrowsError(try command())
+    }
+
+    func testQuotaComponentEditsRoundTripThroughTheShellProtocol() throws {
+        let seed = CompactBarConfiguration.standard(enabled: [.codex])
+        let id = try XCTUnwrap(seed.quotaItems.first?.rawValue)
+        var request = CompactBarPresentation.Request(providers: [.codex, .claude], useQuotaComponents: true, configuration: seed.json)
+        func edit(_ action: CompactBarPresentation.Action) throws -> CompactBarConfiguration {
+            request.action = action
+            let data = try XCTUnwrap(EngineShellProjection.reply(decode(envelope(request))))
+            let result = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let output = try XCTUnwrap(result["value"] as? [String: Any])
+            request.configuration = try XCTUnwrap(output["configurationJSON"] as? String)
+            return try XCTUnwrap(request.configuration.flatMap(CompactBarConfiguration.decode))
+        }
+        XCTAssertEqual(try edit(.init(kind: "quota", component: id, field: "track", value: "two")).quotas[id]?.second?.provider, .claude)
+        let swapped = try edit(.init(kind: "quota", component: id, offset: 0, field: "service", value: "claude"))
+        XCTAssertEqual(swapped.quotas[id]?.services.map(\.provider), [.claude, .codex])
+        XCTAssertEqual(try edit(.init(kind: "quota", component: id, offset: 1, field: "period", value: "5h")).quotas[id]?.second?.period, .fiveHour)
+        XCTAssertEqual(try edit(.init(kind: "quota", component: id, field: "show", value: "numberOnly")).quotas[id]?.show, .numberOnly)
+        XCTAssertEqual(try edit(.init(kind: "shared", field: "paceTick", value: "false")).shared.paceTick, false)
+        XCTAssertEqual(try edit(.init(kind: "option", field: "multiRing", value: #""segments""#)).options.multiRing, .segments)
+        XCTAssertEqual(try edit(.init(kind: "singleTask", value: "percent")).singleTask, .percent)
+        for action in [CompactBarPresentation.Action(kind: "quota", component: id, field: "ringLayout", value: "single"),
+                       .init(kind: "option", field: "multiRing", value: #""spiral""#), .init(kind: "option", field: "endMark", value: "1")] {
+            request.action = action
+            XCTAssertNil(EngineShellProjection.reply(try decode(envelope(request))), String(describing: action))
+        }
+    }
+
     func testUnknownPresentationOptionsAndOversizeCommandsAreRejected() throws {
         var wire = try envelope(.init(providers: [.codex]))
         var params = try XCTUnwrap(wire["params"] as? [String: Any])

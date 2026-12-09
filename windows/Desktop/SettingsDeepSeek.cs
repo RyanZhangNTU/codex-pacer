@@ -81,10 +81,9 @@ internal sealed partial class SettingsWindow
         });
         deepseekBudgetRows = new StackPanel();
         deepseekBudgetRows.Children.Add(DeepSeekBudgetField(true)); deepseekBudgetRows.Children.Add(Hairline(14)); deepseekBudgetRows.Children.Add(DeepSeekBudgetField(false));
-        // The ring's budget period is chosen with the rings in Collapsed Bar; the hint below links there.
         deepseekRingHint = Label(""); deepseekRingHint.TextWrapping = TextWrapping.Wrap; Identify(deepseekRingHint, "settings.deepseek.ring_hint", "");
         deepseekRingLink = new Button { Style = (Style)FindResource("SettingsLink"), FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
-        Identify(deepseekRingLink, "settings.deepseek.ring_link", ""); deepseekRingLink.Click += async (_, _) => await NavigateToQuotaGaugeAsync();
+        Identify(deepseekRingLink, "settings.deepseek.ring_link", ""); deepseekRingLink.Click += async (_, _) => await NavigateToQuotaAsync();
         deepseekBudgetRows.Children.Add(Hairline(14)); deepseekBudgetRows.Children.Add(Row(deepseekRingHint, deepseekRingLink));
         deepseekBudgetIssue = Detail(""); deepseekBudgetIssue.Margin = new Thickness(14, 0, 14, 10); deepseekBudgetIssue.Visibility = Visibility.Collapsed; Identify(deepseekBudgetIssue, "settings.deepseek.budget.issue", ""); deepseekBudgetRows.Children.Add(deepseekBudgetIssue);
         deepseekBudgetIssue.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarning");
@@ -203,7 +202,7 @@ internal sealed partial class SettingsWindow
         RefreshDeepSeekConnection(connected, wallet);
         foreach (var choice in deepseekChoices)
         {
-            string[] parts = choice.Key.Split('.'); string selected = parts[0] switch { "mode" => settings.DeepSeekMode, "panel" => settings.DeepSeekPanelStyle, "speed" => settings.DeepSeekSpeedSource, _ => settings.DeepSeekRingPeriod };
+            string[] parts = choice.Key.Split('.'); string selected = parts[0] switch { "mode" => settings.DeepSeekMode, "panel" => settings.DeepSeekPanelStyle, _ => settings.DeepSeekSpeedSource };
             choice.Value.IsChecked = parts[1] == selected; choice.Value.IsEnabled = !busy && !session.RequiresRestart && connected && reading != null;
         }
         bool budget = settings.DeepSeekMode == "budget";
@@ -211,10 +210,8 @@ internal sealed partial class SettingsWindow
         deepseekModeNote!.Text = ui.Text(budget ? "main.deepseek.budget_note" : "main.deepseek.balance_note");
         deepseekBalanceRow!.Visibility = deepseekBalance.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         var compact = ReadCompact();
-        int ringSlot = compact.Components.Any(value => value.Id == "quotaGauge" && value.Shown)
-            ? Array.FindIndex(compact.Rings, value => value.Provider == "deepseek") : -1;
-        deepseekRingHint!.Text = ui.Text(ringSlot == 0 ? "deepseek.ring_hint.outer" : ringSlot == 1 ? "deepseek.ring_hint.inner" : "deepseek.ring_hint.none");
-        deepseekRingLink!.Content = ui.Text(ringSlot < 0 ? "deepseek.ring_hint.choose" : "deepseek.ring_hint.change");
+        deepseekRingHint!.Text = ui.Text("layout.quota_component");
+        deepseekRingLink!.Content = ui.Text(compact.DeepSeekRing == null ? "deepseek.ring_hint.choose" : "deepseek.ring_hint.change");
         AutomationProperties.SetName(deepseekRingLink, (string)deepseekRingLink.Content);
         deepseekRingLink.IsEnabled = !busy && !session.RequiresRestart && connected;
         if (deepseekDailyValue != settings.DeepSeekDailyBudget) { deepseekDailyValue = settings.DeepSeekDailyBudget; deepseekDaily!.Text = DeepSeekBudgetText(deepseekDailyValue); }

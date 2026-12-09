@@ -11,6 +11,10 @@ internal static class PreferencesChecks
         var store = new PreferencesStore(file, recoverDamagedFiles: false);
         try
         {
+            var freshRequest = JsonSerializer.SerializeToElement(CompactBarSettings.Request(new(), "en", ["deepseek"]));
+            Check(freshRequest.GetProperty("useQuotaComponents").GetBoolean() && !freshRequest.TryGetProperty("options", out _)
+                && !freshRequest.TryGetProperty("layout", out _) && !freshRequest.TryGetProperty("warnings", out _)
+                && !freshRequest.TryGetProperty("componentOptions", out _), "A fresh projection asks Core for the standard bar");
             var missing = store.Load();
             Check(!missing.Unavailable && missing.Value.IsValid && !Directory.Exists(root), "Missing settings must use defaults without creating files");
             Check(missing.Value.IslandAppearance == "liquidGlass", "The appearance default matches the Mac preference");
@@ -55,29 +59,40 @@ internal static class PreferencesChecks
                 && restored.Value.ProviderModes["codex"] == "disabled" && restored.Value.ProviderModes["claude"] == "automatic"
                 && restored.Value.HideProjects && !restored.Value.ShowAppButtons && !restored.Value.ShowEmbeddedCodexSessions && restored.Value.RetentionMinutes == 60, "Unicode source choices, module modes and display preferences must survive relaunch");
             // The collapsed bar's size, component choices and the new materials, under the Mac's keys.
-            var first = new CompactReadingId("codex", "5h");
-            var second = new CompactReadingId("claude", "window:model-week", "claude/model/abc");
-            var ringOptions = new CompactChoices { RingLayout = "single", FirstReading = first, SecondReading = second, RingDim = false, WarningLimit = 0 };
-            var choices = ringOptions.ToJson();
+            const string choices = """{"version":1,"ringLayout":"single","firstReading":{"provider":"codex","measure":"5h"},"secondReading":{"provider":"claude","measure":"window:model-week","bucket":"claude/model/abc"},"ringDim":false,"warningLimit":0}""";
             Check(store.Save(original with { CompactBarSize = "large", CompactComponentOptions = choices, IslandAppearance = "graphite", CompactSingleTask = "percent" }),
                 "The bar size, component choices, graphite and the percent core must save");
             var sized = store.Load().Value; string saved = File.ReadAllText(file);
             Check(sized.CompactBarSize == "large" && sized.CompactComponentOptions == choices && sized.IslandAppearance == "graphite" && sized.CompactSingleTask == "percent"
                 && saved.Contains("\"compactBarSize\": \"large\"") && saved.Contains("\"compactComponentOptions\": \"" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(choices)) + "\""),
                 "Component choices are stored as the Mac's data and survive relaunch");
-            Check(CompactChoices.Parse(sized.CompactComponentOptions) == ringOptions, "A single ring retains both saved readings across relaunch");
-            using (var automatic = JsonDocument.Parse(CompactChoices.With(choices, "secondReading", null)))
+            var legacyRoot = System.Text.Json.Nodes.JsonNode.Parse(saved)!.AsObject();
+            const string configuration = """{"version":1,"leading":["activity"],"trailing":[],"quotas":{},"warnings":["ssh"],"singleTask":"stage","options":{"warningStyle":"dot"}}""";
+            Check(store.Save(sized with { CompactBarConfiguration = configuration, WarningKinds = ["ssh"] }), "A quota configuration saves beside the legacy settings");
+            var edited = store.Load();
+            var stored = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllBytes(file))!.AsObject();
+            Check(!edited.Unavailable && edited.Value.CompactBarConfiguration == configuration && edited.Value.WarningKinds.SequenceEqual(["ssh"])
+                && !DesktopPreferences.WarningsOnBar(configuration) && stored["schemaVersion"]!.GetValue<int>() == 2
+                && stored["compactBarConfiguration"]!.GetValue<string>() == Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(configuration)),
+                "The configuration round trips as UTF-8 data in schema 2");
+            var savedRequest = JsonSerializer.SerializeToElement(CompactBarSettings.Request(edited.Value, "en", ["deepseek"]));
+            Check(savedRequest.GetProperty("configuration").GetString() == configuration && !savedRequest.TryGetProperty("options", out _)
+                && !savedRequest.TryGetProperty("layout", out _), "A saved configuration supersedes every migration input");
+            foreach (string key in new[] { "compactIslandLayout", "compactComponentOptions", "compactSingleTask", "compactMetric", "quotaWindowID",
+                "claudeQuotaWindowID", "moduleWindows", "quotaRingOuter", "quotaRingInner", "deepseekRingPeriod" })
+                Check(System.Text.Json.Nodes.JsonNode.DeepEquals(stored[key], legacyRoot[key]), "Legacy setting changed: " + key);
+            string atLimit = configuration.PadRight(CompactBarSettings.ByteLimit);
+            stored["compactBarConfiguration"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(atLimit));
+            Check(PreferencesCodec.Decode(JsonSerializer.SerializeToUtf8Bytes(stored)).CompactBarConfiguration == atLimit,
+                "The 32,768-byte limit includes its endpoint");
+            foreach (string damaged in new[] { "@", Convert.ToBase64String(new byte[] { 0xff }), Convert.ToBase64String("{}"u8),
+                Convert.ToBase64String("{"u8), Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(atLimit + " ")) })
             {
-                var options = automatic.RootElement;
-                Check(!options.TryGetProperty("secondReading", out _) && !options.GetProperty("firstReading").TryGetProperty("bucket", out _),
-                    "Automatic and the service's own bucket are omitted from the saved choices");
+                stored["compactBarConfiguration"] = damaged;
+                var recoveredConfig = PreferencesCodec.Decode(JsonSerializer.SerializeToUtf8Bytes(stored));
+                Check(recoveredConfig.CompactBarConfiguration == null && recoveredConfig.CompactLayout == sized.CompactLayout &&
+                    recoveredConfig.DeepSeekRingPeriod == "week", "A damaged configuration falls back to the saved legacy bar");
             }
-            var invalidStyle = CompactChoices.With(choices, "ringLayout", "future");
-            Check(CompactChoices.Parse(invalidStyle) == ringOptions with { RingLayout = "concentric" },
-                "An unknown ring style preserves both readings");
-            var edited = CompactChoices.With(invalidStyle, "firstReading", second);
-            Check(CompactChoices.Parse(edited) == ringOptions with { RingLayout = "concentric", FirstReading = second },
-                "Editing one slot keeps the other slot's full reading ID");
             // The expanded panel's blocks and choices, also as the Mac's data; damage reads as unset.
             const string panelLayout = "{\"blocks\":[\"claude\",\"tasks\"],\"version\":1}";
             string panelOptions = PanelChoices.With(PanelChoices.With(null, "rowFields", new[] { "rate", "model" }), "pageSize", 5);
@@ -95,20 +110,6 @@ internal static class PreferencesChecks
             Check(!panelRecovered.Unavailable && panelRecovered.Value.ExpandedPanelLayout == null && panelRecovered.Value.ExpandedPanelOptions == null
                 && panelRecovered.Value.IslandExpandMode == "hover" && panelRecovered.Value.CompactLayout == original.CompactLayout && panelRecovered.Value.LastSettingsPane == "layout" && panelRecovered.Value.SettingsLayoutTab == "expandedPanel",
                 "A damaged panel layout or choice reads as automatic and default without touching other settings");
-            const string damagedField = "{\"version\":1,\"multiRing\":\"segments\",\"paceTick\":\"yes\",\"warningStyle\":\"dot\",\"ringLayout\":\"future\",\"later\":[1,2]}";
-            var readBack = CompactChoices.Parse(damagedField);
-            Check(readBack.MultiRing == "segments" && readBack.WarningStyle == "dot" && readBack.PaceTick && readBack.RingLayout == "concentric",
-                "A damaged or unknown field reads as its default without resetting the other choices");
-            var oneChange = System.Text.Json.Nodes.JsonNode.Parse(CompactChoices.With(damagedField, "lowColor", false))!.AsObject();
-            Check(oneChange["lowColor"]!.GetValue<bool>() == false && oneChange["multiRing"]!.GetValue<string>() == "segments" && oneChange["warningStyle"]!.GetValue<string>() == "dot"
-                && oneChange["paceTick"]!.GetValue<string>() == "yes" && oneChange["ringLayout"]!.GetValue<string>() == "future" && oneChange["later"] is System.Text.Json.Nodes.JsonArray,
-                "Saving one choice keeps every other field as saved, even values this version cannot read");
-            Check(CompactChoices.Parse(CompactChoices.With("broken", "warningLimit", 0)) == CompactChoices.Default with { WarningLimit = 0 },
-                "Unreadable text starts the change from the defaults");
-            Check(CompactChoices.Parse(sized.CompactComponentOptions).MultiRing == "average" && CompactChoices.Parse("broken").MultiRing == "average"
-                && CompactChoices.Parse("{}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"unknown\"}").MultiRing == "average"
-                && CompactChoices.Parse("{\"multiRing\":7}").MultiRing == "average" && CompactChoices.Parse("{\"multiRing\":\"service\"}").MultiRing == "service"
-                && CompactChoices.Parse(new string('x', CompactChoices.ByteLimit + 1)) == CompactChoices.Default, "Choices parse per field and fall back when damaged");
             Check(!store.Save(original with { IslandAppearance = "tinted" }), "The retired tinted material cannot be saved");
             Check(store.Save(original with { IslandAppearance = "liquidGlassLight" }) && store.Load().Value.IslandAppearance == "liquidGlassLight", "Light Liquid Glass is a saved material");
             Check(store.Save(original with { IslandAppearance = "graphite" }) && store.Load().Value.IslandAppearance == "graphite", "Graphite is a saved material");

@@ -82,7 +82,11 @@ public enum CompactBarPresentation {
         public let lane: String?
         public let before: String?
         public let offset: Int?
-        public init(kind: String, component: String? = nil, lane: String? = nil, before: String? = nil, offset: Int? = nil) {
+        public let field: String?
+        public let value: String?
+        public init(kind: String, component: String? = nil, lane: String? = nil, before: String? = nil, offset: Int? = nil,
+                    field: String? = nil, value: String? = nil) {
+            self.field = field; self.value = value
             self.kind = kind; self.component = component; self.lane = lane; self.before = before; self.offset = offset
         }
     }
@@ -112,6 +116,24 @@ public enum CompactBarPresentation {
             self.action = action; self.context = context; self.attached = attached; self.strip = strip
             self.componentOptions = componentOptions; self.size = size
             self.useQuotaComponents = useQuotaComponents; self.configuration = configuration
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            useQuotaComponents = try values.decodeIfPresent(Bool.self, forKey: .useQuotaComponents)
+            if useQuotaComponents == true && !values.contains(.options) { options = Options() }
+            else { options = try values.decode(Options.self, forKey: .options) }
+            layout = try values.decodeIfPresent(String.self, forKey: .layout)
+            warnings = try values.decodeIfPresent([String].self, forKey: .warnings)
+            language = try values.decode(String.self, forKey: .language)
+            providers = try values.decode([AgentProvider].self, forKey: .providers)
+            action = try values.decodeIfPresent(Action.self, forKey: .action)
+            context = try values.decodeIfPresent(CompactBarContext.self, forKey: .context)
+            attached = try values.decode(Bool.self, forKey: .attached)
+            strip = try values.decode(Bool.self, forKey: .strip)
+            componentOptions = try values.decodeIfPresent(String.self, forKey: .componentOptions)
+            size = try values.decodeIfPresent(String.self, forKey: .size)
+            configuration = try values.decodeIfPresent(String.self, forKey: .configuration)
         }
     }
     public struct Entry: Codable, Equatable, Sendable {
@@ -647,6 +669,64 @@ public enum CompactBarPresentation {
         switch action.kind {
         case "restore": config = .standard(enabled: enabled)
         case "addQuota": addedQuota = config.addQuota(enabled: enabled)?.rawValue
+        case "quota":
+            typealias Quota = CompactBarConfiguration.Quota
+            guard let item = action.component.flatMap(CompactBarConfiguration.Item.init(rawValue:)), item.quotaID != nil,
+                  var quota = config.quota(item), let value = action.value else { return false }
+            if let row = action.offset, !quota.services.indices.contains(row) { return false }
+            switch action.field {
+            case "track":
+                guard value == "one" || value == "two" else { return false }
+                quota.trackTwo(value == "two", enabled: enabled, supported: Set(HarnessRegistry.ids { $0.balance != nil }))
+            case "service", "period":
+                guard let row = action.offset else { return false }
+                if action.field == "service" {
+                    guard let provider = AgentProvider(rawValue: value), HarnessRegistry.descriptor(for: provider)?.balance != nil else { return false }
+                    quota.selectService(provider, row: row)
+                } else {
+                    guard let period = QuotaDashboardPresentation.Period(rawValue: value) else { return false }
+                    quota.selectPeriod(period, row: row)
+                }
+            case "show":
+                guard let show = Quota.Show(rawValue: value) else { return false }
+                quota.show = show
+            case "number":
+                guard let metric = Metric(rawValue: value) else { return false }
+                quota.number = metric
+            case "numberFrom":
+                guard let source = Quota.NumberFrom(rawValue: value) else { return false }
+                quota.selectNumberFrom(source)
+            default: return false
+            }
+            config.quotas[item.rawValue] = quota
+        case "shared":
+            guard let raw = action.value, let value = Bool(raw) else { return false }
+            switch action.field {
+            case "paceTick": config.shared.paceTick = value
+            case "lowColor": config.shared.lowColor = value
+            default: return false
+            }
+        case "option":
+            guard let key = action.field,
+                  ["multiRing", "multiCore", "endMark", "statusShow", "statusWidth", "rateMeasure",
+                   "firstOutput", "clockShow", "warningStyle", "warningLimit"].contains(key),
+                  let literal = action.value, let value = try? JSONSerialization.jsonObject(with: Data(literal.utf8), options: .fragmentsAllowed),
+                  var options = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(config.options)) as? [String: Any]
+            else { return false }
+            options[key] = value
+            // Options decode field by field, so a value Core cannot read would silently
+            // become the default; reject it like any other invalid edit instead.
+            guard let bytes = try? JSONSerialization.data(withJSONObject: options),
+                  let edited = try? JSONDecoder().decode(CompactComponentOptions.self, from: bytes),
+                  let decoded = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(edited)) as? [String: Any],
+                  let kept = decoded[key],
+                  let keptBytes = try? JSONSerialization.data(withJSONObject: [key: kept], options: .sortedKeys),
+                  let wantedBytes = try? JSONSerialization.data(withJSONObject: [key: value], options: .sortedKeys),
+                  keptBytes == wantedBytes else { return false }
+            config.options = edited
+        case "singleTask":
+            guard let value = action.value.flatMap(SingleTask.init(rawValue:)) else { return false }
+            config.singleTask = value
         case "warning", "warningOff":
             guard let raw = action.component, let warning = CompactIslandLayout.Warning(rawValue: raw) else { return false }
             config.setWarning(warning, on: action.kind == "warning")

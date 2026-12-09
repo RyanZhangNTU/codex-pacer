@@ -30,7 +30,7 @@ internal static class OcclusionSchedulingChecks
             window.ApplyPreferences(new() { IslandAppearance = "classic" }); window.Show();
             await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
             window.Reveal(); await window.WaitForPresentationAsync(); await Task.Delay(400);
-            var quota = (AlternatingQuotaText)window.FindName("QuotaLabel"); var badge = (ActivityBadge)window.FindName("Badge");
+            var quota = window.CompactQuotas(false).First(view => view.Numbers.ShownTexts.Length > 0).Numbers; var badge = (ActivityBadge)window.FindName("Badge");
             bool composed = badge.RotationScheduling.Composed; ulong sequence = engine.LatestSnapshot!.Sequence;
             Check(!window.DecorationsOccluded && quota.Scheduling.Scheduled, "The uncovered island retains its alternating labels");
             // The reference panel shares a row with Codex's banked resets, whose capsule takes turns too.
@@ -68,6 +68,7 @@ internal static class OcclusionSchedulingChecks
         while (pending.Count > 0)
         {
             var node = pending.Pop();
+            if (node is CompactQuotaView) continue;
             if (node is AlternatingQuotaText { SharedPhase: true } turns) found.Add(turns);
             for (int index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++) pending.Push(VisualTreeHelper.GetChild(node, index));
         }

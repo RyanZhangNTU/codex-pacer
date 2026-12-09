@@ -325,6 +325,7 @@ public partial class App : Application
                 });
             };
         }
+        island.CompactSession = settingsSession;
         island.SaveIslandPlacement = edit => settingsSession.ChangeAsync(edit);
         notificationActions = new NotificationActions(engineReady.Task, () => quitting || settingsSession.Current.SystemNotifications != true, island.Reveal,
             () => engine.SendAsync("snoozeDeepSeekSpike"), OpenNotificationLink, notificationLifetime.Token, () => applications.Open("deepseek"),

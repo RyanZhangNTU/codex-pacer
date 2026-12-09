@@ -32,7 +32,17 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 
 ### Quota components
 
-The quota-component client opts in to `projectCompactBar` with `useQuotaComponents`. For migration, pass the released layout and options. Core uses the supplied enabled services and available readings to resolve the old rings. Save the returned `configurationJSON` under `compactBarConfiguration` and send it back as `configuration` for later projections. Use the instance IDs from the projected lanes and each component's own `quota` drawing. The current WPF client uses the legacy projection.
+WPF sends `useQuotaComponents: true` with every `projectCompactBar` request. A fresh profile omits the layout and options. For migration, the shell supplies the 4.10.0 settings, enabled providers and current readings. It saves the returned `configurationJSON` under `compactBarConfiguration` and passes it back as `configuration`. Each instance has a lane ID of the form `quota:<uuid>`. Its component contains the `quota` drawing and number entries. The editor uses `quotaServices` for service names, availability and periods.
+
+| Action kind | Fields |
+| --- | --- |
+| `addQuota` | The reply identifies the new instance in `addedQuota`. |
+| `quota` | Set `component` to an existing instance ID. Use `field` and `value` to edit `track` (`one` or `two`), `show` (`ringAndNumber`, `ringOnly`, `numberOnly`), `number` (`remaining`, `pace`) or `numberFrom` (`first`, `second`, `alternate`). For `service` and `period`, include the row in `offset` (0 or 1) and a provider ID or period (`5h`, `7d`) in `value`. |
+| `shared` | Set `field` to `paceTick` or `lowColor` and `value` to the string `"true"` or `"false"`. |
+| `option` | Set `field` to `multiRing`, `multiCore`, `endMark`, `statusShow`, `statusWidth`, `rateMeasure`, `firstOutput`, `clockShow`, `warningStyle` or `warningLimit`. The string in `value` contains a JSON literal, including the quotes for a string option. The other options keep their saved values. |
+| `singleTask` | Set `value` to `stage`, `count` or `percent`. |
+
+`hide`, `move` and `shift` accept instance IDs. `restore` replaces the configuration with the standard one for the enabled services. Core rejects the whole request for an unknown instance or edit field, an invalid row, or a value it cannot read, including an option literal of the wrong type or an unknown choice.
 
 The wallet context's `budgetWindow` carries the budget chosen by `deepseekRingPeriod`, with the other budget as fallback. The optional `credits[].hasReading` distinguishes a startup placeholder from a credit response whose percentage is unavailable. A placeholder remains eligible when Core migrates automatic rings.
 

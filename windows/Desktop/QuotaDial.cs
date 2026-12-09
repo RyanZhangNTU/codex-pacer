@@ -6,6 +6,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Data;
 
 namespace CodexPacer.Windows;
 
@@ -364,48 +365,44 @@ public sealed class CompactQuotaGlyph : FrameworkElement
     private Brush Shade(string provider) => PreviewLight is bool light ? PacerPalette.ProviderShade(provider, light) : PacerPalette.Provider(provider);
     private const double Start = 125, Sweep = 290;
     private CompactRing[] rings = [];
-    private EngineWallet? clock;
-    private string layout = "concentric";
-    private bool vertical;
-    private bool linked;
-    private CompactReadingId? focus;
+    private string? layout;
     private double size = 20;
     internal int RingCount => rings.Length;
-    internal bool ShowsPriceClock => clock != null;
-    /// How the rings are arranged now: single, concentric, side or split.
-    internal string Arrangement => clock != null ? "clock" : rings.Length == 0 ? "none" : rings.Length == 1 ? "single"
-        : layout switch { "single" => "single", "sideBySide" => "side", "split" => "split", _ => "concentric" };
-    internal void Update(CompactProjection value, EngineWallet? wallet, bool strip = false)
-    {
-        var nextClock = value.GaugeClock ? wallet : null;
-        string style = value.RingStyle ?? value.Choices.RingLayout;
-        // Equal rings in the same tone draw nothing new.
-        if (rings.SequenceEqual(value.Rings) && DeepSeekPriceClock.SameDrawing(clock, nextClock) && layout == style
-            && vertical == strip && size == value.Sizes.Gauge && tone == (PacerPalette.Accent, PacerPalette.Light)) return;
-        tone = (PacerPalette.Accent, PacerPalette.Light);
-        rings = value.Rings.ToArray(); clock = nextClock;
-        layout = style; vertical = strip; size = value.Sizes.Gauge;
-        double unit = size / 20;
-        Width = Arrangement == "side" && !vertical ? 36 * unit : size; Height = Arrangement == "side" && vertical ? 36 * unit : size;
-        InvalidateVisual();
-    }
+    internal string? Arrangement => layout;
     private (string, bool)? tone;
-    /// While the quota value takes turns, only the ring of the reading it names
-    /// stays bright; a value that names no ring steps both back, as on the Mac.
-    internal void Highlight(bool link, CompactReadingId? reading)
+
+    private static readonly DependencyProperty FirstOpacity = Emphasis("FirstEmphasis");
+    private static readonly DependencyProperty SecondOpacity = Emphasis("SecondEmphasis");
+    private static DependencyProperty Emphasis(string name) => DependencyProperty.Register(name, typeof(double), typeof(CompactQuotaGlyph),
+        new FrameworkPropertyMetadata(1.0, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    internal void Update(CompactQuotaDrawing quota, double gaugeSize, AlternatingQuotaText? numbers = null)
     {
-        if (linked == link && focus == reading) return;
-        linked = link; focus = reading; InvalidateVisual();
+        if (!rings.SequenceEqual(quota.Rings) || layout != quota.RingStyle || Width != gaugeSize || tone != (PacerPalette.Accent, PacerPalette.Light))
+        {
+            rings = quota.Rings; layout = quota.RingStyle; Width = Height = size = gaugeSize;
+            tone = (PacerPalette.Accent, PacerPalette.Light);
+            InvalidateVisual();
+        }
+        for (int index = 0; index < 2; index++)
+        {
+            var property = index == 0 ? FirstOpacity : SecondOpacity;
+            var order = index < rings.Length ? quota.DimOrder : null;
+            int slot = order == null ? -1 : Array.FindIndex(order, id => id == rings[index].Reading);
+            if (numbers?.Layer(slot) is { } layer)
+            {
+                if (BindingOperations.GetBinding(this, property)?.Source != layer)
+                    SetBinding(property, new Binding(nameof(Opacity)) { Source = layer, Mode = BindingMode.OneWay });
+            }
+            else SetValue(property, order is { Length: > 1 } && numbers != null ? 0.0 : 1.0);
+        }
     }
-    internal bool Linked => linked;
-    internal CompactReadingId? Highlighted => linked ? focus : null;
     protected override void OnRender(DrawingContext drawing)
     {
         double unit = size / 20;
         drawing.PushTransform(new ScaleTransform(unit, unit));
         var centre = new Point(10, 10);
-        if (clock != null) DeepSeekPriceClock.DrawCompact(drawing, clock, 20);
-        else switch (Arrangement)
+        switch (Arrangement)
         {
             case "single":
                 Gauge(drawing, rings[0], centre, 8.5, 3);
@@ -413,10 +410,6 @@ public sealed class CompactQuotaGlyph : FrameworkElement
             case "concentric":
                 Gauge(drawing, rings[0], centre, 8.75, 2.1);
                 Gauge(drawing, rings[1], centre, 5.45, 2.1);
-                break;
-            case "side":
-                Gauge(drawing, rings[0], vertical ? new(10, 8) : new(8, 10), 6.3, 2.1);
-                Gauge(drawing, rings[1], vertical ? new(10, 28) : new(28, 10), 6.3, 2.1);
                 break;
             case "split":
                 Gauge(drawing, rings[0], centre, 8, 2.1, 204, 132, 2.1);
@@ -442,8 +435,8 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         double start = Start, double span = Sweep, double tickHalfLength = 2)
     {
         bool faded = ring.Dimmed || ring.Remaining == null;
-        bool steppedBack = linked && rings.Length > 1 && Arrangement != "split" && (focus == null || ring.Reading != focus);
-        drawing.PushOpacity((faded ? 0.5 : 1) * (steppedBack ? 0.42 : 1));
+        double emphasis = (double)GetValue(ReferenceEquals(ring, rings[0]) ? FirstOpacity : SecondOpacity);
+        drawing.PushOpacity((faded ? 0.5 : 1) * (.42 + .58 * emphasis));
         RingDrawing.Arc(drawing, centre, radius, start, span, Track(ring), stroke, false, faded);
         if (ring.Exhausted != true && ring.Remaining is double percent && percent > 0)
             RingDrawing.Arc(drawing, centre, radius, start, span * Math.Clamp(percent / 100, 0, 1), Fill(ring), stroke);

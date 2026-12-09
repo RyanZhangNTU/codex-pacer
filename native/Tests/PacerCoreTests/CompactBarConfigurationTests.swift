@@ -287,6 +287,48 @@ final class CompactBarConfigurationTests: XCTestCase {
         XCTAssertNil(Presentation.project(request))
     }
 
+    func testQuotaActionValidationAndFieldFallback() throws {
+        typealias Action = CompactBarPresentation.Action
+        var seed = Configuration.standard(enabled: [.codex])
+        seed.options.endMark = false
+        seed.options.statusWidth = .long
+        let id = try XCTUnwrap(seed.quotaItems.first?.rawValue)
+        var request = CompactBarPresentation.Request(providers: [.codex], useQuotaComponents: true, configuration: seed.json)
+        for action in [
+            Action(kind: "quota", component: "quota:" + UUID().uuidString, field: "show", value: "ringOnly"),
+            Action(kind: "quota", component: id, field: "track", value: "three"),
+            Action(kind: "quota", component: id, field: "service", value: "codex"),
+            Action(kind: "quota", component: id, offset: -1, field: "service", value: "claude"),
+            Action(kind: "quota", component: id, offset: 1, field: "period", value: "5h"),
+            Action(kind: "quota", component: id, offset: 2, field: "period", value: "7d"),
+            Action(kind: "quota", component: id, offset: 0, field: "service", value: "missing"),
+            Action(kind: "quota", component: id, offset: 0, field: "period", value: "day"),
+            Action(kind: "quota", component: id, field: "number", value: "balance"),
+            Action(kind: "quota", component: id, field: "numberFrom", value: "last"),
+            Action(kind: "shared", field: "lowColor", value: "1"),
+            Action(kind: "shared", field: "ringDim", value: "false"),
+            Action(kind: "singleTask", value: "unknown"),
+            Action(kind: "option", field: "statusWidth", value: "broken"),
+            Action(kind: "option", field: "statusWidth", value: "42"),
+            Action(kind: "option", field: "statusWidth", value: #""wide""#),
+            Action(kind: "option", field: "firstReading", value: "null")
+        ] {
+            request.action = action
+            XCTAssertNil(CompactBarPresentation.project(request), String(describing: action))
+        }
+        request.action = .init(kind: "option", field: "statusWidth", value: #""short""#)
+        let options = try XCTUnwrap(CompactBarPresentation.project(request)?.configurationJSON.flatMap(Configuration.decode)?.options)
+        XCTAssertEqual(options.statusWidth, .short)
+        XCTAssertFalse(options.endMark)
+        for (field, value) in [("number", "pace"), ("numberFrom", "alternate")] {
+            request.action = .init(kind: "quota", component: id, field: field, value: value)
+            request.configuration = try XCTUnwrap(CompactBarPresentation.project(request)?.configurationJSON)
+        }
+        let quota = try XCTUnwrap(request.configuration.flatMap(Configuration.decode)?.quotas[id])
+        XCTAssertEqual(quota.number, .pace)
+        XCTAssertEqual(quota.numberFrom, .alternate)
+    }
+
     private func snapshot(_ provider: AgentProvider, minutes: [Int]) -> QuotaSnapshot {
         .init(buckets: [.init(id: provider.rawValue, name: nil, plan: nil, windows: minutes.map {
             .init(id: "window-\($0)", usedPercent: 40, durationMinutes: $0, resetsAt: now.addingTimeInterval(3600))
