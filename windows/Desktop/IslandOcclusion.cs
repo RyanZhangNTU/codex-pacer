@@ -20,11 +20,13 @@ public partial class IslandWindow
     private const double RepairWindowSeconds = 10;
     private readonly Queue<double> topmostAttempts = new(TopmostRepairLimit);
     private readonly Queue<double> fullscreenAttempts = new(TopmostRepairLimit);
+    private readonly DispatcherTimer topmostRepairRetry = new(DispatcherPriority.ContextIdle);
     private readonly DispatcherTimer fullscreenRaiseRetry = new(DispatcherPriority.ContextIdle);
     internal int FullscreenRaiseAttempts { get; private set; }
     internal double LastFullscreenRaiseAt { get; private set; }
     internal int TopmostChecks { get; private set; }
     internal int TopmostRaiseAttempts { get; private set; }
+    internal bool TopmostRepairPending => topmostRepairRetry.IsEnabled;
     private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
     internal bool DecorationsOccluded => decorationsOccluded;
     private DisplayPresence presence = null!;
@@ -42,8 +44,8 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        if (!presence.Present) { fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
-        else { topmostAttempts.Clear(); ResetFullscreenRaises(); occlusion?.Request(); }
+        if (!presence.Present) { topmostRepairRetry.Stop(); fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
+        else { ResetTopmostRepairs(); ResetFullscreenRaises(); occlusion?.Request(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -57,6 +59,7 @@ public partial class IslandWindow
     }
     private void InitializeOcclusion()
     {
+        topmostRepairRetry.Tick += RetryTopmostRepair;
         fullscreenRaiseRetry.Tick += RetryFullscreenRaise;
         SourceInitialized += (_, _) =>
         {
@@ -139,19 +142,45 @@ public partial class IslandWindow
         // A failed SetWindowPos may produce no WinEvent.
         occlusion?.Request();
     }
+    private void ResetTopmostRepairs()
+    {
+        topmostRepairRetry.Stop();
+        topmostAttempts.Clear();
+    }
+    private void RetryTopmostRepair(object? sender, EventArgs args)
+    {
+        topmostRepairRetry.Stop();
+        occlusion?.Request();
+    }
     private void CheckTopmost(IntPtr hwnd)
     {
         TopmostChecks++;
-        if (presentationStopped || topmostAttempts.Count == TopmostRepairLimit || !presence.Present || !IsVisible
+        if (presentationStopped || !presence.Present || !IsVisible
             || WindowState == WindowState.Minimized || !ShouldShowIsland(FullscreenOnTarget)
-            || NativeWindowBounds.IsTopmost(hwnd) != false || !NativeWindowBounds.IsShown(hwnd)) return;
+            || NativeWindowBounds.IsTopmost(hwnd) != false || !NativeWindowBounds.IsShown(hwnd))
+        {
+            topmostRepairRetry.Stop();
+            return;
+        }
 
-        // A full queue stays latched until presence returns or topology changes.
+        // Allow at most three repairs in any ten seconds. If the island is still down,
+        // retry when the oldest attempt expires. A healthy island needs no timer.
         double now = Clock();
         while (topmostAttempts.TryPeek(out double oldest) && now - oldest >= RepairWindowSeconds) topmostAttempts.Dequeue();
+        if (topmostAttempts.Count == TopmostRepairLimit)
+        {
+            if (!topmostRepairRetry.IsEnabled)
+            {
+                double remaining = RepairWindowSeconds - (now - topmostAttempts.Peek());
+                topmostRepairRetry.Interval = TimeSpan.FromMilliseconds(Math.Ceiling(remaining * 1000));
+                topmostRepairRetry.Start();
+            }
+            return;
+        }
+        topmostRepairRetry.Stop();
         topmostAttempts.Enqueue(now);
         TopmostRaiseAttempts++;
-        if (!NativeWindowBounds.RestoreTopmost(hwnd)) return;
+        if (!NativeWindowBounds.RestoreTopmost(hwnd)) { occlusion?.Request(); return; }
         NativeWindowBounds.RaiseOwnedSurface(hwnd, Badge.RotationScheduling.Window);
         NativeWindowBounds.RaiseOwnedSurface(hwnd, StripBadge.RotationScheduling.Window);
         NativeWindowBounds.RaiseOwnedSurface(hwnd, DecorationWindowHandle);
@@ -166,6 +195,7 @@ public partial class IslandWindow
     }
     private void DisposeOcclusion()
     {
+        ResetTopmostRepairs(); topmostRepairRetry.Tick -= RetryTopmostRepair;
         ResetFullscreenRaises(); fullscreenRaiseRetry.Tick -= RetryFullscreenRaise;
         occlusion?.Dispose(); occlusion = null;
         if (occlusionSource is { IsDisposed: false }) occlusionSource.RemoveHook(OcclusionMessage);

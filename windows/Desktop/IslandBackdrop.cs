@@ -39,6 +39,9 @@ public partial class IslandWindow
             backdropSource = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
             var hwnd = new WindowInteropHelper(this).Handle;
             SetWindowLongPtr(hwnd, -20, new IntPtr(GetWindowLongPtr(hwnd, -20).ToInt64() | 0x08000000L | 0x80));
+            // Other apps can reorder WPF's ordinary hidden owner and pull the island out of the topmost band.
+            // WS_EX_TOOLWINDOW already keeps the island off the taskbar and out of Alt+Tab.
+            NativeWindowBounds.DetachOwner(hwnd);
             backdropSource?.AddHook(BackdropMessage);
             backdrop.Prefer(islandAppearance);
             RememberDisplay();

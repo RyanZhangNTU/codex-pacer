@@ -21,7 +21,12 @@ internal static class NativeWindowBounds
         => RaiseWithoutActivation(new WindowInteropHelper(window).Handle, 0);
     private static bool RaiseWithoutActivation(IntPtr hwnd, uint flags)
         => SetWindowPos(hwnd, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | flags);
-    // Set the band on this HWND even when its hidden owner and owned surfaces were demoted together.
+    internal static bool DetachOwner(IntPtr hwnd)
+    {
+        SetWindowLongPtr(hwnd, -8 /* GWLP_HWNDPARENT */, IntPtr.Zero);
+        return GetWindow(hwnd, 4 /* GW_OWNER */) == IntPtr.Zero;
+    }
+    // Verify that the island is back in the topmost band before raising its surfaces.
     internal static bool RestoreTopmost(IntPtr hwnd)
         => RaiseWithoutActivation(hwnd, 0x0200) && IsTopmost(hwnd) == true; // SWP_NOOWNERZORDER
     internal static void RaiseOwnedSurface(IntPtr owner, IntPtr surface)

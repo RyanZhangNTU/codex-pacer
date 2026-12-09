@@ -10,7 +10,12 @@ $taskScreens = @(Get-Process -ErrorAction SilentlyContinue | Where-Object {
 if ($taskScreens.Count) { throw 'Another Pacer screen test is active. Close or coordinate it before continuing.' }
 $taskEngine = Join-Path $taskRoot "windows/Desktop/bin/$Configuration/net10.0-windows/Engine/PacerEngine.exe"
 if (!(Test-Path -LiteralPath $taskEngine)) { throw 'Build the desktop before running material acceptance.' }
-if (!$Output) { $Output = Join-Path $taskRoot ('output/windows/backdrop/' + [guid]::NewGuid().ToString('N')) }
+if (!$Output) {
+    # Each run saves its captures in a folder of its own; keep the four latest besides this one.
+    $taskRuns = Join-Path $taskRoot 'output/windows/backdrop'
+    Remove-PacerOldItems -Directory $taskRuns -Pattern '^[0-9a-f]{32}$' -Keep 4 -OlderThanHours 1
+    $Output = Join-Path $taskRuns ([guid]::NewGuid().ToString('N'))
+}
 $taskOutput = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $taskOutput) { throw 'Use a fresh output directory for each screen test.' }
 New-Item -ItemType Directory -Path $taskOutput | Out-Null

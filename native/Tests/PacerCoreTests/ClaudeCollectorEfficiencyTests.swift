@@ -14,11 +14,11 @@ class FakeInotify:
 class FixtureTailer(Tailer):
     def __init__(self,home):
         # Real temporary files; injected notifications, no real host/listener.
-        self.home=home;self.cursors={};self.watches={};self.dirty=set();self.scans=0
+        self.home=home;self.cursors={};self.watches={};self.dirty=set();self.scans=0;self.retained=set()
         self.fd,self.write_fd=os.pipe();os.set_blocking(self.fd,False)
         self.libc=FakeInotify();self.work=collections.Counter()
-    def entries(self,path,limit):
-        self.work['entries']+=1;return super().entries(path,limit)
+    def entries(self,path,directories=False):
+        self.work['entries']+=1;return super().entries(path,directories=directories)
     def modified(self,path):
         self.work['modified']+=1;return super().modified(path)
     def notify(self,path,mask,name=b''):
@@ -65,6 +65,49 @@ def finish(tailer):
         let error = String(decoding: stderr.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
         XCTAssertEqual(child.terminationStatus, 0, error)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    func testClaudeActivityPythonDiscoveryKeepsRecentAndTrackedTranscripts() throws {
+        let result = try evaluate(#"""
+with tempfile.TemporaryDirectory(prefix='pacer-claude-discovery-') as temporary:
+    home = pathlib.Path(temporary)
+    project = home / 'projects' / 'zz-old'
+    project.mkdir(parents=True)
+    now = time.time()
+    def log(path, modified):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'\n')
+        os.utime(path, (modified, modified))
+        return path
+    for i in range(270):
+        (project / ('directory-%d.jsonl' % i)).mkdir()
+        log(project / ('old-%d.jsonl' % i), now - 200)
+    target = log(project / 'zz-resumed.jsonl', now - 150)
+    hooks = log(home / 'pacer' / 'events.jsonl', now - 200)
+    os.utime(project, (now - 300, now - 300))
+    for i in range(260):
+        log(home / 'projects' / ('new-%d' % i) / 'other.jsonl', now - 100)
+    tailer = FixtureTailer(home)
+    try:
+        tailer.discover()
+        assert target not in tailer.cursors
+        with target.open('ab') as handle:
+            handle.write(b'\n')
+        tailer.discover()
+        assert target in tailer.cursors
+        assert project.stat().st_mtime < now - 200
+        tailer.retained = {'zz-resumed'}
+        for i in range(40):
+            log(project / 'zz-resumed' / 'subagents' / ('agent-%d.jsonl' % i), now + 100)
+        tailer.discover()
+        assert target in tailer.cursors
+        assert hooks in tailer.cursors
+        assert len(tailer.cursors) == 32
+        print(json.dumps({"cursors": len(tailer.cursors)}))
+    finally:
+        tailer.close()
+"""#)
+        XCTAssertEqual(result["cursors"] as? Int, 32)
     }
 
     func testKnownAppendReadsImmediatelyWithoutInventoryAndDiscoveryStillHandlesNewSourcesAndRotation() throws {

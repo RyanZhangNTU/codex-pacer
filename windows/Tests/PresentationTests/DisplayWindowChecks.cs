@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -159,19 +160,25 @@ internal static class DisplayWindowChecks
             using var presence = new DisplayPresence(observe: false);
             var topology = new MutableDisplayTopology(display);
             double now = 1;
+            Func<double>? retryClock = null;
             var window = new IslandWindow(engine.Client, true, false, animationOverride: false, presence: presence,
-                displayTopologyFactory: () => topology, presentationClock: () => now) { IsHitTestVisible = false, AllowClose = true };
+                displayTopologyFactory: () => topology, presentationClock: () => retryClock?.Invoke() ?? now) { IsHitTestVisible = false, AllowClose = true };
             try
             {
                 window.ApplyPreferences(new() { IslandAppearance = appearance, IslandExpandMode = "click" });
                 window.Show(); await Settle(window, $"Showing the {appearance} island before topmost repair");
                 var hwnd = new WindowInteropHelper(window).Handle;
-                var owner = GetWindow(hwnd, 4); // GW_OWNER
-                uint ownerThread = GetWindowThreadProcessId(owner, out uint process);
-                Check(owner != IntPtr.Zero && !IsWindowVisible(owner) && process == Environment.ProcessId
-                    && ownerThread != 0 && ownerThread == GetWindowThreadProcessId(hwnd, out _),
-                    "Demote only this island thread's hidden WPF owner");
+                void CheckUnowned()
+                {
+                    long style = GetWindowLongPtr(hwnd, -20).ToInt64();
+                    Check(GetWindow(hwnd, 4) == IntPtr.Zero, "The island must have no native owner");
+                    Check((style & 0x80) != 0 && (style & 0x40000) == 0 && !window.ShowInTaskbar,
+                        "The island must stay a tool window without a taskbar button");
+                }
+                CheckUnowned();
                 Check(IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == true, "The island starts visible and topmost");
+                window.Hide(); window.Show(); await Settle(window, $"Showing the {appearance} island again");
+                CheckUnowned();
                 Check(GetWindowRect(fixture.Handle, out var cover) && new Rect(cover.Left, cover.Top, cover.Right - cover.Left,
                     cover.Bottom - cover.Top).IntersectsWith(window.VisibleScreenBounds), "The ordinary cover must overlap the island");
                 bool activated = false;
@@ -183,9 +190,9 @@ internal static class DisplayWindowChecks
                     trigger();
                     await Until(() => window.TopmostChecks > checks, "The event must reach an occlusion batch");
                 }
-                void Demote(bool throughOwner = false)
+                void Demote()
                 {
-                    FullscreenFixture.SetZOrder(throughOwner ? owner : hwnd, throughOwner ? 1 : -2); // HWND_BOTTOM or HWND_NOTOPMOST
+                    FullscreenFixture.SetZOrder(hwnd, new(-2)); // HWND_NOTOPMOST
                     Check(IsWindowVisible(hwnd) && NativeWindowBounds.IsTopmost(hwnd) == false, "Demotion clears the native bit on the visible island");
                 }
                 async Task Restored()
@@ -193,6 +200,7 @@ internal static class DisplayWindowChecks
                     await Until(() => NativeWindowBounds.IsTopmost(hwnd) == true, "The island must recover its native topmost bit");
                     raises++;
                     Check(window.TopmostRaiseAttempts == raises, "Each demotion needs exactly one native raise");
+                    Check(!window.TopmostRepairPending, "A restored island must have no pending retry");
                     await fixture.Send("top");
                     var decoration = window.DecorationWindowHandle;
                     Check(IsWindowVisible(hwnd) && Above([.. Surfaces(window), decoration], fixture.Handle),
@@ -204,37 +212,58 @@ internal static class DisplayWindowChecks
                     "The island must stay demoted without another raise");
 
                 await Observe(() => SendResume(hwnd));
-                Check(window.TopmostRaiseAttempts == raises, "A healthy topmost bit needs no raise on resume");
+                Check(window.TopmostRaiseAttempts == raises && !window.TopmostRepairPending, "A healthy island needs no raise or retry on resume");
                 Demote(); await Restored();
                 await Observe(() => SendResume(hwnd)); // Drain the ordinary window's preceding HWND_TOP.
-                int beforeOwner = window.TopmostChecks;
-                Demote(throughOwner: true);
-                await Until(() => window.TopmostChecks > beforeOwner, "Demoting the hidden owner alone must schedule a topmost check");
-                await Restored();
+                uint thread = GetWindowThreadProcessId(hwnd, out _);
+                var hidden = new List<IntPtr>();
+                Check(EnumThreadWindows(thread, (candidate, _) =>
+                {
+                    // WPF's hidden window is an ordinary top-level HwndWrapper; skip message-only and IME windows.
+                    var name = new StringBuilder(64);
+                    if (candidate != hwnd && !IsWindowVisible(candidate) && GetWindow(candidate, 4) == IntPtr.Zero
+                        && GetAncestor(candidate, 1) == GetDesktopWindow() && GetClassName(candidate, name, name.Capacity) > 0
+                        && name.ToString().StartsWith("HwndWrapper[", StringComparison.Ordinal)) hidden.Add(candidate);
+                    return true;
+                }, IntPtr.Zero) && hidden.Count > 0, "The island thread must have a hidden, unowned window to demote");
+                foreach (var candidate in hidden) FullscreenFixture.SetZOrder(candidate, new(1)); // HWND_BOTTOM
+                await Observe(() => SendResume(hwnd));
+                Check(NativeWindowBounds.IsTopmost(hwnd) == true && window.TopmostRaiseAttempts == raises,
+                    "Moving WPF's hidden window to the bottom must leave the island topmost without a repair");
                 if (!PresentationInput.SkipForeground("DisplayWindowChecks.TopmostRepairFocus"))
                     Check(!activated && GetForegroundWindow() != hwnd, "Topmost repair must leave focus off the island");
 
-                now += 11; // The first two attempts have aged out.
+                now += 11; // Start with the first repair outside the window.
                 for (int i = 0; i < 3; i++) { Demote(); await Restored(); }
-                await Observe(() => Demote()); StillDown();
+                await Observe(Demote); StillDown();
+                Check(window.TopmostRepairPending, "A fourth demotion must schedule a retry");
+                // Ignore the clock advance on unrelated WinEvents until the one-shot timer fires.
+                double blockedAt = now;
+                retryClock = () => window.TopmostRepairPending ? blockedAt : now;
                 now += 11;
-                await Observe(() => SendResume(hwnd)); StillDown();
+                await Restored();
+                retryClock = null;
+                for (int i = 0; i < 2; i++) { Demote(); await Restored(); }
+                await Observe(Demote); StillDown();
+                Check(window.TopmostRepairPending, "Filling the next repair window must schedule another retry");
                 if (appearance == "classic")
                 {
                     presence.Apply(SessionSwitchReason.SessionLock);
+                    Check(!window.TopmostRepairPending, "Locking the session must cancel the pending retry");
                     presence.Apply(SessionSwitchReason.SessionUnlock);
                 }
                 else topology.Set(display with { Work = display.Work with { Bottom = display.Work.Bottom - 1 } });
                 await Restored();
 
                 presence.ApplyDisplayState(0);
-                await Observe(() => Demote()); StillDown();
+                await Observe(Demote); StillDown();
+                Check(!window.TopmostRepairPending, "The island must have no pending retry while the display is off");
                 presence.ApplyDisplayState(1);
                 await Restored();
             }
             finally { window.Close(); }
         }
-        Console.WriteLine("PASS native topmost recovery for the island and its hidden owner, repair limit, presence and topology");
+        Console.WriteLine("PASS unowned island stays topmost when WPF's hidden window moves and recovers across repair windows, presence changes and topology changes");
     }
 
     internal static async Task CheckExpansionAnchor()
@@ -516,6 +545,10 @@ internal static class DisplayWindowChecks
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SendMessageW")] private static extern IntPtr SendMessage(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumCallback callback, IntPtr data);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumThreadWindows(uint thread, EnumCallback callback, IntPtr data);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int capacity);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetWindowRect(IntPtr hwnd, out ScreenRectangle rectangle);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();

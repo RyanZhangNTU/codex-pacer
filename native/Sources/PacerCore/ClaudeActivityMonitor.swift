@@ -41,6 +41,7 @@ public actor ClaudeActivityMonitor {
         var delegation = ClaudeSSHDelegationState()
         var delegationSnapshot: ClaudeCodexDelegation.RemoteSnapshot?
         var lastFrame: Date
+        var retainedTranscripts: Set<String> = []
     }
     private var connections: [String: Connection] = [:]
     private var disconnected: [String: ClaudeActivityState] = [:]
@@ -179,7 +180,10 @@ public actor ClaudeActivityMonitor {
         wanted.removeAll(); disconnected.removeAll(); retry.removeAll(); localReader.reset(); local = ClaudeActivityState()
         await deadline.finish(readers: [], children: children)
     }
-    public func transcriptURL(for sessionID: String) -> URL? { localReader.transcriptURL(for: sessionID) }
+    public func transcriptURL(for sessionID: String) -> URL? {
+        guard let home else { return nil }
+        return localReader.transcriptURL(for: sessionID, home: home, excluding: localMirrorRoots)
+    }
     private func stopLocal() {
         localGeneration = UUID()
         localMirrorRoots.removeAll()
@@ -190,14 +194,20 @@ public actor ClaudeActivityMonitor {
         await readLocal(discover: true)
         // Rechecking recent baseline tails rides this existing minute tick.
         local.expireUnconfirmedBaseline(now: clock())
-        for id in Array(connections.keys) { connections[id]?.state.expireUnconfirmedBaseline(now: clock()) }
+        for id in Array(connections.keys) {
+            connections[id]?.state.expireUnconfirmedBaseline(now: clock())
+            if var connection = connections[id] {
+                retainRemoteTranscripts(&connection)
+                connections[id] = connection
+            }
+        }
         for (id, connection) in connections where clock().timeIntervalSince(connection.lastFrame) > 45 { closed(id, identity: connection.identity) }
         await connectWanted(); await publish()
     }
     private func readLocal(discover: Bool, attaching: Bool = false) async {
         guard let home else { return }
         if discover { refreshLocalExclusions(home: home) }
-        let result = localReader.read(home: home, discover: discover, excludingSessionIDs: localMirrorRoots)
+        let result = localReader.read(home: home, discover: discover, excludingSessionIDs: localMirrorRoots, retaining: local.openTranscriptIDs)
         var watchURLs = result.watchURLs
         if !discover, !result.records.isEmpty {
             let known = local.knownStartedSessionIDs
@@ -302,9 +312,20 @@ public actor ClaudeActivityMonitor {
         // Heartbeats bypass batching only when the visible state changed.
         if !connection.state.status.sameState(as: previousStatus) { urgent = true }
         if receivedDelegation { connection.delegationSnapshot = connection.delegation.snapshot(connection.target) }
+        retainRemoteTranscripts(&connection)
         connections[id] = connection
         if missingHome { park(id, identity: identity); await publish(); return }
         if received { await schedulePublish(immediate: urgent) }
+    }
+    private func retainRemoteTranscripts(_ connection: inout Connection) {
+        let active = connection.state.openTranscriptIDs
+        guard active != connection.retainedTranscripts,
+              var data = ClaudeActivityRecord.encode(["kind": "settings", "retainTranscriptIDs": active.sorted()]) else { return }
+        data.append(10)
+        do {
+            try connection.process.write(data)
+            connection.retainedTranscripts = active
+        } catch { /* The next frame retries while the pipe is open. */ }
     }
     /// SSH works but the host has no Claude home. That is not a connection
     /// failure: release the helper and look again much later.
