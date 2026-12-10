@@ -236,28 +236,77 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertNil(plain.attribute(.kern, at: 1, effectiveRange: nil), "A value without a unit is not spaced")
     }
 
-    func testRingsDimInStepWithTheValueOnlyWhenAsked() throws {
+    func testRingStyleControlsTheActualLayersAndKeepsUnknownReadingsDashed() throws {
+        let rings = [
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: 62, stale: false, time: 0.25),
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: nil, stale: true)
+        ]
+        let size = CGSize(width: 20, height: 20)
+        let glyph = QuotaRingsGlyph(rings: rings, layout: .concentric)
+        XCTAssertEqual(glyph.frameSize, size)
+        let host = NSHostingView(rootView: glyph.frame(width: 20, height: 20))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func quotaView(_ view: NSView) -> QuotaRingsView? {
+            (view as? QuotaRingsView) ?? view.subviews.lazy.compactMap(quotaView).first
+        }
+        let view = try XCTUnwrap(quotaView(host))
+        let groups = try XCTUnwrap(view.layer?.sublayers)
+        XCTAssertEqual(groups.count, 2)
+        let bodies = try groups.map { try XCTUnwrap($0.sublayers?.first) }
+        let tracks = try bodies.map { try XCTUnwrap($0.sublayers?.first as? CAShapeLayer) }
+        for (track, width) in zip(tracks, [17.5, 10.9]) {
+            XCTAssertEqual(try XCTUnwrap(track.path).boundingBoxOfPath.width, width, accuracy: 0.02)
+            XCTAssertEqual(track.lineWidth, 2.1, accuracy: 0.01)
+        }
+        XCTAssertEqual(bodies.map { $0.sublayers?.count }, [3, 1], "Only the fresh reading has a fill and time tick")
+        XCTAssertEqual(tracks[0].strokeColor, tracks[1].strokeColor)
+        XCTAssertNil(tracks[0].lineDashPattern); XCTAssertNotNil(tracks[1].lineDashPattern)
+        XCTAssertEqual(view.ringOpacities, [1, 0.5])
+        let split = QuotaRingsGlyph(rings: rings, layout: .split)
+        XCTAssertEqual(split.arrangement, .split); XCTAssertEqual(split.frameSize, size)
+        XCTAssertEqual(QuotaRingsGlyph(rings: rings, layout: .sideBySide).frameSize.width, 36)
+        XCTAssertEqual(QuotaRingsGlyph(rings: [rings[0]], layout: .split).arrangement, .single)
+    }
+
+    func testSplitAndConcentricRingsDimInStepWithTheValue() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
         let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
         window.contentView?.addSubview(view)
-        func ring(_ provider: AgentProvider) -> QuotaRingsView.Ring {
-            .init(tint: .systemTeal, remaining: 60, stale: false, time: 0.5, low: false, exhausted: false, provider: provider)
+        let five = CompactRingReading.ID(provider: .codex, measure: "5h")
+        let week = CompactRingReading.ID(provider: .codex, measure: "7d")
+        let claude = CompactRingReading.ID(provider: .claude, measure: "7d")
+        func ring(_ reading: CompactRingReading.ID?) -> QuotaRingsView.Ring {
+            .init(tint: .systemTeal, remaining: 60, stale: false, time: 0.5, low: false, exhausted: false, reading: reading)
         }
-        func draw(_ link: QuotaRingsGlyph.Link?, _ arrangement: QuotaRingsView.Arrangement = .concentric) {
-            view.update(.init(rings: [ring(.codex), ring(.claude)], arrangement: arrangement, vertical: false,
+        func draw(_ link: QuotaRingsGlyph.Link?, _ arrangement: QuotaRingsView.Arrangement = .concentric, readings: [CompactRingReading.ID?]) {
+            view.update(.init(rings: readings.map(ring), arrangement: arrangement, vertical: false,
                 size: CGSize(width: 20, height: 20), unit: 1, tick: .white, attention: .systemOrange, danger: .systemRed, link: link))
         }
-        draw(.init(order: [.codex, .claude], animates: false))
+        draw(.init(order: [five, claude], animates: false), readings: [five, claude])
         XCTAssertEqual(view.linkOpacities, [1, 0.42], "The ring the value is not naming dims")
-        draw(nil)
+        draw(nil, readings: [five, week])
         XCTAssertEqual(view.linkOpacities, [1, 1], "Without linked dimming both rings stay at full strength")
-        draw(.init(order: [.codex, .claude], animates: true), .split)
-        XCTAssertEqual(view.linkOpacities, [1, 1], "One service's two windows never dim")
-        draw(.init(order: [.codex, .claude], animates: true))
+        draw(.init(order: [five, week], animates: false), .split, readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [1, 0.42], "Split arcs dim in turn")
+        draw(.init(order: [week, five], animates: false), readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [0.42, 1], "Matching uses the window ID even when the entry order is reversed")
+        draw(.init(order: [nil, week, five], animates: false), readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [0.42, 0.42], "An extra provider has a turn without highlighting a ring")
+        draw(.init(order: [nil, five], animates: false), readings: [five, nil])
+        XCTAssertEqual(view.linkOpacities, [0.42, 0.42], "Two absent IDs never match")
+        draw(.init(order: [five, week], animates: true), readings: [five, week])
         let groups = try XCTUnwrap(view.layer?.sublayers)
-        for group in groups {
-            XCTAssertEqual(try XCTUnwrap(group.animation(forKey: "link")).beginTime, AlternatingQuotaText.epoch,
-                "The rings follow the same clock as the value")
+        let interval = AlternatingQuotaText.interval, fade = AlternatingQuotaText.fade, total = interval * 2
+        for (index, group) in groups.enumerated() {
+            let animation = try XCTUnwrap(group.animation(forKey: "link") as? CAKeyframeAnimation)
+            XCTAssertEqual(animation.beginTime, AlternatingQuotaText.epoch)
+            XCTAssertEqual(animation.duration, total)
+            XCTAssertEqual(animation.keyTimes?.map(\.doubleValue), [0, (interval - fade) / total, 0.5, (total - fade) / total, 1])
+            XCTAssertEqual(animation.values as? [Double], index == 0 ? [1, 1, 0.42, 0.42, 1] : [0.42, 0.42, 1, 1, 0.42])
         }
     }
 }

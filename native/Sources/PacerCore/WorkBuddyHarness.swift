@@ -210,9 +210,9 @@ private final class WorkBuddySessionStore {
 
     private func rows(_ db: OpaquePointer, owner: String, now: Date, known: Set<String>, columns: Set<String>) -> [Row]? {
         var statement: OpaquePointer?
-        let known = known.sorted().prefix(64)
+        let known = known.sorted()
         let placeholders = (0..<known.count).map { "?\($0 + 5)" }.joined(separator: ",")
-        let tracked = known.isEmpty ? "" : " UNION SELECT rowid FROM sessions WHERE id IN (" + placeholders + ")"
+        let tracked = known.isEmpty ? "0" : "id IN (" + placeholders + ")"
         let cwd = columns.contains("cwd") ? "cwd" : "NULL"
         let lastActivity = columns.contains("last_activity_at") ? "last_activity_at" : "NULL"
         let model = columns.contains("model") ? "model" : "NULL"
@@ -220,24 +220,26 @@ private final class WorkBuddySessionStore {
         let title = ["custom_title", "title"].filter(columns.contains).map { "NULLIF(trim(\($0)),'')" }
         let titles = title.isEmpty ? "NULL" : title.count == 1 ? title[0] : "COALESCE(" + title.joined(separator: ",") + ")"
         let playground = columns.contains("is_playground") ? "is_playground" : "NULL"
-        // WorkBuddy's recent-activity index is partial and covers cloud rows
-        // only. Read a bounded set of local candidates without forcing it.
-        // Already observed sessions are also looked up by primary key. The
-        // desktop's New Task screen marks its default workspace as playground.
-        let discovery = "SELECT rowid FROM (SELECT rowid FROM sessions ORDER BY rowid DESC LIMIT 512)"
-        let sql = """
-            WITH candidates AS (\(discovery)\(tracked))
-            SELECT id,status,updated_at,\(cwd),\(lastActivity),\(model),\(effort),\(titles),\(playground)
-            FROM candidates CROSS JOIN sessions ON sessions.rowid=candidates.rowid
-            WHERE user_id=?1 AND transport='local' AND deleted_at IS NULL
-              AND visibility IS NULL
-              AND COALESCE(is_background_automation,0)=0
-              AND updated_at<=?2 AND (
+        // WorkBuddy's recent-activity index covers cloud rows only. Apply
+        // local eligibility before ordering, and union exact tracked IDs.
+        let eligible = """
+            user_id=?1 AND transport='local' AND deleted_at IS NULL
+              AND visibility IS NULL AND COALESCE(is_background_automation,0)=0
+              AND typeof(id)='text' AND length(CAST(id AS BLOB)) BETWEEN 1 AND 256 AND instr(id,char(0))=0
+              AND typeof(updated_at)='integer' AND updated_at<=?2 AND (
                 (updated_at>=?3 AND lower(status) IN ('planning','working','running','pending'))
                 OR (updated_at>=?4 AND lower(status) IN ('completed','failed','terminated'))
               )
-            ORDER BY CASE lower(status) WHEN 'working' THEN 0 WHEN 'running' THEN 0 WHEN 'planning' THEN 0
-                     WHEN 'pending' THEN 1 ELSE 2 END,updated_at DESC,id LIMIT 64
+            """
+        let sql = """
+            WITH candidates AS (
+                SELECT rowid FROM (SELECT rowid FROM sessions WHERE \(eligible) AND NOT (\(tracked))
+                                   ORDER BY updated_at DESC LIMIT 64)
+                UNION SELECT rowid FROM sessions WHERE (\(tracked)) AND \(eligible)
+            )
+            SELECT id,status,updated_at,\(cwd),\(lastActivity),\(model),\(effort),\(titles),\(playground)
+            FROM candidates CROSS JOIN sessions ON sessions.rowid=candidates.rowid
+            ORDER BY updated_at DESC
             """
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else { return nil }
         defer { sqlite3_finalize(statement) }
@@ -505,6 +507,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
     private var owner: String?
     private var transcripts: [String: WorkBuddyTranscript] = [:]
     private var witnessed: [String: String] = [:]
+    private var openSessions: Set<String> = []
     private var witnessedRuns: Set<String> = []
     private var started: Date?
     private var lastSuccess: Date?
@@ -551,7 +554,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         lastObservation = nil; lastSuccess = nil; failureCount = 0; accountRetries = 0
         dailyCredits = nil; dailyCharged = nil; dailyReadAt = nil
         catchUpUntil = nil
-        owner = nil; transcripts.removeAll(); witnessed.removeAll(); witnessedRuns.removeAll(); started = nil
+        owner = nil; transcripts.removeAll(); witnessed.removeAll(); openSessions.removeAll(); witnessedRuns.removeAll(); started = nil
         runLog = WorkBuddyRunLog()
         return oldWatcher
     }
@@ -588,6 +591,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             owner = selectedOwner
             transcripts.removeAll()
             witnessed.removeAll()
+            openSessions.removeAll()
             witnessedRuns.removeAll()
             lastSuccess = nil
             catchUpUntil = nil
@@ -603,7 +607,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             let sidecarsExist = io.files.metadata(wal)?.isRegularFile == true && io.files.metadata(shm)?.isRegularFile == true
             if sidecarsExist, let owner, let store = WorkBuddySessionStore(url: db) {
                 runLog.read(home: home, files: io.files, now: now, within: WorkBuddySessionStore.activityLifetime)
-                switch store.read(owner: owner, now: now, known: Set(witnessed.keys)) {
+                switch store.read(owner: owner, now: now, known: openSessions) {
                 case .snapshot(let sessions, let runs):
                     if verifiedOwner(in: home, account: account) == owner {
                         project(sessions, runs: runs, store: store, owner: owner, home: home, now: now, into: &observation)
@@ -672,11 +676,9 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         witnessedRuns.formIntersection(runs.map(\.id))
         let canNavigate = home.standardizedFileURL == definition.defaultHome().standardizedFileURL
         let allRows = rows + linkedRows
-        let candidates = linkedRows.isEmpty ? rows : allRows.sorted {
-            let left = $0.isRunning || $0.status == "pending", right = $1.isRunning || $1.status == "pending"
-            return left == right ? $0.updated > $1.updated : left
-        }
-        let turns = readTurns(candidates, home: home, now: now)
+        let candidates = allRows.sorted { $0.updated > $1.updated }
+        let turns = readTurns(candidates, home: home, now: now, retaining: openSessions.union(runs.filter { witnessedRuns.contains($0.id) }.compactMap { $0.session?.id }))
+        openSessions.removeAll(keepingCapacity: true)
         let latest = allRows.max { $0.updated < $1.updated }?.id
         let usage = store.usage(owner: owner, now: now, latest: latest, sessions: currentIDs, requests: turns.mapValues(\.id))
         observation.usage = usage.latest
@@ -734,6 +736,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
                 if age < 5 { catchUpUntil = max(catchUpUntil ?? .distantPast, row.updated.addingTimeInterval(5)) }
                 continue
             }
+            if [.running, .waitingForInput].contains(task.phase) { openSessions.insert(row.id) }
             task.context.measure(usage.levels[row.id])
             observation.activities.append(task)
             if canNavigate, age < WorkBuddySessionStore.endingLifetime, let url = conversationURL(row.id) {
@@ -779,16 +782,24 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         }
     }
 
-    private func readTurns(_ rows: [WorkBuddySessionStore.Row], home: URL, now: Date) -> [String: WorkBuddyTranscript.Turn] {
+    private func readTurns(_ rows: [WorkBuddySessionStore.Row], home: URL, now: Date, retaining tracked: Set<String>) -> [String: WorkBuddyTranscript.Turn] {
         var turns: [String: WorkBuddyTranscript.Turn] = [:]
         var watched = Set<String>()
-        for row in rows {
-            if watched.count == 32 { break }
-            guard !watched.contains(row.id), let transcript = transcriptURL(row, home: home) else { continue }
+        let ordered = rows.filter { tracked.contains($0.id) } + rows.filter { !tracked.contains($0.id) }
+        var awaitingFiles: [URL] = []
+        for row in ordered {
+            guard (watched.count < 32 || tracked.contains(row.id)), !watched.contains(row.id),
+                  let transcript = transcriptURL(row, home: home) else { continue }
+            guard let stamp = io.files.metadata(transcript), stamp.isRegularFile else {
+                // Probe paths that may be created after a session starts.
+                if tracked.contains(row.id) || awaitingFiles.count < 32 { awaitingFiles.append(transcript) }
+                transcripts[row.id] = nil
+                continue
+            }
             watched.insert(row.id)
             watchURLs.append(transcript)
             do {
-                try transcripts[row.id, default: WorkBuddyTranscript()].read(transcript, session: row.id, files: io.files, now: now)
+                try transcripts[row.id, default: WorkBuddyTranscript()].read(transcript, session: row.id, files: io.files, now: now, metadata: stamp)
                 transcripts[row.id]?.observeThoughtLevel(row.thoughtLevel, selectedModel: row.selectedModel, updated: row.updated)
                 turns[row.id] = transcripts[row.id]?.turn
             } catch {
@@ -796,6 +807,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
                 witnessed.removeValue(forKey: row.id)
             }
         }
+        watchURLs += awaitingFiles
         return turns
     }
 

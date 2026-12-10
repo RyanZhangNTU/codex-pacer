@@ -14,6 +14,9 @@ namespace CodexPacer.Windows;
 
 public partial class IslandWindow
 {
+    private readonly TaskAlertSounds taskAlertSounds;
+    private void PlayTaskAlertSound() => taskAlertSounds.PlayAlert(compactPreferences.TaskAlertSoundName);
+
     private EngineTaskAlert? alert;
     private EngineTaskRow? alertRow;
     private string? alertNoticeId;

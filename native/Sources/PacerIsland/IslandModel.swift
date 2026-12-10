@@ -93,7 +93,7 @@ final class IslandModel: ObservableObject {
             updateCollapsedVisibility()
         }
     }
-    var compactPresentationCache: [Bool: (layout: CompactIslandLayout, request: CompactBarPresentation.Request, output: CompactBarPresentation.Output)] = [:]
+    var compactPresentationCache: [Bool: (layout: CompactBarConfiguration, request: CompactBarPresentation.Request, output: CompactBarPresentation.Output)] = [:]
     var activityState = ActivityApplicationState()
     var taskGroupingComputations: Int { activityState.taskGroupingComputations }
     @Published private(set) var latestFirstOutputLatency: TimeInterval?
@@ -1420,6 +1420,19 @@ final class IslandModel: ObservableObject {
             if !islandAlertPopups { dismissAlert() }
         }
     }
+    @Published var taskAlertSound: Bool {
+        didSet { defaults.set(taskAlertSound, forKey: TaskAlertSoundPreferences.enabledKey) }
+    }
+    @Published private(set) var taskAlertSoundName: String
+    var taskAlertSoundPolicy = TaskAlertSoundPolicy()
+    let playTaskAlertSound: (String) -> Void
+    var allowsTaskAlertSound: Bool { !demo || demoArguments?.contains("--demo-alert-sound") == true }
+
+    func selectTaskAlertSound(_ name: String) {
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(name)
+        defaults.set(taskAlertSoundName, forKey: TaskAlertSoundPreferences.nameKey)
+        if taskAlertSound && allowsTaskAlertSound { playTaskAlertSound(taskAlertSoundName) }
+    }
     @Published var alert: IslandAlert?
     @Published var alertTaskID: String?
     var alertHasLanded = false
@@ -1720,7 +1733,15 @@ final class IslandModel: ObservableObject {
         measuredStripHeight = rounded
         onLayoutChange?()
     }
-    @Published private(set) var compactLayout = CompactIslandLayout.load()
+    @Published private(set) var compactLayout = CompactBarConfiguration()
+    private func resolveCompactPeriod(_ provider: AgentProvider, snapshot: QuotaSnapshot?) {
+        guard let snapshot else { return }
+        var updated = compactLayout
+        updated.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
+        guard updated != compactLayout else { return }
+        compactLayout = updated
+        saveCompactConfiguration(updated)
+    }
     /// The expanded panel's saved blocks, nil while they follow the services,
     /// and how they draw. Settings writes both keys and reloads them here.
     @Published private(set) var savedPanelLayout: ExpandedPanelLayout?
@@ -2141,7 +2162,7 @@ final class IslandModel: ObservableObject {
     var headerStatus: String { compactTaskContext.headerStatusText(language: L10n.language) }
     var headerDisplayStatus: String { compactTaskContext.statusText(language: L10n.language) }
     func headerActivity(singleTask: ActivityBadgeSingleTask? = nil) -> HeaderActivity {
-        taskPresentation.header(singleTask: singleTask ?? ActivityBadgeSingleTask(defaults: defaults), symbol: StatusSymbols.symbol)
+        taskPresentation.header(singleTask: singleTask ?? compactLayout.singleTask, symbol: StatusSymbols.symbol)
     }
     var taskAccent: Color { Color(red: 0.56, green: 0.84, blue: 0.79) }
     func attentionKind(for activity: SessionActivity) -> PendingAttentionRequest.Kind? {
@@ -2165,30 +2186,6 @@ final class IslandModel: ObservableObject {
         else { togglePin() }
     }
     var selectedWindow: QuotaWindow? { providerSelectedWindow(selectedProvider) }
-    var compactMetricLabel: String {
-        L10n.text((defaults.string(forKey: "compactMetric").flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining).labelKey)
-    }
-    func compactQuotaValue(_ provider: AgentProvider, metric: String? = nil, selection: String? = nil) -> Double? {
-        CompactBarPresentation.quotaValue(provider: provider, snapshot: providerQuota(provider),
-            failed: providerQuotaError(provider) != nil,
-            metric: (metric ?? defaults.string(forKey: "compactMetric")).flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining,
-            selection: selection ?? defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)), now: now)
-    }
-    /// The percentage without its sign, for the docked strip's stacked units.
-    func compactQuotaNumber(_ provider: AgentProvider, metric: String? = nil, selection: String? = nil) -> String? {
-        compactQuotaValue(provider, metric: metric, selection: selection).map { "\(Int($0.rounded()))" }
-    }
-    func compactQuotaText(_ provider: AgentProvider, metric: String? = nil, selection: String? = nil) -> String {
-        if provider == .deepseek { return deepseekCompactText }
-        return compactQuotaNumber(provider, metric: metric, selection: selection).map { $0 + "%" } ?? "—"
-    }
-    func compactTimeRemainingNumber(_ provider: AgentProvider, selection: String? = nil) -> String? {
-        CompactBarPresentation.timeRemainingNumber(provider: provider, snapshot: providerQuota(provider),
-            selection: selection ?? defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)), now: now)
-    }
-    func compactTimeRemainingText(_ provider: AgentProvider, selection: String? = nil) -> String {
-        compactTimeRemainingNumber(provider, selection: selection).map { $0 + "%" } ?? "—"
-    }
     var rate: Double? { overview.displayedRate }
     var rateIsFresh: Bool { overview.rateIsFresh }
     private func permitsSSHHost(_ id: String?) -> Bool {
@@ -2262,7 +2259,8 @@ final class IslandModel: ObservableObject {
          claudeRemoteSetup: ClaudeRemoteSetup = ClaudeRemoteSetup(),
          deepseekMonitor: DeepSeekActivityMonitor = DeepSeekActivityMonitor(),
          durableMonitor: MacDurableMonitor = MacDurableMonitor(),
-         codexHooks: CodexHookHostDependencies? = nil) {
+         codexHooks: CodexHookHostDependencies? = nil,
+         playTaskAlertSound: @escaping (String) -> Void = MacTaskAlertSound.play) {
         self.defaults = defaults
         self.codexHookDependencies = codexHooks
         self.antigravityAppSettings = antigravityAppSettings
@@ -2271,8 +2269,10 @@ final class IslandModel: ObservableObject {
         islandHideMode = .load(from: defaults)
         isMenuBar = IslandDisplayMode.load(from: defaults).isMenuBar && !(demo && demoArguments?.contains("--demo-notch") == true)
         islandAlertPopups = defaults.object(forKey: "islandAlertPopups") as? Bool ?? true
+        taskAlertSound = TaskAlertSoundPreferences.enabled(in: defaults)
+        taskAlertSoundName = MacTaskAlertSound.resolvedName(defaults.string(forKey: TaskAlertSoundPreferences.nameKey))
+        self.playTaskAlertSound = playTaskAlertSound
         self.durableMonitor = durableMonitor
-        self.compactLayout = .load(from: defaults)
         self.savedPanelLayout = .load(from: defaults)
         self.panelOptions = .load(from: defaults)
         self.claudeMonitor = claudeMonitor
@@ -2318,6 +2318,7 @@ final class IslandModel: ObservableObject {
         expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
         pinned = expanded
         if demo { makeDemo() }
+        compactLayout = loadCompactConfiguration()
         updateCollapsedVisibility()
     }
 
@@ -2662,6 +2663,7 @@ final class IslandModel: ObservableObject {
             }
         }
         localQuota[provider] = shown; now = Date()
+        if shown.error == nil { resolveCompactPeriod(provider, snapshot: providerQuota(provider)) }
         present(notices); onLayoutChange?()
     }
 
@@ -2712,6 +2714,7 @@ final class IslandModel: ObservableObject {
         guard owner == codexQuotaOwnerID, state.context == UInt64(sourceGeneration), !stopped, !sleeping, isModuleEnabled(.codex) else { return }
         let successful = state.successCount > (codexQuotaState?.successCount ?? 0)
         codexQuotaState = state; codexQuota = state.snapshot; codexHistory = state.history
+        resolveCompactPeriod(.codex, snapshot: state.snapshot)
         codexErrorMessage = state.error; codexHistoryWarning = state.warning; codexRefreshing = state.refreshing || codexQuotaStarting; quotaCLI = state.executable
         if successful, let snapshot = state.snapshot {
             now = Date(); present(attention.quotaNotices(snapshot, at: now))
@@ -2850,6 +2853,7 @@ final class IslandModel: ObservableObject {
         guard owner == claudeQuotaOwnerID, state.context == UInt64(claudeGeneration), !stopped, !sleeping, isModuleEnabled(.claude) else { return }
         let successful = state.successCount > (claudeQuotaState?.successCount ?? 0)
         claudeQuotaState = state; claudeQuota = state.snapshot; claudeHistory = state.history
+        resolveCompactPeriod(.claude, snapshot: state.snapshot)
         claudeErrorMessage = state.error; claudeHistoryWarning = state.warning; claudeRefreshing = state.refreshing || claudeQuotaStarting; claudeQuotaSource = state.source
         claudeConnectionNeeded = state.failure.map { [ClaudeQuotaError.notLoggedIn, .credentialsExpired, .keychainAccessRequired, .accountChanged, .webChallenge, .organizationSelectionRequired].contains($0) } ?? false
         claudeOrganizationChoices = state.failure == .organizationSelectionRequired ? state.organizations : []
@@ -3130,14 +3134,14 @@ final class IslandModel: ObservableObject {
     static func sameVisibleStreamState(_ lhs: [String: RuntimeStreamStatus], _ rhs: [String: RuntimeStreamStatus]) -> Bool {
         lhs.count == rhs.count && lhs.allSatisfy { key, value in rhs[key].map(value.sameState(as:)) == true }
     }
-    func applyActivityUpdate(_ update: ActivityApplicationUpdate, popups: Bool = true) {
+    func applyActivityUpdate(_ update: ActivityApplicationUpdate, alertOnArrival: Bool = true) {
         // A waiting phase and an explicit request can replace each other in
         // one snapshot. Lay out once both parts of its attention state agree.
         if attentionRequests != update.requests { attentionRequests = update.requests }
         if activities != update.activities { activities = update.activities }
         else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
-        if popups { presentTaskAlerts(update.notices) }
+        if alertOnArrival { presentTaskAlerts(update.notices) }
         refreshAlertSummary()
     }
     func observeAttentionRequests(_ requests: [PendingAttentionRequest]) {
@@ -3340,7 +3344,7 @@ final class IslandModel: ObservableObject {
         if !quotaProviders.contains(selectedProvider) { selectedProvider = quotaProviders.first ?? .codex }
         // The header reports its width only when it changes, so the last measurement
         // stays: clearing it would leave the bar at the wider estimate after any setting.
-        compactLayout = .load(from: defaults); settingsRevision += 1
+        compactLayout = loadCompactConfiguration(); settingsRevision += 1
         savedPanelLayout = .load(from: defaults); panelOptions = .load(from: defaults)
         // Hide Project Names takes down an alert that names a project, as on Windows.
         if hideProjects, let item = alert?.latest,
@@ -3624,7 +3628,8 @@ final class IslandModel: ObservableObject {
     /// Each provider gets its own sample, whichever one Settings showed last.
     private func makeDemo() {
         redrawClock(demoClock())
-        for snapshot in DemoScenario.quota(.codex, at: now) { codexHistory.record(snapshot); codexQuota = snapshot }
+        let dualWindow = demoArguments?.contains("--demo-codex-windows") == true
+        for snapshot in DemoScenario.quota(.codex, at: now, codexFiveHour: dualWindow) { codexHistory.record(snapshot); codexQuota = snapshot }
         for snapshot in DemoScenario.quota(.claude, at: now) { claudeHistory.record(snapshot); claudeQuota = snapshot }
         if demoArguments?.contains("--demo-antigravity") == true {
             localQuota[.antigravity] = DemoScenario.antigravityQuota(at: now)
@@ -3674,7 +3679,7 @@ final class IslandModel: ObservableObject {
     private func applyDemoSnapshot() {
         activityState.demoActivities = demoActivities.filter { !sshMonitoring.offIDs.contains($0.sourceHostID ?? "") }
         let update = activityState.applyDemoSnapshot(enabled: Set(enabledProviders), at: now, visibility: activityVisibility)
-        applyActivityUpdate(update, popups: false); present(update.notices)
+        applyActivityUpdate(update, alertOnArrival: false); present(update.notices)
     }
     func applyDemoAntigravityProgress(_ snapshot: HarnessActivity, setup: LocalHarnessProgressSetup.State) {
         guard demo else { return }

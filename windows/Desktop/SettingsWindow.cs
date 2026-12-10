@@ -32,6 +32,7 @@ internal sealed partial class SettingsWindow : Window
     private readonly DeepSeekConnectionCoordinator? webConnection;
     private readonly ClaudeConnectionCoordinator? claudeConnection;
     private readonly NotificationSession? notifications;
+    private readonly TaskAlertSounds taskAlertSounds;
     private readonly Action openNotificationSettings;
     private readonly IslandWindow? surfaceWindow;
     private readonly ISystemAppearanceSource appearance;
@@ -77,7 +78,7 @@ internal sealed partial class SettingsWindow : Window
 
     internal SettingsWindow(UiText ui, PreferencesSession session, IStartupRegistration startup, bool demo, bool? darkOverride = null, EngineClient? engine = null, Task? sourceReady = null, NotificationSession? notifications = null,
         DeepSeekConnectionCoordinator? webConnection = null, ClaudeConnectionCoordinator? claudeConnection = null, Action? openNotificationSettings = null, IslandWindow? surfaceWindow = null, PreferencesStore? preferencesStore = null, IDisplayTopologySource? displayTopology = null, Func<Uri, bool>? guideLinkLauncher = null, Action<string>? guideCopyLink = null, ISystemAppearanceSource? appearanceSource = null, Func<Uri, bool>? systemSettingsLauncher = null, WindowsUpdateService? updater = null,
-        HarnessAccounts? harnessAccounts = null)
+        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null)
     {
         if (darkOverride != null && !demo) throw new ArgumentException("Theme fixtures require demo mode.");
         WindowRendering.Prepare(this);
@@ -88,6 +89,7 @@ internal sealed partial class SettingsWindow : Window
         this.webConnection = webConnection;
         this.claudeConnection = claudeConnection;
         this.notifications = notifications;
+        this.taskAlertSounds = taskAlertSounds ?? TaskAlertSounds.SystemSounds;
         this.surfaceWindow = surfaceWindow;
         appearance = appearanceSource ?? surfaceWindow?.AppearanceSource ?? new SystemAppearanceSource(action => Dispatcher.BeginInvoke(action));
         Resources[typeof(ISystemAppearanceSource)] = appearance;

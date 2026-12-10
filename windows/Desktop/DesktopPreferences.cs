@@ -41,8 +41,13 @@ internal sealed record DesktopPreferences
     public string IslandAppearance { get; init; } = "liquidGlass";
     public string IslandHideMode { get; init; } = "never";
     public bool IslandAlertPopups { get; init; } = true;
+    public bool TaskAlertSound { get; init; }
+    private static readonly string DefaultTaskAlertSoundName = TaskAlertSounds.SystemSounds.Resolve(null);
+    public string TaskAlertSoundName { get; init; } = DefaultTaskAlertSoundName;
     public string IslandExpandMode { get; init; } = "hover";
     public string ExpandedQuotaStyle { get; init; } = "split";
+    public string? CompactBarConfiguration { get; init; }
+    internal bool HasLegacyCompactSettings { get; init; }
     public string? CompactLayout { get; init; }
     // Core's CompactComponentOptions as JSON; null keeps every default.
     public string? CompactComponentOptions { get; init; }
@@ -252,11 +257,13 @@ internal sealed record DesktopPreferences
         && Appearances.Contains(IslandAppearance)
         && IslandHideMode is "never" or "idle" or "always" && SettingsLayoutTab is "collapsedBar" or "expandedPanel"
         && IslandExpandMode is "hover" or "click"
+        && TaskAlertSoundName is { Length: <= 251 } && TaskAlertSoundName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
         && ExpandedQuotaStyle is "split" or "classic"
         && DelegationTriggers.Contains(CodexDelegationTrigger) && ValidDelegationModel(CodexDelegationModel) && DelegationEfforts.Contains(CodexDelegationEffort)
         && DelegationRecords.Contains(CodexDelegationRecords) && DelegationRecordsHours.Contains(CodexDelegationRecordsHours)
         && DelegationSandboxes.Contains(CodexDelegationSandbox) && ValidDelegationInstructions(CodexDelegationInstructions)
         && DelegationConcurrency.Contains(CodexDelegationConcurrency) && DelegationQuotaFloors.Contains(CodexDelegationQuotaFloor)
+        && (CompactBarConfiguration == null || Encoding.UTF8.GetByteCount(CompactBarConfiguration) <= CompactBarSettings.ByteLimit)
         && (CompactLayout == null || Encoding.UTF8.GetByteCount(CompactLayout) <= 8192)
         && (CompactComponentOptions == null || Encoding.UTF8.GetByteCount(CompactComponentOptions) <= CompactChoices.ByteLimit)
         && (IslandDisplayPlaces == null || Encoding.UTF8.GetByteCount(IslandDisplayPlaces) <= IslandScreenMemory.ByteLimit)
@@ -380,12 +387,13 @@ internal sealed record DesktopPreferences
             }),
             monitorSSH = MonitorSSH,
             sshHostsOff = SshHostsOff,
+            taskAlertSound = TaskAlertSound,
             deepseekSettings = new { mode = DeepSeekMode, daily = DeepSeekDailyBudget, weekly = DeepSeekWeeklyBudget,
                 ringPeriod = DeepSeekRingPeriod, speedSource = DeepSeekSpeedSource, showsTurnCost = DeepSeekShowsTurnCost, balanceSource = DeepSeekBalanceSource },
             // The reminders that follow the bar's warnings notify only while it shows them. Only this
             // flag reaches the engine, so reordering the bar stays a presentation edit.
             reminderSettings = new { warnings = WarningKinds, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
-                warningsOnBar = WarningsOnBar(CompactLayout) },
+                warningsOnBar = WarningsOnBar(CompactBarConfiguration ?? CompactLayout) },
             expandedPanel = new { layout = ExpandedPanelLayout, options = ExpandedPanelOptions, deepseekDetailed = DeepSeekPanelStyle != "simple" },
             codexExecutable = CodexExecutable,
             codexHome = CodexHome,

@@ -97,7 +97,8 @@ public partial class IslandWindow : Window
         Func<(MotionBounds Screen, MotionBounds WorkArea)>? screenGeometry = null,
         Func<IBackdropSystemSource>? backdropSystemFactory = null, Func<Window, ICompositionBackdrop>? backdropFactory = null,
         Func<IDisplayTopologySource>? displayTopologyFactory = null, ISystemAppearanceSource? appearanceSource = null,
-        DisplayPresence? presence = null, HarnessAccounts? harnessAccounts = null, Func<double>? presentationClock = null)
+        DisplayPresence? presence = null, HarnessAccounts? harnessAccounts = null, Func<double>? presentationClock = null,
+        TaskAlertSounds? taskAlertSounds = null)
     {
         InitializeComponent();
         if (PresentationTestDisplay.Current != null)
@@ -107,6 +108,7 @@ public partial class IslandWindow : Window
         }
         Icon = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"), UriKind.Absolute));
         this.engine = engine; this.chinese = chinese; this.demo = demo; this.position = position;
+        this.taskAlertSounds = taskAlertSounds ?? TaskAlertSounds.SystemSounds;
         if (displayMode is < 0 or > 2) throw new ArgumentOutOfRangeException(nameof(displayMode));
         this.displayMode = displayMode;
         this.desktopApplications = desktopApplications;
@@ -160,6 +162,7 @@ public partial class IslandWindow : Window
         MoreButton.ContextMenu.Closed += (_, _) => Dispatcher.BeginInvoke(() =>
         { if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start(); }, DispatcherPriority.Input);
         engine.Snapshot += QueueSnapshot;
+        engine.TaskAlertSound += PlayTaskAlertSound;
         engine.Status += value => Dispatcher.InvokeAsync(() => SetStatus(ui.Text(value == "engineStopped" ? "windows.connection.closed" : "windows.connection.refresh_failed")));
         ShellProjection.Changed += OnShellProjectionChanged;
         Loaded += (_, _) => OnShellProjectionChanged("");
@@ -277,7 +280,7 @@ public partial class IslandWindow : Window
         var image = Bitmap(96); Save(image, path);
         string nativePath = Path.Combine(Path.GetDirectoryName(path)!, Path.GetFileNameWithoutExtension(path) + "-native-dpi.png");
         Save(Bitmap(dpi.PixelsPerInchX), nativePath);
-        _ = new Typeface(QuotaLabel.FontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out var resolvedFont);
+        _ = new Typeface(PacerFonts.Interface, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal).TryGetGlyphTypeface(out var resolvedFont);
         File.WriteAllText(Path.ChangeExtension(path, ".json"), JsonSerializer.Serialize(new
         {
             schemaVersion = 1, syntheticOnly = true, acceptance = "pending", fixtureClock = latest?.CapturedAt,
@@ -290,10 +293,10 @@ public partial class IslandWindow : Window
             hostWidth = ActualWidth, hostHeight = ActualHeight, surfaceBounds, viewport,
             pixelWidth = image.PixelWidth, pixelHeight = image.PixelHeight, renderDpi = 96, windowDpi = dpi.PixelsPerInchX,
             nativeDpiFile = Path.GetFileName(nativePath),
-            leadingWidth = HeaderLeading.DesiredSize.Width, trailingWidth = HeaderTrailing.DesiredSize.Width, quotaWidth = QuotaLabel.Width,
-            target = destination, appliedFrame = lastFrame, embeddedFont = QuotaLabel.FontFamily.Source,
+            leadingWidth = HeaderLeading.DesiredSize.Width, trailingWidth = HeaderTrailing.DesiredSize.Width, quotaWidth = CompactQuotas(false).FirstOrDefault()?.Numbers.Width,
+            target = destination, appliedFrame = lastFrame, embeddedFont = PacerFonts.Interface.Source,
             embeddedFontFace = resolvedFont?.FontUri.AbsoluteUri, embeddedFontWeight = resolvedFont?.Weight.ToOpenTypeWeight(),
-            animations = AnimationsEnabled, quotaHeight = QuotaLabel.Height, quotaDesired = QuotaLabel.DesiredSize,
+            animations = AnimationsEnabled, quotaHeight = CompactQuotas(false).FirstOrDefault()?.Numbers.Height, quotaDesired = CompactQuotas(false).FirstOrDefault()?.Numbers.DesiredSize,
             renderingDiagnostics = new { frames = renderedFrames, meanMilliseconds = totalRenderMilliseconds / Math.Max(1, renderedFrames), worstMilliseconds = worstRenderMilliseconds, worstIntervalMilliseconds = worstFrameIntervalMilliseconds, boundsMilliseconds, visualsMilliseconds, layoutMilliseconds, renderTier = RenderCapability.Tier >> 16 },
             animationPhaseLocked = false, rows = rows.Skip(page * PageSize).Take(PageSize), header = latest?.Presentation?.Header
         }, new JsonSerializerOptions { WriteIndented = true, PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
@@ -890,8 +893,9 @@ public partial class IslandWindow : Window
         if (harnessAccounts != null) harnessAccounts.Changed -= UpdateHarnessAccount;
         if (presentationStopped) return;
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
+        engine.TaskAlertSound -= PlayTaskAlertSound;
         foregroundBeforeBarClick = null;
-        presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); QuotaLabel.Stop(); StripQuota.Stop();
+        presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); foreach (var view in CompactQuotas(false).Concat(CompactQuotas(true))) view.Numbers.Stop();
         ClearAlertHoverArea();
         if (decoration != null) { decoration.Close(); decoration = null; }
         foreach (var clock in pageClocks) clock.Dispose(); pageClocks.Clear();

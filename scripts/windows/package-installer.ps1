@@ -19,6 +19,8 @@ if ($QaScope) { $taskScope = ([Guid]::ParseExact($QaScope, 'N')).ToString('N') }
 $taskOutput = Join-Path $taskRoot 'output/windows'
 $taskArtifacts = Join-Path $taskOutput $(if ($taskScope -eq 'default') { 'installer-artifact' } else { 'installer-qa' })
 New-Item -ItemType Directory -Path $taskArtifacts -Force | Out-Null
+# Payloads of earlier runs. Lifecycle tests read the payload of the receipt they just packaged.
+Remove-PacerOldItems -Directory (Join-Path $taskRoot 'out') -Pattern '^installer-(payload|patch|patch-meta)-[0-9a-f]{8}$' -Keep 2 -OlderThanHours 24
 $taskPayload = Join-Path $taskRoot ('out/installer-payload-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $taskPayload -Force | Out-Null
 # Lifecycle tests may pass an already extracted payload directory.
@@ -138,7 +140,11 @@ if ($BaseManifest) {
     $taskDescription = [ordered]@{ schemaVersion=1; baseBuild=$taskBaseBuild; baseManifestSHA256=$taskBaseDigest; files=@($taskCarried) }
     [IO.File]::WriteAllText($taskPatchFile, ($taskDescription | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
     $taskPatchName = $taskName.Replace('-setup-', '-patch-')
-    $taskPatch = Invoke-PacerInno $taskPatchPayload $taskPatchName ('installer-compile-' + $taskScope + '-patch.log') @('/DPacerPatch=1', ('/DPacerPatchFile=' + $taskPatchFile))
+    try { $taskPatch = Invoke-PacerInno $taskPatchPayload $taskPatchName ('installer-compile-' + $taskScope + '-patch.log') @('/DPacerPatch=1', ('/DPacerPatchFile=' + $taskPatchFile)) }
+    finally {
+        # Only the compiler reads the patch payload and its description.
+        if ($env:PACER_KEEP_TEMP -ne '1') { Remove-PacerFolder $taskPatchPayload; Remove-PacerFolder $taskPatchMeta }
+    }
     $taskPatchHash = Write-PacerChecksum $taskPatch
     $taskPatchInfo = [ordered]@{ schemaVersion=1; version=$taskVersion.version; build=($taskVersion.version + '.' + $taskVersion.build); architecture=$Architecture
         baseVersion=[string]$taskBase.version; baseBuild=$taskBaseBuild; baseManifestSHA256=$taskBaseDigest; manifestSHA256=$taskManifestHash

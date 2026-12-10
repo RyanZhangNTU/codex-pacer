@@ -7,11 +7,21 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         public let provider: AgentProvider
         public let snapshot: QuotaSnapshot?
         public let failed: Bool
-        public init(provider: AgentProvider, snapshot: QuotaSnapshot?, failed: Bool) {
+        public let selectedBucketID: String?
+        public let knownWindows: [CompactRingWindow]?
+        var automaticSnapshot: QuotaSnapshot? {
+            guard let selectedBucketID else { return snapshot }
+            guard let snapshot, let bucket = snapshot.buckets.first(where: { $0.id == selectedBucketID }) else { return nil }
+            return snapshot.showing(bucket)
+        }
+        public init(provider: AgentProvider, snapshot: QuotaSnapshot?, failed: Bool, selectedBucketID: String? = nil,
+                    history: QuotaCycleHistory? = nil) {
+            self.selectedBucketID = selectedBucketID
+            knownWindows = snapshot?.accountScope != nil && snapshot?.accountScope == history?.accountScope ? history?.knownRingWindows : nil
             self.provider = provider; self.failed = failed
             self.snapshot = snapshot.map { value in
                 QuotaSnapshot(buckets: value.buckets.map {
-                    QuotaBucket(id: $0.id, name: nil, plan: nil, windows: $0.windows, credits: nil)
+                    QuotaBucket(id: $0.id, name: $0.id == provider.rawValue ? nil : $0.name, plan: nil, windows: $0.windows, credits: nil)
                 }, capturedAt: value.capturedAt, accountScope: nil, resetCredits: nil)
             }
         }
@@ -26,7 +36,11 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         public let todayTotal: Double
         /// The ring's budget period as a quota window, for its pace tick.
         public let budgetWindow: QuotaWindow?
-        public init(_ wallet: DeepSeekWallet, preferred: DeepSeekBudgetPeriod.Kind) {
+        public let budgetWindows: [QuotaWindow]?
+        public let failed: Bool?
+        public init(_ wallet: DeepSeekWallet, preferred: DeepSeekBudgetPeriod.Kind, failed: Bool = false) {
+            budgetWindows = [wallet.daily?.window, wallet.weekly?.window].compactMap { $0 }
+            self.failed = failed
             let selected = wallet.ringBudget(prefer: preferred)
             budgetWindow = selected?.window
             hasBalance = wallet.balance != nil; hasBudget = selected != nil
@@ -49,6 +63,9 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         public let stripUnit: String?
         /// What is left of the plan cycle, or of all credits without one, in percent.
         public let percent: Double?
+        public let monthlyPercent: Double?
+        /// A host can send a placeholder before the first credit reading.
+        public let hasReading: Bool?
         public let dimmed: Bool
         /// At or below the low line the credit alerts use, whichever figure the
         /// bar shows: the month's share alone turned a bar of plentiful extra
@@ -57,10 +74,12 @@ public struct CompactBarContext: Codable, Equatable, Sendable {
         public init(provider: AgentProvider, credits: HarnessAccountCredits?, stale: Bool, now: Date, figure: HarnessCreditsFigure = .available,
                     settings: HarnessCreditsSettings = .default) {
             self.provider = provider
+            hasReading = credits != nil
             let reading = credits?.reading(at: now)
             text = reading.map { $0.compactFigure(figure) } ?? "—"
             let strip = reading.map { $0.stripFigure(figure) }
             stripText = strip?.number ?? "—"; stripUnit = strip?.unit
+            monthlyPercent = reading?.monthly.flatMap { $0.total > 0 ? min(100, $0.remaining / $0.total * 100) : nil }
             percent = reading?.percent
             dimmed = reading == nil || stale
             low = reading.map { HarnessCreditsNoticePolicy.level($0, settings: settings) != nil }

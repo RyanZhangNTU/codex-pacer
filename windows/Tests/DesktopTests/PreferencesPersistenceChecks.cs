@@ -27,6 +27,7 @@ internal static class PreferencesPersistenceChecks
                 CompactSingleTask = "count", CompactMetric = "pace", CodexQuotaWindow = "7d", ClaudeQuotaWindow = "5h", QuotaRingOuter = "none", QuotaRingInner = "deepseek",
                 DeepSeekPanelStyle = "simple", DeepSeekMode = "budget", DeepSeekBalanceSource = "apiKey", DeepSeekDailyBudget = 25, DeepSeekWeeklyBudget = 120,
                 DeepSeekRingPeriod = "week", DeepSeekSpeedSource = "account", DeepSeekShowsTurnCost = false, SystemNotifications = true,
+                TaskAlertSound = true, TaskAlertSoundName = TaskAlertSounds.SystemSounds.Names.LastOrDefault() ?? "",
                 WarningKinds = ["ssh"], DeepSeekLowBalanceLine = 15, DeepSeekSpikeLimit = 8, CodexResetExpiryDays = 3, LastSettingsPane = "layout", SettingsLayoutTab = "expandedPanel",
                 IslandHideMode = "always", IslandAlertPopups = false, HideProjects = true,
                 ShowAppButtons = false, ShowEmbeddedCodexSessions = false, ShowEmbeddedClaudeSessions = false, MonitorWSL = false, MonitorSSH = false, ShowClaudeCloudProjects = false, RetentionMinutes = 240,
@@ -87,6 +88,7 @@ internal static class PreferencesPersistenceChecks
             CheckTransactions(root);
             CheckCanonicalKeys(root);
             CheckIslandPreferences(root);
+            CheckTaskAlertSoundPreferences();
             CheckEmbeddedSessionKeys(root);
             await PreferencesRecoveryChecks.Run(root);
         }
@@ -182,6 +184,31 @@ internal static class PreferencesPersistenceChecks
             Check(!migrated.Unavailable && migrated.Value.LastSettingsPane == pane && migrated.Value.SettingsLayoutTab == tab, "Stored destination " + old);
         }
     }
+    private static void CheckTaskAlertSoundPreferences()
+    {
+        var catalog = TaskAlertSounds.SystemSounds;
+        string fallback = catalog.Names.Contains("Windows Notify System Generic") ? "Windows Notify System Generic" : catalog.Names.FirstOrDefault() ?? "";
+        var defaults = PreferencesCodec.Decode("""{"schemaVersion":2}"""u8);
+        Check(!defaults.TaskAlertSound && defaults.TaskAlertSoundName == fallback, "Task sound starts off with the Windows default");
+
+        string selected = catalog.Names.LastOrDefault(name => name != fallback) ?? fallback;
+        var chosen = defaults with { TaskAlertSound = true, TaskAlertSoundName = selected };
+        byte[] encoded = PreferencesCodec.Encode(chosen);
+        using var json = JsonDocument.Parse(encoded);
+        Check(json.RootElement.GetProperty("taskAlertSound").GetBoolean() && json.RootElement.GetProperty("taskAlertSoundName").GetString() == selected,
+            "Task sound choices use the shared keys");
+        var restored = PreferencesCodec.Decode(encoded);
+        Check(restored.TaskAlertSound && restored.TaskAlertSoundName == selected, "Task sound choices survive reopening the profile");
+        var configuration = JsonSerializer.SerializeToElement(restored.EngineConfiguration());
+        Check(configuration.GetProperty("taskAlertSound").GetBoolean() && !configuration.TryGetProperty("taskAlertSoundName", out _),
+            "The engine receives the sound switch and the desktop owns the file name");
+        var missing = PreferencesCodec.Decode("""{"schemaVersion":2,"taskAlertSound":true,"taskAlertSoundName":"../missing"}"""u8);
+        Check(missing.TaskAlertSound && missing.TaskAlertSoundName == fallback, "An unknown sound uses the Windows default");
+        var damaged = PreferencesCodec.Decode("""{"schemaVersion":2,"taskAlertSound":"on","taskAlertSoundName":7,"appLanguage":"en"}"""u8);
+        Check(!damaged.TaskAlertSound && damaged.TaskAlertSoundName == fallback && damaged.Language == "en",
+            "Invalid sound values leave the rest of the profile readable");
+    }
+
     private static void CheckEmbeddedSessionKeys(string root)
     {
         string file = Path.Combine(root, "embedding.json");

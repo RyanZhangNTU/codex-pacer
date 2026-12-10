@@ -136,6 +136,7 @@ internal static class Program
                 if (All("alert"))
                 {
                     await Attempt(nameof(TaskAlertChecks), () => TaskAlertChecks.Run(output));
+                    await Attempt(nameof(TaskAlertSoundChecks), TaskAlertSoundChecks.Run);
                     if (groups is ["alert"]) { Check(Errors.Count == 0, string.Join("\n", Errors)); result = 0; return; }
                 }
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());
@@ -266,7 +267,7 @@ internal static class Program
             await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language, referenceFixture: true);
             await Until(() => latest?.Wallet?.Balance != null, "The reference window must receive its completed demo wallet");
             var withQuota = await NativeCompactBar.Shared.EditAsync(new DesktopPreferences { IslandAppearance = "classic" }, language,
-                NativeCompactBar.Providers(new DesktopPreferences { IslandAppearance = "classic" }, engine.LatestSnapshot), new("show", "quota"));
+                NativeCompactBar.Providers(new DesktopPreferences { IslandAppearance = "classic" }, engine.LatestSnapshot), new("restore"));
             window.ApplyPreferences(withQuota);
             await window.SynchronizeExpansionAsync();
             await Pump();
@@ -281,9 +282,9 @@ internal static class Program
                 && glyph.FamilyNames.Values.Any(name => name.StartsWith("Inter", StringComparison.Ordinal)), "The embedded Inter face must resolve without a fallback font");
             var boundProjection = await NativeCompactBar.Shared.ReadAsync(withQuota, language,
                 NativeCompactBar.Providers(withQuota, engine.LatestSnapshot), engine.LatestSnapshot?.CompactContext);
-            Check(boundProjection.Components.Single(value => value.Id == "quota").Entries.Length > 0,
+            Check(boundProjection.Components.Any(value => value.Quota != null && value.Entries.Length > 0),
                 "Protocol v1 snapshots without optional modules must retain their projected quota entries");
-            var quotaLabel = (AlternatingQuotaText)window.FindName("QuotaLabel");
+            var quotaLabel = window.CompactQuotas(false).First(view => view.Numbers.ShownTexts.Length > 0).Numbers;
             double quotaRight = quotaLabel.TranslatePoint(new Point(quotaLabel.ActualWidth, 0), (FrameworkElement)window.FindName("Shell")).X;
             Check(quotaRight <= window.VisibleWidth - 13 && quotaLabel.ActualWidth > 0,
                 $"The collapsed header must reserve its widest value without clipping (right={quotaRight}, width={window.VisibleWidth}, slot={quotaLabel.ActualWidth}, dpi={VisualTreeHelper.GetDpi(window).PixelsPerInchX}, mode={motion}, systemAnimations={SystemParameters.ClientAreaAnimation})");

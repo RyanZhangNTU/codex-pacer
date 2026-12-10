@@ -215,7 +215,7 @@ enum WelcomeBarSample {
     static var dockInk: Color { AgentProvider.codex.shade(light: false) }
 
     static func ring(_ provider: AgentProvider, remaining: Double, time: Double? = nil, light: Bool = false) -> QuotaRingsGlyph.Ring {
-        .init(tint: provider.shade(light: light), remaining: remaining, stale: false, time: time, provider: provider)
+        .init(tint: provider.shade(light: light), remaining: remaining, stale: false, time: time)
     }
 
     static func quota(size: CGFloat, remaining: Double, time: Double) -> some View {

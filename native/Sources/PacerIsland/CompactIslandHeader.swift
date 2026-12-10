@@ -76,8 +76,8 @@ struct CompactIslandHeader: View {
 
     private func rowView(_ snapshot: CompactBarSnapshot) -> some View {
         let metrics = snapshot.metrics
-        let leading = snapshot.output.leading.compactMap(CompactIslandLayout.Component.init(rawValue:))
-        let trailing = snapshot.output.trailing.compactMap(CompactIslandLayout.Component.init(rawValue:))
+        let leading = snapshot.output.leading.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        let trailing = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
         let divided = notchWidth == 0 && !leading.isEmpty && !trailing.isEmpty
         return CompactRowLayout(notchWidth: notchWidth, laneGap: metrics.laneGap) {
             lane(leading, alignment: .leading, snapshot: snapshot)
@@ -86,7 +86,7 @@ struct CompactIslandHeader: View {
             lane(trailing, alignment: .trailing, snapshot: snapshot)
         }
     }
-    private func lane(_ components: [CompactIslandLayout.Component], alignment: Alignment, snapshot: CompactBarSnapshot) -> some View {
+    private func lane(_ components: [CompactBarConfiguration.Item], alignment: Alignment, snapshot: CompactBarSnapshot) -> some View {
         HStack(spacing: snapshot.metrics.gap) {
             ForEach(components) { component in
                 CompactIslandComponent(model: model, component: component, snapshot: snapshot)
@@ -130,8 +130,8 @@ struct CompactIslandStrip: View {
 
     private func column(_ snapshot: CompactBarSnapshot) -> some View {
         let metrics = snapshot.metrics
-        let leading = snapshot.output.leading.compactMap(CompactIslandLayout.Component.init(rawValue:))
-        let trailing = snapshot.output.trailing.compactMap(CompactIslandLayout.Component.init(rawValue:))
+        let leading = snapshot.output.leading.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        let trailing = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
         let divided = !leading.isEmpty && !trailing.isEmpty
         return VStack(spacing: 0) {
             lane(leading, snapshot: snapshot)
@@ -145,7 +145,7 @@ struct CompactIslandStrip: View {
         .padding(.vertical, metrics.stripInset)
     }
 
-    private func lane(_ components: [CompactIslandLayout.Component], snapshot: CompactBarSnapshot) -> some View {
+    private func lane(_ components: [CompactBarConfiguration.Item], snapshot: CompactBarSnapshot) -> some View {
         VStack(spacing: snapshot.metrics.stripGap) {
             ForEach(components) { component in
                 CompactIslandComponent(model: model, component: component, snapshot: snapshot, vertical: true)
@@ -156,42 +156,37 @@ struct CompactIslandStrip: View {
 
 struct CompactIslandComponent: View {
     let model: IslandModel
-    let component: CompactIslandLayout.Component
+    let component: CompactBarConfiguration.Item
     let snapshot: CompactBarSnapshot
     /// Stacked for the docked strip: values sit above their units, multiple
     /// providers one above another.
     let vertical: Bool
     @Environment(\.islandLayoutProbe) private var layoutProbe
-    private let item: CompactBarPresentation.Component
+    private let item: CompactBarPresentation.Component?
     /// Read when the bar draws, so a change of expand mode redraws the hint.
     private let clickToExpand: Bool
     private var output: CompactBarPresentation.Output { snapshot.output }
     private var metrics: CompactBarMetrics { snapshot.metrics }
     private var choices: CompactComponentOptions { snapshot.choices }
 
-    init(model: IslandModel, component: CompactIslandLayout.Component, snapshot: CompactBarSnapshot, vertical: Bool = false) {
+    init(model: IslandModel, component: CompactBarConfiguration.Item, snapshot: CompactBarSnapshot, vertical: Bool = false) {
         self.model = model
         self.component = component
         self.snapshot = snapshot
         self.vertical = vertical
-        item = snapshot.output.component(component)
+        item = snapshot.output.item(component.rawValue)
         clickToExpand = model.expandMode == .click
     }
 
     private var scale: CGFloat { CGFloat(metrics.scale) }
 
-    static func isVisible(_ component: CompactIslandLayout.Component, model: IslandModel, showsStatus: Bool = true,
+    static func isVisible(_ component: CompactBarConfiguration.Item, model: IslandModel, showsStatus: Bool = true,
                           snapshot: CompactBarSnapshot? = nil) -> Bool {
         if component == .tps {
             return CompactBarPresentation.rateIsVisible(context: snapshot?.context ?? model.compactTaskContext, attached: model.isAttached,
                 strip: model.sideDock != nil, showsStatus: showsStatus, language: L10n.language)
         }
-        return (snapshot?.output.component(component) ?? model.compactComponent(component, showsStatus: showsStatus)).visible
-    }
-    /// Alternation skips providers without a value, so an unavailable service
-    /// never spends half the time as a dash; with none known, the first shows one.
-    static func alternatingProviders(_ model: IslandModel) -> [AgentProvider] {
-        model.compactComponent(.quota).entries.map(\.provider)
+        return (snapshot?.output ?? model.compactPresentation(showsStatus: showsStatus)).item(component.rawValue)?.visible == true
     }
     /// Enabled warnings whose condition holds now, in display order. DeepSeek
     /// shows only its most urgent alert; an empty wallet shows even when its
@@ -219,19 +214,21 @@ struct CompactIslandComponent: View {
         }
     }
     var body: some View {
-        Button { model.barClicked(component) } label: {
-            Group { if vertical { stripContent } else { content } }
-                .padding(.vertical, vertical ? 2 : 4).frame(maxWidth: vertical ? .infinity : nil).contentShape(Rectangle())
-        }
+        if let item {
+            Button { model.barClicked(component.standardComponent) } label: {
+                Group { if vertical { stripContent(item) } else { content(item) } }
+                    .padding(.vertical, vertical ? 2 : 4).frame(maxWidth: vertical ? .infinity : nil).contentShape(Rectangle())
+            }
             .buttonStyle(.plain)
             .lineLimit(1)
-            .accessibilityHint(help)
+            .accessibilityHint(help(item))
+        }
     }
     private var badgeOptions: ActivityBadgeOptions {
         ActivityBadgeOptions(singlePercent: output.singleTaskPercent == true, multiRing: choices.multiRing,
             multiCore: choices.multiCore, endMark: choices.endMark)
     }
-    @ViewBuilder private var content: some View {
+    @ViewBuilder private func content(_ item: CompactBarPresentation.Component) -> some View {
         switch component {
         case .activity:
             ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: metrics.badge)
@@ -252,45 +249,55 @@ struct CompactIslandComponent: View {
             CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit, height: metrics.warning)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .quota:
-            quotaValues
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(item.accessibility)
-        case .quotaGauge:
-            if output.gaugeClock { priceClock } else {
-                rings
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(item.accessibility)
-            }
+            quotaContent(item)
         case .priceClock:
-            priceClock
-        case .quotaLabel:
-            Text(item.text ?? "")
-                .font(.system(size: metrics.unit, weight: .medium)).foregroundStyle(PacerPalette.tertiary)
-        case .timeRemaining:
-            HStack(spacing: 5 * scale) {
-                CompactGlyph(kind: .hourglass, scale: scale)
-                ForEach(Array(item.entries.enumerated()), id: \.offset) { _, entry in
-                    CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: entry.provider.tint, size: metrics.value - 1,
-                        splitsPercent: item.stripUnit == "%")
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L10n.text("provider.compact_time", entry.provider.displayName, entry.text))
-                }
-            }.fixedSize(horizontal: true, vertical: false)
+            if let clock = snapshot.clock {
+                PriceClockGlyph(hourly: clock.hourly, peaks: clock.peaks, now: clock.angle, dimmed: clock.dimmed,
+                    side: metrics.gauge, compact: true, peakNow: clock.peakNow)
+                    .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
+            }
+        default:
+            EmptyView()
         }
     }
+
     private func valueColor(_ entry: CompactBarPresentation.Entry) -> Color {
         (entry.low == true ? PacerPalette.attention : entry.provider.tint).opacity(entry.dimmed ? 0.45 : 1)
     }
-    /// The quota values in their services' colors: taking turns, side by side,
-    /// or the lowest alone, as Core chose.
-    @ViewBuilder private var quotaValues: some View {
+
+    private func quotaContent(_ item: CompactBarPresentation.Component) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: metrics.gap))
+        return layout {
+            if let drawing = item.quota,
+               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: metrics.gauge, animates: !layoutProbe) {
+                glyph
+            }
+            if !item.entries.isEmpty { quotaNumber(item) }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(item.accessibility)
+    }
+
+    @ViewBuilder private func quotaNumber(_ item: CompactBarPresentation.Component) -> some View {
         let entries = item.entries
-        if entries.count > 1, choices.quotaMultiple == .pair {
-            HStack(spacing: (metrics.value * 6 / 13).rounded()) {
-                ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                    CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry), splitsPercent: true)
+        if vertical {
+            let shared = item.stripUnit
+            VStack(spacing: 0) {
+                if entries.count > 1 {
+                    AlternatingQuotaText(entries: entries.map {
+                        .init(text: $0.stripText, color: NSColor(valueColor($0)), splitsUnit: false,
+                            unitBelow: shared == nil ? $0.stripUnit : nil)
+                    }, animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: metrics.stripValue, weight: .semibold),
+                        unitSize: metrics.stripUnit, centered: true, maxWidth: max(16, snapshot.stripWidth - 6))
+                } else if let entry = entries.first {
+                    Text(entry.stripText).font(.system(size: metrics.stripValue, weight: .semibold))
+                        .monospacedDigit().foregroundStyle(valueColor(entry)).lineLimit(1).minimumScaleFactor(0.6)
+                        .frame(maxWidth: max(16, snapshot.stripWidth - 6))
                 }
-            }.fixedSize()
+                if let shared {
+                    Text(shared).font(.system(size: metrics.stripUnit, weight: .medium)).foregroundStyle(PacerPalette.unit)
+                }
+            }
         } else if entries.count > 1 {
             AlternatingQuotaText(entries: entries.map { .init(text: $0.text, color: NSColor(valueColor($0))) },
                 animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: metrics.value, weight: .semibold),
@@ -299,34 +306,9 @@ struct CompactIslandComponent: View {
             CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry), splitsPercent: true)
         }
     }
-    /// The rotating value names one service at a time; the other ring steps
-    /// back with it, unless the rings' card turned that off.
-    private var ringLink: QuotaRingsGlyph.Link? {
-        let shown = Set(output.leading + output.trailing)
-        guard choices.ringDim, choices.quotaMultiple == .alternate, output.rings.count > 1,
-              output.rings.allSatisfy({ $0.window == nil }),
-              shown.contains(CompactIslandLayout.Component.quota.rawValue), shown.contains(CompactIslandLayout.Component.quotaGauge.rawValue)
-        else { return nil }
-        let order = output.component(.quota).entries.map(\.provider)
-        return order.count > 1 ? .init(order: order, animates: !layoutProbe) : nil
-    }
-    private var rings: some View {
-        QuotaRingsGlyph(rings: output.rings.map { ring in
-            .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed, time: ring.time, low: ring.low == true,
-                exhausted: ring.exhausted == true, window: ring.window, provider: ring.provider)
-        }, layout: choices.ringLayout, vertical: vertical, size: metrics.gauge, link: ringLink)
-    }
-    @ViewBuilder private var priceClock: some View {
-        if let clock = snapshot.clock {
-            PriceClockGlyph(hourly: clock.hourly, peaks: clock.peaks, now: clock.angle, dimmed: clock.dimmed,
-                side: metrics.gauge, compact: true, peakNow: clock.peakNow)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(item.accessibility)
-        }
-    }
     /// The strip's stacked forms: each number sits above its unit, sized for
     /// the strip; a value wider than the strip shrinks to fit.
-    @ViewBuilder private var stripContent: some View {
+    @ViewBuilder private func stripContent(_ item: CompactBarPresentation.Component) -> some View {
         switch component {
         case .tps:
             CompactStripValue(number: item.stripText ?? "000", unit: item.stripUnit, metrics: metrics, width: snapshot.stripWidth,
@@ -336,64 +318,20 @@ struct CompactIslandComponent: View {
             CompactStripValue(number: item.stripText ?? "—", unit: item.stripUnit, metrics: metrics, width: snapshot.stripWidth,
                 color: PacerPalette.primary, glyph: .stopwatch)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
-        case .quota:
-            // One unit that every value shares sits once under them; mixed
-            // units (58 %, 1.2 k¥) go under each value and take turns with it.
-            let entries = item.entries, shared = item.stripUnit
-            VStack(spacing: 0) {
-                if entries.count > 1, choices.quotaMultiple == .pair {
-                    VStack(spacing: 2) {
-                        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                            VStack(spacing: 0) {
-                                stripNumber(entry.stripText, color: valueColor(entry))
-                                if shared == nil, let unit = entry.stripUnit { stripUnit(unit) }
-                            }
-                        }
-                    }
-                } else if entries.count > 1 {
-                    AlternatingQuotaText(entries: entries.map { .init(text: $0.stripText, color: NSColor(valueColor($0)), splitsUnit: false,
-                                                                       unitBelow: shared == nil ? $0.stripUnit : nil) },
-                        animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: metrics.stripValue, weight: .semibold),
-                        unitSize: metrics.stripUnit, centered: true, maxWidth: max(16, snapshot.stripWidth - 6))
-                } else if let entry = entries.first {
-                    stripNumber(entry.stripText, color: valueColor(entry))
-                }
-                if let unit = shared { stripUnit(unit) }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(item.accessibility)
-        case .timeRemaining:
-            VStack(spacing: 1) {
-                CompactGlyph(kind: .hourglass, scale: scale).padding(.bottom, scale)
-                ForEach(Array(item.entries.enumerated()), id: \.offset) { _, entry in
-                    stripNumber(entry.stripText, color: entry.provider.tint, size: metrics.stripValue - 0.5)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(L10n.text("provider.compact_time", entry.provider.displayName, entry.text))
-                }
-                if let unit = item.stripUnit { stripUnit(unit) }
-            }
         case .warnings:
             CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit,
                 height: metrics.warning, vertical: true)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         default:
-            content
+            content(item)
         }
     }
-    private func stripNumber(_ text: String, color: Color, size: Double? = nil) -> some View {
-        Text(text).font(.system(size: size ?? metrics.stripValue, weight: .semibold)).monospacedDigit().foregroundStyle(color)
-            .lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: max(16, snapshot.stripWidth - 6))
-    }
-    private func stripUnit(_ text: String) -> some View {
-        Text(text).font(.system(size: metrics.stripUnit, weight: .medium)).foregroundStyle(PacerPalette.unit)
-    }
-    private var help: String {
+    private func help(_ item: CompactBarPresentation.Component) -> String {
         switch component {
         case .activity, .status:
             return L10n.text(clickToExpand ? "activity.header_toggle" : snapshot.hasPendingAttention ? "activity.header_open" : "activity.header_pin",
                 component == .activity ? item.help : snapshot.context.headerStatusText(language: L10n.language))
         case .priceClock: return ""
-        case .quotaGauge: return output.gaugeClock ? "" : item.help
         default: return item.help
         }
     }

@@ -386,6 +386,10 @@ struct ClaudeActivityState: Sendable {
     var activities: [SessionActivity] { sessions.values.sorted { $0.id < $1.id } }
     var attention: [PendingAttentionRequest] { requests.values.sorted { $0.detectedAt < $1.detectedAt } }
     var performanceUpdates: [SessionPerformanceUpdate] { Array(metrics.values) }
+    var openTranscriptIDs: Set<String> {
+        Set(sessions.values.lazy.filter { [.running, .waitingForInput].contains($0.phase) }
+            .flatMap { [$0.threadID, $0.parentThreadID].compactMap { $0 } })
+    }
     var knownStartedSessionIDs: Set<String> { excludedSessions.union(sessions.values.filter { $0.turnID != nil }.compactMap(\.threadID)) }
     var excludedActivityIDs: Set<String> { Set(excludedSessions.map { AgentProvider.claude.activityID(sessionID: $0, sourceHostID: nil) }) }
     /// Applies only to default-home Desktop mirrors, not independent SSH data.
@@ -508,8 +512,11 @@ struct ClaudeActivityState: Sendable {
             if releasePending, frame["baselineFinal"] as? Bool == true { releaseCompletedRequests(now: now); releasePending = false }
         } else { consumeRecord(frame, now: now, attaching: attaching) }
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
-        if sessions.count > 128 {
-            for id in sessions.keys.sorted(by: { (sessions[$0]?.lastObserved ?? .distantPast) > (sessions[$1]?.lastObserved ?? .distantPast) }).dropFirst(128) {
+        let maximumSessions = 512
+        if sessions.count > maximumSessions {
+            let closed = sessions.filter { $0.value.phase != .running && $0.value.phase != .waitingForInput }
+                .sorted { ($0.value.lastObserved ?? .distantPast) > ($1.value.lastObserved ?? .distantPast) }
+            for (id, _) in closed.dropFirst(max(0, maximumSessions - status.attachedThreads)) {
                 sessions.removeValue(forKey: id); hooks.remove(id); metrics.removeValue(forKey: id); historicalRunning.remove(id); observedMeters.removeValue(forKey: id); typedInterruptPrompts.removeValue(forKey: id); agentCompletions.removeValue(forKey: id); agentEnds.removeValue(forKey: id); agentLaunches.removeValue(forKey: id); previousRunStarts.removeValue(forKey: id); modelStops.removeValue(forKey: id)
                 sdkTurns.removeValue(forKey: id); pendingCheckpoints.removeValue(forKey: id); pendingSubagentStops.removeValue(forKey: id)
             }
@@ -871,7 +878,7 @@ struct ClaudeActivityState: Sendable {
             value.resumeBackgroundWork(at: date)
             value.applyRuntime(event("item/started", ["itemId": item, "itemType": "commandExecution"]))
             if let kind = (record["attention"] as? String).flatMap(PendingAttentionRequest.Kind.init(rawValue:)) {
-                attention(kind, thread: thread, item: item, at: date)
+                attention(kind, thread: thread, item: item, at: date, isBackfill: historical)
                 value.applyRuntime(event("thread/status/changed", ["status": "active", "flags": [kind == .approval ? "waitingOnApproval" : "waitingOnUserInput"]]))
             }
         case "toolEnd":
@@ -894,7 +901,7 @@ struct ClaudeActivityState: Sendable {
             value.resumeBackgroundWork(at: date)
             value.applyRuntime(event("item/agentMessage/delta", ["itemId": item, "hasText": true]))
         case "approval", "input":
-            attention(kind == "approval" ? .approval : .input, thread: thread, item: item, at: date)
+            attention(kind == "approval" ? .approval : .input, thread: thread, item: item, at: date, isBackfill: historical)
             value.applyRuntime(event("thread/status/changed", ["status": "active", "flags": [kind == "approval" ? "waitingOnApproval" : "waitingOnUserInput"]]))
         case "attentionCleared":
             let requestKey = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID) + ":" + item
@@ -1089,11 +1096,11 @@ struct ClaudeActivityState: Sendable {
         sessions[key] = value
         if let update = SessionPerformanceUpdate(value) { metrics[key] = update }
     }
-    private mutating func attention(_ kind: PendingAttentionRequest.Kind, thread: String, item: String, at date: Date) {
+    private mutating func attention(_ kind: PendingAttentionRequest.Kind, thread: String, item: String, at date: Date, isBackfill: Bool = false) {
         let id = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID) + ":" + item
         if requests[id]?.kind != kind {
             requests[id] = PendingAttentionRequest(id: id, threadID: thread, sourceHostID: sourceID, sourceName: sourceName,
-                kind: kind, detectedAt: date, provider: .claude)
+                kind: kind, detectedAt: date, provider: .claude, isBackfill: isBackfill)
         }
         if requests.count > 128, let oldest = requests.min(by: { $0.value.detectedAt < $1.value.detectedAt })?.key { requests.removeValue(forKey: oldest) }
     }

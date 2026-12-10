@@ -38,7 +38,8 @@ internal static class DrawingCache
         Pen Make()
         {
             var made = new Pen(brush, width) { StartLineCap = cap, EndLineCap = cap };
-            if (dashed) made.DashStyle = new DashStyle(new[] { 2 / width, 5 / width }, 0);
+            // Each dash takes the line's cap, as Core Animation's dashes do (WPF would square them).
+            if (dashed) { made.DashStyle = new DashStyle(new[] { 2 / width, 5 / width }, 0); made.DashCap = cap; }
             return made;
         }
         if (!brush.IsFrozen) return Make();

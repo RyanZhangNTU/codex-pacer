@@ -197,15 +197,13 @@ internal sealed partial class SettingsWindow
                 "main.collapsed.selected", "layout.option.single_core", "layout.option.multi_ring",
                 "layout.option.multi_core", "layout.option.end_mark", "layout.option.status_show",
                 "layout.option.status_width", "layout.option.rate_measure", "layout.option.first_output",
-                "settings.compact_metric", "layout.option.quota_multiple", "layout.option.ring_layout",
-                "layout.option.pace_tick", "layout.option.low_color", "layout.option.ring_dim",
-                "layout.option.deepseek_ring", "layout.option.clock_show", "layout.option.time_style",
+                "layout.option.pace_tick", "layout.option.low_color", "layout.option.clock_show",
                 "layout.option.warning_style", "layout.option.warning_limit", "main.collapsed.warnings_choose",
-                "layout.ring_outer", "layout.ring_inner", "main.collapsed.rings_custom", "credits.option.bar",
+                "layout.quota_component", "layout.quota_component.track", "layout.quota_component.outer", "layout.quota_component.inner",
+                "layout.quota_component.number", "layout.quota_component.source", "settings.remaining_quota", "quota.pace",
                 "layout.component.activity", "layout.component.firstOutput", "layout.component.priceClock",
-                "layout.component.quota", "layout.component.quotaGauge", "layout.component.quotaLabel",
-                "layout.component.status", "layout.component.timeRemaining", "layout.component.tps",
-                "layout.component.warnings", "layout.group.balance", "layout.group.budget", "layout.group.performance",
+                "layout.component.status", "layout.component.tps", "layout.component.warnings",
+                "layout.group.balance", "layout.group.budget", "layout.group.performance",
                 "layout.group.quota", "layout.group.quota_balance", "layout.group.tasks", "layout.group.warnings",
                 "layout.lane.leading", "layout.lane.strip_bottom", "layout.lane.strip_top", "layout.lane.trailing"],
             "expandedPanel" => ["main.search.expandedPanel", "main.panel.restore", "main.panel.blocks", "main.panel.selected",
@@ -231,6 +229,7 @@ internal sealed partial class SettingsWindow
                 "main.panel.expand.hover", "main.panel.expand.click", "show_expand.hide", "main.panel.expand",
                 "show_expand.popups", "reminders.retention"],
             "notifications" => ["main.search.notifications", "settings.system_notifications", "main.notify.reply", "main.notify.end",
+                "main.notify.alert_sound", "main.notify.sound",
                 "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike",
                 "main.notify.budget", "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits",
                 "warning.fiveHour", "warning.quotaDelay", "warning.ssh"],
@@ -241,13 +240,6 @@ internal sealed partial class SettingsWindow
         };
         foreach (string key in keys)
             if (ui.Has(key)) yield return ui.Text(key);
-        if (pane == "collapsedBar")
-        {
-            foreach (string provider in QuotaWindowModules())
-                yield return ui.Text("provider.window_selection").Replace("%@", PaneTitle(provider), StringComparison.Ordinal);
-            foreach (string provider in CreditModules())
-                yield return PaneTitle(provider) + " · " + ui.Text("credits.option.bar");
-        }
     }
 
     private void ApplySearch()

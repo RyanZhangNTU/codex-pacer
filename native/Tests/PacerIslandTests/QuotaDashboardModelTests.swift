@@ -274,7 +274,7 @@ final class QuotaDashboardModelTests: XCTestCase {
 }
 
 extension QuotaDashboardModelTests {
-    func testAntigravityGroupDrivesMacGaugesAndLeavesBothPoolsInHistory() throws {
+    func testAntigravityGroupDrivesTheDashboardAndCompactQuota() throws {
         let domain = testDefaultsName("antigravity-gauges")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { removeTestDefaults(domain) }
@@ -291,12 +291,18 @@ extension QuotaDashboardModelTests {
         XCTAssertEqual(model.dashboardQuota(provider: .antigravity, period: .weekly).remainingPercent, 90)
         XCTAssertNil(model.providerWindow(.antigravity, period: .fiveHour))
         XCTAssertEqual(model.fiveHourAlert(.antigravity), .low(10))
-        XCTAssertEqual(model.compactPresentation().rings.first?.remaining, 90)
+        let item = try XCTUnwrap(model.compactLayout.quotaItems.first)
+        let geminiBar = model.compactPresentation()
+        XCTAssertEqual(geminiBar.item(item.rawValue)?.quota?.rings.map(\.remaining), [90])
+        XCTAssertEqual(geminiBar.quotaServices?.first { $0.provider == .antigravity }?.periods, [.weekly])
         model.setQuotaPreference("3p", key: AntigravityQuotaGroup.defaultsKey)
-        model.setQuotaPreference("5h", key: QuotaWindowSelection.defaultsKey(for: .antigravity))
-        let bar = model.compactPresentation()
-        XCTAssertEqual(bar.rings.first?.remaining, 10)
-        XCTAssertEqual(bar.component(.quota).entries.first?.stripText, "10")
+        let thirdPartyBar = model.compactBarSnapshot()
+        XCTAssertEqual(thirdPartyBar.context.sources.first { $0.provider == .antigravity }?.selectedBucketID, "3p")
+        XCTAssertEqual(thirdPartyBar.output.quotaServices?.first { $0.provider == .antigravity }?.periods, [.fiveHour, .weekly])
+        let bar = try XCTUnwrap(thirdPartyBar.output.item(item.rawValue))
+        XCTAssertEqual(bar.quota?.ringStyle, .split)
+        XCTAssertEqual(bar.quota?.rings.map(\.remaining), [10, 60])
+        XCTAssertEqual(bar.entries.map(\.stripText), ["60"])
         XCTAssertEqual(model.dashboardQuota(provider: .antigravity, period: .weekly).remainingPercent, 60)
         let history = model.quotaHistoryPresentation(.antigravity)
         XCTAssertEqual(history.buckets.map(\.id), ["gemini", "3p"])

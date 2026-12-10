@@ -276,23 +276,64 @@ final class ClaudeDesktopNavigationMetadataTests: XCTestCase {
         try write(["lastKnownAccountUuid": account, "unrelatedToken": "synthetic-private-token"], root.appendingPathComponent("config.json"))
         return root
     }
-    private func metadata(_ root: URL, name: String? = nil, extra: [String: Any] = [:]) throws {
+    @discardableResult
+    private func metadata(_ root: URL, name: String? = nil, extra: [String: Any] = [:]) throws -> URL {
         let id = name ?? desktop
         var values: [String: Any] = ["sessionId": id, "cliSessionId": cli, "bridgeSessionIds": ["session_bridge123"]]
         values.merge(extra) { _, new in new }
-        try write(values, root.appendingPathComponent("claude-code-sessions/" + account + "/" + organization + "/" + id + ".json"))
+        let file = root.appendingPathComponent("claude-code-sessions/" + account + "/" + organization + "/" + id + ".json")
+        try write(values, file)
+        return file
     }
+
+    private func crowdedMetadata(_ root: URL) throws -> String {
+        let latest = Date(timeIntervalSince1970: 1_800_000_000)
+        for n in 1...150 {
+            let session = String(format: "00000000-0000-4000-8000-%012d", n)
+            let file = try metadata(root, name: "local_" + session, extra: ["cliSessionId": session])
+            try FileManager.default.setAttributes([.modificationDate: latest.addingTimeInterval(-60)], ofItemAtPath: file.path)
+        }
+        let target = "local_ffffffff-ffff-4fff-8fff-ffffffffffff"
+        let file = try metadata(root, name: target)
+        try FileManager.default.setAttributes([.modificationDate: latest], ofItemAtPath: file.path)
+        return target
+    }
+
+    func testExactMappingFindsTheNewestRecordPast128Files() throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let target = try crowdedMetadata(root)
+        let config = root.appendingPathComponent("config.json"), files = WindowsFileSystem()
+        let recent = ClaudeDesktopRecords.load(configFiles: [config], files: files)
+        XCTAssertEqual(recent.count, 151)
+        XCTAssertEqual(recent.first?.desktopID, target)
+        let exact = ClaudeDesktopRecords.load(configFiles: [config], files: files, matchingCLI: cli)
+        XCTAssertEqual(ClaudeDesktopRecords.localSessionID(for: cli, records: exact), target)
+    }
+
+    func testExactMappingRejectsDuplicateCLIIDsPast128Files() throws {
+        let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let target = try crowdedMetadata(root)
+        let duplicate = "local_00000000-0000-4000-8000-000000000000"
+        let file = try metadata(root, name: duplicate)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_799_999_000)], ofItemAtPath: file.path)
+        let config = root.appendingPathComponent("config.json")
+        let records = ClaudeDesktopRecords.load(configFiles: [config], files: WindowsFileSystem(), matchingCLI: cli)
+        XCTAssertEqual(records.map(\.desktopID), [target, duplicate])
+        XCTAssertNil(ClaudeDesktopRecords.localSessionID(for: cli, records: records))
+    }
+
     func testUniqueLocalMappingRejectsRemoteAndAmbiguousDesktopContexts() throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.json"), files = WindowsFileSystem()
         try metadata(root)
-        var records = ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")])
+        var records = ClaudeDesktopRecords.load(configFiles: [config], files: files, matchingCLI: cli)
         XCTAssertEqual(ClaudeDesktopRecords.localSessionID(for: cli, records: records), desktop)
         XCTAssertEqual(records.first?.cloudIDs, ["bridge123"])
         try metadata(root, name: "local_55555555-5555-4555-8555-555555555555", extra: ["sshConfig": ["sshHost": "fixture-host"]])
-        records = ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")])
+        records = ClaudeDesktopRecords.load(configFiles: [config], files: files, matchingCLI: cli)
         XCTAssertEqual(ClaudeDesktopRecords.localSessionID(for: cli, records: records), desktop)
         try metadata(root, name: "local_66666666-6666-4666-8666-666666666666")
-        records = ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")])
+        records = ClaudeDesktopRecords.load(configFiles: [config], files: files, matchingCLI: cli)
         XCTAssertNil(ClaudeDesktopRecords.localSessionID(for: cli, records: records))
     }
     func testActiveAccountSwitchAndConflictingWindowsRootsCannotReuseAMapping() throws {
@@ -300,16 +341,16 @@ final class ClaudeDesktopNavigationMetadataTests: XCTestCase {
         try metadata(root)
         let config = root.appendingPathComponent("config.json"), other = root.appendingPathComponent("other/config.json")
         try write(["lastKnownAccountUuid": organization], other)
-        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [config, other]).isEmpty)
+        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [config, other], files: WindowsFileSystem()).isEmpty)
         try write(["lastKnownAccountUuid": organization], config)
-        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [config]).isEmpty)
+        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [config], files: WindowsFileSystem()).isEmpty)
     }
     func testMismatchedSessionMetadataAndOversizedDocumentsCannotCreateLinks() throws {
         let root = try fixture(); defer { try? FileManager.default.removeItem(at: root) }
         try metadata(root, extra: ["sessionId": "local_55555555-5555-4555-8555-555555555555"])
-        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")]).isEmpty)
+        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")], files: WindowsFileSystem()).isEmpty)
         try metadata(root, extra: ["unused": String(repeating: "x", count: 2 * 1024 * 1024)])
-        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")]).isEmpty)
+        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")], files: WindowsFileSystem()).isEmpty)
     }
     #if os(Windows)
     func testRedirectedAccountDirectoryCannotSupplyADesktopSession() throws {
@@ -328,7 +369,7 @@ final class ClaudeDesktopNavigationMetadataTests: XCTestCase {
         TestWait.whileRunning(process)
         if process.isRunning { process.terminate(); process.waitUntilExit(); XCTFail("The private account junction fixture exceeded its deadline"); return }
         XCTAssertEqual(process.terminationStatus, 0)
-        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")]).isEmpty)
+        XCTAssertTrue(ClaudeDesktopRecords.load(configFiles: [root.appendingPathComponent("config.json")], files: WindowsFileSystem()).isEmpty)
     }
     #endif
 }

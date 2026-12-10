@@ -17,7 +17,7 @@ public enum DemoTaskStage: Int, CaseIterable {
 public enum DemoScenario {
     /// Codex is a weekly-only Pro sample with banked resets; Claude reports
     /// both its 5-hour and 7-day windows.
-    public static func quota(_ provider: AgentProvider = .codex, at now: Date) -> [QuotaSnapshot] {
+    public static func quota(_ provider: AgentProvider = .codex, at now: Date, codexFiveHour: Bool = false) -> [QuotaSnapshot] {
         let reset = Calendar.current.date(bySettingHour: 12, minute: 0, second: 0,
             of: now.addingTimeInterval(2 * 86400))!
         let start = reset.addingTimeInterval(-7 * 86400)
@@ -42,8 +42,9 @@ public enum DemoScenario {
                      "expiresAt": now.addingTimeInterval(12 * 3600).timeIntervalSince1970],
                     ["id": "demo-reset-2", "status": "available", "grantedAt": now.addingTimeInterval(-43200).timeIntervalSince1970,
                      "expiresAt": now.addingTimeInterval(36 * 3600).timeIntervalSince1970]]]
-            } else {
-                limits["primary"] = ["usedPercent": 19, "windowDurationMins": 300,
+            }
+            if provider != .codex || codexFiveHour {
+                limits["primary"] = ["usedPercent": provider == .codex ? 38 : 19, "windowDurationMins": 300,
                                      "resetsAt": now.addingTimeInterval(2 * 3600 + 40 * 60).timeIntervalSince1970]
             }
             wire["rateLimits"] = limits

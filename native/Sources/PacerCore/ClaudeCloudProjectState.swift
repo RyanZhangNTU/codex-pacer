@@ -62,6 +62,7 @@ public struct ClaudeCloudProjectState: Sendable {
     private struct Tracked: Sendable {
         let projectID: String
         var activity: SessionActivity?
+        var listedThread: ClaudeCloudThread?
         var mark: Date?
         var lastEndKey: String?
         var sawUnread = false
@@ -87,6 +88,7 @@ public struct ClaudeCloudProjectState: Sendable {
     private var tracked: [String: Tracked] = [:]
     /// Kept even if the thread falls off the current page. The monitor resets this with its account scope.
     private var settledQuestions: [String: SettledQuestion] = [:]
+    private var followedProjects: [String: ClaudeCloudProject] = [:]
     private var projectMarks: [String: Date] = [:]
     private var lastPass: Date?
     private var sessionReadAttempts: [String: UInt64] = [:]
@@ -102,6 +104,29 @@ public struct ClaudeCloudProjectState: Sendable {
     public var openWorkCount: Int { tracked.values.filter { isOpen($0.activity) }.count }
     public func hasOpenWork(inProject id: String) -> Bool {
         tracked.values.contains { isOpen($0.activity) && $0.projectID == id }
+    }
+    func projectsToFollow(_ joined: ClaudeCloudDecoder.JoinedProjects, limit: Int) -> [ClaudeCloudProject] {
+        let openProjectIDs = Set(tracked.values.lazy.filter { isOpen($0.activity) }.map(\.projectID))
+        let listedIDs = Set(joined.projects.map(\.id))
+        var pinned = joined.projects.filter { openProjectIDs.contains($0.id) }
+        if joined.pageIsFull {
+            pinned += openProjectIDs.subtracting(listedIDs).subtracting(joined.unavailable).compactMap { followedProjects[$0] }
+        }
+        let other = joined.projects.filter { !openProjectIDs.contains($0.id) }.sorted {
+            ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast)
+        }
+        return pinned + other.prefix(max(0, limit - pinned.count))
+    }
+
+    private func offPageThreads(in project: String, listed: [ClaudeCloudThread]?, local: Set<String>) -> [ClaudeCloudThread] {
+        // Archived or mirrored rows on the page are explicit evidence and
+        // must not be brought back by the direct-session fallback.
+        let ids = Set(listed?.map(\.id) ?? [])
+        return tracked.values.compactMap { entry in
+            guard entry.projectID == project, isOpen(entry.activity), let thread = entry.listedThread,
+                  !ids.contains(thread.id), !isLocal(thread, local) else { return nil }
+            return thread
+        }
     }
     func isRunning(thread id: String) -> Bool { tracked[id]?.activity?.phase == .running }
     /// The threads worth a stream, most recently started first.
@@ -132,17 +157,24 @@ public struct ClaudeCloudProjectState: Sendable {
     /// just changed or whose ending may have been read.
     public mutating func sessionsToRead(projects: [ClaudeCloudProject], threads: [String: [ClaudeCloudThread]], at now: Date,
                                local: Set<String> = [], limit: Int = 16, hintedThreads: Set<String> = []) -> [String] {
-        var hinted: [String] = [], urgent: [String] = [], coordinators: [String] = [], later: [String] = []
+        var open: [String] = [], hinted: [String] = [], urgent: [String] = [], coordinators: [String] = [], later: [String] = []
         for project in projects {
-            for thread in threads[project.id] ?? [] where thread.status != .archived && !isLocal(thread, local) {
+            let listed = threads[project.id]
+            open += offPageThreads(in: project.id, listed: listed, local: local).flatMap(\.sessionIDs)
+            let ordered = (listed ?? []).sorted {
+                ($0.lastReplyAt ?? $0.createdAt ?? .distantPast) > ($1.lastReplyAt ?? $1.createdAt ?? .distantPast)
+            }
+            for thread in ordered where thread.status != .archived && !isLocal(thread, local) {
                 let entry = tracked[thread.id]
                 // A request can hide behind a plain question, so each session a waiting thread binds is
                 // read once for its current state: after a failed read, when one is added, across passes.
                 let unreadSessions = thread.status == .needsInput
                     ? thread.sessionIDs.filter { entry?.sessionsRead[$0] != thread.signature } : []
-                if hintedThreads.contains(thread.id) {
+                if isOpen(entry?.activity) {
+                    open += thread.sessionIDs
+                } else if hintedThreads.contains(thread.id) {
                     hinted += thread.sessionIDs
-                } else if isOpen(entry?.activity) || entry?.activity?.phase == .unknown || thread.isActive || thread.openDecisions > 0 {
+                } else if entry?.activity?.phase == .unknown || thread.isActive || thread.openDecisions > 0 {
                     urgent += thread.sessionIDs
                 } else if !unreadSessions.isEmpty {
                     urgent += unreadSessions
@@ -155,22 +187,31 @@ public struct ClaudeCloudProjectState: Sendable {
             let recent = project.lastActivityAt.map { now.timeIntervalSince($0) < 600 } ?? false
             let activity = tracked[coordinator]?.activity
             let unreadEnding = activity.map { [.completed, .interrupted].contains($0.phase) && $0.claudeCloud?.readInClaude != true } ?? false
-            if isOpen(activity) { urgent.append(coordinator) }
+            if isOpen(activity) { open.append(coordinator) }
             else if lastPass == nil || changed || recent || unreadEnding { coordinators.append(coordinator) }
         }
         var seen = Set<String>()
-        let candidates = (hinted + urgent + coordinators + later).filter { seen.insert($0).inserted }
-        // Priority breaks ties, but a recently read session cannot permanently
-        // occupy a slot ahead of work that the bounded pass has not checked.
+        let candidates = (open + hinted + urgent + coordinators + later).filter { seen.insert($0).inserted }
+        // Rotate within each priority so busy projects cannot starve other
+        // sessions of the same priority.
         let ordered = candidates.enumerated().sorted {
             let left = sessionReadAttempts[$0.element] ?? 0, right = sessionReadAttempts[$1.element] ?? 0
             return left == right ? $0.offset < $1.offset : left < right
         }.map(\.element)
-        // A few stream hints can bypass the idle interval without taking every slot.
-        let budget = max(0, limit), hintedIDs = Set(hinted)
-        let preferred = Array(ordered.lazy.filter { hintedIDs.contains($0) }.prefix(min(budget, 4)))
+        let budget = max(0, limit), openIDs = Set(open), hintedIDs = Set(hinted)
+        // Reserve a share of the pass for discovery when open work fills
+        // the read budget. Rotation keeps the remaining open work followed.
+        let discoverySlots = ordered.contains { !openIDs.contains($0) } ? min(budget / 2, max(1, budget / 4)) : 0
+        let followed = Array(ordered.lazy.filter { openIDs.contains($0) }.prefix(budget - discoverySlots))
+        // A few stream hints may use the slots left after following open work.
+        let preferred = Array(ordered.lazy.filter { hintedIDs.contains($0) && !openIDs.contains($0) }
+            .prefix(min(budget - followed.count, 4)))
         let preferredIDs = Set(preferred)
-        let selected = preferred + ordered.lazy.filter { !preferredIDs.contains($0) }.prefix(budget - preferred.count)
+        let discovered = preferred + ordered.lazy.filter { !openIDs.contains($0) && !preferredIDs.contains($0) }
+            .prefix(budget - followed.count - preferred.count)
+        let followedIDs = Set(followed)
+        let selected = followed + discovered + ordered.lazy.filter { openIDs.contains($0) && !followedIDs.contains($0) }
+            .prefix(budget - followed.count - discovered.count)
         sessionReadAttempts = sessionReadAttempts.filter { seen.contains($0.key) }
         for id in selected { nextReadAttempt &+= 1; sessionReadAttempts[id] = nextReadAttempt }
         return selected
@@ -220,6 +261,7 @@ public struct ClaudeCloudProjectState: Sendable {
 
     public mutating func apply(_ snapshot: ClaudeCloudSnapshot, at now: Date) {
         settledQuestions = settledQuestions.filter { now.timeIntervalSince($0.value.settledAt) < Self.baselineAge }
+        followedProjects = Dictionary(snapshot.projects.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         for project in snapshot.projects {
             projectMarks[project.id] = project.lastActivityAt
@@ -232,7 +274,15 @@ public struct ClaudeCloudProjectState: Sendable {
                     applyThread(thread, project: project, sessions: thread.sessionIDs.compactMap { snapshot.sessions[$0] }, at: now)
                 }
             } else {
-                seen.formUnion(tracked.keys.filter { tracked[$0]?.projectID == project.id })
+                seen.formUnion(tracked.keys.filter { key in
+                    guard let entry = tracked[key], entry.projectID == project.id else { return false }
+                    return entry.listedThread.map { !isLocal($0, snapshot.localSessionIDs) } ?? true
+                })
+            }
+            for thread in offPageThreads(in: project.id, listed: threads, local: snapshot.localSessionIDs) {
+                let sessions = thread.sessionIDs.compactMap { snapshot.sessions[$0] }
+                if applyOffPageThread(thread, project: project, sessions: sessions, at: now) { seen.insert(thread.id) }
+                else { seen.remove(thread.id) }
             }
             // After the threads, because what they did decides whether its turn is news.
             if let coordinator = project.coordinatorSessionID {
@@ -256,9 +306,31 @@ public struct ClaudeCloudProjectState: Sendable {
         id.replacingOccurrences(of: #"^(?:cse|session)_"#, with: "", options: .regularExpression)
     }
 
-    private mutating func applyThread(_ thread: ClaudeCloudThread, project: ClaudeCloudProject, sessions: [ClaudeCloudSession], at now: Date) {
+    /// Direct reads can confirm the session's lifecycle while the thread row
+    /// is off-page. Thread-only decisions and unread flags have no fresh row.
+    private mutating func applyOffPageThread(_ thread: ClaudeCloudThread, project: ClaudeCloudProject,
+                                              sessions: [ClaudeCloudSession], at now: Date) -> Bool {
+        guard let entry = tracked[thread.id] else { return false }
+        let complete = !sessions.isEmpty && sessions.count == Set(thread.sessionIDs).count
+        if complete && sessions.allSatisfy({ $0.isEnded && !$0.isFailed }) { return false }
+        let active = sessions.contains { $0.isRunning || $0.pending != nil }
+        let stopped = complete && sessions.allSatisfy { $0.isFailed || ($0.isConnected && ($0.worker == .idle || $0.isEnded)) }
+        // A channel's decision is not represented in the session payload.
+        if entry.request?.kind == .decision || (!active && !stopped) { return true }
+        let latest = sessions.max { ($0.lastEventAt ?? .distantPast) < ($1.lastEventAt ?? .distantPast) }
+        let waiting = !active && entry.plainQuestion != nil && latest?.awaitsReply == true
+        let status: ClaudeCloudThreadStatus = waiting ? .needsInput : sessions.contains(where: \.isFailed) ? .failed : .idle
+        let current = ClaudeCloudThread(id: thread.id, projectID: project.id, status: status,
+            hasUnread: sessions.contains(where: \.hasUnread), lastReplyAt: latest?.lastEventAt ?? thread.lastReplyAt,
+            title: thread.title, sessionIDs: thread.sessionIDs, replyCount: thread.replyCount, createdAt: thread.createdAt)
+        applyThread(current, project: project, sessions: sessions, at: now, listed: false)
+        return true
+    }
+
+    private mutating func applyThread(_ thread: ClaudeCloudThread, project: ClaudeCloudProject, sessions: [ClaudeCloudSession], at now: Date, listed: Bool = true) {
         var entry = tracked[thread.id] ?? Tracked(projectID: project.id)
         let isNew = tracked[thread.id] == nil
+        if listed { entry.listedThread = thread }
         let pending = sessions.lazy.compactMap(\.pending).first
         let attention: PendingAttentionRequest.Kind? = thread.openDecisions > 0 ? .decision : pending
         let failed = thread.status == .failed
@@ -421,6 +493,7 @@ public struct ClaudeCloudProjectState: Sendable {
 
     private func open(_ entry: inout Tracked, id: String, project: ClaudeCloudProject, role: ClaudeCloudContext.Role,
                       attention: PendingAttentionRequest.Kind?, at now: Date, detectedAt: Date? = nil, suppressesNotice: Bool = false) {
+        let restoring = lastPass == nil || entry.activity?.phase == .unknown
         var activity = entry.activity ?? newActivity(id: id, project: project)
         if !isOpen(entry.activity) { entry.sawUnread = false; entry.resultSession = nil }
         // A new run starts measuring afresh, so an earlier speed cannot read as live.
@@ -433,7 +506,8 @@ public struct ClaudeCloudProjectState: Sendable {
         if entry.request?.kind != attention {
             entry.request = PendingAttentionRequest(id: Self.sourceID + ":" + id, threadID: id, sourceHostID: Self.sourceID,
                 sourceName: project.name, kind: attention, detectedAt: detectedAt ?? now, provider: .claude,
-                claudeCloud: ClaudeCloudContext(projectID: project.id, projectName: project.name, role: role), suppressesNotice: suppressesNotice)
+                claudeCloud: ClaudeCloudContext(projectID: project.id, projectName: project.name, role: role),
+                suppressesNotice: suppressesNotice, isBackfill: restoring)
         }
     }
 
@@ -452,7 +526,7 @@ public struct ClaudeCloudProjectState: Sendable {
         var key = "cloud-" + String(Int64((mark ?? now).timeIntervalSince1970 * 1000))
         if key == entry.lastEndKey { key += "-" + String(Int64(now.timeIntervalSince1970 * 1000)) }
         activity.applyRuntime(["method": "turn/completed", "threadId": id, "turnId": key, "status": failed ? "failed" : "completed",
-                               "at": ended.timeIntervalSince1970])
+                               "at": ended.timeIntervalSince1970, "replayed": entry.activity?.phase == .unknown])
         if historical { activity.suppressHistoricalCompletionNotifications() }
         entry.plainQuestion = nil; entry.observedRun = false; entry.confirmedAt = nil; entry.liveEndingAt = historical ? nil : now
         entry.liveEndingReply = historical ? nil : mark

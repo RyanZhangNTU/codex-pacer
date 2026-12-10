@@ -106,7 +106,7 @@ internal sealed partial class GuideContent
         var borders = new Border[3];
         var previews = new Grid[3];
         string[] keys = ["settings.pane.appearance", "appearance.position", "welcome.customize.content"];
-        string[] details = ["welcome.customize.appearance", "welcome.customize.position", "layout.subtitle"];
+        string[] details = ["welcome.customize.appearance", "welcome.customize.position", "layout.quota_component.detail"];
         for (int index = 0; index < keys.Length; index++)
         {
             var preview = previews[index] = new Grid { Height = 70 };
@@ -143,7 +143,7 @@ internal sealed partial class GuideContent
             bool quick = cycle / 2 % 2 == 1;
             GuideArt.SetOpacity(onTrack, quick ? 0 : 1, animate); GuideArt.SetOpacity(fast, quick ? 1 : 0, animate);
             GuideArt.SetOpacity(steadyText, quick ? 0 : 1, animate); GuideArt.SetOpacity(fastText, quick ? 1 : 0, animate);
-            Identify(summary, "welcome.bar", string.Join(". ", new[] { "welcome.bar.tasks", "welcome.bar.speed", "welcome.quota.arc",
+            Identify(summary, "welcome.bar", string.Join(". ", new[] { "welcome.bar.tasks", "welcome.bar.speed", "layout.quota_component.detail", "welcome.quota.arc",
                 "welcome.quota.arc_detail", "welcome.quota.tick", "welcome.quota.tick_detail", quick ? "welcome.quota.fast" : "welcome.quota.on_track" }.Select(ui.Text)));
             for (int i = 0; i < borders.Length; i++)
             {

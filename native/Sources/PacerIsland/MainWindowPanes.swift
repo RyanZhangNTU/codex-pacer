@@ -419,7 +419,7 @@ struct ProviderQuotaRow: View {
 struct SettingsNotificationsPane: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var notificationPreference: SystemNotificationPreference
-    @Binding var layout: CompactIslandLayout
+    @Binding var layout: CompactBarConfiguration
     @Binding var lowBalance: Double?
     @Binding var spikeLimit: Double?
     let providers: [AgentProvider]
@@ -446,6 +446,17 @@ struct SettingsNotificationsPane: View {
             if notificationPreference.denied {
                 Text(L10n.text("settings.notification_denied")).font(.system(size: 12)).foregroundStyle(MainPalette.attention)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        MainCard {
+            CardToggle(title: L10n.text("main.notify.alert_sound"), info: L10n.text("main.notify.alert_sound_info"),
+                       isOn: $model.taskAlertSound)
+            if model.taskAlertSound {
+                let title = L10n.text("main.notify.sound")
+                CardRow(title: title) {
+                    OutlineMenu(title: title, selection: Binding(get: { model.taskAlertSoundName }, set: model.selectTaskAlertSound),
+                                options: MacTaskAlertSound.names.map { ($0, $0) }, reselectsCurrent: true)
+                }
             }
         }
         MainCard(title: L10n.text("main.notify.group.tasks"), titleTrailing: AnyView(columns)) {
@@ -561,14 +572,7 @@ struct SettingsNotificationsPane: View {
     /// from the bar, so this checkbox alone decides what shows.
     private func warningBinding(_ warning: CompactIslandLayout.Warning) -> Binding<Bool> {
         Binding(get: { layout.warnings.contains(warning) && layout.components.contains(.warnings) },
-            set: { on in
-                if on, !layout.components.contains(.warnings) {
-                    // A removed slot comes back with only the warning just chosen.
-                    layout.warnings = [warning]
-                    layout.move(.warnings, to: .trailing, before: layout.trailing.first)
-                } else if on { layout.warnings.insert(warning) }
-                else { layout.warnings.remove(warning) }
-            })
+            set: { layout.setWarning(warning, on: $0) })
     }
 
     /// An empty field follows the rules; its placeholder shows the amount they give now.
