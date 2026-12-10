@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f5e882f17b550c54781991a5d0c0b75dc1abcdf24f02c1d109f777326153587f",
-    "windows/EngineSupport/Resources/Localization/en.json": "02c3da330b2137012c1ba1f543457267102f36fdc8f8fab4fb127bcd31e2252c"
+    "windows/EngineSupport/Resources/Localization/en.json": "695b68da69b8acc9d5859e863c2eaf1774958550c4f3de9a8c7d2552fc88297f"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -1985,6 +1985,7 @@
     "windows.pages.copy_failed": "Windows couldn't copy the link. Try again.",
     "windows.pages.open_failed": "Windows couldn't open the link. Try again in your browser.",
     "windows.platform.unsupported": "Codex Pacer requires Windows 10 build 19041 or later.",
+    "windows.position_subtitle": "Where the island sits, or whether it goes in the taskbar.",
     "windows.provider.detected": "Detected on this PC",
     "windows.provider.local": "This PC",
     "windows.provider.not_detected": "Not detected on this PC",

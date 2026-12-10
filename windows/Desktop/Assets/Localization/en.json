@@ -1981,6 +1981,7 @@
     "windows.pages.copy_failed": "Windows couldn't copy the link. Try again.",
     "windows.pages.open_failed": "Windows couldn't open the link. Try again in your browser.",
     "windows.platform.unsupported": "Codex Pacer requires Windows 10 build 19041 or later.",
+    "windows.position_subtitle": "Where the island sits, or whether it goes in the taskbar.",
     "windows.provider.detected": "Detected on this PC",
     "windows.provider.local": "This PC",
     "windows.provider.not_detected": "Not detected on this PC",

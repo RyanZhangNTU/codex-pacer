@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "c5a7c929301ca373c5e25b341675bf0e53b316a44ae88e9aad3a76b3f83c47e8",
-    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "b60efa28bb7a6154183fc4ec70f55e566cc72ba92eb40fafd578947162d505eb"
+    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "940e2c4c0096729e08bda74ac9296011dec90d6a61d77408545ed7da253be2f0"
   },
   "strings": {
     "account.credit_balance": "\u5269\u4f59\u79ef\u5206\uff1a%@",
@@ -1985,6 +1985,7 @@
     "windows.pages.copy_failed": "Windows \u65e0\u6cd5\u590d\u5236\u94fe\u63a5\uff0c\u8bf7\u91cd\u8bd5\u3002",
     "windows.pages.open_failed": "Windows \u65e0\u6cd5\u6253\u5f00\u94fe\u63a5\uff0c\u8bf7\u5728\u6d4f\u89c8\u5668\u4e2d\u91cd\u8bd5\u3002",
     "windows.platform.unsupported": "Codex Pacer \u9700\u8981 Windows 10 \u5185\u90e8\u7248\u672c 19041 \u6216\u66f4\u9ad8\u7248\u672c\u3002",
+    "windows.position_subtitle": "\u7075\u52a8\u5c9b\u653e\u5728\u54ea\u91cc\uff0c\u6216\u8005\u6536\u8fdb\u4efb\u52a1\u680f\u3002",
     "windows.provider.detected": "\u5df2\u5728\u6b64\u7535\u8111\u4e0a\u68c0\u6d4b\u5230",
     "windows.provider.local": "\u6b64\u7535\u8111",
     "windows.provider.not_detected": "\u672a\u5728\u6b64\u7535\u8111\u4e0a\u68c0\u6d4b\u5230",

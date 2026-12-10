@@ -21,6 +21,7 @@
   "windows.open_taskbar_settings": "Open taskbar settings",
   "windows.taskbar_collapse_subtitle": "Taskbar mode: click the icon to open the panel; it doesn't open on hover.",
   "windows.taskbar_layout_subtitle": "What the taskbar and expanded panel show, and in what order.",
+  "windows.position_subtitle": "Where the island sits, or whether it goes in the taskbar.",
   "windows.engine.start_failed": "Codex Pacer couldn't start. Restart the app and try again.",
   "windows.connection.closed": "Task updates stopped. Restart Codex Pacer to reconnect.",
   "windows.connection.refresh_failed": "Couldn't complete the action. Refresh and try again.",

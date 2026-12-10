@@ -21,6 +21,7 @@
   "windows.open_taskbar_settings": "打开任务栏设置",
   "windows.taskbar_collapse_subtitle": "任务栏模式：单击图标打开面板，不会悬停展开。",
   "windows.taskbar_layout_subtitle": "任务栏和展开面板里显示什么、怎么排。",
+  "windows.position_subtitle": "灵动岛放在哪里，或者收进任务栏。",
   "windows.engine.start_failed": "Codex Pacer 未能启动，请重新打开应用。",
   "windows.connection.closed": "任务更新已停止，请重新打开 Codex Pacer 以恢复连接。",
   "windows.connection.refresh_failed": "操作未完成，请刷新后重试。",
