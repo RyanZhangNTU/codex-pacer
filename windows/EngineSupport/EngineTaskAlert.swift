@@ -99,18 +99,19 @@ struct EngineAlertBatch {
     }
     let lead: Lead?
     let alerts: [EngineTaskAlert?]
-
+    let items: [IslandAlertPresentation.Item]
     let rows: [ActivityTaskRowPresentation]
 
     init(notices: [IslandNotice], tasks: ActivityTaskPresentation, observed: [SessionActivity], hideProjects: Bool, at date: Date) {
         let rows = Self.alertRows(tasks, observed: observed, hideProjects: hideProjects, at: date)
         self.rows = rows
-        let items = notices.map { IslandAlertPresentation.Item(notice: $0, rows: rows, requests: tasks.requests) }
-        var values = items.map { item in
+        let noticeItems = notices.map { IslandAlertPresentation.Item(notice: $0, rows: rows, requests: tasks.requests) }
+        items = noticeItems.compactMap { $0 }
+        var values = noticeItems.map { item in
             item.flatMap { IslandAlertPresentation(arrivals: [$0]) }.map { EngineTaskAlert($0, hideProjects: hideProjects) }
         }
-        if let newest = IslandAlertPresentation(arrivals: items.compactMap { $0 }),
-           let index = items.firstIndex(where: { item in
+        if let newest = IslandAlertPresentation(arrivals: items),
+           let index = noticeItems.firstIndex(where: { item in
                item?.activity.id == newest.latest.activity.id && item?.date == newest.latest.date &&
                    item?.kind == newest.latest.kind && item?.status == newest.latest.status
            }) {

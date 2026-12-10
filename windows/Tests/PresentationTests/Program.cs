@@ -136,6 +136,7 @@ internal static class Program
                 if (All("alert"))
                 {
                     await Attempt(nameof(TaskAlertChecks), () => TaskAlertChecks.Run(output));
+                    await Attempt(nameof(TaskAlertSoundChecks), TaskAlertSoundChecks.Run);
                     if (groups is ["alert"]) { Check(Errors.Count == 0, string.Join("\n", Errors)); result = 0; return; }
                 }
                 if (All("recovery") || Has("persistence")) await Attempt(nameof(StorageRecoveryChecks), () => StorageRecoveryChecks.Run());

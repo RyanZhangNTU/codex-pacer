@@ -111,6 +111,7 @@ public enum PacerEngine {
             antigravityAppSettings: antigravitySettings,
             demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
             demoCodexWindows: demo && CommandLine.arguments.contains("--demo-codex-windows"), demoAlert: demoAlert,
+            demoAlertSound: CommandLine.arguments.contains("--demo-alert-sound"),
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
         await serve(runtime, input: EngineInput())
         WindowsOwnedProcesses.terminateForEngineExit()
@@ -232,6 +233,9 @@ actor EngineRuntime {
     private var snapshotEmission = EngineSnapshotEmission()
     private var alertLeads: [String: EngineAlertBatch.Lead] = [:]
     private var activeAlert: EngineAlertBatch.Lead?
+    private var taskAlertSoundPolicy = TaskAlertSoundPolicy()
+    private var taskAlertSound = TaskAlertSoundPreferences.defaultEnabled
+    private let demoAlertSound: Bool
     private var hideProjects = false
     private var showEmbeddedCodexSessions = true
     /// Dot (Durable) tasks are opt-in: off, no catalog poll starts and the
@@ -620,13 +624,14 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
-         demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil,
+         demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
          demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
         self.demoCodexWindows = demo && demoCodexWindows
         self.demoAlert = demo ? demoAlert : nil
+        self.demoAlertSound = demoAlertSound
         self.demoAntigravity = demo && (demoAntigravity || demoAntigravityGuide)
         self.demoAntigravityGuide = demo && demoAntigravityGuide
         self.sourceSettings = sourceSettings
@@ -1418,6 +1423,7 @@ actor EngineRuntime {
             deepseekSettings = value
         }
         if let value = parameters.reminderSettings { reminderSettings = value }
+        if let value = parameters.taskAlertSound { taskAlertSound = value }
         if let value = parameters.expandedPanel { panelSettings = value }
         if let minutes = parameters.retentionMinutes { retention = minutes == 0 ? .infinity : Double(minutes) * 60 }
         if changesCodex { codexReader = Self.makeCodexReader() }
@@ -3412,7 +3418,7 @@ actor EngineRuntime {
         projectCollected(at: date, demoEndings: policy.activityNotices(rows, at: date))
     }
 
-    private func projectCollected(at date: Date, demoEndings: [IslandNotice] = []) {
+    private func projectCollected(at date: Date, demoEndings: [IslandNotice]? = nil) {
         clearCodexMetricsBatch()
         var current: [SessionActivity] = []
         var status: [EngineSource] = []
@@ -3504,7 +3510,7 @@ actor EngineRuntime {
         }
         notificationActivities = current
         projectionReady = true
-        publish(notices: update.notices + demoEndings)
+        publish(notices: update.notices + (demoEndings ?? []), liveDemoAlert: demoEndings != nil)
         trackActivityHosts()
     }
 
@@ -3537,7 +3543,7 @@ actor EngineRuntime {
         publish(notices: [])
     }
 
-    private func publish(notices: [IslandNotice], force: Bool = false) {
+    private func publish(notices: [IslandNotice], force: Bool = false, liveDemoAlert: Bool = false) {
         let openIDs = Set(navigationOpens.values.map(\.id))
         navigationHosts = navigationHosts.filter { openIDs.contains($0.key) }
         let date = now()
@@ -3730,6 +3736,12 @@ actor EngineRuntime {
         }
         let batch = EngineAlertBatch(notices: visibleNotices, tasks: taskPresentation, observed: notificationActivities,
                                      hideProjects: hideProjects, at: date)
+        if active, !batch.items.isEmpty, !demo || liveDemoAlert,
+           taskAlertSoundPolicy.consume(batch.items, enabled: taskAlertSound && (!demo || demoAlertSound),
+                                        uptime: ProcessInfo.processInfo.systemUptime) != nil {
+            // A sound belongs to this arrival. Snapshots can be requested again.
+            send(["protocolVersion": EngineProtocol.version, "type": "taskAlertSound"])
+        }
         let notificationProjections = visibleNotices.map { notificationProjection($0, requests: visibleRequests, at: date) }
         var snapshot = EngineSnapshot(sequence: sequence + 1, demo: demo, activities: visibleActivities, requests: visibleRequests,
             sources: displayedSources, quota: displayedQuota,

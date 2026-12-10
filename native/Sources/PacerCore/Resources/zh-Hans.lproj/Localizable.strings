@@ -1051,6 +1051,9 @@
 "main.history.deepseek_empty" = "有两天以上的花费后显示。";
 "main.quota" = "额度";
 "main.quota.trend" = "查看趋势";
+"main.notify.alert_sound" = "提示音";
+"main.notify.alert_sound_info" = "任务完成或需要你时播放。";
+"main.notify.sound" = "声音";
 "main.notify.reply" = "需要你回复或审批";
 "main.notify.end" = "任务结束或中断";
 "main.notify.group.tasks" = "任务";

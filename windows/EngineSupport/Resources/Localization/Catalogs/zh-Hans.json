@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "436e060b91216cac13085c202825808f8db523b1c21053fc9d83aeb8001f2228",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "b304e63e26e9019e077408eb992a7e1045dd5035fd4815e1527a4378a46e8092",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "3be42c2706a73f341c7e8c9070eaa88a32b6bccef9c648f36f6fca8c0b2f6111"
   },
   "strings": {
@@ -1151,6 +1151,8 @@
     "main.module_off_hint": "\u6b64\u6a21\u5757\u5df2\u5173\u95ed\uff0c\u53ef\u7528\u53f3\u4e0a\u89d2\u7684\u5f00\u5173\u542f\u7528\u3002",
     "main.needs_attention": "\u9700\u8981\u5904\u7406",
     "main.notifications.retention_moved": "\u300c\u7ed3\u675f\u7684\u4efb\u52a1\u4fdd\u7559\u300d\u79fb\u5230\u4e86\u300c\u5c55\u5f00\u9762\u677f \u203a \u4efb\u52a1\u5217\u8868\u300d\u3002",
+    "main.notify.alert_sound": "\u63d0\u793a\u97f3",
+    "main.notify.alert_sound_info": "\u4efb\u52a1\u5b8c\u6210\u6216\u9700\u8981\u4f60\u65f6\u64ad\u653e\u3002",
     "main.notify.always": "\u59cb\u7ec8",
     "main.notify.bar": "\u6298\u53e0\u680f",
     "main.notify.budget": "\u9884\u7b97\u7528\u5230 80% \u6216\u8d85\u51fa",
@@ -1169,6 +1171,7 @@
     "main.notify.reset_expiry_note": "Codex \u91cd\u7f6e\u5238\u5728\u63d0\u524d\u65f6\u95f4\u5185\u5230\u671f\u65f6",
     "main.notify.reset_lead": "\u91cd\u7f6e\u5238\u63d0\u524d\u63d0\u9192",
     "main.notify.reset_lead_info": "\u91cd\u7f6e\u5238\u5728\u8fd9\u4e48\u591a\u5929\u5185\u5230\u671f\u65f6\uff0c\u6298\u53e0\u680f\u663e\u793a\u8b66\u544a\uff0c\u5e76\u6309\u4e0a\u4e00\u884c\u7684\u8bbe\u7f6e\u53d1\u7cfb\u7edf\u901a\u77e5\u3002",
+    "main.notify.sound": "\u58f0\u97f3",
     "main.notify.spike": "\u82b1\u8d39\u5f02\u5e38",
     "main.notify.unavailable": "\u4e0d\u652f\u6301",
     "main.overview.details": "\u8be6\u60c5",

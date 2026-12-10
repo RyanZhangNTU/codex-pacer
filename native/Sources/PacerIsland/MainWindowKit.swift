@@ -356,6 +356,8 @@ struct OutlineMenu<Value: Hashable>: View {
     let options: [(Value, String)]
     var sections: [(String, [(Value, String)])] = []
     var selectionLabel: String? = nil
+    /// A sound menu lets the user hear the current choice again.
+    var reselectsCurrent = false
     @State private var hovering = false
 
     private var current: String { selectionLabel ?? options.first { $0.0 == selection }?.1 ?? "—" }
@@ -363,7 +365,7 @@ struct OutlineMenu<Value: Hashable>: View {
     private func items(_ choices: [(Value, String)]) -> some View {
         ForEach(choices.indices, id: \.self) { index in
             let value = choices[index].0
-            Toggle(choices[index].1, isOn: Binding(get: { selection == value }, set: { if $0 { selection = value } }))
+            Toggle(choices[index].1, isOn: Binding(get: { selection == value }, set: { if $0 || reselectsCurrent { selection = value } }))
         }
         .toggleStyle(.automatic)
     }

@@ -51,6 +51,9 @@ internal static class PreferencesCodec
         int version = root["schemaVersion"]?.GetValue<int>() ?? throw new JsonException();
         if (version is not (1 or Version)) throw new JsonException();
         root["showClaudeCloudProjects"] ??= true;
+        root["taskAlertSound"] = root["taskAlertSound"] is JsonValue toggle && toggle.TryGetValue<bool>(out bool on) && on;
+        root["taskAlertSoundName"] = TaskAlertSounds.SystemSounds.Resolve(
+            root["taskAlertSoundName"] is JsonValue nameNode && nameNode.TryGetValue<string>(out var savedName) ? savedName : null);
         if (root.ContainsKey("sshHostsOff"))
         {
             var ids = (root["sshHostsOff"] as JsonArray ?? new JsonArray()).OfType<JsonValue>()

@@ -6,11 +6,15 @@ typealias IslandAlert = IslandAlertPresentation
 
 extension IslandModel {
     func presentTaskAlerts(_ notices: [IslandNotice]) {
-        guard islandAlertPopups, !notices.isEmpty, !expanded, !pinned, !interactionSuspended,
-              !sleeping, !stopped else { return }
+        guard !notices.isEmpty, !sleeping, !stopped else { return }
         let tasks = taskPresentation
-        let items = notices.compactMap { IslandAlert.Item(notice: $0, rows: tasks.rows, requests: tasks.requests) }
-        guard var next = IslandAlert(arrivals: items) else { return }
+        let items = activityState.alertItems(for: notices, tasks: tasks)
+        if taskAlertSoundPolicy.consume(items, enabled: taskAlertSound && allowsTaskAlertSound,
+                                        uptime: ProcessInfo.processInfo.systemUptime) != nil {
+            playTaskAlertSound(taskAlertSoundName)
+        }
+        guard islandAlertPopups, !expanded, !pinned, !interactionSuspended,
+              var next = IslandAlert(arrivals: items) else { return }
         next.summary = IslandAlert.summary(rows: tasks.rows, requests: tasks.requests, excluding: next.latest.activity.id)
         let replacing = alert != nil
         alert = next

@@ -493,6 +493,7 @@ public struct ClaudeCloudProjectState: Sendable {
 
     private func open(_ entry: inout Tracked, id: String, project: ClaudeCloudProject, role: ClaudeCloudContext.Role,
                       attention: PendingAttentionRequest.Kind?, at now: Date, detectedAt: Date? = nil, suppressesNotice: Bool = false) {
+        let restoring = lastPass == nil || entry.activity?.phase == .unknown
         var activity = entry.activity ?? newActivity(id: id, project: project)
         if !isOpen(entry.activity) { entry.sawUnread = false; entry.resultSession = nil }
         // A new run starts measuring afresh, so an earlier speed cannot read as live.
@@ -505,7 +506,8 @@ public struct ClaudeCloudProjectState: Sendable {
         if entry.request?.kind != attention {
             entry.request = PendingAttentionRequest(id: Self.sourceID + ":" + id, threadID: id, sourceHostID: Self.sourceID,
                 sourceName: project.name, kind: attention, detectedAt: detectedAt ?? now, provider: .claude,
-                claudeCloud: ClaudeCloudContext(projectID: project.id, projectName: project.name, role: role), suppressesNotice: suppressesNotice)
+                claudeCloud: ClaudeCloudContext(projectID: project.id, projectName: project.name, role: role),
+                suppressesNotice: suppressesNotice, isBackfill: restoring)
         }
     }
 
@@ -524,7 +526,7 @@ public struct ClaudeCloudProjectState: Sendable {
         var key = "cloud-" + String(Int64((mark ?? now).timeIntervalSince1970 * 1000))
         if key == entry.lastEndKey { key += "-" + String(Int64(now.timeIntervalSince1970 * 1000)) }
         activity.applyRuntime(["method": "turn/completed", "threadId": id, "turnId": key, "status": failed ? "failed" : "completed",
-                               "at": ended.timeIntervalSince1970])
+                               "at": ended.timeIntervalSince1970, "replayed": entry.activity?.phase == .unknown])
         if historical { activity.suppressHistoricalCompletionNotifications() }
         entry.plainQuestion = nil; entry.observedRun = false; entry.confirmedAt = nil; entry.liveEndingAt = historical ? nil : now
         entry.liveEndingReply = historical ? nil : mark

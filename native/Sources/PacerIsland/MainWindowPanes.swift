@@ -448,6 +448,17 @@ struct SettingsNotificationsPane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        MainCard {
+            CardToggle(title: L10n.text("main.notify.alert_sound"), info: L10n.text("main.notify.alert_sound_info"),
+                       isOn: $model.taskAlertSound)
+            if model.taskAlertSound {
+                let title = L10n.text("main.notify.sound")
+                CardRow(title: title) {
+                    OutlineMenu(title: title, selection: Binding(get: { model.taskAlertSoundName }, set: model.selectTaskAlertSound),
+                                options: MacTaskAlertSound.names.map { ($0, $0) }, reselectsCurrent: true)
+                }
+            }
+        }
         MainCard(title: L10n.text("main.notify.group.tasks"), titleTrailing: AnyView(columns)) {
             row(L10n.text("main.notify.reply"), bar: .always, system: .follows(system, L10n.text("main.notify.reply")))
             row(L10n.text("main.notify.end"), bar: .always, system: .follows(system, L10n.text("main.notify.end")))

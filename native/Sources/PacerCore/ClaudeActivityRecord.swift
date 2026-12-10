@@ -878,7 +878,7 @@ struct ClaudeActivityState: Sendable {
             value.resumeBackgroundWork(at: date)
             value.applyRuntime(event("item/started", ["itemId": item, "itemType": "commandExecution"]))
             if let kind = (record["attention"] as? String).flatMap(PendingAttentionRequest.Kind.init(rawValue:)) {
-                attention(kind, thread: thread, item: item, at: date)
+                attention(kind, thread: thread, item: item, at: date, isBackfill: historical)
                 value.applyRuntime(event("thread/status/changed", ["status": "active", "flags": [kind == .approval ? "waitingOnApproval" : "waitingOnUserInput"]]))
             }
         case "toolEnd":
@@ -901,7 +901,7 @@ struct ClaudeActivityState: Sendable {
             value.resumeBackgroundWork(at: date)
             value.applyRuntime(event("item/agentMessage/delta", ["itemId": item, "hasText": true]))
         case "approval", "input":
-            attention(kind == "approval" ? .approval : .input, thread: thread, item: item, at: date)
+            attention(kind == "approval" ? .approval : .input, thread: thread, item: item, at: date, isBackfill: historical)
             value.applyRuntime(event("thread/status/changed", ["status": "active", "flags": [kind == "approval" ? "waitingOnApproval" : "waitingOnUserInput"]]))
         case "attentionCleared":
             let requestKey = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID) + ":" + item
@@ -1096,11 +1096,11 @@ struct ClaudeActivityState: Sendable {
         sessions[key] = value
         if let update = SessionPerformanceUpdate(value) { metrics[key] = update }
     }
-    private mutating func attention(_ kind: PendingAttentionRequest.Kind, thread: String, item: String, at date: Date) {
+    private mutating func attention(_ kind: PendingAttentionRequest.Kind, thread: String, item: String, at date: Date, isBackfill: Bool = false) {
         let id = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID) + ":" + item
         if requests[id]?.kind != kind {
             requests[id] = PendingAttentionRequest(id: id, threadID: thread, sourceHostID: sourceID, sourceName: sourceName,
-                kind: kind, detectedAt: date, provider: .claude)
+                kind: kind, detectedAt: date, provider: .claude, isBackfill: isBackfill)
         }
         if requests.count > 128, let oldest = requests.min(by: { $0.value.detectedAt < $1.value.detectedAt })?.key { requests.removeValue(forKey: oldest) }
     }

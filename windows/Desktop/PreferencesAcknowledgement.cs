@@ -20,7 +20,7 @@ internal static class PreferencesAcknowledgement
     {
         // The protocol bounds the number of keys. Keep desktop navigation and island-only choices local.
         var preferences = JsonSerializer.SerializeToNode(value, PreferencesCodec.Json)!.AsObject();
-        foreach (string key in new[] { "settingsLayoutTab", "islandHideMode", "islandAlertPopups" }) preferences.Remove(key);
+        foreach (string key in new[] { "settingsLayoutTab", "islandHideMode", "islandAlertPopups", "taskAlertSoundName" }) preferences.Remove(key);
         // The compact request carries the configuration itself. Bind its digest to the acknowledgement
         // without sending a second escaped copy through the command pipe.
         if (value.CompactBarConfiguration is { } configuration)
