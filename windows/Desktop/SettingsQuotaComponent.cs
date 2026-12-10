@@ -27,9 +27,10 @@ internal sealed partial class SettingsWindow
         var focused = quotaPanel.IsKeyboardFocusWithin && Keyboard.FocusedElement is DependencyObject focus ? AutomationProperties.GetAutomationId(focus) : null;
         quotaCardState = new(id, quota, shared, services);
         foreach (var menu in quotaMenus) editors.Remove(menu);
-        quotaMenus.Clear(); quotaPanel.Children.Clear();
-        var rows = new StackPanel { Margin = new Thickness(14, 0, 14, 12) };
-        quotaPanel.Children.Add(Hairline(14)); quotaPanel.Children.Add(rows);
+        var rows = quotaPanel;
+        quotaMenus.Clear(); rows.Children.Clear();
+        void Row(FrameworkElement content)
+        { rows.Children.Add(Hairline(14)); rows.Children.Add(CompactInspectorRow(content)); }
         bool dual = quota.Second != null, ring = quota.Show != "numberOnly";
         var selections = quota.Second is { } second ? new[] { quota.First, second } : [quota.First];
         CompactQuotaService Service(CompactServiceSelection row) => services.First(service => service.Provider == row.Provider);
@@ -60,11 +61,7 @@ internal sealed partial class SettingsWindow
                 _ => null
             };
         }
-        void Note(string text) { var note = Detail(text); note.Margin = new Thickness(0, 5, 0, 0); rows.Children.Add(note); }
-        void Heading(string label)
-        {
-            var title = Label(label, 13); title.Margin = new Thickness(0, 10, 0, 5); rows.Children.Add(title);
-        }
+        void Note(string text) { var note = Detail(text); note.Margin = new Thickness(0); Row(note); }
         void IdentifyControl(FrameworkElement control, string field, string name)
         {
             string key = "compact.quota." + field;
@@ -73,33 +70,24 @@ internal sealed partial class SettingsWindow
         }
         Task Edit(string field, string value, int? offset = null, bool all = false) =>
             EditCompact(new(all ? "shared" : "quota", all ? null : id, Offset: offset, Field: field, Value: value));
-        void Segments(string field, string label, string current, (string Value, string Label)[] choices, bool all = false)
+        void Segments(string field, string label, string current, (string Value, string Label)[] choices, bool all = false, string? hint = null)
         {
-            Heading(label);
-            var choicesPanel = new StackPanel { Orientation = Orientation.Horizontal };
-            var track = new Border { Child = choicesPanel, CornerRadius = new CornerRadius(8), Padding = new Thickness(2) };
-            track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); rows.Children.Add(new Viewbox
-            {
-                Child = track, HorizontalAlignment = HorizontalAlignment.Left,
-                StretchDirection = StretchDirection.DownOnly
-            });
+            var track = new CompactSegmentTrack();
             foreach (var choice in choices)
             {
-                var button = new RadioButton { Style = (Style)FindResource("SettingsSegmentChoice"), GroupName = field,
-                    Content = choice.Label, ToolTip = choice.Label,
-                    Padding = new Thickness(7, 0, 7, 0), IsChecked = current == choice.Value };
+                var button = track.AddChoice(this, field, choice.Label); button.ToolTip = choice.Label; button.IsChecked = current == choice.Value;
                 IdentifyControl(button, field + "." + choice.Value, choice.Label);
                 button.Checked += async (_, _) =>
                 {
                     if (!synchronizing && button.IsVisible && button.IsEnabled && compactSelected == id)
                         await Edit(field, choice.Value, all: all);
                 };
-                choicesPanel.Children.Add(button);
             }
+            Row(CompactSegmentOption(label, track, hint));
         }
         ComboBox Menu(string field, int row, string label, string selected, (string Value, string Label)[] choices)
         {
-            var menu = new ComboBox { SelectedValuePath = "Tag", Margin = new Thickness(0, 0, 4, 0) };
+            var menu = new ComboBox { SelectedValuePath = "Tag" };
             quotaMenus.Add(menu); editors.Add(menu);
             IdentifyControl(menu, field + "." + row, label);
             foreach (var choice in choices) menu.Items.Add(new ComboBoxItem { Tag = choice.Value, Content = choice.Label });
@@ -119,41 +107,87 @@ internal sealed partial class SettingsWindow
         {
             var selected = selections[index]; var service = Service(selected);
             string label = Q(!dual ? "service" : index == 0 ? (ring ? "outer" : "service1") : ring ? "inner" : "service2");
-            Heading(label);
-            if (Hint(service) is { } hint)
-            {
-                var line = Detail(hint); line.Margin = new Thickness(0, -2, 0, 6);
-                IdentifyControl(line, "hint", hint); rows.Children.Add(line);
-            }
-            var row = new WrapPanel(); rows.Children.Add(row);
-            row.Children.Add(Menu("service", index, label, selected.Provider, services.Select(s =>
+            TextBlock? hint = null;
+            if (Hint(service) is { } text) { hint = Detail(text); IdentifyControl(hint, "hint", text); }
+            var menus = new Grid(); menus.ColumnDefinitions.Add(new ColumnDefinition());
+            menus.Children.Add(Menu("service", index, label, selected.Provider, services.Select(s =>
                 (s.Provider, s.Enabled ? s.Name : Q("disabled_name").Replace("%@", s.Name))).ToArray()));
+            FrameworkElement? period = null;
             if (dual && service.Periods.Length > 1)
-                row.Children.Add(Menu("period", index, label + " · " + Q("period"), selected.Period, service.Periods.Select(p => (p, Period(p))).ToArray()));
-            else if (dual && service.Periods.Length == 1) row.Children.Add(Detail(Period(service.Periods[0])));
-            else if (dual && !service.Windowed) row.Children.Add(Detail(BalanceLabel(service)));
+                period = Menu("period", index, label + " · " + Q("period"), selected.Period, service.Periods.Select(p => (p, Period(p))).ToArray());
+            else if (dual && service.Periods.Length == 1) period = Detail(Period(service.Periods[0]));
+            else if (dual && !service.Windowed) period = Detail(BalanceLabel(service));
+            if (period != null)
+            {
+                if (period is TextBlock fixedPeriod) fixedPeriod.FontSize = 12.5;
+                period.Margin = new Thickness(6, 0, 0, 0); Grid.SetColumn(period, 1);
+                menus.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); menus.Children.Add(period);
+            }
+            Row(new QuotaServiceRow(Label(label, 13), hint, menus));
         }
         Segments("show", Q("show"), quota.Show, new[] { "ringAndNumber", "ringOnly", "numberOnly" }.Select(key => (key, Q("show." + key))).ToArray());
         if (quota.Show != "ringOnly")
         {
             if (selections.Select(Service).Any(s => s.Windowed))
                 Segments("number", Q("number"), quota.Number, [("remaining", ui.Text("settings.remaining_quota")), ("pace", ui.Text("quota.pace"))]);
-            else if (dual) Heading(Q("number"));
+            else if (dual) Row(Label(Q("number"), 13));
             if (dual) foreach (var service in selections.Select(Service).Where(s => !s.Windowed)) Note(Q("balance").Replace("%@", service.Name));
             if (dual || Service(quota.First).Periods.Length == 2)
             {
                 Segments("numberFrom", Q("source"), quota.NumberFrom,
                     [("first", dual ? Service(quota.First).Name : Period("5h")),
-                     ("second", dual ? Service(quota.Second!).Name : Period("7d")), ("alternate", Q("alternate"))]);
-                if (ring) Note(Q(dual ? "dim_ring" : "dim_arc"));
+                     ("second", dual ? Service(quota.Second!).Name : Period("7d")), ("alternate", Q("alternate"))],
+                    hint: ring ? Q(dual ? "dim_ring" : "dim_arc") : null);
             }
         }
-        rows.Children.Add(Hairline(0));
-        Heading(Q("shared"));
+        var section = Label(Q("shared"), 12, FontWeights.SemiBold); section.Margin = new Thickness(0, 6, 0, 0);
+        section.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); Row(section);
         Segments("paceTick", ui.Text("layout.option.pace_tick"), shared.PaceTick ? "true" : "false",
             [("true", ui.Text("layout.option.show")), ("false", ui.Text("layout.option.hide"))], all: true);
         Segments("lowColor", ui.Text("layout.option.low_color"), shared.LowColor ? "true" : "false",
-            [("true", ui.Text("layout.option.low_color.on")), ("false", ui.Text("layout.option.low_color.off"))], all: true);
-        Note(ui.Text("layout.option.low_color_hint"));
+            [("true", ui.Text("layout.option.low_color.on")), ("false", ui.Text("layout.option.low_color.off"))], all: true, hint: ui.Text("layout.option.low_color_hint"));
+    }
+
+    private sealed class QuotaServiceRow : Panel
+    {
+        private readonly StackPanel heading = new();
+        private readonly TextBlock title;
+        private readonly Grid menus;
+        private readonly bool hasHint;
+        private bool stacked;
+
+        internal QuotaServiceRow(TextBlock title, TextBlock? hint, Grid menus)
+        {
+            this.title = title; this.menus = menus; hasHint = hint != null;
+            heading.Children.Add(title); if (hint != null) heading.Children.Add(hint);
+            Children.Add(heading); Children.Add(menus);
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            var open = new Size(double.PositiveInfinity, available.Height);
+            heading.Measure(open); menus.Measure(open);
+            double menuWidth = menus.DesiredSize.Width, titleWidth = title.DesiredSize.Width;
+            double width = double.IsFinite(available.Width) ? available.Width : heading.DesiredSize.Width + 8 + menuWidth;
+            // Measure both sides at full width before deciding, even if the last layout stacked them.
+            stacked = !hasHint && titleWidth + 8 + menuWidth > width;
+            // Offer the menus all the room they may take, not their last width: a menu whose
+            // selection arrives later re-measures within this, so it can still grow into it.
+            menus.Measure(new Size(stacked ? width : Math.Max(0, width - titleWidth - 8), available.Height));
+            heading.Measure(new Size(stacked ? width : Math.Max(0, width - menus.DesiredSize.Width - 8), available.Height));
+            double height = stacked ? heading.DesiredSize.Height + 6 + menus.DesiredSize.Height : Math.Max(heading.DesiredSize.Height, menus.DesiredSize.Height);
+            return new Size(width, height);
+        }
+
+        protected override Size ArrangeOverride(Size final)
+        {
+            var menu = menus.DesiredSize; double textHeight = heading.DesiredSize.Height;
+            // Side by side, the shorter side centers on the taller one, as in the Mac's HStack.
+            double top = stacked ? 0 : Math.Max(0, (menu.Height - textHeight) / 2);
+            double menuTop = stacked ? textHeight + 6 : Math.Max(0, (textHeight - menu.Height) / 2);
+            heading.Arrange(new Rect(0, top, stacked ? final.Width : Math.Max(0, final.Width - menu.Width - 8), textHeight));
+            menus.Arrange(new Rect(stacked ? 0 : final.Width - menu.Width, menuTop, menu.Width, menu.Height));
+            return final;
+        }
     }
 }

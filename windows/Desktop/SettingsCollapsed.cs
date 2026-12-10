@@ -185,7 +185,8 @@ internal sealed partial class SettingsWindow
         var titleLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         compactInspectorTitle = Label("", 13.5, FontWeights.SemiBold); compactInspectorTitle.TextTrimming = TextTrimming.CharacterEllipsis; compactInspectorTitle.MaxWidth = 120;
         Identify(compactInspectorTitle, "compact.inspector.title", ""); titleLine.Children.Add(compactInspectorTitle);
-        quotaSummary = Detail(""); quotaSummary.Margin = new Thickness(14, 0, 14, 8);
+        quotaSummary = Detail(""); quotaSummary.FontSize = 12; quotaSummary.TextWrapping = TextWrapping.NoWrap;
+        quotaSummary.TextTrimming = TextTrimming.CharacterEllipsis; quotaSummary.Margin = new Thickness(14, 0, 14, 8);
         var box = InfoBox(""); box.Margin = new Thickness(14, 0, 14, 10);
         compactInfoButton = InfoButton(ui.Text("main.collapsed.selected"), box, "compact.inspector"); titleLine.Children.Add(compactInfoButton);
         Grid.SetColumn(titleLine, 1); header.Children.Add(titleLine);
@@ -204,26 +205,16 @@ internal sealed partial class SettingsWindow
         Grid Option(string titleKey, UIElement choice, string? info = null, string? id = null)
         { var row = InfoRow(ui.Text(titleKey), choice, info, id: id); return row; }
         Border Hair() => Hairline(14);
-        // Segments sit under their title so the narrow card never squeezes the words.
-        StackPanel Stacked(string titleKey, UIElement control, string? info, string id)
-        {
-            var host = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
-            var heading = new WrapPanel(); var label = Label(ui.Text(titleKey)); label.TextWrapping = TextWrapping.Wrap; heading.Children.Add(label);
-            host.Children.Add(heading);
-            if (control is FrameworkElement element) { element.HorizontalAlignment = HorizontalAlignment.Left; element.Margin = new Thickness(0, 7, 0, 0); }
-            host.Children.Add(control);
-            if (info != null)
-            {
-                var box = InfoBox(info); box.Margin = new Thickness(0, 8, 0, 0); host.Children.Add(box);
-                heading.Children.Add(InfoButton(ui.Text(titleKey), box, id)); AutomationProperties.SetHelpText(control, info);
-            }
-            return host;
-        }
         // A component choice in its own row, kept to hide or disable it later.
         StackPanel Choice(string id, string titleKey, UIElement control, string? info = null)
         {
             var host = new StackPanel(); host.Children.Add(Hair());
-            host.Children.Add(control is ComboBox ? Option(titleKey, control, info, "compact.option." + id) : Stacked(titleKey, control, info, "compact.option." + id));
+            if (control is CompactSegmentTrack track)
+            {
+                host.Children.Add(CompactInspectorRow(CompactSegmentOption(ui.Text(titleKey), track, info)));
+                if (info != null) AutomationProperties.SetHelpText(track, info);
+            }
+            else host.Children.Add(Option(titleKey, control, info, "compact.option." + id));
             return host;
         }
         Task Choose(string field, object value)
@@ -289,21 +280,20 @@ internal sealed partial class SettingsWindow
     /// A component choice as the Mac's segmented control; `points` labels widths.
     private Border CompactOptionSegments(string id, string titleKey, (string Value, string Key)[] options, Func<string, Task> edit, bool points = false)
     {
-        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        var track = new CompactSegmentTrack();
         var group = compactSegments[id] = new();
         foreach (var (value, key) in options)
         {
             string text = points ? ui.Text("layout.option.points").Replace("%d", key, StringComparison.Ordinal) : ui.Text(key);
-            var choice = new RadioButton { Style = (Style)FindResource("SettingsSegmentChoice"), GroupName = "compact.option." + id, Content = text };
-            Identify(choice, "compact.option." + id + "." + value, text); editors.Add(choice); group[value] = choice; row.Children.Add(choice);
+            var choice = track.AddChoice(this, "compact.option." + id, text);
+            Identify(choice, "compact.option." + id + "." + value, text); editors.Add(choice); group[value] = choice;
             choice.Checked += async (_, _) =>
             {
                 if (synchronizing || !CollapsedEditorOpen || !choice.IsVisible || !choice.IsEnabled || busy) return;
                 await edit(value);
             };
         }
-        var track = new Border { Child = row, Padding = new Thickness(2), CornerRadius = new CornerRadius(8), VerticalAlignment = VerticalAlignment.Center };
-        track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, "compact.option." + id, ui.Text(titleKey)); return track;
+        Identify(track, "compact.option." + id, ui.Text(titleKey)); return track;
     }
 
     /// Selects a component for the inspector, as a click on the bar or a library tile does.

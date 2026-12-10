@@ -437,7 +437,8 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         bool faded = ring.Dimmed || ring.Remaining == null;
         double emphasis = (double)GetValue(ReferenceEquals(ring, rings[0]) ? FirstOpacity : SecondOpacity);
         drawing.PushOpacity((faded ? 0.5 : 1) * (.42 + .58 * emphasis));
-        RingDrawing.Arc(drawing, centre, radius, start, span, Track(ring), stroke, false, faded);
+        // Round track ends, as on the Mac: they close the split ring's gaps and soften the end past the reading.
+        RingDrawing.Arc(drawing, centre, radius, start, span, Track(ring), stroke, true, faded);
         if (ring.Exhausted != true && ring.Remaining is double percent && percent > 0)
             RingDrawing.Arc(drawing, centre, radius, start, span * Math.Clamp(percent / 100, 0, 1), Fill(ring), stroke);
         if (ring.Time is double time && !faded)

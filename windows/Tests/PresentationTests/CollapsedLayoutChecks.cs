@@ -164,7 +164,7 @@ internal static class CollapsedLayoutChecks
             Check(Find<TextBlock>(window, "compact.inspector.title").Text == state.Components.Single(value => value.Id == "activity").Label && Find<ComboBox>(window, "compact.singleTask").IsVisible, "The activity card shows its single-task setting");
             Select(Find<ComboBox>(window, "compact.singleTask"), "count");
             await Until(() => CompactBarSettings.Read(session.Current.CompactBarConfiguration)?.SingleTask == "count" && editor.IsEnabled);
-            await CheckQuotaSettings(window, island, session, language, everyProvider, context);
+            await CheckQuotaSettings(window, island, session, language, everyProvider, context, Path.Combine(output, "settings-quota-card-" + name));
             Check(configurations == 0, "Readout and ring choices cannot restart sources");
             island.Reveal(); await island.WaitForPresentationAsync();
             var header = ((StackPanel)island.FindName("HeaderLeading")).Children.Cast<Button>()
@@ -289,7 +289,7 @@ internal static class CollapsedLayoutChecks
         }
     }
     private static async Task CheckQuotaSettings(SettingsWindow window, IslandWindow island, PreferencesSession session,
-        string language, string[] providers, JsonElement context)
+        string language, string[] providers, JsonElement context, string capture)
     {
         var ui = UiText.For(language == "zh-Hans");
         var engine = NativeCompactBar.Shared;
@@ -350,6 +350,31 @@ internal static class CollapsedLayoutChecks
         await Pick("show", "ringAndNumber", () => Saved().Quotas[id].Show == "ringAndNumber");
         Check(Visible<TextBlock>("hint")?.Text == Q("hint.split") && Shows(Name("codex") + " · " + Period("5h") + " + " + Period("7d")),
             "One Codex service sums up both periods and says the ring splits between them");
+        async Task Capture(string key, string suffix)
+        {
+            Visible<FrameworkElement>(key)!.BringIntoView(); await Pump();
+            window.CapturePreview(capture + "-" + suffix + ".png");
+        }
+        // As on the Mac, each choice fills the card's content width and splits it by its labels' widths.
+        var fullChoice = Visible<RadioButton>("show.ringAndNumber")!; var ringChoice = Visible<RadioButton>("show.ringOnly")!;
+        var segmentTrack = (FrameworkElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(fullChoice));
+        var segmentRow = (FrameworkElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(segmentTrack));
+        Check(Math.Abs(segmentTrack.ActualWidth - (segmentRow.ActualWidth - 28)) < 1 && fullChoice.ActualWidth > ringChoice.ActualWidth,
+            $"Display choices fill the card's width and split it by their labels ({segmentTrack.ActualWidth:0.#} of {segmentRow.ActualWidth:0.#})");
+        // Menus sit at the row's end at their full width, inside the card. The card is rebuilt on each
+        // edit, so measure against its current Show row.
+        bool MenusFit(params string[] keys)
+        {
+            DependencyObject row = Visible<RadioButton>("show.ringAndNumber")!;
+            for (int level = 0; level < 4; level++) row = VisualTreeHelper.GetParent(row);
+            var line = (FrameworkElement)row;
+            // A squeezed menu keeps only its 36-wide chevron; the shortest name ("7 天") needs about 60.
+            return keys.All(key => Visible<ComboBox>(key) is { } menu && menu.ActualWidth > 44
+                && menu.TranslatePoint(new Point(menu.ActualWidth, 0), line).X <= line.ActualWidth - 13);
+        }
+        Check(MenusFit("service.0"), "The service menu shows its name beside the title, inside the card");
+        await Capture("track.one", "single");
+        await Capture("lowColor.true", "bottom");
         await Pick("numberFrom", "alternate", () => Saved().Quotas[id].NumberFrom == "alternate");
         var projected = await engine.ReadAsync(session.Current, language, providers, context);
         var component = projected.Components.Single(c => c.Id == id);
@@ -374,6 +399,8 @@ internal static class CollapsedLayoutChecks
         Check(Visible<TextBlock>("hint") == null
             && Shows(Name(other) + " " + Period(swapped.Period) + " · " + Name("codex") + " " + Period("5h")),
             "Two services sum up each service with its period and show no one-service hint");
+        await Capture("track.two", "dual");
+        Check(MenusFit("service.0", "period.0", "service.1", "period.1"), "Each ring's service and period menus show their names inside the card");
         var dual = await engine.ReadAsync(session.Current, language, providers, context);
         Check(dual.Components.Single(c => c.Id == id).Quota is { RingStyle: "concentric", Rings.Length: 2 },
             "Two windowed services draw concentric rings");
