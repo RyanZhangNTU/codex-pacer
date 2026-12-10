@@ -54,6 +54,8 @@ Alerts stay for about five seconds. Point at one to pause it, rest a moment to s
 
 Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring shows the average progress by default; it can also show the services that are running, or one segment per task.
 
+Use the **+** on **Quota** to add one or more quota components. Each can track one service with a ring split between its 5-hour and 7-day quotas, or two services with a ring for each. Choose rings, a number, or both. The number shows quota left or pace for a period or a service, and can alternate between them. The pace tick and low-quota color settings apply to every quota component.
+
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
 ## The expanded island

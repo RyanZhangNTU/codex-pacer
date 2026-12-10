@@ -28,13 +28,6 @@ struct DeepSeekBalanceReadDependencies {
 
 typealias DeepSeekBalanceAttention = DeepSeekNoticePolicy
 
-/// Which providers draw the collapsed rings. Unset follows the modules:
-/// Codex and Claude first, DeepSeek in a free ring once it has a budget.
-enum QuotaRingSlot: Int, CaseIterable {
-    case outer, inner
-    var defaultsKey: String { self == .outer ? "quotaRingOuter" : "quotaRingInner" }
-}
-
 extension IslandModel {
     /// A low-balance line set in Pacer; unset follows the platform's alert line.
     nonisolated static let deepseekLowBalanceKey = "deepseekLowBalanceLine"
@@ -43,7 +36,6 @@ extension IslandModel {
     static let deepseekTurnCostKey = "deepseekShowsTurnCost"
     nonisolated static let deepseekDailyBudgetKey = "deepseekDailyBudget"
     nonisolated static let deepseekWeeklyBudgetKey = "deepseekWeeklyBudget"
-    /// `day` or `week`: which budget the collapsed ring shows.
     nonisolated static let deepseekRingPeriodKey = "deepseekRingPeriod"
     /// `balance` or `budget`. Budgets count only in budget mode; the amounts stay for the next switch.
     nonisolated static let deepseekModeKey = "deepseekMode"
@@ -144,9 +136,6 @@ extension IslandModel {
     var deepseekAutomaticSpikeLimit: Double {
         deepseekUsage.ledger.automaticSpikeLimit(before: Calendar.current.startOfDay(for: now))
     }
-    var deepseekRingPeriod: DeepSeekBudgetPeriod.Kind {
-        defaults.string(forKey: Self.deepseekRingPeriodKey).flatMap(DeepSeekBudgetPeriod.Kind.init(rawValue:)) ?? .day
-    }
     /// The budget dial needs an amount in budget mode and the panel's Budget
     /// choice; otherwise the time dial shows.
     var deepseekShowsBudgetDial: Bool { panelOptions.showsBudgetDial(hasBudget: !deepseekBudgets.isEmpty) }
@@ -155,6 +144,9 @@ extension IslandModel {
     var deepseekPanelStyle: DeepSeekPanelStyle { .load(from: defaults) }
     var deepseekSpeedSource: DeepSeekSpeedSource {
         defaults.string(forKey: Self.deepseekSpeedSourceKey).flatMap(DeepSeekSpeedSource.init(rawValue:)) ?? .local
+    }
+    var deepseekRingPeriod: DeepSeekBudgetPeriod.Kind {
+        defaults.string(forKey: Self.deepseekRingPeriodKey).flatMap(DeepSeekBudgetPeriod.Kind.init(rawValue:)) ?? .day
     }
     var deepseekWallet: DeepSeekWallet {
         let inputs = DeepSeekWalletInputs(balance: deepseekBalance, connected: deepseekBalanceError == nil || deepseekBalance != nil,
@@ -176,22 +168,6 @@ extension IslandModel {
         return deepseekWallet.alert(lowBalance: kinds.contains(.lowBalance), spike: kinds.contains(.spendSpike), budget: kinds.contains(.budget))
     }
 
-    /// The providers in the collapsed rings, outer first. DeepSeek draws only with a budget.
-    var compactRingProviders: [AgentProvider] {
-        compactPresentation().rings.map(\.provider)
-    }
-    /// With no ring to draw for DeepSeek alone, the gauge shows the price clock.
-    var compactGaugeShowsPriceClock: Bool { compactPresentation().gaugeClock }
-    /// DeepSeek's value follows its ring: the budget left, else the balance.
-    var deepseekValueShowsBudget: Bool {
-        compactLayout.components.contains(.quotaGauge) && compactRingProviders.contains(.deepseek)
-    }
-    var deepseekCompactText: String {
-        if deepseekValueShowsBudget, let budget = deepseekWallet.ringBudget(prefer: deepseekRingPeriod) {
-            return DeepSeekWallet.compactRemaining(budget.remaining)
-        }
-        return deepseekBalance.map { DeepSeekWallet.compactAmount($0.total) } ?? "¥—"
-    }
     /// A DeepSeek task's spend today with its sub-agents, and how many there are.
     func deepseekTaskSpend(_ activity: SessionActivity) -> (spend: DeepSeekSpendLedger.TaskSpend, subagents: Int)? {
         guard activity.provider == .deepseek, let session = activity.threadID else { return nil }
@@ -245,15 +221,6 @@ extension IslandModel {
         let elapsed = max(0, Int(now.timeIntervalSince(captured)))
         return elapsed < 10 ? L10n.text("quota.just_updated") : elapsed < 60 ? L10n.text("quota.seconds_ago", elapsed) : L10n.text("quota.minutes_ago", elapsed / 60)
     }
-    /// The strip's 20-point column: `¥86`, `¥8.4`, `¥1.2k`.
-    var compactStripWalletText: String {
-        if deepseekValueShowsBudget, let budget = deepseekWallet.ringBudget(prefer: deepseekRingPeriod) {
-            return DeepSeekWallet.compactRemaining(budget.remaining)
-        }
-        guard let total = deepseekBalance?.total else { return "¥—" }
-        return total < 10 ? String(format: "¥%.1f", total) : DeepSeekWallet.compactAmount(total)
-    }
-
     func startDeepSeekActivity() {
         guard isModuleEnabled(.deepseek), deepseekActivityTask == nil, !sleeping, !stopped, !demo else { return }
         let generation = deepseekGeneration, home = deepseekHome

@@ -5,6 +5,7 @@ internal static class PreferencesSessionChecks
 {
     internal static async Task Run()
     {
+        await CheckProjectionWrites();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var saved = new List<DesktopPreferences>();
@@ -71,5 +72,23 @@ internal static class PreferencesSessionChecks
         Check(await invalid.ChangeAsync(p => p with { RetentionMinutes = -1 }) == PreferencesApplyResult.Invalid && invalidCalls == 0,
             "Invalid edits cannot touch the engine or the preference file");
     }
+    private static async Task CheckProjectionWrites()
+    {
+        int writes = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new PreferencesSession(new(), _ => Task.CompletedTask, _ => { writes++; return true; }, async p => { await release.Task; return p; });
+        const string initial = """{"version":1,"leading":[],"trailing":[],"warnings":[],"quotas":{}}""";
+        const string edit = """{"version":1,"leading":["status"],"trailing":[],"warnings":[],"quotas":{}}""";
+        var migration = session.SaveCompactProjectionAsync(null, initial, []);
+        var duplicate = session.SaveCompactProjectionAsync(null, initial, []);
+        release.SetResult();
+        await Task.WhenAll(migration, duplicate);
+        await session.SaveCompactProjectionAsync(initial, initial, []);
+        Check(writes == 1 && session.Current.CompactBarConfiguration == initial, "Repeated projections commit the first migration only once");
+        await session.ChangeAsync(p => p with { CompactBarConfiguration = edit });
+        await session.SaveCompactProjectionAsync(null, initial, []);
+        Check(writes == 2 && session.Current.CompactBarConfiguration == edit, "A late startup projection cannot overwrite a committed edit");
+    }
+
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
 }

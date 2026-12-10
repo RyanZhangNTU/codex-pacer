@@ -80,15 +80,14 @@ enum SettingsDestination: Hashable {
             keys = ["main.search.collapsedBar", "common.restore_defaults", "main.collapsed.components", "main.collapsed.selected",
                     "layout.option.single_core", "layout.option.multi_ring", "layout.option.multi_core", "layout.option.end_mark",
                     "layout.option.status_show", "layout.option.status_width", "layout.option.rate_measure", "layout.option.first_output",
-                    "settings.compact_metric", "layout.option.quota_multiple", "layout.option.ring_layout", "layout.option.pace_tick",
-                    "layout.option.low_color", "layout.option.ring_dim", "layout.option.deepseek_ring", "layout.option.clock_show",
-                    "layout.option.time_style", "layout.option.warning_style", "layout.option.warning_limit", "main.collapsed.warnings_choose",
-                    "layout.ring_outer", "layout.ring_inner", "main.collapsed.rings_custom", "credits.option.bar"]
-            labels += CompactIslandLayout.Component.allCases.map(\.label)
+                    "layout.option.pace_tick", "layout.option.low_color", "layout.option.clock_show",
+                    "layout.option.warning_style", "layout.option.warning_limit", "main.collapsed.warnings_choose",
+                    "layout.quota_component", "layout.quota_component.track", "layout.quota_component.outer",
+                    "layout.quota_component.inner", "layout.quota_component.number", "layout.quota_component.source",
+                    "settings.remaining_quota", "quota.pace"]
+            labels += CompactIslandLayout.Component.allCases.compactMap { CompactBarConfiguration.Item(rawValue: $0.rawValue)?.label }
             labels += CompactIslandLayout.Group.allCases.map(\.label)
             labels += CompactIslandLayout.Lane.allCases.map(\.label)
-            labels += HarnessRegistry.ids(where: \.hasQuotaWindows).map { L10n.text("provider.window_selection", $0.displayName) }
-            labels += HarnessRegistry.ids(where: \.reportsAccountCredits).map { $0.settingsTitle + " · " + L10n.text("credits.option.bar") }
         case .editor(.expandedPanel):
             keys = ["main.search.expandedPanel", "main.panel.restore", "main.panel.blocks", "main.panel.selected", "panel.group.panel",
                     "panel.block.actions", "main.panel.page_size", "main.panel.row_style", "main.panel.fields", "main.panel.context_level",

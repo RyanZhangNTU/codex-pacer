@@ -24,9 +24,9 @@ struct CompactBarSnapshot {
     let hasPendingAttention: Bool
     let clock: PriceClock?
     let stripWidth: CGFloat
+    let choices: CompactComponentOptions
 
     var metrics: CompactBarMetrics { output.metrics ?? .standard }
-    var choices: CompactComponentOptions { output.componentOptions ?? CompactComponentOptions() }
 }
 
 extension IslandModel {
@@ -48,9 +48,10 @@ extension IslandModel {
         })
         let failed = Set(enabledProviders.filter { providerQuotaError($0) != nil })
         let windows = Set(HarnessRegistry.ids(where: \.hasQuotaWindows))
+        let services = compactLayout.quotaItems.compactMap(compactLayout.quota).flatMap(\.services)
         let selections = Dictionary(uniqueKeysWithValues: enabledProviders.filter(windows.contains).map { provider in
-            (provider, QuotaWindowSelection(saved: defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)),
-                snapshot: providerQuota(provider)))
+            let period = services.first { $0.provider == provider }?.period
+            return (provider, period == .fiveHour ? QuotaWindowSelection.fiveHour : .weekly)
         })
         let alert = wallet.flatMap { DeepSeekAlertPresentation(wallet: $0,
             lowBalance: warnings.contains(.lowBalance), spike: warnings.contains(.spendSpike), budget: warnings.contains(.budget)) }
@@ -69,21 +70,20 @@ extension IslandModel {
         }
     }
 
-    private func compactInputs() -> (context: CompactBarContext, tasks: ActivityTaskPresentation, wallet: DeepSeekWallet?) {
+    private func compactInputs(layout: CompactBarConfiguration) -> (context: CompactBarContext, tasks: ActivityTaskPresentation, wallet: DeepSeekWallet?) {
         let tasks = taskPresentation
         let wallet = compactWallet
         let context = CompactBarContext(activities: activities, requests: pendingInputRequests, completions: tasks.pendingCompletions,
-            sources: quotaProviders.filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }.map {
-                .init(provider: $0, snapshot: providerQuota($0), failed: providerQuotaError($0) != nil)
-            }, wallet: wallet.map { .init($0, preferred: deepseekRingPeriod) },
+            sources: quotaProviders.filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true }.map { provider in
+                .init(provider: provider, snapshot: fullQuota(provider), failed: providerQuotaError(provider) != nil,
+                      selectedBucketID: provider.quotaGroups.map { selectedGroup(provider, $0) })
+            }, wallet: wallet.map { .init($0, preferred: deepseekRingPeriod, failed: deepseekBalanceError != nil) },
             credits: compactCredits,
-            firstOutput: latestFirstOutputLatency, warnings: warningItems(warnings: compactLayout.warnings, wallet: wallet),
+            firstOutput: latestFirstOutputLatency, warnings: warningItems(warnings: layout.warnings, wallet: wallet),
             groups: tasks.groups, overview: tasks.overview, firstOutputs: activityState.firstOutputHistory.values, now: now)
         return (context, tasks, wallet)
     }
 
-    /// Every component's choices, edited in the Collapsed Bar page.
-    var compactComponentOptions: CompactComponentOptions { .load(from: defaults) }
     /// The bar size the island draws at: the saved one, or standard while
     /// attached to a hardware notch, whose height the bar keeps.
     var compactBarSize: CompactBarSize {
@@ -92,50 +92,70 @@ extension IslandModel {
     var barMetrics: CompactBarMetrics { compactBarSize.metrics }
 
     /// The visible bar and its ideal-size copy draw from the same inputs.
-    func compactBarSnapshot(showsStatus: Bool = true) -> CompactBarSnapshot {
-        let (context, tasks, wallet) = compactInputs()
-        let singleTask = ActivityBadgeSingleTask(defaults: defaults)
-        let output = compactPresentation(showsStatus: showsStatus, context: context, singleTask: singleTask)
+    func compactBarSnapshot(showsStatus: Bool = true, preview: CompactBarConfiguration? = nil) -> CompactBarSnapshot {
+        let layout = preview ?? compactLayout
+        let (context, tasks, wallet) = compactInputs(layout: layout)
+        let output = compactPresentation(showsStatus: showsStatus, context: context, configuration: layout, strip: preview == nil && sideDock != nil)
         return CompactBarSnapshot(output: output, context: context,
-            activity: tasks.header(singleTask: singleTask, symbol: StatusSymbols.symbol),
+            activity: tasks.header(singleTask: layout.singleTask, symbol: StatusSymbols.symbol),
             hasPendingAttention: !pendingInputRequests.isEmpty || !tasks.pendingCompletions.isEmpty,
-            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth)
+            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth, choices: layout.options)
     }
 
     func compactPresentation(showsStatus: Bool = true) -> CompactBarPresentation.Output {
-        compactPresentation(showsStatus: showsStatus, context: compactInputs().context, singleTask: ActivityBadgeSingleTask(defaults: defaults))
+        compactPresentation(showsStatus: showsStatus, context: compactInputs(layout: compactLayout).context,
+            configuration: compactLayout, strip: sideDock != nil)
     }
 
     private func compactPresentation(showsStatus: Bool, context: CompactBarContext,
-                                     singleTask: ActivityBadgeSingleTask) -> CompactBarPresentation.Output {
-        var layout = compactLayout
+                                     configuration: CompactBarConfiguration, strip: Bool) -> CompactBarPresentation.Output {
+        var layout = configuration
         if !showsStatus { layout.hide(.status) }
-        let options = CompactBarPresentation.Options(singleTask: singleTask,
-            metric: defaults.string(forKey: "compactMetric").flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining,
-            codexWindow: QuotaWindowSelection(saved: defaults.string(forKey: "quotaWindowID"), snapshot: providerQuota(.codex)).rawValue,
-            claudeWindow: QuotaWindowSelection(saved: defaults.string(forKey: "claudeQuotaWindowID"), snapshot: providerQuota(.claude)).rawValue,
-            moduleWindows: Dictionary(uniqueKeysWithValues: localHarnessDescriptors.filter(\.hasQuotaWindows).compactMap { module in
-                defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: module.id)).map { (module.id.rawValue, $0) }
-            }),
-            rings: QuotaRingSlot.allCases.map { slot in
-                guard let saved = defaults.string(forKey: slot.defaultsKey) else { return .automatic }
-                // A present empty or unknown preference previously meant no ring.
-                return AgentProvider(rawValue: saved).map(CompactBarPresentation.RingChoice.init(provider:)) ?? .none
-            })
-        let choices = compactComponentOptions
-        let request = CompactBarPresentation.Request(providers: enabledProviders, options: options,
-            context: context, attached: isAttached, strip: sideDock != nil, componentOptions: choices.json,
-            size: compactBarSize.rawValue)
+        let request = CompactBarPresentation.Request(providers: enabledProviders,
+            context: context, attached: isAttached, strip: strip, size: compactBarSize.rawValue)
         if let cached = compactPresentationCache[showsStatus], cached.layout == layout, cached.request == request { return cached.output }
-        guard let output = CompactBarPresentation.project(request, layout: layout, components: choices) else {
-            return .empty
-        }
+        guard let output = CompactBarPresentation.project(request, configuration: layout) else { return .empty }
         compactPresentationCache[showsStatus] = (layout, request, output)
         return output
     }
 
     func compactComponent(_ component: CompactIslandLayout.Component, showsStatus: Bool = true) -> CompactBarPresentation.Component {
         compactPresentation(showsStatus: showsStatus).component(component)
+    }
+
+    func loadCompactConfiguration() -> CompactBarConfiguration {
+        let enabled = Set(enabledProviders)
+        let fallback = CompactBarConfiguration.standard(enabled: enabled)
+        if let value = defaults.object(forKey: CompactBarConfiguration.defaultsKey) {
+            return (value as? Data).flatMap { CompactBarConfiguration.decode(String(decoding: $0, as: UTF8.self)) } ?? fallback
+        }
+        // Read these once. Keeping the released keys intact lets a downgrade
+        // reopen the exact layout and preferences it previously stored.
+        let windows = Dictionary(uniqueKeysWithValues: quotaProviders.compactMap { provider in
+            defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)).map { (provider.rawValue, $0) }
+        })
+        let legacyKeys = [CompactIslandLayout.defaultsKey, CompactComponentOptions.defaultsKey, "compactMetric",
+            "quotaRingOuter", "quotaRingInner", ActivityBadgeSingleTask.defaultsKey]
+        let result: CompactBarConfiguration
+        if legacyKeys.contains(where: { defaults.object(forKey: $0) != nil }) || !windows.isEmpty {
+            let options = CompactBarPresentation.Options(singleTask: ActivityBadgeSingleTask(defaults: defaults),
+                metric: defaults.string(forKey: "compactMetric").flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining,
+                codexWindow: windows[AgentProvider.codex.rawValue] ?? "auto",
+                claudeWindow: windows[AgentProvider.claude.rawValue] ?? "auto", moduleWindows: windows,
+                rings: ["quotaRingOuter", "quotaRingInner"].map { key in
+                    guard let saved = defaults.string(forKey: key) else { return .automatic }
+                    if saved == "automatic" { return .automatic }
+                    return AgentProvider(rawValue: saved).map(CompactBarPresentation.RingChoice.init(provider:)) ?? .none
+                })
+            result = .migrate(layout: .load(from: defaults), options: options, choices: .load(from: defaults),
+                enabled: enabled, context: compactInputs(layout: fallback).context)
+        } else { result = fallback }
+        saveCompactConfiguration(result)
+        return result
+    }
+
+    func saveCompactConfiguration(_ configuration: CompactBarConfiguration) {
+        defaults.set(Data(configuration.json.utf8), forKey: CompactBarConfiguration.defaultsKey)
     }
 
     var deepseekSoloPresentation: DeepSeekSoloPresentation {

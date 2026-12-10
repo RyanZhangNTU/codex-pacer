@@ -46,6 +46,7 @@ struct LibraryTile: View {
     var locked = false
     /// A trailing label in place of the button, for what always shows.
     var always: String? = nil
+    var count: Int? = nil
     /// Read for the button: add or remove, naming the tile.
     var addLabel = ""
     var removeLabel = ""
@@ -69,17 +70,21 @@ struct LibraryTile: View {
                     Text(label).font(.system(size: 12.5)).lineLimit(1).minimumScaleFactor(0.85)
                         .foregroundStyle(placed ? LibraryPalette.placedInk : LibraryPalette.freeInk)
                     Spacer(minLength: 4)
+                    if let count {
+                        Text(count.formatted()).font(.system(size: 11).monospacedDigit()).foregroundStyle(LibraryPalette.freeIcon)
+                    }
                 }
                 .padding(.leading, 10).frame(maxHeight: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(label)
+            .accessibilityValue(count.map { $0.formatted() } ?? "")
             .accessibilityAddTraits(selected ? .isSelected : [])
             if let always {
                 Text(always).font(.system(size: 11)).foregroundStyle(LibraryPalette.freeIcon).lineLimit(1)
                     .padding(.trailing, 11)
             } else {
-                LibraryRoundButton(placed: placed, locked: locked, addLabel: addLabel, removeLabel: removeLabel,
+                LibraryRoundButton(placed: placed && count == nil, locked: locked, addLabel: addLabel, removeLabel: removeLabel,
                                    lockedHelp: lockedHelp, toggle: toggle)
                     .frame(height: 34)
             }

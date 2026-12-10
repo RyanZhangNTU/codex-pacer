@@ -167,11 +167,16 @@ internal static class AccessibilitySettingsChecks
                     var grip = Find<FrameworkElement>(window, "compact.chip." + lane[0]);
                     grip.BringIntoView(); await Drain();
                     if (!PresentationInput.Background) Check(grip.Focus(), "The named sort handle accepts keyboard focus");
-                    int before = saves, beforeConfigurations = configurations; string? layout = session.Current.CompactLayout;
+                    int before = saves, beforeConfigurations = configurations; string? legacy = session.Current.CompactLayout;
                     if (PresentationInput.Background) PresentationInput.KeyDown(grip, Key.Right); else PostKey(window, Key.Right);
-                    await PresentationWait.UntilAsync(() => saves == before + 1, "Right arrow commits one keyboard reorder");
+                    // The order lives in the bar configuration; the released layout stays as it was for a downgrade.
+                    bool Swapped() => CompactBarSettings.Read(session.Current.CompactBarConfiguration) is { } sorted
+                        && (state.EditorLeading.Length > 1 ? sorted.Leading : sorted.Trailing) is { } after
+                        && after.Length == lane.Length && after[0] == lane[1] && after[1] == lane[0];
+                    await PresentationWait.UntilAsync(() => saves > before && Swapped(), "Right arrow moves the component one place and saves it");
                     await session.WaitForChangesAsync();
-                    Check(session.Current.CompactLayout != layout && configurations == beforeConfigurations, "Keyboard sorting updates presentation without configuring collectors");
+                    Check(Swapped() && session.Current.CompactLayout == legacy && configurations == beforeConfigurations,
+                        "Keyboard sorting updates presentation without configuring collectors");
                 }
             }
             var currentPrivacy = Find<CheckBox>(window, "settings.hide_projects");

@@ -11,14 +11,13 @@ internal static class DeepSeekOptionPersistenceChecks
         try
         {
             var store = new PreferencesStore(file);
-            var initial = store.Load().Value with { ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "enabled" } };
+            var initial = store.Load().Value with { DeepSeekRingPeriod = "week", QuotaRingOuter = "deepseek", QuotaRingInner = "none", ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "enabled" } };
             Check(store.Save(initial), "The isolated budget profile initializes");
             await using var engine = new EngineClient(); await engine.StartAsync(enginePath, true, "en", initial.EngineConfiguration(), true);
             var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), store.Save,
                 value => PreferencesAcknowledgement.ValidateAsync(engine, value));
             (string Field, object? Value)[] options = [
                 ("DeepSeekMode", "budget"), ("DeepSeekDailyBudget", 12.5), ("DeepSeekWeeklyBudget", 75.0),
-                ("DeepSeekRingPeriod", "week"), ("DeepSeekRingPeriod", "day"),
                 ("DeepSeekMode", "balance"), ("DeepSeekMode", "budget"),
                 ("DeepSeekPanelStyle", "simple"), ("DeepSeekPanelStyle", "detailed"),
                 ("DeepSeekSpeedSource", "account"), ("DeepSeekSpeedSource", "local"),
@@ -26,7 +25,6 @@ internal static class DeepSeekOptionPersistenceChecks
                 ("DeepSeekLowBalanceLine", 18.5), ("DeepSeekLowBalanceLine", null),
                 ("DeepSeekSpikeLimit", 6.5), ("DeepSeekSpikeLimit", null),
                 ("DeepSeekBalanceSource", "web"), ("DeepSeekBalanceSource", "apiKey"), ("DeepSeekBalanceSource", "automatic"),
-                ("QuotaRingOuter", "deepseek"), ("QuotaRingInner", "deepseek"), ("QuotaRingOuter", "none"), ("QuotaRingInner", "none"),
                 ("DeepSeekDailyBudget", null), ("DeepSeekWeeklyBudget", null)
             ];
             foreach (var option in options)
@@ -35,6 +33,8 @@ internal static class DeepSeekOptionPersistenceChecks
                 Check(await session.ChangeAsync(value => { var next = value with { }; field.SetValue(next, option.Value); return next; }) == PreferencesApplyResult.Applied,
                     option.Field + " must acknowledge before saving");
                 var restored = new PreferencesStore(file).Load();
+                Check(restored.Value.DeepSeekRingPeriod == "week" && restored.Value.QuotaRingOuter == "deepseek" && restored.Value.QuotaRingInner == "none",
+                    "Budget edits preserve the saved DeepSeek period and legacy ring selections");
                 Check(!restored.Unavailable && JsonSerializer.Serialize(field.GetValue(restored.Value)) == JsonSerializer.Serialize(option.Value),
                     option.Field + " must survive a new preference store");
                 using var document = JsonDocument.Parse(File.ReadAllBytes(file));
@@ -56,7 +56,7 @@ internal static class DeepSeekOptionPersistenceChecks
                 }
             }
             Check(!File.ReadAllText(file).Contains("sk-", StringComparison.Ordinal), "Options never persist an API credential");
-            Console.WriteLine("PASS 26 DeepSeek option writes, storage reloads and independent engine restarts; budget, source, speed, panel, rings, costs and reminder defaults");
+            Console.WriteLine("PASS DeepSeek option writes, legacy ring settings, storage reloads and independent engine restarts");
         }
         finally { foreach (string entry in Directory.EnumerateFiles(root)) File.Delete(entry); Directory.Delete(root); }
     }

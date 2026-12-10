@@ -354,6 +354,7 @@ public partial class IslandWindow
         while (pending.Count > 0)
         {
             var node = pending.Pop();
+            if (node is CompactQuotaView) continue;
             if (node is AlternatingQuotaText { SharedPhase: true } turns) { turns.SetAnimates(run); continue; }
             for (int index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++) pending.Push(VisualTreeHelper.GetChild(node, index));
         }

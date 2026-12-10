@@ -51,6 +51,23 @@ final class CompactComponentOptionsTests: XCTestCase {
         XCTAssertTrue(chosen.json.contains(#""version":1"#))
     }
 
+    func testReadingChoicesAreOnlySavedAfterSelectionAndDecodeIndependently() throws {
+        XCTAssertEqual(CompactComponentOptions().ringLayout, .concentric)
+        for raw in ["concentric", "sideBySide", "split", "future"] {
+            let old = CompactComponentOptions.decode(#"{"ringLayout":"\#(raw)"}"#)
+            XCTAssertEqual(old.ringLayout, CompactComponentOptions.RingLayout(rawValue: raw) ?? .concentric)
+            XCTAssertNil(old.firstReading); XCTAssertNil(old.secondReading)
+            XCTAssertFalse(old.json.contains("Reading"))
+        }
+        var chosen = CompactComponentOptions()
+        chosen.ringLayout = .single
+        chosen.secondReading = .init(provider: .claude, measure: "7d", bucket: "claude/sonnet")
+        XCTAssertEqual(CompactComponentOptions.decode(chosen.json), chosen)
+        let mixed = CompactComponentOptions.decode(#"{"firstReading":"broken","secondReading":{"provider":"claude","measure":"7d"},"paceTick":false}"#)
+        XCTAssertNil(mixed.firstReading); XCTAssertEqual(mixed.secondReading, .init(provider: .claude, measure: "7d"))
+        XCTAssertFalse(mixed.paceTick)
+    }
+
     func testOptionsAndSizeAreOptionalOnTheWireAndOnlyOversizedTextRejects() throws {
         let value = try project(size: "large")
         XCTAssertEqual(value.metrics?.height, 42); XCTAssertEqual(value.metrics?.badge, 26); XCTAssertEqual(value.componentOptions, .init())

@@ -83,6 +83,75 @@ internal sealed partial class SettingsWindow
         track.SetResourceReference(Border.BackgroundProperty, "SettingsFill"); Identify(track, id, ui.Text(titleKey)); return track;
     }
 
+    /// One row of the selected component's card, as the Mac's card rows: 8 above and below,
+    /// at least 44 high, its content centered on the line.
+    private static Border CompactInspectorRow(FrameworkElement content)
+    {
+        content.VerticalAlignment = VerticalAlignment.Center;
+        return new Border { MinHeight = 44, Padding = new Thickness(14, 8, 14, 8), Child = content };
+    }
+
+    private StackPanel CompactSegmentOption(string title, CompactSegmentTrack track, string? hint)
+    {
+        var stack = new StackPanel();
+        var label = Label(title, 13); label.TextWrapping = TextWrapping.Wrap; stack.Children.Add(label);
+        if (hint != null) stack.Children.Add(Detail(hint));
+        track.Margin = new Thickness(0, 6, 0, 0); stack.Children.Add(track);
+        var first = track.FirstChoice;
+        stack.Opacity = first.IsEnabled ? 1 : 0.5;
+        first.IsEnabledChanged += (_, _) => stack.Opacity = first.IsEnabled ? 1 : 0.5;
+        return stack;
+    }
+
+    private sealed class CompactSegmentTrack : Border
+    {
+        private readonly Grid segments = new();
+        internal RadioButton FirstChoice => (RadioButton)segments.Children[0];
+
+        internal CompactSegmentTrack()
+        {
+            Child = segments; CornerRadius = new CornerRadius(8); Padding = new Thickness(2);
+            SetResourceReference(BackgroundProperty, "SettingsFill");
+        }
+
+        internal RadioButton AddChoice(SettingsWindow window, string group, string text)
+        {
+            var choice = new CompactSegmentChoice(window, group, text);
+            Grid.SetColumn(choice, segments.ColumnDefinitions.Count);
+            // Keep the column weights fixed when a different label becomes semibold.
+            segments.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(choice.NaturalWidth, GridUnitType.Star) });
+            segments.Children.Add(choice); return choice;
+        }
+    }
+
+    private sealed class CompactSegmentChoice : RadioButton
+    {
+        private const double LabelSize = 12, Inset = 8;
+        private readonly double regularWidth, semiboldWidth;
+        internal double NaturalWidth => semiboldWidth + 2 * Inset;
+
+        internal CompactSegmentChoice(SettingsWindow window, string group, string text)
+        {
+            Style = (Style)window.FindResource("SettingsSegmentChoice"); GroupName = group; Content = text;
+            Padding = new Thickness(Inset, 0, Inset, 0); Opacity = 1; // The whole option dims together.
+            // Let the template label inherit the button's fitted font size and weight.
+            FontFamily = window.FontFamily; Resources[typeof(TextBlock)] = new Style(typeof(TextBlock));
+            double WidthAt(FontWeight weight) => new FormattedText(text, PacerFonts.Culture(window), window.FlowDirection,
+                new Typeface(window.FontFamily, FontStyles.Normal, weight, FontStretches.Normal), LabelSize, Brushes.Black,
+                VisualTreeHelper.GetDpi(window).PixelsPerDip).WidthIncludingTrailingWhitespace;
+            regularWidth = WidthAt(FontWeights.Normal); semiboldWidth = WidthAt(FontWeights.SemiBold);
+        }
+
+        protected override Size MeasureOverride(Size available)
+        {
+            // Reserve the template's one-point focus border on each side. Always scale from the full-size label.
+            double textWidth = IsChecked == true ? semiboldWidth : regularWidth;
+            double scale = textWidth > 0 ? Math.Clamp((available.Width - 2 * Inset - 2) / textWidth, 0.85, 1) : 1;
+            if (FontSize != LabelSize * scale) FontSize = LabelSize * scale;
+            return base.MeasureOverride(available);
+        }
+    }
+
     private static Border InfoBox(string text)
     {
         var body = Label(text, 12); body.TextWrapping = TextWrapping.Wrap; body.LineHeight = 17;

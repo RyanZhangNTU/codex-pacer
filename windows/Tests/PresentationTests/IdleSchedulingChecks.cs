@@ -27,7 +27,7 @@ internal static class IdleSchedulingChecks
             await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
             window.CollapseForAutomation(); await window.WaitForPresentationAsync(); await Task.Delay(500);
             var badge = (ActivityBadge)window.FindName("Badge");
-            var quota = (AlternatingQuotaText)window.FindName("QuotaLabel");
+            var quota = window.CompactQuotas(false).First(view => view.Numbers.ShownTexts.Length > 0).Numbers;
             var header = engine.LatestSnapshot!.Presentation!.Header;
             bool composed = badge.RotationScheduling.Composed;
             if (composed)
@@ -44,6 +44,9 @@ internal static class IdleSchedulingChecks
             badge.Update(header, false);
             Check(!badge.RotationScheduling.Composed && !badge.RotationScheduling.FallbackClock, "Reduced motion removes the continuous clock");
             Application.Current.Dispatcher.Hooks.OperationPosted += posted;
+            // This timing probe starts a fresh four-second slot for each entry count.
+            quota.SharedPhase = false;
+            long wakesAtStart = quota.Scheduling.Wakes;
             for (int count = 1; count <= 3; count++)
             {
                 var entries = new[] { ("codex", "43"), ("claude", "81"), ("deepseek", "86") }[..count];
@@ -71,7 +74,7 @@ internal static class IdleSchedulingChecks
             catch (TimeoutException error) { throw new InvalidOperationException("The quota cycle exceeded its original deadline; " + quota.CycleDiagnostics + ", quota=" + quota.Scheduling, error); }
             finally { quota.FadeStartedForAutomation -= FinishFade; }
             Check(controlledFades == 1, "Exactly one real fade must finish before its next hold is observed");
-            Check(quota.Scheduling.Wakes == 1 && quota.Scheduling.Clocks == 0 && quota.Scheduling.Scheduled,
+            Check(quota.Scheduling.Wakes == wakesAtStart + 1 && quota.Scheduling.Clocks == 0 && quota.Scheduling.Scheduled,
                 "The four-second switch releases both fade clocks and schedules only its next deadline; actual=" + quota.Scheduling);
             Check(Interlocked.Read(ref snapshots) == beforeSnapshots && frames == beforeFrames, "The frozen unchanged engine emits no snapshots or native window frames");
             await Task.Delay(250); long settled = Interlocked.Read(ref renders); await Task.Delay(350);
@@ -104,7 +107,7 @@ internal static class IdleSchedulingChecks
                 CompactLayout = """{"version":9,"leading":["activity"],"trailing":["quota"]}""" };
             window.ReceiveSnapshot(engine.LatestSnapshot! with { Requests = [], WaitingCount = 0, Tasks = [], Notices = [] });
             window.ApplyPreferences(side); await window.WaitForPresentationAsync();
-            var turns = window.StripQuota;
+            var turns = window.CompactQuotas(true).First(view => view.Numbers.ShownTexts.Length > 0).Numbers;
             await PresentationWait.UntilAsync(() => turns.Scheduling is { Scheduled: true } or { Clocks: > 0 },
                 "The visible side strip must alternate the fixture's quotas");
             window.ApplyPreferences(side with { IslandHideMode = "always" }); await window.WaitForPresentationAsync();

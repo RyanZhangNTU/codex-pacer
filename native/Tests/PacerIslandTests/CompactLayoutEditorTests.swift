@@ -51,18 +51,17 @@ final class CompactLayoutEditorTests: XCTestCase {
     func testQuotaComponentsFollowEnabledProvidersWithoutDiscardingLayout() async throws {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
-        let layout = CompactIslandLayout(leading: [.quota, .tps], trailing: [.quotaGauge, .activity])
-        layout.save(to: defaults)
+        var layout = model.compactLayout
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        layout.move(item, to: .leading, before: .tps)
+        model.saveCompactConfiguration(layout)
         let configurations: [Set<AgentProvider>] = [[], [.codex], [.claude], [.codex, .claude]]
         for enabled in configurations {
             ProviderModules(codexMode: enabled.contains(.codex) ? .enabled : .disabled,
                 claudeMode: enabled.contains(.claude) ? .enabled : .disabled).save(to: defaults)
             model.applySettings(sourceChanged: false)
-            XCTAssertEqual(model.compactLayout, layout, "Applying module choices must keep both saved positions")
-            for component in [CompactIslandLayout.Component.quota, .quotaGauge] {
-                XCTAssertEqual(CompactIslandComponent.isVisible(component, model: model), !enabled.isEmpty,
-                    "Quota components combine whichever modules are enabled")
-            }
+            XCTAssertEqual(model.compactLayout, layout, "Applying module choices must keep the saved position and services")
+            XCTAssertEqual(CompactIslandComponent.isVisible(item, model: model), enabled.count == 2)
             XCTAssertTrue(CompactIslandComponent.isVisible(.activity, model: model), "Tasks remain one global component")
             XCTAssertEqual(Set(model.enabledProviders), enabled)
         }
@@ -78,26 +77,34 @@ final class CompactLayoutEditorTests: XCTestCase {
             "secondary": ["usedPercent": 70, "windowDurationMins": 10080, "resetsAt": now.addingTimeInterval(151200).timeIntervalSince1970]]])
         model.quota = try QuotaSnapshot.decode(data, capturedAt: now)
         let primary = try XCTUnwrap(model.quota?.windows.first { $0.durationMinutes == 300 })
-        let weekly = try XCTUnwrap(model.quota?.windows.first { $0.durationMinutes == 10080 })
         defaults.set(primary.id, forKey: "quotaWindowID"); defaults.set("remaining", forKey: "compactMetric")
-        XCTAssertEqual(model.compactQuotaText(.codex), "80%")
-        XCTAssertEqual(model.compactQuotaText(.codex, metric: "pace", selection: weekly.id), "120%")
-        XCTAssertEqual(model.compactTimeRemainingText(.codex, selection: weekly.id), "25%")
-        XCTAssertEqual(model.compactQuotaText(.codex), "80%")
+        var draft = model.compactLayout
+        let item = try XCTUnwrap(draft.quotaItems.first)
+        draft.quotas[item.rawValue] = .init(first: .init(.codex, period: .fiveHour), show: .numberOnly, numberFrom: .first)
+        func preview() -> String? { model.compactBarSnapshot(preview: draft).output.item(item.rawValue)?.entries.first?.text }
+        let originallySaved = defaults.data(forKey: CompactBarConfiguration.defaultsKey)
+        XCTAssertEqual(preview(), "80%")
+        draft.quotas[item.rawValue]?.number = .pace
+        draft.quotas[item.rawValue]?.numberFrom = .second
+        XCTAssertEqual(preview(), "120%")
+        XCTAssertEqual(defaults.data(forKey: CompactBarConfiguration.defaultsKey), originallySaved)
         XCTAssertEqual(defaults.string(forKey: "quotaWindowID"), primary.id)
         XCTAssertEqual(defaults.string(forKey: "compactMetric"), "remaining")
         model.errorMessage = "Synthetic unavailable quota"
-        XCTAssertEqual(model.compactQuotaText(.codex, metric: "pace", selection: weekly.id), "—")
+        XCTAssertEqual(preview(), "—")
         await model.shutdown()
     }
 
     func testInlineEditorFitsSettingsPaneAndFollowsProvidersWithoutSaving() async throws {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
-        var draft = CompactIslandLayout(leading: [.activity], trailing: [.quotaGauge, .quota])
+        var draft = CompactBarConfiguration.standard(enabled: [.codex])
+        draft.hide(.tps); draft.hide(.warnings)
+        let original = draft
         let binding = Binding(get: { draft }, set: { draft = $0 })
         func render(_ providers: [AgentProvider], name: String) async throws -> Data {
-            let view = CompactLayoutEditor(model: model, layout: binding, providers: Set(providers))
+            let view = CompactLayoutEditor(model: model, layout: binding, providers: Set(providers),
+                snapshot: model.compactBarSnapshot(preview: draft))
                 .padding(16).frame(width: 524).background(Color(nsColor: .windowBackgroundColor))
             let host = NSHostingView(rootView: view)
             let size = host.fittingSize
@@ -122,8 +129,8 @@ final class CompactLayoutEditorTests: XCTestCase {
         let before = defaults.persistentDomain(forName: name) as NSDictionary?
         let codex = try await render([.codex], name: "compact-editor-codex")
         let none = try await render([], name: "compact-editor-none")
-        XCTAssertNotEqual(codex, none, "Quota chips leave the lanes while no module is enabled")
-        XCTAssertEqual(draft, CompactIslandLayout(leading: [.activity], trailing: [.quotaGauge, .quota]))
+        XCTAssertNotEqual(codex, none, "A disabled quota keeps a placeholder in the editor")
+        XCTAssertEqual(draft, original)
         XCTAssertEqual(defaults.persistentDomain(forName: name) as NSDictionary?, before, "Rendering drafts must not save Settings")
         await model.shutdown()
     }
