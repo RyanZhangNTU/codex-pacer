@@ -38,6 +38,7 @@ public partial class IslandWindow
     /// keeps its top, a bottom dock its bottom and a strip its outer side.
     private string FreeSides()
     {
+        if (InTaskbarMode) return "tblr";
         if (lastFrame.Alert.Shape >= 1)
         {
             var flat = alertPlacement.Flat;
@@ -108,6 +109,7 @@ public partial class IslandWindow
     /// under a floating one, drawn in a window that never takes a click.
     private void UpdateDecoration(MotionFrame frame)
     {
+        if (InTaskbarMode) { decoration?.Conceal(); return; }
         bool still = !presentationStopped && IsVisible && move?.Active != true && !appearance.Current.HighContrast && frame.Window.Width > 0 && frame.Hidden < 1;
         if (still && frame.Alert.HasAlert && alertView != null)
         {

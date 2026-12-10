@@ -29,6 +29,7 @@ internal sealed record DesktopPreferences
     internal int PositionIndex => Position switch { "topLeft" => 1, "bottomLeft" => 2, "topRight" => 3, "bottomRight" => 4, _ => 0 };
     public IslandPlacement? IslandPlacement { get; init; }
     public string DisplayMode { get; init; } = "automatic";
+    public bool TaskbarMode { get; init; }
     public string DisplaySelection { get; init; } = "automatic";
     public string DisplayID { get; init; } = "";
     public string DisplayName { get; init; } = "";
@@ -47,6 +48,7 @@ internal sealed record DesktopPreferences
     public string IslandExpandMode { get; init; } = "hover";
     public string ExpandedQuotaStyle { get; init; } = "split";
     public string? CompactBarConfiguration { get; init; }
+    public string? TaskbarConfiguration { get; init; }
     internal bool HasLegacyCompactSettings { get; init; }
     public string? CompactLayout { get; init; }
     // Core's CompactComponentOptions as JSON; null keeps every default.
@@ -264,6 +266,7 @@ internal sealed record DesktopPreferences
         && DelegationSandboxes.Contains(CodexDelegationSandbox) && ValidDelegationInstructions(CodexDelegationInstructions)
         && DelegationConcurrency.Contains(CodexDelegationConcurrency) && DelegationQuotaFloors.Contains(CodexDelegationQuotaFloor)
         && (CompactBarConfiguration == null || Encoding.UTF8.GetByteCount(CompactBarConfiguration) <= CompactBarSettings.ByteLimit)
+        && (TaskbarConfiguration == null || Encoding.UTF8.GetByteCount(TaskbarConfiguration) <= CompactBarSettings.ByteLimit)
         && (CompactLayout == null || Encoding.UTF8.GetByteCount(CompactLayout) <= 8192)
         && (CompactComponentOptions == null || Encoding.UTF8.GetByteCount(CompactComponentOptions) <= CompactChoices.ByteLimit)
         && (IslandDisplayPlaces == null || Encoding.UTF8.GetByteCount(IslandDisplayPlaces) <= IslandScreenMemory.ByteLimit)

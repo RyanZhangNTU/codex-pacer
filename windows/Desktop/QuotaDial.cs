@@ -362,7 +362,8 @@ internal sealed class QuotaCell : StackPanel
 public sealed class CompactQuotaGlyph : FrameworkElement
 {
     internal bool? PreviewLight { get; init; }
-    private Brush Shade(string provider) => PreviewLight is bool light ? PacerPalette.ProviderShade(provider, light) : PacerPalette.Provider(provider);
+    internal TaskbarInk? Taskbar { get; init; }
+    private Brush Shade(string provider) => Taskbar?.Provider(provider) ?? (PreviewLight is bool light ? PacerPalette.ProviderShade(provider, light) : PacerPalette.Provider(provider));
     private const double Start = 125, Sweep = 290;
     private CompactRing[] rings = [];
     private string? layout;
@@ -420,7 +421,7 @@ public sealed class CompactQuotaGlyph : FrameworkElement
     }
     [ThreadStatic] private static System.Collections.Generic.Dictionary<(Brush, double), Brush>? tracks;
     private Brush Track(CompactRing ring)
-        => ring.Exhausted == true ? Faded(PacerPalette.Danger, 0.4) : Faded(Shade(ring.Provider), 0.26);
+        => ring.Exhausted == true ? Faded(Taskbar?.Danger ?? PacerPalette.Danger, 0.4) : Taskbar?.Track ?? Faded(Shade(ring.Provider), 0.26);
     /// One frozen copy per palette brush and strength, so each ring keeps its pen.
     private static Brush Faded(Brush source, double opacity)
     {
@@ -430,7 +431,7 @@ public sealed class CompactQuotaGlyph : FrameworkElement
         brush = source.Clone(); brush.Opacity = opacity; brush.Freeze();
         return cache[(source, opacity)] = brush;
     }
-    private Brush Fill(CompactRing ring) => ring.Low == true ? PacerPalette.Attention : Shade(ring.Provider);
+    private Brush Fill(CompactRing ring) => ring.Low == true ? Taskbar?.Attention ?? PacerPalette.Attention : Shade(ring.Provider);
     private void Gauge(DrawingContext drawing, CompactRing ring, Point centre, double radius, double stroke,
         double start = Start, double span = Sweep, double tickHalfLength = 2)
     {
@@ -448,7 +449,7 @@ public sealed class CompactQuotaGlyph : FrameworkElement
     private void Tick(DrawingContext drawing, Point centre, double angle, double inner, double outer)
     {
         double radians = angle * Math.PI / 180;
-        drawing.DrawLine(new Pen(PreviewLight is bool light ? (light ? Brushes.Black : Brushes.White) : PacerPalette.Tick, 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
+        drawing.DrawLine(new Pen(Taskbar?.Neutral ?? (PreviewLight is bool light ? (light ? Brushes.Black : Brushes.White) : PacerPalette.Tick), 1.2) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round },
             new Point(centre.X + inner * Math.Cos(radians), centre.Y + inner * Math.Sin(radians)),
             new Point(centre.X + outer * Math.Cos(radians), centre.Y + outer * Math.Sin(radians)));
     }

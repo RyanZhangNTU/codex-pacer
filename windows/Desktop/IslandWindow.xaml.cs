@@ -160,7 +160,10 @@ public partial class IslandWindow : Window
         };
         // The open menu holds the pointer, so leaving the island meanwhile raised no leave event.
         MoreButton.ContextMenu.Closed += (_, _) => Dispatcher.BeginInvoke(() =>
-        { if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start(); }, DispatcherPriority.Input);
+        {
+            if (InTaskbarMode) { if (!IsActive) TaskbarDeactivated(Environment.TickCount64); }
+            else if (!presentationStopped && move == null && IsVisible && !pinned && expanded && !IsMouseOver) collapse.Start();
+        }, DispatcherPriority.Input);
         engine.Snapshot += QueueSnapshot;
         engine.TaskAlertSound += PlayTaskAlertSound;
         engine.Status += value => Dispatcher.InvokeAsync(() => SetStatus(ui.Text(value == "engineStopped" ? "windows.connection.closed" : "windows.connection.refresh_failed")));
@@ -169,7 +172,8 @@ public partial class IslandWindow : Window
         Closing += OnClosing;
         Deactivated += (_, _) =>
         {
-            if (foregroundBeforeBarClick.HasValue && !presentationStopped && move == null && !MoreButton.ContextMenu.IsOpen)
+            if (InTaskbarMode) TaskbarDeactivated(Environment.TickCount64);
+            else if (foregroundBeforeBarClick.HasValue && !presentationStopped && move == null && !MoreButton.ContextMenu.IsOpen)
             { SetPinned(false); SetExpanded(false); }
         };
         Closed += (_, _) => StopPresentation();
@@ -179,7 +183,7 @@ public partial class IslandWindow : Window
             MoreButton.ContextMenu.IsEnabled = IsVisible;
             if (!IsVisible) MoreButton.ContextMenu.IsOpen = false;
             if (presentationStopped) return;
-            if (!IsVisible) { ClearAlertHoverArea(); DismissAlert(); CancelMove(); if (CancelHiddenHover()) Relayout(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
+            if (!IsVisible) { StopTaskbarFade(); ClearAlertHoverArea(); DismissAlert(); CancelMove(); if (CancelHiddenHover()) Relayout(); StopRendering(); FinishPageTransition(); UpdateCompactBar(); decoration?.Conceal(); }
             else { UpdateCompactBar(); StartRendering(); if (lastFrame.Window.Width > 0) UpdateDecoration(lastFrame); }
             RefreshRowMotion();
             SyncBackdrop();
@@ -223,7 +227,8 @@ public partial class IslandWindow : Window
         if (presentationStopped) return;
         navigationErrorShown = false;
         StatusLabel.Text = value; StatusLabel.Visibility = string.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible;
-        Reveal(); Relayout();
+        if (!InTaskbarMode) Reveal();
+        Relayout();
     }
     private void ShowNavigationError(string value)
     {
@@ -312,7 +317,7 @@ public partial class IslandWindow : Window
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             PresentationTestDisplay.Current?.ThrowIfFailed();
             if (Volatile.Read(ref queuedSnapshot) == null && !displayRefreshPending && !rendering && !renderCallback &&
-                lastFrame.Finished && VisibleSizeMatches(destination.Width, destination.Height)) return;
+                (InTaskbarMode && !IsVisible || lastFrame.Finished && VisibleSizeMatches(destination.Width, destination.Height))) return;
             await Task.Delay(25);
         } while (timeout.Elapsed < TimeSpan.FromSeconds(20));
         throw new TimeoutException($"The synthetic window did not settle. Visible={IsVisible}, fullscreenSuppressed={FullscreenSuppressed}, {PresentationDiagnostics}");
@@ -329,7 +334,13 @@ public partial class IslandWindow : Window
         if (interactionTrace.Count == 12) interactionTrace.Dequeue();
         interactionTrace.Enqueue($"{Clock():0.000} {value}");
     }
-    internal void Reveal() { if (presentationStopped || updateInputSuspended) return; RecordInteraction("reveal"); RequestIslandVisibility(); SetPinned(true); SetExpanded(true); }
+    internal void Reveal()
+    {
+        if (presentationStopped || updateInputSuspended) return;
+        RecordInteraction("reveal");
+        if (InTaskbarMode) { OpenTaskbarPanel(TaskbarLayout.PrimaryUid, ReadTaskbarAnchor()); return; }
+        RequestIslandVisibility(); SetPinned(true); SetExpanded(true);
+    }
     internal Task SynchronizeExpansionAsync() => Send("setExpanded", new { expanded });
     private string paintedAccent = "multicolor";
     internal void ApplyPreferences(DesktopPreferences preferences)
@@ -341,6 +352,7 @@ public partial class IslandWindow : Window
         if (screenChanged || placementChanged) { CancelMove(); ClearAlertHoverArea(); }
         bool memoryTurnedOn = preferences.IslandPositionPerDisplay && !compactPreferences.IslandPositionPerDisplay;
         bool expandModeChanged = compactPreferences.IslandExpandMode != preferences.IslandExpandMode;
+        bool taskbarChanged = InTaskbarMode != preferences.TaskbarMode;
         if (preferences.HideProjects && !compactPreferences.HideProjects)
         {
             DismissAlert(layoutNow: false);
@@ -348,11 +360,12 @@ public partial class IslandWindow : Window
             AutomationProperties.SetName(AlertAction, "");
         }
         compactPreferences = preferences;
+        if (taskbarChanged) SwitchTaskbarMode();
         if (!preferences.IslandAlertPopups) DismissAlert(layoutNow: false);
         if (expandModeChanged || placementChanged || screenChanged) CancelHiddenHover();
         UpdateCollapsedVisibility();
         if (expandModeChanged) { foregroundBeforeBarClick = null; UpdateMainAction(); }
-        RememberDisplayPlace(preferences);
+        if (!InTaskbarMode) RememberDisplayPlace(preferences);
         // Light Liquid Glass turns the whole island light before its surface changes.
         bool toneChanged = PacerPalette.ApplyTone(preferences.IslandAppearance == "liquidGlassLight");
         PreferSurface(preferences.IslandAppearance);
@@ -376,7 +389,8 @@ public partial class IslandWindow : Window
         if (!MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
         // Turning the memory on records the current display's place.
         if ((screenChanged || memoryTurnedOn) && PresentationSource.FromVisual(this) != null && screenGeometry == null) QueueDisplayRefresh(force: true);
-        else Relayout(snap: placementChanged);
+        else Relayout(snap: placementChanged || taskbarChanged);
+        if (taskbarChanged && !InTaskbarMode) QueueDisplayRefresh(force: true);
         ApplyFullscreenVisibility(); occlusion?.Request();
     }
     private void UpdateAppButtons()
@@ -438,6 +452,7 @@ public partial class IslandWindow : Window
     {
         if (move != null || presentationStopped || updateInputSuspended) return;
         if (ShowingAlert) { if (sender == Shell) TrackAlertPointer(true); return; }
+        if (InTaskbarMode) return;
         if (alertView != null && !expanded) return;
         RecordInteraction("hover-in"); collapse.Stop();
         if (expanded || compactPreferences.IslandExpandMode != "hover" || hiddenDwell.IsEnabled) return;
@@ -448,6 +463,7 @@ public partial class IslandWindow : Window
     {
         if (move != null || presentationStopped) return;
         if (ShowingAlert) { if (sender == Shell) TrackAlertPointer(false); return; }
+        if (InTaskbarMode) return;
         RecordInteraction("hover-out");
         if (CancelHiddenHover()) Relayout();
         if (expanded && !pinned && !MoreButton.ContextMenu.IsOpen) collapse.Start();
@@ -455,7 +471,7 @@ public partial class IslandWindow : Window
     private void OnPin(object sender, RoutedEventArgs e) => SetPinned(!pinned);
     private void BarClicked()
     {
-        if (ShowingAlert) return;
+        if (InTaskbarMode || ShowingAlert) return;
         if (compactPreferences.IslandExpandMode == "click")
         {
             if (expanded) { CloseAndReturnFocus(); return; }
@@ -494,8 +510,11 @@ public partial class IslandWindow : Window
         SetButtonName(PinButton, ui.Text(value ? "common.unpin" : "common.pin"));
         if (compactPreferences.IslandExpandMode == "hover") UpdateMainAction();
     }
-    private async void OnMarkRead(object sender, RoutedEventArgs e) { if (latest != null) await Send("markAllRead", new { snapshotSequence = latest.Sequence }); }
-    private async void OnRefresh(object sender, RoutedEventArgs e) => await Send("refresh", new { discover = true });
+    internal bool CanMarkAllRead { get; private set; }
+    internal Task MarkAllReadAsync() => latest is { } snapshot ? Send("markAllRead", new { snapshotSequence = snapshot.Sequence }) : Task.CompletedTask;
+    internal Task RefreshAsync() => Send("refresh", new { discover = true });
+    private async void OnMarkRead(object sender, RoutedEventArgs e) => await MarkAllReadAsync();
+    private async void OnRefresh(object sender, RoutedEventArgs e) => await RefreshAsync();
     private void OnQuit(object sender, RoutedEventArgs e) => QuitRequested?.Invoke();
     private void OnSettings(object sender, RoutedEventArgs e)
     { DismissForSettings(); SettingsRequested?.Invoke(); }
@@ -543,10 +562,16 @@ public partial class IslandWindow : Window
         }
         pointerDown = null;
     }
-    private void OnClosing(object? sender, CancelEventArgs e) { if (!AllowClose) { e.Cancel = true; visibleRequested = false; ApplyFullscreenVisibility(); } else StopPresentation(); }
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (AllowClose) { StopPresentation(); return; }
+        e.Cancel = true;
+        if (InTaskbarMode) { DismissForSettings(); DismissAlert(); }
+        else { visibleRequested = false; ApplyFullscreenVisibility(); }
+    }
     private void SetExpanded(bool value, bool snap = false)
     {
-        if (value && (updateInputSuspended || move?.Active == true)) return;
+        if (value && (updateInputSuspended || move?.Active == true || InTaskbarMode && taskbarPanelAnchor == null)) return;
         collapse.Stop();
         bool feedback = CancelHiddenHover();
         if (value == expanded) { if (feedback) Relayout(); return; }
@@ -559,6 +584,7 @@ public partial class IslandWindow : Window
             ExpandedScroll.ScrollToVerticalOffset(scrollBeforeAlert);
         }
         expanded = value;
+        if (!value && InTaskbarMode) taskbarPanelAnchor = null;
         if (compactPreferences.IslandExpandMode == "click") UpdateMainAction();
         // A collapsed island skipped the panel's snapshots; it is built once, before it is measured.
         // Rows kept from a hidden panel resume their loops once they show.
@@ -571,6 +597,12 @@ public partial class IslandWindow : Window
     }
     private (MotionBounds Screen, MotionBounds Work) LayoutBounds()
     {
+        if (InTaskbarMode && ActiveTaskbarAnchor is { } anchor)
+        {
+            MotionBounds Logical(ScreenRectangle r) => new(r.Left / anchor.Scale, r.Top / anchor.Scale,
+                (r.Right - r.Left) / anchor.Scale, (r.Bottom - r.Top) / anchor.Scale);
+            return (Logical(anchor.Monitor), Logical(anchor.WorkArea));
+        }
         if (screenGeometry != null) return screenGeometry();
         var current = IslandScreen.Read(this, SelectedDisplay.Display);
         return (current.Screen, current.Work);
@@ -578,6 +610,8 @@ public partial class IslandWindow : Window
     private IslandLayout MeasureLayout((MotionBounds Screen, MotionBounds Work) bounds, double contentWidth, double contentHeight,
         double headerWidth, bool open, (bool OpensUp, double Y)? anchor = null)
     {
+        if (InTaskbarMode)
+            return geometry.Measure(bounds.Screen, bounds.Work, 2, 0, 0, 0, open, contentWidth, contentHeight, 0, 0);
         var preferences = displayedPlacement ?? compactPreferences;
         if (preferences.DisplayMode != "notch" && preferences.IslandPlacement is { } placement)
             return MeasurePlacement(placement, bounds.Screen, bounds.Work, contentWidth, contentHeight, headerWidth, open, anchor);
@@ -593,10 +627,15 @@ public partial class IslandWindow : Window
     private void Relayout(bool snap = false, (double Header, double Strip)? compactSize = null)
     {
         if (move?.Active == true && !snap) return;
+        if (InTaskbarMode)
+        {
+            if (ActiveTaskbarAnchor is not { } anchor) { ApplyFullscreenVisibility(); return; }
+            if (ShowingAlert) { LayoutTaskbarFace(anchor, motion.AlertWidth, AlertHeight); return; }
+        }
         var bounds = LayoutBounds();
         if (alertHoverBounds != null && bounds.Work != alertWorkArea) ClearAlertHoverArea();
         // Never reuse a constrained lane's measured size as its natural width.
-        var size = compactSize ?? MeasureCompactBar();
+        var size = compactSize ?? (InTaskbarMode ? (Header: 0.0, Strip: 0.0) : MeasureCompactBar());
         laidOutCompactSize = size;
         double measuredHeader = size.Header;
         dragHeaderWidth = measuredHeader;
@@ -615,6 +654,8 @@ public partial class IslandWindow : Window
             contentWidth = Math.Max((tasksShown ? measuredRowsWidth : 0) + 12, headerWidth + 12);
             var widthProbe = MeasureLayout(bounds, contentWidth, 0, measuredHeader, expanded);
             double availableContentWidth = Math.Max(1, widthProbe.CanvasWidth - 12 - (widthProbe.Position != 0 ? widthProbe.StripWidth : 0));
+            if (InTaskbarMode && taskbarPanelAnchor is { } panelAnchor)
+                availableContentWidth = Math.Max(1, panelAnchor.Frame(widthProbe.CanvasWidth, 1).Width / panelAnchor.Scale - 12);
             // Before the first snapshot the panel reserves the original quota row.
             if (latest == null)
             {
@@ -633,6 +674,11 @@ public partial class IslandWindow : Window
             // already measured content when geometry snaps the panel to points.
             contentHeight = Math.Ceiling(contentHeight);
             if (latest != null) panelSize = (contentWidth, contentHeight);
+            if (InTaskbarMode && taskbarPanelAnchor is { } taskbarAnchor)
+            {
+                LayoutTaskbarFace(taskbarAnchor, widthProbe.CanvasWidth, contentHeight);
+                return;
+            }
         }
         int previousAnchor = layout.MotionAnchor;
         layout = MeasureLayout(bounds, contentWidth, contentHeight, measuredHeader, expanded, snap ? null : expansionAnchor);
@@ -752,7 +798,7 @@ public partial class IslandWindow : Window
         Shell.Width = frame.Width; Shell.Height = frame.Height;
         // Compensate for the whole-pixel native origin while retaining the
         // original logical geometry within the transparent drawing surface.
-        ShellOffset.X = frame.X - Left; ShellOffset.Y = frame.Y - Top;
+        ShellOffset.X = InTaskbarMode ? 0 : frame.X - Left; ShellOffset.Y = InTaskbarMode ? 0 : frame.Y - Top;
         if (alertHoverBounds is { } hover)
         { AlertHoverOffset.X = hover.X - Left; AlertHoverOffset.Y = hover.Y - Top; }
     }
@@ -776,12 +822,13 @@ public partial class IslandWindow : Window
     }
     private void UpdateStripVisibility(MotionFrame frame)
     {
-        Strip.Visibility = layout.Position == 0 ? Visibility.Collapsed :
+        Strip.Visibility = InTaskbarMode || layout.Position == 0 ? Visibility.Collapsed :
             ShowsHiddenIsland && frame.Hidden == 1 && frame.Header == 0 ? Visibility.Hidden : Visibility.Visible;
     }
     private double Clock() => presentationClock?.Invoke() ?? (double)Stopwatch.GetTimestamp() / Stopwatch.Frequency;
     private void StartRendering()
     {
+        if (InTaskbarMode) return;
         if (presentationStopped || rendering || !IsVisible) return;
         rendering = true; CompositionTarget.Rendering += OnRenderFrame;
     }
@@ -820,7 +867,7 @@ public partial class IslandWindow : Window
     {
         // The spring can overshoot a clamped target or reverse before it lands.
         // Keep the moving face in the work area through its return to a Free Move bar.
-        if (frame.Alert.HasAlert && (destinationRest == MotionRest.Alert || !layout.Attached))
+        if (!InTaskbarMode && frame.Alert.HasAlert && (destinationRest == MotionRest.Alert || !layout.Attached))
             frame = frame with { Bounds = IslandPlacementGeometry.Clamp(alertWorkArea, frame.Bounds) };
         lastFrame = frame;
         if (frame.Finished && !expanded) expansionAnchor = null;
@@ -830,8 +877,8 @@ public partial class IslandWindow : Window
         boundsMilliseconds += (Clock() - started) * 1000; started = Clock();
         // The collapsed corners grow to the expanded panel's 27 as it opens.
         double collapsed = CollapsedRadius(), radius = collapsed + (27 - collapsed) * frame.Expansion;
-        int effective = layout.Position;
-        Shell.CornerRadius = effective is 1 or 2 ? new(0, radius, radius, 0) : effective is 3 or 4 ? new(radius, 0, 0, radius)
+        int effective = InTaskbarMode ? 0 : layout.Position;
+        Shell.CornerRadius = InTaskbarMode ? new(27) : effective is 1 or 2 ? new(0, radius, radius, 0) : effective is 3 or 4 ? new(radius, 0, 0, radius)
             : layout.Attached || layout.Dock == IslandEdge.Top ? new(0, 0, radius, radius)
             : layout.Dock == IslandEdge.Bottom ? new(radius, radius, 0, 0) : new(radius);
         if (frame.Hidden > 0 || frame.Feedback > 0)
@@ -855,7 +902,7 @@ public partial class IslandWindow : Window
         Strip.MaxWidth = frame.Hidden > 0 ? drawing.Width : double.PositiveInfinity;
         Header.Effect = Strip.Effect = frame.Alert.HeaderBlur > 0 ? new System.Windows.Media.Effects.BlurEffect { Radius = frame.Alert.HeaderBlur } : null;
         ApplyAlertFrame(frame);
-        Header.Visibility = effective == 0 && (frame.Header > 0 || !ShowsHiddenIsland) ? Visibility.Visible : Visibility.Collapsed;
+        Header.Visibility = !InTaskbarMode && effective == 0 && (frame.Header > 0 || !ShowsHiddenIsland) ? Visibility.Visible : Visibility.Collapsed;
         Expanded.Opacity = frame.Content;
         RevealOffset.X = effective == 0 ? 0 : (effective is 1 or 2 ? 1 : -1) * (1 - frame.Content) * 8;
         RevealOffset.Y = effective == 0 ? (layout.OpensUp ? -1 : 1) * (1 - frame.Content) * 8 : 0;
@@ -895,7 +942,7 @@ public partial class IslandWindow : Window
         ShellProjection.Changed -= OnShellProjectionChanged; engine.Snapshot -= QueueSnapshot;
         engine.TaskAlertSound -= PlayTaskAlertSound;
         foregroundBeforeBarClick = null;
-        presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); foreach (var view in CompactQuotas(false).Concat(CompactQuotas(true))) view.Numbers.Stop();
+        presentationStopped = true; DismissAlert(layoutNow: false); ClearAlertViews(); StopTaskbarFade(); CancelHiddenHover(); CancelMove(); StopRendering(); DisposeOcclusion(); DisposeBackdrop(); motion.Dispose(); collapse.Stop(); foreach (var view in CompactQuotas(false).Concat(CompactQuotas(true))) view.Numbers.Stop();
         ClearAlertHoverArea();
         if (decoration != null) { decoration.Close(); decoration = null; }
         foreach (var clock in pageClocks) clock.Dispose(); pageClocks.Clear();
@@ -929,7 +976,7 @@ public partial class IslandWindow : Window
     }
     /// Whether the panel follows each snapshot: while it is open or still
     /// fading, and until it has been measured once.
-    private bool PanelLive => expanded || lastFrame.Content > 0 || panelSize == null;
+    private bool PanelLive => expanded || !InTaskbarMode && (lastFrame.Content > 0 || panelSize == null);
     private bool panelDirty;
     private (double Width, double Height)? panelSize;
 
@@ -982,7 +1029,7 @@ public partial class IslandWindow : Window
         UpdateProgressHint(snapshot);
         if (snapshot.Presentation is not EnginePresentation presentation) { SetStatus(ui.Text("windows.restart_required")); return; }
         // Core decides what Mark All Read clears: unread endings and unconfirmed tasks.
-        MarkReadButton.IsEnabled = presentation.CanMarkRead ?? presentation.Rows.Any(row => row.Unread && row.Phase is "completed" or "interrupted");
+        MarkReadButton.IsEnabled = CanMarkAllRead = presentation.CanMarkRead ?? presentation.Rows.Any(row => row.Unread && row.Phase is "completed" or "interrupted");
         UpdateCompactBar();
         // New row choices redraw the page even when the rows are the same.
         bool choicesChanged = ApplyPanelChoices(snapshot);
@@ -1007,7 +1054,7 @@ public partial class IslandWindow : Window
             panelChanged |= RenderPanel(snapshot);
         }
         // Only a new size relays the island; values redraw within their footprint.
-        var size = MeasureCompactBar();
+        var size = InTaskbarMode ? (Header: 0.0, Strip: 0.0) : MeasureCompactBar();
         if (hideChanged || panelChanged || laidOutCompactSize != size) Relayout(compactSize: size);
     }
     /// Builds a panel that skipped snapshots while collapsed, from the latest one.
@@ -1240,7 +1287,7 @@ public partial class IslandWindow : Window
                     : "activity.open_failed"), link.Context);
                 return;
             }
-            if (CurrentConversationPanel(link)) DismissForSettings();
+            if (CurrentConversationPanel(link) && (!InTaskbarMode || !pinned)) DismissForSettings();
             // A source/ending token survives unrelated rate ticks. The engine
             // rejects a newer turn or changed source rather than clearing it.
             try { await engine.SendAsync("completeActivityOpen", new { context = link.Context }); }

@@ -24,6 +24,10 @@ internal sealed class CompactLayoutEditorView : Grid
     private readonly Func<CompactEdit, Task> edit;
     private readonly ResourceDictionary resources;
     private readonly Border desk, bar;
+    private readonly Border? taskbarStrip;
+    private readonly StackPanel? tray;
+    private (CompactProjection Projection, EngineHeader? Header, TaskbarInk Ink)? trayState;
+    private bool taskbarLight;
     private readonly Grid barGrid = new();
     private readonly Border cameraGap = new() { Width = 18 };
     private readonly Dictionary<string, StackPanel> lanes = new();
@@ -40,13 +44,14 @@ internal sealed class CompactLayoutEditorView : Grid
     /// A click (not a drag) or Return on a component selects it for the settings beside the preview.
     internal event Action<string>? ComponentSelected;
 
-    internal CompactLayoutEditorView(UiText ui, ResourceDictionary resources, Func<CompactEdit, Task> edit)
+    internal CompactLayoutEditorView(UiText ui, ResourceDictionary resources, Func<CompactEdit, Task> edit, bool taskbar = false)
     {
         this.ui = ui; this.resources = resources; this.edit = edit;
         var content = new StackPanel(); Children.Add(content);
         // A strip of desktop under a menu bar, with the bar where the island shows it.
         var scene = new Grid { Height = DeskHeight, Background = Wallpaper() };
-        scene.Children.Add(new Border { Height = MenuBarHeight, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
+        if (!taskbar)
+            scene.Children.Add(new Border { Height = MenuBarHeight, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
         barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -62,11 +67,27 @@ internal sealed class CompactLayoutEditorView : Grid
         bar = new Border { Child = barGrid, Height = BarHeight, Padding = new Thickness(10, 0, 10, 0), Background = PacerPalette.Surface, VerticalAlignment = VerticalAlignment.Top,
             HorizontalAlignment = HorizontalAlignment.Center };
         // A wide bar shrinks to the page rather than overflowing it.
-        scene.Children.Add(new Viewbox { Child = bar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 0, 10, 0) });
+        var laneEditor = new Viewbox { Child = bar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 0, 10, 0) };
+        if (taskbar)
+        {
+            taskbarLight = TaskbarInk.SystemLight();
+            // Notification-area icons sit at the trailing end of the taskbar.
+            tray = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(6, 3, 6, 3) };
+            var overflow = new ScrollViewer { Content = tray, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+            taskbarStrip = new Border { Child = overflow, VerticalAlignment = VerticalAlignment.Bottom };
+            scene.Children.Add(taskbarStrip);
+            laneEditor.Margin = new Thickness(10, 8, 10, 0);
+            Loaded += (_, _) => { Microsoft.Win32.SystemEvents.UserPreferenceChanged += TaskbarThemeChanged; RefreshTaskbarTheme(); };
+            Unloaded += (_, _) => Microsoft.Win32.SystemEvents.UserPreferenceChanged -= TaskbarThemeChanged;
+        }
+        else scene.Children.Add(laneEditor);
         desk = new Border { Child = scene, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1), ClipToBounds = true };
         desk.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder");
         desk.SizeChanged += (_, e) => scene.Clip = new RectangleGeometry(new Rect(e.NewSize), 11, 11);
         content.Children.Add(desk);
+        if (taskbar) content.Children.Add(laneEditor);
         stripHelp = new TextBlock { Text = ui.Text("layout.strip_help"), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
         stripHelp.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); content.Children.Add(stripHelp);
         Children.Add(overlay);
@@ -81,11 +102,12 @@ internal sealed class CompactLayoutEditorView : Grid
     internal void SetSelected(string? id) { selected = id; Paint(); }
 
     /// The bar as the island shows it now: its components in their lanes with live values.
-    internal void Update(CompactProjection value, bool docked, bool attached = false, EngineSnapshot? snapshot = null)
+    internal void Update(CompactProjection value, bool docked, bool attached = false, EngineSnapshot? snapshot = null, string accent = "multicolor")
     {
         data = value; this.attached = attached;
         bar.CornerRadius = attached ? new CornerRadius(0, 0, 14, 14) : new CornerRadius(BarHeight / 2);
-        bar.Margin = new Thickness(0, attached ? 0 : MenuBarHeight + 10, 0, 0);
+        bar.Margin = new Thickness(0, attached || tray != null ? 0 : MenuBarHeight + 10, 0, 0);
+        UpdateTray(value, snapshot?.Presentation?.Header, accent);
         stripHelp.Visibility = docked ? Visibility.Visible : Visibility.Collapsed;
         foreach (string lane in lanes.Keys)
         {
@@ -116,6 +138,29 @@ internal sealed class CompactLayoutEditorView : Grid
         foreach (var chip in chips)
             if (value.Components.FirstOrDefault(item => item.Id == chip.Key) is { } component) Fill(chip.Value, component, value, snapshot);
         Paint();
+    }
+
+    private void TaskbarThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e) =>
+        _ = Dispatcher.InvokeAsync(() => { if (IsLoaded) RefreshTaskbarTheme(); });
+
+    private void RefreshTaskbarTheme()
+    {
+        taskbarLight = TaskbarInk.SystemLight();
+        if (trayState is { } shown) UpdateTray(shown.Projection, shown.Header, shown.Ink.Accent);
+    }
+
+    private void UpdateTray(CompactProjection value, EngineHeader? header, string accent)
+    {
+        if (tray == null) return;
+        var ink = new TaskbarInk(taskbarLight, accent);
+        bool warning = value.Components.Any(component => component.Id == "warnings" && component.Visible);
+        if (trayState is { } shown && ReferenceEquals(shown.Projection, value) && shown.Header == header && shown.Ink == ink) return;
+        trayState = (value, header, ink); taskbarStrip!.Background = ink.Background; tray.Children.Clear();
+        foreach (var icon in TaskbarLayout.Icons(value.Settings, header, warning))
+        {
+            var face = TaskbarIconFace.Create(icon, value, header, ink, 2 * TaskbarIconFace.LogicalSize);
+            face.Margin = new Thickness(3, 0, 3, 0); tray.Children.Add(face);
+        }
     }
 
     /// A side with nothing on it: a dashed "Drop here", as on the Mac.

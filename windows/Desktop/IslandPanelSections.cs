@@ -452,7 +452,7 @@ public partial class IslandWindow
         PinButton.Visibility = panelOptions.InHeader("pin") ? Visibility.Visible : Visibility.Collapsed;
         SettingsButton.Visibility = panelOptions.InHeader("settings") ? Visibility.Visible : Visibility.Collapsed;
         // Return to Top Center is for Free Move, and waits while the island already sits there, as Settings' button.
-        RecenterButton.Visibility = panelOptions.InHeader("recenter") && compactPreferences.DisplayMode != "notch" ? Visibility.Visible : Visibility.Collapsed;
+        RecenterButton.Visibility = !InTaskbarMode && panelOptions.InHeader("recenter") && compactPreferences.DisplayMode != "notch" ? Visibility.Visible : Visibility.Collapsed;
         RecenterButton.IsEnabled = SaveIslandPlacement != null && (compactPreferences.IslandPlacement != null || compactPreferences.Position != "center");
     }
 

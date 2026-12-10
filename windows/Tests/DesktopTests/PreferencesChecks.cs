@@ -5,6 +5,7 @@ internal static class PreferencesChecks
 {
     internal static DesktopPreferences Run()
     {
+        TaskbarChecks.Run();
         // Branches that each add an option must not push the merged payload past the engine's limit.
         int keys = PreferencesAcknowledgement.Payload(new DesktopPreferences { CompactBarConfiguration = "{}" }).Count;
         Check(keys <= PreferencesAcknowledgement.KeyLimit - 16,

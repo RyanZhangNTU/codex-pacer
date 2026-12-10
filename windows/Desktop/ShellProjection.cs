@@ -16,10 +16,12 @@ internal static class ShellProjection
     {
         internal object? Value;
         internal string? Error;
+        internal long LastUse;
         internal readonly TaskCompletionSource<object?> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
     private static readonly object Gate = new();
     private static readonly Dictionary<string, Entry> Entries = new();
+    private static long uses;
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private static EngineClient? client;
     private static CancellationTokenSource binding = new();
@@ -43,9 +45,9 @@ internal static class ShellProjection
             Changed?.Invoke("");
         }
     }
-    internal static bool HasFailure(string method)
+    internal static bool HasFailure(string method, string cacheScope = "")
     {
-        lock (Gate) return client?.IsConnectionClosed == true || Entries.Any(item => item.Key.StartsWith(method + ":", StringComparison.Ordinal) && item.Value.Error != null);
+        lock (Gate) return client?.IsConnectionClosed == true || Entries.Any(item => item.Key.StartsWith(method + ":" + cacheScope + ":", StringComparison.Ordinal) && item.Value.Error != null);
     }
     internal static void Ready() => Changed?.Invoke("");
     private static void EngineStatus(string status)
@@ -54,9 +56,9 @@ internal static class ShellProjection
         lock (Gate) { generation++; binding.Cancel(); Entries.Clear(); LastFailure = "unavailable"; }
         Changed?.Invoke("");
     }
-    private static Entry Get<T>(string method, JsonElement input, Func<T, bool>? valid) where T : class
+    private static Entry Get<T>(string method, JsonElement input, Func<T, bool>? valid, string cacheScope) where T : class
     {
-        string key = method + ":" + input.GetRawText();
+        string key = method + ":" + cacheScope + ":" + input.GetRawText();
         Entry entry; EngineClient owner; int epoch; CancellationToken token;
         lock (Gate)
         {
@@ -65,17 +67,21 @@ internal static class ShellProjection
                 entry = new() { Error = client?.IsConnectionClosed == true ? "unavailable" : null };
                 entry.Completion.TrySetResult(null); return entry;
             }
-            if (Entries.TryGetValue(key, out var found)) return found;
+            if (Entries.TryGetValue(key, out var found)) { found.LastUse = ++uses; return found; }
             if (Entries.Count >= 64)
             {
-                string? old = Entries.FirstOrDefault(item => item.Value.Completion.Task.IsCompleted).Key;
+                // Evict the least recently read answer. A read that needs several answers (the taskbar's
+                // default and its projection) must not evict the one it just used, or the two alternate forever.
+                string? old = null; long oldest = long.MaxValue;
+                foreach (var item in Entries)
+                    if (item.Value.Completion.Task.IsCompleted && item.Value.LastUse < oldest) { old = item.Key; oldest = item.Value.LastUse; }
                 if (old != null) Entries.Remove(old);
             }
             if (Entries.Count >= 64 || Entries.Values.Count(item => !item.Completion.Task.IsCompleted) >= 8)
             {
                 entry = new() { Error = "busy" }; entry.Completion.TrySetResult(null); return entry;
             }
-            entry = new(); Entries.Add(key, entry); owner = client; epoch = generation; token = binding.Token;
+            entry = new() { LastUse = ++uses }; Entries.Add(key, entry); owner = client; epoch = generation; token = binding.Token;
         }
         _ = Fetch(entry, owner, epoch, token, method, input, valid);
         return entry;
@@ -103,15 +109,15 @@ internal static class ShellProjection
     }
     internal static State<T> Read<T>(string method, object request, Func<T, bool>? valid = null) where T : class
         => Read(method, request, out _, valid);
-    internal static State<T> Read<T>(string method, object request, out JsonElement input, Func<T, bool>? valid = null) where T : class
+    internal static State<T> Read<T>(string method, object request, out JsonElement input, Func<T, bool>? valid = null, string cacheScope = "") where T : class
     {
         input = JsonSerializer.SerializeToElement(request, Json);
-        var entry = Get(method, input, valid);
+        var entry = Get(method, input, valid, cacheScope);
         lock (Gate) return new(entry.Value as T, !entry.Completion.Task.IsCompleted, entry.Error);
     }
-    internal static async Task<T> QueryAsync<T>(string method, object request, Func<T, bool>? valid = null) where T : class
+    internal static async Task<T> QueryAsync<T>(string method, object request, Func<T, bool>? valid = null, string cacheScope = "") where T : class
     {
-        var entry = Get(method, JsonSerializer.SerializeToElement(request, Json), valid);
+        var entry = Get(method, JsonSerializer.SerializeToElement(request, Json), valid, cacheScope);
         return await entry.Completion.Task.ConfigureAwait(false) as T ?? throw new IOException("The presentation engine did not return a usable value.");
     }
     internal static async Task WhenIdleAsync()

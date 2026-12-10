@@ -27,7 +27,7 @@ public partial class IslandWindow
     private void ApplyAppearance()
     {
         var state = appearance.Current; DesktopAppearance.Apply(this, state);
-        if (!AnimationsEnabled) FinishPageTransition();
+        if (!AnimationsEnabled) { FinishPageTransition(); StopTaskbarFade(); }
         UpdateCompactBar();
         RefreshRowMotion();
         if (rendering)

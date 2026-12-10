@@ -147,6 +147,20 @@ Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 e
 
 Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle-cpu-checks).
 
+## Taskbar mode
+
+One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
+
+The taskbar layout has its own Core projection; without a saved layout the engine starts from Core's menu bar default. Shell projections keep up to 64 answers and evict the least recently read one, so a taskbar read that needs both the default and its projection never evicts the answer it just used. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
+
+The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`. That can be the overflow chevron. Placement uses the anchor monitor's DPI and work area and leaves a 12-pixel gap from the taskbar. Alerts use icon 1. The window hides when neither the panel nor an alert is showing. A tray click within 400 ms of a deactivation close is consumed so the same click cannot reopen the panel.
+
+On Windows 11, the visible Settings or Welcome page checks the registered IDs against `IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`. It watches the key with `RegNotifyChangeKeyValue`. Explorer writes an executable's record some time after its icon first appears; a new build had none even after quitting. Until a record exists, a background read compares each icon's `Shell_NotifyIconGetRect` with the taskbar's UI Automation buttons. A hidden icon reports the overflow button (`SystemTrayIcon`), and a promoted one reports its own `NotifyItemIcon`. A record always wins. Windows 10 shows no promotion hint.
+
+The tray menu takes the foreground before it reads the panel state, so an unpinned panel has already closed and the first item says Open Panel.
+
+Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu, alerts and settings checks.
+
 ## Glass and Composition backdrop
 
 `islandAppearance` uses the Mac values `classic` (Black), `liquidGlass`, `liquidGlassLight` and `graphite`. A missing or unknown value means `liquidGlass`. A change saves at once without restarting the engine or collectors.

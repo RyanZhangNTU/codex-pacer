@@ -23,6 +23,7 @@ internal static class PreferencesPersistenceChecks
             {
                 Language = "zh-Hans", WelcomeGuideVersion = 4, WhatsNewVersion = "4.2.0", Position = "bottomRight", PositionChosen = true, DisplayMode = "floating", IslandAppearance = "classic",
                 IslandPlacement = new(IslandEdge.Bottom, .35, 1),
+                TaskbarMode = true, TaskbarConfiguration = TaskbarChecks.Layout,
                 ExpandedQuotaStyle = "classic", CompactLayout = "{\"version\":9,\"leading\":[],\"trailing\":[],\"warnings\":[\"ssh\"]}",
                 CompactSingleTask = "count", CompactMetric = "pace", CodexQuotaWindow = "7d", ClaudeQuotaWindow = "5h", QuotaRingOuter = "none", QuotaRingInner = "deepseek",
                 DeepSeekPanelStyle = "simple", DeepSeekMode = "budget", DeepSeekBalanceSource = "apiKey", DeepSeekDailyBudget = 25, DeepSeekWeeklyBudget = 120,

@@ -69,7 +69,7 @@ public partial class IslandWindow
             PaintHandle(lastFrame);
             UpdateRim(lastFrame.Drawing.Width, lastFrame.Drawing.Height, Shell.CornerRadius); UpdateDecoration(lastFrame);
         }
-        double black = GlassVisible && layout.Attached ? Math.Clamp(lastFrame.BlackOpacity, 0, 1) : 0;
+        double black = GlassVisible && !InTaskbarMode && layout.Attached ? Math.Clamp(lastFrame.BlackOpacity, 0, 1) : 0;
         HeaderBand.Opacity = surface;
         HeaderBand.Background = black > 0 ? PacerPalette.Ink(0, 0, 0, (byte)Math.Round(255 * black)) : Brushes.Transparent;
         var decision = SurfaceDecision;
@@ -90,12 +90,21 @@ public partial class IslandWindow
     }
     private IntPtr BackdropMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
-        if (message == 0x0021) { handled = true; return new IntPtr(3); }
+        if (message == 0x0021 && !TaskbarPanelOpen) { handled = true; return new IntPtr(3); }
         if (message == 0x02E0) QueueMoveDpiRefresh();
         if (message is 0x02E0 or 0x007E or 0x0047) QueueDisplayRefresh();
         if (message is 0x007E or 0x031E) backdrop?.GraphicsChanged();
         if (message is 0x001A or 0x031A && appearance is SystemAppearanceSource source) source.Refresh();
         return IntPtr.Zero;
+    }
+    private void UpdateTaskbarActivation()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        const long noActivate = 0x08000000;
+        long style = GetWindowLongPtr(hwnd, -20).ToInt64();
+        long next = TaskbarPanelOpen ? style & ~noActivate : style | noActivate;
+        if (next != style) SetWindowLongPtr(hwnd, -20, new IntPtr(next));
     }
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);

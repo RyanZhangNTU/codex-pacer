@@ -82,7 +82,7 @@ public partial class IslandWindow
         Loaded += (_, _) => occlusion?.Request();
         IsVisibleChanged += (_, _) =>
         {
-            if (!applyingPolicyVisibility) { visibleRequested = IsVisible; ApplyFullscreenVisibility(); }
+            if (!applyingPolicyVisibility && !InTaskbarMode) { visibleRequested = IsVisible; ApplyFullscreenVisibility(); }
             occlusion?.Request();
         };
     }
@@ -93,15 +93,22 @@ public partial class IslandWindow
     {
         if (presentationStopped || applyingPolicyVisibility) return;
         bool present = FullscreenOnTarget;
-        bool visible = ShouldShowIsland(present);
+        if (InTaskbarMode && ShowingAlert && present && !compactPreferences.ShowInFullscreen)
+        {
+            DismissAlert();
+            return;
+        }
+        bool visible = InTaskbarMode ? TaskbarPanelOpen || ShowingAlert : ShouldShowIsland(present);
+        if (InTaskbarMode) UpdateTaskbarActivation();
         if (visible != IsVisible)
         {
             applyingPolicyVisibility = true;
             try { if (visible) Show(); else Hide(); }
             finally { applyingPolicyVisibility = false; }
         }
-        if (!visible || !present || !compactPreferences.ShowInFullscreen) ResetFullscreenRaises();
+        if (!visible || !present || !AllowsFullscreen) ResetFullscreenRaises();
     }
+    private bool AllowsFullscreen => TaskbarPanelOpen || compactPreferences.ShowInFullscreen;
     private void ResetFullscreenRaises()
     {
         fullscreenRaiseRetry.Stop();
@@ -115,8 +122,8 @@ public partial class IslandWindow
     private void CheckFullscreenOrder()
     {
         if (!fullscreen.AboveContent) FullscreenRaiseFailed = false;
-        if (!fullscreen.AboveContent || presentationStopped || !presence.Present || !visibleRequested || !IsVisible
-            || WindowState == WindowState.Minimized || !compactPreferences.ShowInFullscreen || !FullscreenOnTarget)
+        if (!fullscreen.AboveContent || presentationStopped || !presence.Present || !(InTaskbarMode || visibleRequested) || !IsVisible
+            || WindowState == WindowState.Minimized || !AllowsFullscreen || !FullscreenOnTarget)
         {
             fullscreenRaiseRetry.Stop();
             return;
@@ -156,7 +163,7 @@ public partial class IslandWindow
     {
         TopmostChecks++;
         if (presentationStopped || !presence.Present || !IsVisible
-            || WindowState == WindowState.Minimized || !ShouldShowIsland(FullscreenOnTarget)
+            || WindowState == WindowState.Minimized || (!InTaskbarMode && !ShouldShowIsland(FullscreenOnTarget))
             || NativeWindowBounds.IsTopmost(hwnd) != false || !NativeWindowBounds.IsShown(hwnd))
         {
             topmostRepairRetry.Stop();

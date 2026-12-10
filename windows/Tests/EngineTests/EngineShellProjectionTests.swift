@@ -43,6 +43,24 @@ final class EngineShellProjectionTests: XCTestCase {
         XCTAssertThrowsError(try command())
     }
 
+    func testTaskbarStartsFromTheMenuBarDefaultAndKeepsItsSavedLayout() throws {
+        func project(_ compact: [String: Any]) throws -> CompactBarConfiguration? {
+            let command = try decode(["protocolVersion": 1, "id": "taskbar", "method": "projectCompactBar",
+                                      "params": ["shell": ["compact": compact, "taskbar": true]]])
+            let data = try XCTUnwrap(EngineShellProjection.reply(command))
+            let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let value = try XCTUnwrap(reply["value"] as? [String: Any])
+            return (value["configurationJSON"] as? String).flatMap(CompactBarConfiguration.decode)
+        }
+        var compact: [String: Any] = ["language": "en", "providers": ["codex", "claude"], "attached": false, "strip": false, "useQuotaComponents": true]
+        XCTAssertEqual(try project(compact), .menuBarStandard(enabled: [.codex, .claude]))
+        compact["providers"] = [String]()
+        XCTAssertEqual(try project(compact)?.quotaItems.count, 0, "With no service on, the default has no quota component")
+        let saved = CompactBarConfiguration.standard(enabled: [.codex])
+        compact["configuration"] = saved.json
+        XCTAssertEqual(try project(compact), saved, "A saved taskbar layout is projected as it is")
+    }
+
     func testQuotaComponentEditsRoundTripThroughTheShellProtocol() throws {
         let seed = CompactBarConfiguration.standard(enabled: [.codex])
         let id = try XCTUnwrap(seed.quotaItems.first?.rawValue)

@@ -42,7 +42,7 @@ public partial class IslandWindow
         PreviewKeyDown += OnMoveKey;
     }
 
-    private bool CanMove => IsVisible && !presentationStopped && !updateInputSuspended &&
+    private bool CanMove => !InTaskbarMode && IsVisible && !presentationStopped && !updateInputSuspended &&
         displayedPlacement == null && SaveIslandPlacement != null;
 
     private static Point PointerPixels()

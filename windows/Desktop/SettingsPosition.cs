@@ -9,8 +9,10 @@ namespace CodexPacer.Windows;
 
 internal sealed partial class SettingsWindow
 {
-    private RadioButton? notchChoice, freeChoice;
-    private FrameworkElement? positionRow;
+    private RadioButton? notchChoice, freeChoice, taskbarChoice;
+    private FrameworkElement? positionRow, displayRow, perDisplayRow, taskbarLinkRow;
+    private TaskbarPromotionHint? taskbarHint;
+    private readonly ITrayIconPromotionSource? taskbarPromotionSource;
     private Button? positionReset;
     private ComboBox? displayChoice;
     private CheckBox? fullscreenChoice, perDisplayChoice;
@@ -21,7 +23,8 @@ internal sealed partial class SettingsWindow
 
     private void ClearPosition()
     {
-        notchChoice = freeChoice = null; positionReset = null; positionRow = null;
+        notchChoice = freeChoice = taskbarChoice = null; positionReset = null;
+        positionRow = displayRow = perDisplayRow = taskbarLinkRow = null; taskbarHint = null;
         displayChoice = null; fullscreenChoice = perDisplayChoice = null;
         positionDisplayName = displayStatus = null; displayItemsSource = null;
     }
@@ -33,12 +36,14 @@ internal sealed partial class SettingsWindow
         Identify(positionDisplayName, "settings.position.current", "");
         positionDisplayName.HorizontalAlignment = HorizontalAlignment.Right;
         form.Children.Add(positionDisplayName);
-        // Both positions are shown moving, with the welcome guide's scenes, as on the Mac.
+        // Reuse the welcome guide's scenes for the position choices.
         notchChoice = ArtChoice("settings.position.island", ui.Text("settings.notch"), "settings.position.modes", ModeScene(new WelcomeGestureScene()), artHeight: double.NaN);
         freeChoice = ArtChoice("settings.position.free", ui.Text("appearance.free_move"), "settings.position.modes", ModeScene(new WelcomeMoveScene(true)), artHeight: double.NaN);
-        notchChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "notch" }); };
-        freeChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "floating" }); };
-        editors.Add(notchChoice); editors.Add(freeChoice);
+        taskbarChoice = ArtChoice("settings.position.taskbar", ui.Text("windows.taskbar"), "settings.position.modes", ModeScene(GuideArt.TaskbarScene(tall: true)), artHeight: double.NaN);
+        notchChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "notch", TaskbarMode = false }); };
+        freeChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "floating", TaskbarMode = false }); };
+        taskbarChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { TaskbarMode = true }); };
+        editors.Add(notchChoice); editors.Add(freeChoice); editors.Add(taskbarChoice);
         var reset = positionReset = new Button { Content = ui.Text("appearance.position_reset"), VerticalAlignment = VerticalAlignment.Center };
         Identify(reset, "settings.position.reset", ui.Text("appearance.position_reset"));
         reset.Click += async (_, _) => await Change(p => p with { IslandPlacement = null, Position = "center", PositionChosen = false, DisplayMode = "floating" });
@@ -59,7 +64,15 @@ internal sealed partial class SettingsWindow
         // Each display can keep its own Island or Free Move place.
         var perDisplay = Toggle("appearance.position_per_display", "windows.appearance.position_per_display_info", "settings.position.memory", out var perDisplaySwitch);
         perDisplayChoice = perDisplaySwitch; BindToggle(perDisplaySwitch, (p, value) => p with { IslandPositionPerDisplay = value }); editors.Add(perDisplaySwitch);
-        var positionCard = Card(Pair(notchChoice, freeChoice), positionRow, Row(displayCaption, displayChoice), perDisplay, fullscreen);
+        string linkLabel = ui.Text("windows.taskbar_link");
+        var link = new Button { Style = (Style)FindResource("SettingsLink"), Content = "›", MinWidth = 32, VerticalAlignment = VerticalAlignment.Center };
+        Identify(link, "settings.position.taskbar_link", linkLabel); editors.Add(link);
+        link.Click += async (_, _) => await NavigateAsync("layout", "collapsedBar");
+        taskbarLinkRow = Row(Label(linkLabel), link);
+        taskbarHint = new(ui, "settings.position", taskbarPromotionSource);
+        displayRow = Row(displayCaption, displayChoice); perDisplayRow = perDisplay;
+        var positionCard = Card(ModeCards(10, new Thickness(14), notchChoice, freeChoice, taskbarChoice),
+            positionRow, displayRow, perDisplayRow, taskbarLinkRow, taskbarHint, fullscreen);
         form.Children.Add(positionCard);
     }
     private void RefreshPosition()
@@ -67,10 +80,13 @@ internal sealed partial class SettingsWindow
         RefreshDisplayChoices();
         if (fullscreenChoice != null) fullscreenChoice.IsChecked = session.Current.ShowInFullscreen;
         if (perDisplayChoice != null) perDisplayChoice.IsChecked = session.Current.IslandPositionPerDisplay;
-        if (notchChoice == null || freeChoice == null || positionRow == null) return;
-        bool attached = session.Current.DisplayMode == "notch";
-        notchChoice.IsChecked = attached; freeChoice.IsChecked = !attached;
-        positionRow.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
+        if (notchChoice == null || freeChoice == null || taskbarChoice == null || positionRow == null) return;
+        bool attached = session.Current.DisplayMode == "notch", taskbar = session.Current.TaskbarMode;
+        notchChoice.IsChecked = !taskbar && attached; freeChoice.IsChecked = !taskbar && !attached; taskbarChoice.IsChecked = taskbar;
+        positionRow.Visibility = attached || taskbar ? Visibility.Collapsed : Visibility.Visible;
+        displayRow!.Visibility = perDisplayRow!.Visibility = taskbar ? Visibility.Collapsed : Visibility.Visible;
+        taskbarLinkRow!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
+        taskbarHint!.Refresh(session.Current);
         // Nothing to return when the island already sits at the top center, as on the Mac.
         if (positionReset != null) positionReset.IsEnabled = !busy && (session.Current.IslandPlacement != null || session.Current.Position != "center");
     }
@@ -110,7 +126,7 @@ internal sealed partial class SettingsWindow
         if (positionDisplayName != null)
         {
             positionDisplayName.Text = session.Current.IslandPositionPerDisplay && topology.Count > 1 && resolved.Display is { } shown ? ui.Text("appearance.position_display").Replace("%@", shown.Name, StringComparison.Ordinal) : "";
-            positionDisplayName.Visibility = positionDisplayName.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            positionDisplayName.Visibility = session.Current.TaskbarMode || positionDisplayName.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
             System.Windows.Automation.AutomationProperties.SetName(positionDisplayName, positionDisplayName.Text);
         }
         if (displayStatus != null)
@@ -127,4 +143,14 @@ internal sealed partial class SettingsWindow
     }
     /// The welcome guide's scene, scaled to the tile up to 240 wide, as on the Mac.
     private static Viewbox ModeScene(FrameworkElement scene) => new() { Child = scene, Stretch = Stretch.Uniform, MaxWidth = 240, HorizontalAlignment = HorizontalAlignment.Center };
+    internal static Grid ModeCards(double gap, Thickness margin, params RadioButton[] cards)
+    {
+        var grid = new Grid { Margin = margin };
+        foreach (var card in cards)
+        {
+            if (grid.ColumnDefinitions.Count > 0) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(gap) });
+            Grid.SetColumn(card, grid.ColumnDefinitions.Count); grid.ColumnDefinitions.Add(new ColumnDefinition()); grid.Children.Add(card);
+        }
+        return grid;
+    }
 }
