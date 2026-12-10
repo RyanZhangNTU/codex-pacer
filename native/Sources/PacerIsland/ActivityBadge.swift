@@ -14,11 +14,11 @@ extension CompactBarPresentation.SingleTask {
 
 extension HeaderActivity.Ending {
     var symbol: String { StatusSymbols.symbol(kind) }
-    var tint: Color {
+    func tint(in palette: PacerPalette) -> Color {
         switch self {
-        case .completed(let provider): provider.tint
-        case .interrupted: PacerPalette.paused
-        case .failed: PacerPalette.danger
+        case .completed(let provider): provider.shade(light: palette.isLight)
+        case .interrupted: palette.paused
+        case .failed: palette.danger
         }
     }
 }
@@ -37,6 +37,7 @@ struct ActivityBadge: View {
     var options = ActivityBadgeOptions()
     /// The badge's side; its drawing keeps the 20-point geometry and scales.
     var size: CGFloat = 20
+    var task: ActivityTaskRowPresentation?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pacerPreviewPalette) private var previewPalette
     private var palette: PacerPalette { previewPalette ?? .current }
@@ -73,6 +74,10 @@ struct ActivityBadge: View {
         return nil
     }
     private var solid: Bool { activity.attention != nil || activity.endingIsCore }
+    private var contextTask: ActivityTaskRowPresentation? {
+        guard let task, task.contextLevel != nil || task.isCompacting else { return nil }
+        return task
+    }
 
     var body: some View {
         let core: CGFloat = solid ? 17 : 15, k = k
@@ -109,8 +114,8 @@ struct ActivityBadge: View {
             }
             .overlay(alignment: .topTrailing) {
                 if options.endMark, activity.showsEndingMark, let ending = activity.ending {
-                    Circle().fill(ending.tint).frame(width: 6 * k, height: 6 * k)
-                        .overlay(Circle().stroke(Color.black.opacity(0.85), lineWidth: 1.5 * k))
+                    Circle().fill(ending.tint(in: palette)).frame(width: 6 * k, height: 6 * k)
+                        .overlay(Circle().stroke((palette.isLight ? Color.white : .black).opacity(0.85), lineWidth: 1.5 * k))
                         .offset(x: k, y: -k)
                         .transition(.scale.combined(with: .opacity))
                 }
@@ -155,6 +160,23 @@ struct ActivityBadge: View {
         return palette.primary
     }
     @ViewBuilder private var coreView: some View {
+        if let task = contextTask {
+            let textCore = !task.isCompacting && showsText
+            let diameter = TaskStatusIconNSView.diameter
+            let side = (solid ? 17 : 15) * k
+            TaskStatusIconView(id: "menu-bar:" + task.activity.id, ring: nil,
+                face: task.isCompacting ? .compacting : TaskRowView.face(task), contextFraction: task.contextLevel?.fraction,
+                compactingSince: task.compactingSince, color: TaskRowView.color(task, palette: palette),
+                animates: !reduceMotion && !layoutProbe, showsGlyph: !textCore)
+                .frame(width: diameter, height: diameter)
+                .scaleEffect(side / diameter)
+                .frame(width: side, height: side)
+                .overlay { if textCore { ordinaryCore } }
+        } else {
+            ordinaryCore
+        }
+    }
+    @ViewBuilder private var ordinaryCore: some View {
         if let percent {
             Text(percent).font(.system(size: 8 * k, weight: .bold, design: .rounded)).monospacedDigit().foregroundStyle(ink)
                 .contentTransition(.numericText())
@@ -174,9 +196,10 @@ struct ActivityBadge: View {
     @ViewBuilder private var fill: some View {
         if activity.attention != nil {
             Capsule().fill(palette.attention)
-        } else if activity.endingIsCore, let ending = activity.ending {
+        } else if activity.endingIsCore, let ending = activity.ending, contextTask == nil {
             // Everything ended: a solid disc in the ending's colour, lit from the top like a row's.
-            Capsule().fill(LinearGradient(colors: [Color(nsColor: NSColor(ending.tint).blended(withFraction: 0.28, of: .white) ?? NSColor(ending.tint)), ending.tint], startPoint: .top, endPoint: .bottom))
+            let tint = ending.tint(in: palette)
+            Capsule().fill(LinearGradient(colors: [Color(nsColor: NSColor(tint).blended(withFraction: 0.28, of: .white) ?? NSColor(tint)), tint], startPoint: .top, endPoint: .bottom))
                 .overlay(Capsule().fill(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0)], startPoint: .top, endPoint: .center)))
         } else if several, showsText {
             // Several tasks: the count sits on a faint disc so it reads steadily over the ring.
@@ -220,10 +243,12 @@ struct TaskSegmentsRing: View {
     let tasks: [HeaderActivity.TaskShare]
     var scale: CGFloat = 1
     let animates: Bool
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     var body: some View {
         TaskSegmentsLayer(segments: tasks.map {
-            TaskSegmentsView.Segment(color: NSColor($0.provider.tint), fraction: $0.fraction, stale: $0.stale, helpers: $0.helpers)
+            TaskSegmentsView.Segment(color: NSColor($0.provider.shade(light: (previewPalette ?? .current).isLight)),
+                                     fraction: $0.fraction, stale: $0.stale, helpers: $0.helpers)
         },
             scale: scale, animates: animates)
             .frame(width: 20 * scale, height: 20 * scale)

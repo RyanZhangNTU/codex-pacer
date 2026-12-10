@@ -25,8 +25,12 @@ struct CompactBarSnapshot {
     let clock: PriceClock?
     let stripWidth: CGFloat
     let choices: CompactComponentOptions
+    var menuBar = false
+    var badgeTask: ActivityTaskRowPresentation?
 
-    var metrics: CompactBarMetrics { output.metrics ?? .standard }
+    var metrics: CompactBarMetrics {
+        menuBar ? CompactBarMetrics(scale: 0.8) : output.metrics ?? .standard
+    }
 }
 
 extension IslandModel {
@@ -36,19 +40,20 @@ extension IslandModel {
     }
     var compactWarningItems: [CompactWarningPresentation.Item] { warningItems() }
     func warningItems(warnings supplied: Set<CompactIslandLayout.Warning>? = nil) -> [CompactWarningPresentation.Item] {
-        warningItems(warnings: supplied ?? compactLayout.warnings, wallet: compactWallet)
+        warningItems(warnings: supplied ?? activeCompactLayout.warnings, layout: activeCompactLayout, wallet: compactWallet)
     }
 
     private var compactWallet: DeepSeekWallet? { enabledProviders.contains(.deepseek) ? deepseekWallet : nil }
 
-    private func warningItems(warnings: Set<CompactIslandLayout.Warning>, wallet: DeepSeekWallet?) -> [CompactWarningPresentation.Item] {
+    private func warningItems(warnings: Set<CompactIslandLayout.Warning>, layout: CompactBarConfiguration,
+                              wallet: DeepSeekWallet?) -> [CompactWarningPresentation.Item] {
         let enabled = Set(enabledProviders)
         let snapshots = Dictionary(uniqueKeysWithValues: enabledProviders.compactMap { provider in
             fullQuota(provider).map { (provider, $0) }
         })
         let failed = Set(enabledProviders.filter { providerQuotaError($0) != nil })
         let windows = Set(HarnessRegistry.ids(where: \.hasQuotaWindows))
-        let services = compactLayout.quotaItems.compactMap(compactLayout.quota).flatMap(\.services)
+        let services = layout.quotaItems.compactMap(layout.quota).flatMap(\.services)
         let selections = Dictionary(uniqueKeysWithValues: enabledProviders.filter(windows.contains).map { provider in
             let period = services.first { $0.provider == provider }?.period
             return (provider, period == .fiveHour ? QuotaWindowSelection.fiveHour : .weekly)
@@ -79,7 +84,7 @@ extension IslandModel {
                       selectedBucketID: provider.quotaGroups.map { selectedGroup(provider, $0) })
             }, wallet: wallet.map { .init($0, preferred: deepseekRingPeriod, failed: deepseekBalanceError != nil) },
             credits: compactCredits,
-            firstOutput: latestFirstOutputLatency, warnings: warningItems(warnings: layout.warnings, wallet: wallet),
+            firstOutput: latestFirstOutputLatency, warnings: warningItems(warnings: layout.warnings, layout: layout, wallet: wallet),
             groups: tasks.groups, overview: tasks.overview, firstOutputs: activityState.firstOutputHistory.values, now: now)
         return (context, tasks, wallet)
     }
@@ -92,14 +97,19 @@ extension IslandModel {
     var barMetrics: CompactBarMetrics { compactBarSize.metrics }
 
     /// The visible bar and its ideal-size copy draw from the same inputs.
-    func compactBarSnapshot(showsStatus: Bool = true, preview: CompactBarConfiguration? = nil) -> CompactBarSnapshot {
-        let layout = preview ?? compactLayout
+    func compactBarSnapshot(showsStatus: Bool = true, preview: CompactBarConfiguration? = nil, menuBar: Bool = false) -> CompactBarSnapshot {
+        let layout = preview ?? (menuBar ? menuBarLayout : compactLayout)
         let (context, tasks, wallet) = compactInputs(layout: layout)
-        let output = compactPresentation(showsStatus: showsStatus, context: context, configuration: layout, strip: preview == nil && sideDock != nil)
+        let output = compactPresentation(showsStatus: showsStatus, context: context, configuration: layout,
+            strip: !menuBar && preview == nil && sideDock != nil, menuBar: menuBar)
+        let activity = tasks.header(singleTask: layout.singleTask, symbol: StatusSymbols.symbol)
+        let badgeID = activity.endingIsCore ? tasks.pendingCompletions.first?.id
+            : activity.activeCount == 1 && activity.attention == nil ? tasks.overview.running.first?.id : nil
         return CompactBarSnapshot(output: output, context: context,
-            activity: tasks.header(singleTask: layout.singleTask, symbol: StatusSymbols.symbol),
+            activity: activity,
             hasPendingAttention: !pendingInputRequests.isEmpty || !tasks.pendingCompletions.isEmpty,
-            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth, choices: layout.options)
+            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth, choices: layout.options, menuBar: menuBar,
+            badgeTask: menuBar ? tasks.rows.first { $0.activity.id == badgeID } : nil)
     }
 
     func compactPresentation(showsStatus: Bool = true) -> CompactBarPresentation.Output {
@@ -108,11 +118,12 @@ extension IslandModel {
     }
 
     private func compactPresentation(showsStatus: Bool, context: CompactBarContext,
-                                     configuration: CompactBarConfiguration, strip: Bool) -> CompactBarPresentation.Output {
+                                     configuration: CompactBarConfiguration, strip: Bool, menuBar: Bool = false) -> CompactBarPresentation.Output {
         var layout = configuration
         if !showsStatus { layout.hide(.status) }
         let request = CompactBarPresentation.Request(providers: enabledProviders,
-            context: context, attached: isAttached, strip: strip, size: compactBarSize.rawValue)
+            context: context, attached: !menuBar && isAttached, strip: strip,
+            size: menuBar ? CompactBarSize.standard.rawValue : compactBarSize.rawValue)
         if let cached = compactPresentationCache[showsStatus], cached.layout == layout, cached.request == request { return cached.output }
         guard let output = CompactBarPresentation.project(request, configuration: layout) else { return .empty }
         compactPresentationCache[showsStatus] = (layout, request, output)
@@ -150,7 +161,7 @@ extension IslandModel {
             result = .migrate(layout: .load(from: defaults), options: options, choices: .load(from: defaults),
                 enabled: enabled, context: compactInputs(layout: fallback).context)
         } else { result = fallback }
-        saveCompactConfiguration(result)
+        if !isMenuBar { saveCompactConfiguration(result) }
         return result
     }
 

@@ -23,6 +23,23 @@ final class CompactBarConfigurationTests: XCTestCase {
         XCTAssertTrue(Configuration.standard(enabled: []).quotaItems.isEmpty)
     }
 
+    func testMenuBarDefaultUsesTheFirstStandardQuotaBetweenActivityAndWarnings() {
+        let providerSets: [Set<AgentProvider>] = [[], [.codex], [.claude], [.codex, .claude], [.deepseek]]
+        for providers in providerSets {
+            let standard = Configuration.standard(enabled: providers)
+            let menuBar = Configuration.menuBarStandard(enabled: providers)
+            let firstQuota = Array(standard.quotaItems.prefix(1))
+            let providerNames = providers.map(\.rawValue).sorted().joined(separator: ", ")
+            XCTAssertEqual(menuBar.leading, [.activity], providerNames)
+            XCTAssertEqual(menuBar.trailing, firstQuota + [.warnings], providerNames)
+            XCTAssertEqual(menuBar.quotaItems.count, providers.isEmpty ? 0 : 1, providerNames)
+            XCTAssertEqual(menuBar.quotas.count, firstQuota.count, providerNames)
+            for item in firstQuota {
+                XCTAssertEqual(menuBar.quota(item), standard.quota(item), providerNames)
+            }
+        }
+    }
+
     func testDeepSeekOnlyStandardProjectsThePriceClockBeforeTheWalletNumber() throws {
         let balance = DeepSeekBalance(total: 86, capturedAt: now, source: .apiKey)
         let wallet = DeepSeekWallet(balance: balance, connected: true, ledger: .init(), now: now, budgets: .init(weekly: 40))

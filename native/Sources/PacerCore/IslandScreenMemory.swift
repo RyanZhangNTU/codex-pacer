@@ -81,6 +81,7 @@ public struct IslandScreenMemory: Equatable, Sendable {
     public static func rememberCurrent(for display: String, name: String, defaults: UserDefaults, now: Date = Date()) {
         var memory = load(from: defaults)
         let current = Place.current(in: defaults)
+        guard current.mode != .menuBar else { return }
         guard memory.place(for: display) != current else { return }
         memory.remember(current, for: display, name: name, at: now)
         memory.save(to: defaults)

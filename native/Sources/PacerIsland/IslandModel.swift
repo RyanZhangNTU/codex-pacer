@@ -1447,6 +1447,7 @@ final class IslandModel: ObservableObject {
     var alertHandoff = false
     /// Whether the pointer is where the last alert was; the window controller knows.
     var pointerInAlertArea: () -> Bool = { false }
+    var permitsMenuBarAlert: () -> Bool = { true }
     var onAlertAnnouncement: ((String) -> Void)?
     var holdsDemoAlert: Bool { demo && DemoAlert(arguments: demoArguments) != nil && demoArguments?.contains("--demo-alert-hold") == true }
     private var hidesWhenAttached = false
@@ -1482,8 +1483,10 @@ final class IslandModel: ObservableObject {
     }
     /// Menu bar mode shows an icon in the system menu bar and a dropdown panel on click.
     @Published var isMenuBar = false {
-        didSet { if isMenuBar && !expanded { cancelHover() } }
+        didSet { if isMenuBar { cancelHover() } }
     }
+    @Published var menuBarItemVisible: Bool?
+    @Published var menuBarLight: Bool?
     /// Attached to a real hardware notch, where the collapsed bar is pure black.
     @Published var atHardwareNotch = false
     /// The island's tone: light under Light Liquid Glass, except while the
@@ -1734,8 +1737,22 @@ final class IslandModel: ObservableObject {
         onLayoutChange?()
     }
     @Published private(set) var compactLayout = CompactBarConfiguration()
+    @Published private(set) var menuBarLayout = CompactBarConfiguration()
+    var activeCompactLayout: CompactBarConfiguration { isMenuBar ? menuBarLayout : compactLayout }
+
+    func saveMenuBarLayout(_ layout: CompactBarConfiguration) {
+        guard layout != menuBarLayout else { return }
+        MenuBarLayout.save(layout, to: defaults)
+        menuBarLayout = layout
+    }
+
+    func restoreMenuBarLayout(enabled: Set<AgentProvider>) {
+        defaults.removeObject(forKey: MenuBarLayout.defaultsKey)
+        menuBarLayout = MenuBarLayout.standard(enabled: enabled)
+    }
+
     private func resolveCompactPeriod(_ provider: AgentProvider, snapshot: QuotaSnapshot?) {
-        guard let snapshot else { return }
+        guard !isMenuBar, let snapshot else { return }
         var updated = compactLayout
         updated.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
         guard updated != compactLayout else { return }
@@ -2315,10 +2332,11 @@ final class IslandModel: ObservableObject {
         bindCompletionSources(.claude)
         bindCompletionSources(.deepseek)
         // Demo opens pinned so its content is visible; --demo-collapsed keeps the bar.
-        expanded = (demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded
+        expanded = !isMenuBar && ((demo && demoArguments?.contains("--demo-collapsed") != true && DemoAlert(arguments: demoArguments) == nil) || initiallyExpanded)
         pinned = expanded
         if demo { makeDemo() }
         compactLayout = loadCompactConfiguration()
+        menuBarLayout = MenuBarLayout.load(from: defaults, enabled: Set(enabledProviders))
         updateCollapsedVisibility()
     }
 
@@ -2506,6 +2524,7 @@ final class IslandModel: ObservableObject {
               let operation = navigation.begin(activity: activity, target: target, version: UInt64(sourceGeneration(for: activity.provider)),
                 activities: activities, inbox: completionInbox, active: acceptsNavigation(activity), scope: navigationScope(for: activity), requests: pendingInputRequests) else { return }
         clearNavigationError()
+        if isMenuBar { close() }
         launchOwnedWork(.init(.navigation, provider: activity.provider, identifier: operation.id.uuidString)) { [weak self] _ in
             guard let self else { return }
             defer { self.navigation.abandon(operation) }
@@ -2534,7 +2553,8 @@ final class IslandModel: ObservableObject {
     }
     private func publishNavigationFailure() {
         guard let failure = navigation.failure else { return }
-        navigationError = failure.message; setExpanded(true)
+        navigationError = failure.message
+        if !isMenuBar { setExpanded(true) }
         let delay = max(0.001, failure.deadline - navigationClock() + 0.001)
         launchOwnedWork(.init(.navigationError)) { [weak self] _ in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
@@ -2732,7 +2752,7 @@ final class IslandModel: ObservableObject {
     /// One notification when banked resets enter the lead time, only while the
     /// bar's warning is chosen, like the other reminders that follow it.
     private func remindResetExpiry() {
-        guard !demo, !sleeping, !stopped, isModuleEnabled(.codex), compactLayout.shownWarnings.contains(.resetExpiry) else { return }
+        guard !demo, !sleeping, !stopped, isModuleEnabled(.codex), activeCompactLayout.shownWarnings.contains(.resetExpiry) else { return }
         present(resetExpiryAttention.notices(codexQuota, leadDays: resetExpiryLeadDays, now: Date()))
     }
     @discardableResult private func detachCodexQuota(preservingCadence: Bool = true) -> CodexQuotaCoordinator? {
@@ -3266,7 +3286,7 @@ final class IslandModel: ObservableObject {
         objectWillChange.send()
         if !demo, !sleeping, !stopped {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
-                                                    low: compactLayout.shownWarnings.contains(.lowCredits), now: Date()))
+                                                    low: activeCompactLayout.shownWarnings.contains(.lowCredits), now: Date()))
         }
         onLayoutChange?()
     }
@@ -3331,7 +3351,11 @@ final class IslandModel: ObservableObject {
             ? Self.demoInstallation(demoArguments)
             : .detect(harnessHomes: defaults.dictionary(forKey: Self.harnessHomesKey) as? [String: String] ?? [:]))
         modules = .load(from: defaults)
-        isMenuBar = displayMode.isMenuBar && !(demo && demoArguments?.contains("--demo-notch") == true)
+        let usesMenuBar = displayMode.isMenuBar && !(demo && demoArguments?.contains("--demo-notch") == true)
+        if isMenuBar != usesMenuBar {
+            isMenuBar = usesMenuBar
+            close()
+        }
         creditSettings = Self.loadCreditSettings(defaults)
         PacerAccent.current = PacerAccent(defaults: defaults)
         // Light Liquid Glass turns the whole island light before it redraws.
@@ -3345,6 +3369,7 @@ final class IslandModel: ObservableObject {
         // The header reports its width only when it changes, so the last measurement
         // stays: clearing it would leave the bar at the wider estimate after any setting.
         compactLayout = loadCompactConfiguration(); settingsRevision += 1
+        menuBarLayout = MenuBarLayout.load(from: defaults, enabled: Set(enabledProviders))
         savedPanelLayout = .load(from: defaults); panelOptions = .load(from: defaults)
         // Hide Project Names takes down an alert that names a project, as on Windows.
         if hideProjects, let item = alert?.latest,
@@ -3529,7 +3554,7 @@ final class IslandModel: ObservableObject {
         refreshAntigravityBackgroundGuide()
         if !harnessCredits.isEmpty {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
-                                                    low: compactLayout.shownWarnings.contains(.lowCredits), now: Date()))
+                                                    low: activeCompactLayout.shownWarnings.contains(.lowCredits), now: Date()))
         }
         // Reset deadlines also follow the calendar between quota readings.
         remindResetExpiry()

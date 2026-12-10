@@ -30,6 +30,7 @@ public enum IslandDisplayMode: String, CaseIterable, Sendable {
 
     public func save(to defaults: UserDefaults = .standard) {
         defaults.set(rawValue, forKey: "islandDisplayMode")
+        // Older versions fall back to their default placement for an unknown mode.
         defaults.set(self == .floating, forKey: "floatingIsland")
     }
 

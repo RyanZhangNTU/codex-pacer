@@ -249,6 +249,12 @@ public enum IslandAlertPlacement {
         }
     }
 
+    public static func menuBar(anchor: CGRect?, size: CGSize, visible: CGRect, fullScreen: Bool, showsInFullscreen: Bool) -> Result? {
+        guard !fullScreen || showsInFullscreen else { return nil }
+        let frame = IslandGeometry.menuBarDropdownFrame(anchor: anchor, visible: visible, width: size.width, contentHeight: size.height)
+        return Result(frame: frame, anchor: .topCenter, flat: [], atNotch: false)
+    }
+
     public static func place(_ origin: Origin, size: CGSize, screen: CGRect, visible: CGRect) -> Result {
         switch origin {
         case .topCenter(let notch):

@@ -373,7 +373,7 @@ struct IslandPanelControls: View {
                 IslandIconButton(symbol: "checkmark.rectangle.stack", title: L10n.text("activity.mark_all_read", language: language)) { model.markAllRead() }
                     .disabled(!model.canMarkAllRead)
             }
-            if actions.contains(.pin), !model.isMenuBar {
+            if actions.contains(.pin) {
                 IslandIconButton(symbol: model.pinned ? "pin.fill" : "pin", title: pinTitle, active: model.pinned) { model.togglePin() }
             }
             // A Free Move shortcut: the notch island has no place to return from.
@@ -417,7 +417,7 @@ struct IslandPanelControls: View {
         if !actions.contains(.markRead) {
             Button(L10n.text("activity.mark_all_read", language: language)) { model.markAllRead() }.disabled(!model.canMarkAllRead)
         }
-        if !actions.contains(.pin), !model.isMenuBar { Button(pinTitle) { model.togglePin() } }
+        if !actions.contains(.pin) { Button(pinTitle) { model.togglePin() } }
         if !actions.contains(.settings) { Button(L10n.text("common.settings", language: language)) { model.onSettings?(nil) } }
         if !apps.isEmpty || !model.panelOptions.menuActions.isEmpty { Divider() }
         Button(L10n.text("common.refresh", language: language)) { model.refreshQuota(); model.refreshTaskSources() }

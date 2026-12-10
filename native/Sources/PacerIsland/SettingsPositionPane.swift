@@ -7,7 +7,16 @@ enum PositionRow: String, CaseIterable {
     case reset = "appearance.position_reset"
     case display = "settings.display_picker"
     case memory = "appearance.position_per_display"
+    case menuBarLayout = "menu_bar.layout_link"
     case fullscreen = "settings.fullscreen"
+    case menuBarWarning = "menu_bar.hidden"
+
+    static func shown(menuBar: Bool, attached: Bool, iconVisible: Bool?) -> [Self] {
+        if menuBar {
+            return [.position, .menuBarLayout, .fullscreen] + (iconVisible == false ? [.menuBarWarning] : [])
+        }
+        return allCases.filter { $0 != .menuBarLayout && $0 != .menuBarWarning && ($0 != .reset || !attached) }
+    }
 }
 
 extension IslandDisplayMode {
@@ -23,6 +32,7 @@ struct SettingsPositionPane: View {
     @Binding var displayID: Int
     @Binding var fullscreen: Bool
     @Binding var positionPerDisplay: Bool
+    let openLayout: () -> Void
 
     private var isMenuBar: Bool { displayMode == .menuBar }
     private var attachesHere: Bool {
@@ -40,7 +50,7 @@ struct SettingsPositionPane: View {
 
     var body: some View {
         MainCard(titleTrailing: currentDisplay) {
-            ForEach(PositionRow.allCases.filter { $0 != .reset || (!attachesHere && !isMenuBar) }, id: \.self) { row in
+            ForEach(PositionRow.shown(menuBar: isMenuBar, attached: attachesHere, iconVisible: model.menuBarItemVisible), id: \.self) { row in
                 control(row)
             }
         }
@@ -62,7 +72,7 @@ struct SettingsPositionPane: View {
                 SettingsPictureChoice(title: L10n.text("appearance.menu_bar"), selected: isMenuBar, artHeight: nil) {
                     displayMode = .menuBar
                 } art: {
-                    ModeScene { WelcomeMenuBarScene(width: $0) }
+                    ModeScene { WelcomeMenuBarScene(model: model, width: $0) }
                 }
             }
             .padding(.vertical, 6)
@@ -76,22 +86,33 @@ struct SettingsPositionPane: View {
                        options: [(0, L10n.text("settings.main_display"))] + NSScreen.screens.map { screen in
                            ((screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue ?? 0, screen.localizedName)
                        })
-                .disabled(isMenuBar)
         case .memory:
             CardToggle(title: title, info: L10n.text("appearance.position_per_display_info"),
                        isOn: $positionPerDisplay)
-                .disabled(isMenuBar)
+        case .menuBarLayout:
+            CardRow(title: title) {
+                Button(L10n.text("menu_bar.open_layout"), action: openLayout).buttonStyle(.link)
+            }
         case .fullscreen:
-            CardToggle(title: title, isOn: $fullscreen)
+            CardToggle(title: title, detail: isMenuBar ? L10n.text("menu_bar.fullscreen_detail") : nil, isOn: $fullscreen)
+        case .menuBarWarning:
+            MenuBarVisibilityWarning()
         }
     }
 
     /// While each display keeps its own place, the card names the display
     /// whose place it shows.
     private var currentDisplay: AnyView? {
-        guard positionPerDisplay, NSScreen.screens.count > 1, let name = model.currentDisplayName else { return nil }
+        guard !isMenuBar, positionPerDisplay, NSScreen.screens.count > 1, let name = model.currentDisplayName else { return nil }
         return AnyView(Text(L10n.text("appearance.position_display", name)).font(.system(size: 11.5)).foregroundStyle(.secondary)
             .lineLimit(1).truncationMode(.middle))
+    }
+}
+
+struct MenuBarVisibilityWarning: View {
+    var body: some View {
+        Label(L10n.text("menu_bar.hidden"), systemImage: "exclamationmark.triangle")
+            .font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
     }
 }
 

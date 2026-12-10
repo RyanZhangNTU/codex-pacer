@@ -84,14 +84,19 @@ struct SettingsView: View {
     private static let gaugeAnchor = SettingsCollapsedBarPane.inspectorAnchor
     /// The component whose settings the Collapsed Bar editor shows.
     @State private var collapsedSelection: CompactBarConfiguration.Item?
+    @State private var menuBarSelection: CompactBarConfiguration.Item?
     /// The Expanded Panel editor saves each change at once, outside the
     /// debounced settings: a saved layout exists only after an edit.
     @State private var panelLayout = ExpandedPanelLayout.load()
     @State private var panelOptions = ExpandedPanelOptions.load()
     @State private var panelSelection: ExpandedPanelSelection?
+    private var activeBarLayout: Binding<CompactBarConfiguration> {
+        displayMode.isMenuBar ? Binding(get: { model.menuBarLayout }, set: { model.saveMenuBarLayout($0) }) : $compactLayout
+    }
     private var deepseekQuotaItem: CompactBarConfiguration.Item? {
-        compactLayout.quotaItems.first { item in
-            guard let quota = compactLayout.quota(item), quota.show != .numberOnly else { return false }
+        let layout = activeBarLayout.wrappedValue
+        return layout.quotaItems.first { item in
+            guard let quota = layout.quota(item), quota.show != .numberOnly else { return false }
             return quota.services.contains { $0.provider == .deepseek }
         }
     }
@@ -205,14 +210,15 @@ struct SettingsView: View {
         } else {
             switch pane {
             case .position: PageHeader(title: pane.title, subtitle: L10n.text("position.subtitle"))
-            case .collapseExpand: PageHeader(title: pane.title, subtitle: L10n.text("collapse_expand.subtitle"))
+            case .collapseExpand: PageHeader(title: pane.title,
+                subtitle: L10n.text(displayMode.isMenuBar ? "menu_bar.collapse_subtitle" : "collapse_expand.subtitle"))
             case .remote: PageHeader(title: pane.title, subtitle: SettingsConnectionsPane.summaryText(model))
             case .notifications: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.notifications"))
             case .collaboration: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.collaboration"))
             case .layout:
                 VStack(alignment: .leading, spacing: 18) {
-                    PageHeader(title: pane.title, subtitle: L10n.text("layout.subtitle"))
-                    MainTabBar(options: SettingsLayoutTab.allCases.map { ($0, $0.title, $0.symbol) },
+                    PageHeader(title: pane.title, subtitle: L10n.text(displayMode.isMenuBar ? "menu_bar.layout_subtitle" : "layout.subtitle"))
+                    MainTabBar(options: SettingsLayoutTab.allCases.map { ($0, $0.title(menuBar: displayMode.isMenuBar), $0.symbol) },
                                selection: $navigation.layoutTab, label: pane.title)
                 }
             default: PageHeader(title: pane.title)
@@ -340,11 +346,14 @@ struct SettingsView: View {
         case .appearance:
             SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: displayMode)
         case .position:
-            SettingsPositionPane(model: model, displayMode: $displayMode, position: $position,
-                displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay)
+            SettingsPositionPane(model: model, displayMode: Binding(get: { displayMode }, set: { mode in
+                if mode.isMenuBar && !displayMode.isMenuBar && applyTask != nil { applyNow() }
+                displayMode = mode
+            }), position: $position, displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay,
+                openLayout: { navigation.open(.editor(.collapsedBar)) })
         case .collapseExpand:
             SettingsCollapseExpandPane(model: model, attachesHere: displayMode.attaches(at: model.screenNotchSize),
-                                       retention: $completedRetention)
+                                       menuBar: displayMode.isMenuBar, retention: $completedRetention)
         case .layout:
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -352,7 +361,11 @@ struct SettingsView: View {
                     Spacer(minLength: 8)
                     switch navigation.layoutTab {
                     case .collapsedBar:
-                        Button(L10n.text("common.restore_defaults")) { compactLayout = .standard(enabled: Set(AgentProvider.allCases.filter { moduleEnabled($0) })) }.buttonStyle(.main)
+                        Button(L10n.text("common.restore_defaults")) {
+                            let enabled = Set(AgentProvider.allCases.filter { moduleEnabled($0) })
+                            if displayMode.isMenuBar { model.restoreMenuBarLayout(enabled: enabled) }
+                            else { compactLayout = .standard(enabled: enabled) }
+                        }.buttonStyle(.main)
                     case .expandedPanel:
                         if panelLayout != nil { Button(L10n.text("main.panel.restore")) { panelLayout = nil }.buttonStyle(.main) }
                     }
@@ -361,7 +374,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 22) { layoutEditor }
             }
         case .notifications:
-            SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: $compactLayout,
+            SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: activeBarLayout,
                 lowBalance: $deepseekLowBalance, spikeLimit: $deepseekSpikeLimit,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openDeepSeek: { pane = .deepseek },
                 credits: creditBinding, openCollapseExpand: { pane = .collapseExpand })
@@ -392,8 +405,10 @@ struct SettingsView: View {
     @ViewBuilder private var layoutEditor: some View {
         switch navigation.layoutTab {
         case .collapsedBar:
-            SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection,
-                providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
+            SettingsCollapsedBarPane(model: model, layout: activeBarLayout,
+                selection: displayMode.isMenuBar ? $menuBarSelection : $collapsedSelection,
+                providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications },
+                menuBar: displayMode.isMenuBar)
         case .expandedPanel:
             SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
                 quotaStyle: $quotaStyle, showsAppButtons: $showsAppButtons,
@@ -431,7 +446,8 @@ struct SettingsView: View {
                 speedSource: $deepseekSpeedSource,
                 hasQuotaRing: deepseekQuotaItem != nil,
                 openCollapsedBar: {
-                    collapsedSelection = deepseekQuotaItem
+                    if displayMode.isMenuBar { menuBarSelection = deepseekQuotaItem }
+                    else { collapsedSelection = deepseekQuotaItem }
                     scrollTarget = Self.gaugeAnchor
                     navigation.open(.editor(.collapsedBar))
                 }, openHistory: { pane = .history }, home: $deepseekHome, homeIssue: textIssues[.deepseekHome],
@@ -639,7 +655,7 @@ struct SettingsView: View {
     /// Every non-text setting; any change is written and applied shortly
     /// after, so a slider drag or quick toggling restarts sources at most once.
     private var liveSettings: LiveSettings {
-        LiveSettings(modules: modules, displayMode: displayMode, position: position, layout: compactLayout,
+        LiveSettings(modules: modules, displayMode: displayMode, position: position, layout: activeBarLayout.wrappedValue,
             barSize: barSize, appearance: appearance, theme: theme, accent: accent,
             quotaStyle: quotaStyle, fullscreen: fullscreen, displayID: displayID, positionPerDisplay: positionPerDisplay,
             retention: completedRetention, hideProjects: hideProjects, showsAppButtons: showsAppButtons,
@@ -665,8 +681,12 @@ struct SettingsView: View {
         defaults.set(monitorDurable, forKey: IslandModel.monitorsDurableKey)
         modules.save(to: defaults)
         displayMode.save(to: defaults)
-        position?.save(to: defaults)
-        model.saveCompactConfiguration(compactLayout)
+        if !displayMode.isMenuBar {
+            position?.save(to: defaults)
+            if compactLayout != model.compactLayout { model.saveCompactConfiguration(compactLayout) }
+            DisplayIdentity.choose(displayID, in: defaults)
+            defaults.set(positionPerDisplay, forKey: IslandScreenMemory.enabledKey)
+        }
         barSize.save(to: defaults)
         // Retired preferences.
         for key in ["performanceRefreshMode", "quotaDashboardPeriod", "showInMenuBar",
@@ -680,8 +700,6 @@ struct SettingsView: View {
         defaults.set(accent.rawValue, forKey: PacerAccent.defaultsKey)
         quotaStyle.save(to: defaults)
         defaults.set(fullscreen, forKey: "showInFullscreen")
-        DisplayIdentity.choose(displayID, in: defaults)
-        defaults.set(positionPerDisplay, forKey: IslandScreenMemory.enabledKey)
         defaults.set(completedRetention, forKey: "completedRetentionMinutes")
         defaults.set(hideProjects, forKey: "hideProjects")
         defaults.set(deepseekSource.rawValue, forKey: DeepSeekBalanceSource.defaultsKey)

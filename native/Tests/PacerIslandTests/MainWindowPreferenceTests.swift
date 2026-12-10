@@ -103,6 +103,9 @@ final class MainWindowPreferenceTests: XCTestCase {
                 XCTAssertEqual(SettingsDestination.matches(L10n.text(key), services: []).first, destination, key)
             }
         }
+        let menuBar = SettingsDestination.matches(L10n.text("appearance.menu_bar"), services: [])
+        XCTAssertTrue(menuBar.contains(.page(.position)))
+        XCTAssertTrue(menuBar.contains(.page(.layout)))
     }
 
     func testAboutKeepsTheHelpTabForAnOldHelpPage() {

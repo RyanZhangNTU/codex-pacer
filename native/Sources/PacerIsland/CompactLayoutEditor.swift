@@ -16,17 +16,27 @@ struct CompactLayoutEditor: View {
     @State private var dragLocation = CGPoint.zero
     @State private var dropRegions: [CompactEditorDropRegion] = []
     @State private var hovered: CompactBarConfiguration.Item?
+    @State private var statusWidth: CGFloat = 0
     @FocusState private var focusedComponent: CompactBarConfiguration.Item?
     @Environment(\.pacerAccent) private var accent
+    @Environment(\.colorScheme) private var scheme
     private static let barHeight: CGFloat = 34
     private static let menuBarHeight: CGFloat = 24
     private var hasNotch: Bool { model.screenNotchSize.width > 0 && model.screenNotchSize.height > 0 }
     private var attached: Bool { model.isAttached }
+    private var menuBarLight: Bool { model.menuBarLight ?? (scheme == .light) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            desk
-            if model.sideDock != nil {
+            if snapshot.menuBar {
+                menuStrip
+                if statusWidth > 130 {
+                    Text(L10n.text("menu_bar.width_hint")).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+            } else {
+                desk
+            }
+            if !snapshot.menuBar && model.sideDock != nil {
                 Text(L10n.text("layout.strip_help")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -43,6 +53,40 @@ struct CompactLayoutEditor: View {
             }
         }
         .environment(\.locale, L10n.locale)
+    }
+
+    private var menuStrip: some View {
+        let palette = PacerPalette(isLight: menuBarLight)
+        return GeometryReader { geometry in
+            ScrollView(.horizontal) {
+                HStack(spacing: snapshot.metrics.gap) {
+                    laneEditor(.leading, snapshot: snapshot)
+                    Rectangle().fill(palette.overlay(0.16))
+                        .frame(width: 1, height: snapshot.metrics.divider).accessibilityHidden(true)
+                    laneEditor(.trailing, snapshot: snapshot)
+                    if snapshot.output.leading.isEmpty && snapshot.output.trailing.isEmpty {
+                        MenuBarMiniBar.fallbackMark.accessibilityHidden(true)
+                    }
+                }
+                .fixedSize()
+                .padding(.horizontal, MenuBarMiniBar.horizontalInset)
+                .frame(minWidth: geometry.size.width, alignment: .trailing)
+            }
+            .scrollIndicators(.hidden)
+            .defaultScrollAnchor(.trailing)
+        }
+        .frame(height: Self.menuBarHeight)
+        .background(menuBarLight ? Color(white: 0.88) : Color(white: 0.23))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .environment(\.pacerPreviewPalette, palette)
+        .environment(\.colorScheme, menuBarLight ? .light : .dark)
+        .background(alignment: .trailing) {
+            // Editor placeholders do not contribute to the real status item's width.
+            MenuBarMiniBar(model: model, snapshot: snapshot, light: menuBarLight)
+                .environment(\.islandLayoutProbe, true)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { statusWidth = $0 }
+                .hidden().accessibilityHidden(true).allowsHitTesting(false)
+        }
     }
 
     /// A strip of desktop under a menu bar, with the bar where the island
@@ -101,23 +145,26 @@ struct CompactLayoutEditor: View {
 
     /// A docked strip stacks the lanes, so they are named for where they show.
     private func title(_ lane: CompactIslandLayout.Lane) -> String {
-        guard model.sideDock != nil else { return lane.label }
+        guard !snapshot.menuBar, model.sideDock != nil else { return lane.label }
         return L10n.text(lane == .leading ? "layout.lane.strip_top" : "layout.lane.strip_bottom")
     }
 
     private func laneEditor(_ lane: CompactIslandLayout.Lane, snapshot: CompactBarSnapshot) -> some View {
         let components = layout.editorItems(in: lane, enabled: providers)
-        return HStack(spacing: attached ? 4 : 6) {
+        let palette = snapshot.menuBar ? PacerPalette(isLight: menuBarLight) : .current
+        return HStack(spacing: snapshot.menuBar ? snapshot.metrics.gap : attached ? 4 : 6) {
             if components.isEmpty {
-                Text(L10n.text("layout.drop_here")).font(.system(size: 10.5)).foregroundStyle(PacerPalette.overlay(0.45))
-                    .padding(.horizontal, 8).frame(height: 24)
+                Text(L10n.text("layout.drop_here")).font(.system(size: 10.5))
+                    .foregroundStyle(snapshot.menuBar ? palette.secondary : palette.overlay(0.45))
+                    .padding(.horizontal, 8).frame(height: snapshot.menuBar ? 18 : 24)
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(PacerPalette.overlay(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                        .strokeBorder(palette.overlay(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
             } else {
                 ForEach(components) { component in chip(component, snapshot: snapshot) }
             }
         }
-        .frame(minWidth: 64, minHeight: Self.barHeight, alignment: lane == .leading ? .leading : .trailing)
+        .frame(minWidth: snapshot.menuBar ? nil : 64, minHeight: snapshot.menuBar ? MenuBarMiniBar.height : Self.barHeight,
+               alignment: lane == .leading ? .leading : .trailing)
         .contentShape(Rectangle()).background(dropRegion(lane, before: nil))
         .accessibilityElement(children: .contain).accessibilityLabel(title(lane))
     }
@@ -125,19 +172,20 @@ struct CompactLayoutEditor: View {
     private func chip(_ component: CompactBarConfiguration.Item, snapshot: CompactBarSnapshot) -> some View {
         let selected = selection.wrappedValue == component
         let enabled = layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true
-        let showsLive = enabled && CompactIslandComponent.isVisible(component, model: model,
-            showsStatus: layout.components.contains(.status), snapshot: snapshot)
+        let showsLive = enabled && (snapshot.menuBar ? snapshot.output.item(component.rawValue)?.visible == true
+            : CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot))
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        let palette = snapshot.menuBar ? PacerPalette(isLight: menuBarLight) : .current
         return Group {
             if showsLive {
                 CompactIslandComponent(model: model, component: component, snapshot: snapshot).allowsHitTesting(false)
             } else {
                 Label(component.shortLabel, systemImage: component.symbol).labelStyle(CompactChipLabelStyle())
-                    .frame(height: 24)
+                    .frame(height: snapshot.menuBar ? 18 : 24)
             }
         }
-        .padding(.horizontal, 5)
-        .background(selected ? accent.opacity(0.3) : hovered == component ? PacerPalette.overlay(0.1) : .clear, in: shape)
+        .padding(.horizontal, snapshot.menuBar && showsLive ? 0 : 5)
+        .background(selected ? accent.opacity(0.3) : hovered == component ? palette.overlay(0.1) : .clear, in: shape)
         .overlay(shape.strokeBorder(selected || focusedComponent == component ? accent : .clear, lineWidth: 1.5))
         .contentShape(shape)
         .opacity(dragged == component ? 0.35 : 1)
@@ -203,12 +251,14 @@ struct CompactLayoutEditor: View {
 
 /// A component with nothing to show yet: its symbol and short name, faint.
 private struct CompactChipLabelStyle: LabelStyle {
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 4) {
             configuration.icon.font(.system(size: 9.5, weight: .medium))
             configuration.title.font(.system(size: 11, weight: .medium)).fixedSize()
         }
-        .foregroundStyle(PacerPalette.overlay(0.5))
+        .foregroundStyle((previewPalette ?? .current).overlay(0.5))
     }
 }
 

@@ -9,6 +9,10 @@ enum SettingsLayoutTab: String, CaseIterable {
         L10n.text(self == .collapsedBar ? "settings.pane.collapsed" : "settings.pane.expanded_panel")
     }
 
+    func title(menuBar: Bool) -> String {
+        menuBar && self == .collapsedBar ? L10n.text("appearance.menu_bar") : title
+    }
+
     var hint: String {
         L10n.text(self == .collapsedBar ? "main.collapsed.subtitle" : "main.panel.subtitle")
     }
@@ -110,7 +114,7 @@ enum SettingsDestination: Hashable {
             keys = CollapseExpandRow.allCases.map(\.rawValue) + ["main.search.collapseExpand", "show_expand.never", "show_expand.idle",
                     "show_expand.always", "main.panel.expand.hover", "main.panel.expand.click"]
         case .page(.layout):
-            keys = []
+            keys = ["appearance.menu_bar"]
         case .page(.notifications):
             keys = ["main.search.notifications", "settings.system_notifications", "main.notify.alert_sound", "main.notify.sound",
                     "main.notify.reply", "main.notify.end",

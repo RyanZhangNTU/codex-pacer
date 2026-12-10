@@ -169,19 +169,32 @@ public enum IslandGeometry {
         return Arrangement(frame: windowFrame(expanded ? panel : bar, anchor: anchor), anchor: anchor, opensUp: up)
     }
 
-    /// Places the Menu Bar mode dropdown panel directly below the status item
-    /// button (or at the top-right of `visible` when no button frame exists),
-    /// clamped cleanly inside `visible`.
+    /// Select the display containing the status item, including its menu bar.
+    public static func menuBarScreenIndex(anchor: CGRect, screens: [CGRect]) -> Int? {
+        guard !anchor.isEmpty else { return nil }
+        return screens.firstIndex { $0.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }
+    }
+
+    /// The reserved height can exceed the system's nominal thickness. An
+    /// auto-hiding menu bar can also reserve no space while briefly revealed.
+    public static func menuBarContainsItem(_ item: CGRect, screen: CGRect, visible: CGRect,
+                                           systemThickness: CGFloat, safeAreaTop: CGFloat, camera: CGRect = .zero) -> Bool {
+        guard !item.isEmpty, screen.contains(item), camera.isEmpty || !camera.intersects(item) else { return false }
+        let height = max(systemThickness, safeAreaTop, screen.maxY - visible.maxY)
+        return item.minY >= screen.maxY - height - 1
+    }
+
+    /// Keep the menu bar panel below the item and inside the screen's work area.
+    /// An unavailable anchor falls back to the top centre.
     public static func menuBarDropdownFrame(anchor: CGRect?, visible: CGRect, width: CGFloat, contentHeight: CGFloat) -> CGRect {
         let margin: CGFloat = 8
-        let topGap: CGFloat = 6
-        let resolvedWidth = max(1, min(max(1, visible.width - 2 * margin), width.isFinite ? max(1, width) : IslandWidth.expandedRange.lowerBound))
-        let resolvedHeight = min(max(1, contentHeight.isFinite ? contentHeight : 394), max(1, visible.height - topGap - margin))
-        let topEdge = anchor.flatMap { $0.isEmpty ? nil : $0.minY } ?? visible.maxY
-        let clampedTop = min(visible.maxY - topGap, max(visible.minY + margin + resolvedHeight, topEdge - topGap))
-        let preferredMidX = anchor.flatMap { $0.isEmpty ? nil : $0.midX } ?? (visible.maxX - margin - resolvedWidth / 2)
-        let minX = min(max(preferredMidX - resolvedWidth / 2, visible.minX + margin), max(visible.minX + margin, visible.maxX - margin - resolvedWidth))
-        return windowFrame(CGRect(x: minX, y: clampedTop - resolvedHeight, width: resolvedWidth, height: resolvedHeight),
-                           anchor: Anchor(horizontal: .left, vertical: .top))
+        let anchor = anchor.flatMap { $0.isEmpty ? nil : $0 }
+        let left = ceil(visible.minX + margin), right = floor(visible.maxX - margin)
+        let bottom = ceil(visible.minY + margin)
+        let top = max(bottom + 1, floor(min(visible.maxY - margin, (anchor?.minY ?? visible.maxY) - 6)))
+        let width = min(max(1, right - left), width.isFinite ? max(1, ceil(width)) : IslandWidth.expandedRange.lowerBound)
+        let height = min(top - bottom, max(1, contentHeight.isFinite ? ceil(contentHeight) : 394))
+        let minX = min(max(((anchor?.midX ?? visible.midX) - width / 2).rounded(), left), max(left, right - width))
+        return CGRect(x: minX, y: top - height, width: width, height: height)
     }
 }

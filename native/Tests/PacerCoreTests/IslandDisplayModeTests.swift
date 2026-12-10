@@ -49,20 +49,67 @@ final class IslandDisplayModeTests: XCTestCase {
         let rightIcon = CGRect(x: 1380, y: 875, width: 28, height: 25)
         let rightFrame = IslandGeometry.menuBarDropdownFrame(anchor: rightIcon, visible: visible, width: 420, contentHeight: 480)
         XCTAssertEqual(rightFrame.maxX, visible.maxX - 8)
-        XCTAssertEqual(rightFrame.maxY, visible.maxY - 6)
+        XCTAssertEqual(rightFrame.maxY, visible.maxY - 8)
         XCTAssertEqual(rightFrame.width, 420)
         XCTAssertEqual(rightFrame.height, 480)
 
         let leftIcon = CGRect(x: 10, y: 875, width: 28, height: 25)
         let leftFrame = IslandGeometry.menuBarDropdownFrame(anchor: leftIcon, visible: visible, width: 420, contentHeight: 480)
         XCTAssertEqual(leftFrame.minX, visible.minX + 8)
-        XCTAssertEqual(leftFrame.maxY, visible.maxY - 6)
+        XCTAssertEqual(leftFrame.maxY, visible.maxY - 8)
 
         let smallVisible = CGRect(x: 0, y: 0, width: 380, height: 260)
         let clamped = IslandGeometry.menuBarDropdownFrame(anchor: nil, visible: smallVisible, width: 420, contentHeight: 480)
-        XCTAssertLessThanOrEqual(clamped.width, smallVisible.width - 16)
-        XCTAssertLessThanOrEqual(clamped.height, smallVisible.height - 14)
-        XCTAssertGreaterThanOrEqual(clamped.minY, smallVisible.minY + 8)
+        XCTAssertEqual(clamped.width, smallVisible.width - 16)
+        XCTAssertEqual(clamped.height, smallVisible.height - 16)
+        XCTAssertEqual(clamped.minY, smallVisible.minY + 8)
+        XCTAssertEqual(clamped.midX, smallVisible.midX)
+    }
+
+    func testThirtyPointMenuBarKeepsTheStatusItemAsTheDropdownAnchor() throws {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let visible = CGRect(x: 0, y: 0, width: 1920, height: 1050)
+        // AX reports y = 3.5 from the top. The bottom of the button is 1052.5 in AppKit.
+        let item = CGRect(x: 1286, y: 1052.5, width: 117, height: 24)
+        func isInMenuBar(_ frame: CGRect) -> Bool {
+            IslandGeometry.menuBarContainsItem(frame, screen: screen, visible: visible,
+                                               systemThickness: 22, safeAreaTop: 0)
+        }
+        let anchor = try XCTUnwrap(isInMenuBar(item) ? item : nil)
+        let dropdown = IslandGeometry.menuBarDropdownFrame(anchor: anchor, visible: visible, width: 404, contentHeight: 480)
+        XCTAssertEqual(dropdown.minX, 1143)
+        XCTAssertEqual(dropdown.maxY, 1042)
+        XCTAssertTrue(isInMenuBar(item.offsetBy(dx: 0, dy: -3)), "Allow fractional-point rounding at the bottom edge")
+        XCTAssertFalse(isInMenuBar(item.offsetBy(dx: 0, dy: -4)), "Reject an item below the menu bar")
+    }
+
+    func testThirtyThreePointMenuBarChecksTheCameraAndTheItemsOwnDisplay() {
+        let main = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let builtIn = CGRect(x: -1512, y: 80, width: 1512, height: 982)
+        let visible = CGRect(x: builtIn.minX, y: builtIn.minY, width: builtIn.width, height: builtIn.height - 33)
+        let camera = CGRect(x: builtIn.midX - 90, y: builtIn.maxY - 33, width: 180, height: 33)
+        let item = CGRect(x: builtIn.maxX - 180, y: builtIn.maxY - 31.5, width: 117, height: 24)
+        XCTAssertEqual(IslandGeometry.menuBarScreenIndex(anchor: item, screens: [main, builtIn]), 1)
+        XCTAssertTrue(IslandGeometry.menuBarContainsItem(item, screen: builtIn, visible: visible,
+                                                         systemThickness: 22, safeAreaTop: 30, camera: camera))
+        let behindCamera = item.offsetBy(dx: camera.midX - item.midX, dy: 0)
+        XCTAssertFalse(IslandGeometry.menuBarContainsItem(behindCamera, screen: builtIn, visible: visible,
+                                                          systemThickness: 22, safeAreaTop: 33, camera: camera))
+        XCTAssertFalse(IslandGeometry.menuBarContainsItem(item, screen: main, visible: main.insetBy(dx: 0, dy: 30),
+                                                          systemThickness: 22, safeAreaTop: 0))
+    }
+
+    func testAutoHidingMenuBarRejectsOffscreenItemsAndAllowsARevealedItem() {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let item = CGRect(x: 1286, y: 1052.5, width: 117, height: 24)
+        func isInMenuBar(_ frame: CGRect) -> Bool {
+            IslandGeometry.menuBarContainsItem(frame, screen: screen, visible: screen,
+                                               systemThickness: 22, safeAreaTop: 0)
+        }
+        XCTAssertFalse(isInMenuBar(item), "There is no reserved 30-point menu bar")
+        XCTAssertFalse(isInMenuBar(item.offsetBy(dx: 0, dy: 15)), "An auto-hidden item slides off the display")
+        XCTAssertTrue(isInMenuBar(CGRect(x: 1286, y: 1059, width: 117, height: 20)),
+                      "A temporarily revealed bar can show an item without reserving space")
     }
 
     func testEveryBarButOneOnAHardwareNotchFollowsTheSavedSize() {

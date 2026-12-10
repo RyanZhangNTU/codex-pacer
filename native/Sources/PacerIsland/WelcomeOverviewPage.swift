@@ -292,9 +292,10 @@ private struct WelcomeDockedStrip: View {
 struct WelcomePlacementPreview: View {
     enum Mode { case notch, floating, menuBar }
     let mode: Mode
+    var model: IslandModel? = nil
 
     init(attached: Bool) { self.mode = attached ? .notch : .floating }
-    init(mode: Mode) { self.mode = mode }
+    init(mode: Mode, model: IslandModel) { self.mode = mode; self.model = model }
 
     var body: some View {
         WelcomeScreenPreview(menuBarHeight: 14) { size in
@@ -314,12 +315,18 @@ struct WelcomePlacementPreview: View {
                 WelcomeDockedStrip().frame(width: 16, height: 52).position(x: size.width - 2, y: 66)
                 WelcomePointer().frame(width: 11, height: 18).position(x: 138, y: 75)
             case .menuBar:
-                HStack(spacing: 4) {
-                    Circle().fill(.white.opacity(0.4)).frame(width: 4, height: 4)
-                    Image(systemName: "p.circle.fill").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.white)
+                if let model {
+                    let light = model.menuBarLight ?? false
+                    Rectangle().fill(light ? Color(white: 0.88) : Color(white: 0.23))
+                        .frame(width: size.width, height: 14)
+                        .overlay(alignment: .trailing) {
+                            MenuBarMiniBar(model: model, snapshot: model.compactBarSnapshot(menuBar: true), light: light)
+                                .environment(\.islandLayoutProbe, true)
+                                .scaleEffect(14 / MenuBarMiniBar.height, anchor: .trailing)
+                                .padding(.trailing, 6)
+                        }
+                        .position(x: size.width / 2, y: 7)
                 }
-                .frame(height: 14)
-                .position(x: size.width - 20, y: 7)
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         RoundedRectangle(cornerRadius: 3, style: .continuous).fill(AgentProvider.codex.shade(light: false).opacity(0.45)).frame(width: 12, height: 12)

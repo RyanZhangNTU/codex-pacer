@@ -10,6 +10,7 @@ struct SettingsCollapsedBarPane: View {
     @Binding var selection: CompactBarConfiguration.Item?
     let providers: [AgentProvider]
     let openNotifications: () -> Void
+    var menuBar = false
     static let inspectorAnchor = "quotaComponent"
 
     private typealias Item = CompactBarConfiguration.Item
@@ -27,7 +28,7 @@ struct SettingsCollapsedBarPane: View {
     }
 
     var body: some View {
-        let snapshot = model.compactBarSnapshot(preview: layout)
+        let snapshot = model.compactBarSnapshot(preview: layout, menuBar: menuBar)
         CompactLayoutEditor(model: model, layout: $layout, providers: enabled, snapshot: snapshot,
                             selection: Binding(get: { selected }, set: { selection = $0 }))
         HStack(alignment: .top, spacing: 14) {

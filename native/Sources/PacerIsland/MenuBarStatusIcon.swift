@@ -1,76 +1,146 @@
 import AppKit
 import PacerCore
+import SwiftUI
 
-struct MenuBarStatusIconState: Equatable {
-    var hasAttention: Bool
-    var isActive: Bool
-    var hasUnreadCompletion: Bool
-}
+enum MenuBarLayout {
+    static let defaultsKey = "menuBarConfiguration"
 
-enum MenuBarStatusIcon {
-    static let size = NSSize(width: 18, height: 18)
-
-    static func image(for state: MenuBarStatusIconState) -> NSImage {
-        let image = NSImage(size: size, flipped: true) { _ in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            let ink = NSColor.labelColor.cgColor
-            context.setStrokeColor(ink)
-            context.setFillColor(ink)
-            context.setLineCap(.round)
-            context.setLineJoin(.round)
-
-            let center = CGPoint(x: 9.0, y: 7.0)
-            let radius: CGFloat = 3.7
-            let ringWidth: CGFloat = 2.05
-
-            // Pacer "p" loop with a 45-degree notch in the upper-right for the pace tick.
-            let ring = CGMutablePath()
-            ring.addArc(center: center, radius: radius, startAngle: -.pi / 6, endAngle: .pi, clockwise: false)
-            ring.addLine(to: CGPoint(x: center.x - radius, y: 14.5))
-            ring.move(to: CGPoint(x: center.x - radius, y: center.y))
-            ring.addArc(center: center, radius: radius, startAngle: .pi, endAngle: 5 * .pi / 3, clockwise: false)
-            context.addPath(ring)
-            context.setLineWidth(ringWidth)
-            context.strokePath()
-
-            // Pace tick cutting across the gap at -45 degrees.
-            let unit = CGFloat(0.70710678)
-            context.setLineWidth(1.35)
-            context.move(to: CGPoint(x: center.x + 2.0 * unit, y: center.y - 2.0 * unit))
-            context.addLine(to: CGPoint(x: center.x + 5.5 * unit, y: center.y - 5.5 * unit))
-            context.strokePath()
-
-            if state.hasAttention {
-                let dot = CGRect(x: 13.0, y: 11.4, width: 4.2, height: 4.2)
-                context.setFillColor(NSColor(srgbRed: 1.0, green: 0.62, blue: 0.04, alpha: 1.0).cgColor)
-                context.fillEllipse(in: dot)
-            } else if state.isActive || state.hasUnreadCompletion {
-                let dot = CGRect(x: 13.4, y: 11.8, width: 3.4, height: 3.4)
-                context.setFillColor(ink)
-                if state.isActive {
-                    context.fillEllipse(in: dot)
-                } else {
-                    context.setLineWidth(1.2)
-                    context.strokeEllipse(in: dot.insetBy(dx: 0.5, dy: 0.5))
-                }
-            }
-            return true
-        }
-        image.isTemplate = !state.hasAttention
-        return image
+    static func standard(enabled: Set<AgentProvider>) -> CompactBarConfiguration {
+        CompactBarConfiguration.menuBarStandard(enabled: enabled)
     }
 
-    @MainActor
-    static func toolTip(for model: IslandModel) -> String {
-        let base = "Codex Pacer"
-        let running = model.overview.running.count
-        let attention = model.pendingInputRequests.count
-        if attention > 0 {
-            return base + " · " + model.headerDisplayStatus
+    static func load(from defaults: UserDefaults, enabled: Set<AgentProvider>) -> CompactBarConfiguration {
+        defaults.data(forKey: defaultsKey).flatMap {
+            CompactBarConfiguration.decode(String(decoding: $0, as: UTF8.self))
+        } ?? standard(enabled: enabled)
+    }
+
+    static func save(_ layout: CompactBarConfiguration, to defaults: UserDefaults) {
+        defaults.set(Data(layout.json.utf8), forKey: defaultsKey)
+    }
+}
+
+/// The status button owns clicks and VoiceOver. The hosted view only draws.
+struct MenuBarStatusContent: View {
+    @ObservedObject var model: IslandModel
+    let updateWidth: (CGFloat) -> Void
+    let updateLabel: (String) -> Void
+
+    var body: some View {
+        let snapshot = model.compactBarSnapshot(menuBar: true)
+        let label = MenuBarStatusLabel.text(model: model, snapshot: snapshot)
+        MenuBarMiniBar(model: model, snapshot: snapshot, light: model.menuBarLight ?? false)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }, action: updateWidth)
+            .onChange(of: label, initial: true) { _, value in updateLabel(value) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(true)
+    }
+}
+
+struct MenuBarMiniBar: View {
+    let model: IslandModel
+    let snapshot: CompactBarSnapshot
+    let light: Bool
+    static let height: CGFloat = 22
+    static let horizontalInset: CGFloat = 6
+    static var fallbackMark: some View {
+        Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
+            .frame(width: 18, height: 18)
+    }
+
+    var body: some View {
+        let leading = snapshot.output.leading.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        let trailing = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        HStack(spacing: snapshot.metrics.gap) {
+            if leading.isEmpty && trailing.isEmpty {
+                Self.fallbackMark
+            } else {
+                lane(leading)
+                if !leading.isEmpty && !trailing.isEmpty {
+                    Rectangle().fill(PacerPalette(isLight: light).overlay(0.16))
+                        .frame(width: 1, height: snapshot.metrics.divider)
+                }
+                lane(trailing)
+            }
         }
+        .padding(.horizontal, Self.horizontalInset)
+        .frame(height: Self.height)
+        .fixedSize()
+        .environment(\.pacerPreviewPalette, PacerPalette(isLight: light))
+        .environment(\.colorScheme, light ? .light : .dark)
+        .environment(\.locale, L10n.locale)
+    }
+
+    @ViewBuilder private func lane(_ items: [CompactBarConfiguration.Item]) -> some View {
+        if !items.isEmpty {
+            HStack(spacing: snapshot.metrics.gap) {
+                ForEach(items) { item in
+                    CompactIslandComponent(model: model, component: item, snapshot: snapshot)
+                }
+            }
+        }
+    }
+}
+
+enum MenuBarStatusLabel {
+    @MainActor static func text(model: IslandModel, snapshot: CompactBarSnapshot) -> String {
+        let tasks = model.taskPresentation
+        var seen = Set<AgentProvider>()
+        var quotas: [String] = []
+        for id in snapshot.output.leading + snapshot.output.trailing {
+            guard let item = CompactBarConfiguration.Item(rawValue: id), let quota = model.menuBarLayout.quota(item),
+                  let drawing = snapshot.output.item(id) else { continue }
+            let rings = drawing.quota?.rings ?? []
+            for entry in drawing.entries where !entry.dimmed {
+                let remaining = rings.first { $0.reading == entry.reading }?.remaining
+                    ?? (quota.number == .remaining && entry.stripUnit == "%" ? entry.value : nil)
+                guard seen.insert(entry.provider).inserted else { continue }
+                quotas.append(remaining.map { quotaText(entry.provider, $0) }
+                    ?? L10n.text("provider.compact_quota", entry.provider.displayName, entry.text))
+            }
+            for ring in rings where !ring.dimmed {
+                if let remaining = ring.remaining, seen.insert(ring.provider).inserted {
+                    quotas.append(quotaText(ring.provider, remaining))
+                }
+            }
+        }
+        return text(running: tasks.overview.running.count, needsYou: tasks.rows.filter { $0.attention != nil }.count,
+                    ended: tasks.pendingCompletions.count, quotas: quotas)
+    }
+
+    static func quotaText(_ provider: AgentProvider, _ remaining: Double, language: AppLanguage = L10n.language) -> String {
+        L10n.text("menu_bar.accessibility_quota", provider.displayName, Int(remaining.rounded()), language: language)
+    }
+
+    static func text(running: Int, needsYou: Int, ended: Int, quotas: [String], language: AppLanguage = L10n.language) -> String {
+        var parts = ["Codex Pacer"]
         if running > 0 {
-            return base + " · " + L10n.text("activity.running_count", running)
+            parts.append(L10n.text(running == 1 ? "menu_bar.accessibility_running_one" : "activity.running_count", running, language: language))
         }
-        return base
+        if needsYou > 0 {
+            parts.append(L10n.text(needsYou == 1 ? "menu_bar.accessibility_attention_one" : "menu_bar.accessibility_attention", needsYou, language: language))
+        }
+        if running == 0 && needsYou == 0 {
+            parts.append(ended > 0 ? L10n.text("activity.ended_compact", ended, language: language)
+                         : L10n.text("activity.idle", language: language))
+        }
+        return (parts + quotas).joined(separator: language == .simplifiedChinese ? "，" : ", ")
+    }
+}
+
+final class MenuBarStatusHost: NSHostingView<MenuBarStatusContent> {
+    var windowChanged: (() -> Void)?
+    var appearanceChanged: (() -> Void)?
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        windowChanged?()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        appearanceChanged?()
     }
 }

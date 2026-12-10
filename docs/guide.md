@@ -19,7 +19,7 @@ The first time you open Codex Pacer, a short guide walks you through it:
 
 1. What the collapsed bar shows, and that you can change its look, place and contents.
 2. How to read a task: its progress ring, context usage, status, speed, time, model and effort.
-3. **Island**, which sits at the top center of the screen around the notch, or **Free Move**, which you drag anywhere; then whether it hides when collapsed, how it opens, and pop-up alerts.
+3. Choose **Island** at the top center, **Free Move** to drag it anywhere, or **Menu Bar** on Mac. Set up pop-up alerts and, for an island, when it hides and how it opens.
 4. Which services to follow: Codex, Claude, DeepSeek, Antigravity and WorkBuddy (and WorkBuddy AI, the international version, if you have it). Pacer turns on the ones it finds on this computer; the others wait under **more not found on this computer**.
 5. Allowing Pacer in Codex (when Codex is on), progress rings, notifications, opening at login, and a shortcut to customize the collapsed bar.
 
@@ -57,6 +57,8 @@ Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder the
 Use the **+** on **Quota** to add one or more quota components. Each can track one service with a ring split between its 5-hour and 7-day quotas, or two services with a ring for each. Choose rings, a number, or both. The number shows quota left or pace for a period or a service, and can alternate between them. The pace tick and low-quota color settings apply to every quota component.
 
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
+
+On Mac, choose **Menu Bar** in **Settings → Position** to see task status, quota and warnings in a small menu bar item. Click the item to open or close the panel, or right-click for actions such as Mark All Read, Refresh and Settings. Use **Settings → Layout → Menu Bar** to choose and arrange the items. If the item is hidden, reopen Pacer from Finder to get back to Settings.
 
 ## The expanded island
 
@@ -171,9 +173,9 @@ Click the gear in the expanded island to open the main window.
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
 | **Remote** | Tasks on other machines: SSH hosts and, on Windows, WSL. |
 | **Appearance** | Theme, accent color, and the island’s material and size. |
-| **Position** | Choose Island or Free Move, the display, whether each display remembers its position, and whether the island appears in full-screen spaces. |
+| **Position** | Choose Island, Free Move or Menu Bar on Mac. Set the display and remembered position for the island, and choose whether to show Pacer in full-screen spaces. |
 | **Collapse & Expand** | When the island hides, how it opens, pop-up alerts, and how long ended tasks stay. |
-| **Layout** | Switch between **Collapsed Bar** and **Expanded Panel** to choose and arrange components or blocks. Pacer remembers the tab you last used. |
+| **Layout** | Choose and arrange components for **Collapsed Bar** or **Menu Bar**, and blocks for **Expanded Panel**. Pacer remembers the tab you last used. |
 | **Notifications** | Which events show on the bar or as system notifications, DeepSeek alerts, and for WorkBuddy the credits that count as low how many days before credits expire you're reminded, and how many days before a Codex banked reset expires. |
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |

@@ -265,6 +265,18 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         return result
     }
 
+    public static func menuBarStandard(enabled: Set<AgentProvider>) -> Self {
+        let island = standard(enabled: enabled)
+        var layout = Self()
+        layout.leading = [.activity]
+        layout.trailing = [.warnings]
+        if let item = island.quotaItems.first {
+            layout.trailing.insert(item, at: 0)
+            layout.quotas[item.rawValue] = island.quota(item)
+        }
+        return layout
+    }
+
     /// Migrate the released preferences after resolving the actual enabled services.
     public static func migrate(layout: CompactIslandLayout, options: CompactBarPresentation.Options,
                                choices: CompactComponentOptions, enabled: Set<AgentProvider>,

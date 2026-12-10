@@ -73,9 +73,10 @@ struct WelcomeView: View {
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
 
                 MainCard {
-                    CollapseExpandControl(model: model, row: .hide, canHide: canHide)
-                    CollapseExpandControl(model: model, row: .expand, canHide: canHide)
-                    CollapseExpandControl(model: model, row: .popups, canHide: canHide)
+                    ForEach(CollapseExpandRow.shown(menuBar: isMenuBarNow, welcome: true), id: \.self) {
+                        CollapseExpandControl(model: model, row: $0, canHide: canHide)
+                    }
+                    if isMenuBarNow && model.menuBarItemVisible == false { MenuBarVisibilityWarning() }
                 }
                 .padding(.top, 14)
                 .animation(WelcomeMotion.fade, value: canHide)
@@ -131,7 +132,7 @@ struct WelcomeView: View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         return Button { withAnimation(WelcomeMotion.fade) { chooseMode(mode) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                WelcomePlacementPreview(mode: mode)
+                WelcomePlacementPreview(mode: mode, model: model)
                 HStack(spacing: 8) {
                     Text(title).font(.system(size: 14, weight: .semibold))
                     Spacer(minLength: 4)
@@ -667,6 +668,7 @@ struct WelcomeDragScene: View {
 /// the dropdown panel opens beneath it. Reduce Motion shows it open.
 struct WelcomeMenuBarScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var model: IslandModel
     let width: CGFloat
     private static let screen = WelcomeScreen.size
     private static let icon = CGPoint(x: 454, y: 16)
@@ -679,9 +681,10 @@ struct WelcomeMenuBarScene: View {
 
     var body: some View {
         let scale = width / Self.screen.width
+        let snapshot = model.compactBarSnapshot(menuBar: true)
         TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
             let time = reduceMotion ? 1.8 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period)
-            scene(at: time)
+            scene(at: time, snapshot: snapshot)
                 .scaleEffect(scale, anchor: .topLeading)
                 .frame(width: width, height: Self.screen.height * scale, alignment: .topLeading)
         }
@@ -689,22 +692,22 @@ struct WelcomeMenuBarScene: View {
         .accessibilityHidden(true)
     }
 
-    private func scene(at time: TimeInterval) -> some View {
+    private func scene(at time: TimeInterval, snapshot: CompactBarSnapshot) -> some View {
         let sample = time < Self.closesAt ? Self.opening.sample(at: time) : Self.closing.sample(at: time)
         let frame = sample.frame
         let showsPanel = time >= 1.05 && (sample.expansion > 0.02 || sample.content > 0.02)
         let pulse = (Self.clicksAt..<1.25).contains(time) ? (time - Self.clicksAt) / 0.35 : nil
         return ZStack(alignment: .topLeading) {
             WelcomeScreen.desk
-            HStack(spacing: 12) {
-                Circle().fill(.white.opacity(0.35)).frame(width: 8, height: 8)
-                Image(systemName: "p.circle.fill").font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(.white.opacity(showsPanel ? 0.22 : 0)))
-                Capsule().fill(.white.opacity(0.45)).frame(width: 28, height: 7)
-            }
-            .position(x: Self.icon.x + 12, y: Self.icon.y)
+            let light = model.menuBarLight ?? false
+            Rectangle().fill(light ? Color(white: 0.88) : Color(white: 0.23))
+                .frame(width: Self.screen.width, height: WelcomeScreen.menuBar)
+                .overlay(alignment: .trailing) {
+                    MenuBarMiniBar(model: model, snapshot: snapshot, light: light)
+                        .environment(\.islandLayoutProbe, true)
+                        .background(.primary.opacity(showsPanel ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 5))
+                        .padding(.trailing, 34)
+                }
             if showsPanel {
                 WelcomePanelContent().opacity(sample.content)
                     .offset(y: -26)

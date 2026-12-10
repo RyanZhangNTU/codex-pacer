@@ -162,6 +162,8 @@ struct CompactIslandComponent: View {
     /// providers one above another.
     let vertical: Bool
     @Environment(\.islandLayoutProbe) private var layoutProbe
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+    private var palette: PacerPalette { previewPalette ?? .current }
     private let item: CompactBarPresentation.Component?
     /// Read when the bar draws, so a change of expand mode redraws the hint.
     private let clickToExpand: Bool
@@ -215,13 +217,17 @@ struct CompactIslandComponent: View {
     }
     var body: some View {
         if let item {
-            Button { model.barClicked(component.standardComponent) } label: {
-                Group { if vertical { stripContent(item) } else { content(item) } }
-                    .padding(.vertical, vertical ? 2 : 4).frame(maxWidth: vertical ? .infinity : nil).contentShape(Rectangle())
+            if snapshot.menuBar {
+                content(item).lineLimit(1)
+            } else {
+                Button { model.barClicked(component.standardComponent) } label: {
+                    Group { if vertical { stripContent(item) } else { content(item) } }
+                        .padding(.vertical, vertical ? 2 : 4).frame(maxWidth: vertical ? .infinity : nil).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .lineLimit(1)
+                .accessibilityHint(help(item))
             }
-            .buttonStyle(.plain)
-            .lineLimit(1)
-            .accessibilityHint(help(item))
         }
     }
     private var badgeOptions: ActivityBadgeOptions {
@@ -231,19 +237,20 @@ struct CompactIslandComponent: View {
     @ViewBuilder private func content(_ item: CompactBarPresentation.Component) -> some View {
         switch component {
         case .activity:
-            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: metrics.badge)
+            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: metrics.badge, task: snapshot.badgeTask)
+                .frame(width: snapshot.menuBar ? metrics.badge + 8 : nil)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(snapshot.activity.delegatedRunning > 0
                     ? item.accessibility + " · " + L10n.text("delegation.badge", snapshot.activity.delegatedRunning) : item.accessibility)
         case .status:
             CompactStatusText(text: item.text ?? "", tone: item.tone,
-                maxWidth: item.maxWidth ?? (108 * scale).rounded(), size: metrics.status)
+                maxWidth: item.maxWidth.map { snapshot.menuBar ? $0 * scale : $0 } ?? (108 * scale).rounded(), size: metrics.status)
         case .tps:
             CompactValueText(number: item.text ?? "000", unit: item.unit, metrics: metrics,
-                color: snapshot.context.rateFresh ? PacerPalette.primary : PacerPalette.secondary)
+                color: snapshot.context.rateFresh ? palette.primary : palette.secondary)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .firstOutput:
-            CompactValueText(number: item.text ?? "—", unit: item.unit, metrics: metrics, color: PacerPalette.primary, glyph: .stopwatch)
+            CompactValueText(number: item.text ?? "—", unit: item.unit, metrics: metrics, color: palette.primary, glyph: .stopwatch)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .warnings:
             CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit, height: metrics.warning)
@@ -262,14 +269,14 @@ struct CompactIslandComponent: View {
     }
 
     private func valueColor(_ entry: CompactBarPresentation.Entry) -> Color {
-        (entry.low == true ? PacerPalette.attention : entry.provider.tint).opacity(entry.dimmed ? 0.45 : 1)
+        (entry.low == true ? palette.attention : entry.provider.shade(light: palette.isLight)).opacity(entry.dimmed ? 0.45 : 1)
     }
 
     private func quotaContent(_ item: CompactBarPresentation.Component) -> some View {
         let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: metrics.gap))
         return layout {
             if let drawing = item.quota,
-               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: metrics.gauge, animates: !layoutProbe) {
+               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: metrics.gauge, animates: !layoutProbe, light: palette.isLight) {
                 glyph
             }
             if !item.entries.isEmpty { quotaNumber(item) }
@@ -301,7 +308,7 @@ struct CompactIslandComponent: View {
         } else if entries.count > 1 {
             AlternatingQuotaText(entries: entries.map { .init(text: $0.text, color: NSColor(valueColor($0))) },
                 animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: metrics.value, weight: .semibold),
-                unitSize: metrics.unit, unitColor: NSColor(PacerPalette.unit))
+                unitSize: metrics.unit, unitColor: NSColor(palette.unit))
         } else if let entry = entries.first {
             CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry), splitsPercent: true)
         }
@@ -396,12 +403,13 @@ struct CompactGlyph: View {
     enum Kind { case stopwatch, hourglass }
     let kind: Kind
     var scale: CGFloat = 1
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     var body: some View {
         let box = kind == .stopwatch ? CGSize(width: 11, height: 12) : CGSize(width: 9, height: 12)
         Canvas { context, _ in
             context.scaleBy(x: scale, y: scale)
-            context.stroke(Self.path(kind), with: .color(PacerPalette.unit),
+            context.stroke(Self.path(kind), with: .color((previewPalette ?? .current).unit),
                 style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
         }
         .frame(width: box.width * scale, height: box.height * scale)
@@ -445,9 +453,13 @@ struct CompactStatusText: View {
     @State private var lastChange = Date.distantPast
     @Environment(\.islandLayoutProbe) private var layoutProbe
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     static let settle: TimeInterval = 1.5
-    private var ink: Color { tone == "attention" ? PacerPalette.attention : tone == "failed" ? PacerPalette.danger : PacerPalette.primary }
+    private var ink: Color {
+        let palette = previewPalette ?? .current
+        return tone == "attention" ? palette.attention : tone == "failed" ? palette.danger : palette.primary
+    }
     static func naturalWidth(_ text: String, size: Double) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .medium)]).width)
     }

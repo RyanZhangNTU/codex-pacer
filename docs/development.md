@@ -579,7 +579,7 @@ Both renderers share these values; keep them in step (`TaskStatusIconView.swift`
 ### Geometry and placement
 
 - Width always follows content. The header measures its visible components; a real notch reserves equal wings around the camera. Expanded width is 404–680 pt and never narrower than the collapsed bar. Changes use the top-anchored, quantized spring.
-- `islandDisplayMode` is `notch` or `floating` (Custom); `automatic` remains the state before a choice and attaches only on a display with a notch. Custom adds `islandPosition` (`center`, `topLeft`, `bottomLeft`, `topRight`, `bottomRight`; unknown or unset reads as center). A corner docks the bar as a vertical strip; `IslandGeometry.windowFrame` quantizes around that corner, so it never moves by a rounding point.
+- `islandDisplayMode` is `notch`, `floating` (Custom) or `menuBar` on Mac; `automatic` remains the state before a choice and attaches only on a display with a notch. Custom adds `islandPosition` (`center`, `topLeft`, `bottomLeft`, `topRight`, `bottomRight`; unknown or unset reads as center). A corner docks the bar as a vertical strip; `IslandGeometry.windowFrame` quantizes around that corner, so it never moves by a rounding point.
 - `islandPositionPerDisplay` (default on) keeps a place per display in `islandDisplayPlaces` (`IslandScreenMemory`: versioned JSON keyed by display UUID, at most 12), while `islandDisplayMode`, `islandPlacement` and `islandPosition` always hold the current display's place. The Display choice saves `displayUUID` beside `displayID`. Windows mirrors these rules in `IslandScreenMemory.cs`.
 
 ### Collapsed bar
@@ -592,6 +592,13 @@ Both renderers share these values; keep them in step (`TaskStatusIconView.swift`
 - `compactBarSize` (`small`, `standard`, `large`, `extraLarge`) scales every length through `CompactBarMetrics`.
 - `islandAppearance` is black, dark or light Liquid Glass, or graphite. Liquid Glass has no app-level settings and follows the system look; Reduce Transparency shows the solid surface. An island at a hardware notch draws its collapsed bar pure black whatever the material.
 - Layout and visibility choices never change collection, timing or freshness.
+
+### Mac menu bar
+
+- `menuBarConfiguration` stores version 1 `CompactBarConfiguration` JSON Data. Its default has the activity badge, the first quota component from the island default if available, and warnings. Restore Defaults removes this key. Menu Bar keeps `compactBarConfiguration`, the saved island position, the per-display history, and the island's hide and expand choices intact. Version 4.10.0 ignores the key, falls back to Automatic mode, and reads its original island preferences, including `compactIslandLayout`.
+- The status button hosts the same component views at 22 pt. Its effective appearance sets the inks and tracks, and the app's accent choice supplies the service tints. Its accessibility label summarizes the current tasks and displayed quota.
+- The panel starts closed. The status button's screen bounds anchor it to the clicked display, with an inset inside the work area. AppKit window and space notifications refresh the anchor and visibility after attachment, movement or occlusion. Visibility also checks the status item's state and tests the button frame against the menu bar and camera housing. Position and the welcome guide show the recovery instructions when the item is hidden. Reopening from Finder or the Dock brings up Settings.
+- Menu bar alerts use the dropdown's anchor; when the item is absent they use the display's top centre. For the full-screen preference, the Mac host looks for an on-screen application window filling the target display using window-server geometry. It reads no window contents or titles. The alert uses the same dwell and dismissal timing as the island.
 
 ### Alert pop-ups
 
