@@ -39,8 +39,8 @@ if [[ "$task_mode" == unsigned ]]; then
 fi
 task_dmg="$task_build/$task_name"
 mkdir -p "$task_build/stage" "$task_output"
-PACER_UNIVERSAL=1 bash scripts/native/build-island.sh "$task_app" "$task_identity" | tee "$task_build/native-build.log"
-task_sparkle_tools="$(sed -n 's/^Sparkle tools: //p' "$task_build/native-build.log")"
+task_sparkle_tools="$task_build/sparkle-tools"
+PACER_UNIVERSAL=1 bash scripts/native/build-island.sh "$task_app" "$task_identity" "$task_sparkle_tools" | tee "$task_build/native-build.log"
 [[ -x "$task_sparkle_tools/generate_appcast" ]] || { echo 'Sparkle signing tools are missing.' >&2; exit 1; }
 if [[ "$task_mode" == signed ]]; then
     # Carry the notarization ticket with the app after it leaves the DMG.

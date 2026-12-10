@@ -18,9 +18,14 @@ python scripts/windows/build-shell-resources.py --check
 
 - `test-presentation.ps1 -Group` takes one or more groups. `all` runs the groups in `AllGroups` (`windows/Tests/PresentationTests/Program.cs`); CI splits them across three jobs, and the platform contract checks that each group sits in exactly one job. Add a new group to both places.
 - Use `-Display virtual` to run on the only non-primary monitor, including a virtual display with no physical screen. If there are several, pass a device name such as `-Display '\\.\DISPLAY20'`. The runner and its child windows use that display. Checks that need native keyboard focus, foreground dismissal or mouse input are listed as skips and counted once per check. Omit `-Display` to run them normally.
-- On a machine with the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), keep its display detached between runs: windows that open on it, or that Windows moves there, are invisible. `virtual-display.ps1 -Action Detach` detaches it, `-Action Attach` attaches it to the right of the other displays, and `-Action Status` reports it. Neither needs administrator rights or removes the driver. With `-Display virtual`, `test-presentation.ps1` attaches a detached display for the run and detaches it afterwards, also after a failure.
 - Groups outside `all` run only when named: `collaboration` (Settings → Collaboration and Codex for Claude's island rows, also part of `settings` and `island`), `deepseek`, `displaySettings`, `persistence`, `position`, `progress`, `quotaIdle` and `ssh`. `position` moves the real pointer and restores it afterwards.
 - Screen tests use offline engines and synthetic data, never real accounts. Close other screen tests first; captures go to the ignored `output/windows` and are not committed.
+- The scripts clean up after themselves:
+  - Everything a script starts uses `%TEMP%\pacer-tools` as its `TEMP`, so leftovers of the .NET SDK, MSBuild, installers and fixtures stay there. Each script removes entries there that are more than a day old.
+  - Swift builds and the engine, desktop and presentation tests run with a `TEMP` of their own (`pacer-tools\run-*`, kept short because some test fixtures come close to the 260-character path limit). It is deleted when the command ends, also after a failure. Set `PACER_KEEP_TEMP=1` to keep it, and the preview and patch staging folders, for inspection.
+  - The build cache and engine source snapshots (`%TEMP%\codex-pacer-windows`) and SwiftPM's shared cache (`%TEMP%\org.swift.swiftpm`) stay in the user's `TEMP`.
+  - Only the latest outputs are kept: the three newest preview ZIPs per architecture and their check results, the four newest alert and backdrop capture runs, the two newest installer payloads, and the six most recently staged engine source snapshots. Older ones go after an hour, or after three days for snapshots and a day for payloads.
+  - Nothing outside these folders is removed.
 - `package-preview.ps1` writes the unsigned ZIP and its SHA-256 under `output/windows` and, unless `-BuildOnly`, checks the extracted app with a restricted environment, Unicode paths, a demo capture and single-instance activation. The portable ZIP is for development only; keep the whole folder (Engine, Maintenance, resources and runtimes) together.
 - Which CI jobs run on a pull request is described in [continuous integration](development.md#continuous-integration); packaging and publishing a release in [the release workflow](releasing.md). ARM64 is compiled and packaged in CI but never run.
 
@@ -127,7 +132,7 @@ The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot
 
 Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
+Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
@@ -184,7 +189,7 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 - While dragging, the pointer's physical position picks the screen and an edge outline previews the snap. Position and display are saved only on release.
 - With **Show in Full Screen** off (`showInFullscreen`, default off), the island hides while a fullscreen app covers its screen and returns afterwards; only policy hiding is undone. With it on, the island is raised with `SetWindowPos` and `SWP_NOACTIVATE`, never activated. Detection shares the occlusion observer and excludes minimized, other-desktop, desktop, taskbar, layered, tool and Pacer windows. A maximized window with a title bar is not fullscreen.
 - After a raise, the observer checks the actual window order again. Pacer tries at most three times in ten seconds for the same fullscreen app on the same display. If the app stays above the island, Pacer waits until the oldest attempt is ten seconds old, then checks the order and raises the island if needed. A new fullscreen app or display, a visibility policy change, display wake or a topology change resets the limit.
-- Desktop Z-order changes, including reorders of the hidden owner, request the same throttled check as wake, return to the desktop and display relayout. If the visible island loses `WS_EX_TOPMOST`, the check restores it and its surfaces without taking focus and stops after three attempts in ten seconds until display presence returns or the monitor topology changes.
+- The island detaches WPF's hidden owner at creation, leaving the island with no owner window. `WS_EX_TOOLWINDOW` keeps it off the taskbar and out of Alt+Tab. Desktop Z-order changes, wake, return to the desktop and display relayout all request the same throttled check. If the visible island loses `WS_EX_TOPMOST`, Pacer raises it and its surfaces without taking focus, at most three times in any ten seconds. If the island needs another repair, Pacer retries when the oldest attempt reaches ten seconds. A fresh repair window starts when display presence returns or the monitor topology changes.
 
 Checks: `-Group display` (synthetic fullscreen windows and injected two-screen topologies on one real screen), `-Group displaySettings` and `-Group position`. Not covered: real multi-monitor connection changes, mixed DPI, taskbar positions, exclusive or cross-screen fullscreen apps. Two identical monitors that swap places and change interface paths cannot be told apart; the user picks again.
 
@@ -214,10 +219,10 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Display and fullscreen | `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
-| Collapsed bar | `compactIslandLayout`, `compactComponentOptions`, `compactBarSize`, `compactSingleTask`, `compactMetric` | Core's defaults, `standard`, `stage`, `remaining` |
+| Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
 | Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
 | Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
-| Quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
+| Legacy quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
 | DeepSeek | `deepseekPanelStyle`, `deepseekMode`, `deepseekBalanceSource`, `deepseekDailyBudget`, `deepseekWeeklyBudget`, `deepseekRingPeriod`, `deepseekSpeedSource`, `deepseekShowsTurnCost`, `deepseekLowBalanceLine`, `deepseekSpikeLimit` | `detailed`, `balance`, `automatic`, no amounts, `day`, `local`, turn cost on |
 | Task progress rings | `codexProgressRing`, `claudeProgressRing`, `deepseekProgressRing` | on |
 | Privacy and visible tasks | `hideProjects`, `showAppButtons`, `showEmbeddedCodexSessions`, `showEmbeddedClaudeSessions`, `showClaudeCloudProjects` | off, then on |
@@ -229,10 +234,14 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
 | Welcome and What's New | `welcomeGuideVersion`, `whatsNewVersion` | `0`, unset |
 
+Windows stores `compactBarConfiguration` as base64-encoded UTF-8 JSON in schema 2, with a 32,768-byte limit on the decoded data. It holds the lanes, warnings, quota instances, shared ring choices and other component settings. On first use, Core imports the 4.10.0 layout, component options, ring choices and quota window IDs. The shell saves the result under the new key and preserves the old settings for downgrade. A fresh profile starts with Core’s standard layout. The wallet still reads `deepseekRingPeriod` for its budget ring.
+
+In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. Turning off a tracked service hides the instance from the bar. Its card keeps the selected services so you can edit the instance or turn the service back on.
+
 Encoding rules:
 
-- `compactIslandLayout`, `compactComponentOptions`, `expandedPanelLayout`, `expandedPanelOptions` and `islandDisplayPlaces` hold the Mac's UTF-8 JSON Data as base64. The compact layout carries the warnings. Damaged component options, panel data or places read as defaults (the panel as its automatic layout) without touching other settings; an explicit empty compact layout stays empty.
-- A present but empty or unknown ring value means no ring; an absent key means automatic.
+- The compact and expanded layouts, their options and `islandDisplayPlaces` use base64 for the Mac's UTF-8 JSON Data. A damaged `compactBarConfiguration` reads as absent. An explicitly empty layout stays empty. Damaged panel data and places fall back independently.
+- During migration, an empty or unknown legacy ring value means no ring. An absent key selects the automatic ring.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
@@ -240,7 +249,7 @@ Encoding rules:
 Writes:
 
 - The engine accepts up to 96 preference keys per acknowledgement. WPF omits `settingsLayoutTab`, `islandHideMode` and `islandAlertPopups` from that request and saves them locally after the engine replies.
-- Every edit first waits for the engine's `validatePreferences` (3 seconds), which returns a SHA-256 acknowledgement of the whole payload and no paths or organization IDs. Edits that change collectors also wait for `configure` (15 seconds). A failed write restores the last acknowledged fields and collector configuration, and offers a restart if that rollback fails. WPF never recalculates budgets, billing, thresholds or day and week boundaries.
+- Every edit first waits for the engine's `validatePreferences` (3 seconds), which returns a SHA-256 acknowledgement of the payload. The digest covers the compact configuration by its own SHA-256 hash, and the reply includes Core’s normalized configuration and warnings. Edits that change collectors also wait for `configure` (15 seconds). A failed write restores the last acknowledged fields and collector configuration, and offers a restart if that rollback fails. WPF never recalculates budgets, billing, thresholds or day and week boundaries.
 - Edits from all windows are serialized and written off the UI thread under a named mutex (1-second wait). The file must still match the version the session loaded, so a stale writer fails instead of overwriting another process.
 - The file is limited to 60 KiB, written to a flushed temporary file and atomically replaced. Redirected paths are refused.
 - A malformed file is renamed to `<original>.damaged-<UTC timestamp>` (at most three backups per file) and the app starts from defaults, telling the user once with only the backup's name. A file from a newer schema is never overwritten by ordinary edits; Settings offers **Back Up and Use Defaults**.

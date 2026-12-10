@@ -10,6 +10,7 @@ internal enum PreferencesApplyResult { Applied, Invalid, EngineFailed, SaveFaile
 /// Serializes immediate settings edits against the acknowledged engine state.
 internal sealed class PreferencesSession
 {
+    private readonly System.Collections.Generic.HashSet<(string? Saved, string Projected)> pendingCompact = new();
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly Func<object, Task> configure;
     private readonly Func<DesktopPreferences, bool> save;
@@ -23,6 +24,20 @@ internal sealed class PreferencesSession
     {
         if (!initial.IsValid) throw new ArgumentException("Invalid initial preferences.");
         Current = initial; this.configure = configure; this.save = save; this.acknowledge = acknowledge;
+    }
+
+    internal async Task SaveCompactProjectionAsync(string? saved, string projected, string[] warnings)
+    {
+        if (Current.CompactBarConfiguration != saved || saved == projected) return;
+        var candidate = (saved, projected);
+        lock (pendingCompact) { if (!pendingCompact.Add(candidate)) return; }
+        try
+        {
+            // A user edit or another projection may have committed while this read waited.
+            await ChangeAsync(current => current.CompactBarConfiguration == saved
+                ? current with { CompactBarConfiguration = projected, WarningKinds = warnings } : current);
+        }
+        finally { lock (pendingCompact) pendingCompact.Remove(candidate); }
     }
 
     internal Task<PreferencesApplyResult> ChangeAsync(Func<DesktopPreferences, DesktopPreferences> edit)
@@ -39,6 +54,7 @@ internal sealed class PreferencesSession
             try { next = await edit(previous); }
             catch (Exception error) when (error is System.IO.IOException or OperationCanceledException or EngineCommandException)
             { return PreferencesApplyResult.EngineFailed; }
+            if (confirmedSave == null && ReferenceEquals(previous, next)) return PreferencesApplyResult.Applied;
             if (!next.IsValid) return PreferencesApplyResult.Invalid;
             if (acknowledge != null)
             {

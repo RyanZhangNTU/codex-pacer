@@ -109,7 +109,8 @@ public enum PacerEngine {
             codexProgressPaths: .init(root: progressRoot), allowsStorageRecovery: !readOnly,
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings,
-            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
+            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
+            demoCodexWindows: demo && CommandLine.arguments.contains("--demo-codex-windows"), demoAlert: demoAlert,
             demoAlertSound: CommandLine.arguments.contains("--demo-alert-sound"),
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
         await serve(runtime, input: EngineInput())
@@ -580,6 +581,7 @@ actor EngineRuntime {
     private let allowsStorageRecovery: Bool
     /// The demo's Codex task works with three subagents, as the Mac's `--demo-subagents`.
     private let demoSubagents: Bool
+    private let demoCodexWindows: Bool
     private let demoAlert: EngineDemoAlert?
     private var demoAlertTimer: Task<Void, Never>?
     private var demoAlertSample: HarnessActivity?
@@ -622,11 +624,12 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
-         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
+         demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
          demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
+        self.demoCodexWindows = demo && demoCodexWindows
         self.demoAlert = demo ? demoAlert : nil
         self.demoAlertSound = demoAlertSound
         self.demoAntigravity = demo && (demoAntigravity || demoAntigravityGuide)
@@ -3277,12 +3280,11 @@ actor EngineRuntime {
             if demoAlert != nil {
                 demoActivity = demoAlertSample ?? HarnessActivity(activities: DemoScenario.alertTasks(at: date))
             } else { demoActivity = HarnessActivity(activities: rows, requests: requests) }
-            quota = Dictionary(uniqueKeysWithValues: [AgentProvider.codex, .claude].compactMap { provider in
-                DemoScenario.quota(provider, at: date).last.map { (provider, $0) }
-            })
             for provider in [AgentProvider.codex, .claude] {
+                let samples = DemoScenario.quota(provider, at: date, codexFiveHour: demoCodexWindows)
+                quota[provider] = samples.last
                 var history = QuotaCycleHistory()
-                for sample in DemoScenario.quota(provider, at: date) { history.record(sample) }
+                for sample in samples { history.record(sample) }
                 if provider == .codex { codexHistory.receive(snapshot: quota[provider], history: history, warning: nil) }
                 else { claudeHistory.receive(snapshot: quota[provider], history: history, warning: nil) }
             }
@@ -3551,7 +3553,8 @@ actor EngineRuntime {
         if enabled.contains(.deepseek), let source = walletSource {
             let reading = source.wallet(at: date, configuration: deepseekSettings, reminders: reminderSettings)
             hasBudget = reading.daily != nil || reading.weekly != nil
-            compactWallet = .init(reading, preferred: .init(rawValue: deepseekSettings.ringPeriod) ?? .day)
+            compactWallet = .init(reading, preferred: .init(rawValue: deepseekSettings.ringPeriod) ?? .day,
+                                  failed: balanceState?.error != nil)
             wallet = source.presentation(wallet: reading, at: date, hideProjects: hideProjects, configuration: deepseekSettings,
                 compactUsesBudget: enabled.intersection([.codex, .claude]).count < 2, reminders: reminderSettings, connection: balanceState,
                 panel: panelOptions)
@@ -3647,8 +3650,17 @@ actor EngineRuntime {
             credits: credits, creditSettings: creditSettings,
             resetLeadDays: ResetExpiryReminder.leadDays(reminderSettings.resetDays), now: date)
         let compactContext = CompactBarContext(activities: visibleActivities, requests: visibleRequests, completions: inbox.unreadActivities,
-            sources: HarnessRegistry.descriptors.filter { $0.hasQuotaDisplay && enabled.contains($0.id) }.map(\.id).map { provider in
-                .init(provider: provider, snapshot: snapshots[provider], failed: failedProviders.contains(provider))
+            sources: HarnessRegistry.descriptors.filter { $0.hasQuotaWindows && enabled.contains($0.id) }.map { module in
+                let provider = module.id
+                let full = fullQuotas[provider] ?? localQuota[provider]?.snapshot ?? snapshots[provider]
+                let selected = module.quotaGroups.map { $0.selection(in: full, saved: harnessQuotaGroups[$0.defaultsKey]) }
+                let history: QuotaCycleHistory? = switch provider {
+                case .codex: codexHistory.history
+                case .claude: claudeHistory.history
+                default: localQuotaHistory[provider]?.history
+                }
+                return .init(provider: provider, snapshot: full, failed: failedProviders.contains(provider),
+                             selectedBucketID: selected, history: history)
             }, wallet: compactWallet, credits: creditModules.map { provider in
                 .init(provider: provider, credits: credits[provider], stale: accountCredits[provider]?.stale == true, now: date,
                       figure: creditSettings[provider]?.bar ?? .available, settings: creditSettings[provider] ?? .default)

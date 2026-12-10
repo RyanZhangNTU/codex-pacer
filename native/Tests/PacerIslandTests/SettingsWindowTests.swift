@@ -2,10 +2,126 @@ import AppKit
 import PacerCore
 import SwiftUI
 import XCTest
+import PacerTestSupport
 @testable import PacerIsland
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+    func testQuotaInspectorUsesServiceRowsAndHidesRingHintsForNumberOnly() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.rings")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-codex-windows", "--demo-collapsed"], defaults: defaults)
+        var layout = CompactBarConfiguration.standard(enabled: [.codex, .claude])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        for show in [CompactBarConfiguration.Quota.Show.ringAndNumber, .numberOnly, .ringOnly] {
+            layout.quotas[item.rawValue]?.show = show
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+                providers: [.codex, .claude], openNotifications: {})
+            let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            let labels = accessibilityValues(.staticText, in: host), menus = accessibilityValues(.menuButton, in: host)
+            XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service1" : "layout.quota_component.outer")))
+            XCTAssertTrue(labels.contains(L10n.text(show == .numberOnly ? "layout.quota_component.service2" : "layout.quota_component.inner")))
+            XCTAssertEqual(labels.contains(L10n.text("layout.quota_component.source")), show != .ringOnly)
+            XCTAssertEqual(labels.contains(L10n.text("layout.quota_component.dim_ring")), show == .ringAndNumber)
+            XCTAssertTrue(menus.contains("Codex"))
+            XCTAssertTrue(menus.contains(L10n.text("settings.window_weekly")))
+            window.close()
+        }
+        await model.shutdown()
+    }
+
+    func testQuotaInspectorShowsTheProjectedRingAndApplicableText() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.quotaInspector")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .enabled).save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: ["--demo", "--demo-codex-windows"], defaults: defaults)
+        var layout = CompactBarConfiguration.standard(enabled: [.codex, .deepseek])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        let weekly = L10n.text("settings.window_weekly")
+        let fiveHour = L10n.text("settings.window_five_hour")
+        let split = L10n.text("layout.quota_component.hint.split")
+        let balance = L10n.text("deepseek.mode.balance")
+
+        func countRings(in view: NSView) -> Int {
+            (view is QuotaRingsView ? 1 : 0) + view.subviews.reduce(0) { $0 + countRings(in: $1) }
+        }
+
+        for dual in [false, true] {
+            layout.quotas[item.rawValue]?.second = dual ? .init(.deepseek) : nil
+            layout.quotas[item.rawValue]?.show = dual ? .numberOnly : .ringAndNumber
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+                providers: [.codex, .deepseek], openNotifications: {})
+            let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+            let labels = accessibilityValues(.staticText, in: host)
+            let summary = dual ? "Codex \(weekly) · DeepSeek \(balance)" : "Codex · \(fiveHour) + \(weekly)"
+            XCTAssertTrue(labels.contains(summary))
+            XCTAssertEqual(labels.contains(split), !dual)
+            XCTAssertEqual(labels.contains(balance), dual)
+            XCTAssertEqual(countRings(in: host), dual ? 0 : 2, "The preview and inspector both draw the selected ring")
+        }
+        await model.shutdown()
+    }
+
+    func testSingleDeepSeekHasNoEmptyRowBeforeSharedQuotaSettings() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.singleDeepSeek")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, defaults: defaults)
+        var layout = CompactBarConfiguration.standard(enabled: [.deepseek])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        layout.quotas[item.rawValue] = .init(first: .init(.deepseek), show: .ringAndNumber)
+        let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+            providers: [.deepseek], openNotifications: {})
+        let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 800).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 800), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+
+        let elements = accessibilityElements(in: host)
+        func frame(for key: String, role: NSAccessibility.Role? = nil) throws -> CGRect {
+            let text = L10n.text("layout.quota_component." + key)
+            let label = try XCTUnwrap(elements.first {
+                guard role == nil || $0.accessibilityRole?() == role else { return false }
+                let value: String? = $0.accessibilityValue?()
+                return value == text || $0.accessibilityLabel?() == text
+            }, text)
+            return try XCTUnwrap(label.accessibilityFrame?())
+        }
+
+        let gap = try frame(for: "show", role: .staticText).minY - frame(for: "shared").maxY
+        // The control and row padding fit in this gap. A blank CardRows child adds at least 44 points.
+        XCTAssertGreaterThan(gap, 0)
+        XCTAssertLessThan(gap, 80)
+        await model.shutdown()
+    }
+
+    private func accessibilityValues(_ role: NSAccessibility.Role, in node: AnyObject) -> [String] {
+        accessibilityElements(in: node).compactMap { element -> String? in
+            guard element.accessibilityRole?() == role else { return nil }
+            return element.accessibilityValue?()
+        }
+    }
+
+    private func accessibilityElements(in node: AnyObject) -> [AnyObject] {
+        [node] + (node.accessibilityChildren?() ?? []).flatMap { accessibilityElements(in: $0 as AnyObject) }
+    }
+
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
         _ = NSApplication.shared
         let services: [AgentProvider] = [.codex, .claude, .deepseek]

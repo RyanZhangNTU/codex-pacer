@@ -13,6 +13,8 @@ namespace CodexPacer.Windows;
 internal sealed class EngineClient : IAsyncDisposable
 {
     private const int Version = 1, MaximumFrame = 1024 * 1024;
+    // These requests carry JSON inside strings. Escape quotes once so the largest bars fit the pipe.
+    private static readonly JsonSerializerOptions ShellWire = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
     private readonly CancellationTokenSource lifetime = new();
     private readonly EngineCommandWriter writer;
@@ -72,7 +74,7 @@ internal sealed class EngineClient : IAsyncDisposable
             () => { connectionClosed = true; job?.Dispose(); });
     }
 
-    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoAlertSound = false)
+    internal async Task StartAsync(string executable, bool demo, string language, object? configuration = null, bool referenceFixture = false, bool claudeWebFixture = false, bool readOnlyDiagnostics = false, Guid? notificationQa = null, string? claudeRuntimeRoot = null, string? codexProgressRuntimeRoot = null, EngineCrashLog? crashLog = null, bool? addressGuard = null, bool demoSubagents = false, bool demoAntigravity = false, bool demoAntigravityGuide = false, string? demoAlert = null, bool kernelTimeFixture = false, bool demoCodexWindows = false, bool demoAlertSound = false)
     {
         if (process != null) throw new InvalidOperationException("Engine already started.");
         this.crashLog = crashLog;
@@ -92,6 +94,7 @@ internal sealed class EngineClient : IAsyncDisposable
         };
         if (demo) start.ArgumentList.Add("--demo");
         if (demo && demoSubagents) start.ArgumentList.Add("--demo-subagents");
+        if (demo && demoCodexWindows) start.ArgumentList.Add("--demo-codex-windows");
         DemoAlertSound = demo && demoAlertSound;
         if (DemoAlertSound) start.ArgumentList.Add("--demo-alert-sound");
         if (demo && demoAlert != null) { start.ArgumentList.Add("--demo-alert"); start.ArgumentList.Add(demoAlert); }
@@ -195,7 +198,7 @@ internal sealed class EngineClient : IAsyncDisposable
         byte[] frame = JsonSerializer.SerializeToUtf8Bytes(new
         {
             protocolVersion = Version, id, method, @params = parameters, supportsHarnessModules = true
-        });
+        }, method is "projectCompactBar" or "validatePreferences" ? ShellWire : null);
         if (frame.Length > 64 * 1024) throw new EngineCommandException("commandLimit");
         var response = new TaskCompletionSource<JsonElement?>(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!pending.TryAdd(id, response)) throw new InvalidOperationException("Duplicate engine command.");

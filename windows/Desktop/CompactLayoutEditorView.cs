@@ -76,6 +76,8 @@ internal sealed class CompactLayoutEditorView : Grid
     }
     private T Resource<T>(string name) => (T)resources[name];
 
+    internal AlternatingQuotaText? Numbers(string id) => chips.TryGetValue(id, out var chip) ? (chip.Child as CompactQuotaView)?.Numbers : null;
+
     internal void SetSelected(string? id) { selected = id; Paint(); }
 
     /// The bar as the island shows it now: its components in their lanes with live values.
@@ -164,7 +166,14 @@ internal sealed class CompactLayoutEditorView : Grid
     /// The component as the island draws it, or its symbol and short name, faint, when it has nothing to show now.
     private void Fill(ChipHandle chip, CompactComponent value, CompactProjection projection, EngineSnapshot? snapshot)
     {
-        UIElement? live = value.Visible ? LiveComponent(value, projection, snapshot) : null;
+        UIElement? live = null;
+        if (value.Visible && value.Quota != null)
+        {
+            var quota = chip.Child as CompactQuotaView ?? new CompactQuotaView(false);
+            quota.Update(value, CompactMetrics.Standard, SystemParameters.ClientAreaAnimation);
+            live = quota;
+        }
+        else if (value.Visible) live = LiveComponent(value, projection, snapshot);
         if (live is FrameworkElement element) { element.IsHitTestVisible = false; element.VerticalAlignment = VerticalAlignment.Center; }
         chip.Child = live ?? FaintLabel(value);
         chip.ToolTip = live != null ? value.Label : ui.Has("main.collapsed.nothing_now") ? ui.Text("main.collapsed.nothing_now").Replace("%@", value.Label, StringComparison.Ordinal) : value.Label;
@@ -199,15 +208,7 @@ internal sealed class CompactLayoutEditorView : Grid
                 var first = new CompactValueView(false, CompactInk.Stopwatch, 11, 12); first.Update(value.Text, value.Unit, PacerPalette.Primary, sizes); return first;
             case "warnings":
                 var warnings = new CompactWarningsView(); warnings.Update(snapshot?.CompactWarnings, choices.WarningStyle, choices.WarningLimit, sizes.Warning); return warnings;
-            case "quotaGauge": var gauge = new CompactQuotaGlyph(); gauge.Update(projection with { Metrics = sizes }, snapshot?.Wallet); return gauge;
             case "priceClock": var clock = new DeepSeekPriceClock { Compact = true, Width = sizes.Gauge, Height = sizes.Gauge }; clock.Update(snapshot?.Wallet); return clock;
-            case "quota":
-                var quota = new AlternatingQuotaText { FontSize = sizes.Value, UnitSize = sizes.Unit, Pair = choices.QuotaMultiple == "pair" };
-                quota.Update(value.Entries.Select(entry => new AlternatingQuotaText.Item(entry.Provider, entry.Text, entry.Dimmed, entry.Low == true)).ToArray(), false);
-                return quota;
-            case "timeRemaining":
-                var time = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                IslandWindow.RenderTime(time, value, false, sizes); return time;
             default: return null;
         }
     }

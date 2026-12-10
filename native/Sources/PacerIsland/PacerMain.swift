@@ -273,8 +273,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     func applicationDidFinishLaunching(_ notification: Notification) {
         PreferencesMigration.migrate(to: .standard, from:
             UserDefaults.standard.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:])
-        UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false,
-            "compactMetric": "remaining", "quotaWindowID": QuotaWindowSelection.weekly.rawValue])
+        UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false])
         AppTheme(defaults: .standard).apply()
         var demoArguments = CommandLine.arguments
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")

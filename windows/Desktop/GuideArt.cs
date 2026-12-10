@@ -126,8 +126,7 @@ internal static class GuideArt
     internal static CompactQuotaGlyph Quota(string provider, double size, double remaining, double? time = null, bool light = false)
     {
         var ring = new CompactQuotaGlyph { PreviewLight = light };
-        ring.Update(new(1, "", [], [], [], [], [], [], [], [], [new(provider, remaining, false, time)], [], false, false,
-            Metrics: CompactMetrics.Standard with { Gauge = size }), null);
+        ring.Update(new([new(provider, remaining, false, time)], "single", null), size);
         return ring;
     }
 

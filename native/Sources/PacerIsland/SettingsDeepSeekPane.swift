@@ -9,7 +9,6 @@ struct DeepSeekBudgetSettings: Equatable {
     var budgetMode: Bool
     var daily: Double?
     var weekly: Double?
-    var ringPeriod: DeepSeekBudgetPeriod.Kind
     var active: DeepSeekBudgets { budgetMode ? DeepSeekBudgets(daily: daily, weekly: weekly) : DeepSeekBudgets() }
     var isEmpty: Bool { active.isEmpty }
     /// Switching to budgets with no amount fills in the suggestion; earlier amounts come back as they were.
@@ -27,15 +26,13 @@ struct DeepSeekBudgetSettings: Equatable {
     static func load(from defaults: UserDefaults = .standard) -> Self {
         let budgets = DeepSeekBudgets(daily: amount(IslandModel.deepseekDailyBudgetKey, in: defaults),
             weekly: amount(IslandModel.deepseekWeeklyBudgetKey, in: defaults))
-        return Self(budgetMode: defaults.string(forKey: IslandModel.deepseekModeKey) == "budget", daily: budgets.daily, weekly: budgets.weekly,
-            ringPeriod: defaults.string(forKey: IslandModel.deepseekRingPeriodKey).flatMap(DeepSeekBudgetPeriod.Kind.init(rawValue:)) ?? .day)
+        return Self(budgetMode: defaults.string(forKey: IslandModel.deepseekModeKey) == "budget", daily: budgets.daily, weekly: budgets.weekly)
     }
     func save(to defaults: UserDefaults) {
         let budgets = DeepSeekBudgets(daily: daily, weekly: weekly)
         for (key, value) in [(IslandModel.deepseekDailyBudgetKey, budgets.daily), (IslandModel.deepseekWeeklyBudgetKey, budgets.weekly)] {
             if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
         }
-        defaults.set(ringPeriod.rawValue, forKey: IslandModel.deepseekRingPeriodKey)
         defaults.set(budgetMode ? "budget" : "balance", forKey: IslandModel.deepseekModeKey)
     }
 }
@@ -52,8 +49,7 @@ struct SettingsDeepSeekSections: View {
     @Binding var showsTurnCost: Bool
     @Binding var showsProgressRing: Bool
     @Binding var speedSource: String
-    /// The collapsed ring showing DeepSeek's budget, if any, and the way to choose one.
-    let ringSlot: QuotaRingSlot?
+    let hasQuotaRing: Bool
     let openCollapsedBar: () -> Void
     let openHistory: () -> Void
     @Binding var home: String
@@ -129,9 +125,8 @@ struct SettingsDeepSeekSections: View {
                     budgetField($budgets.weekly, label: L10n.text("deepseek.budget.weekly"),
                         reference: average.map { L10n.text("deepseek.budget.average_week", DeepSeekWallet.compactSpend($0 * 7)) })
                 }
-                // Which budget the ring shows is chosen with the rings, in Collapsed Bar.
-                CardRow(title: L10n.text(ringSlot == .outer ? "deepseek.ring_hint.outer" : ringSlot == .inner ? "deepseek.ring_hint.inner" : "deepseek.ring_hint.none")) {
-                    Button(L10n.text(ringSlot == nil ? "deepseek.ring_hint.choose" : "deepseek.ring_hint.change"), action: openCollapsedBar)
+                CardRow(title: L10n.text("layout.quota_component")) {
+                    Button(L10n.text(hasQuotaRing ? "deepseek.ring_hint.change" : "deepseek.ring_hint.choose"), action: openCollapsedBar)
                         .buttonStyle(.link).font(.system(size: 12.5))
                 }
             }

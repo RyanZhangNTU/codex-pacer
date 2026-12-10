@@ -305,8 +305,11 @@ struct DeepSeekActivityState: Sendable {
         }
         sessions[key] = value.canonicalized(); progress[key] = state
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
-        if sessions.count > 128 {
-            for id in sessions.keys.sorted(by: { (sessions[$0]?.lastObserved ?? .distantPast) > (sessions[$1]?.lastObserved ?? .distantPast) }).dropFirst(128) {
+        let maximumSessions = 512
+        if sessions.count > maximumSessions {
+            let closed = sessions.filter { $0.value.phase != .running && $0.value.phase != .waitingForInput }
+                .sorted { ($0.value.lastObserved ?? .distantPast) > ($1.value.lastObserved ?? .distantPast) }
+            for (id, _) in closed.dropFirst(max(0, maximumSessions - status.attachedThreads)) {
                 sessions.removeValue(forKey: id); progress.removeValue(forKey: id); metrics.removeValue(forKey: id); historicalRunning.remove(id)
                 wakeDeadlines.removeValue(forKey: id)
                 requests = requests.filter { !$0.key.hasPrefix(id + ":") }

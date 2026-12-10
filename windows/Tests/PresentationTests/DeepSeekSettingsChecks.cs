@@ -21,7 +21,7 @@ internal static class DeepSeekSettingsChecks
     {
         CultureInfo previous = CultureInfo.CurrentUICulture; CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(language);
         await using var engine = new EngineClient(); bool reject = false; int configurations = 0;
-        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "deepseek", ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "enabled" } };
+        var preferences = new DesktopPreferences { IslandAppearance = "classic", LastSettingsPane = "deepseek", DeepSeekRingPeriod = "week", ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "enabled" } };
         string root = Path.Combine(Path.GetTempPath(), "pacer-budget-ui-" + Guid.NewGuid().ToString("N")); Directory.CreateDirectory(root);
         string file = Path.Combine(root, "preferences.json"); var store = new PreferencesStore(file); _ = store.Load();
         Check(store.Save(preferences), "An isolated budget UI profile initializes");
@@ -45,7 +45,9 @@ internal static class DeepSeekSettingsChecks
             Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < 0.5 && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < 0.5 && module.IsChecked == true,
                 "DeepSeek must retain the original settings canvas and acknowledged module state");
             Check(!Find<Button>(window, "settings.deepseek.sign_in").IsEnabled, "The page must keep the unsupported account connection action disabled");
-            Check(Descendants(island).OfType<CompactQuotaGlyph>().All(value => value.RingCount == 0 && value.ShowsPriceClock), "DeepSeek without budgets must show its actual price clock in the header and strip");
+            bool HasBarClocks() => new[] { "HeaderTrailing", "StripTrailing" }.All(lane =>
+                ((StackPanel)island.FindName(lane)).Children.OfType<Button>().Any(button => button.Content is DeepSeekPriceClock { Compact: true }));
+            Check(HasBarClocks() && island.CompactQuotas(false).All(q => q.Ring.RingCount == 0), "DeepSeek without budgets must show its actual price clock in the header and strip");
             Check(progress.IsChecked == true, "DeepSeek progress is on by default, as on the Mac");
             Toggle(progress); await Until(() => !session.Current.DeepSeekProgressRing && progress.IsEnabled);
             await island.WaitForPresentationAsync();
@@ -63,7 +65,7 @@ internal static class DeepSeekSettingsChecks
             Check(session.Current.DeepSeekDailyBudget == suggestion.SuggestedDaily && session.Current.DeepSeekWeeklyBudget == suggestion.SuggestedWeekly,
                 "First switching to budgets must use the shared Core suggestion");
             Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 2 && Descendants(island).OfType<DeepSeekBudgetDial>().Any(), "Saved amounts must drive the actual solo budget face");
-            Check(Descendants(island).OfType<CompactQuotaGlyph>().All(value => value.RingCount == 0 && value.ShowsPriceClock), "The original automatic DeepSeek-only layout retains its clock even with budgets; a budget ring requires an explicit choice");
+            Check(HasBarClocks() && island.CompactQuotas(false).All(q => q.Ring.RingCount == 0), "The original automatic DeepSeek-only layout retains its clock even with budgets; a budget ring requires an explicit choice");
             daily.Text = "12.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudget == 12.5 && daily.IsEnabled);
             weekly.Text = "75"; Enter(window, weekly); await Until(() => session.Current.DeepSeekWeeklyBudget == 75 && weekly.IsEnabled);
             Check(session.Current.DeepSeekDailyBudget == 12.5, "A weekly edit must preserve the independently acknowledged daily amount");
@@ -76,10 +78,9 @@ internal static class DeepSeekSettingsChecks
             var savedBudget = engine.LatestSnapshot!.Wallet!.Solo!.Budgets.First(value => value.Kind == "day");
             Check(savedBudget.Exceeded || Math.Abs(savedBudget.Fraction * 12.5 + engine.LatestSnapshot.Wallet.Today + engine.LatestSnapshot.Wallet.Elsewhere - 12.5) < 1e-8,
                 "Save rollback must restore the actual engine budget, not only the field text");
-            // The ring's budget period is chosen with the rings in Collapsed Bar.
+            // An upgraded profile keeps its budget period while the quota card edits the service.
             Check(!SelfAndDescendants(window).OfType<RadioButton>().Any(value => AutomationProperties.GetAutomationId(value).StartsWith("settings.deepseek.ring.", StringComparison.Ordinal)),
-                "The DeepSeek page leaves the ring period to the rings' own settings");
-            await session.ChangeAsync(p => p with { DeepSeekRingPeriod = "week" }); await Until(() => session.Current.DeepSeekRingPeriod == "week" && budget.IsEnabled);
+                "The DeepSeek page has no budget-period picker");
             Check(engine.LatestSnapshot!.Wallet!.Settings!.CompactBudgetKind == "week", "The ring period choice must reach the real collapsed budget reading");
             Select(balance); await Until(() => session.Current.DeepSeekMode == "balance" && balance.IsEnabled);
             Check(session.Current.DeepSeekDailyBudget == 12.5 && session.Current.DeepSeekWeeklyBudget == 75 && engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 0,
@@ -90,32 +91,44 @@ internal static class DeepSeekSettingsChecks
             Check(new PreferencesStore(file).Load().Value.DeepSeekSpeedSource == "account", "The displayed account speed option survives a storage restart");
             Select(Find<RadioButton>(window, "settings.deepseek.speed.local")); await Until(() => session.Current.DeepSeekSpeedSource == "local" && budget.IsEnabled);
             Check(new PreferencesStore(file).Load().Value.DeepSeekSpeedSource == "local", "The displayed local speed option survives a storage restart");
-            var originalRings = session.Current;
-            await session.ChangeAsync(async value => await NativeCompactBar.Shared.EditAsync(value with {
-                ProviderModes = new(value.ProviderModes) { ["codex"] = "enabled" }, QuotaRingOuter = "deepseek", QuotaRingInner = "codex"
-            }, language, ["codex", "deepseek"], new("show", "quotaGauge")));
-            await Until(() => Find<TextBlock>(window, "settings.deepseek.ring_hint").Text == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.outer"));
-            Check((string)Find<Button>(window, "settings.deepseek.ring_link").Content == UiText.For(language == "zh-Hans").Text("deepseek.ring_hint.change"), "The ring hint uses the shared chosen slot instead of provider count");
-            Invoke(Find<Button>(window, "settings.deepseek.ring_link")); await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SettingsLayoutTab == "collapsedBar");
-            await Until(() => Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek");
-            Check(Find<ComboBox>(window, "compact.ring.0").SelectedValue as string == "deepseek", "The ring link opens the actual collapsed-bar editor");
-            Check(Find<RadioButton>(window, "compact.option.deepseekRing.week").IsChecked == true, "The rings' card shows the DeepSeek ring's budget period");
-            await session.ChangeAsync(value => value with { ProviderModes = originalRings.ProviderModes, QuotaRingOuter = originalRings.QuotaRingOuter,
-                QuotaRingInner = originalRings.QuotaRingInner, CompactLayout = originalRings.CompactLayout, WarningKinds = originalRings.WarningKinds });
+            var ui = UiText.For(language == "zh-Hans");
+            var original = session.Current;
+            var defaultBar = await NativeCompactBar.Shared.ReadAsync(original, language, ["deepseek"]);
+            string id = defaultBar.QuotaIds.Single();
+            Check((string)Find<Button>(window, "settings.deepseek.ring_link").Content == ui.Text("deepseek.ring_hint.choose"),
+                "A number-only wallet offers to choose a ring");
+            await session.ChangeAsync(p => NativeCompactBar.Shared.EditAsync(p, language, ["deepseek"],
+                new("quota", id, Field: "show", Value: "ringAndNumber")));
+            await Until(() => (string)Find<Button>(window, "settings.deepseek.ring_link").Content == ui.Text("deepseek.ring_hint.change"));
+            Check(Find<TextBlock>(window, "settings.deepseek.ring_hint").Text == ui.Text("layout.quota_component"),
+                "The budget row links to the quota component");
+            Invoke(Find<Button>(window, "settings.deepseek.ring_link"));
+            await Until(() => Descendants(window).OfType<ComboBox>().Any(menu => menu.IsVisible &&
+                AutomationProperties.GetAutomationId(menu) == "compact.quota.service.0" && Equals(menu.SelectedValue, "deepseek")));
+            Check(!Descendants(window).OfType<ComboBox>().Any(menu => menu.IsVisible && AutomationProperties.GetAutomationId(menu).StartsWith("compact.quota.period."))
+                && store.Load().Value.DeepSeekRingPeriod == "week", "The wallet card keeps the saved weekly budget period");
+            await session.ChangeAsync(p => p with { CompactBarConfiguration = original.CompactBarConfiguration });
             await window.NavigateAsync("deepseek"); await Pump();
             daily = Find<TextBox>(window, "settings.deepseek.budget.daily"); weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
             budget = Find<RadioButton>(window, "settings.deepseek.mode.budget"); balance = Find<RadioButton>(window, "settings.deepseek.mode.balance");
             // Where the money went and the week are blocks on the Expanded Panel page, as on the Mac.
-            await window.NavigateAsync("layout", "expandedPanel"); await Until(() => Descendants(window).OfType<Button>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.block.deepseekWeek.toggle"));
-            var week = Find<Button>(window, "panel.block.deepseekWeek.toggle"); var spend = Find<Button>(window, "panel.block.deepseekSpend.toggle");
+            const string weekID = "panel.block.deepseekWeek.toggle", spendID = "panel.block.deepseekSpend.toggle", restoreID = "panel.restore";
+            // Settings ignores a click while its previous save is pending, and the
+            // saved preferences can arrive before that save finishes and the page redraws.
+            bool Ready(string id) => Descendants(window).OfType<Button>().Any(value => value.IsVisible && value.IsEnabled && AutomationProperties.GetAutomationId(value) == id);
+            await window.NavigateAsync("layout", "expandedPanel"); await Until(() => Ready(weekID) && Ready(spendID));
+            var week = Find<Button>(window, weekID); var spend = Find<Button>(window, spendID);
             Check(Equals(week.Tag, "added") && Equals(spend.Tag, "added") && session.Current.ExpandedPanelLayout == null,
                 "DeepSeek alone starts from the automatic layout with its charts, as the panel was before blocks");
-            Invoke(week); await Until(() => session.Current.ExpandedPanelLayout is { } saved && !PresentationWait.Places(saved, "deepseekWeek"));
-            Invoke(Find<Button>(window, "panel.block.deepseekSpend.toggle"));
-            await Until(() => session.Current.ExpandedPanelLayout is { } saved && !PresentationWait.Places(saved, "deepseekSpend"));
+            Invoke(week);
+            await Until(() => session.Current.ExpandedPanelLayout is { } saved && !PresentationWait.Places(saved, "deepseekWeek")
+                && Ready(spendID) && Equals(Find<Button>(window, weekID).Tag, "add"));
+            Invoke(Find<Button>(window, spendID));
+            await Until(() => session.Current.ExpandedPanelLayout is { } saved && !PresentationWait.Places(saved, "deepseekSpend")
+                && Ready(restoreID) && Equals(Find<Button>(window, spendID).Tag, "add"));
             await Until(() => !Descendants(island).OfType<DeepSeekWeekView>().Any() && !Descendants(island).OfType<DeepSeekDistributionView>().Any());
             Check(Descendants(island).OfType<DeepSeekSoloView>().Count() == 1, "Removing the charts keeps the dial and what sits beside it");
-            Invoke(Find<Button>(window, "panel.restore")); await Until(() => session.Current.ExpandedPanelLayout == null);
+            Invoke(Find<Button>(window, restoreID)); await Until(() => session.Current.ExpandedPanelLayout == null);
             await Until(() => Descendants(island).OfType<DeepSeekWeekView>().Any() && Descendants(island).OfType<DeepSeekDistributionView>().Any());
             await window.NavigateAsync("deepseek"); await Pump();
             daily = Find<TextBox>(window, "settings.deepseek.budget.daily"); weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
@@ -127,7 +140,7 @@ internal static class DeepSeekSettingsChecks
             Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Select(value => value.Kind).SequenceEqual(new[] { "week" }), "Zero must turn off only the daily budget");
             weekly.Text = ""; Enter(window, weekly); await Until(() => session.Current.DeepSeekWeeklyBudget == null && weekly.IsEnabled);
             await island.WaitForPresentationAsync();
-            Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 0 && Descendants(island).OfType<CompactQuotaGlyph>().All(value => value.ShowsPriceClock), "Blank must turn off the last budget and restore the price clock");
+            Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 0 && HasBarClocks(), "Blank must turn off the last budget and restore the price clock");
             var cost = Find<CheckBox>(window, "settings.deepseek.turn_cost"); Toggle(cost); await Until(() => !session.Current.DeepSeekShowsTurnCost && cost.IsEnabled);
             Check(engine.LatestSnapshot!.Presentation!.Rows.Where(value => value.Provider == "deepseek").All(value => value.Cost == null), "The per-turn display choice must change shared row metadata");
             Toggle(module); await Until(() => session.Current.ProviderModes["deepseek"] == "disabled" && module.IsEnabled);

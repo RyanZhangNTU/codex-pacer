@@ -8,14 +8,15 @@ import PacerCore
 /// place as a faint label, so it can still be found and moved.
 struct CompactLayoutEditor: View {
     @ObservedObject var model: IslandModel
-    @Binding var layout: CompactIslandLayout
+    @Binding var layout: CompactBarConfiguration
     let providers: Set<AgentProvider>
-    var selection: Binding<CompactIslandLayout.Component?> = .constant(nil)
-    @State private var dragged: CompactIslandLayout.Component?
+    let snapshot: CompactBarSnapshot
+    var selection: Binding<CompactBarConfiguration.Item?> = .constant(nil)
+    @State private var dragged: CompactBarConfiguration.Item?
     @State private var dragLocation = CGPoint.zero
     @State private var dropRegions: [CompactEditorDropRegion] = []
-    @State private var hovered: CompactIslandLayout.Component?
-    @FocusState private var focusedComponent: CompactIslandLayout.Component?
+    @State private var hovered: CompactBarConfiguration.Item?
+    @FocusState private var focusedComponent: CompactBarConfiguration.Item?
     @Environment(\.pacerAccent) private var accent
     private static let barHeight: CGFloat = 34
     private static let menuBarHeight: CGFloat = 24
@@ -60,8 +61,7 @@ struct CompactLayoutEditor: View {
     }
 
     private var bar: some View {
-        let snapshot = model.compactBarSnapshot()
-        return HStack(spacing: 0) {
+        HStack(spacing: 0) {
             laneEditor(.leading, snapshot: snapshot)
             camera
             laneEditor(.trailing, snapshot: snapshot)
@@ -106,7 +106,7 @@ struct CompactLayoutEditor: View {
     }
 
     private func laneEditor(_ lane: CompactIslandLayout.Lane, snapshot: CompactBarSnapshot) -> some View {
-        let components = layout.visibleComponents(in: lane, providers: providers)
+        let components = layout.editorItems(in: lane, enabled: providers)
         return HStack(spacing: attached ? 4 : 6) {
             if components.isEmpty {
                 Text(L10n.text("layout.drop_here")).font(.system(size: 10.5)).foregroundStyle(PacerPalette.overlay(0.45))
@@ -122,9 +122,11 @@ struct CompactLayoutEditor: View {
         .accessibilityElement(children: .contain).accessibilityLabel(title(lane))
     }
 
-    private func chip(_ component: CompactIslandLayout.Component, snapshot: CompactBarSnapshot) -> some View {
+    private func chip(_ component: CompactBarConfiguration.Item, snapshot: CompactBarSnapshot) -> some View {
         let selected = selection.wrappedValue == component
-        let showsLive = CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot)
+        let enabled = layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true
+        let showsLive = enabled && CompactIslandComponent.isVisible(component, model: model,
+            showsStatus: layout.components.contains(.status), snapshot: snapshot)
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         return Group {
             if showsLive {
@@ -144,8 +146,8 @@ struct CompactLayoutEditor: View {
         .onTapGesture { selection.wrappedValue = component; focusedComponent = component }
         .gesture(rearrangeGesture(component))
         .focusable().focusEffectDisabled().focused($focusedComponent, equals: component)
-        .onKeyPress(.leftArrow) { layout.shift(component, by: -1, providers: providers); return .handled }
-        .onKeyPress(.rightArrow) { layout.shift(component, by: 1, providers: providers); return .handled }
+        .onKeyPress(.leftArrow) { layout.shift(component, by: -1, enabled: providers); return .handled }
+        .onKeyPress(.rightArrow) { layout.shift(component, by: 1, enabled: providers); return .handled }
         .onKeyPress(.delete) { layout.hide(component); return .handled }
         .background(dropRegion(layout.leading.contains(component) ? .leading : .trailing, before: component))
         .accessibilityElement(children: .ignore)
@@ -158,14 +160,14 @@ struct CompactLayoutEditor: View {
         .contextMenu {
             Button(L10n.text("layout.move_left")) { layout.move(component, to: .leading) }
             Button(L10n.text("layout.move_right")) { layout.move(component, to: .trailing) }
-            Button(L10n.text("layout.earlier")) { layout.shift(component, by: -1, providers: providers) }
-            Button(L10n.text("layout.later")) { layout.shift(component, by: 1, providers: providers) }
+            Button(L10n.text("layout.earlier")) { layout.shift(component, by: -1, enabled: providers) }
+            Button(L10n.text("layout.later")) { layout.shift(component, by: 1, enabled: providers) }
             Divider()
             Button(L10n.text("main.collapsed.remove")) { layout.hide(component) }
         }
     }
 
-    private func dropRegion(_ lane: CompactIslandLayout.Lane, before: CompactIslandLayout.Component?) -> some View {
+    private func dropRegion(_ lane: CompactIslandLayout.Lane, before: CompactBarConfiguration.Item?) -> some View {
         GeometryReader { geometry in
             Color.clear.preference(key: CompactEditorDropRegions.self,
                 value: [.init(lane: lane, before: before, frame: geometry.frame(in: .named("compact-editor")))])
@@ -174,7 +176,7 @@ struct CompactLayoutEditor: View {
 
     /// A drop lands in the side nearest the pointer, before the first
     /// component whose middle lies to its right, or at the end of that side.
-    private func rearrangeGesture(_ component: CompactIslandLayout.Component) -> some Gesture {
+    private func rearrangeGesture(_ component: CompactBarConfiguration.Item) -> some Gesture {
         DragGesture(minimumDistance: 5, coordinateSpace: .named("compact-editor"))
             .onChanged { value in
                 dragged = component; dragLocation = value.location
@@ -212,7 +214,7 @@ private struct CompactChipLabelStyle: LabelStyle {
 
 private struct CompactEditorDropRegion: Equatable {
     let lane: CompactIslandLayout.Lane
-    let before: CompactIslandLayout.Component?
+    let before: CompactBarConfiguration.Item?
     let frame: CGRect
 }
 private struct CompactEditorDropRegions: PreferenceKey {

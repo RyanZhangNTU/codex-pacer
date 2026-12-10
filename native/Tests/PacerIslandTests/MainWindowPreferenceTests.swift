@@ -92,8 +92,8 @@ final class MainWindowPreferenceTests: XCTestCase {
             (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "settings.main_display"]),
             (.page(.collapseExpand), CollapseExpandRow.allCases.map(\.rawValue) + ["main.panel.expand.click"]),
             (.page(.layout), ["layout.arrangement"]),
-            (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.option.ring_layout",
-                                     "layout.ring_outer", "common.restore_defaults"]),
+            (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.quota_component.track",
+                                     "layout.quota_component.outer", "common.restore_defaults"]),
             (.editor(.expandedPanel), ["settings.pane.expanded_panel", "main.panel.context_level", "main.panel.row_style",
                                       "panel.block.actions", "main.panel.restore"]),
             (.page(.notifications), ["main.notify.reset_lead"]), (.page(.general), ["settings.open_at_login"])

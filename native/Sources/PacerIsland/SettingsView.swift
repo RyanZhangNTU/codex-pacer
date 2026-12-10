@@ -23,16 +23,13 @@ struct SettingsView: View {
     @State private var deepseekLowBalance = IslandModel.deepseekLowLine(in: .standard)
     @State private var deepseekSpikeLimit = DeepSeekBudgetSettings.amount(IslandModel.deepseekSpikeLimitKey, in: .standard)
     @State private var deepseekBudgets = DeepSeekBudgetSettings.load()
-    /// "" follows the modules; a provider or "none" was chosen.
-    @State private var quotaRings = QuotaRingSlot.allCases.map { UserDefaults.standard.string(forKey: $0.defaultsKey) ?? "" }
     @AppStorage(IslandModel.deepseekTurnCostKey) private var showsDeepSeekTurnCost = true
     @AppStorage(IslandModel.deepseekSpeedSourceKey) private var deepseekSpeedSource = DeepSeekSpeedSource.local.rawValue
     @State private var showsResetExpiryDetails: Set<AgentProvider> = []
     @State private var displayMode = IslandDisplayMode.load()
     /// Nil until chosen, so an unrelated change never stores the center.
     @State private var position = IslandPosition.saved()
-    @State private var compactLayout = CompactIslandLayout.load()
-    @State private var componentOptions = CompactComponentOptions.load()
+    @State private var compactLayout = CompactBarConfiguration()
     @State private var barSize = CompactBarSize.load()
     @State private var appearance = IslandAppearance.stored
     @State private var theme = AppTheme(defaults: .standard)
@@ -41,10 +38,6 @@ struct SettingsView: View {
     @State private var fullscreen = UserDefaults.standard.bool(forKey: "showInFullscreen")
     @State private var positionPerDisplay = IslandScreenMemory.isEnabled(in: .standard)
     @State private var displayID = UserDefaults.standard.integer(forKey: "displayID")
-    @State private var metric = UserDefaults.standard.string(forKey: "compactMetric") ?? "remaining"
-    @State private var singleTask = ActivityBadgeSingleTask()
-    @State private var windowID = UserDefaults.standard.string(forKey: "quotaWindowID") ?? "auto"
-    @State private var claudeWindowID = UserDefaults.standard.string(forKey: "claudeQuotaWindowID") ?? "auto"
     @State private var completedRetention = UserDefaults.standard.object(forKey: "completedRetentionMinutes") as? Int ?? 30
     @State private var hideProjects = UserDefaults.standard.bool(forKey: "hideProjects")
     @State private var monitorSSH = UserDefaults.standard.object(forKey: "monitorSSH") == nil || UserDefaults.standard.bool(forKey: "monitorSSH")
@@ -90,12 +83,18 @@ struct SettingsView: View {
     @State private var scrollTarget: String?
     private static let gaugeAnchor = SettingsCollapsedBarPane.inspectorAnchor
     /// The component whose settings the Collapsed Bar editor shows.
-    @State private var collapsedSelection: CompactIslandLayout.Component?
+    @State private var collapsedSelection: CompactBarConfiguration.Item?
     /// The Expanded Panel editor saves each change at once, outside the
     /// debounced settings: a saved layout exists only after an edit.
     @State private var panelLayout = ExpandedPanelLayout.load()
     @State private var panelOptions = ExpandedPanelOptions.load()
     @State private var panelSelection: ExpandedPanelSelection?
+    private var deepseekQuotaItem: CompactBarConfiguration.Item? {
+        compactLayout.quotaItems.first { item in
+            guard let quota = compactLayout.quota(item), quota.show != .numberOnly else { return false }
+            return quota.services.contains { $0.provider == .deepseek }
+        }
+    }
     private var languageChanges: Bool { language.resolved() != L10n.language }
 
     var body: some View {
@@ -115,6 +114,7 @@ struct SettingsView: View {
         .environment(\.locale, L10n.locale)
         .pacerAccent(accent)
         .onAppear {
+            compactLayout = model.compactLayout
             automaticUpdateChecks = updater.automaticallyChecks
             launchAtLogin.refresh()
             if let provider = pane.provider, !model.supportedModules.contains(provider) { pane = .overview }
@@ -133,6 +133,16 @@ struct SettingsView: View {
         .onChange(of: pane) { _, _ in refreshProgressConnection() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshProgressConnection() }
         // Settings apply as they change, like System Settings; there is no Save.
+        .onChange(of: model.compactLayout) { _, saved in
+            guard saved != compactLayout else { return }
+            var draft = compactLayout
+            for provider in model.enabledProviders {
+                if let snapshot = model.providerQuota(provider), model.providerQuotaError(provider) == nil {
+                    draft.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
+                }
+            }
+            if draft != compactLayout { compactLayout = draft }
+        }
         .onChange(of: liveSettings) { _, _ in scheduleApply() }
         .onChange(of: theme) { _, value in value.apply() }
         // A drag or Return to Top Center saved the display and position itself.
@@ -342,7 +352,7 @@ struct SettingsView: View {
                     Spacer(minLength: 8)
                     switch navigation.layoutTab {
                     case .collapsedBar:
-                        Button(L10n.text("common.restore_defaults")) { compactLayout = .standard }.buttonStyle(.main)
+                        Button(L10n.text("common.restore_defaults")) { compactLayout = .standard(enabled: Set(AgentProvider.allCases.filter { moduleEnabled($0) })) }.buttonStyle(.main)
                     case .expandedPanel:
                         if panelLayout != nil { Button(L10n.text("main.panel.restore")) { panelLayout = nil }.buttonStyle(.main) }
                     }
@@ -382,9 +392,7 @@ struct SettingsView: View {
     @ViewBuilder private var layoutEditor: some View {
         switch navigation.layoutTab {
         case .collapsedBar:
-            SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection, singleTask: $singleTask,
-                metric: $metric, windowID: $windowID, claudeWindowID: $claudeWindowID, quotaRings: $quotaRings,
-                options: $componentOptions, deepseekBudgets: $deepseekBudgets,
+            SettingsCollapsedBarPane(model: model, layout: $compactLayout, selection: $collapsedSelection,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openNotifications: { pane = .notifications })
         case .expandedPanel:
             SettingsExpandedPanelPane(savedLayout: $panelLayout, options: $panelOptions, selection: $panelSelection,
@@ -421,9 +429,9 @@ struct SettingsView: View {
                     model.syncDeepSeekProgressSwitch()
                 }),
                 speedSource: $deepseekSpeedSource,
-                ringSlot: model.deepseekValueShowsBudget ? QuotaRingSlot(rawValue: model.compactRingProviders.firstIndex(of: .deepseek) ?? 0) : nil,
+                hasQuotaRing: deepseekQuotaItem != nil,
                 openCollapsedBar: {
-                    collapsedSelection = .quotaGauge
+                    collapsedSelection = deepseekQuotaItem
                     scrollTarget = Self.gaugeAnchor
                     navigation.open(.editor(.collapsedBar))
                 }, openHistory: { pane = .history }, home: $deepseekHome, homeIssue: textIssues[.deepseekHome],
@@ -631,15 +639,14 @@ struct SettingsView: View {
     /// Every non-text setting; any change is written and applied shortly
     /// after, so a slider drag or quick toggling restarts sources at most once.
     private var liveSettings: LiveSettings {
-        LiveSettings(modules: modules, displayMode: displayMode, position: position, layout: compactLayout, componentOptions: componentOptions,
+        LiveSettings(modules: modules, displayMode: displayMode, position: position, layout: compactLayout,
             barSize: barSize, appearance: appearance, theme: theme, accent: accent,
-            quotaStyle: quotaStyle, fullscreen: fullscreen, displayID: displayID, positionPerDisplay: positionPerDisplay, metric: metric, singleTask: singleTask,
-            windowID: windowID, claudeWindowID: claudeWindowID, retention: completedRetention, hideProjects: hideProjects, showsAppButtons: showsAppButtons,
+            quotaStyle: quotaStyle, fullscreen: fullscreen, displayID: displayID, positionPerDisplay: positionPerDisplay,
+            retention: completedRetention, hideProjects: hideProjects, showsAppButtons: showsAppButtons,
             monitorSSH: monitorSSH, monitorDurable: monitorDurable, showEmbeddedClaudeSessions: showEmbeddedClaudeSessions,
             showEmbeddedCodexSessions: showEmbeddedCodexSessions, showClaudeCloudProjects: showClaudeCloudProjects, claudeProgressRing: claudeProgressRing, deepseekSource: deepseekSource, deepseekLowBalance: deepseekLowBalance,
             codexProgressRing: codexProgressRing, deepseekProgressRing: deepseekProgressRing,
-            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekSpikeLimit: deepseekSpikeLimit, deepseekBudgets: deepseekBudgets,
-            quotaRings: quotaRings)
+            showsDeepSeekTurnCost: showsDeepSeekTurnCost, deepseekSpeedSource: deepseekSpeedSource, deepseekSpikeLimit: deepseekSpikeLimit, deepseekBudgets: deepseekBudgets)
     }
 
     private func scheduleApply() {
@@ -659,8 +666,7 @@ struct SettingsView: View {
         modules.save(to: defaults)
         displayMode.save(to: defaults)
         position?.save(to: defaults)
-        compactLayout.save(to: defaults)
-        componentOptions.save(to: defaults)
+        model.saveCompactConfiguration(compactLayout)
         barSize.save(to: defaults)
         // Retired preferences.
         for key in ["performanceRefreshMode", "quotaDashboardPeriod", "showInMenuBar",
@@ -676,10 +682,6 @@ struct SettingsView: View {
         defaults.set(fullscreen, forKey: "showInFullscreen")
         DisplayIdentity.choose(displayID, in: defaults)
         defaults.set(positionPerDisplay, forKey: IslandScreenMemory.enabledKey)
-        defaults.set(metric, forKey: "compactMetric")
-        defaults.set(singleTask.rawValue, forKey: ActivityBadgeSingleTask.defaultsKey)
-        defaults.set(windowID, forKey: "quotaWindowID")
-        defaults.set(claudeWindowID, forKey: "claudeQuotaWindowID")
         defaults.set(completedRetention, forKey: "completedRetentionMinutes")
         defaults.set(hideProjects, forKey: "hideProjects")
         defaults.set(deepseekSource.rawValue, forKey: DeepSeekBalanceSource.defaultsKey)
@@ -688,10 +690,6 @@ struct SettingsView: View {
         }
         defaults.removeObject(forKey: IslandModel.legacyDeepSeekLowBalanceKey)
         deepseekBudgets.save(to: defaults)
-        for slot in QuotaRingSlot.allCases {
-            let value = quotaRings[slot.rawValue]
-            if value.isEmpty { defaults.removeObject(forKey: slot.defaultsKey) } else { defaults.set(value, forKey: slot.defaultsKey) }
-        }
         model.applySettings(sourceChanged: false)
     }
 
@@ -753,8 +751,7 @@ private struct LiveSettings: Equatable {
     var modules: ProviderModules
     var displayMode: IslandDisplayMode
     var position: IslandPosition?
-    var layout: CompactIslandLayout
-    var componentOptions: CompactComponentOptions
+    var layout: CompactBarConfiguration
     var barSize: CompactBarSize
     var appearance: IslandAppearance
     var theme: AppTheme
@@ -763,10 +760,6 @@ private struct LiveSettings: Equatable {
     var fullscreen: Bool
     var displayID: Int
     var positionPerDisplay: Bool
-    var metric: String
-    var singleTask: ActivityBadgeSingleTask
-    var windowID: String
-    var claudeWindowID: String
     var retention: Int
     var hideProjects: Bool
     var showsAppButtons: Bool
@@ -784,7 +777,6 @@ private struct LiveSettings: Equatable {
     var deepseekSpeedSource: String
     var deepseekSpikeLimit: Double?
     var deepseekBudgets: DeepSeekBudgetSettings
-    var quotaRings: [String]
 }
 
 /// System Settings style navigation tile.

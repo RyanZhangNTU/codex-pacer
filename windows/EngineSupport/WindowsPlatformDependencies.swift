@@ -77,10 +77,6 @@ enum DeepSeekSessionLocks {
     }
 }
 
-extension ClaudeDesktopRecords {
-    static func load(configFiles: [URL]) -> [Record] { load(configFiles: configFiles, files: WindowsFileSystem()) }
-}
-
 extension RemoteActivityTarget {
     public func sshArguments(terminal: Bool = false) -> [String]? {
         sshArguments(terminal: terminal, validDestination: { ClaudeSSHRouteResolver.validDestination($0) })

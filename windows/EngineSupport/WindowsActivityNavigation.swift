@@ -75,7 +75,8 @@ enum WindowsActivityNavigation {
             return plan(for: owner)
         }
         if provider == .claude, defaultProfile {
-            let rows = records ?? ClaudeDesktopRecords.load(configFiles: WindowsClaudeAccountBinding.locations(environment: environment))
+            let rows = records ?? ClaudeDesktopRecords.load(configFiles: WindowsClaudeAccountBinding.locations(environment: environment),
+                files: WindowsFileSystem(), matchingCLI: session)
             if let desktopID = ClaudeDesktopRecords.localSessionID(for: session, records: rows) {
                 var url = URLComponents(); url.scheme = "claude"; url.host = "code"; url.path = "/continue"
                 url.queryItems = [URLQueryItem(name: "session", value: desktopID)]
