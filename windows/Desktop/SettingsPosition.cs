@@ -30,7 +30,8 @@ internal sealed partial class SettingsWindow
     }
     private void BuildPosition()
     {
-        SetSubtitle("position.subtitle");
+        // The shared subtitle names the Mac menu bar; Windows offers the taskbar.
+        SetSubtitle("windows.position_subtitle");
         positionDisplayName = Label("", 11.5); positionDisplayName.Margin = new Thickness(4, 0, 15, 8); positionDisplayName.TextTrimming = TextTrimming.CharacterEllipsis;
         positionDisplayName.MaxWidth = 260; positionDisplayName.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
         Identify(positionDisplayName, "settings.position.current", "");

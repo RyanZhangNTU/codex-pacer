@@ -44,6 +44,7 @@ internal static class TaskbarSettingsChecks
             var hint = Find<TaskbarPromotionHint>(window, "settings.position.taskbar_hidden");
             Check(display.IsVisible && memory.IsVisible && reset.IsVisible && !link.IsVisible && registry.Signal == null,
                 "Island mode shows the position controls and leaves the registry watcher off");
+            Check(Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.position_subtitle"), "Position's subtitle names the taskbar");
             ((ISelectionItemProvider)new RadioButtonAutomationPeer(taskbar).GetPattern(PatternInterface.SelectionItem)).Select();
             await Wait(() => session.Current.TaskbarMode && link.IsEnabled, "Selecting Taskbar saves the mode");
             Check(taskbar.IsChecked == true && !display.IsVisible && !memory.IsVisible && !reset.IsVisible && fullscreen.IsVisible && link.IsVisible,
