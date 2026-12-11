@@ -22,6 +22,125 @@ final class ActivityApplicationStateTests: XCTestCase {
               kind: kind, detectedAt: now, provider: task.provider)
     }
 
+    private func previousHidden(_ state: ActivityApplicationState, _ visibility: ActivityVisibilityOptions,
+                                harnesses: Set<AgentProvider> = [], ignoring ignored: Set<String>? = nil) -> Set<String> {
+        let ignored = ignored ?? state.ignoredCodexActivityIDs
+        var hidden = ignored
+        if !visibility.showsClaudeCloudProjects {
+            hidden.formUnion(state.knownActivities(for: .claude).filter { $0.claudeCloud != nil }.map(\.id))
+            hidden.formUnion(state.claudeReceivedRequests.filter { $0.claudeCloud != nil }.map { $0.activity.id })
+        }
+        if !visibility.embeddedProviders.contains(.codex) {
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(state.knownActivities(for: .codex)))
+        }
+        for provider in harnesses.union(HarnessRegistry.legacyIDs) where provider != .codex && !visibility.embeddedProviders.contains(provider) {
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(state.knownActivities(for: provider)))
+        }
+        let delegated = state.knownActivities(for: .codex).filter(\.isCodexDelegation)
+        if !delegated.isEmpty {
+            let claude = Set(state.knownActivities(for: .claude).map(\.id))
+            for value in delegated {
+                if let owner = state.codexDelegation(for: value)?.parentID, claude.contains(owner),
+                   !hidden.contains(owner), !ignored.contains(value.id) {
+                    hidden.remove(value.id)
+                } else { hidden.insert(value.id) }
+            }
+        }
+        return hidden
+    }
+
+    private func delegatedTask(_ number: Int, owner: SessionActivity, state: inout ActivityApplicationState) -> SessionActivity {
+        var run = task(number)
+        run.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        state.codexDelegations[run.id] = .init(parentID: owner.id, label: nil, mode: .task, write: false, worktree: false,
+            status: .running, started: now, directory: FileManager.default.temporaryDirectory)
+        return run
+    }
+
+    private func cloudTask(_ turn: SessionActivity.ObservedTurnState, readInClaude: Bool = false) -> SessionActivity {
+        let host = ClaudeCloudProjectState.sourceID, thread = "cmsg_fixture"
+        var owner = SessionActivity(id: AgentProvider.claude.activityID(sessionID: thread, sourceHostID: host),
+                                    sourceHostID: host, provider: .claude, sessionID: thread)
+        owner.applyObservedTurn(turn, id: "cloud-turn", started: now.addingTimeInterval(-5), at: now, live: true)
+        owner.setClaudeCloud(.init(projectID: "chan_fixture", projectName: "Fixture", role: .thread, readInClaude: readInClaude))
+        return owner
+    }
+
+    func testHiddenSetsMatchPreviousAlgorithmForDelegatedEmbeddedAndCloudRows() {
+        var state = ActivityApplicationState()
+        var owner = DemoScenario.claudeTask(stage: .thinking, at: now)
+        owner.setClaudeLaunch(embedded: true)
+        let cloud = cloudTask(.working(.working))
+        let linked = delegatedTask(1, owner: owner, state: &state)
+        let cloudLinked = delegatedTask(5, owner: cloud, state: &state)
+        var unlinked = task(2)
+        unlinked.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        let embedded = task(3, embedded: true), child = task(4, parent: 3)
+        let cloudOnlyRequest = PendingAttentionRequest(id: "cloud", threadID: "cmsg_request", sourceHostID: cloud.sourceHostID,
+            sourceName: nil, kind: .input, detectedAt: now, provider: .claude, claudeCloud: cloud.claudeCloud)
+        state.localActivities = [linked, unlinked, embedded, child, cloudLinked]
+        state.replaceHarness(.claude, with: .init(activities: [owner, cloud], requests: [cloudOnlyRequest]))
+
+        for providers: Set<AgentProvider> in [[], [.codex], [.claude], [.codex, .claude]] {
+            for showsCloud in [false, true] {
+                let options = ActivityVisibilityOptions(embeddedProviders: providers, showsClaudeCloudProjects: showsCloud)
+                let hidden = state.hiddenActivityIDs(options)
+                XCTAssertEqual(hidden, previousHidden(state, options, harnesses: [.claude]))
+                XCTAssertTrue(hidden.contains(unlinked.id))
+                XCTAssertEqual(hidden.contains(linked.id), !providers.contains(.claude))
+                XCTAssertEqual(hidden.contains(cloudLinked.id), !showsCloud)
+                XCTAssertEqual(hidden.contains(child.id), !providers.contains(.codex))
+                XCTAssertEqual(hidden.contains(cloudOnlyRequest.activity.id), !showsCloud)
+            }
+        }
+    }
+
+    func testReconcileRebuildsHiddenSetAfterOwnerExpiresOrIsDismissed() {
+        for readInClaude in [false, true] {
+            var state = ActivityApplicationState()
+            let owner = readInClaude ? cloudTask(.finished, readInClaude: true) : DemoScenario.claudeTask(stage: .completed, at: now)
+            state.inbox.observe([owner], at: now, retention: 300)
+            XCTAssertEqual(state.inbox.activities.map(\.id), [owner.id])
+            let linked = delegatedTask(1, owner: owner, state: &state)
+            let unrelated = task(2), pending = request(unrelated)
+            state.localActivities = [linked, unrelated]
+            state.codexReceivedRequests = [pending]
+            let options = ActivityVisibilityOptions(embeddedProviders: [.claude])
+            let ignored = state.ignoredCodexActivityIDs
+            let before = previousHidden(state, options, ignoring: ignored)
+            XCTAssertEqual(state.hiddenActivityIDs(options), before)
+            XCTAssertFalse(before.contains(linked.id), "The owner is still in the inbox during request filtering")
+            let time = readInClaude ? now : now.addingTimeInterval(300)
+            let update = state.reconcile(at: time, retention: 300, visibility: options)
+            XCTAssertTrue(state.inbox.activities.isEmpty)
+            let after = previousHidden(state, options, ignoring: ignored)
+            XCTAssertEqual(state.hiddenActivityIDs(options), after)
+            XCTAssertTrue(after.contains(linked.id))
+            XCTAssertEqual(update.activities.map(\.id), [unrelated.id])
+            XCTAssertEqual(update.requests, [pending])
+        }
+    }
+
+    func testReconcileReadsCodexOriginsAgainIfIgnoredRemovalChangesThem() {
+        var state = ActivityApplicationState()
+        let parent = task(1, ended: true, embedded: true), child = task(2, parent: 1)
+        state.inbox.observe([parent], at: now, retention: 300)
+        state.localActivities = [child]
+        state.excludedCodexActivityIDs = [parent.id]
+        let pending = request(child)
+        state.codexReceivedRequests = [pending]
+        let options = ActivityVisibilityOptions(embeddedProviders: [.claude])
+        let ignored = state.ignoredCodexActivityIDs
+        XCTAssertTrue(previousHidden(state, options, ignoring: ignored).contains(child.id))
+        var afterRemoval = state
+        afterRemoval.inbox.remove(activityIDs: ignored)
+        let expected = previousHidden(afterRemoval, options, ignoring: ignored)
+        XCTAssertFalse(expected.contains(child.id))
+        let update = state.reconcile(at: now, retention: 300, visibility: options)
+        XCTAssertEqual(update.requests, [pending].filter { !expected.contains($0.activity.id) })
+        XCTAssertEqual(update.activities.map(\.id), [child.id])
+    }
+
     func testDemoModuleFilteringDoesNotChangeObservedInputRules() {
         let codex = task(), claude = DemoScenario.claudeTask(stage: .thinking, at: now)
         let deepseek = DemoScenario.deepseekTask(stage: .thinking, at: now)

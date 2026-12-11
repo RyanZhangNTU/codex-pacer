@@ -164,29 +164,39 @@ public struct ActivityApplicationState: Sendable {
         }.map(\.id))
     }
     public func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions) -> Set<String> {
-        hiddenActivityIDs(visibility, ignoring: ignoredCodexActivityIDs)
+        let knownCodex = knownActivities(for: .codex)
+        return hiddenActivityIDs(visibility, knownCodex: knownCodex, ignoring: ignoredCodexActivityIDs(in: knownCodex))
     }
-    private func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, ignoring ignored: Set<String>) -> Set<String> {
+    private func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
+                                   ignoring ignored: Set<String>) -> Set<String> {
+        var knownClaude: [SessionActivity]?
+        func known(_ provider: AgentProvider) -> [SessionActivity] {
+            guard provider == .claude else { return knownActivities(for: provider) }
+            if let knownClaude { return knownClaude }
+            let values = knownActivities(for: .claude)
+            knownClaude = values
+            return values
+        }
         var hidden = ignored
         if !visibility.showsClaudeCloudProjects {
-            hidden.formUnion(knownActivities(for: .claude).filter { $0.claudeCloud != nil }.map(\.id))
+            hidden.formUnion(known(.claude).filter { $0.claudeCloud != nil }.map(\.id))
             hidden.formUnion(claudeReceivedRequests.filter { $0.claudeCloud != nil }.map { $0.activity.id })
         }
         if !visibility.embeddedProviders.contains(.codex) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(knownActivities(for: .codex)))
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(knownCodex))
         }
         for provider in harnesses.keys where provider != .codex && !visibility.embeddedProviders.contains(provider) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(knownActivities(for: provider)))
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
         }
         // A retained completion may still be present before its collector's first update.
         for provider in HarnessRegistry.legacyIDs where provider != .codex && harnesses[provider] == nil && !visibility.embeddedProviders.contains(provider) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(knownActivities(for: provider)))
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
         }
         // A Codex for Claude thread shows exactly when its Claude task shows,
         // whatever the embedded-app preference says about Codex.
-        let delegated = knownActivities(for: .codex).filter(\.isCodexDelegation)
+        let delegated = knownCodex.filter(\.isCodexDelegation)
         if !delegated.isEmpty {
-            let claude = Set(knownActivities(for: .claude).map(\.id))
+            let claude = Set(known(.claude).map(\.id))
             for value in delegated {
                 if let owner = codexDelegation(for: value)?.parentID, claude.contains(owner), !hidden.contains(owner), !ignored.contains(value.id) {
                     hidden.remove(value.id)
@@ -276,6 +286,8 @@ public struct ActivityApplicationState: Sendable {
     }
     @discardableResult public mutating func reconcile(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate {
         let knownCodex = knownActivities(for: .codex), ignored = ignoredCodexActivityIDs(in: knownCodex)
+        // Removing a retained Codex row can also change its descendants' inherited origin.
+        let removesKnownCodex = !ignored.isEmpty && inbox.activities.contains { $0.provider == .codex && ignored.contains($0.id) }
         if !ignored.isEmpty { inbox.remove(activityIDs: ignored) }
         let codexSnapshot = codex.snapshot(inbox: inbox)
         var sourceRows = codexSnapshot.activities, sourceRequests = codexSnapshot.requests
@@ -319,11 +331,13 @@ public struct ActivityApplicationState: Sendable {
             }
             for index in rows.indices where delegatedIDs.contains(rows[index].id) { rows[index].suppressDelegatedInputWait() }
         }
-        var notices = observeAttentionRequests(sourceRequests, hiding: sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility, ignoring: ignored))
+        let hiddenRequests = sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility,
+            knownCodex: removesKnownCodex ? knownActivities(for: .codex) : knownCodex, ignoring: ignored)
+        var notices = observeAttentionRequests(sourceRequests, hiding: hiddenRequests)
         let observed = inbox.observe(rows, at: now, retention: retention)
         codex.releaseVisibleEndings(inbox: inbox)
         for ending in inbox.activities where ending.claudeCloud?.readInClaude == true { inbox.dismiss(ending) }
-        let hidden = hiddenActivityIDs(visibility, ignoring: ignored)
+        let hidden = hiddenActivityIDs(visibility, knownCodex: knownActivities(for: .codex), ignoring: ignored)
         let shown = hidden.isEmpty ? observed : observed.filter { !hidden.contains($0.id) }
         observeFirstOutputs(shown, at: now)
         let activeRoots = Set(ActivityTaskGroup.make(shown).filter(\.isRunning).map { $0.primary.id })
