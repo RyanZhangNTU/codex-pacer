@@ -20,10 +20,12 @@ final class PanelController: NSObject {
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
     private let statusBar: NSStatusBar?
     private var statusItem: NSStatusItem?
-    private var statusHost: MenuBarStatusHost?
+    private var statusButton: MenuBarStatusButton?
     private var statusObservers: [NSObjectProtocol] = []
     private var statusVisibilityObservation: NSKeyValueObservation?
     private var statusLayoutQueued = false
+    private var pendingStatusWidth: CGFloat?
+    private var statusMenuOpen = false
     private typealias MenuBarAnchor = (screen: NSScreen, frame: CGRect)
     private var menuBarClick: MenuBarAnchor?
     private var statusMenuClick: MenuBarAnchor?
@@ -225,7 +227,7 @@ final class PanelController: NSObject {
         return CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
     }
 
-    private func layout(animated: Bool = true) {
+    func layout(animated: Bool = true) {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
         // Ordering out resigns key after the fade. Keep the glass in its
@@ -398,7 +400,7 @@ final class PanelController: NSObject {
     private var keepsMenuBarPanelOpen: Bool { model.isMenuBar && model.pinned }
 
     private var statusItemButtonScreenFrame: CGRect? {
-        guard let button = statusItem?.button, let window = button.window else { return nil }
+        guard let button = statusButton, let window = button.window else { return nil }
         let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
         return frame.isEmpty ? nil : frame
     }
@@ -411,12 +413,12 @@ final class PanelController: NSObject {
     private var menuBarScreen: NSScreen? {
         if let click = menuBarClick, screens().contains(click.screen) { return click.screen }
         return statusItemButtonScreenFrame.flatMap(screen(containing:)) ??
-            statusItem?.button?.window?.screen ??
+            statusButton?.window?.screen ??
             screens().first { $0.frame.contains(NSEvent.mouseLocation) } ?? screens().first
     }
 
     private var visibleStatusFrame: CGRect? {
-        guard let statusItem, statusItem.isVisible, let button = statusItem.button,
+        guard let statusItem, statusItem.isVisible, let button = statusButton,
               !button.isHiddenOrHasHiddenAncestor, button.visibleRect.contains(button.bounds),
               let window = button.window, window.isVisible, window.alphaValue > 0,
               window.occlusionState.contains(.visible),
@@ -433,7 +435,7 @@ final class PanelController: NSObject {
     }
 
     private func isEventInStatusItem(_ event: NSEvent) -> Bool {
-        guard let buttonWindow = statusItem?.button?.window else { return false }
+        guard let buttonWindow = statusButton?.window else { return false }
         return event.window === buttonWindow
     }
 
@@ -446,41 +448,40 @@ final class PanelController: NSObject {
         statusVisibilityObservation = item.observe(\.isVisible) { [weak self] _, _ in
             Task { @MainActor in self?.queueStatusLayout() }
         }
-        guard let button = item.button else { return }
-        button.target = self
-        button.action = #selector(statusItemClicked(_:))
-        button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        button.toolTip = nil
-        button.setAccessibilityLabel("Codex Pacer")
-
         let content = MenuBarStatusContent(model: model, updateWidth: { [weak self, weak item] width in
-            DispatchQueue.main.async {
-                guard let self, let item, self.statusItem === item, width > 0, item.length != ceil(width) else { return }
-                item.length = ceil(width)
-                self.queueStatusLayout()
-            }
-        }, updateLabel: { [weak button] label in button?.setAccessibilityLabel(label) })
-        let host = MenuBarStatusHost(rootView: content)
-        statusHost = host
-        host.sizingOptions = []
-        host.safeAreaRegions = []
-        host.windowChanged = { [weak self] in self?.observeStatusWindow() }
-        host.appearanceChanged = { [weak self] in self?.queueStatusLayout() }
-        host.frame = button.bounds
-        host.autoresizingMask = [.width, .height]
-        button.addSubview(host)
+            guard let self, let item, self.statusItem === item, width > 0,
+                  ceil(width) != (self.pendingStatusWidth ?? item.length) else { return }
+            self.pendingStatusWidth = ceil(width)
+            self.queueStatusLayout()
+        }, updateLabel: { [weak self, weak item] label in
+            guard let self, let item, self.statusItem === item else { return }
+            self.statusButton?.setAccessibilityLabel(label)
+        })
+        let button = MenuBarStatusButton(frame: CGRect(x: 0, y: 0, width: item.length, height: statusBar.thickness),
+                                         content: content)
+        statusButton = button
+        button.press = { [weak self] event in self?.statusItemClicked(event: event) }
+        button.windowChanged = { [weak self] in self?.observeStatusWindow() }
+        button.appearanceChanged = { [weak self, weak button] in
+            guard let self, let button, button.isLight != self.model.menuBarLight else { return }
+            self.queueStatusLayout()
+        }
+        item.view = button
+        item.target = self
+        item.action = #selector(performStatusItemAction(_:))
+        updateStatusAppearance()
         observeStatusWindow()
         // The system can install the button's window after this layout.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak item] in
             guard let self, let item, self.statusItem === item else { return }
-            self.layout(animated: false)
+            self.queueStatusLayout()
         }
     }
 
     private func observeStatusWindow() {
         statusObservers.forEach { NotificationCenter.default.removeObserver($0) }
         statusObservers.removeAll()
-        if let window = statusHost?.window {
+        if let window = statusButton?.window {
             for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
                          NSWindow.didChangeScreenNotification, NSWindow.didChangeOcclusionStateNotification] {
                 statusObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
@@ -494,19 +495,45 @@ final class PanelController: NSObject {
     private func queueStatusLayout() {
         guard statusItem != nil, !statusLayoutQueued else { return }
         statusLayoutQueued = true
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+        scheduleStatusLayoutIfIdle()
+    }
+
+    private func scheduleStatusLayoutIfIdle() {
+        guard statusLayoutQueued, menuBarPopup?.isAnimating != true else { return }
+        DispatchQueue.main.async { [weak self, weak item = statusItem] in
+            // A press can start or reverse a fade after the work was queued.
+            guard let self, let item, self.statusItem === item, self.statusLayoutQueued,
+                  self.menuBarPopup?.isAnimating != true else { return }
             self.statusLayoutQueued = false
-            if self.statusItem != nil { self.layout(animated: false) }
+            if let width = self.pendingStatusWidth {
+                self.pendingStatusWidth = nil
+                if item.length != width { item.length = width }
+                if let button = self.statusButton, button.frame.width != width {
+                    button.setFrameSize(CGSize(width: width, height: button.frame.height))
+                }
+            }
+            self.updateStatusAppearance()
+            self.layout(animated: false)
         }
+    }
+
+    private func updateStatusAppearance() {
+        guard let button = statusButton else { return }
+        let light = button.isLight
+        button.updateIconAppearance(light: light)
+        if model.menuBarLight != light { model.menuBarLight = light }
     }
 
     private func removeStatusItem() {
         guard let statusItem else { return }
         self.statusItem = nil
         statusVisibilityObservation = nil
-        statusHost?.removeFromSuperview()
-        statusHost = nil
+        statusButton?.windowChanged = nil
+        statusButton = nil
+        statusObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        statusObservers.removeAll()
+        statusLayoutQueued = false
+        pendingStatusWidth = nil
         statusBar?.removeStatusItem(statusItem)
         menuBarClick = nil
         model.menuBarItemVisible = nil
@@ -543,9 +570,12 @@ final class PanelController: NSObject {
         return (clicked, anchor)
     }
 
-    @objc private func statusItemClicked(_ sender: Any?) {
-        guard let button = statusItem?.button else { return }
-        let event = NSApp.currentEvent
+    @objc private func performStatusItemAction(_ sender: Any?) {
+        statusItemClicked(event: NSApp.currentEvent)
+    }
+
+    private func statusItemClicked(event: NSEvent?) {
+        guard let button = statusButton else { return }
         let leftClick = event?.type == .leftMouseDown || event?.type == .leftMouseUp
         if leftClick && event?.modifierFlags.contains(.command) == true { return }
         let isRightClick = event?.type == .rightMouseDown || event?.type == .rightMouseUp
@@ -563,7 +593,7 @@ final class PanelController: NSObject {
         }
     }
 
-    private func showStatusItemMenu(from button: NSStatusBarButton, event: NSEvent?) {
+    private func showStatusItemMenu(from button: MenuBarStatusButton, event: NSEvent?) {
         let menu = NSMenu()
         menu.autoenablesItems = false
         func add(_ key: String, _ action: Selector, shortcut: String = "", enabled: Bool = true) {
@@ -582,7 +612,13 @@ final class PanelController: NSObject {
         menu.addItem(.separator())
         add("common.quit", #selector(quitFromStatusMenu), shortcut: "q")
         statusMenuClick = menuBarAnchor(for: event)
-        defer { statusMenuClick = nil }
+        statusMenuOpen = true
+        updateStatusHighlight()
+        defer {
+            statusMenuClick = nil
+            statusMenuOpen = false
+            updateStatusHighlight()
+        }
         let bottom = button.isFlipped ? button.bounds.maxY : button.bounds.minY
         menu.popUp(positioning: nil, at: CGPoint(x: button.bounds.minX, y: bottom), in: button)
     }
@@ -607,10 +643,6 @@ final class PanelController: NSObject {
     private func layoutMenuBar(fallbackScreen: NSScreen, animated: Bool) {
         ensureStatusItem()
         let visibleFrame = visibleStatusFrame
-        if let button = statusItem?.button {
-            let light = button.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-            if model.menuBarLight != light { model.menuBarLight = light }
-        }
         if statusItem != nil, visibleFrame != nil || mediaTime() - statusItemStarted >= 0.45 {
             let visible = visibleFrame != nil
             if model.menuBarItemVisible != visible { model.menuBarItemVisible = visible }
@@ -653,11 +685,16 @@ final class PanelController: NSObject {
             alertDepth?.orderOut(nil)
             presentation.alert = nil
             let popup = MenuBarPopup(model: model, mediaTime: mediaTime)
+            popup.didFinishFade = { [weak self] in
+                self?.updateStatusHighlight()
+                self?.scheduleStatusLayoutIfIdle()
+            }
             menuBarPopup = popup
             panel.contentView = popup
             if !model.expanded && model.alert == nil { popup.prepareDropdown(frame: expandedFrame) }
         }
         let frame = alertPlacement?.frame ?? (model.expanded ? expandedFrame : nil)
+        if model.expanded { updateStatusHighlight() }
         menuBarPopup?.update(frame: frame, item: buttonFrame, alert: model.alert, animated: animated,
                              reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         if menuBarPopup?.isAnimating == true {
@@ -665,6 +702,11 @@ final class PanelController: NSObject {
         } else if displayLink != nil {
             stopMotion()
         }
+    }
+
+    private func updateStatusHighlight() {
+        guard menuBarPopup?.isAnimating != true else { return }
+        statusButton?.isHighlighted = model.expanded || statusMenuOpen
     }
 
     private func startDisplayLink(on screen: NSScreen) {

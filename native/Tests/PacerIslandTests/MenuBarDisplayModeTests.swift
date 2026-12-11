@@ -2,6 +2,7 @@ import AppKit
 import PacerCore
 import PacerMacSupport
 import QuartzCore
+import SwiftUI
 import XCTest
 @testable import PacerIsland
 import PacerTestSupport
@@ -125,6 +126,166 @@ final class MenuBarDisplayModeTests: XCTestCase {
         controller.advanceMotion(to: now)
         XCTAssertTrue(panel.isVisible, "A pending popup close cannot hide a different island mode")
         XCTAssertEqual(panel.alphaValue, 1)
+        await model.shutdown()
+    }
+
+    func testCloseKeepsItsDisplayLinkThroughRepeatedMenuBarLayouts() async throws {
+        final class TestLink: CADisplayLink {
+            var targetTime = 0.0
+            var scheduled = false
+            override var targetTimestamp: CFTimeInterval { targetTime }
+            override var preferredFrameRateRange: CAFrameRateRange {
+                get { .default }
+                set {}
+            }
+            override func add(to runloop: RunLoop, forMode mode: RunLoop.Mode) { scheduled = true }
+            override func invalidate() { scheduled = false }
+        }
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let screen = TestScreen()
+        var now = 100.0
+        var links = [TestLink]()
+        var tick: (() -> Void)?
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
+            makeDisplayLink: { _, target, selector in
+                let link = TestLink()
+                links.append(link)
+                tick = { [weak target = target as? NSObject] in
+                    guard link.scheduled else { return }
+                    link.targetTime = now
+                    _ = target?.perform(selector, with: link)
+                }
+                return link
+            }, statusBar: nil)
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" })
+        controller.show()
+        now += 0.125
+        tick?()
+        now += 0.25
+        tick?()
+        XCTAssertEqual(panel.alphaValue, 1)
+        let frame = panel.frame
+
+        model.close()
+        let closeLink = try XCTUnwrap(links.last)
+        let closeTick = try XCTUnwrap(tick)
+        let start = now
+        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.10 : 0.14
+        var lastAlpha = panel.alphaValue
+        for index in 1..<Int(ceil(duration * 120)) {
+            now = start + Double(index) / 120
+            model.onLayoutChange?()
+            controller.layout(animated: false)
+            closeTick()
+            XCTAssertTrue(closeLink.scheduled)
+            XCTAssertLessThan(panel.alphaValue, lastAlpha)
+            XCTAssertGreaterThan(panel.alphaValue, 0)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertEqual(panel.frame, frame)
+            lastAlpha = panel.alphaValue
+        }
+        now = start + duration
+        closeTick()
+        XCTAssertEqual(panel.alphaValue, 0)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertFalse(closeLink.scheduled)
+        XCTAssertEqual(links.count, 2, "One display link for opening and one for closing")
+        await model.shutdown()
+    }
+
+    func testStatusButtonKeepsSelectionAndDefersAppearanceThroughPopupFades() async throws {
+        // Exercise the installed status view without registering a system item
+        // or letting AppKit persist the production autosave name.
+        final class Item: NSStatusItem {
+            override var autosaveName: NSStatusItem.AutosaveName! { get { nil } set {} }
+        }
+        final class Bar: NSStatusBar {
+            let item = Item()
+            override var thickness: CGFloat { 24 }
+            override func statusItem(withLength length: CGFloat) -> NSStatusItem {
+                item.length = length
+                return item
+            }
+            override func removeStatusItem(_ item: NSStatusItem) {}
+        }
+        func drainStatusQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let bar = Bar()
+        let screen = TestScreen()
+        var now = 100.0
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
+            makeDisplayLink: { _, _, _ in nil }, statusBar: bar)
+        defer { controller.stop() }
+        let button = try XCTUnwrap(bar.item.view as? MenuBarStatusButton)
+        XCTAssertEqual(model.menuBarLight, button.isLight)
+        let icon = try XCTUnwrap(button.subviews.first as? NSHostingView<MenuBarStatusContent>)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "Codex Pacer" })
+        let popup = try XCTUnwrap(panel.contentView as? MenuBarPopup)
+        func clickEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: now,
+                windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        button.appearance = NSAppearance(named: .aqua)
+        await drainStatusQueue()
+        XCTAssertEqual(model.menuBarLight, true)
+        XCTAssertFalse(button.isHighlighted)
+
+        // An appearance pass already enqueued when the opening press arrives.
+        button.appearance = NSAppearance(named: .darkAqua)
+        button.mouseDown(with: try clickEvent(.leftMouseDown))
+        button.mouseUp(with: try clickEvent(.leftMouseUp))
+        await drainStatusQueue()
+        XCTAssertTrue(popup.isAnimating)
+        XCTAssertTrue(button.isHighlighted)
+        XCTAssertNotNil(button.layer?.backgroundColor)
+        XCTAssertEqual(model.menuBarLight, true)
+        XCTAssertEqual(icon.appearance?.name, .aqua)
+        now += 0.125
+        controller.advanceMotion(to: now)
+        now += 0.25
+        controller.advanceMotion(to: now)
+        await drainStatusQueue()
+        XCTAssertTrue(button.isHighlighted)
+        XCTAssertEqual(model.menuBarLight, false)
+        XCTAssertEqual(icon.appearance?.name, .darkAqua)
+
+        // AXPress closes, keyboard activation reverses, then AXPress closes
+        // again. Only the last close can release the highlight.
+        XCTAssertTrue(button.accessibilityPerformPress())
+        button.appearance = NSAppearance(named: .aqua)
+        let oldWidth = bar.item.length
+        icon.rootView.updateWidth(oldWidth + 10)
+        icon.rootView.updateWidth(oldWidth + 20)
+        now += 0.06
+        controller.advanceMotion(to: now)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(bar.item.action), to: bar.item.target, from: bar.item))
+        XCTAssertTrue(model.expanded)
+        XCTAssertTrue(button.accessibilityPerformPress())
+        await drainStatusQueue()
+        XCTAssertTrue(popup.isAnimating)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(button.isHighlighted)
+        XCTAssertEqual(icon.appearance?.name, .darkAqua)
+        XCTAssertEqual(model.menuBarLight, false)
+        XCTAssertEqual(bar.item.length, oldWidth)
+
+        // Leave the last close to the deadline, without another display tick.
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !panel.isVisible && model.menuBarLight == true
+        }, object: nil)
+        await fulfillment(of: [closed], timeout: 2)
+        XCTAssertFalse(button.isHighlighted)
+        XCTAssertNil(button.layer?.backgroundColor)
+        XCTAssertEqual(icon.appearance?.name, .aqua)
+        XCTAssertEqual(bar.item.length, oldWidth + 20)
         await model.shutdown()
     }
 

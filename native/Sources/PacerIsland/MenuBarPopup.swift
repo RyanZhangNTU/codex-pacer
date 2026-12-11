@@ -152,6 +152,7 @@ final class MenuBarPopup: NSView {
     private static let motionKey = "menuBarPopup"
 
     var isAnimating: Bool { activeMotion != nil }
+    var didFinishFade: (() -> Void)?
 
     init(model: IslandModel, mediaTime: @escaping () -> CFTimeInterval = CACurrentMediaTime) {
         self.model = model
@@ -319,6 +320,7 @@ final class MenuBarPopup: NSView {
                 state.alert = nil
             }
         }
+        didFinishFade?()
     }
 
     private func size(to frame: CGRect, in window: NSWindow, animateHeight: Bool) {

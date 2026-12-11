@@ -121,11 +121,65 @@ enum MenuBarStatusLabel {
     }
 }
 
-final class MenuBarStatusHost: NSHostingView<MenuBarStatusContent> {
+/// Mouse and accessibility presses send the action directly, without a
+/// button cell's highlight loop.
+final class MenuBarStatusButton: NSView {
+    private let icon: NSHostingView<MenuBarStatusContent>
+    var press: ((NSEvent?) -> Void)?
     var windowChanged: (() -> Void)?
     var appearanceChanged: (() -> Void)?
 
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    var isHighlighted = false {
+        didSet { if oldValue != isHighlighted { updateHighlight() } }
+    }
+
+    init(frame: CGRect, content: MenuBarStatusContent) {
+        icon = NSHostingView(rootView: content)
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 5
+        layer?.actions = ["backgroundColor": NSNull()]
+        icon.sizingOptions = []
+        icon.safeAreaRegions = []
+        icon.autoresizingMask = [.width, .height]
+        icon.frame = bounds
+        // The icon uses an explicit palette. Isolate it from AppKit's
+        // transient appearances and change its tone only with the menu bar.
+        updateIconAppearance(light: isLight)
+        addSubview(icon)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuBarItem)
+        setAccessibilityLabel("Codex Pacer")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var isLight: Bool { effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua }
+
+    func updateIconAppearance(light: Bool) {
+        let name: NSAppearance.Name = light ? .aqua : .darkAqua
+        guard icon.appearance?.name != name else { return }
+        icon.appearance = NSAppearance(named: name)
+        updateHighlight()
+    }
+
+    private func updateHighlight() {
+        let ink: NSColor = icon.appearance?.name == .aqua ? .black : .white
+        layer?.backgroundColor = isHighlighted ? ink.withAlphaComponent(0.16).cgColor : nil
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) { super.mouseDown(with: event) }
+        else { press?(event) }
+    }
+    override func rightMouseDown(with event: NSEvent) { press?(event) }
+    override func accessibilityPerformPress() -> Bool {
+        guard let press else { return false }
+        press(nil)
+        return true
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
