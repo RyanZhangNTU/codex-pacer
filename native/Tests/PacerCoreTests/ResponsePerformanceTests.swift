@@ -4,6 +4,114 @@ import XCTest
 final class ResponsePerformanceTests: XCTestCase {
     private let thread = "019a0000-0000-7000-8000-000000000001"
     private let start = Date(timeIntervalSince1970: 1000)
+
+    private struct LinearHistory {
+        var turnID: String
+        var settled: [ResponsePerformance] = []
+        var latest: ResponsePerformance?
+        var latency: TimeInterval?
+
+        mutating func apply(_ sample: ResponsePerformance?, latency: TimeInterval?, responses: [ResponsePerformance] = []) {
+            if self.latency == nil, let latency, latency.isFinite, latency >= 0 { self.latency = latency }
+            for response in responses where response.turnID == turnID { record(response) }
+            guard let sample, sample.turnID == turnID else { return }
+            record(sample)
+            if latest == nil || sample.supersedes(latest!) { latest = sample }
+        }
+
+        private mutating func record(_ sample: ResponsePerformance) {
+            if let index = settled.firstIndex(where: { old in
+                if let id = sample.responseID, let oldID = old.responseID { return id == oldID }
+                return sample.startedAt == old.startedAt && sample.completedAt == old.completedAt
+            }) {
+                if sample.supersedes(settled[index]) { settled[index] = sample }
+            } else {
+                settled.append(sample)
+            }
+        }
+    }
+
+    private func sample(_ id: String?, ending: Double, tokens: Int, turn: String = "turn",
+                        source: ResponsePerformance.Source = .requestUsage) -> ResponsePerformance {
+        ResponsePerformance(responseID: id, turnID: turn, outputTokens: tokens, startedAt: start.addingTimeInterval(ending - 1),
+                            completedAt: start.addingTimeInterval(ending), source: source)!
+    }
+
+    private func assertHistory(_ meter: ResponsePerformanceMeter, _ reference: LinearHistory, line: UInt = #line) {
+        XCTAssertEqual(meter.settledResponses, reference.settled, line: line)
+        XCTAssertEqual(meter.latest, reference.latest, line: line)
+        XCTAssertEqual(meter.firstTokenLatency, reference.latency, line: line)
+    }
+
+    func testDistinctResponseMergesMatchLinearReplayAcrossTurns() {
+        let a = sample("A", ending: 10, tokens: 30, source: .observedRequest)
+        let b = sample("B", ending: 10, tokens: 40)
+        let correctedA = sample("A", ending: 9, tokens: 50)
+        let c = sample("C", ending: 20, tokens: 60)
+        var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+        meter.start(turnID: "turn", at: start, observed: true)
+        func apply(_ sample: ResponsePerformance?, latency: Double?, responses: [ResponsePerformance] = [], line: UInt = #line) {
+            meter.apply(sample: sample, latency: latency, responses: responses)
+            reference.apply(sample, latency: latency, responses: responses)
+            assertHistory(meter, reference, line: line)
+        }
+        apply(b, latency: nil, responses: [a, b])
+        XCTAssertEqual(meter.settledResponses.map(\.responseID), ["A", "B"], "The same window can hold different IDs")
+        apply(c, latency: 2, responses: [c, correctedA])
+        XCTAssertEqual(meter.settledResponses, [correctedA, b, c], "Corrections replace in their original position")
+        let snapshot = meter
+        meter.merge(from: snapshot)
+        reference.apply(snapshot.latest, latency: snapshot.firstTokenLatency, responses: snapshot.settledResponses)
+        assertHistory(meter, reference)
+        apply(sample("C", ending: 21, tokens: 70), latency: 9, responses: snapshot.settledResponses)
+        XCTAssertEqual(meter.firstTokenLatency, 2)
+
+        meter.start(turnID: "next", at: start, observed: true)
+        reference = LinearHistory(turnID: "next")
+        meter.merge(from: snapshot)
+        assertHistory(meter, reference)
+        let next = sample("A", ending: 5, tokens: 80, turn: "next")
+        apply(next, latency: 1, responses: [b, next])
+        XCTAssertEqual(meter.settledResponses, [next])
+    }
+
+    func testMixedAndDuplicateResponseIDsMatchLinearReplay() {
+        let noID = sample(nil, ending: 10, tokens: 40, source: .runtimeUsage)
+        let b20 = sample("B", ending: 20, tokens: 200)
+        let b10 = sample("B", ending: 10, tokens: 100)
+        let c30 = sample("C", ending: 30, tokens: 300)
+        for (existing, incoming) in [([noID], [b20, b10]), ([b20], [noID, b10]),
+                                      ([c30], [noID, b10]), ([c30], [b10, noID]),
+                                      ([b20], [b10, b20]), ([noID, b20, b10], [c30, b20])] {
+            var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+            meter.start(turnID: "turn", at: start, observed: true)
+            for value in existing {
+                meter.apply(sample: value, latency: nil)
+                reference.apply(value, latency: nil)
+            }
+            meter.apply(sample: incoming.last, latency: 3, responses: incoming)
+            reference.apply(incoming.last, latency: 3, responses: incoming)
+            assertHistory(meter, reference)
+        }
+
+        var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+        meter.start(turnID: "turn", at: start, observed: true)
+        for value in [noID, b20, b10, c30] {
+            meter.apply(sample: value, latency: nil)
+            reference.apply(value, latency: nil)
+        }
+        func speed(_ values: [ResponsePerformance]) -> Double {
+            Double(values.reduce(0) { $0 + $1.outputTokens }) / values.reduce(0) { $0 + $1.duration }
+        }
+        assertHistory(meter, reference)
+        XCTAssertEqual(speed(meter.settledResponses), 200)
+        let copy = meter
+        meter.merge(from: copy)
+        reference.apply(copy.latest, latency: copy.firstTokenLatency, responses: copy.settledResponses)
+        assertHistory(meter, reference)
+        XCTAssertEqual(speed(meter.settledResponses), 700.0 / 3)
+    }
+
     private func consume(_ meter: inout ResponsePerformanceMeter, output: Int = 600, id: String = "response-1", at seconds: Double = 10) {
         meter.observeRequest(id: id, turn: "turn", output: output, reasoning: 200, at: start.addingTimeInterval(seconds))
     }

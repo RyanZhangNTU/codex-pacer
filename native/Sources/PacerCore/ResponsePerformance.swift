@@ -173,7 +173,7 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
     }
     mutating func apply(sample: ResponsePerformance?, latency: TimeInterval?, responses: [ResponsePerformance] = []) {
         if firstTokenLatency == nil, let latency, latency.isFinite, latency >= 0 { firstTokenLatency = latency }
-        for response in responses where response.turnID == turnID { record(response) }
+        replay(responses)
         guard let sample, sample.turnID == turnID else { return }
         record(sample)
         if latest == nil || sample.supersedes(latest!) {
@@ -181,13 +181,46 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
         }
     }
 
+    private mutating func replay(_ responses: [ResponsePerformance]) {
+        guard !responses.isEmpty else { return }
+        if var indices = Self.distinctResponseIndices(settledResponses) {
+            if responses == settledResponses { return }
+            if Self.distinctResponseIndices(responses) != nil {
+                for response in responses where response.turnID == turnID {
+                    let id = response.responseID!
+                    let index = indices[id]
+                    if index == nil { indices[id] = settledResponses.count }
+                    record(response, matching: index)
+                }
+                return
+            }
+        }
+        // A missing ID can match an earlier entry by its window, even if a
+        // later entry matches by ID. Replay such histories in their old order.
+        for response in responses where response.turnID == turnID { record(response) }
+    }
+
+    private static func distinctResponseIndices(_ responses: [ResponsePerformance]) -> [String: Int]? {
+        var indices: [String: Int] = [:]
+        indices.reserveCapacity(responses.count)
+        for (index, response) in responses.enumerated() {
+            guard let id = response.responseID, indices.updateValue(index, forKey: id) == nil else { return nil }
+        }
+        return indices
+    }
+
     private mutating func record(_ sample: ResponsePerformance) {
         // Usage can replay, or a precise request measurement can replace a
         // previously settled estimate for that response.
-        if let index = settledResponses.firstIndex(where: { old in
+        let index = settledResponses.firstIndex { old in
             if let id = sample.responseID, let oldID = old.responseID { return id == oldID }
             return sample.startedAt == old.startedAt && sample.completedAt == old.completedAt
-        }) {
+        }
+        record(sample, matching: index)
+    }
+
+    private mutating func record(_ sample: ResponsePerformance, matching index: Int?) {
+        if let index {
             if sample.supersedes(settledResponses[index]) { settledResponses[index] = sample }
         } else {
             settledResponses.append(sample)
