@@ -27,15 +27,16 @@ public partial class IslandWindow
     private void ApplyAppearance()
     {
         var state = appearance.Current; DesktopAppearance.Apply(this, state);
-        if (!AnimationsEnabled) { FinishPageTransition(); StopTaskbarFade(); }
+        if (!AnimationsEnabled) FinishPageTransition();
         UpdateCompactBar();
-        RefreshRowMotion();
+        if (!InTaskbarMode || TaskbarPanelSettled) RefreshRowMotion();
         if (rendering)
         {
             if (ShowingAlert || lastFrame.Alert.HasAlert || ShowsHiddenIsland || lastFrame.Hidden > 0 || reducedHandleTransition) Relayout();
             OnRenderFrame(this, EventArgs.Empty);
         }
         RefreshSurface(); semanticPaint.Apply(state);
+        if (InTaskbarMode) ApplyTaskbarVisual();
     }
     private void RefreshRowMotion()
     { foreach (var row in TaskRowsIn(TaskPages)) { row.SetAnimations(DecorationsAnimate); row.ApplyAppearance(); } }

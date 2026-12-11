@@ -92,11 +92,7 @@ public partial class IslandWindow
         }
         else if (alertLanded && !alertInside) ArmAlertDeadline(5);
         Relayout();
-        if (InTaskbarMode && ShowingAlert)
-        {
-            Announce();
-            if (!replacing) FadeTaskbarFace();
-        }
+        if (InTaskbarMode && ShowingAlert) Announce();
         if (demo) firstDemoAlert.TrySetResult();
     }
 
@@ -238,7 +234,7 @@ public partial class IslandWindow
         alertDeadline.Stop(); alertLanded = alertInside = false;
         _ = Send("setAlertTask", new { id = (string?)null });
         alert = null; alertRow = null; alertNoticeId = null; alertSummary = [];
-        if (InTaskbarMode) { taskbarAlertAnchor = null; ClearAlertViews(); }
+        if (InTaskbarMode) taskbarAlertAnchor = null;
         AlertAction.IsEnabled = false; AlertAction.Visibility = Visibility.Collapsed;
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
         if (layoutNow) Relayout();

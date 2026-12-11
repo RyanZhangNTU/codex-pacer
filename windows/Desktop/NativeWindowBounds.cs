@@ -69,6 +69,22 @@ internal static class NativeWindowBounds
     }
     internal static void ApplyPixels(Window window, MotionBounds bounds)
         => ApplyPixels(new WindowInteropHelper(window).Handle, bounds);
+    internal static void ClipToPolygon(IntPtr window, double[]? polygon)
+    {
+        IntPtr region = IntPtr.Zero;
+        if (polygon != null)
+        {
+            var points = new RegionPoint[polygon.Length / 2];
+            for (int i = 0; i < points.Length; i++)
+                points[i] = new((int)Math.Round(polygon[2 * i], MidpointRounding.AwayFromZero), (int)Math.Round(polygon[2 * i + 1], MidpointRounding.AwayFromZero));
+            region = CreatePolygonRgn(points, points.Length, 2); // WINDING
+            if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        if (SetWindowRgn(window, region, false) != 0) return;
+        int error = Marshal.GetLastWin32Error();
+        if (region != IntPtr.Zero) DeleteObject(region);
+        throw new Win32Exception(error);
+    }
     private static void ApplyPixels(IntPtr handle, MotionBounds bounds)
     {
         static int Pixel(double value) => checked((int)Math.Round(value, MidpointRounding.AwayFromZero));
@@ -86,6 +102,10 @@ internal static class NativeWindowBounds
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [StructLayout(LayoutKind.Sequential)] private struct WindowRect { internal int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private readonly struct RegionPoint(int x, int y) { internal readonly int X = x, Y = y; }
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreatePolygonRgn([In] RegionPoint[] points, int count, int fillMode);
+    [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(IntPtr value);
+    [DllImport("user32.dll", SetLastError = true)] private static extern int SetWindowRgn(IntPtr window, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out WindowRect rectangle);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]

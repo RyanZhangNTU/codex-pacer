@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -16,6 +17,8 @@ public partial class IslandWindow
     private static readonly Brush SurfaceInput = PacerPalette.Ink(0, 0, 0, 1);
     private BackdropController? backdrop;
     private HwndSource? backdropSource;
+    private double[]? taskbarRegion;
+    private PathGeometry? taskbarContour;
     private string islandAppearance = "classic";
     private bool destinationBlackHeader;
     private readonly Func<IBackdropSystemSource>? backdropSystemFactory;
@@ -56,7 +59,9 @@ public partial class IslandWindow
     {
         bool glass = GlassVisible && alertView?.Alert.Layout != "wings";
         var fill = appearance.Current.HighContrast ? DesktopAppearance.Ink(appearance.Current.Colors.Window)
-            : alertView?.Alert.Layout == "wings" ? SurfaceBlack : GlassVisible ? SurfaceInput : MaterialFill();
+            : alertView?.Alert.Layout == "wings" ? SurfaceBlack
+            : glass && InTaskbarMode ? TaskbarGlassTint(islandAppearance == "liquidGlassLight", lastFrame.Alert.HasAlert ? lastFrame.Alert.Shape : null)
+            : GlassVisible ? SurfaceInput : MaterialFill();
         double surface = lastFrame.Alert.HasAlert ? lastFrame.Alert.SurfaceOpacity : 1;
         if ((lastFrame.HandleOpacity > 0 || surface < 1) && !glass)
         {
@@ -76,6 +81,17 @@ public partial class IslandWindow
         if (announcedSurface != decision || announcedGlass != GlassVisible)
         { announcedSurface = decision; announcedGlass = GlassVisible; SurfaceChanged?.Invoke(); }
     }
+    // Match TintAlpha and Tone in the native backdrop. Shell.Opacity fades the
+    // tint, rim and controls together in the layered window.
+    private static Brush TaskbarGlassTint(bool light, double? alertShape)
+    {
+        var tint = new SolidColorBrush(light ? Color.FromRgb(246, 246, 248) : Color.FromRgb(11, 12, 14));
+        tint.Opacity = alertShape is double shape
+            ? light ? .62 + .18 * shape : .55 + .17 * shape
+            : light ? .78 : .72;
+        tint.Freeze();
+        return tint;
+    }
     private static double MaterialOpacity(MotionFrame frame) =>
         (1 - frame.HandleOpacity) * (frame.Alert.HasAlert ? frame.Alert.SurfaceOpacity : 1);
     private void SyncBackdrop(bool force = false)
@@ -85,8 +101,33 @@ public partial class IslandWindow
         if (!Shell.IsLoaded || Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
         var clip = Shell.Clip ?? ClipShape(Shell.ActualWidth, Shell.ActualHeight, Shell.CornerRadius);
         var face = lastFrame.Alert;
+        if (InTaskbarMode)
+        {
+            if (taskbarCanvas == null) return;
+            if (!backdrop.Decision.Glass && (taskbarProgress < 1 || !(TaskbarPanelOpen || ShowingAlert)))
+            {
+                // The transparent pixels pass input through while the solid face moves.
+                ClearTaskbarRegion();
+                return;
+            }
+            taskbarContour ??= clip.GetFlattenedPathGeometry(.1, ToleranceType.Absolute);
+            var taskbarFrame = NativeCompositionBackdrop.FrameFromContour(this, Shell, taskbarContour, taskbarProgress);
+            if (taskbarRegion?.SequenceEqual(taskbarFrame.Polygon) != true)
+            {
+                NativeWindowBounds.ClipToPolygon(backdropSource!.Handle, taskbarFrame.Polygon);
+                taskbarRegion = taskbarFrame.Polygon;
+            }
+            backdrop.Apply(taskbarFrame with { FixedWindow = true, AlertShape = face.HasAlert ? face.Shape : null }, force);
+            return;
+        }
         var frame = NativeCompositionBackdrop.Frame(this, Shell, clip, MaterialOpacity(lastFrame));
         backdrop.Apply(frame with { AlertShape = face.HasAlert ? face.Shape : null }, force); RefreshSurface();
+    }
+    private void ClearTaskbarRegion()
+    {
+        if (taskbarRegion == null) return;
+        taskbarRegion = null;
+        if (backdropSource is { IsDisposed: false } source) NativeWindowBounds.ClipToPolygon(source.Handle, null);
     }
     private IntPtr BackdropMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
@@ -101,9 +142,10 @@ public partial class IslandWindow
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
-        const long noActivate = 0x08000000;
+        const long noActivate = 0x08000000, transparent = 0x20;
         long style = GetWindowLongPtr(hwnd, -20).ToInt64();
         long next = TaskbarPanelOpen ? style & ~noActivate : style | noActivate;
+        next = InTaskbarMode && !TaskbarPanelOpen && !ShowingAlert ? next | transparent : next & ~transparent;
         if (next != style) SetWindowLongPtr(hwnd, -20, new IntPtr(next));
     }
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);

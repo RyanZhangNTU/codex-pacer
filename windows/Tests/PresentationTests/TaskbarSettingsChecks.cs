@@ -8,6 +8,7 @@ using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Automation.Provider;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Threading;
 using CodexPacer.Windows;
 
@@ -23,7 +24,7 @@ internal static class TaskbarSettingsChecks
         await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language, referenceFixture: true, demoCodexWindows: true);
         await Wait(() => engine.LatestSnapshot?.CompactContext != null, "The reference fixture publishes compact context");
         var noProviders = await NativeCompactBar.Taskbar.ReadAsync(new(), language, []);
-        Check(noProviders.Settings is { Quotas.Count: 0 } none && none.Leading.SequenceEqual(["activity"]) && none.Trailing.SequenceEqual(["warnings"]),
+        Check(noProviders.Settings is { Quotas.Count: 0 } none && none.Leading.Concat(none.Trailing).SequenceEqual(["activity", "warnings"]),
             "With no service on, Core's menu bar default keeps the activity badge and warnings without a quota");
         var session = new PreferencesSession(starting, _ => Task.CompletedTask, _ => true, p => PreferencesAcknowledgement.ValidateAsync(engine, p));
         var ui = UiText.For(language == "zh-Hans");
@@ -31,6 +32,7 @@ internal static class TaskbarSettingsChecks
         var window = new SettingsWindow(ui, session, new Startup(), true, dark, engine, taskbarPromotionSource: registry) { IsHitTestVisible = false, ShowActivated = false };
         try
         {
+            await CheckRowEdits(ui, window.Resources, noProviders);
             window.Show(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             var cards = Descendants(window).OfType<RadioButton>().Where(card => card.GroupName == "settings.position.modes").ToArray();
             Check(cards.Select(AutomationProperties.GetAutomationId).SequenceEqual(["settings.position.island", "settings.position.free", "settings.position.taskbar"]),
@@ -81,8 +83,14 @@ internal static class TaskbarSettingsChecks
             Check(tiles.SetEquals(["compact.component.activity.toggle", "compact.component.quotaComponent.toggle", "compact.component.warnings.toggle"]),
                 "The Taskbar library contains only activity, quota and warnings");
             var before = CompactBarSettings.Read(session.Current.TaskbarConfiguration)!;
-            Check(before.Leading.Concat(before.Trailing).Count() == 3 && before.Quotas.Count == 1 && before.Leading.Contains("activity")
-                && before.Leading.Concat(before.Trailing).Contains("warnings"), "The editor starts from the filtered Core defaults");
+            string[] rowIds = before.Leading.Concat(before.Trailing).ToArray();
+            Check(before.Quotas.Count == 1 && rowIds.SequenceEqual(new[] { "activity" }.Concat(before.Quotas.Keys).Append("warnings")),
+                "The editor starts from the filtered Core defaults");
+            var taskbarRow = Find<StackPanel>(window, "compact.taskbar.row");
+            Check(AutomationProperties.GetName(taskbarRow) == ui.Text("windows.taskbar") && taskbarRow.Orientation == Orientation.Horizontal
+                && taskbarRow.Children.OfType<FrameworkElement>().Select(chip => chip.Tag).SequenceEqual(rowIds)
+                && FindOrNull<StackPanel>(window, "compact.lane.leading") == null && FindOrNull<StackPanel>(window, "compact.lane.trailing") == null,
+                "The Taskbar editor shows one named row of chips in tray layout order");
             Check(Descendants(window).OfType<TaskbarIconFace>().Single().Width == 32, "The preview draws the primary icon at twice tray size");
             Invoke(Find<Button>(window, "compact.component.quotaComponent.toggle"));
             await Wait(() => CompactBarSettings.Read(session.Current.TaskbarConfiguration)?.Quotas.Count == 2
@@ -116,8 +124,62 @@ internal static class TaskbarSettingsChecks
             Check(Equals(Find<RadioButton>(window, "settings.layout.tab.collapsedBar").Content, ui.Text("settings.pane.collapsed"))
                 && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("layout.subtitle")
                 && session.Current.TaskbarConfiguration == taskbarLayout, "Leaving Taskbar restores the collapsed-bar tab and keeps the Taskbar layout");
+            Check(Find<StackPanel>(window, "compact.lane.leading") != Find<StackPanel>(window, "compact.lane.trailing")
+                && FindOrNull<StackPanel>(window, "compact.taskbar.row") == null, "The island editor keeps two lanes");
         }
         finally { window.AllowClose = true; window.Close(); }
+    }
+
+    private static async Task CheckRowEdits(UiText ui, ResourceDictionary resources, CompactProjection projection)
+    {
+        List<CompactEdit> edits = [];
+        var editor = new CompactLayoutEditorView(ui, resources, edit => { edits.Add(edit); return Task.CompletedTask; }, taskbar: true);
+        var host = new Window { Content = editor, Width = 500, SizeToContent = SizeToContent.Height, ShowActivated = false };
+        try
+        {
+            host.Show();
+            editor.Update(projection with { EditorLeading = [], EditorTrailing = [] }, docked: false);
+            host.UpdateLayout();
+            var row = Find<StackPanel>(host, "compact.taskbar.row");
+            Check(row.Children.Count == 1 && Descendants(row).OfType<TextBlock>().Single().Text == ui.Text("layout.drop_here")
+                && UIElementAutomationPeer.CreatePeerForElement(row).GetName() == ui.Text("windows.taskbar"),
+                "The empty Taskbar row has one drop placeholder and an accessible name");
+
+            Rect Bounds(Border chip) => chip.TransformToAncestor(editor).TransformBounds(new Rect(chip.RenderSize));
+            async Task Drag(string id, Rect from, Point to)
+            {
+                Check(editor.BeginPointer(id, new(from.X + from.Width / 2, from.Y + from.Height / 2)), "The chip begins a drag");
+                editor.MovePointer(to, leftPressed: true); await editor.EndPointer(to);
+            }
+            editor.Update(projection with { EditorLeading = ["activity"], EditorTrailing = [] }, docked: false);
+            host.UpdateLayout();
+            var only = Bounds(Find<Border>(host, "compact.chip.activity"));
+            await Drag("activity", only, new(only.Right + 10, only.Y));
+            Check(edits.SequenceEqual([new CompactEdit("move", "activity", "trailing")]),
+                "A Taskbar drop with no other chip to anchor to uses the trailing lane");
+            edits.Clear();
+
+            editor.Update(projection with { EditorLeading = ["activity"], EditorTrailing = ["warnings"] }, docked: false);
+            host.UpdateLayout();
+            var activity = Find<Border>(host, "compact.chip.activity"); var warnings = Find<Border>(host, "compact.chip.warnings");
+            var first = Bounds(activity); var last = Bounds(warnings);
+            Check(row.Children.Count == 2 && first.Right <= last.Left && last.Left - first.Right <= 7,
+                "Chips from both lanes sit next to each other with ordinary chip spacing");
+            await Drag("warnings", last, new(first.X, first.Y));
+            await Drag("activity", first, new(last.Right + 10, last.Y));
+            PresentationInput.KeyDown(warnings, Key.Left);
+            PresentationInput.KeyDown(activity, Key.Right);
+            Check(activity.ContextMenu.Items.Cast<object>().Select(item => (item as MenuItem)?.Header).SequenceEqual(
+                new object?[] { ui.Text("layout.earlier"), ui.Text("layout.later"), null, ui.Text("main.collapsed.remove") }),
+                "The Taskbar chip menu offers earlier, later and remove");
+            ((MenuItem)activity.ContextMenu.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            ((MenuItem)warnings.ContextMenu.Items[0]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            var earlier = new CompactEdit("move", "warnings", "leading", "activity");
+            var later = new CompactEdit("move", "activity", "trailing");
+            Check(edits.SequenceEqual([earlier, later, earlier, later, later, earlier]),
+                "Drag, arrow keys and the menu send lane-relative move edits across the old boundary");
+        }
+        finally { host.Close(); }
     }
 
     private static Task Wait(Func<bool> condition, string message) => PresentationWait.UntilAsync(condition, message);

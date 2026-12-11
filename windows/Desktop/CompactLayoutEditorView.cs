@@ -31,6 +31,7 @@ internal sealed class CompactLayoutEditorView : Grid
     private readonly Grid barGrid = new();
     private readonly Border cameraGap = new() { Width = 18 };
     private readonly Dictionary<string, StackPanel> lanes = new();
+    private readonly StackPanel? taskbarRow;
     private readonly Dictionary<string, ChipHandle> chips = new();
     private readonly TextBlock stripHelp;
     private readonly Canvas overlay = new() { IsHitTestVisible = false };
@@ -52,19 +53,25 @@ internal sealed class CompactLayoutEditorView : Grid
         var scene = new Grid { Height = DeskHeight, Background = Wallpaper() };
         if (!taskbar)
             scene.Children.Add(new Border { Height = MenuBarHeight, VerticalAlignment = VerticalAlignment.Top, Background = new SolidColorBrush(Color.FromArgb(56, 0, 0, 0)) });
-        barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        foreach (string lane in new[] { "leading", "trailing" })
+        if (taskbar)
         {
-            var stack = new StackPanel { Orientation = Orientation.Horizontal, MinWidth = 64, MinHeight = BarHeight, Background = Brushes.Transparent,
-                HorizontalAlignment = lane == "leading" ? HorizontalAlignment.Left : HorizontalAlignment.Right };
-            Identify(stack, "compact.lane." + lane, ui.Text("layout.lane." + lane)); lanes[lane] = stack;
-            var host = new Grid { MinWidth = 64 }; host.Children.Add(stack);
-            Grid.SetColumn(host, lane == "leading" ? 0 : 2); barGrid.Children.Add(host);
+            taskbarRow = new TaskbarRow { Orientation = Orientation.Horizontal, MinWidth = 64, MinHeight = BarHeight, Background = Brushes.Transparent };
+            Identify(taskbarRow, "compact.taskbar.row", ui.Text("windows.taskbar"));
         }
-        Grid.SetColumn(cameraGap, 1); barGrid.Children.Add(cameraGap);
-        bar = new Border { Child = barGrid, Height = BarHeight, Padding = new Thickness(10, 0, 10, 0), Background = PacerPalette.Surface, VerticalAlignment = VerticalAlignment.Top,
+        else
+        {
+            for (int index = 0; index < 3; index++) barGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            foreach (string lane in new[] { "leading", "trailing" })
+            {
+                var stack = new StackPanel { Orientation = Orientation.Horizontal, MinWidth = 64, MinHeight = BarHeight, Background = Brushes.Transparent,
+                    HorizontalAlignment = lane == "leading" ? HorizontalAlignment.Left : HorizontalAlignment.Right };
+                Identify(stack, "compact.lane." + lane, ui.Text("layout.lane." + lane)); lanes[lane] = stack;
+                var host = new Grid { MinWidth = 64 }; host.Children.Add(stack);
+                Grid.SetColumn(host, lane == "leading" ? 0 : 2); barGrid.Children.Add(host);
+            }
+            Grid.SetColumn(cameraGap, 1); barGrid.Children.Add(cameraGap);
+        }
+        bar = new Border { Child = taskbarRow is { } row ? row : barGrid, Height = BarHeight, Padding = new Thickness(10, 0, 10, 0), Background = PacerPalette.Surface, VerticalAlignment = VerticalAlignment.Top,
             HorizontalAlignment = HorizontalAlignment.Center };
         // A wide bar shrinks to the page rather than overflowing it.
         var laneEditor = new Viewbox { Child = bar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(10, 0, 10, 0) };
@@ -121,19 +128,21 @@ internal sealed class CompactLayoutEditorView : Grid
             CancelGesture(); signature = next;
             foreach (var chip in chips.Values) PageAccessibility.Retire(chip);
             chips.Clear();
-            foreach (var lane in lanes)
+            if (taskbarRow != null) FillRow(taskbarRow, value.EditorLeading.Concat(value.EditorTrailing));
+            foreach (var lane in lanes) FillRow(lane.Value, lane.Key == "trailing" ? value.EditorTrailing : value.EditorLeading);
+            if (focus != null && chips.TryGetValue(focus, out var restore)) restore.Focus();
+
+            void FillRow(StackPanel row, IEnumerable<string> ids)
             {
-                lane.Value.Children.Clear();
-                var ids = lane.Key == "trailing" ? value.EditorTrailing : value.EditorLeading;
-                if (ids.Length == 0) lane.Value.Children.Add(DropHere());
+                row.Children.Clear();
                 foreach (string id in ids)
                 {
                     var chip = Chip(value.Components.Single(item => item.Id == id));
-                    chip.Margin = new Thickness(lane.Value.Children.Count == 0 ? 0 : attached ? 4 : 6, 0, 0, 0);
-                    chips[id] = chip; lane.Value.Children.Add(chip);
+                    chip.Margin = new Thickness(row.Children.Count == 0 ? 0 : attached ? 4 : 6, 0, 0, 0);
+                    chips[id] = chip; row.Children.Add(chip);
                 }
+                if (row.Children.Count == 0) row.Children.Add(DropHere());
             }
-            if (focus != null && chips.TryGetValue(focus, out var restore)) restore.Focus();
         }
         foreach (var chip in chips)
             if (value.Components.FirstOrDefault(item => item.Id == chip.Key) is { } component) Fill(chip.Value, component, value, snapshot);
@@ -186,7 +195,7 @@ internal sealed class CompactLayoutEditorView : Grid
         {
             if (!IsEnabled || !chip.IsVisible) return;
             if (e.Key is Key.Enter or Key.Space) { e.Handled = true; ComponentSelected?.Invoke(value.Id); return; }
-            if (e.Key is Key.Left or Key.Right) { e.Handled = true; await Apply(new("shift", value.Id, Offset: e.Key == Key.Left ? -1 : 1), value.Id); return; }
+            if (e.Key is Key.Left or Key.Right) { e.Handled = true; await MoveRelative(value.Id, e.Key == Key.Left ? -1 : 1); return; }
             if (e.Key is Key.Delete or Key.Back) { e.Handled = true; await edit(new("hide", value.Id)); }
         };
         chip.MouseLeftButtonDown += (_, e) => { if (!BeginPointer(value.Id, e.GetPosition(this))) return; chip.Focus(); handle = chip; chip.CaptureMouse(); e.Handled = true; };
@@ -201,9 +210,15 @@ internal sealed class CompactLayoutEditorView : Grid
         foreach (var (key, action) in new[] { ("layout.move_left", new CompactEdit("move", value.Id, "leading")), ("layout.move_right", new CompactEdit("move", value.Id, "trailing")),
             ("layout.earlier", new CompactEdit("shift", value.Id, Offset: -1)), ("layout.later", new CompactEdit("shift", value.Id, Offset: 1)), ("main.collapsed.remove", new CompactEdit("hide", value.Id)) })
         {
+            if (taskbarRow != null && action.Lane != null) continue;
             if (key == "main.collapsed.remove") menu.Items.Add(new Separator());
             var item = new MenuItem { Header = ui.Text(key) };
-            item.Click += async (_, _) => { if (IsEnabled && chip.IsVisible) await Apply(action, value.Id); }; menu.Items.Add(item);
+            item.Click += async (_, _) =>
+            {
+                if (!IsEnabled || !chip.IsVisible) return;
+                if (action.Offset is int offset) await MoveRelative(value.Id, offset); else await Apply(action, value.Id);
+            };
+            menu.Items.Add(item);
         }
         chip.ContextMenu = menu; return chip;
     }
@@ -279,6 +294,17 @@ internal sealed class CompactLayoutEditorView : Grid
         await edit(action);
         if (IsVisible && IsEnabled && chips.TryGetValue(focus, out var chip)) chip.Focus();
     }
+    private Task MoveRelative(string id, int offset)
+    {
+        if (taskbarRow == null) return Apply(new("shift", id, Offset: offset), id);
+        var row = taskbarRow.Children.OfType<ChipHandle>().Select(chip => (string)chip.Tag).ToArray();
+        int index = Array.IndexOf(row, id), neighbor = index + offset;
+        if (index < 0 || neighbor < 0 || neighbor >= row.Length) return Task.CompletedTask;
+        string lane = TaskbarLane(row[neighbor]);
+        string? before = offset < 0 ? row[neighbor] : neighbor + 1 < row.Length && TaskbarLane(row[neighbor + 1]) == lane ? row[neighbor + 1] : null;
+        return Apply(new("move", id, lane, before), id);
+    }
+    private string TaskbarLane(string id) => data!.EditorLeading.Contains(id) ? "leading" : "trailing";
     internal bool BeginPointer(string component, Point point)
     {
         if (!IsEnabled || !IsVisible || !chips.ContainsKey(component) || !Finite(point)) return false;
@@ -288,7 +314,7 @@ internal sealed class CompactLayoutEditorView : Grid
     {
         string? id = dragged, clicked = pressed; CancelGesture();
         if (id == null && clicked != null) { ComponentSelected?.Invoke(clicked); return; }
-        if (id != null && IsEnabled && IsVisible && Finite(point) && DropAt(point) is var drop && drop.Lane != null)
+        if (id != null && IsEnabled && IsVisible && Finite(point) && DropAt(point, id) is var drop && drop.Lane != null)
             await Apply(new("move", id, drop.Lane, drop.Before), id);
     }
     internal void MovePointer(Point point, bool leftPressed)
@@ -311,8 +337,21 @@ internal sealed class CompactLayoutEditorView : Grid
     }
     private static bool Finite(Point point) => double.IsFinite(point.X) && double.IsFinite(point.Y);
     /// A drop lands in the side nearest the pointer, before the first component whose middle lies to its right, or at the end of that side.
-    private (string? Lane, string? Before) DropAt(Point point)
+    private (string? Lane, string? Before) DropAt(Point point, string moving)
     {
+        if (taskbarRow != null)
+        {
+            string? last = null;
+            foreach (var chip in taskbarRow.Children.OfType<ChipHandle>())
+            {
+                string id = (string)chip.Tag;
+                if (id == moving) continue;
+                var box = Bounds(chip);
+                if (point.X < box.Left + box.Width / 2) return (TaskbarLane(id), id);
+                last = id;
+            }
+            return (last == null ? "trailing" : TaskbarLane(last), null);
+        }
         static double Distance(Point point, Rect box)
         {
             double dx = Math.Max(Math.Max(box.Left - point.X, 0), point.X - box.Right), dy = Math.Max(Math.Max(box.Top - point.Y, 0), point.Y - box.Bottom);
@@ -345,6 +384,16 @@ internal sealed class CompactLayoutEditorView : Grid
         var brush = new DrawingBrush(group) { Stretch = Stretch.Fill }; brush.Freeze(); return brush;
     }
     private static void Identify(DependencyObject element, string id, string name) { AutomationProperties.SetAutomationId(element, id); AutomationProperties.SetName(element, name); }
+    private sealed class TaskbarRow : StackPanel
+    {
+        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+        private sealed class Peer(TaskbarRow owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override string GetClassNameCore() => nameof(TaskbarRow);
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+            protected override bool IsControlElementCore() => true;
+        }
+    }
     /// A component on the preview bar; invoking it selects it, as the Mac's accessibility action does.
     private sealed class ChipHandle : Border
     {

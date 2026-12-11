@@ -84,6 +84,15 @@ internal static class TaskbarChecks
         var filtered = CompactBarSettings.Read(TaskbarLayout.FilterConfiguration(standardJson))!;
         Check(filtered.Leading.SequenceEqual(["activity", First]) && filtered.Trailing.SequenceEqual(["warnings", Second])
             && filtered.Quotas.Keys.ToHashSet().SetEquals([First, Second]), "A saved taskbar layout drops what a tray icon cannot draw and keeps the rest in order");
+        foreach (bool leading in new[] { false, true })
+        {
+            string[] row = standard.Leading.Concat(standard.Trailing).ToArray();
+            var single = standard with { Leading = leading ? row : [], Trailing = leading ? [] : row };
+            var saved = CompactBarSettings.Read(TaskbarLayout.FilterConfiguration(JsonSerializer.Serialize(single, PreferencesCodec.Json)))!;
+            Check(saved.Leading.Concat(saved.Trailing).SequenceEqual(filtered.Leading.Concat(filtered.Trailing))
+                && TaskbarLayout.Icons(saved, true, true).SequenceEqual(TaskbarLayout.Icons(filtered, true, true)),
+                "Filtering and tray order are the same with either single lane or both lanes");
+        }
         Check(CompactBarSettings.Read(TaskbarLayout.RingConfiguration(standardJson))!.Quotas[First].Show == "ringAndNumber"
             && filtered.Quotas[First].Show == "numberOnly", "Ring drawing leaves the saved Show choice intact");
         Check(!TaskbarLayout.Icons(filtered with { Trailing = [] }, true, true)[0].WarningDot, "A removed warnings component leaves off the dot");

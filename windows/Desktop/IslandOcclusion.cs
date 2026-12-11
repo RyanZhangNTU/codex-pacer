@@ -27,7 +27,8 @@ public partial class IslandWindow
     internal int TopmostChecks { get; private set; }
     internal int TopmostRaiseAttempts { get; private set; }
     internal bool TopmostRepairPending => topmostRepairRetry.IsEnabled;
-    private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present;
+    private bool DecorationsAnimate => IsVisible && AnimationsEnabled && !decorationsOccluded && presence.Present
+        && (!InTaskbarMode || TaskbarPanelSettled);
     internal bool DecorationsOccluded => decorationsOccluded;
     private DisplayPresence presence = null!;
     private bool ownsPresence;
@@ -75,7 +76,8 @@ public partial class IslandWindow
                 if (value.Application != fullscreen.Application || value.Monitor != fullscreen.Monitor) ResetFullscreenRaises();
                 fullscreen = value; decorationsOccluded = value.Occluded;
                 if (value.Occluded) FinishPageTransition();
-                ApplyFullscreenVisibility(); UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
+                ApplyFullscreenVisibility(); UpdateCompactBar();
+                if (!InTaskbarMode || TaskbarPanelSettled) { RefreshRowMotion(); RefreshPanelRotations(); }
             }, () => { CheckFullscreenOrder(); CheckTopmost(hwnd); }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
@@ -98,7 +100,7 @@ public partial class IslandWindow
             DismissAlert();
             return;
         }
-        bool visible = InTaskbarMode ? TaskbarPanelOpen || ShowingAlert : ShouldShowIsland(present);
+        bool visible = InTaskbarMode ? TaskbarFaceVisible : ShouldShowIsland(present);
         if (InTaskbarMode) UpdateTaskbarActivation();
         if (visible != IsVisible)
         {

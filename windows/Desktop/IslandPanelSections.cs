@@ -345,7 +345,7 @@ public partial class IslandWindow
     /// The panel's own rotations, like the reset capsule's, pause while the island is covered or the
     /// display is dark, as the bar's do. Unlike the bar's, they keep turning with reduced motion, as on
     /// the Mac, or the time left would never show.
-    private bool PanelRotationsRun => !decorationsOccluded && presence.Present;
+    private bool PanelRotationsRun => !decorationsOccluded && presence.Present && (!InTaskbarMode || TaskbarPanelSettled);
     /// Called when the island is covered or uncovered, or the display goes dark or lights.
     private void RefreshPanelRotations()
     {

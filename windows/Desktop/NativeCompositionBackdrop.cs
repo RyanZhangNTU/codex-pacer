@@ -65,11 +65,13 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
         }
         return library;
     }
-    internal static BackdropFrame Frame(Window content, FrameworkElement shell, Geometry clip, double opacity = 1)
+    internal static BackdropFrame Frame(Window content, FrameworkElement shell, Geometry clip, double opacity = 1) =>
+        FrameFromContour(content, shell, clip.GetFlattenedPathGeometry(.1, ToleranceType.Absolute), opacity);
+
+    internal static BackdropFrame FrameFromContour(Window content, FrameworkElement shell, PathGeometry geometry, double opacity)
     {
         if (!GetWindowRect(new WindowInteropHelper(content).Handle, out var bounds)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
         var origin = shell.PointToScreen(new Point()); var dpi = VisualTreeHelper.GetDpi(content);
-        var geometry = clip.GetFlattenedPathGeometry(.1, ToleranceType.Absolute);
         if (geometry.Figures.Count != 1) throw new InvalidOperationException("A surface needs one closed contour.");
         var polygon = new List<double>();
         void PointValue(Point point) { polygon.Add(origin.X - bounds.Left + point.X * dpi.DpiScaleX); polygon.Add(origin.Y - bounds.Top + point.Y * dpi.DpiScaleY); }
@@ -89,8 +91,10 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
         if (alertShape != frame.AlertShape && setAlertShape != null)
         { CheckResult(setAlertShape(handle, frame.AlertShape ?? -1)); alertShape = frame.AlertShape; }
         if (opacity != frame.Opacity) { CheckResult(setOpacity(handle, frame.Opacity)); opacity = frame.Opacity; }
+        // Place the taskbar underlay in the compositor while the flyout is still transparent.
+        int flags = (frame.Visible && (opacity > 0 || frame.FixedWindow) ? 1 : 0) | (frame.FixedWindow ? 2 : 0);
         CheckResult(update(handle, frame.X, frame.Y, frame.Width, frame.Height,
-            frame.Polygon, frame.Polygon.Length / 2, frame.Scale, frame.Visible && opacity > 0 ? 1 : 0));
+            frame.Polygon, frame.Polygon.Length / 2, frame.Scale, flags));
     }
     private static void CheckResult(int result) { if (result < 0) throw new COMException("The composition surface is unavailable.", result); }
     public void MakeBlack() { content.Dispatcher.VerifyAccess(); if (handle != IntPtr.Zero) CheckResult(black(handle)); }
@@ -114,7 +118,7 @@ internal sealed class NativeCompositionBackdrop : ICompositionBackdrop
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Version();
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Create(IntPtr content, uint message, out IntPtr handle);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate IntPtr GetWindow(IntPtr handle);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Update(IntPtr handle, int x, int y, int width, int height, [In] double[] points, int count, double scale, int show);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int Update(IntPtr handle, int x, int y, int width, int height, [In] double[] points, int count, double scale, int flags);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void NativeHide(IntPtr handle);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void Destroy(IntPtr handle);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate void TestLoss(IntPtr handle);
