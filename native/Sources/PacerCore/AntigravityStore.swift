@@ -62,11 +62,26 @@ struct AntigravityStore {
     func transcriptURL(_ id: String) -> URL { home.appendingPathComponent("brain/\(id)/.system_generated/logs/transcript_full.jsonl", isDirectory: false) }
 
     static func uuid(_ value: String?) -> String? { value.flatMap(UUID.init(uuidString:))?.uuidString.lowercased() }
-    static func date(_ value: String?) -> Date? {
-        guard let value, value.count <= 48, !value.hasPrefix("0001-"),
-              let date = SessionActivity.parseDate(value.replacingOccurrences(of: " ", with: "T")),
-              date.timeIntervalSince1970 > 0 else { return nil }
-        return date
+    private static let timestampMemo = TimestampMemo()
+    static func date(_ value: String?) -> Date? { timestampMemo.date(value) }
+
+    final class TimestampMemo: @unchecked Sendable {
+        private let lock = NSLock()
+        private var dates: [Data: Date?] = [:]
+
+        func date(_ value: String?, parse: (String) -> Date? = SessionActivity.parseDate) -> Date? {
+            guard let value, value.count <= 48 else { return nil }
+            // Key by the original bytes, including the separator spelling.
+            let key = Data(value.utf8)
+            return lock.withLock {
+                if let cached = dates[key] { return cached }
+                let date = value.hasPrefix("0001-") ? nil : parse(value.replacingOccurrences(of: " ", with: "T"))
+                let result = date.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
+                if dates.count == 4096 { dates.removeAll(keepingCapacity: true) }
+                dates[key] = .some(result)
+                return result
+            }
+        }
     }
 
     func summaries(includeDatabaseDates: Bool = true) throws -> [Summary] {

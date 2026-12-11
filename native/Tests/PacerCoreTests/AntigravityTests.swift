@@ -349,6 +349,62 @@ final class AntigravityTests: XCTestCase {
     private let input = Step("USER_INPUT", "DONE", 1)
     private let planner = Step("PLANNER_RESPONSE", "DONE", 2)
 
+    private func uncachedDate(_ value: String?, parse: (String) -> Date? = SessionActivity.parseDate) -> Date? {
+        guard let value, value.count <= 48, !value.hasPrefix("0001-"),
+              let date = parse(value.replacingOccurrences(of: " ", with: "T")),
+              date.timeIntervalSince1970 > 0 else { return nil }
+        return date
+    }
+
+    func testTimestampMemoMatchesUncachedConversion() {
+        let inputs: [String?] = [nil, "", "invalid", sentinel, "1970-01-01T00:00:00Z",
+                                 "2026-01-02T03:04:05.123456Z", "2026-01-02 03:04:05+00:00",
+                                 "2026-01-02T03:04:05+00:00", String(repeating: "x", count: 49)]
+        let expected = inputs.map { uncachedDate($0) }
+        XCTAssertEqual(inputs.map(AntigravityStore.date), expected)
+        XCTAssertEqual(inputs.reversed().map(AntigravityStore.date), Array(expected.reversed()))
+    }
+
+    func testRepeatedStepProjectionReusesConversionsAndReadsCorrectedTimestamp() throws {
+        let original = timestamp(3), corrected = timestamp(4)
+        func payload(viewable: String) throws -> Data {
+            let steps = (1...3).map { index in
+                var step = planner.object(at: index, id: rootID)
+                var metadata = step["metadata"] as! [String: Any]
+                metadata["viewableAt"] = viewable
+                metadata["completedAt"] = "invalid"
+                metadata["internalMetadata"] = ["statusTransitions": [
+                    ["updatedStatus": "CORTEX_STEP_STATUS_DONE", "timestamp": timestamp(6)]
+                ]]
+                step["metadata"] = metadata
+                return step
+            }
+            return try JSONSerialization.data(withJSONObject: ["steps": steps])
+        }
+        let memo = AntigravityStore.TimestampMemo()
+        var uncachedCalls = 0, memoizedCalls = 0
+        func project(_ data: Data, parse: (String?) -> Date?) throws -> [[Date?]] {
+            let steps = try AntigravityProjection.typedSteps(data, offset: 1, anchor: 0, cascade: rootID,
+                                                            trajectory: trajectoryID, parseDate: parse)
+            XCTAssertEqual(steps.map(\.index), [1, 2, 3])
+            return steps.map { [$0.created, $0.transition, $0.viewable, $0.finished, $0.completed] }
+        }
+        for (viewable, expectedCalls) in [(original, 5), (original, 0), (corrected, 1)] {
+            let data = try payload(viewable: viewable)
+            uncachedCalls = 0; memoizedCalls = 0
+            let expected = try project(data) { value in
+                uncachedDate(value) { uncachedCalls += 1; return SessionActivity.parseDate($0) }
+            }
+            let actual = try project(data) { value in
+                memo.date(value) { memoizedCalls += 1; return SessionActivity.parseDate($0) }
+            }
+            XCTAssertEqual(actual, expected)
+            XCTAssertEqual(actual.map { $0[2] }, Array(repeating: uncachedDate(viewable), count: 3))
+            XCTAssertEqual(uncachedCalls, 15)
+            XCTAssertEqual(memoizedCalls, expectedCalls)
+        }
+    }
+
     private func report(_ percent: String, at second: Int, status: String = "DONE", server: String = "codex-pacer_pacer_progress",
                         tool: String = "report_progress", type: String = "GENERIC") -> Step {
         var step = Step(type, status, second)

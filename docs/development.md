@@ -99,7 +99,7 @@ The expanded island's app buttons and their More menu entries use the transparen
 
 ### Antigravity on Mac
 
-`AntigravityStore` reads conversation summaries and per-conversation step indices, types and statuses from SQLite. It uses a read-only transaction with existing WAL and SHM files, or an immutable snapshot of a closed database after rechecking its files. A partial transcript line is discarded. The transcript tail supplies timestamps and model IDs. The app or its data folder establishes installation, including an empty folder before the first task.
+`AntigravityStore` reads conversation summaries and per-conversation step indices, types and statuses from SQLite. It uses a read-only transaction with existing WAL and SHM files, or an immutable snapshot of a closed database after rechecking its files. A partial transcript line is discarded. The transcript tail supplies timestamps and model IDs. Summary and step timestamp conversions share a bounded memo keyed by the original timestamp bytes. The app or its data folder establishes installation, including an empty folder before the first task.
 
 The watcher batches writes for one second expanded or five seconds collapsed. It also watches the entries in `conversations/`, so a new conversation database triggers a summaries read even while Windows holds the summaries database and WAL open. The same pass services the active-task poll. When idle, it polls every 15 seconds with a verified language-server binding and every 60 seconds without one. An unchanged idle poll costs one bounded summaries read (up to 512 rows) plus binding and file-stamp checks. Active polls reuse unchanged summary rows, and both paths reuse unchanged step indices and projected transcript tails.
 
