@@ -43,6 +43,15 @@ internal sealed class BackdropController : IDisposable
         if (!value.Visible) { native?.Hide(); applied = null; return; }
         if (!Decision.Glass) return;
         if (!force && applied?.SameGeometry(value) == true) return;
+        ApplyNative(value);
+    }
+    internal void PrepareFixedWindow(BackdropFrame value)
+    {
+        if (disposed || !Decision.Glass) return;
+        ApplyNative(value with { Visible = false, FixedWindow = true });
+    }
+    private void ApplyNative(BackdropFrame value)
+    {
         try
         {
             if (native == null)
@@ -51,7 +60,7 @@ internal sealed class BackdropController : IDisposable
                 removedHandler = () => Removed(surface); native.DeviceRemoved += removedHandler;
             }
             native.Apply(value); applied = value;
-            if (!glass) { glass = true; Changed?.Invoke(); }
+            if (value.Visible && !glass) { glass = true; Changed?.Invoke(); }
         }
         catch (Exception error) when (Recoverable(error)) { lost = error.HResult is unchecked((int)0x887A0005) or unchecked((int)0x887A0007); failed = !lost; Refresh(); }
     }

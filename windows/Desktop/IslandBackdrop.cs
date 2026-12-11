@@ -94,24 +94,31 @@ public partial class IslandWindow
     }
     private static double MaterialOpacity(MotionFrame frame) =>
         (1 - frame.HandleOpacity) * (frame.Alert.HasAlert ? frame.Alert.SurfaceOpacity : 1);
-    private void SyncBackdrop(bool force = false)
+    private void SyncBackdrop(bool force = false, bool prepareTaskbar = false)
     {
-        if (backdrop == null || presentationStopped) return;
+        if (backdrop == null || presentationStopped || TaskbarPreparing && !prepareTaskbar) return;
         if (!IsVisible) { backdrop.Hide(); return; }
         if (!Shell.IsLoaded || Shell.ActualWidth <= 0 || Shell.ActualHeight <= 0) return;
         var clip = Shell.Clip ?? ClipShape(Shell.ActualWidth, Shell.ActualHeight, Shell.CornerRadius);
         var face = lastFrame.Alert;
-        if (InTaskbarMode)
+        if (InTaskbarMode || prepareTaskbar)
         {
             if (taskbarCanvas == null) return;
             if (!backdrop.Decision.Glass && (taskbarProgress < 1 || !(TaskbarPanelOpen || ShowingAlert)))
             {
                 // The transparent pixels pass input through while the solid face moves.
-                ClearTaskbarRegion();
+                if (!prepareTaskbar) ClearTaskbarRegion();
                 return;
             }
             taskbarContour ??= clip.GetFlattenedPathGeometry(.1, ToleranceType.Absolute);
             var taskbarFrame = NativeCompositionBackdrop.FrameFromContour(this, Shell, taskbarContour, taskbarProgress);
+            if (prepareTaskbar)
+            {
+                // Keep the content region empty and the underlay hidden while
+                // applying the same contour and opacity as the real flyout.
+                backdrop.PrepareFixedWindow(taskbarFrame);
+                return;
+            }
             if (taskbarRegion?.SequenceEqual(taskbarFrame.Polygon) != true)
             {
                 NativeWindowBounds.ClipToPolygon(backdropSource!.Handle, taskbarFrame.Polygon);
@@ -131,8 +138,11 @@ public partial class IslandWindow
     }
     private IntPtr BackdropMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
+        if (message == 0x003D && TaskbarPreparing) { handled = true; return IntPtr.Zero; } // WM_GETOBJECT
         if (message == 0x0021 && !TaskbarPanelOpen) { handled = true; return new IntPtr(3); }
         if (message == 0x02E0) QueueMoveDpiRefresh();
+        if (InTaskbarMode && message is (0x02E0 or 0x007E))
+            Dispatcher.BeginInvoke(() => RefreshTaskbarAnchor(relayoutUnchanged: false), DispatcherPriority.Background);
         if (message is 0x02E0 or 0x007E or 0x0047) QueueDisplayRefresh();
         if (message is 0x007E or 0x031E) backdrop?.GraphicsChanged();
         if (message is 0x001A or 0x031A && appearance is SystemAppearanceSource source) source.Refresh();

@@ -253,7 +253,7 @@ public partial class IslandWindow
         // The pager's divider only separates it from the buttons beside it.
         PageDivider.Visibility = ReferenceEquals(PanelActions.Parent, TaskHeaderTrailing) ? Visibility.Visible : Visibility.Collapsed;
         ApplyHeaderActions();
-        if (!MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
+        if (!TaskbarPreparing && !MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
         // New heading text can widen the panel.
         string headingText = string.Join("\u001e", headings);
         if (headingText != drawnHeadings) { drawnHeadings = headingText; changed = true; }

@@ -14,7 +14,7 @@ public partial class IslandWindow
     private FullscreenObservation fullscreen;
     private bool visibleRequested, applyingPolicyVisibility;
     private bool FullscreenOnTarget => fullscreen.HasApplication && fullscreen.Monitor == TargetMonitorBounds();
-    internal bool FullscreenSuppressed => visibleRequested && !IsVisible && FullscreenOnTarget;
+    internal bool FullscreenSuppressed => visibleRequested && (!IsVisible || TaskbarPreparing) && FullscreenOnTarget;
     internal bool FullscreenRaiseFailed { get; private set; }
     private const int TopmostRepairLimit = 3;
     private const double RepairWindowSeconds = 10;
@@ -45,8 +45,8 @@ public partial class IslandWindow
     private void PresenceChanged()
     {
         if (presentationStopped) return;
-        if (!presence.Present) { topmostRepairRetry.Stop(); fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
-        else { ResetTopmostRepairs(); ResetFullscreenRaises(); occlusion?.Request(); }
+        if (!presence.Present) { CancelTaskbarPreparation(); topmostRepairRetry.Stop(); fullscreenRaiseRetry.Stop(); DismissAlert(); FinishPageTransition(); }
+        else { ResetTopmostRepairs(); ResetFullscreenRaises(); occlusion?.Request(); QueueTaskbarPreparation(); }
         UpdateCompactBar(); RefreshRowMotion(); RefreshPanelRotations();
         Badge.SetAnimations(DecorationsAnimate); StripBadge.SetAnimations(DecorationsAnimate);
     }
@@ -81,9 +81,10 @@ public partial class IslandWindow
             }, () => { CheckFullscreenOrder(); CheckTopmost(hwnd); }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
-        Loaded += (_, _) => occlusion?.Request();
+        Loaded += (_, _) => { if (!TaskbarPreparing) occlusion?.Request(); };
         IsVisibleChanged += (_, _) =>
         {
+            if (TaskbarPreparing) return;
             if (!applyingPolicyVisibility && !InTaskbarMode) { visibleRequested = IsVisible; ApplyFullscreenVisibility(); }
             occlusion?.Request();
         };
@@ -93,7 +94,7 @@ public partial class IslandWindow
         => FullscreenDisplayPolicy.Visible(visibleRequested, compactPreferences.ShowInFullscreen, fullscreenOnTarget);
     private void ApplyFullscreenVisibility()
     {
-        if (presentationStopped || applyingPolicyVisibility) return;
+        if (presentationStopped || applyingPolicyVisibility || TaskbarPreparing) return;
         bool present = FullscreenOnTarget;
         if (InTaskbarMode && ShowingAlert && present && !compactPreferences.ShowInFullscreen)
         {
@@ -123,6 +124,7 @@ public partial class IslandWindow
     }
     private void CheckFullscreenOrder()
     {
+        if (TaskbarPreparing) return;
         if (!fullscreen.AboveContent) FullscreenRaiseFailed = false;
         if (!fullscreen.AboveContent || presentationStopped || !presence.Present || !(InTaskbarMode || visibleRequested) || !IsVisible
             || WindowState == WindowState.Minimized || !AllowsFullscreen || !FullscreenOnTarget)
@@ -163,6 +165,7 @@ public partial class IslandWindow
     }
     private void CheckTopmost(IntPtr hwnd)
     {
+        if (TaskbarPreparing) return;
         TopmostChecks++;
         if (presentationStopped || !presence.Present || !IsVisible
             || WindowState == WindowState.Minimized || (!InTaskbarMode && !ShouldShowIsland(FullscreenOnTarget))
@@ -197,7 +200,7 @@ public partial class IslandWindow
     }
     private IntPtr OcclusionMessage(IntPtr hwnd, int message, IntPtr wparam, IntPtr lparam, ref bool handled)
     {
-        if (message is 0x0047 or 0x02E0 or 0x007E) occlusion?.Request();
+        if (!TaskbarPreparing && message is (0x0047 or 0x02E0 or 0x007E)) occlusion?.Request();
         if (message == 0x0218 && wparam.ToInt64() is 0x06 or 0x07 or 0x12) occlusion?.Request(); // power resume
         if (message is 0x007E or 0x001A) displays.Refresh();
         return IntPtr.Zero;

@@ -16,13 +16,22 @@ public partial class IslandWindow
     private uint taskbarPanelUid;
     private long? taskbarDeactivationClose;
     private (TaskbarAnchor Anchor, MotionRest Face, MotionBounds Pixels, double Width)? taskbarCanvas;
-    private readonly record struct TaskbarMotion(double From, double To, double Duration, double RequestedAt, double? Start, TimeSpan CadenceLimit);
+    private readonly record struct TaskbarMotion(double From, double To, TimeSpan Duration, double RequestedAt, double? Start,
+        TimeSpan FrameInterval, int NormalIntervals = 0, TimeSpan Elapsed = default);
     private const double TaskbarStartTimeout = .120;
     private TaskbarMotion? taskbarMotion;
     private TimeSpan? taskbarLastRender;
     private bool taskbarRenderCallback;
     private double taskbarProgress;
     private bool replacingTaskbarFace, taskbarAnchorRefreshPending;
+    private TaskbarAnchor? taskbarPrimaryAnchor;
+    private bool taskbarPreparationNeeded;
+    private int taskbarPreparationFrames;
+    private TimeSpan? taskbarPreparationLastFrame;
+    private TimeSpan taskbarPreparationMinInterval;
+    private IntPtr taskbarPreparationWindow;
+    private DispatcherOperation? taskbarPreparationOperation;
+    private (TaskbarAnchor Anchor, double Width, double Height)? taskbarPreparedSize;
     private (bool Expanded, bool Pinned, IntPtr? Foreground) islandBeforeTaskbar;
     private TaskbarAnchor? ActiveTaskbarAnchor => expanded ? taskbarPanelAnchor : taskbarAlertAnchor;
     private bool TaskbarFaceVisible => taskbarCanvas != null && (TaskbarPanelOpen || ShowingAlert || taskbarProgress > 0);
@@ -31,6 +40,8 @@ public partial class IslandWindow
     internal TimeSpan? ManualTaskbarFrameInterval { get; init; }
     internal bool TaskbarPanelOpen => InTaskbarMode && expanded;
     internal int TaskbarBoundsApplications { get; private set; }
+    internal bool TaskbarPreparing { get; private set; }
+    internal int TaskbarPreparations { get; private set; }
 
     internal void StartTaskbarPresentation()
     {
@@ -42,20 +53,152 @@ public partial class IslandWindow
 
     private TaskbarAnchor ReadTaskbarAnchor(uint uid = TaskbarLayout.PrimaryUid) => TaskbarIconAnchor?.Invoke(uid) ?? TrayScreen.Read();
 
+    private bool CanPrepareTaskbar => InTaskbarMode && !presentationStopped && !updateInputSuspended && presence.Present
+        && latest?.Presentation != null && !TaskbarPreparing && !expanded && !ShowingAlert && !IsVisible && taskbarMotion == null;
+
+    private void QueueTaskbarPreparation()
+    {
+        if (!taskbarPreparationNeeded || taskbarPreparationOperation != null || !CanPrepareTaskbar) return;
+        QueueTaskbarPreparationStep(() =>
+        {
+            if (!CanPrepareTaskbar) return;
+            taskbarPreparationNeeded = false;
+            TaskbarPreparing = true;
+            RefreshDirtyPanel();
+            Relayout(prepareTaskbar: ReadTaskbarAnchor());
+            if (TaskbarPreparing) QueueTaskbarPreparationStep(ShowMaskedFlyout);
+        });
+
+        void ShowMaskedFlyout()
+        {
+            UpdateTaskbarActivation();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            NativeWindowBounds.ClipToPolygon(hwnd, []);
+            taskbarPreparationWindow = hwnd;
+            // Keep the WPF render target at full size and opacity. The empty
+            // native region keeps the layered bitmap off the desktop.
+            Show();
+            if (!TaskbarPreparing) return;
+            if (!IsVisible) { CancelTaskbarPreparation(); return; }
+            QueueTaskbarPreparationStep(PrepareBackdrop);
+        }
+
+        void PrepareBackdrop()
+        {
+            SyncBackdrop(prepareTaskbar: true);
+            if (TaskbarPreparing) QueueTaskbarPreparationStep(WaitForFullOpacityFrames);
+        }
+
+        void WaitForFullOpacityFrames()
+        {
+            taskbarPreparationMinInterval = TaskbarFrameInterval() * .5;
+            CompositionTarget.Rendering += OnTaskbarPreparationRender;
+        }
+    }
+
+    private void QueueTaskbarPreparationStep(Action step)
+    {
+        taskbarPreparationOperation = Dispatcher.BeginInvoke(() =>
+        {
+            taskbarPreparationOperation = null;
+            try { step(); }
+            catch { CancelTaskbarPreparation(); throw; }
+        }, DispatcherPriority.ApplicationIdle);
+    }
+
+    private void OnTaskbarPreparationRender(object? sender, EventArgs args)
+    {
+        if (!TaskbarPreparing || args is not RenderingEventArgs frame) return;
+        var interval = frame.RenderingTime - taskbarPreparationLastFrame;
+        if (interval >= TimeSpan.Zero && interval < taskbarPreparationMinInterval) return;
+        taskbarPreparationLastFrame = frame.RenderingTime;
+        bool partial = taskbarProgress > 0;
+        // Rendering fires before submission. Wait for two full-opacity
+        // frames and one partial-opacity frame before hiding the HWND.
+        if (++taskbarPreparationFrames <= (partial ? 1 : 2)) return;
+        CompositionTarget.Rendering -= OnTaskbarPreparationRender;
+        if (!partial)
+        {
+            QueueTaskbarPreparationStep(PreparePartialOpacityFrame);
+            return;
+        }
+        QueueTaskbarPreparationStep(() =>
+        {
+            CancelTaskbarPreparation();
+            TaskbarPreparations++;
+        });
+    }
+
+    private void PreparePartialOpacityFrame()
+    {
+        ApplyTaskbarMotion(0, 1, .25);
+        if (!TaskbarPreparing) return;
+        taskbarPreparationFrames = 0;
+        taskbarPreparationLastFrame = null;
+        CompositionTarget.Rendering += OnTaskbarPreparationRender;
+    }
+
+    private void CancelTaskbarPreparation()
+    {
+        taskbarPreparationOperation?.Abort();
+        taskbarPreparationOperation = null;
+        if (!TaskbarPreparing) return;
+        CompositionTarget.Rendering -= OnTaskbarPreparationRender;
+        taskbarPreparationFrames = 0;
+        taskbarPreparationLastFrame = null;
+        // Keep the native region empty until the HWND is hidden and its
+        // backing bitmap has been cleared, even on interruption.
+        var hwnd = taskbarPreparationWindow;
+        taskbarPreparationWindow = IntPtr.Zero;
+        try
+        {
+            if (taskbarProgress > 0)
+            {
+                taskbarProgress = 0;
+                ApplyTaskbarVisual(prepareTaskbar: true);
+            }
+        }
+        finally
+        {
+            try
+            {
+                if (IsVisible) Hide();
+                if (hwnd != IntPtr.Zero && IsWindow(hwnd))
+                {
+                    try { NativeWindowBounds.ClearLayeredPixels(hwnd); }
+                    finally { NativeWindowBounds.ClipToPolygon(hwnd, null); }
+                }
+            }
+            finally
+            {
+                ResetTaskbarFace();
+                TaskbarPreparing = false;
+            }
+        }
+    }
+
     internal void RefreshTaskbarAnchor() => RefreshTaskbarAnchor(relayoutUnchanged: true);
 
     private void RefreshTaskbarAnchor(bool relayoutUnchanged)
     {
         if (!InTaskbarMode || presentationStopped) return;
+        var primary = ReadTaskbarAnchor();
+        if (taskbarPrimaryAnchor is { } previousPrimary && (previousPrimary with { Icon = primary.Icon }) != primary)
+        {
+            CancelTaskbarPreparation();
+            taskbarPreparedSize = null;
+            taskbarPreparationNeeded = true;
+        }
+        taskbarPrimaryAnchor = primary;
         if (taskbarMotion != null) { taskbarAnchorRefreshPending = true; return; }
         taskbarAnchorRefreshPending = false;
         var previous = ActiveTaskbarAnchor;
-        var primary = ReadTaskbarAnchor();
         taskbarMonitor = primary.Monitor;
         if (TaskbarPanelOpen) taskbarPanelAnchor = taskbarPanelUid == TaskbarLayout.PrimaryUid ? primary : ReadTaskbarAnchor(taskbarPanelUid);
         if (ShowingAlert) taskbarAlertAnchor = primary;
         if (ActiveTaskbarAnchor is { } anchor && (relayoutUnchanged || anchor != previous)) Relayout();
-        occlusion?.Request();
+        if (!TaskbarPreparing) occlusion?.Request();
+        QueueTaskbarPreparation();
     }
 
     internal void ToggleTaskbarPanel(uint uid, TaskbarAnchor anchor, long clickAt, bool fromMenu = false)
@@ -65,11 +208,13 @@ public partial class IslandWindow
         taskbarDeactivationClose = null;
         if (TaskbarPanelOpen) { SetPinned(false); SetExpanded(false); }
         else if (!consumed) OpenTaskbarPanel(uid, anchor);
+        else if (TaskbarPreparing) CancelTaskbarPreparation();
     }
 
     private void OpenTaskbarPanel(uint uid, TaskbarAnchor anchor)
     {
         if (TaskbarPanelOpen) { Activate(); return; }
+        CancelTaskbarPreparation();
         taskbarDeactivationClose = null;
         // A reversal keeps the visible panel over its current icon.
         if (taskbarCanvas is { Face: MotionRest.Panel } canvas) taskbarPanelAnchor = canvas.Anchor;
@@ -88,6 +233,10 @@ public partial class IslandWindow
 
     private void SwitchTaskbarMode()
     {
+        CancelTaskbarPreparation();
+        taskbarPrimaryAnchor = null;
+        taskbarPreparedSize = null;
+        taskbarPreparationNeeded = InTaskbarMode;
         CancelMove(); ClearAlertHoverArea(); CancelHiddenHover(); collapse.Stop(); StopRendering(); FinishPageTransition();
         DismissAlert(layoutNow: false); ClearAlertViews(); MoreButton.ContextMenu.IsOpen = false;
         taskbarPanelAnchor = taskbarAlertAnchor = null; taskbarDeactivationClose = null;
@@ -95,6 +244,7 @@ public partial class IslandWindow
         ResetTaskbarFace();
         if (InTaskbarMode)
         {
+            if (panelDirty) taskbarRebuildRows = true;
             islandBeforeTaskbar = (expanded, pinned, foregroundBeforeBarClick);
             SetPinned(false); SetExpanded(false);
             ApplyFullscreenVisibility();
@@ -114,20 +264,19 @@ public partial class IslandWindow
     private void MoveTaskbarFaceTo(double target)
     {
         if (taskbarMotion?.To == target) return;
+        var previousFrameInterval = taskbarMotion?.FrameInterval;
         StopTaskbarMotion();
         if (taskbarProgress == target) return;
         bool hold = taskbarProgress == 0 && target == 1;
-        var cadenceLimit = TimeSpan.Zero;
-        if (hold)
-        {
-            string? device = displays.Current.FirstOrDefault(display => display.Bounds == taskbarCanvas?.Anchor.Monitor)?.DeviceName;
-            cadenceLimit = (ManualTaskbarFrameInterval ?? WindowsDisplayTopology.FrameInterval(device)) * 1.5;
-        }
-        double duration = (target == 1 ? .200 : .140) * Math.Abs(target - taskbarProgress);
+        var frameInterval = previousFrameInterval ?? TaskbarFrameInterval();
+        var duration = TimeSpan.FromSeconds((target == 1 ? .200 : .140) * Math.Abs(target - taskbarProgress));
         double now = Clock();
-        taskbarMotion = new(taskbarProgress, target, duration, now, hold ? null : now, cadenceLimit);
+        taskbarMotion = new(taskbarProgress, target, duration, now, hold ? null : now, frameInterval);
         if (ManualTaskbarFrameInterval == null) CompositionTarget.Rendering += OnTaskbarRender;
     }
+
+    private TimeSpan TaskbarFrameInterval() => ManualTaskbarFrameInterval ?? WindowsDisplayTopology.FrameInterval(
+        displays.Current.FirstOrDefault(display => display.Bounds == taskbarCanvas?.Anchor.Monitor)?.DeviceName);
 
     private void OnTaskbarRender(object? sender, EventArgs args)
     {
@@ -138,35 +287,45 @@ public partial class IslandWindow
     {
         if (taskbarRenderCallback || taskbarMotion is not { } motion) return;
         var interval = renderingTime - taskbarLastRender;
-        taskbarLastRender = renderingTime;
         double now = Clock();
+        bool duplicate = interval < motion.FrameInterval * .5;
+        var cadenceLimit = motion.FrameInterval * 1.5;
         if (motion.Start is not double start)
         {
-            // Start at zero on the tick that clears the hold. The previous
-            // slow frames contribute no time to the fade.
-            if ((interval is not { } elapsed || elapsed <= TimeSpan.Zero || elapsed >= motion.CadenceLimit)
-                && now - motion.RequestedAt < TaskbarStartTimeout) return;
-            taskbarMotion = motion with { Start = now };
+            bool timedOut = now - motion.RequestedAt >= TaskbarStartTimeout;
+            // Keep the previous frame as the baseline for short duplicate ticks.
+            if (duplicate && !timedOut) return;
+            taskbarLastRender = renderingTime;
+            var normalLimit = TimeSpan.FromMilliseconds(Math.Max(cadenceLimit.TotalMilliseconds, 25));
+            int normalIntervals = !duplicate && interval <= normalLimit ? motion.NormalIntervals + 1 : 0;
+            taskbarMotion = motion with { NormalIntervals = normalIntervals, Start = timedOut || normalIntervals >= 2 ? now : null };
             return;
         }
-        if (interval == TimeSpan.Zero) return;
+        if (duplicate) return;
+        taskbarLastRender = renderingTime;
+        // A reversal has no rendering timestamp yet. Its first step starts at
+        // the time of the reversal, then subsequent steps use rendering ticks.
+        var step = interval ?? TimeSpan.FromTicks((long)Math.Round(Math.Max(0, now - start) * TimeSpan.TicksPerSecond));
+        var stepLimit = TimeSpan.FromSeconds(Math.Max(cadenceLimit.TotalSeconds, 1d / 60));
+        var elapsed = motion.Elapsed + (step < stepLimit ? step : stepLimit);
+        taskbarMotion = motion with { Elapsed = elapsed };
         taskbarRenderCallback = true;
-        try { ApplyTaskbarMotion(motion, (now - start) / motion.Duration); }
+        try { ApplyTaskbarMotion(motion.From, motion.To, elapsed >= motion.Duration ? 1 : elapsed / motion.Duration); }
         finally { taskbarRenderCallback = false; }
     }
 
-    private void ApplyTaskbarMotion(TaskbarMotion motion, double elapsedFraction)
+    private void ApplyTaskbarMotion(double from, double to, double elapsedFraction)
     {
         double fraction = Math.Clamp(elapsedFraction, 0, 1);
         double previous = taskbarProgress;
-        taskbarProgress = fraction >= 1 ? motion.To : motion.From + (motion.To - motion.From) * (1 - Math.Pow(1 - fraction, 3));
+        taskbarProgress = fraction >= 1 ? to : from + (to - from) * (1 - Math.Pow(1 - fraction, 3));
         bool finished = fraction >= 1;
         bool refreshAnchor = finished && taskbarAnchorRefreshPending;
         if (finished) StopTaskbarMotion();
         if (taskbarProgress != previous)
         {
             if (taskbarProgress == 0 && !TaskbarPanelOpen && !ShowingAlert) ApplyFullscreenVisibility();
-            else ApplyTaskbarVisual();
+            else ApplyTaskbarVisual(prepareTaskbar: TaskbarPreparing);
         }
         if (refreshAnchor || finished && TaskbarPanelSettled)
             _ = Dispatcher.BeginInvoke(() =>
@@ -220,16 +379,17 @@ public partial class IslandWindow
         ShellOffset.Y = drawing.Y - canvas.Pixels.Y / anchor.Scale + side.Y * slide;
     }
 
-    private void ApplyTaskbarVisual()
+    private void ApplyTaskbarVisual(bool prepareTaskbar = false)
     {
-        if (taskbarCanvas == null) return;
+        if (taskbarCanvas == null || TaskbarPreparing && !prepareTaskbar) return;
         Shell.Opacity = taskbarProgress;
         OffsetTaskbarFace(lastFrame.Drawing);
-        SyncBackdrop();
+        SyncBackdrop(prepareTaskbar: prepareTaskbar);
     }
 
     private void LayoutTaskbarFace(TaskbarAnchor anchor, double width, double height)
     {
+        bool preparing = TaskbarPreparing;
         bool isAlert = !expanded && ShowingAlert;
         var rest = isAlert ? MotionRest.Alert : MotionRest.Panel;
         if (taskbarCanvas is not { } canvas || canvas.Anchor != anchor || canvas.Face != rest)
@@ -245,6 +405,7 @@ public partial class IslandWindow
             taskbarCanvas = canvas;
             new WindowInteropHelper(this).EnsureHandle();
             NativeWindowBounds.ApplyPixels(this, canvas.Pixels); TaskbarBoundsApplications++;
+            if (preparing && !TaskbarPreparing) return;
         }
         var pixels = anchor.Frame(canvas.Width, height);
         double scale = anchor.Scale;
@@ -259,15 +420,24 @@ public partial class IslandWindow
         Expanded.Margin = new Thickness(6, 0, 6, 0);
         Expanded.HorizontalAlignment = HorizontalAlignment.Center; Expanded.VerticalAlignment = VerticalAlignment.Top;
         StopRendering(); destination = surfaceBounds = target; destinationRest = rest; DestinationAnchor = 0;
-        if (taskbarMotion is { Start: null })
+        // A hidden face starts a new entrance even when its geometry was prepared.
+        // Only a relayout of a visible face keeps the current fade and slide.
+        if (!IsVisible)
+        {
+            StopTaskbarMotion();
+            taskbarProgress = 0;
+        }
+        else if (taskbarMotion is { Start: null })
         {
             // A relayout at zero needs another clean interval, within the original timeout.
             taskbarLastRender = null;
         }
-        Shell.Opacity = taskbarProgress;
-        Shell.IsEnabled = true;
-        ApplyMotion(new(target, target, expanded ? 1 : 0, expanded ? 1 : 0, 0, true,
+        Shell.Opacity = preparing ? 1 : taskbarProgress;
+        if (!preparing) Shell.IsEnabled = true;
+        double content = expanded || preparing ? 1 : 0;
+        ApplyMotion(new(target, target, content, content, 0, true,
             0, 0, 0, 0, 0, 0, 0, 0, 0, isAlert ? TaskAlertView.SettledFace : default));
+        if (preparing) return;
         ApplyFullscreenVisibility();
         if (IsVisible && (TaskbarPanelOpen || ShowingAlert)) MoveTaskbarFaceTo(1);
     }

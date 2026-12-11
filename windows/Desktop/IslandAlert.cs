@@ -71,7 +71,11 @@ public partial class IslandWindow
             return;
         }
         moveAlert = null;
-        if (InTaskbarMode) taskbarAlertAnchor = ReadTaskbarAnchor();
+        if (InTaskbarMode)
+        {
+            CancelTaskbarPreparation();
+            taskbarAlertAnchor = ReadTaskbarAnchor();
+        }
         bool replacing = alert != null;
         alert = next; alertNoticeId = lead.Id; alertPalette = palette; alertSummary = groups;
         alertRow = snapshot.Presentation?.Rows.FirstOrDefault(row => row.Id == next.TaskId);

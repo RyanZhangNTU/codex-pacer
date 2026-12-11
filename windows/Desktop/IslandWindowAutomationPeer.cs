@@ -9,9 +9,10 @@ namespace CodexPacer.Windows;
 internal sealed class IslandWindowAutomationPeer(IslandWindow owner) : WindowAutomationPeer(owner), IExpandCollapseProvider
 {
     protected override Rect GetBoundingRectangleCore() => ((IslandWindow)Owner).VisibleScreenBounds;
+    protected override bool IsOffscreenCore() => owner.TaskbarPreparing || base.IsOffscreenCore();
     protected override List<AutomationPeer>? GetChildrenCore()
     {
-        if (!owner.IsVisible) return [];
+        if (!owner.IsVisible || owner.TaskbarPreparing) return [];
         if (owner.ShowingAlert) return [UIElementAutomationPeer.CreatePeerForElement(owner.AlertAction)];
         if (owner.ShowsHiddenIsland) return [UIElementAutomationPeer.CreatePeerForElement(owner.HiddenAction)];
         var children = base.GetChildrenCore();
