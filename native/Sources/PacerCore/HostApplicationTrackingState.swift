@@ -60,6 +60,9 @@ public struct HostApplicationTrackingState<Application: Equatable & Sendable>: S
     private var providers: [AgentProvider: ProviderState] = [:]
     public private(set) var applications: [AgentProvider: [String: Application]] = [:]
     public init() {}
+    public func hasState(for provider: AgentProvider) -> Bool {
+        providers[provider] != nil || applications[provider] != nil
+    }
     private static func target(for activity: SessionActivity, activities: [SessionActivity], inbox: CompletionInbox,
                                remoteSourceIDs: Set<String>) -> SessionActivity? {
         guard activity.sourceHostID == nil, activity.provider == .claude || activity.launchedByEmbeddingApp else { return nil }

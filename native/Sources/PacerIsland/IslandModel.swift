@@ -2550,6 +2550,12 @@ final class IslandModel: ObservableObject {
         if hostTracking.record(found, provider: provider) { publishHostApplications() }
     }
     func trackHostApplications(for provider: AgentProvider, now: Date = Date()) {
+        // Only Codex can supply a non-Claude activity with an embedded launch.
+        // Existing state still needs its usual pruning and publication.
+        guard provider == .codex || provider == .claude || hostTracking.hasState(for: provider) else {
+            publishHostApplications(layout: false)
+            return
+        }
         let decision = hostTracking.prepare(provider: provider, references: knownActivities(for: provider), activities: activities, inbox: completionInbox,
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)), version: UInt64(sourceGeneration(for: provider)), now: now,
             active: !stopped && !sleeping, demo: demo)
