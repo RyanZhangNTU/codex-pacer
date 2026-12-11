@@ -2961,8 +2961,8 @@ final class IslandModel: ObservableObject {
         now = Date(); claudeStreamStatuses = statuses.filter { permitsSSHHost($0.key) }
         activityState.replaceHarness(.claude, with: .init(activities: values.filter { !excluded.contains($0.id) && permitsSSHHost($0.sourceHostID) },
             requests: requests.filter { permitsSSHHost($0.sourceHostID) }))
-        let hidden = hiddenEmbeddedActivityIDs
         let measured = performance.filter { !excluded.contains($0.id) }
+        let hidden = measured.isEmpty ? [] : hiddenEmbeddedActivityIDs
         completionInbox.updatePerformance(measured)
         for update in measured where !hidden.contains(update.id) {
             rememberFirstOutput(update.firstTokenLatency, reportedAt: update.firstTokenReportedAt)
@@ -3109,7 +3109,8 @@ final class IslandModel: ObservableObject {
         let newLocal = Set(activities.filter { $0.sourceHostID == nil }.map { $0.id + ":" + ($0.turnID ?? "") })
         let agentStatesChanged = localSubagentStates(remoteActivities) != localSubagentStates(activities)
         now = Date(); sshActivities = activities; remoteActivities = activities + durableActivities
-        let hidden = hiddenEmbeddedActivityIDs, ignored = ignoredCodexActivityIDs
+        let hidden = performance.isEmpty ? [] : hiddenEmbeddedActivityIDs
+        let ignored = names.isEmpty && performance.isEmpty ? [] : ignoredCodexActivityIDs
         for update in performance where !hidden.contains(update.id) {
             rememberFirstOutput(update.firstTokenLatency, reportedAt: update.firstTokenReportedAt)
         }
