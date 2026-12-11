@@ -75,6 +75,29 @@ final class ResponsePerformanceTests: XCTestCase {
         XCTAssertEqual(meter.settledResponses, [next])
     }
 
+    func testDistinctResponseHistoriesMatchLinearReplayAroundIndexThreshold() {
+        let minimum = ResponsePerformanceMeter.indexedReplayMinimumResponses
+        for count in [minimum - 1, minimum, minimum + 1] {
+            let existing = (0..<count).map { sample("response-\($0)", ending: Double($0 + 1), tokens: 10) }
+            let corrected = sample("response-1", ending: 2.5, tokens: 20)
+            let appended = sample("response-\(count)", ending: Double(count + 1), tokens: 30)
+            let overlap = [corrected] + Array(existing.dropFirst(2)) + [appended]
+            for responses in [existing, overlap] {
+                var actual = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+                actual.start(turnID: "turn", at: start, observed: true)
+                actual.apply(sample: existing.last, latency: nil, responses: existing)
+                reference.apply(existing.last, latency: nil, responses: existing)
+
+                var incoming = ResponsePerformanceMeter()
+                incoming.start(turnID: "turn", at: start, observed: true)
+                incoming.apply(sample: responses.last, latency: 2, responses: responses)
+                actual.merge(from: incoming)
+                reference.apply(responses.last, latency: 2, responses: responses)
+                assertHistory(actual, reference)
+            }
+        }
+    }
+
     func testMixedAndDuplicateResponseIDsMatchLinearReplay() {
         let noID = sample(nil, ending: 10, tokens: 40, source: .runtimeUsage)
         let b20 = sample("B", ending: 20, tokens: 200)
@@ -94,22 +117,27 @@ final class ResponsePerformanceTests: XCTestCase {
             assertHistory(meter, reference)
         }
 
-        var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
-        meter.start(turnID: "turn", at: start, observed: true)
-        for value in [noID, b20, b10, c30] {
-            meter.apply(sample: value, latency: nil)
-            reference.apply(value, latency: nil)
-        }
-        func speed(_ values: [ResponsePerformance]) -> Double {
+        func speed(_ values: ArraySlice<ResponsePerformance>) -> Double {
             Double(values.reduce(0) { $0 + $1.outputTokens }) / values.reduce(0) { $0 + $1.duration }
         }
-        assertHistory(meter, reference)
-        XCTAssertEqual(speed(meter.settledResponses), 200)
-        let copy = meter
-        meter.merge(from: copy)
-        reference.apply(copy.latest, latency: copy.firstTokenLatency, responses: copy.settledResponses)
-        assertHistory(meter, reference)
-        XCTAssertEqual(speed(meter.settledResponses), 700.0 / 3)
+        // Run the four-record counterexample on its own and with enough
+        // distinct IDs to reach the index's duplicate check.
+        for count in [0, ResponsePerformanceMeter.indexedReplayMinimumResponses] {
+            let tail = (0..<count).map { sample("tail-\($0)", ending: Double(31 + $0), tokens: 100) }
+            var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+            meter.start(turnID: "turn", at: start, observed: true)
+            for value in [noID, b20, b10, c30] + tail {
+                meter.apply(sample: value, latency: nil)
+                reference.apply(value, latency: nil)
+            }
+            assertHistory(meter, reference)
+            XCTAssertEqual(speed(meter.settledResponses.prefix(3)), 200)
+            let copy = meter
+            meter.merge(from: copy)
+            reference.apply(copy.latest, latency: copy.firstTokenLatency, responses: copy.settledResponses)
+            assertHistory(meter, reference)
+            XCTAssertEqual(speed(meter.settledResponses.prefix(3)), 700.0 / 3)
+        }
     }
 
     private func consume(_ meter: inout ResponsePerformanceMeter, output: Int = 600, id: String = "response-1", at seconds: Double = 10) {
