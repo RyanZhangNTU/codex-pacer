@@ -12,7 +12,14 @@ enum MenuBarLayout {
     static func load(from defaults: UserDefaults, enabled: Set<AgentProvider>) -> CompactBarConfiguration {
         defaults.data(forKey: defaultsKey).flatMap {
             CompactBarConfiguration.decode(String(decoding: $0, as: UTF8.self))
-        } ?? standard(enabled: enabled)
+        }.map(singleRow) ?? standard(enabled: enabled)
+    }
+
+    static func singleRow(_ layout: CompactBarConfiguration) -> CompactBarConfiguration {
+        var row = layout
+        row.trailing = layout.leading + layout.trailing
+        row.leading = []
+        return row
     }
 
     static func save(_ layout: CompactBarConfiguration, to defaults: UserDefaults) {
@@ -49,18 +56,14 @@ struct MenuBarMiniBar: View {
     }
 
     var body: some View {
-        let leading = snapshot.output.leading.compactMap(CompactBarConfiguration.Item.init(rawValue:))
-        let trailing = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        let items = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
         HStack(spacing: snapshot.metrics.gap) {
-            if leading.isEmpty && trailing.isEmpty {
+            if items.isEmpty {
                 Self.fallbackMark
             } else {
-                lane(leading)
-                if !leading.isEmpty && !trailing.isEmpty {
-                    Rectangle().fill(PacerPalette(isLight: light).overlay(0.16))
-                        .frame(width: 1, height: snapshot.metrics.divider)
+                ForEach(items) { item in
+                    CompactIslandComponent(model: model, component: item, snapshot: snapshot)
                 }
-                lane(trailing)
             }
         }
         .padding(.horizontal, Self.horizontalInset)
@@ -70,16 +73,6 @@ struct MenuBarMiniBar: View {
         .environment(\.colorScheme, light ? .light : .dark)
         .environment(\.locale, L10n.locale)
     }
-
-    @ViewBuilder private func lane(_ items: [CompactBarConfiguration.Item]) -> some View {
-        if !items.isEmpty {
-            HStack(spacing: snapshot.metrics.gap) {
-                ForEach(items) { item in
-                    CompactIslandComponent(model: model, component: item, snapshot: snapshot)
-                }
-            }
-        }
-    }
 }
 
 enum MenuBarStatusLabel {
@@ -87,7 +80,7 @@ enum MenuBarStatusLabel {
         let tasks = model.taskPresentation
         var seen = Set<AgentProvider>()
         var quotas: [String] = []
-        for id in snapshot.output.leading + snapshot.output.trailing {
+        for id in snapshot.output.trailing {
             guard let item = CompactBarConfiguration.Item(rawValue: id), let quota = model.menuBarLayout.quota(item),
                   let drawing = snapshot.output.item(id) else { continue }
             let rings = drawing.quota?.rings ?? []

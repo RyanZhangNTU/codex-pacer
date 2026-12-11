@@ -95,7 +95,7 @@ struct SettingsCollapsedBarPane: View {
             layout.hide(component)
             if component.quotaID != nil { selection = layout.nextQuota(after: nil) }
         } else {
-            layout.move(component, to: component.preferredLane)
+            layout.move(component, to: menuBar ? .trailing : component.preferredLane)
         }
     }
 

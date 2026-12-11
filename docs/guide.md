@@ -58,7 +58,7 @@ Use the **+** on **Quota** to add one or more quota components. Each can track o
 
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
-On Mac, choose **Menu Bar** in **Settings → Position** to see task status, quota and warnings in a small menu bar item. Click the item to open or close the panel, or right-click for actions such as Mark All Read, Refresh and Settings. Use **Settings → Layout → Menu Bar** to choose and arrange the items. If the item is hidden, reopen Pacer from Finder to get back to Settings.
+On Mac, choose **Menu Bar** in **Settings → Position** to see task status, quota and warnings in a small menu bar item. Click the item to open or close the panel, or right-click for actions such as Mark All Read, Refresh and Settings. Use **Settings → Layout → Menu Bar** to choose the items and drag them into order in a single row. If the item is hidden, reopen Pacer from Finder to get back to Settings.
 
 ## The expanded island
 

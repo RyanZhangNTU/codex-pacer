@@ -31,9 +31,7 @@ struct IslandView: View {
     private var fullIsland: some View {
         let sample = presentation.sample
         return Group {
-            if model.isMenuBar {
-                menuBarDropdown
-            } else if let dock = model.sideDock, let side = dock.side {
+            if let dock = model.sideDock, let side = dock.side {
                 docked(dock, side: side)
             } else {
                 centered
@@ -59,20 +57,6 @@ struct IslandView: View {
             }
         }
         .modifier(IslandSurface(model: model, presentation: presentation))
-    }
-
-    private var menuBarDropdown: some View {
-        Color.clear
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .overlay(alignment: .top) {
-                if model.expanded || presentation.contentVisibility > 0 {
-                    revealed(IslandExpandedContent(model: model, topInset: 12)
-                        .frame(width: max(0, presentation.canvas.width - 2 * IslandMetrics.edgeInset),
-                               height: max(0, presentation.canvas.height), alignment: .top)
-                        .padding(.horizontal, IslandMetrics.edgeInset)
-                        .offset(y: -(1 - presentation.contentVisibility) * 6))
-                }
-            }
     }
 
     /// The bar holds the window's top edge, or its bottom edge when the island
@@ -146,7 +130,7 @@ struct IslandView: View {
     }
 }
 
-private struct IslandExpandedContent: View {
+struct IslandExpandedContent: View {
     @ObservedObject var model: IslandModel
     /// Below the header there is little room to leave; beside a strip the
     /// panel's own top edge needs some.

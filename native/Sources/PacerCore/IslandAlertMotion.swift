@@ -30,7 +30,7 @@ package struct IslandAlertMotion {
         package var reduced = false
         package var didLand = false
 
-        static let landed = Face(elapsed: IslandAlertMotion.settled, shape: 1, didLand: true)
+        package static let landed = Face(elapsed: IslandAlertMotion.settled, shape: 1, didLand: true)
 
         /// Icon, title, detail and trailing label come into focus in turn.
         private func entrance(_ index: Int) -> Double {

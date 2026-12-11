@@ -1740,7 +1740,8 @@ final class IslandModel: ObservableObject {
     @Published private(set) var menuBarLayout = CompactBarConfiguration()
     var activeCompactLayout: CompactBarConfiguration { isMenuBar ? menuBarLayout : compactLayout }
 
-    func saveMenuBarLayout(_ layout: CompactBarConfiguration) {
+    func saveMenuBarLayout(_ configuration: CompactBarConfiguration) {
+        let layout = MenuBarLayout.singleRow(configuration)
         guard layout != menuBarLayout else { return }
         MenuBarLayout.save(layout, to: defaults)
         menuBarLayout = layout

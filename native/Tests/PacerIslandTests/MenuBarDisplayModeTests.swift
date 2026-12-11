@@ -1,6 +1,7 @@
 import AppKit
 import PacerCore
 import PacerMacSupport
+import QuartzCore
 import XCTest
 @testable import PacerIsland
 import PacerTestSupport
@@ -41,9 +42,11 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertFalse(model.pinned)
         XCTAssertNil(defaults.object(forKey: CompactBarConfiguration.defaultsKey))
 
-        var time = 0.0
+        var now = 100.0
+        var displayLinks = 0
         let screen = TestScreen()
-        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { time }, makeDisplayLink: { _, _, _ in nil }, statusBar: nil)
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
+            makeDisplayLink: { _, _, _ in displayLinks += 1; return nil }, statusBar: nil)
         defer { controller.stop() }
         let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" })
 
@@ -57,8 +60,17 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertFalse(panel.isVisible)
 
         controller.show()
-        time = 2.0
-        controller.advanceMotion(to: time)
+        let frame = panel.frame
+        XCTAssertEqual(panel.alphaValue, 0)
+        now += 0.12
+        controller.advanceMotion(to: now)
+        XCTAssertEqual(panel.alphaValue, 0)
+        now += 0.05
+        controller.advanceMotion(to: now)
+        let openingAlpha = panel.alphaValue
+        XCTAssertGreaterThan(openingAlpha, 0)
+        XCTAssertLessThan(openingAlpha, 1)
+        XCTAssertEqual(panel.frame, frame)
         XCTAssertTrue(model.expanded)
         XCTAssertTrue(panel.isVisible)
         XCTAssertFalse(model.pinned, "Clicking open does not pin the dropdown")
@@ -70,8 +82,26 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertTrue(model.expanded, "Hovering away does not auto-close the Menu Bar dropdown")
 
         model.close()
-        time = 4.0
-        controller.advanceMotion(to: time)
+        XCTAssertEqual(panel.alphaValue, openingAlpha)
+        now += 0.02
+        controller.advanceMotion(to: now)
+        let closingAlpha = panel.alphaValue
+        XCTAssertGreaterThan(closingAlpha, 0)
+        XCTAssertLessThan(closingAlpha, openingAlpha)
+        XCTAssertEqual(panel.frame, frame)
+        XCTAssertGreaterThan(displayLinks, 0)
+        // Interrupt the close before its completion can order out the window.
+        controller.show()
+        let reopened = try XCTUnwrap(panel.contentView as? MenuBarPopup)
+        XCTAssertEqual(reopened.targetFrame, panel.frame)
+        XCTAssertEqual(panel.alphaValue, closingAlpha)
+        now += 1
+        controller.advanceMotion(to: now)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(panel.alphaValue, 1)
+        model.close()
+        now += 1
+        controller.advanceMotion(to: now)
         XCTAssertFalse(model.expanded)
         XCTAssertFalse(panel.isVisible, "Closing Menu Bar dropdown hides the window again")
 
@@ -84,6 +114,49 @@ final class MenuBarDisplayModeTests: XCTestCase {
         model.applySettings(sourceChanged: false)
         XCTAssertTrue(model.isMenuBar)
         XCTAssertFalse(panel.isVisible, "Switching to Menu Bar hides the island bar")
+
+        controller.show()
+        now += 0.05
+        controller.advanceMotion(to: now)
+        model.close()
+        IslandDisplayMode.floating.save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        now += 1
+        controller.advanceMotion(to: now)
+        XCTAssertTrue(panel.isVisible, "A pending popup close cannot hide a different island mode")
+        XCTAssertEqual(panel.alphaValue, 1)
+        await model.shutdown()
+    }
+
+    func testHeightChangesKeepTheTopEdgeAndOnlyResizeToTheMeasuredHeights() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        final class RecordingPanel: NSPanel {
+            var frames: [CGRect] = []
+            override func setFrame(_ frame: NSRect, display: Bool) {
+                frames.append(frame)
+                super.setFrame(frame, display: display)
+            }
+        }
+        let window = RecordingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                    backing: .buffered, defer: false)
+        let popup = MenuBarPopup(model: model)
+        window.contentView = popup
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let workArea = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let item = CGRect(x: 944, y: 800, width: 40, height: 24)
+        let frames = [320, 475, 265].map {
+            IslandGeometry.menuBarDropdownFrame(anchor: item, visible: workArea, width: 404, contentHeight: CGFloat($0))
+        }
+        window.frames = []
+        for frame in frames {
+            popup.update(frame: frame, item: item, alert: nil, animated: true, reduceMotion: false)
+            XCTAssertEqual(window.frame.maxY, frame.maxY)
+        }
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in window.frame == frames.last }, object: nil)
+        await fulfillment(of: [settled], timeout: 3)
+        XCTAssertEqual(window.frames, frames)
         await model.shutdown()
     }
 
@@ -113,6 +186,221 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(inset.maxY, left.minY - 6)
     }
 
+    func testLayerAnchorTracksTheItemAfterClampingAtEitherScreenEdge() {
+        let visible = CGRect(x: -1440, y: 30, width: 1440, height: 850)
+        for x in [-1438, -37] {
+            let item = CGRect(x: x, y: 880, width: 28, height: 24)
+            let frame = IslandGeometry.menuBarDropdownFrame(anchor: item, visible: visible, width: 404, contentHeight: 320)
+            let pivot = MenuBarPopupMotion.anchor(item: item, frame: frame)
+            XCTAssertEqual(pivot.y, 1)
+            XCTAssertEqual(frame.minX + pivot.x * frame.width, item.midX, accuracy: 0.0001)
+            XCTAssertNotEqual(pivot.x, 0.5)
+        }
+        XCTAssertEqual(MenuBarPopupMotion.anchor(item: nil, frame: visible), CGPoint(x: 0.5, y: 1))
+    }
+
+    func testPanelAndAlertReverseFromThePresentedTransformAndReduceToAWindowFade() throws {
+        let interrupted = MenuBarPopupMotion.Value(opacity: 0.43, scale: 0.977, rise: 3.5)
+        for alert in [false, true] {
+            let entry = MenuBarPopupMotion(opening: true, alert: alert, reduceMotion: false, presented: nil)
+            XCTAssertEqual(entry.from, .init(opacity: 0, scale: alert ? 0.98 : 0.96, rise: alert ? 3 : 6))
+            XCTAssertEqual(entry.duration, alert ? 0.16 : 0.20)
+            let spring = try XCTUnwrap(entry.transformAnimation() as? CASpringAnimation)
+            XCTAssertEqual(spring.damping, 2 * sqrt(spring.mass * spring.stiffness), accuracy: 0.0001)
+            for opening in [false, true] {
+                let motion = MenuBarPopupMotion(opening: opening, alert: alert, reduceMotion: false,
+                    presented: .init(opacity: interrupted.opacity, transform: interrupted.transform))
+                XCTAssertEqual(motion.from, interrupted)
+                let animation = try XCTUnwrap(motion.transformAnimation())
+                XCTAssertEqual(animation.keyPath, "transform")
+                let transform = try XCTUnwrap((animation.fromValue as? NSValue)?.caTransform3DValue)
+                XCTAssertTrue(CATransform3DEqualToTransform(transform, interrupted.transform))
+                let fade = MenuBarPopupMotion(opening: opening, alert: alert, reduceMotion: true, presented: interrupted)
+                XCTAssertEqual(fade.from, .init(opacity: interrupted.opacity))
+                XCTAssertEqual(fade.to, .init(opacity: opening ? 1 : 0))
+                XCTAssertNil(fade.transformAnimation())
+                XCTAssertEqual(fade.opacity(at: 0), interrupted.opacity)
+                let middle = fade.opacity(at: fade.duration / 2)
+                XCTAssertGreaterThan(middle, min(fade.from.opacity, fade.to.opacity))
+                XCTAssertLessThan(middle, max(fade.from.opacity, fade.to.opacity))
+                XCTAssertEqual(fade.opacity(at: fade.duration), fade.to.opacity, accuracy: 0.0001)
+            }
+        }
+    }
+
+    func testCommittedOpeningStartsOnTheNextTickAndCloseCanFinishWithoutAnotherTick() async throws {
+        final class RecordingPanel: NSPanel {
+            var didOrderOut: ((CGFloat) -> Void)?
+
+            override func orderOut(_ sender: Any?) {
+                super.orderOut(sender)
+                didOrderOut?(alphaValue)
+            }
+        }
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var now = 5.0
+        let frame = CGRect(x: 100, y: 400, width: 404, height: 320)
+        let window = RecordingPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                    backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let popup = MenuBarPopup(model: model, mediaTime: { now })
+        window.contentView = popup
+        popup.prepareDropdown(frame: frame)
+        model.setExpanded(true)
+        let committed = expectation(description: "Transparent content committed")
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { committed.fulfill() }
+        popup.update(frame: frame, item: nil, alert: nil, animated: true, reduceMotion: false)
+        CATransaction.commit()
+        CATransaction.flush()
+        await fulfillment(of: [committed], timeout: 2)
+
+        now += 0.050
+        popup.advanceFade(to: now)
+        XCTAssertEqual(window.alphaValue, 0)
+        let start = now
+        let motion = MenuBarPopupMotion(opening: true, alert: false, reduceMotion: false, presented: nil)
+        for tick in 1...12 {
+            let elapsed = Double(tick) / 60
+            now = start + elapsed
+            popup.advanceFade(to: now)
+            XCTAssertEqual(window.alphaValue, motion.opacity(at: elapsed), accuracy: 0.005)
+        }
+        XCTAssertEqual(window.alphaValue, 1)
+        let hidden = expectation(description: "Close deadline orders out")
+        window.didOrderOut = { alpha in
+            XCTAssertEqual(alpha, 0)
+            hidden.fulfill()
+        }
+        model.close()
+        popup.update(frame: nil, item: nil, alert: nil, animated: true, reduceMotion: false)
+        popup.advanceFade(to: now + 0.120)
+        XCTAssertGreaterThan(window.alphaValue, 0)
+        await fulfillment(of: [hidden], timeout: 1)
+        window.didOrderOut = nil
+        XCTAssertFalse(window.isVisible)
+        XCTAssertFalse(popup.isAnimating)
+        await model.shutdown()
+    }
+
+    func testPopupFadesTheWindowWithItsShadowAndKeepsTheMaterialCarrierOpaque() async throws {
+        final class RecordingPanel: NSPanel {
+            var alphaAtOrderIn: CGFloat?
+            var alphaAtOrderOut: CGFloat?
+            var whileOrdering: (() -> Void)?
+
+            override func orderFrontRegardless() {
+                alphaAtOrderIn = alphaValue
+                super.orderFrontRegardless()
+                whileOrdering?()
+            }
+
+            override func orderOut(_ sender: Any?) {
+                alphaAtOrderOut = alphaValue
+                super.orderOut(sender)
+            }
+        }
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let frame = CGRect(x: 100, y: 400, width: 404, height: 320)
+        for (appearance, reduced) in [(IslandAppearance.classic, false), (.liquidGlass, false), (.liquidGlass, true)] {
+            defaults.set(appearance.rawValue, forKey: "islandAppearance")
+            model.applySettings(sourceChanged: false)
+            let window = RecordingPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                                        backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = true
+            var now = 10.0
+            let popup = MenuBarPopup(model: model, mediaTime: { now })
+            window.contentView = popup
+            defer { window.close() }
+            let carrierView = try XCTUnwrap(popup.subviews.first)
+            let carrier = try XCTUnwrap(carrierView.layer)
+            // Sample the face inside the rim, clear of text, while the window
+            // itself is fading. A desktop backdrop is unavailable offscreen.
+            func checkClassicFill() throws {
+                guard appearance == .classic else { return }
+                let host = try XCTUnwrap(carrierView.subviews.first)
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let fill = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 100, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                XCTAssertEqual(fill.alphaComponent, 1, accuracy: 0.01)
+                XCTAssertLessThan(max(fill.redComponent, fill.greenComponent, fill.blueComponent), 0.02)
+            }
+            let alert = reduced ? try XCTUnwrap(CollapseExpandPreview.sampleAlert) : nil
+            if let alert { model.alert = alert } else { model.setExpanded(true) }
+            // Hold the enclosing transaction open, including the entry pose.
+            // Ticks before the commit cannot consume any of the opening curve.
+            window.whileOrdering = {
+                popup.advanceFade(to: now + 0.016)
+                popup.advanceFade(to: now + 0.033)
+                XCTAssertEqual(window.alphaValue, 0)
+                XCTAssertNil(carrier.animation(forKey: "menuBarPopup"))
+            }
+            CATransaction.begin()
+            popup.update(frame: frame, item: nil, alert: alert, animated: true, reduceMotion: reduced)
+            window.whileOrdering = nil
+            XCTAssertEqual(window.alphaAtOrderIn, 0)
+            XCTAssertEqual(window.animationBehavior, .none)
+            XCTAssertTrue(window.hasShadow)
+            XCTAssertEqual(carrier.opacity, 1)
+            // A status-item layout can arrive without requesting a new transition.
+            popup.update(frame: frame, item: nil, alert: alert, animated: false, reduceMotion: reduced)
+            now += 0.119
+            popup.advanceFade(to: now)
+            XCTAssertEqual(window.alphaValue, 0)
+            XCTAssertNil(carrier.animation(forKey: "menuBarPopup"))
+            now = 10.120
+            popup.advanceFade(to: now)
+            XCTAssertEqual(window.alphaValue, 0, "The timeout starts a full fade")
+            let animations = (carrier.animationKeys() ?? []).compactMap { carrier.animation(forKey: $0) }
+            XCTAssertEqual(animations.count, reduced ? 0 : 1)
+            if !reduced {
+                XCTAssertEqual((animations.first as? CABasicAnimation)?.keyPath, "transform")
+            }
+            CATransaction.commit()
+            now += 1.0 / 60
+            popup.advanceFade(to: now)
+            XCTAssertGreaterThan(window.alphaValue, 0)
+            XCTAssertLessThan(window.alphaValue, 0.3, "The first visible frame starts near transparent")
+            try checkClassicFill()
+            now += 1
+            popup.advanceFade(to: now)
+            XCTAssertEqual(window.alphaValue, 1)
+            model.close()
+            popup.update(frame: nil, item: nil, alert: nil, animated: true, reduceMotion: reduced)
+            let closeDeadline = now + (reduced ? 0.10 : 0.14)
+            XCTAssertTrue(window.isVisible)
+            XCTAssertEqual(carrier.opacity, 1, "The outgoing hosted face stays opaque until the window orders out")
+            now += 0.05
+            popup.advanceFade(to: now)
+            XCTAssertGreaterThan(window.alphaValue, 0)
+            XCTAssertLessThan(window.alphaValue, 1)
+            try checkClassicFill()
+            XCTAssertTrue(window.isVisible)
+            now = closeDeadline - 1.0 / 60
+            popup.advanceFade(to: now)
+            XCTAssertGreaterThan(window.alphaValue, 0)
+            XCTAssertTrue(window.isVisible)
+            now = closeDeadline
+            popup.advanceFade(to: now)
+            XCTAssertFalse(window.isVisible)
+            XCTAssertEqual(window.alphaAtOrderOut, 0)
+            window.alphaAtOrderIn = nil
+            popup.update(frame: frame, item: nil, alert: alert, animated: false, reduceMotion: reduced)
+            XCTAssertEqual(window.alphaAtOrderIn, 0, "Even an immediate presentation orders front transparent")
+            XCTAssertEqual(window.alphaValue, 1)
+            window.contentView = nil
+            XCTAssertEqual(window.alphaValue, 1, "The shared island window recovers its normal opacity")
+            XCTAssertEqual(window.animationBehavior, .default)
+        }
+        await model.shutdown()
+    }
+
     func testMenuBarLayoutRestoreKeepsCollapsedLayoutAndPlacement() async throws {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
@@ -138,8 +426,21 @@ final class MenuBarDisplayModeTests: XCTestCase {
         model.applySettings(sourceChanged: false)
         XCTAssertEqual(model.menuBarLayout, defaultMenu)
 
+        var older = defaultMenu
+        let quota = try XCTUnwrap(older.quotaItems.first)
+        older.move(quota, to: .leading)
+        older.move(.status, to: .leading)
+        older.quotas[quota.rawValue]?.show = .numberOnly
+        older.shared.paceTick = false
+        defaults.set(Data(older.json.utf8), forKey: MenuBarLayout.defaultsKey)
+        model.applySettings(sourceChanged: false)
+        var merged = older
+        merged.leading = []
+        merged.trailing = [quota, .status, .activity, .warnings]
+        XCTAssertEqual(model.menuBarLayout, merged)
+
         var edited = defaultMenu
-        edited.move(.status, to: .leading)
+        edited.move(.status, to: .trailing)
         edited.hide(.warnings)
         model.saveMenuBarLayout(edited)
         XCTAssertEqual(MenuBarLayout.load(from: defaults, enabled: providers), edited)

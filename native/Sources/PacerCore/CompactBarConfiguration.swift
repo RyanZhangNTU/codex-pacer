@@ -268,12 +268,12 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
     public static func menuBarStandard(enabled: Set<AgentProvider>) -> Self {
         let island = standard(enabled: enabled)
         var layout = Self()
-        layout.leading = [.activity]
-        layout.trailing = [.warnings]
+        layout.trailing = [.activity]
         if let item = island.quotaItems.first {
-            layout.trailing.insert(item, at: 0)
+            layout.trailing.append(item)
             layout.quotas[item.rawValue] = island.quota(item)
         }
+        layout.trailing.append(.warnings)
         return layout
     }
 

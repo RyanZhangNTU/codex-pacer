@@ -3,9 +3,9 @@ import PacerCore
 
 /// The Collapsed Bar page's preview: the bar on a desktop, drawn with the
 /// island's own components and live values. Clicking a component selects it
-/// for the settings beside the preview; dragging moves it within its side or
-/// to the other side. A component with nothing to show right now keeps its
-/// place as a faint label, so it can still be found and moved.
+/// for the settings beside the preview. Dragging reorders the menu bar row
+/// or moves a component between the island's two sides. An idle component
+/// keeps its place as a faint label so it can still be selected and moved.
 struct CompactLayoutEditor: View {
     @ObservedObject var model: IslandModel
     @Binding var layout: CompactBarConfiguration
@@ -57,20 +57,21 @@ struct CompactLayoutEditor: View {
 
     private var menuStrip: some View {
         let palette = PacerPalette(isLight: menuBarLight)
+        let items = layout.editorItems(in: .trailing, enabled: providers)
         return GeometryReader { geometry in
             ScrollView(.horizontal) {
                 HStack(spacing: snapshot.metrics.gap) {
-                    laneEditor(.leading, snapshot: snapshot)
-                    Rectangle().fill(palette.overlay(0.16))
-                        .frame(width: 1, height: snapshot.metrics.divider).accessibilityHidden(true)
-                    laneEditor(.trailing, snapshot: snapshot)
-                    if snapshot.output.leading.isEmpty && snapshot.output.trailing.isEmpty {
+                    ForEach(items) { component in
+                        chip(component, snapshot: snapshot)
+                    }
+                    if items.isEmpty {
                         MenuBarMiniBar.fallbackMark.accessibilityHidden(true)
                     }
                 }
                 .fixedSize()
                 .padding(.horizontal, MenuBarMiniBar.horizontalInset)
-                .frame(minWidth: geometry.size.width, alignment: .trailing)
+                .frame(minWidth: geometry.size.width, minHeight: Self.menuBarHeight, alignment: .trailing)
+                .background(dropRegion(.trailing, before: nil))
             }
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.trailing)
@@ -145,26 +146,25 @@ struct CompactLayoutEditor: View {
 
     /// A docked strip stacks the lanes, so they are named for where they show.
     private func title(_ lane: CompactIslandLayout.Lane) -> String {
-        guard !snapshot.menuBar, model.sideDock != nil else { return lane.label }
+        guard model.sideDock != nil else { return lane.label }
         return L10n.text(lane == .leading ? "layout.lane.strip_top" : "layout.lane.strip_bottom")
     }
 
     private func laneEditor(_ lane: CompactIslandLayout.Lane, snapshot: CompactBarSnapshot) -> some View {
         let components = layout.editorItems(in: lane, enabled: providers)
-        let palette = snapshot.menuBar ? PacerPalette(isLight: menuBarLight) : .current
-        return HStack(spacing: snapshot.menuBar ? snapshot.metrics.gap : attached ? 4 : 6) {
+        let palette = PacerPalette.current
+        return HStack(spacing: attached ? 4 : 6) {
             if components.isEmpty {
                 Text(L10n.text("layout.drop_here")).font(.system(size: 10.5))
-                    .foregroundStyle(snapshot.menuBar ? palette.secondary : palette.overlay(0.45))
-                    .padding(.horizontal, 8).frame(height: snapshot.menuBar ? 18 : 24)
+                    .foregroundStyle(palette.overlay(0.45))
+                    .padding(.horizontal, 8).frame(height: 24)
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(palette.overlay(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
             } else {
                 ForEach(components) { component in chip(component, snapshot: snapshot) }
             }
         }
-        .frame(minWidth: snapshot.menuBar ? nil : 64, minHeight: snapshot.menuBar ? MenuBarMiniBar.height : Self.barHeight,
-               alignment: lane == .leading ? .leading : .trailing)
+        .frame(minWidth: 64, minHeight: Self.barHeight, alignment: lane == .leading ? .leading : .trailing)
         .contentShape(Rectangle()).background(dropRegion(lane, before: nil))
         .accessibilityElement(children: .contain).accessibilityLabel(title(lane))
     }
@@ -202,17 +202,27 @@ struct CompactLayoutEditor: View {
         .accessibilityLabel(component.label)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { selection.wrappedValue = component }
-        .accessibilityAction(named: Text(L10n.text("layout.move_left"))) { layout.move(component, to: .leading) }
-        .accessibilityAction(named: Text(L10n.text("layout.move_right"))) { layout.move(component, to: .trailing) }
+        .accessibilityActions {
+            if snapshot.menuBar {
+                Button(L10n.text("layout.earlier")) { layout.shift(component, by: -1, enabled: providers) }
+                Button(L10n.text("layout.later")) { layout.shift(component, by: 1, enabled: providers) }
+            } else {
+                sideActions(component)
+            }
+        }
         .accessibilityAction(named: Text(L10n.text("main.collapsed.remove"))) { layout.hide(component) }
         .contextMenu {
-            Button(L10n.text("layout.move_left")) { layout.move(component, to: .leading) }
-            Button(L10n.text("layout.move_right")) { layout.move(component, to: .trailing) }
+            if !snapshot.menuBar { sideActions(component) }
             Button(L10n.text("layout.earlier")) { layout.shift(component, by: -1, enabled: providers) }
             Button(L10n.text("layout.later")) { layout.shift(component, by: 1, enabled: providers) }
             Divider()
             Button(L10n.text("main.collapsed.remove")) { layout.hide(component) }
         }
+    }
+
+    @ViewBuilder private func sideActions(_ component: CompactBarConfiguration.Item) -> some View {
+        Button(L10n.text("layout.move_left")) { layout.move(component, to: .leading) }
+        Button(L10n.text("layout.move_right")) { layout.move(component, to: .trailing) }
     }
 
     private func dropRegion(_ lane: CompactIslandLayout.Lane, before: CompactBarConfiguration.Item?) -> some View {
@@ -232,20 +242,8 @@ struct CompactLayoutEditor: View {
             }
             .onEnded { value in
                 defer { dragged = nil }
-                let point = value.location
-                let lanes = dropRegions.filter { $0.before == nil }
-                guard let lane = lanes.min(by: { distance(point, $0.frame) < distance(point, $1.frame) })?.lane else { return }
-                let before = dropRegions.filter { $0.lane == lane && $0.before != nil }
-                    .sorted { $0.frame.midX < $1.frame.midX }
-                    .first { point.x < $0.frame.midX }?.before
-                layout.move(component, to: lane, before: before)
+                CompactEditorDropRegion.move(component, at: value.location, regions: dropRegions, layout: &layout)
             }
-    }
-
-    private func distance(_ point: CGPoint, _ frame: CGRect) -> CGFloat {
-        let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
-        let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
-        return dx * dx + dy * dy
     }
 }
 
@@ -262,10 +260,25 @@ private struct CompactChipLabelStyle: LabelStyle {
     }
 }
 
-private struct CompactEditorDropRegion: Equatable {
+struct CompactEditorDropRegion: Equatable {
     let lane: CompactIslandLayout.Lane
     let before: CompactBarConfiguration.Item?
     let frame: CGRect
+
+    static func move(_ component: CompactBarConfiguration.Item, at point: CGPoint, regions: [Self],
+                     layout: inout CompactBarConfiguration) {
+        func distance(_ region: Self) -> CGFloat {
+            let frame = region.frame
+            let dx = max(frame.minX - point.x, 0, point.x - frame.maxX)
+            let dy = max(frame.minY - point.y, 0, point.y - frame.maxY)
+            return dx * dx + dy * dy
+        }
+        let lanes = regions.filter { $0.before == nil }
+        guard let lane = lanes.min(by: { distance($0) < distance($1) })?.lane else { return }
+        let before = regions.filter { $0.lane == lane && $0.before != nil && point.x < $0.frame.midX }
+            .min(by: { $0.frame.midX < $1.frame.midX })?.before
+        layout.move(component, to: lane, before: before)
+    }
 }
 private struct CompactEditorDropRegions: PreferenceKey {
     static var defaultValue: [CompactEditorDropRegion] = []

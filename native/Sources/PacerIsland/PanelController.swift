@@ -28,7 +28,7 @@ final class PanelController: NSObject {
     private var menuBarClick: MenuBarAnchor?
     private var statusMenuClick: MenuBarAnchor?
     private var statusItemStarted = 0.0
-    private var wasMenuBarMode = false
+    private var menuBarPopup: MenuBarPopup?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var displayLink: CADisplayLink?
@@ -96,7 +96,9 @@ final class PanelController: NSObject {
         }
         model.onBeginMove = { [weak self] grab in self?.beginMove(grab: grab) }
         model.pointerInAlertArea = { [weak self] in
-            self?.presentation.alertPlacement?.frame.contains(NSEvent.mouseLocation) == true
+            guard let self else { return false }
+            let frame = self.model.isMenuBar ? self.menuBarPopup?.targetFrame : self.presentation.alertPlacement?.frame
+            return frame?.contains(NSEvent.mouseLocation) == true
         }
         model.permitsMenuBarAlert = { [weak self] in
             guard let self, let screen = self.menuBarScreen else { return false }
@@ -117,6 +119,12 @@ final class PanelController: NSObject {
         })
         observers.append(workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.queueStatusLayout() }
+        })
+        observers.append(workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                if self?.menuBarPopup != nil { self?.layout() }
+            }
         })
         // A pinned panel covered by full-screen windows or on a dark display is not being read.
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
@@ -161,9 +169,7 @@ final class PanelController: NSObject {
             return event
         }) { monitors.append(monitor) }
         layout(animated: false)
-        if !model.isMenuBar || model.expanded || model.alert != nil {
-            panel.orderFrontRegardless()
-        }
+        if !model.isMenuBar { panel.orderFrontRegardless() }
         if model.pinned { panel.makeKey() }
     }
 
@@ -180,7 +186,7 @@ final class PanelController: NSObject {
         guard !model.interactionSuspended else { return }
         if !model.isMenuBar { model.pinned = true }
         model.setExpanded(true)
-        panel.orderFrontRegardless()
+        if !model.isMenuBar { panel.orderFrontRegardless() }
         panel.makeKey()
     }
 
@@ -222,7 +228,10 @@ final class PanelController: NSObject {
     private func layout(animated: Bool = true) {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
-        if !model.expanded { panel.resignKey() }
+        // Ordering out resigns key after the fade. Keep the glass in its
+        // current activation state while the dropdown is still on screen.
+        let closingMenuBar = menuBarPopup != nil && model.displayMode == .menuBar && model.alert == nil
+        if !model.expanded && !closingMenuBar { panel.resignKey() }
         guard let fallbackScreen = selectedScreen else { return }
         let hardwareFallback = hardwareCameraFrame(fallbackScreen)
         let forceNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
@@ -233,7 +242,11 @@ final class PanelController: NSObject {
             return
         }
         removeStatusItem()
-        wasMenuBarMode = false
+        let animated = animated && menuBarPopup == nil
+        if menuBarPopup != nil {
+            panel.contentView = hosting
+            menuBarPopup = nil
+        }
         panel.becomesKeyOnlyIfNeeded = true
         if model.isMenuBar { model.isMenuBar = false }
         let screen = fallbackScreen
@@ -372,13 +385,7 @@ final class PanelController: NSObject {
             motion = IslandTransition(from: current, to: frame, rest: rest,
                                       hasBlackHeader: hasBlackHeader, anchor: moving, start: mediaTime(), reduceMotion: reduceMotion)
             motionRevision += 1
-            if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
-                let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
-                                                                maximum: refreshRate, preferred: refreshRate)
-                displayLink = link
-                link.add(to: .main, forMode: .common)
-            }
+            startDisplayLink(on: screen)
         } else {
             stopMotion()
             apply(target)
@@ -632,85 +639,51 @@ final class PanelController: NSObject {
                 fullScreen: !model.showInFullscreen && menuBarScreenIsFullscreen(screen), showsInFullscreen: model.showInFullscreen)
         }
         if alertPlacement == nil { model.dismissAlert(layout: false) }
-        let rest: IslandMotion.Rest = alertPlacement != nil ? .alert : (model.expanded ? .panel : .bar)
-        let origin = alertPlacement?.frame ?? expandedFrame
-        let anchorBar = CGRect(x: origin.midX - 60, y: origin.maxY - 8, width: 120, height: 8)
-        let frame: CGRect = switch rest {
-        case .alert: origin
-        case .panel: expandedFrame
-        case .bar, .hidden, .hiddenHover: anchorBar
-        }
-        if let alert = model.alert, presentation.alert?.id != alert.id || presentation.alert?.summary != alert.summary {
-            presentation.alert = alert
-        }
-        if presentation.alertCameraCenter != screen.frame.midX { presentation.alertCameraCenter = screen.frame.midX }
-        if let alertPlacement, presentation.alertPlacement != alertPlacement { presentation.alertPlacement = alertPlacement }
-        let material = rest == .alert ? model.appearance.alertMaterial(camera: false) : model.appearance
-        let appearance = NSAppearance(named: material.isLight ? .aqua : .darkAqua)
+        let appearance = NSAppearance(named: model.appearance.isLight ? .aqua : .darkAqua)
         if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
-        if presentation.canvas != expandedFrame.size { presentation.canvas = expandedFrame.size }
+        model.coverTone(false)
         // A click can open the panel from a temporarily revealed menu bar.
         // The full-screen preference gates unsolicited alerts above.
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         if !panel.hasShadow { panel.hasShadow = true }
-        let key = DisplayIdentity.key(screen)
-        let hiddenRest = !model.expanded && model.alert == nil
-        if hiddenRest && (!wasMenuBarMode || !panel.isVisible || !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) {
-            wasMenuBarMode = true
-            displayKey = key
-            self.anchor = .topCenter
+        if menuBarPopup == nil {
             stopMotion()
-            panel.resignKey()
             panel.orderOut(nil)
             decoration?.orderOut(nil)
             alertDepth?.orderOut(nil)
-            apply(.resting(at: anchorBar, rest: .bar, hasBlackHeader: false))
-            return
+            presentation.alert = nil
+            let popup = MenuBarPopup(model: model, mediaTime: mediaTime)
+            menuBarPopup = popup
+            panel.contentView = popup
+            if !model.expanded && model.alert == nil { popup.prepareDropdown(frame: expandedFrame) }
         }
-        if !hiddenRest && (!wasMenuBarMode || !panel.isVisible) {
-            let seed = IslandTransition.Sample.resting(at: anchorBar, rest: .bar, hasBlackHeader: false)
-            self.anchor = .topCenter
-            displayKey = key
-            apply(seed)
-            panel.orderFrontRegardless()
-        }
-        wasMenuBarMode = true
-        let current = presentation.sample
-        let target = IslandTransition.Sample.resting(at: frame, rest: rest, hasBlackHeader: false)
-        let moving: IslandGeometry.Anchor = .topCenter
-        let sameAnchor = moving == self.anchor && displayKey == key
-        displayKey = key
-        self.anchor = moving
-        if animated && sameAnchor {
-            let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            if let motion, motion.target.frame == frame, motion.rest == rest, motion.reduceMotion == reduceMotion,
-               !motion.hasBlackHeader { return }
-            if current.finished, (current.alert != nil) == (rest == .alert), current.frame == frame,
-               current.expansion == target.expansion, current.blackOpacity == target.blackOpacity {
-                stopMotion()
-                if hiddenRest { panel.orderOut(nil) }
-                return
-            }
-            motion = IslandTransition(from: current, to: frame, rest: rest,
-                                      hasBlackHeader: false, anchor: moving, start: mediaTime(), reduceMotion: reduceMotion)
-            motionRevision += 1
-            if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
-                let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
-                                                                maximum: refreshRate, preferred: refreshRate)
-                displayLink = link
-                link.add(to: .main, forMode: .common)
-            }
-        } else {
+        let frame = alertPlacement?.frame ?? (model.expanded ? expandedFrame : nil)
+        menuBarPopup?.update(frame: frame, item: buttonFrame, alert: model.alert, animated: animated,
+                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if menuBarPopup?.isAnimating == true {
+            startDisplayLink(on: screen)
+        } else if displayLink != nil {
             stopMotion()
-            apply(target)
-            if hiddenRest { panel.orderOut(nil) }
         }
+    }
+
+    private func startDisplayLink(on screen: NSScreen) {
+        guard displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) else { return }
+        let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
+                                                        maximum: refreshRate, preferred: refreshRate)
+        displayLink = link
+        link.add(to: .main, forMode: .common)
     }
 
     @objc private func step(_ link: CADisplayLink) { advanceMotion(to: link.targetTimestamp) }
 
     func advanceMotion(to time: TimeInterval) {
+        if let popup = menuBarPopup {
+            popup.advanceFade(to: time)
+            if !popup.isAnimating { stopMotion() }
+            return
+        }
         guard var motion else { stopMotion(); return }
         let revision = motionRevision
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion != motion.reduceMotion {
@@ -790,12 +763,6 @@ final class PanelController: NSObject {
     private func stopMotion() {
         motionRevision += 1
         displayLink?.invalidate(); displayLink = nil; motion = nil
-        if model.isMenuBar && !model.expanded && model.alert == nil {
-            panel.resignKey()
-            panel.orderOut(nil)
-            decoration?.orderOut(nil)
-            alertDepth?.orderOut(nil)
-        }
     }
 
     // MARK: Free Move
@@ -883,6 +850,10 @@ final class PanelController: NSObject {
     func stop() {
         cancelMove()
         removeStatusItem()
+        if menuBarPopup != nil {
+            panel.contentView = nil
+            menuBarPopup = nil
+        }
         snapPreview?.close(); snapPreview = nil
         if let decoration { panel.removeChildWindow(decoration); decoration.close() }
         decoration = nil

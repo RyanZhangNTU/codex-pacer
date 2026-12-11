@@ -30,8 +30,8 @@ final class CompactBarConfigurationTests: XCTestCase {
             let menuBar = Configuration.menuBarStandard(enabled: providers)
             let firstQuota = Array(standard.quotaItems.prefix(1))
             let providerNames = providers.map(\.rawValue).sorted().joined(separator: ", ")
-            XCTAssertEqual(menuBar.leading, [.activity], providerNames)
-            XCTAssertEqual(menuBar.trailing, firstQuota + [.warnings], providerNames)
+            XCTAssertEqual(menuBar.leading, [], providerNames)
+            XCTAssertEqual(menuBar.trailing, [.activity] + firstQuota + [.warnings], providerNames)
             XCTAssertEqual(menuBar.quotaItems.count, providers.isEmpty ? 0 : 1, providerNames)
             XCTAssertEqual(menuBar.quotas.count, firstQuota.count, providerNames)
             for item in firstQuota {
