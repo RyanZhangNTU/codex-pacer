@@ -690,6 +690,115 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
     }
 
+    func testRunnerFollowsCodexDesktopUpdatesBeforeFallingBackToPath() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try XCTUnwrap(ClaudeCodexDelegation.runnerScript()).write(to: root.appendingPathComponent("runner.py"))
+        let checks = #"""
+        import json, os, sys
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from pathlib import Path
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+        root = Path.cwd()
+        os.environ.pop('CODEX_BIN', None)
+        os.environ.update(CLAUDE_PID='', CLAUDE_CODE_SESSION_ID='fixture', CODEX_HOME=str(root / 'home'),
+                          PATH=os.pathsep.join([str(root / 'empty'), str(root / 'bin')]))
+        sys.path.insert(0, str(root))
+        import runner as r
+        if os.name == 'nt':
+            assert isinstance(r.desktop_package_roots(), list)
+
+        def executable(path):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+            path.chmod(0o755)
+            return str(path)
+        def record(path):
+            r.CONFIG.write_text(json.dumps(dict(codex=str(path))), encoding='utf-8')
+        calls = []
+        def quiet(command, cwd=None, timeout=60):
+            calls.append(command)
+            if command[1:] == ['--version']:
+                assert timeout == 30
+                return CompletedProcess(command, 0, b'codex-cli 0.171.0\n')
+            assert command[1:] in (['debug', 'models'], ['login', 'status'])
+            return CompletedProcess(command, 0, b'[]')
+        r.run_quiet = quiet
+        r.WINDOWS = True
+        old = root / 'openai.codex_1.0.0.0_x64__2P2NQSD0C76G0' / 'app/resources/codex.exe'
+        current = root / 'OpenAI.Codex_2.0.0.0_x64__2p2nqsd0c76g0'
+        desktop = executable(current / 'app/resources/codex.exe')
+        legacy = executable(current / 'resources/codex.exe')
+        on_path = executable(root / 'bin/codex.exe')
+        roots = [current]
+        r.desktop_package_roots = lambda: roots
+        recorded = ('/' if os.name == 'nt' else '') + str(old)
+        record(recorded)
+        with redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()):
+            r.list_models(r.parse(['models', '--json']))
+        assert not errors.getvalue() and calls == [[desktop, 'debug', 'models']]
+        assert r.CODEX_CHOICE['source'] == 'Codex Desktop' and r.CODEX_CHOICE['skipped'] == recorded
+        executable(old)
+        assert r.resolve_codex() == [desktop]
+        roots.clear()
+        assert r.resolve_codex() == [str(old)]
+        roots.append(current)
+        Path(desktop).unlink()
+        assert r.resolve_codex() == [legacy]
+
+        custom = executable(root / 'custom/codex.exe')
+        record(custom)
+        assert r.resolve_codex() == [custom] and r.CODEX_CHOICE['source'] == 'Pacer'
+        os.environ['CODEX_BIN'] = on_path
+        assert r.resolve_codex() == [on_path] and r.CODEX_CHOICE['source'] == 'CODEX_BIN'
+        del os.environ['CODEX_BIN']
+
+        roots.clear()
+        old.unlink()
+        record('')
+        calls.clear()
+        with redirect_stderr(StringIO()) as errors:
+            assert r.command_codex() == [on_path]
+        assert not errors.getvalue() and not calls
+        record(recorded)
+        with redirect_stderr(StringIO()) as errors, redirect_stdout(StringIO()) as output:
+            assert r.resolve_codex() == [on_path]
+            assert not errors.getvalue() and not calls
+            r.doctor()
+            assert json.loads(output.getvalue())['codex'] == dict(found=True, path=on_path, version='0.171.0', source='PATH')
+            r.list_models(r.parse(['models', '--json']))
+        warning = errors.getvalue().splitlines()
+        assert len(warning) == 1 and 'warning:' in warning[0] and recorded in warning[0]
+        assert on_path in warning[0] and 'from PATH (0.171.0)' in warning[0]
+        assert calls.count([on_path, '--version']) == 1
+
+        r.WINDOWS = False
+        r.CODEX_APPS = (root / 'Applications/Codex.app', root / 'user/Applications/Codex.app')
+        with patch.object(r.shutil, 'which', return_value=on_path):
+            assert r.resolve_codex() == [on_path]
+            bundle = executable(r.CODEX_APPS[1] / 'Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
+            assert r.resolve_codex() == [bundle]
+
+        # Only this Python interpreter runs. Simulate a CLI rejecting the model.
+        r.WINDOWS = os.name == 'nt'
+        os.environ['CODEX_BIN'] = sys.executable
+        r.toplevel = lambda cwd: None
+        r.codex_args = lambda *args: ['-S', '-c', 'import sys; sys.stdin.buffer.read(); sys.exit("model is not supported")']
+        with redirect_stdout(StringIO()) as output:
+            assert r.run_job(r.parse(['task', '--read-only', 'brief'])) == 1
+        assert 'codex program: %s (CODEX_BIN, 0.171.0)' % sys.executable in output.getvalue().splitlines()
+        """#
+        let process = Process()
+        process.arguments = ["-S", "-c", checks]; process.currentDirectoryURL = root
+        let fixture = try PythonFixture.prepare(process)
+        defer { fixture.remove() }
+        try process.run(); process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+    }
+
     func testRunnerPassesUnattendedInstructionsToTaskAndResumeOnly() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
