@@ -25,6 +25,12 @@ struct RuntimeEventState: Sendable {
     init(sourceID: String?, sourceName: String?) { self.sourceID = sourceID; self.sourceName = sourceName }
     var performanceUpdates: [SessionPerformanceUpdate] { Array(metricUpdates.values) }
     var nameUpdates: [SessionNameUpdate] { Array(names.values) }
+    // A connected heartbeat only touches status. With multiple candidate
+    // rows, rebuilding the merge dictionary can still change array order.
+    func needsHeartbeatComparison(_ frame: [String: Any]) -> Bool {
+        guard status.connected, frame["connected"] as? Bool == true else { return true }
+        return live.count + fallback.count > 1
+    }
     var activities: [SessionActivity] {
         ActivitySourceMerger.merge(logged: Array(fallback.values),
             streamed: live.values.filter {
@@ -81,6 +87,24 @@ struct RuntimeEventState: Sendable {
             }).dropFirst(64) { terminalMetrics.removeValue(forKey: id) }
         }
     }
+    // JSONSerialization can normalize a floating-point number to an integer.
+    // Context counts check that distinction, so preserve the original round
+    // trip for records with such numbers (including nested token counts).
+    private static func needsNormalization(_ value: Any) -> Bool {
+        if let number = value as? NSNumber {
+            let type = String(cString: number.objCType)
+            return type == "d" || type == "f"
+        }
+        if let object = value as? [String: Any] { return object.values.contains(where: needsNormalization) }
+        if let array = value as? [Any] { return array.contains(where: needsNormalization) }
+        return false
+    }
+    private static func consumeLog(_ record: [String: Any], into activity: inout SessionActivity) {
+        if needsNormalization(record) {
+            if let bytes = try? JSONSerialization.data(withJSONObject: record) { activity.consume(bytes) }
+        } else { activity.consume(record) }
+    }
+
     mutating func consume(_ frame: [String: Any]) {
         if frame["kind"] as? String == "performance", let rows = frame["sessions"] as? [[String: Any]], rows.count <= 32 {
             for row in rows {
@@ -91,7 +115,7 @@ struct RuntimeEventState: Sendable {
                 if value == nil { value = SessionActivity(id: id, sourceHost: sourceName, sourceHostID: sourceID, phaseAwareRate: true) }
                 let prelude = row["preludeCount"] as? Int ?? 0
                 for (index, record) in records.enumerated() {
-                    if let bytes = try? JSONSerialization.data(withJSONObject: record) { value!.consume(bytes) }
+                    Self.consumeLog(record, into: &value!)
                     if row["partial"] as? Bool == true, index + 1 == prelude { value!.markPartialRate() }
                 }
                 if value!.isIgnoredCodexSession { metricLogs.removeValue(forKey: id); metricUpdates.removeValue(forKey: id); continue }
@@ -245,7 +269,7 @@ struct RuntimeEventState: Sendable {
                 let prelude = row["preludeCount"] as? Int ?? 0
                 if partial && prelude == 0 { value.markPartialRate() }
                 for (index, record) in records.enumerated() {
-                    if let bytes = try? JSONSerialization.data(withJSONObject: record) { value.consume(bytes) }
+                    Self.consumeLog(record, into: &value)
                     if partial && index + 1 == prelude { value.markPartialRate() }
                 }
                 value.updateTitle(row["title"] as? String)
