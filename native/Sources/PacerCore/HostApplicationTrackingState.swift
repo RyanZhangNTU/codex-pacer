@@ -78,7 +78,7 @@ public struct HostApplicationTrackingState<Application: Equatable & Sendable>: S
         var result: [String: TaskHostLabel] = [:]
         for activity in values {
             if let application = application(for: activity, activities: activities, inbox: inbox, remoteSourceIDs: remoteSourceIDs) {
-                let value = label(application); result[activity.id] = value; result[activity.canonicalized().id] = value
+                let value = label(application); result[activity.id] = value; result[activity.canonicalID] = value
             }
         }
         return result

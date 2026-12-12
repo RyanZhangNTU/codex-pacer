@@ -110,13 +110,13 @@ public struct ActivityApplicationState: Sendable {
     /// a sub-thread finds the run through its parent.
     public func codexDelegation(for activity: SessionActivity) -> CodexDelegationLink? {
         guard activity.provider == .codex else { return nil }
-        if let link = codexDelegations[activity.canonicalized().id] { return link }
+        if let link = codexDelegations[activity.canonicalID] { return link }
         return activity.parentThreadID.flatMap { codexDelegations[AgentProvider.codex.activityID(sessionID: $0, sourceHostID: activity.sourceHostID)] }
     }
     /// The ledger entry for a row a host shows by ID, such as the one Stop
     /// names; a review run's row is its sub-thread, found through its parent.
     public func codexDelegation(forActivityID id: String) -> CodexDelegationLink? {
-        activities.first { $0.id == id || $0.canonicalized().id == id }.flatMap(codexDelegation(for:)) ?? codexDelegations[id]
+        activities.first { $0.id == id || $0.canonicalID == id }.flatMap(codexDelegation(for:)) ?? codexDelegations[id]
     }
 
     public mutating func replaceHarness(_ provider: AgentProvider, with snapshot: HarnessActivity) {
@@ -359,15 +359,16 @@ public struct ActivityApplicationState: Sendable {
         let hidden = hiddenActivityIDs(visibility, knownCodex: knownActivities(for: .codex), ignoring: ignored)
         let shown = hidden.isEmpty ? observed : observed.filter { !hidden.contains($0.id) }
         observeFirstOutputs(shown, at: now)
-        let activeRoots = Set(ActivityTaskGroup.make(shown).filter(\.isRunning).map { $0.primary.id })
-        let retained = Set(inbox.activities.map(\.id))
+        let activeRoots = ActivityTaskGroup.runningRoots(in: shown)
+        let endings = inbox.activities
+        let retained = Set(endings.map(\.id))
         let combined = shown.filter {
             guard !$0.isInternalReview else { return false }
             // /compact can run on a task whose ending was read or aged out; it is listed while it compacts.
             if !retained.contains($0.id), $0.compactingSince(at: now) != nil { return true }
             return (activeRoots.contains($0.id) || ![.completed, .interrupted].contains($0.phase)) &&
                 (activeRoots.contains($0.id) || [.running, .waitingForInput].contains($0.phase) || now < ($0.unconfirmedDisplayDeadline ?? .distantPast))
-        } + inbox.activities.filter { !activeRoots.contains($0.id) && !hidden.contains($0.id) }.map { ending in
+        } + endings.filter { !activeRoots.contains($0.id) && !hidden.contains($0.id) }.map { ending in
             // A retained ending carries the run's current ledger status.
             guard let link = codexDelegation(for: ending) else { return ending }
             var value = ending; value.codexDelegation = link; return value
@@ -403,7 +404,7 @@ public struct ActivityApplicationState: Sendable {
         var active: SessionActivity?
         for index in rows.indices {
             var row = rows[index]
-            guard independent(row), row.canonicalized().id == row.id, ids.insert(row.id).inserted else { return nil }
+            guard independent(row), row.canonicalID == row.id, ids.insert(row.id).inserted else { return nil }
             if let old = previous[row.id] {
                 row.mergeDisplayMetadata(from: old)
                 guard independent(row) else { return nil }
@@ -452,7 +453,7 @@ public struct ActivityApplicationState: Sendable {
         let hidden = hiddenActivityIDs(visibility)
         guard !hidden.isEmpty else { return notices }
         let allRequests = codexReceivedRequests + codexLogRequests + harnesses.values.flatMap(\.requests) + demoRequests
-        let hiddenRequests = Set(allRequests.filter { hidden.contains($0.activity.canonicalized().id) }.map { "request:" + $0.id })
+        let hiddenRequests = Set(allRequests.filter { hidden.contains($0.activity.canonicalID) }.map { "request:" + $0.id })
         return notices.filter { notice in
             !hiddenRequests.contains(notice.id) && (notice.kind == .lowQuota || !hidden.contains { notice.id.hasPrefix($0 + ":") })
         }

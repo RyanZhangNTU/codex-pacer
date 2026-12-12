@@ -43,7 +43,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
     /// One thread can have several rollouts, such as before and after a revert
     /// (#259): the most recently observed one is the thread, once.
     public static func inheriting(_ values: [SessionActivity]) -> [SessionActivity] {
-        var result = Dictionary(values.map { ($0.canonicalized().id, $0) }, uniquingKeysWith: { old, new in
+        var result = Dictionary(values.map { ($0.canonicalID, $0) }, uniquingKeysWith: { old, new in
             (new.lastObserved ?? .distantPast) >= (old.lastObserved ?? .distantPast) ? new : old
         })
         for _ in 0..<64 {
@@ -58,7 +58,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
         }
         var seen = Set<String>()
         return values.compactMap { value in
-            let id = value.canonicalized().id
+            let id = value.canonicalID
             return seen.insert(id).inserted ? result[id] : nil
         }
     }

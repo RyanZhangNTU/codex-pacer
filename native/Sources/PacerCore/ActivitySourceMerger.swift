@@ -2,7 +2,10 @@ import Foundation
 
 public enum ActivitySourceMerger {
     public static func merge(logged: [SessionActivity], streamed: [SessionActivity]) -> [SessionActivity] {
-        var result = Dictionary(logged.map { ($0.canonicalized().id, $0.canonicalized()) }, uniquingKeysWith: { old, new in
+        var result = Dictionary(logged.map { item in
+            let value = item.canonicalized()
+            return (value.id, value)
+        }, uniquingKeysWith: { old, new in
             (new.lastObserved ?? .distantPast) >= (old.lastObserved ?? .distantPast) ? new : old
         })
         for item in streamed {

@@ -69,44 +69,91 @@ public struct ActivityTaskGroup: Sendable {
     static func nodes(in activities: [SessionActivity]) -> [String: SessionActivity] {
         let energy = Energy.live?.span(.nodes, nil, .init(rows: activities.count))
         defer { energy?() }
-        var nodes = Dictionary(activities.filter { !$0.isInternalReview }.map { ($0.canonicalized().id, $0.canonicalized()) },
-            uniquingKeysWith: { old, new in (new.lastObserved ?? .distantPast) >= (old.lastObserved ?? .distantPast) ? new : old })
-        let reviews = Set(activities.filter(\.isInternalReview).map { $0.canonicalized().id })
-        for parent in Array(nodes.values) {
-            for (child, evidence) in parent.subagentStates {
-                let id = parent.provider.activityID(sessionID: child, sourceHostID: parent.sourceHostID)
-                guard !reviews.contains(id) else { continue }
-                var value = nodes[id] ?? SessionActivity(id: id, sourceHost: parent.sourceHost, sourceHostID: parent.sourceHostID, phaseAwareRate: true, provider: parent.provider, sessionID: child)
-                value.applySubagentEvidence(evidence)
-                if let link = value.codexDelegation ?? parent.codexDelegation { value.codexDelegation = link }
-                nodes[id] = value
+        var input = NodeInput(capacity: activities.count)
+        for activity in activities { input.append(activity.canonicalized()) }
+        return input.resolve()
+    }
+
+    /// Preserve the original insertion sequence and dictionary sizing, including
+    /// duplicate IDs. Review rows suppress synthesized children even when the
+    /// review arrives after its parent.
+    struct NodeInput {
+        private var pairs: [(String, SessionActivity)] = []
+        private var reviews = Set<String>()
+        private var hasEvidence = false
+
+        init(capacity: Int) { pairs.reserveCapacity(capacity) }
+
+        mutating func append(_ canonical: SessionActivity) {
+            if canonical.isInternalReview { reviews.insert(canonical.id); return }
+            if !canonical.subagentStates.isEmpty { hasEvidence = true }
+            pairs.append((canonical.id, canonical))
+        }
+
+        func resolve() -> [String: SessionActivity] {
+            var nodes = Dictionary(pairs, uniquingKeysWith: { old, new in
+                (new.lastObserved ?? .distantPast) >= (old.lastObserved ?? .distantPast) ? new : old
+            })
+            guard hasEvidence else { return nodes }
+            for parent in Array(nodes.values) {
+                for (child, evidence) in parent.subagentStates {
+                    let id = parent.provider.activityID(sessionID: child, sourceHostID: parent.sourceHostID)
+                    guard !reviews.contains(id) else { continue }
+                    var value = nodes[id] ?? SessionActivity(id: id, sourceHost: parent.sourceHost, sourceHostID: parent.sourceHostID, phaseAwareRate: true, provider: parent.provider, sessionID: child)
+                    value.applySubagentEvidence(evidence)
+                    if let link = value.codexDelegation ?? parent.codexDelegation { value.codexDelegation = link }
+                    nodes[id] = value
+                }
+            }
+            return nodes
+        }
+    }
+
+    /// The inbox has already selected one row per ID. With no child reports
+    /// to apply, resolving just running members gives the same set of roots
+    /// without building and sorting inactive families.
+    static func runningRoots(in observed: [SessionActivity]) -> Set<String> {
+        var indices: [String: Int] = [:]
+        indices.reserveCapacity(observed.count)
+        for index in observed.indices {
+            let row = observed[index]
+            guard !row.isInternalReview, row.subagentStates.isEmpty, row.canonicalID == row.id,
+                  indices.updateValue(index, forKey: row.id) == nil else {
+                return Set(make(observed).filter(\.isRunning).map { $0.primary.id })
             }
         }
-        return nodes
+        var roots = Set<String>()
+        for row in observed where row.phase == .running && row.codexGoalPause == nil {
+            let id = root(row) { id in indices[id].map { observed[$0] } }
+            if indices[id] != nil { roots.insert(id) }
+        }
+        return roots
     }
+
     public static func make(_ activities: [SessionActivity]) -> [ActivityTaskGroup] {
         let energy = Energy.live?.span(.groups, nil, .init(rows: activities.count))
         defer { energy?() }
         let nodes = nodes(in: activities)
-        func root(_ activity: SessionActivity) -> String {
-            var current = activity, seen = Set<String>()
-            for _ in 0..<64 {
-                guard seen.insert(current.id).inserted else { return seen.min()! }
-                // A Codex for Claude thread belongs to the Claude task that started it.
-                if let owner = current.codexDelegation?.parentID {
-                    guard let next = nodes[owner] else { return owner }
-                    current = next; continue
-                }
-                guard let parent = current.parentThreadID,
-                      let next = nodes[current.provider.activityID(sessionID: parent, sourceHostID: current.sourceHostID)] else { return current.id }
-                current = next
-            }
-            return seen.min()!
-        }
-        let grouped = Dictionary(grouping: nodes.values, by: root)
+        let grouped = Dictionary(grouping: nodes.values) { root($0) { nodes[$0] } }
         return grouped.keys.sorted().compactMap { id in
             guard let primary = nodes[id], let members = grouped[id] else { return nil }
             return ActivityTaskGroup(primary: primary, members: members.sorted { $0.id < $1.id })
         }
+    }
+
+    private static func root(_ activity: SessionActivity, lookup: (String) -> SessionActivity?) -> String {
+        var current = activity, seen = Set<String>()
+        for _ in 0..<64 {
+            guard seen.insert(current.id).inserted else { return seen.min()! }
+            // A Codex for Claude thread belongs to the Claude task that started it.
+            if let owner = current.codexDelegation?.parentID {
+                guard let next = lookup(owner) else { return owner }
+                current = next; continue
+            }
+            guard let parent = current.parentThreadID,
+                  let next = lookup(current.provider.activityID(sessionID: parent, sourceHostID: current.sourceHostID)) else { return current.id }
+            current = next
+        }
+        return seen.min()!
     }
 }

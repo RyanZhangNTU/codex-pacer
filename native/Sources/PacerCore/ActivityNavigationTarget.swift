@@ -6,12 +6,12 @@ public enum ActivityNavigationTarget {
         guard !activity.isInternalReview, activity.turnID != nil, activity.turnStartedAt != nil,
               activity.provider != .claude || (activity.sourceHostID.map({ host in remoteSourceIDs.contains(host) }) ?? true) else { return nil }
         let source = inbox.sourceToken(for: activity)
-        var parentSession = parent, seen: Set<String> = [activity.canonicalized().id]
+        var parentSession = parent, seen: Set<String> = [activity.canonicalID]
         for _ in 0..<64 {
             let id = activity.provider.activityID(sessionID: parentSession, sourceHostID: activity.sourceHostID)
             guard seen.insert(id).inserted else { return nil }
             if let observed = activities.first(where: {
-                $0.canonicalized().id == id && $0.provider == activity.provider && $0.sourceHostID == activity.sourceHostID
+                $0.canonicalID == id && $0.provider == activity.provider && $0.sourceHostID == activity.sourceHostID
             }) {
                 guard !observed.isInternalReview, inbox.sourceToken(for: observed) == source else { return nil }
                 if let ancestor = observed.parentThreadID {

@@ -97,7 +97,7 @@ public struct CompletionInbox: Sendable {
         guard dismissalStore != nil,
               let namespace = sourceNamespaces[activity.provider]?[activity.sourceHostID ?? "local"] else { return nil }
         var fields = ["completion-v1", activity.provider.rawValue, namespace, activity.sourceHostID ?? "local",
-                      activity.canonicalized().id, activity.phase.rawValue, activity.turnFailed ? "failed" : "ok"]
+                      activity.canonicalID, activity.phase.rawValue, activity.turnFailed ? "failed" : "ok"]
         if let turn = activity.turnID {
             // Runtime and historical logs can timestamp the same explicit turn differently.
             let settled: String?
@@ -148,7 +148,7 @@ public struct CompletionInbox: Sendable {
     private mutating func cloudSourceDigest(_ activity: SessionActivity) -> String? {
         guard activity.claudeCloud?.role == .thread,
               let namespace = sourceNamespaces[activity.provider]?[activity.sourceHostID ?? "local"] else { return nil }
-        return cachedDigest(["cloud-ending-v1", namespace, activity.canonicalized().id])
+        return cachedDigest(["cloud-ending-v1", namespace, activity.canonicalID])
     }
 
     private mutating func isAcknowledgedCloudSettlement(_ activity: SessionActivity) -> Bool {
@@ -305,29 +305,30 @@ public struct CompletionInbox: Sendable {
     public mutating func observe(_ activities: [SessionActivity], at now: Date, retention: TimeInterval) -> [SessionActivity] {
         let energy = Energy.live?.span(.inbox, nil, .init(rows: activities.count, retained: entries.count))
         defer { energy?() }
-        let incoming = activities.map(retainingCloudEnding)
         // A released stream may be followed by an older log baseline. Only a
         // newer state/new live turn can supersede a retained or dismissed ending.
-        let current = Dictionary(incoming.filter { activity in
+        let current = Dictionary(activities.compactMap { row -> (String, SessionActivity)? in
+            let activity = retainingCloudEnding(row)
             if let cleared = clearedUnconfirmed[activity.id] {
                 if cleared.identity == Identity(activity), let expires = activity.unconfirmedDisplayDeadline {
                     if expires > cleared.expires { clearedUnconfirmed[activity.id]?.expires = expires }
-                    return false
+                    return nil
                 }
                 clearedUnconfirmed.removeValue(forKey: activity.id)
             }
             let ended = entries[activity.id].map { Identity($0.activity) } ?? dismissed[activity.id]
-            guard let ended, let endedAt = ended.changedAt else { return true }
-            if activity.hasLiveEvidence, activity.liveTurnStarted, activity.turnID != ended.turnID { return true }
+            guard let ended, let endedAt = ended.changedAt else { return (activity.id, activity) }
+            if activity.hasLiveEvidence, activity.liveTurnStarted, activity.turnID != ended.turnID { return (activity.id, activity) }
             if let turn = activity.turnID, turn != ended.turnID,
                let started = activity.turnStartedAt, let previousStart = ended.startedAt,
-               started > previousStart { return true }
+               started > previousStart { return (activity.id, activity) }
             // Source state can be reclaimed or its bounded idle marker evicted.
             // An unknown transport state alone cannot revoke a proven ending.
-            if activity.phase == .unknown { return false }
+            if activity.phase == .unknown { return nil }
             let changed = activity.phaseChangedAt ?? activity.lastObserved ?? .distantPast
-            return changed > endedAt || (changed == endedAt && [.completed, .interrupted].contains(activity.phase))
-        }.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            guard changed > endedAt || (changed == endedAt && [.completed, .interrupted].contains(activity.phase)) else { return nil }
+            return (activity.id, activity)
+        }, uniquingKeysWith: { _, latest in latest })
         for activity in current.values {
             guard !activity.isInternalReview, [.completed, .interrupted].contains(activity.phase),
                   let changedAt = activity.phaseChangedAt else {
@@ -368,7 +369,7 @@ public struct CompletionInbox: Sendable {
                 entries[activity.id] = Entry(activity: activity, unread: unread, nameUpdate: nil)
             }
         }
-        previous = current.filter { !$0.value.isInternalReview }
+        previous = current.values.contains(where: \.isInternalReview) ? current.filter { !$0.value.isInternalReview } : current
         prune(at: now, retention: retention)
         return Array(current.values)
     }
