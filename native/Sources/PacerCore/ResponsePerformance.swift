@@ -48,10 +48,13 @@ public struct ResponsePerformance: Equatable, Sendable {
 
 /// Keeps only numeric timing/counter metadata. No text or tool output is stored.
 struct ResponsePerformanceMeter: Equatable, Sendable {
-    // Index construction only pays off once both histories are large.
-    static let indexedReplayMinimumResponses = 256
+    // Short replays are cheaper to scan. Identical named histories need
+    // only a uniqueness check. Mixed histories need extra window lookups.
+    static let indexedReplayMinimumResponses = 112
+    private static let identicalReplayMinimum = 24
+    private static let windowReplayMinimum = 224
 
-    private struct Window: Equatable, Sendable { let start: Date; let end: Date }
+    private struct Window: Hashable, Sendable { let start: Date; let end: Date }
     private(set) var latest: ResponsePerformance?
     private(set) var settledResponses: [ResponsePerformance] = []
     private(set) var firstTokenLatency: TimeInterval?
@@ -176,11 +179,7 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
     }
     mutating func apply(sample: ResponsePerformance?, latency: TimeInterval?, responses: [ResponsePerformance] = []) {
         if firstTokenLatency == nil, let latency, latency.isFinite, latency >= 0 { firstTokenLatency = latency }
-        if responses.count < Self.indexedReplayMinimumResponses ||
-            settledResponses.count < Self.indexedReplayMinimumResponses ||
-            !replayDistinctResponses(responses) {
-            for response in responses where response.turnID == turnID { record(response) }
-        }
+        if !responses.isEmpty { replay(responses) }
         guard let sample, sample.turnID == turnID else { return }
         record(sample)
         if latest == nil || sample.supersedes(latest!) {
@@ -188,31 +187,69 @@ struct ResponsePerformanceMeter: Equatable, Sendable {
         }
     }
 
-    private mutating func replayDistinctResponses(_ responses: [ResponsePerformance]) -> Bool {
-        // A missing ID can match an earlier entry by its window, even if a
-        // later entry matches by ID. Let the linear scan replay those histories.
-        guard var indices = Self.distinctResponseIndices(settledResponses) else { return false }
-        if responses == settledResponses { return true }
-        guard Self.distinctResponseIndices(responses) != nil else { return false }
-        for response in responses where response.turnID == turnID {
-            let id = response.responseID!
-            if let index = indices[id] {
-                if response.supersedes(settledResponses[index]) { settledResponses[index] = response }
-            } else {
-                indices[id] = settledResponses.count
-                settledResponses.append(response)
+    private mutating func replay(_ responses: [ResponsePerformance]) {
+        let identical = responses.count >= Self.identicalReplayMinimum && responses == settledResponses
+        if identical || responses.count >= Self.indexedReplayMinimumResponses {
+            let needsWindows = responses.contains { $0.responseID == nil }
+            let minimum = identical ? Self.indexedReplayMinimumResponses : Self.windowReplayMinimum
+            if !needsWindows || responses.count >= minimum {
+                replayIndexed(responses, identical: identical, needsWindows: needsWindows)
+                return
             }
         }
-        return true
+        for response in responses where response.turnID == turnID { record(response) }
     }
 
-    private static func distinctResponseIndices(_ responses: [ResponsePerformance]) -> [String: Int]? {
-        var indices: [String: Int] = [:]
-        indices.reserveCapacity(responses.count)
-        for (index, response) in responses.enumerated() {
-            guard let id = response.responseID, indices.updateValue(index, forKey: id) == nil else { return nil }
+    private mutating func replayIndexed(_ responses: [ResponsePerformance], identical: Bool, needsWindows: Bool) {
+        // A named sample can match an earlier anonymous window before its ID.
+        // An anonymous sample can match any response in its window. Reverse
+        // insertion preserves the first position even after ID collisions.
+        var ids: [String: Int] = [:]
+        var anonymous: [Window: Int] = [:]
+        var windows: [Window: Int] = [:]
+        let needsIDs = !needsWindows || responses.contains { $0.responseID != nil }
+        if needsIDs { ids.reserveCapacity(max(settledResponses.count, responses.count)) }
+        if needsWindows { windows.reserveCapacity(max(settledResponses.count, responses.count)) }
+        for i in settledResponses.indices.reversed() {
+            let old = settledResponses[i]
+            if needsIDs {
+                if let id = old.responseID { ids[id] = i }
+                else { anonymous[Window(start: old.startedAt, end: old.completedAt)] = i }
+            }
+            if needsWindows { windows[Window(start: old.startedAt, end: old.completedAt)] = i }
         }
-        return indices
+        // Replaying even an identical array can correct a duplicate ID.
+        if identical {
+            if !needsWindows, ids.count == responses.count { return }
+            if windows.count == responses.count, !needsIDs || ids.count + anonymous.count == responses.count { return }
+        }
+        for (offset, sample) in responses.enumerated() where sample.turnID == turnID {
+            let window = Window(start: sample.startedAt, end: sample.completedAt)
+            let index: Int?
+            if let id = sample.responseID {
+                let named = ids[id]
+                if let earlier = anonymous[window] { index = min(earlier, named ?? earlier) }
+                else { index = named }
+            } else { index = windows[window] }
+            if let index {
+                let old = settledResponses[index]
+                guard sample.supersedes(old) else { continue }
+                settledResponses[index] = sample
+                // A changed key can expose a later match. Discard the index
+                // and replay just the remaining suffix against the new order.
+                if old.responseID != sample.responseID ||
+                    (needsWindows && (old.startedAt != sample.startedAt || old.completedAt != sample.completedAt)) {
+                    for rest in responses.dropFirst(offset + 1) where rest.turnID == turnID { record(rest) }
+                    return
+                }
+            } else {
+                let next = settledResponses.count
+                if let id = sample.responseID { ids[id] = next }
+                else if needsIDs { anonymous[window] = next }
+                if needsWindows, windows[window] == nil { windows[window] = next }
+                settledResponses.append(sample)
+            }
+        }
     }
 
     private mutating func record(_ sample: ResponsePerformance) {

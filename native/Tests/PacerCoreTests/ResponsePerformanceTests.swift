@@ -140,6 +140,42 @@ final class ResponsePerformanceTests: XCTestCase {
         }
     }
 
+    func testAdaptiveReplayMatchesLinearHistoryAfterEveryCorrection() {
+        for count in [8, 23, 24, 32, 64, 111, 112, 128, 223, 224, 255, 256, 512] {
+            var meter = ResponsePerformanceMeter(), reference = LinearHistory(turnID: "turn")
+            meter.start(turnID: "turn", at: start, observed: true)
+            func replay(_ batch: [ResponsePerformance], latency: Double? = nil, line: UInt = #line) {
+                meter.apply(sample: batch.last, latency: latency, responses: batch)
+                reference.apply(batch.last, latency: latency, responses: batch)
+                assertHistory(meter, reference, line: line)
+            }
+            let anonymous = sample(nil, ending: 1, tokens: 25, source: .runtimeUsage)
+            let named = sample("late", ending: 2, tokens: 50)
+            let estimate = sample("estimate", ending: 3, tokens: 10, source: .observedRequest)
+            let tail = (0..<(count - 3)).map {
+                sample($0.isMultiple(of: 5) ? nil : "id-\($0)", ending: Double($0 + 10), tokens: 100)
+            }
+            let batch = [anonymous, named, estimate] + tail
+            replay(batch, latency: .nan)
+            replay(batch, latency: 0.25)
+            replay(batch.reversed(), latency: 1)
+            // An earlier anonymous match becomes a duplicate ID, then
+            // the next replay must correct the first of those positions.
+            replay([sample("late", ending: 1, tokens: 75), named, anonymous] + tail)
+            replay(reference.settled)
+            // Moving the estimate exposes its old window. Two IDs can then
+            // share that window, and an anonymous probe sees the first one.
+            let exact = sample("estimate", ending: 2.5, tokens: 55)
+            replay([exact, sample("a", ending: 3, tokens: 4), sample("b", ending: 3, tokens: 5)] + tail)
+            replay([sample(nil, ending: 3, tokens: 6), estimate] + tail +
+                [sample("other", ending: 7, tokens: 10, turn: "previous")])
+            replay(Array(tail.reversed()) + [sample("late", ending: 5000, tokens: 90)])
+            let windows = (0..<count).map { sample(nil, ending: Double($0 + 1), tokens: 3) }
+            replay(windows)
+            replay(windows.reversed())
+        }
+    }
+
     private func consume(_ meter: inout ResponsePerformanceMeter, output: Int = 600, id: String = "response-1", at seconds: Double = 10) {
         meter.observeRequest(id: id, turn: "turn", output: output, reasoning: 200, at: start.addingTimeInterval(seconds))
     }
