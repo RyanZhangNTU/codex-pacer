@@ -145,16 +145,18 @@ public struct CodexRolloutMetadata: Sendable {
 /// One lookup object per collector; no global profile or account cache.
 public final class CodexOriginLookup {
     private let home: URL
-    private var files: [URL] = []
+    private let now: () -> Date
+    private var filesBySuffix: [Substring: [URL]] = [:]
     private var scannedAt = Date.distantPast
     private var cache: [URL: (inode: UInt64, size: UInt64, modified: Date, value: CodexRolloutMetadata?)] = [:]
-    public init(home: URL) { self.home = home }
+    public convenience init(home: URL) { self.init(home: home, now: { Date() }) }
+    init(home: URL, now: @escaping () -> Date) { self.home = home; self.now = now }
     public func lookup(_ threadID: String) -> CodexRolloutMetadata? {
         lookup(threadID, visited: [])
     }
     private func lookup(_ threadID: String, visited: Set<String>) -> CodexRolloutMetadata? {
         guard UUID(uuidString: threadID) != nil, !visited.contains(threadID), visited.count < 64 else { return nil }
-        let now = Date()
+        let now = now()
         if now.timeIntervalSince(scannedAt) >= 2 {
             let formatter = DateFormatter(); formatter.dateFormat = "yyyy/MM/dd"; formatter.locale = Locale(identifier: "en_US_POSIX")
             var candidates = SessionIndex.files(home: home, limit: 256)
@@ -163,13 +165,24 @@ public final class CodexOriginLookup {
                 candidates += ((try? FileManager.default.contentsOfDirectory(at: directory,
                     includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []).filter { $0.pathExtension == "jsonl" }
             }
-            let dated = Set(candidates).map { url in
-                (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+            // A lookup only compares stems ending in the same UUID. If the whole
+            // set fits, only duplicate suffixes need dates. Resolve them now so a
+            // later lookup (including a parent) sees the same two-second snapshot.
+            var window = Set(candidates)
+            if window.count > 512 {
+                let newest = Self.newestFirst(Array(window)).prefix(512)
+                filesBySuffix = Dictionary(grouping: newest, by: Self.suffix)
+                window = Set(newest)
+            } else {
+                filesBySuffix = Dictionary(grouping: window, by: Self.suffix).mapValues { group in
+                    group.count == 1 ? group : Self.newestFirst(group)
+                }
             }
-            files = dated.sorted { $0.1 == $1.1 ? $0.0.path < $1.0.path : $0.1 > $1.1 }.prefix(512).map(\.0)
-            scannedAt = now; cache = cache.filter { files.contains($0.key) }
+            scannedAt = now
+            cache = cache.filter { window.contains($0.key) }
         }
-        guard let file = files.first(where: { $0.deletingPathExtension().lastPathComponent.lowercased().hasSuffix(threadID.lowercased()) }),
+        let id = threadID.lowercased()
+        guard let file = filesBySuffix[id.suffix(36)]?.first(where: { $0.deletingPathExtension().lastPathComponent.lowercased().hasSuffix(id) }),
               let attributes = try? FileManager.default.attributesOfItem(atPath: file.path),
               let size = (attributes[.size] as? NSNumber)?.uint64Value, let modified = attributes[.modificationDate] as? Date else { return nil }
         let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
@@ -181,5 +194,16 @@ public final class CodexOriginLookup {
                 observedAt: owner.observedAt ?? value.observedAt, parentThreadID: parent)
         }
         return value
+    }
+
+    private static func suffix(_ file: URL) -> Substring {
+        file.deletingPathExtension().lastPathComponent.lowercased().suffix(36)
+    }
+
+    private static func newestFirst(_ urls: [URL]) -> [URL] {
+        let dated = urls.map { url in
+            (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+        }
+        return dated.sorted { $0.1 == $1.1 ? $0.0.path < $1.0.path : $0.1 > $1.1 }.map(\.0)
     }
 }
