@@ -675,6 +675,12 @@ final class MenuBarDisplayModeTests: XCTestCase {
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         final class RecordingPanel: NSPanel {
             var frames: [CGRect] = []
+
+            // Use the synthetic work area even when the host display is shorter.
+            override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+                frameRect
+            }
+
             override func setFrame(_ frame: NSRect, display: Bool) {
                 frames.append(frame)
                 super.setFrame(frame, display: display)
