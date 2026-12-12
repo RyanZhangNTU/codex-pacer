@@ -2199,7 +2199,7 @@ actor EngineRuntime {
         guard !demo, enabled.contains(.claude), enabled.contains(.codex) else {
             activityState.delegatedRollouts = []; codexDelegationRuns = []; return [:]
         }
-        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        activityState.delegatedRollouts = codexDelegationLedger.remoteActivities
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }

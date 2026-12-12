@@ -3266,7 +3266,7 @@ final class IslandModel: ObservableObject {
         guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else {
             codexDelegationRuns = []; activityState.delegatedRollouts = []; return [:]
         }
-        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        activityState.delegatedRollouts = codexDelegationLedger.remoteActivities
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: ProcessOwnership.hasExited)
         noteCodexDelegationSighting(.init(runs: codexDelegationRuns))
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
