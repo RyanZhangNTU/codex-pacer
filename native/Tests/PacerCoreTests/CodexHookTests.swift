@@ -430,7 +430,8 @@ final class CodexHookReaderTests: XCTestCase {
         try FileManager.default.createDirectory(at: day, withIntermediateDirectories: true)
         let file = day.appendingPathComponent("rollout-2026-11-21T10-00-00-\(thread).jsonl")
         try (record("session_meta", ["id": thread, "originator": "Codex Desktop", "cwd": "/fixture"], at: start)
-            + record("event_msg", ["type": "task_started", "turn_id": "t1"], at: start.addingTimeInterval(1))).write(to: file)
+            + record("event_msg", ["type": "task_started", "turn_id": "t1"], at: start.addingTimeInterval(1))
+            + record("turn_context", ["turn_id": "t1"], at: start.addingTimeInterval(2))).write(to: file)
         let reader = LocalActivityReader()
         try CodexHookFixture.announce([file], home: home, turn: "t1", at: start.addingTimeInterval(1))
         try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(5))
@@ -482,7 +483,7 @@ final class CodexHookReaderTests: XCTestCase {
         }
     }
 
-    func testNewTurnShowsItsPermissionRequestBeforeItsContextArrives() async throws {
+    func testNewTurnWaitsForItsContextBeforeShowingAPermissionRequest() async throws {
         let home = temporaryHome("pacer-reviewer-change-"), start = Date().addingTimeInterval(-60)
         let file = try rollout(home, thread, start: start)
         try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": "auto_review"], at: start.addingTimeInterval(1)))
@@ -497,7 +498,11 @@ final class CodexHookReaderTests: XCTestCase {
         try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t2", approval: "exec", at: start.addingTimeInterval(5))
         let next = await reader.read(home: home, now: start.addingTimeInterval(6))
         XCTAssertEqual(next.activities.first?.turnID, "t2")
-        XCTAssertEqual(next.requests.map(\.kind), [.approval])
+        XCTAssertTrue(next.requests.isEmpty)
+
+        try append(file, record("turn_context", ["turn_id": "t2", "approvals_reviewer": "user"], at: start.addingTimeInterval(4)))
+        let confirmed = await reader.read(home: home, now: start.addingTimeInterval(7))
+        XCTAssertEqual(confirmed.requests.map(\.kind), [.approval])
     }
 
     func testAttachingToALongTurnRecoversItsApprovalReviewer() async throws {
@@ -514,6 +519,175 @@ final class CodexHookReaderTests: XCTestCase {
         XCTAssertEqual(activity.phase, .running)
         XCTAssertTrue(activity.codexReviewsApprovals)
         XCTAssertTrue(read.requests.isEmpty)
+    }
+
+    /// A nil reader leaves the first read until after the large append.
+    private func largeApprovalRollout(_ home: URL, start: Date, reviewer: String, reader: LocalActivityReader?,
+                                      bytes: Int = 8 * 1024 * 1024 + 1) async throws -> URL {
+        let file = try rollout(home, thread, start: start)
+        try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": reviewer], at: start.addingTimeInterval(1)))
+        try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
+        if let reader {
+            let before = await reader.read(home: home, now: start.addingTimeInterval(2))
+            XCTAssertEqual(before.activities.first?.turnID, "t1")
+            XCTAssertEqual(before.activities.first?.codexReviewsApprovals, reviewer != "user")
+        }
+
+        // Count both records and their newlines in the append size.
+        func output(_ count: Int) throws -> Data {
+            try record("response_item", ["type": "function_call_output", "call_id": "c1", "output": String(repeating: "x", count: count)],
+                       at: start.addingTimeInterval(3))
+        }
+        let work = try record("response_item", ["type": "reasoning"], at: start.addingTimeInterval(4))
+        let padding = try bytes - output(0).count - work.count
+        var data = try output(padding)
+        data.append(work)
+        XCTAssertEqual(data.count, bytes)
+        try append(file, data)
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(5))
+        return file
+    }
+
+    func testAutoReviewKeepsItsTurnAtExactlyEightMiB() async throws {
+        let home = temporaryHome("pacer-review-limit-"), start = Date().addingTimeInterval(-60)
+        let reader = LocalActivityReader()
+        _ = try await largeApprovalRollout(home, start: start, reviewer: "auto_review", reader: reader, bytes: 8 * 1024 * 1024)
+        let read = await reader.read(home: home, now: start.addingTimeInterval(6))
+        let activity = try XCTUnwrap(read.activities.first)
+        XCTAssertEqual(activity.phase, .running)
+        XCTAssertEqual(activity.turnID, "t1")
+        XCTAssertTrue(activity.codexReviewsApprovals)
+        XCTAssertTrue(read.requests.isEmpty)
+    }
+
+    private func requestOnNextTurn(_ file: URL, home: URL, start: Date, reviewer: String) throws {
+        try append(file, record("event_msg", ["type": "task_started", "turn_id": "t2"], at: start.addingTimeInterval(7))
+            + record("turn_context", ["turn_id": "t2", "approvals_reviewer": reviewer], at: start.addingTimeInterval(8)))
+        try CodexHookFixture.announce([file], home: home, turn: "t2", at: start.addingTimeInterval(7))
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t2", approval: "exec", at: start.addingTimeInterval(9))
+    }
+
+    func testAutoReviewStaysSilentOneByteOverEightMiBAndTheNextUserTurnAlerts() async throws {
+        let home = temporaryHome("pacer-review-auto-"), start = Date().addingTimeInterval(-60)
+        let reader = LocalActivityReader()
+        let file = try await largeApprovalRollout(home, start: start, reviewer: "auto_review", reader: reader)
+        let read = await reader.read(home: home, now: start.addingTimeInterval(6))
+        let activity = try XCTUnwrap(read.activities.first)
+        XCTAssertEqual(activity.phase, .running)
+        XCTAssertNil(activity.turnID)
+        XCTAssertEqual(activity.codexApprovalReviewer?.kind, .auto)
+        XCTAssertTrue(read.requests.isEmpty)
+
+        try requestOnNextTurn(file, home: home, start: start, reviewer: "user")
+        let next = await reader.read(home: home, now: start.addingTimeInterval(10))
+        XCTAssertEqual(next.activities.first?.turnID, "t2")
+        XCTAssertEqual(next.requests.map(\.kind), [.approval])
+        XCTAssertEqual(next.requests.first?.id, LocalActivityReader.approvalPrefix + thread + ":t2")
+    }
+
+    func testUserApprovalSurvivesALargeAppendAndTheNextAutoTurnStaysSilent() async throws {
+        let home = temporaryHome("pacer-review-user-"), start = Date().addingTimeInterval(-60)
+        let reader = LocalActivityReader()
+        let file = try await largeApprovalRollout(home, start: start, reviewer: "user", reader: reader)
+        let read = await reader.read(home: home, now: start.addingTimeInterval(6))
+        let activity = try XCTUnwrap(read.activities.first)
+        XCTAssertEqual(activity.phase, .running)
+        XCTAssertNil(activity.turnID)
+        XCTAssertEqual(read.requests.map(\.kind), [.approval])
+        XCTAssertEqual(read.requests.first?.id, LocalActivityReader.approvalPrefix + thread + ":t1")
+        XCTAssertEqual(read.requests.first?.isBackfill, false)
+
+        try requestOnNextTurn(file, home: home, start: start, reviewer: "auto_review")
+        let next = await reader.read(home: home, now: start.addingTimeInterval(10))
+        XCTAssertEqual(next.activities.first?.turnID, "t2")
+        XCTAssertEqual(next.activities.first?.codexReviewsApprovals, true)
+        XCTAssertTrue(next.requests.isEmpty)
+    }
+
+    private func checkColdAttach(reviewer: String) async throws {
+        let home = temporaryHome("pacer-review-cold-"), start = Date().addingTimeInterval(-60)
+        _ = try await largeApprovalRollout(home, start: start, reviewer: reviewer, reader: nil)
+        let read = await LocalActivityReader().read(home: home, now: start.addingTimeInterval(6))
+        let activity = try XCTUnwrap(read.activities.first)
+        XCTAssertEqual(activity.phase, .running)
+        XCTAssertNil(activity.turnID)
+        XCTAssertNil(activity.codexApprovalReviewer)
+        XCTAssertTrue(read.requests.isEmpty)
+    }
+
+    func testColdAttachBeyondEightMiBSkipsAutoReview() async throws {
+        try await checkColdAttach(reviewer: "auto_review")
+    }
+
+    func testColdAttachBeyondEightMiBAlsoSkipsUserApprovals() async throws {
+        try await checkColdAttach(reviewer: "user")
+    }
+
+    func testReattachmentKeepsTheReviewerButStopClosesTheHookTurn() async throws {
+        let home = temporaryHome("pacer-review-reattach-"), start = Date().addingTimeInterval(-60)
+        let file = try rollout(home, thread, start: start)
+        try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": "user"], at: start.addingTimeInterval(1)))
+        try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
+        let reader = LocalActivityReader()
+        _ = await reader.read(home: home, now: start.addingTimeInterval(2))
+
+        // A shorter rollout forces a new cursor with no turn anchor.
+        try (record("session_meta", ["id": thread, "originator": "Codex Desktop"], at: start)
+            + record("response_item", ["type": "reasoning"], at: start.addingTimeInterval(3))).write(to: file)
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(4))
+        let resumed = await reader.read(home: home, now: start.addingTimeInterval(5))
+        let activity = try XCTUnwrap(resumed.activities.first)
+        XCTAssertEqual(activity.phase, .running)
+        XCTAssertNil(activity.turnID)
+        XCTAssertNil(activity.codexApprovalReviewer)
+        XCTAssertEqual(resumed.requests.map(\.kind), [.approval])
+
+        try CodexHookFixture.announce([file], home: home, event: "Stop", turn: "t1", at: start.addingTimeInterval(6))
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(7))
+        let stopped = await reader.read(home: home, now: start.addingTimeInterval(8))
+        XCTAssertEqual(stopped.activities.first?.phase, .running)
+        XCTAssertTrue(stopped.requests.isEmpty)
+    }
+
+    func testStaleAndTurnlessPermissionRequestsStayHidden() async throws {
+        let home = temporaryHome("pacer-review-stale-"), start = Date().addingTimeInterval(-60)
+        let file = try rollout(home, thread, start: start)
+        try append(file, record("turn_context", ["turn_id": "t1", "approvals_reviewer": "user"], at: start.addingTimeInterval(1)))
+        try CodexHookFixture.announce([file], home: home, turn: "t1", at: start)
+        let reader = LocalActivityReader()
+        _ = await reader.read(home: home, now: start.addingTimeInterval(2))
+
+        try append(file, record("event_msg", ["type": "task_started", "turn_id": "t2"], at: start.addingTimeInterval(3)))
+        try CodexHookFixture.announce([file], home: home, turn: "t2", at: start.addingTimeInterval(3))
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(4))
+        let stale = await reader.read(home: home, now: start.addingTimeInterval(5))
+        XCTAssertEqual(stale.activities.first?.turnID, "t2")
+        XCTAssertTrue(stale.requests.isEmpty)
+
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "t2", approval: "exec", at: start.addingTimeInterval(6))
+        let unknown = await reader.read(home: home, now: start.addingTimeInterval(7))
+        XCTAssertTrue(unknown.requests.isEmpty, "Knowing who reviews t1 tells us nothing about t2")
+
+        try append(file, record("turn_context", ["turn_id": "t2", "approvals_reviewer": "user"], at: start.addingTimeInterval(8)))
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", approval: "exec", at: start.addingTimeInterval(9))
+        let missing = await reader.read(home: home, now: start.addingTimeInterval(10))
+        XCTAssertEqual(missing.activities.first?.phase, .running)
+        XCTAssertTrue(missing.requests.isEmpty)
+    }
+
+    func testThreadsWithTheSameTurnIDDoNotShareAReviewer() async throws {
+        let home = temporaryHome("pacer-review-threads-"), start = Date().addingTimeInterval(-60)
+        let other = "019a0000-0000-7000-8000-000000000022"
+        let first = try rollout(home, thread, start: start), second = try rollout(home, other, start: start)
+        try append(first, record("turn_context", ["turn_id": "t1", "approvals_reviewer": "user"], at: start.addingTimeInterval(1)))
+        // Neither a context naming the other thread nor one without a turn identifies this reviewer.
+        try append(second, record("turn_context", ["thread_id": thread, "turn_id": "t1", "approvals_reviewer": "user"], at: start.addingTimeInterval(1))
+            + record("turn_context", ["approvals_reviewer": "user"], at: start.addingTimeInterval(2)))
+        try CodexHookFixture.announce([first, second], home: home, turn: "t1", at: start)
+        try CodexHookFixture.announce([first, second], home: home, event: "PermissionRequest", turn: "t1", approval: "exec", at: start.addingTimeInterval(3))
+        let read = await LocalActivityReader().read(home: home, now: start.addingTimeInterval(4))
+        XCTAssertEqual(phase(read.activities, other), .running)
+        XCTAssertEqual(read.requests.map(\.threadID), [thread])
     }
 
     func testASpoolAppendNamingANewRolloutIsFollowedByAMetricsOnlyRead() async throws {

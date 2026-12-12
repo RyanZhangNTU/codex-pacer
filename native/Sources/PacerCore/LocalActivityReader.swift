@@ -246,7 +246,15 @@ public actor LocalActivityReader {
                     if current.activity.isIgnoredCodexSession { ignoredIDs.insert(current.activity.canonicalized().id) }
                     metadata[file] = (identity, current.activity)
                     cursors.removeValue(forKey: file)
-                } else { cursors[file] = retainingCompletion(current) }
+                } else {
+                    // Compare with the hook state, not the old cursor: a thread the spool names only
+                    // after its context was read still receives the reviewer on a later read.
+                    if let thread = current.activity.threadID, let reviewer = current.activity.codexApprovalReviewer,
+                       reviewer != hooks.threads[thread]?.approvalReviewer {
+                        hooks.recordReviewer(reviewer, for: thread)
+                    }
+                    cursors[file] = retainingCompletion(current)
+                }
             } catch {
                 var activity = projected(retainingCompletion(current))
                 if ![.completed, .interrupted].contains(activity.phase) { activity.markUnconfirmed() }
@@ -342,12 +350,13 @@ public actor LocalActivityReader {
 
     /// The hook fires before Codex chooses who reviews the request.
     private func approval(for activity: SessionActivity) -> PendingAttentionRequest? {
-        guard let thread = activity.threadID, activity.parentThreadID == nil, !activity.codexReviewsApprovals,
-              let request = hooks.threads[thread]?.approval,
+        guard let thread = activity.threadID, activity.parentThreadID == nil,
+              let state = hooks.threads[thread], let request = state.approval, let turn = request.turn,
+              (activity.turnID ?? state.openTurn) == turn,
+              let reviewer = state.approvalReviewer, reviewer.turn == turn, reviewer.kind == .user,
               [.running, .waitingForInput].contains(activity.phase),
-              request.turn == nil || activity.turnID == nil || request.turn == activity.turnID,
               (activity.lastObserved ?? .distantPast) <= request.at else { return nil }
-        return PendingAttentionRequest(id: Self.approvalPrefix + thread + ":" + (request.turn ?? ""), threadID: thread, sourceHostID: nil,
+        return PendingAttentionRequest(id: Self.approvalPrefix + thread + ":" + turn, threadID: thread, sourceHostID: nil,
                                        sourceName: nil, kind: .approval, detectedAt: request.at)
     }
     /// The most unread log a skip still checks for turn boundaries; more falls back to an anchor.
