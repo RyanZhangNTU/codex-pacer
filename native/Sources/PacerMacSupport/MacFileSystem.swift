@@ -42,7 +42,9 @@ public struct MacFileSystem: CodexHookInspectionFiles {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         try handle.seek(toOffset: offset)
-        return try handle.read(upToCount: maximumBytes) ?? Data()
+        let data = try handle.read(upToCount: maximumBytes) ?? Data()
+        Energy.live?.hit(.fileRead, nil, .init(bytes: data.count))
+        return data
     }
     public func readRegularFile(_ url: URL, maximumBytes: Int) throws -> Data {
         let descriptor = try Self.openForInspection(url)
@@ -54,6 +56,7 @@ public struct MacFileSystem: CodexHookInspectionFiles {
         }
         guard before.st_size <= maximumBytes, before.st_size < Int.max else { throw CocoaError(.fileReadTooLarge) }
         let data = try handle.read(upToCount: Int(before.st_size) + 1) ?? Data()
+        Energy.live?.hit(.fileRead, nil, .init(bytes: data.count))
         var after = stat()
         guard fstat(descriptor, &after) == 0, data.count == before.st_size, before.st_size == after.st_size,
               before.st_ctimespec.tv_sec == after.st_ctimespec.tv_sec, before.st_ctimespec.tv_nsec == after.st_ctimespec.tv_nsec,

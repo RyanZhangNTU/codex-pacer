@@ -60,6 +60,7 @@ struct CodexHookState: Sendable {
                 defer { try? handle.close() }
                 if (try? handle.seek(toOffset: current.offset)) != nil,
                    let data = try? handle.read(upToCount: Int(facts.size - current.offset)) {
+                    Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: data.count))
                     current.offset += UInt64(data.count)
                     current.fragment.append(data)
                     while let end = current.fragment.firstIndex(of: 10) {

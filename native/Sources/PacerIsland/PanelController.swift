@@ -55,7 +55,13 @@ final class PanelController: NSObject {
         self.makeDisplayLink = makeDisplayLink
         let presentation = IslandPresentation()
         self.presentation = presentation
-        hosting = NSHostingView(rootView: IslandView(model: model, presentation: presentation))
+        if let meter = Energy.live {
+            let view = EnergyHostingView(rootView: IslandView(model: model, presentation: presentation))
+            view.observation = presentation.objectWillChange.sink { meter.hit(.shellInvalidation) }
+            hosting = view
+        } else {
+            hosting = NSHostingView(rootView: IslandView(model: model, presentation: presentation))
+        }
         panel = IslandPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         panel.title = "Codex Pacer"
@@ -185,6 +191,8 @@ final class PanelController: NSObject {
     }
 
     private func layout(animated: Bool = true) {
+        let energy = Energy.live?.span(.layout)
+        defer { energy?() }
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
         if !model.expanded { panel.resignKey() }
@@ -342,6 +350,8 @@ final class PanelController: NSObject {
     @objc private func step(_ link: CADisplayLink) { advanceMotion(to: link.targetTimestamp) }
 
     func advanceMotion(to time: TimeInterval) {
+        let energy = Energy.live?.span(.callback, .motion)
+        defer { energy?() }
         guard var motion else { stopMotion(); return }
         let revision = motionRevision
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion != motion.reduceMotion {
@@ -355,6 +365,8 @@ final class PanelController: NSObject {
     }
 
     private func apply(_ sample: IslandTransition.Sample) {
+        let energy = Energy.live?.span(.frame)
+        defer { energy?() }
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
         CATransaction.begin()
@@ -367,7 +379,9 @@ final class PanelController: NSObject {
             if panel.frame != frame { panel.setFrame(frame, display: false) }
             // Resolve SwiftUI geometry in the same frame without forcing a
             // second synchronous window redraw or implicit glass animation.
+            let layoutEnergy = Energy.live?.span(.nestedLayout)
             hosting.layoutSubtreeIfNeeded()
+            layoutEnergy?()
             // A transparent window caches its silhouette. Update it with the
             // shell, not just at rest, which makes the floating shadow pop.
             if panel.hasShadow { panel.invalidateShadow() }

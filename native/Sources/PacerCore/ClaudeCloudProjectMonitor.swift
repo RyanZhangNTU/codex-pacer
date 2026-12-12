@@ -130,6 +130,7 @@ public actor ClaudeCloudProjectMonitor {
 
     /// Returns the delay before the next look.
     @discardableResult func pollOnce() async -> TimeInterval {
+        Energy.live?.hit(.read, .cloud)
         let date = now(); lastPoll = date
         pollRequest = .none
         let startedRevision = revision
@@ -408,6 +409,7 @@ public actor ClaudeCloudProjectMonitor {
             throw ClaudeCloudFailure.connection
         }
         try await checkBinding(binding)
+        Energy.live?.hit(.frameInput, .cloud, .init(bytes: data.count))
         guard response.url?.scheme == "https", response.url?.host == "claude.ai", data.count <= 4 * 1024 * 1024 else { throw ClaudeCloudFailure.invalidReply }
         if ClaudeWebQuotaDecoder.isChallenge(data, response: response) { throw ClaudeCloudFailure.challenge }
         if let failure = ClaudeCloudFailure(response: response, at: now()) { throw failure }

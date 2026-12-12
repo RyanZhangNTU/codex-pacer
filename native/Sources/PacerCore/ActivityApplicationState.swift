@@ -135,9 +135,12 @@ public struct ActivityApplicationState: Sendable {
     }
 
     public func knownActivities(for provider: AgentProvider) -> [SessionActivity] {
+        let energy = Energy.live?.span(.known, nil, .init(retained: inbox.energyRetainedCount))
+        defer { energy?() }
         let incoming: [SessionActivity]
         if provider == .codex { incoming = codex.knownActivities }
         else { incoming = harnesses[provider]?.activities ?? [] }
+        Energy.live?.hit(.knownInput, nil, .init(rows: incoming.count))
         var values: [String: SessionActivity] = [:]
         for item in inbox.activities where item.provider == provider {
             let value = item.canonicalized()
@@ -169,6 +172,8 @@ public struct ActivityApplicationState: Sendable {
     }
     private func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
                                    ignoring ignored: Set<String>) -> Set<String> {
+        let energy = Energy.live?.span(.visibility, nil, .init(rows: knownCodex.count))
+        defer { energy?() }
         var knownClaude: [SessionActivity]?
         func known(_ provider: AgentProvider) -> [SessionActivity] {
             guard provider == .claude else { return knownActivities(for: provider) }
@@ -216,11 +221,18 @@ public struct ActivityApplicationState: Sendable {
     }
     public mutating func overview(at now: Date) -> ActivityOverview {
         if let cachedOverview, cachedOverview.at == now { return cachedOverview.value }
+        let energy = Energy.live?.span(.overview, nil, .init(rows: activities.count))
+        defer { energy?() }
         let value = ActivityOverview(groups: taskGroups(), at: now)
         cachedOverview = (now, value); return value
     }
     public mutating func presentation(at now: Date, options: TaskPresentationOptions = .init()) -> ActivityTaskPresentation {
-        if let cachedPresentation, cachedPresentation.at == now, cachedPresentation.options == options { return cachedPresentation.value }
+        if let cachedPresentation, cachedPresentation.at == now, cachedPresentation.options == options {
+            Energy.live?.hit(.taskCacheHit)
+            return cachedPresentation.value
+        }
+        let energy = Energy.live?.span(.taskPresentation, nil, .init(rows: activities.count, requests: requests.count, retained: inbox.energyRetainedCount))
+        defer { energy?() }
         let groups = taskGroups(), overview = overview(at: now)
         let value = ActivityTaskPresentation(activities: activities, requests: requests, inbox: inbox,
             groups: groups, overview: overview, options: options, at: now)
@@ -285,17 +297,24 @@ public struct ActivityApplicationState: Sendable {
         }
     }
     @discardableResult public mutating func reconcile(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate {
+        let energy = Energy.live?.span(.reconcile, nil, .init(retained: inbox.energyRetainedCount))
+        defer { energy?() }
         let knownCodex = knownActivities(for: .codex), ignored = ignoredCodexActivityIDs(in: knownCodex)
         // Removing a retained Codex row can also change its descendants' inherited origin.
         let removesKnownCodex = !ignored.isEmpty && inbox.activities.contains { $0.provider == .codex && ignored.contains($0.id) }
         if !ignored.isEmpty { inbox.remove(activityIDs: ignored) }
+        let snapshotEnergy = Energy.live?.span(.codexSnapshot, nil, .init(
+            rows: codex.logged.count + codex.streamed.count + codex.delegatedRollouts.count,
+            requests: codex.loggedRequests.count + codex.streamedRequests.count, retained: codex.endings.count))
         let codexSnapshot = codex.snapshot(inbox: inbox)
+        snapshotEnergy?()
         var sourceRows = codexSnapshot.activities, sourceRequests = codexSnapshot.requests
         for provider in harnesses.keys.sorted(by: HarnessRegistry.orderedBefore) {
             guard let source = harnesses[provider] else { continue }
             sourceRows.append(contentsOf: source.activities)
             sourceRequests.append(contentsOf: source.requests)
         }
+        Energy.live?.hit(.sourceInput, nil, .init(rows: sourceRows.count, requests: sourceRequests.count))
         let previous = Dictionary(activities.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let merged = sourceRows.compactMap { row -> SessionActivity? in
             guard !ignored.contains(row.id), !row.codexGoalExpired(at: now) else { return nil }

@@ -56,7 +56,10 @@ public final class ActivityLogWatcher: @unchecked Sendable {
         self.fileExtensions = fileExtensions.map { Set($0.map { $0.lowercased() }) }
     }
     public func update(_ urls: [URL], interval: TimeInterval, flushPending: Bool = false) {
+        let energyCause = Energy.live?.currentCause
         queue.async { [self] in
+            let energy = Energy.live?.span(.watches, energyCause, .init(rows: urls.count))
+            defer { energy?() }
             let previous = self.interval
             self.interval = min(5, max(0.1, interval))
             var directoryURLs: [URL] = [], regularFiles: [URL] = []

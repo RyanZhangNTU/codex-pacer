@@ -191,6 +191,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             } else { await quotaObserver?(nil) }
             guard current == generation else { return nil }
         }
+        let energy = Energy.live?.span(.read, .antigravity)
         let summaryFiles = [store.summariesURL, sidecar(store.summariesURL),
                             URL(fileURLWithPath: store.summariesURL.path + "-shm", isDirectory: false),
                             URL(fileURLWithPath: store.summariesURL.path + "-journal", isDirectory: false)]
@@ -212,6 +213,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 return row
             } ?? []
             urls = baseURLs(store); watcher?.update(urls, interval: policy.interval)
+            energy?()
             return value
         }
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -279,6 +281,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             let a = next[lhs.id]?.lastInspection ?? 0, b = next[rhs.id]?.lastInspection ?? 0
             return a == b ? lhs.updated > rhs.updated : a < b
         }
+        Energy.live?.hit(.input, nil, .init(rows: rows.count))
+        energy?()
         let selected = Set(hot.prefix(16).map(\.id))
         let prior = Dictionary(uniqueKeysWithValues: (previous?.activities ?? []).map { ($0.threadID ?? $0.id, $0) })
         var childEnd: [String: Date] = [:], unconfirmedParents = Set<String>()
@@ -329,6 +333,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             guard await client.isCurrent(session, checkDirectory: true) else { if current == generation { dirty = true }; return nil }
             guard current == generation else { return nil }
         }
+        let verifyEnergy = Energy.live?.span(.verify, .antigravity, .init(rows: value.activities.count))
+        defer { verifyEnergy?() }
         // SQL and Connect are independent snapshots. Reconcile a changed request
         // before publishing, including when no server was available for the pass.
         if summaryFiles.map({ io.files.metadata($0) }) != summaryStamps, (try? store.summaries(includeDatabaseDates: false)) != rows {

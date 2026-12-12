@@ -107,6 +107,7 @@ public struct CodexRolloutMetadata: Sendable {
             try? handle.seek(toOffset: 0)
             while head.count < 1024 * 1024, !head.contains(10) {
                 guard let chunk = try? handle.read(upToCount: 32768), !chunk.isEmpty else { break }
+                Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: chunk.count))
                 head.append(chunk)
             }
         }
@@ -115,6 +116,7 @@ public struct CodexRolloutMetadata: Sendable {
         if size > UInt64(head.count) {
             try? handle.seek(toOffset: size - min(size, 128 * 1024))
             let tail = (try? handle.read(upToCount: 128 * 1024)) ?? Data()
+            Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: tail.count))
             rows += tail.split(separator: UInt8(10)).dropFirst().map { Data($0) }
         }
         var found: Self?
