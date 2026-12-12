@@ -4,9 +4,9 @@ import XCTest
 final class IncrementalActivityTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
     private func row(_ n: Int, _ provider: AgentProvider = .codex, _ phase: SessionActivity.ObservedTurnState = .working(.thinking),
-                     at seconds: Double = 0, parent: SessionActivity? = nil, host: String? = nil, live: Bool = true) -> SessionActivity {
+                     at seconds: Double = 0, parent: SessionActivity? = nil, host: String? = nil, live: Bool = true, rawID: String? = nil) -> SessionActivity {
         let thread = String(format: "019a0000-0000-7000-8000-%012d", n)
-        var value = SessionActivity(id: provider.activityID(sessionID: thread, sourceHostID: host), sourceHostID: host,
+        var value = SessionActivity(id: rawID ?? provider.activityID(sessionID: thread, sourceHostID: host), sourceHostID: host,
                                     provider: provider, sessionID: thread)
         value.applyObservedTurn(phase, id: "turn", started: start.addingTimeInterval(-5),
                                 at: start.addingTimeInterval(seconds), live: live)
@@ -20,7 +20,7 @@ final class IncrementalActivityTests: XCTestCase {
     }
 
     private typealias Tracking = HostApplicationTrackingState<String>
-    private enum Decision: Equatable {
+    private enum Decision {
         case idle, cancel, retry(UInt64, Date, Double), scan(UInt64, Set<String>, Bool, Bool, Bool)
     }
 
@@ -28,6 +28,8 @@ final class IncrementalActivityTests: XCTestCase {
         var state = ActivityApplicationState()
         var lifecycle = ApplicationLifecycleCoordinator()
         var tracking = Tracking()
+        var ledger = ClaudeCodexDelegation.Ledger()
+        var runs: [ClaudeCodexDelegation.Run] = []
         var writer: Date?
         var ticket: ApplicationWorkRegistry.Ticket?
         var actions: [ApplicationLifecycleCoordinator.Action] = []
@@ -49,9 +51,9 @@ final class IncrementalActivityTests: XCTestCase {
             }
         }
 
-        mutating func track(_ provider: AgentProvider, at now: Date, reference: Bool) -> Decision {
+        mutating func track(_ provider: AgentProvider, at now: Date) -> Decision {
             let version = lifecycle.version(provider), active = lifecycle.acceptsObservedWork
-            let references = reference ? state.knownActivities(for: provider) : state.hostReferences(for: provider)
+            let references = state.hostReferences(for: provider)
             switch tracking.prepare(provider: provider, references: references, activities: state.activities, inbox: state.inbox,
                                     version: version, now: now, active: active, demo: false) {
             case .idle: return .idle
@@ -65,85 +67,69 @@ final class IncrementalActivityTests: XCTestCase {
     }
 
     private struct Replay {
-        var actual = Host(), reference = Host()
+        var actual = Host()
         let start: Date
+        var trace: ActivityReplayTrace
         var visibility = ActivityVisibilityOptions()
-        var retention = 30.0
+        let ordered: Bool
+        let retention = 30.0
+
+        init(_ name: String, start: Date, ordered: Bool = false) {
+            self.start = start
+            self.ordered = ordered
+            trace = ActivityReplayTrace(name)
+        }
 
         mutating func step(_ seconds: Double, repeated: Bool = false, line: UInt = #line,
                            _ event: (inout Host, Date) -> Void = { _, _ in }) {
             let now = start.addingTimeInterval(seconds)
             event(&actual, now)
-            event(&reference, now)
-            let full = reference.state.reconcileFull(at: now, retention: retention, visibility: visibility)
-            let fast = repeated ? actual.state.reconcileRepeatedRemote(at: now, retention: retention, visibility: visibility) : nil
-            let result = fast ?? actual.state.reconcile(at: now, retention: retention, visibility: visibility)
-            XCTAssertEqual(result.activities, full.activities, line: line)
-            XCTAssertEqual(result.requests, full.requests, line: line)
-            XCTAssertEqual(result.notices, full.notices, line: line)
-            XCTAssertEqual(result.latestFirstOutputLatency?.bitPattern, full.latestFirstOutputLatency?.bitPattern, line: line)
-            XCTAssertEqual(actual.state.latestFirstOutput?.at, reference.state.latestFirstOutput?.at, line: line)
-            XCTAssertEqual(actual.state.firstOutputHistory, reference.state.firstOutputHistory, line: line)
-            XCTAssertEqual(actual.state.pendingCodexEndings, reference.state.pendingCodexEndings, line: line)
-            XCTAssertEqual(actual.state.inbox.activities, reference.state.inbox.activities, line: line)
-            XCTAssertEqual(actual.state.inbox.endings, reference.state.inbox.endings, line: line)
-            XCTAssertEqual(actual.state.inbox.unreadActivities, reference.state.inbox.unreadActivities, line: line)
-            XCTAssertEqual(actual.state.ignoredCodexActivityIDs, reference.state.ignoredCodexActivityIDs, line: line)
-            XCTAssertEqual(actual.state.preparedHiddenActivityIDs(visibility), reference.state.hiddenActivityIDs(visibility), line: line)
-            XCTAssertEqual(actual.state.visibleNotices(result.notices, visibility: visibility),
-                           reference.state.visibleNotices(full.notices, visibility: visibility), line: line)
+            let result = actual.state.replayPublication(at: now, retention: retention, visibility: visibility, repeated: repeated).update
+            let hidden = actual.state.preparedHiddenActivityIDs(visibility)
             let options = TaskPresentationOptions(hideProjects: Int(seconds).isMultiple(of: 2))
-            let a = actual.state.presentation(at: now, options: options), b = reference.state.presentation(at: now, options: options)
-            XCTAssertEqual(a.groups.map(\.primary), b.groups.map(\.primary), line: line)
-            XCTAssertEqual(a.groups.map(\.members), b.groups.map(\.members), line: line)
-            XCTAssertEqual(a.groups.map(\.delegations), b.groups.map(\.delegations), line: line)
-            XCTAssertEqual(a.rows.map(\.activity), b.rows.map(\.activity), line: line)
-            XCTAssertEqual(a.visibleActivities, b.visibleActivities, line: line)
-            XCTAssertEqual(a.rows.map(\.rate), b.rows.map(\.rate), line: line)
-            XCTAssertEqual(a.rows.map(\.title), b.rows.map(\.title), line: line)
-            XCTAssertEqual(a.rows.map(\.status), b.rows.map(\.status), line: line)
-            XCTAssertEqual(a.rows.map(\.turnTime), b.rows.map(\.turnTime), line: line)
-            XCTAssertEqual(a.rows.map(\.unread), b.rows.map(\.unread), line: line)
-            XCTAssertEqual(a.rows.map(\.attention), b.rows.map(\.attention), line: line)
-            XCTAssertEqual(a.overview.displayedRate?.bitPattern, b.overview.displayedRate?.bitPattern, line: line)
-            XCTAssertEqual(a.readableCompletions, b.readableCompletions, line: line)
-            XCTAssertEqual(a.pendingCompletions, b.pendingCompletions, line: line)
-            XCTAssertEqual(a.requests, b.requests, line: line)
-            XCTAssertEqual(actual.actions, reference.actions, line: line)
-            XCTAssertEqual(actual.changed, reference.changed, line: line)
-            XCTAssertEqual(actual.lifecycle.phase, reference.lifecycle.phase, line: line)
-            XCTAssertEqual(actual.lifecycle.revision, reference.lifecycle.revision, line: line)
-            XCTAssertEqual(actual.lifecycle.work.count, reference.lifecycle.work.count, line: line)
-            XCTAssertEqual(actual.ticket.map(actual.lifecycle.owns), reference.ticket.map(reference.lifecycle.owns), line: line)
-            let providers = Set(AgentProvider.allCases)
-            for provider in AgentProvider.allCases {
-                XCTAssertEqual(actual.lifecycle.version(provider), reference.lifecycle.version(provider), line: line)
-                XCTAssertEqual(actual.track(provider, at: now, reference: false), reference.track(provider, at: now, reference: true), line: line)
+            let presentation = actual.state.presentation(at: now, options: options)
+            let tracking = AgentProvider.allCases.map { provider in
+                (provider, actual.lifecycle.version(provider), actual.track(provider, at: now))
             }
-            for (left, right) in zip(result.activities + a.visibleActivities, full.activities + b.visibleActivities) {
-                XCTAssertEqual(left.settledResponses, right.settledResponses, line: line)
-                XCTAssertEqual(left.firstTokenLatency?.bitPattern, right.firstTokenLatency?.bitPattern, line: line)
-                XCTAssertEqual(left.threadURL, right.threadURL, line: line)
-                XCTAssertEqual(actual.state.inbox.sourceToken(for: left), reference.state.inbox.sourceToken(for: right), line: line)
-                XCTAssertEqual(actual.state.inbox.acknowledgment(for: left), reference.state.inbox.acknowledgment(for: right), line: line)
-                XCTAssertEqual(ActivityNavigationTarget.resolve(left, activities: result.activities, inbox: actual.state.inbox),
-                               ActivityNavigationTarget.resolve(right, activities: full.activities, inbox: reference.state.inbox), line: line)
+            let state = actual.state, inbox = state.inbox
+            // Known rows are lookups with arbitrary dictionary order. In the
+            // ordered stream, also freeze the unsorted array traversal.
+            let known = AgentProvider.allCases.map { state.knownActivities(for: $0) }
+            let labels = actual.tracking.labels(for: state.claudeActivities + state.localActivities,
+                activities: result.activities, inbox: inbox) { TaskHostLabel(name: $0) }
+            let routes = (result.activities + presentation.visibleActivities).map { row in
+                (row.settledResponses, row.firstTokenLatency, row.threadURL, inbox.sourceToken(for: row),
+                 inbox.acknowledgment(for: row), ActivityNavigationTarget.resolve(row, activities: result.activities, inbox: inbox),
+                 state.codexDelegation(forActivityID: row.id))
             }
-            XCTAssertEqual(actual.writer, reference.writer, line: line)
-            for rings: Set<AgentProvider> in [[], providers] {
-                let lhs = actual.state.nextDisplayDeadline(at: now, retention: retention, progressRingProviders: rings)
-                let rhs = reference.state.nextDisplayDeadline(at: now, retention: retention, progressRingProviders: rings)
-                XCTAssertEqual(lhs, rhs, line: line)
-                XCTAssertEqual([lhs, actual.writer].compactMap { $0 }.min(), [rhs, reference.writer].compactMap { $0 }.min(), line: line)
+            let deadlines = [Set<AgentProvider>(), Set(AgentProvider.allCases)].map { rings in
+                let display = state.nextDisplayDeadline(at: now, retention: retention, progressRingProviders: rings)
+                return (display, [display, actual.writer].compactMap { $0 }.min())
             }
+            let rows = presentation.rows.map { ($0.activity, $0.rate, $0.title, $0.status, $0.turnTime, $0.unread, $0.attention) }
+            let lifecycle = actual.lifecycle
+            trace.check(seconds, result, [
+                ("inbox", (inbox.activities, inbox.endings, inbox.unreadActivities, state.pendingCodexEndings)),
+                ("visibility", (state.ignoredCodexActivityIDs, hidden, state.visibleNotices(result.notices, visibility: visibility))),
+                ("known", (known.map { Dictionary(grouping: $0, by: \.id) }, ordered ? known : [])),
+                ("groups", (presentation.groups, presentation.groups.map(\.delegations))),
+                ("rows", (rows, presentation.visibleActivities, presentation.overview.displayedRate,
+                          presentation.readableCompletions, presentation.pendingCompletions, presentation.requests)),
+                ("routes", routes),
+                ("hosts", (tracking, labels, actual.actions, actual.changed, lifecycle.phase, lifecycle.revision,
+                           lifecycle.work.count, actual.ticket.map(lifecycle.owns))),
+                ("timing", (actual.writer, deadlines, state.latestFirstOutput, state.firstOutputHistory)),
+                ("ledger", (actual.runs, state.delegatedRollouts, state.codexDelegations))
+            ], file: #filePath, line: line)
         }
     }
 
     func testReleaseCorrectionRetryAndSourceBoundaries() throws {
-        var replay = Replay(start: start)
+        var replay = Replay("release", start: start)
+        defer { replay.trace.finish() }
         var task = row(1)
         task.setCodexOrigin(.init(embedded: true, ignored: false))
-        let home = FileManager.default.temporaryDirectory
+        let home = URL(string: "file:///pacer-replay/")!
         replay.step(0) { host, now in
             host.apply(host.lifecycle.start(), at: now)
             host.ticket = host.lifecycle.work.begin(.init(.activity, provider: .codex), version: host.lifecycle.version(.codex))
@@ -199,7 +185,8 @@ final class IncrementalActivityTests: XCTestCase {
     }
 
     func testHiddenCloudAndReappearingOwner() {
-        var replay = Replay(start: start)
+        var replay = Replay("hidden", start: start)
+        defer { replay.trace.finish() }
         var owner = row(1, .claude), child = row(2), cloud = row(3, .claude, .finished, host: ClaudeCloudProjectState.sourceID, live: false)
         owner.setClaudeLaunch(embedded: true)
         child.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
@@ -209,7 +196,7 @@ final class IncrementalActivityTests: XCTestCase {
             host.state.claudeActivities = [owner, cloud]
             host.state.delegatedRollouts = [child]
             host.state.codexDelegations[child.id] = .init(parentID: owner.id, label: nil, mode: .task, write: false,
-                worktree: false, status: .running, started: self.start, directory: FileManager.default.temporaryDirectory)
+                worktree: false, status: .running, started: self.start, directory: URL(string: "file:///pacer-replay/")!)
             host.state.claudeReceivedRequests = [self.request(owner), self.request(cloud)]
             host.state.codexReceivedRequests = [self.request(child)]
         }
@@ -229,19 +216,19 @@ final class IncrementalActivityTests: XCTestCase {
         replay.step(8) { host, _ in host.state.includesDemoMetadata = false }
     }
 
-    // Fresh Dictionary instances normally have different seeds, even in one
-    // process. Compare unsorted arrays with identical seeds, never by sorting.
+    // The frozen multi-row publications include the original dictionary traversal.
     func testOrderedMixedProvidersAndChangingFamilies() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1",
-                          "Run with SWIFT_DETERMINISTIC_HASHING=1 to compare independent dictionary traversals")
-        var replay = Replay(start: start)
+                          "Run with SWIFT_DETERMINISTIC_HASHING=1 to compare ordered publications with 849fa500")
+        var replay = Replay("mixed", start: start, ordered: true)
+        defer { replay.trace.finish() }
         let first = row(1, .claude), second = row(2, .claude), parent = row(3), other = row(4)
         var run = row(5, .codex, .waiting(.input)), child = row(6, parent: parent)
         run.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
         let remote = row(7, host: "remote-ssh-discovered:fixture")
         func link(_ owner: SessionActivity) -> CodexDelegationLink {
             .init(parentID: owner.id, label: nil, mode: .task, write: false, worktree: false,
-                  status: .running, started: self.start, directory: FileManager.default.temporaryDirectory)
+                  status: .running, started: self.start, directory: URL(string: "file:///pacer-replay/")!)
         }
         replay.step(0) { host, _ in
             host.state.replaceHarness(.claude, with: .init(activities: [first, second]))
@@ -296,6 +283,72 @@ final class IncrementalActivityTests: XCTestCase {
         replay.step(44)
     }
 
+    func testAliasMetadataAndSameTimeEndingCorrection() {
+        var replay = Replay("aliases", start: start)
+        defer { replay.trace.finish() }
+        let claude = row(13, .claude, rawID: "claude-alias")
+        replay.step(0) { host, _ in
+            host.state.claudeActivities = [claude]
+            host.tracking.record([claude.threadID!: "Fixture"], provider: .claude)
+        }
+        var renamed = claude
+        renamed.updateName("Updated")
+        replay.step(1) { host, _ in host.state.claudeActivities = [renamed] }
+        var logged = row(14, rawID: "log-alias")
+        logged.setCodexOrigin(.init(embedded: true, ignored: false))
+        logged.updateName("Logged")
+        replay.step(2) { host, _ in
+            host.state.removeHarness(.claude)
+            host.state.localActivities = [logged]
+            host.state.remoteActivities = [self.row(14, at: 2, rawID: "stream-alias")]
+        }
+        replay.step(3)
+        var ended = row(14, .codex, .finished, at: 4, rawID: "stream-alias")
+        replay.step(4) { host, _ in host.state.remoteActivities = [ended] }
+        ended.updateName("Corrected")
+        replay.step(5) { host, _ in host.state.remoteActivities = [ended] }
+    }
+
+    func testRemoteLedgerPublications() {
+        typealias Snapshot = ClaudeCodexDelegation.RemoteSnapshot
+        var replay = Replay("ledger", start: start)
+        defer { replay.trace.finish() }
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func snapshot(_ alias: String, ended: Bool = false, rows: [SessionActivity]? = nil) -> Snapshot {
+            let target = RemoteActivityTarget(id: "remote-ssh-discovered:" + alias, name: alias, alias: alias, home: "~/.claude")
+            let session = row(20, .claude).threadID!
+            var child = row(21, host: target.id)
+            child.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+            var run = ClaudeCodexDelegation.Run(session: session, thread: child.threadID, childThreads: [], mode: .task,
+                label: alias, write: false, worktree: false, status: ended ? .ok : .running, created: start,
+                ended: ended ? start.addingTimeInterval(2) : nil, reference: .ssh(sourceID: target.id, session: session, run: alias))
+            run.sshTarget = target
+            return Snapshot(target: target, runs: [run], activities: rows ?? [child])
+        }
+        let a = snapshot("a"), b = snapshot("b")
+        let finished = snapshot("a", ended: true, rows: a.activities)
+        var renamed = b.activities[0]
+        renamed.updateName("Updated")
+        let changed = snapshot("b", rows: [renamed])
+        func publish(_ seconds: Double, _ snapshots: [Snapshot]?, line: UInt = #line) {
+            replay.step(seconds, line: line) { host, now in
+                if let snapshots { host.ledger.remote = snapshots }
+                host.state.delegatedRollouts = host.ledger.remoteActivities
+                host.runs = host.ledger.runs(home: home, at: now, runnerExited: { _ in false })
+                host.state.codexDelegations = ClaudeCodexDelegation.links(host.runs, activities: host.state.delegatedRollouts)
+            }
+        }
+        publish(0, [a, b])
+        publish(1, [a, b])
+        publish(2, [finished, b]) // Same rows, changed run status.
+        replay.actual.state.claudeActivities = [row(20, .claude, host: a.target.id)]
+        publish(3, nil) // An unrelated owner publication reuses both snapshots.
+        publish(4, [finished, changed])
+        publish(5, [changed, finished])
+        publish(6, [finished])
+        publish(7, [])
+    }
+
     func testRetainedReferencesFollowInboxCopiesAndRebinding() {
         let home = FileManager.default.temporaryDirectory
         var state = ActivityApplicationState()
@@ -311,7 +364,7 @@ final class IncrementalActivityTests: XCTestCase {
             renamed.updateName(name)
             inbox.updateNames([SessionNameUpdate(renamed)!])
             state.inbox = inbox
-            XCTAssertEqual(state.hostReferences(for: .claude), state.knownActivities(for: .claude))
+            XCTAssertEqual(state.hostReferences(for: .claude), [renamed])
             XCTAssertEqual(state.hostReferences(for: .claude).first?.title, name)
         }
         state.inbox.bindSourceHomes(provider: .claude, localHome: home.appendingPathComponent("changed"))
@@ -337,15 +390,21 @@ final class IncrementalActivityTests: XCTestCase {
         try (record("session_meta", ["id": id, "originator": "Codex Desktop"]) +
              record("event_msg", ["type": "task_started", "turn_id": "turn"])).write(to: file)
         try CodexHookFixture.announce([file], home: home, turn: "turn", at: start)
-        let readers = [LocalActivityReader(writerProbe: { _, _ in true }), LocalActivityReader(writerProbe: { _, _ in true })]
-        var replay = Replay(start: start)
+        let reader = LocalActivityReader(writerProbe: { _, _ in true })
+        var replay = Replay("writer", start: start)
+        defer { replay.trace.finish() }
         for offset in [0.0, 119, 120, 121, 180] {
             let now = start.addingTimeInterval(offset)
-            let left = await readers[0].read(home: home, now: now), right = await readers[1].read(home: home, now: now)
-            replay.actual.writer = await readers[0].nextRunningExpiry
-            replay.reference.writer = await readers[1].nextRunningExpiry
-            replay.actual.state.localActivities = left.activities
-            replay.reference.state.localActivities = right.activities
+            let snapshot = await reader.read(home: home, now: now)
+            replay.actual.writer = await reader.nextRunningExpiry
+            replay.actual.state.localActivities = snapshot.activities.map { row in
+                var value = row
+                if let url = row.rolloutURL {
+                    XCTAssertEqual(url.lastPathComponent, file.lastPathComponent)
+                    value.setCodexRollout(URL(string: "file:///pacer-replay/")!.appendingPathComponent(url.lastPathComponent))
+                }
+                return value
+            }
             replay.step(offset)
         }
         XCTAssertEqual(replay.actual.writer, start.addingTimeInterval(240))

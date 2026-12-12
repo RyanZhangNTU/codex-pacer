@@ -517,28 +517,23 @@ final class ActivityApplicationStateTests: XCTestCase {
 
     func testRepeatedRemotePublicationsMatchFullReconciliationEventByEvent() throws {
         let host = "remote-ssh-discovered:fixture"
-        var actual = ActivityApplicationState(), original = ActivityApplicationState()
+        var actual = ActivityApplicationState()
+        var trace = ActivityReplayTrace("repeated")
+        defer { trace.finish() }
         let running = task(host: host), ended = task(host: host, ended: true)
         var replayCount = 0
         func step(_ rows: [SessionActivity], _ seconds: Double, requests: [PendingAttentionRequest] = [],
                   retention: Double = 300, repeatable: Bool? = nil, line: UInt = #line) {
             let date = now.addingTimeInterval(seconds)
-            actual.remoteActivities = rows; original.remoteActivities = rows
-            actual.codexReceivedRequests = requests; original.codexReceivedRequests = requests
-            let expected = original.reconcileFull(at: date, retention: retention, visibility: visible)
-            let reused = actual.reconcileRepeatedRemote(at: date, retention: retention, visibility: visible)
-            if let repeatable { XCTAssertEqual(reused != nil, repeatable, line: line) }
-            if reused != nil { replayCount += 1 }
-            let received = reused ?? actual.reconcile(at: date, retention: retention, visibility: visible)
-            XCTAssertEqual(received.activities, expected.activities, line: line)
-            XCTAssertEqual(received.requests, expected.requests, line: line)
-            XCTAssertEqual(received.notices, expected.notices, line: line)
-            XCTAssertEqual(received.latestFirstOutputLatency, expected.latestFirstOutputLatency, line: line)
-            XCTAssertEqual(actual.firstOutputHistory, original.firstOutputHistory, line: line)
-            XCTAssertEqual(actual.inbox.endings, original.inbox.endings, line: line)
-            XCTAssertEqual(actual.inbox.unreadActivities, original.inbox.unreadActivities, line: line)
-            XCTAssertEqual(actual.nextDisplayDeadline(at: date, retention: retention),
-                           original.nextDisplayDeadline(at: date, retention: retention), line: line)
+            actual.remoteActivities = rows
+            actual.codexReceivedRequests = requests
+            let (update, reused) = actual.replayPublication(at: date, retention: retention, visibility: visible, repeated: true)
+            if let repeatable { XCTAssertEqual(reused, repeatable, line: line) }
+            if reused { replayCount += 1 }
+            trace.check(seconds, update, [
+                ("inbox", (actual.inbox.endings, actual.inbox.unreadActivities)),
+                ("timing", (actual.firstOutputHistory, actual.nextDisplayDeadline(at: date, retention: retention)))
+            ], file: #filePath, line: line)
         }
 
         step([], -6)
@@ -559,8 +554,8 @@ final class ActivityApplicationStateTests: XCTestCase {
         let name = try XCTUnwrap(SessionNameUpdate(renamed))
         let metric = try XCTUnwrap(SessionPerformanceUpdate(id: ended.id, turnID: "first", response: nil,
             firstTokenLatency: 1.25, firstTokenReportedAt: now.addingTimeInterval(5)))
-        actual.inbox.updateNames([name]); original.inbox.updateNames([name])
-        actual.inbox.updatePerformance([metric]); original.inbox.updatePerformance([metric])
+        actual.inbox.updateNames([name])
+        actual.inbox.updatePerformance([metric])
         step([], 4, repeatable: false)
         step([], 5, repeatable: true)
         XCTAssertEqual(actual.latestFirstOutput?.seconds, 1.25)
@@ -573,10 +568,10 @@ final class ActivityApplicationStateTests: XCTestCase {
         step([ended], 302, retention: 0)
         XCTAssertTrue(actual.activities.isEmpty)
         let another = task(2, host: host, ended: true)
-        actual.rememberCodexEndings([another]); original.rememberCodexEndings([another])
+        actual.rememberCodexEndings([another])
         step([], 303, retention: 0, repeatable: false)
         step([], 304, retention: 0)
-        XCTAssertEqual(actual.markAllRead(at: now), original.markAllRead(at: now))
+        XCTAssertTrue(actual.markAllRead(at: now))
         step([another], 305, retention: 0, repeatable: false)
         var gap = task(3, host: host)
         gap.markSourceUnavailable()
@@ -591,13 +586,17 @@ final class ActivityApplicationStateTests: XCTestCase {
         let running = task(host: host), other = task(2, host: host), ended = task(3, host: host, ended: true)
         var state = ActivityApplicationState()
         state.remoteActivities = [running, ended, task(4, host: host, ended: true)]
-        state.reconcile(at: now, retention: 300, visibility: visible)
-        var original = state
-        let repeatUpdate = state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible)
-        let expected = original.reconcileFull(at: now, retention: 300, visibility: visible)
-        XCTAssertNotNil(repeatUpdate)
-        XCTAssertEqual(repeatUpdate?.activities, expected.activities)
-        XCTAssertEqual(repeatUpdate?.notices, expected.notices)
+        let initial = state.reconcile(at: now, retention: 300, visibility: visible)
+        let (update, reused) = state.replayPublication(at: now, retention: 300, visibility: visible, repeated: true)
+        XCTAssertTrue(reused)
+        XCTAssertEqual(update.activities, initial.activities)
+        XCTAssertTrue(update.notices.isEmpty)
+        // Two retained endings have arbitrary traversal order with normal hashing.
+        if ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1" {
+            var trace = ActivityReplayTrace("ambiguity")
+            trace.check(0, update, [])
+            trace.finish()
+        }
         for rows in [[running, other], [running, running], [running, task(2, host: host, parent: 1)]] {
             state.remoteActivities = rows
             state.reconcile(at: now, retention: 300, visibility: visible)
