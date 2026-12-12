@@ -118,6 +118,37 @@ internal static class TaskbarPresentationChecks
         }
         void CheckPanel(string step, TaskbarAnchor anchor, double slide = 0) =>
             CheckFrame(step, anchor, window.LogicalTarget.Width, window.LogicalTarget.Height, slide);
+        void CheckGlassFade(string step, int hides) =>
+            Check(window.IsVisible && window.Shell.Opacity is > 0 and < 1 && glass.HideCount == hides
+                && glass.Frame is { FixedWindow: true, Visible: true, AlertShape: null } underlay
+                && underlay.Opacity == window.Shell.Opacity,
+                $"{step} should keep the fixed underlay visible at the panel's opacity");
+        void CheckGlassRest(string step, BackdropFrame? beforeClose)
+        {
+            Check(window.IsVisible && window.TaskbarPanelOpen && window.Shell.Opacity == 1
+                && glass.Frame is { FixedWindow: true, Visible: true, AlertShape: null, Opacity: 1 },
+                $"{step} should leave the panel and underlay visible at full opacity");
+            Check(beforeClose != null && glass.Frame?.SameGeometry(beforeClose) == true,
+                $"{step} should restore the original panel contour and window bounds");
+        }
+        void CheckGlassReopen(string step, long clickAt, BackdropFrame? beforeClose, int hides)
+        {
+            Check(!window.IsVisible && !window.TaskbarPanelOpen && glass.HideCount > hides && glass.Frame is { Visible: false },
+                $"{step} should hide both the panel and the underlay before the next tray click");
+            Click(1, clickAt);
+            Check(window.IsVisible && window.TaskbarPanelOpen && window.Shell.Opacity == 0
+                && glass.Frame is { FixedWindow: true, Visible: true, AlertShape: null, Opacity: 0 },
+                $"{step} should show the fixed underlay at zero opacity as soon as the panel reopens");
+            int entranceHides = glass.HideCount;
+            StartEntrance();
+            AdvanceRegularFrames(50);
+            CheckGlassFade($"{step} at 50 ms", entranceHides);
+            AdvanceRegularFrames(100);
+            CheckGlassFade($"{step} at 150 ms", entranceHides);
+            AdvanceRegularFrames(51);
+            Check(glass.HideCount == entranceHides, $"{step} should keep the underlay visible through the end of the entrance");
+            CheckGlassRest($"{step} at rest", beforeClose);
+        }
         Task<int> CommandCount() => engine.QueryAsync<int>("taskbarCommandCount");
 
         async Task InterruptPreparation(Action begin, Action interrupt)
@@ -413,10 +444,37 @@ internal static class TaskbarPresentationChecks
             Check(!window.GlassVisible && HasTint(Colors.Black, 1), "Turning transparency off restores the opaque Taskbar surface");
             appearance.Set(appearance.Current with { Transparency = true });
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            var darkPanel = glass.Frame;
+            int hides = glass.HideCount;
             Escape(); AdvanceRegularFrames(70);
             Check(glass.Frame is { FixedWindow: true } closing && closing.Opacity == window.Shell.Opacity
                 && HasTint(Color.FromRgb(11, 12, 14), .72), "Closing fades the WPF tint and rim with the content");
             AdvanceRegularFrames(71);
+            CheckGlassReopen("Dark glass after Esc", 4010, darkPanel, hides);
+
+            hides = glass.HideCount;
+            Click(1, 4020); AdvanceRegularFrames(70);
+            Check(!window.TaskbarPanelOpen, "The tray click should start closing the dark glass panel");
+            CheckGlassFade("Dark glass halfway through the tray close", hides);
+            double reversingOpacity = window.Shell.Opacity;
+            Click(1, 4030);
+            Check(window.TaskbarPanelOpen && window.Shell.Opacity == reversingOpacity,
+                "Reversing the dark glass close should preserve the panel's opacity");
+            CheckGlassFade("Dark glass at the reversal", hides);
+            AdvanceRegularFrames(50);
+            Check(window.Shell.Opacity > reversingOpacity, "The reversed dark glass entrance should increase the panel's opacity");
+            CheckGlassFade("Dark glass 50 ms after reversing the close", hides);
+            AdvanceRegularFrames(151);
+            Check(glass.HideCount == hides, "The dark glass underlay should stay visible throughout the reversal");
+            CheckGlassRest("The reversed dark glass entrance", darkPanel);
+
+            hides = glass.HideCount;
+            Click(1, 4040); AdvanceRegularFrames(141);
+            CheckGlassReopen("Dark glass after a tray close", 4050, darkPanel, hides);
+            hides = glass.HideCount;
+            window.TaskbarDeactivated(4100); AdvanceRegularFrames(141);
+            CheckGlassReopen("Dark glass after deactivation", 4501, darkPanel, hides);
+            Escape(); AdvanceRegularFrames(141);
 
             var lightGlass = preferences with { IslandAppearance = "liquidGlassLight" };
             window.ApplyPreferences(lightGlass);
@@ -428,9 +486,16 @@ internal static class TaskbarPresentationChecks
             window.AlertAction.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             AdvanceRegularFrames(141);
 
+            Click(1, 4600); StartEntrance(); AdvanceRegularFrames(201);
+            var lightPanel = glass.Frame;
+            hides = glass.HideCount;
+            Click(1, 4700); AdvanceRegularFrames(141);
+            CheckGlassReopen("Light glass after a tray close", 4800, lightPanel, hides);
+            Escape(); AdvanceRegularFrames(141);
+
             appearance.Set(appearance.Current with { Animations = false });
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-            Click(1, 4100);
+            Click(1, 4900);
             await Dispatcher.Yield(DispatcherPriority.ContextIdle);
             CheckPanel("Reduced-motion glass panel start", primary);
             Check(glass.Frame is { FixedWindow: true, AlertShape: null } && HasTint(Color.FromRgb(246, 246, 248), .78),
@@ -538,11 +603,16 @@ internal static class TaskbarPresentationChecks
     private sealed class GlassFixture : ICompositionBackdrop
     {
         internal BackdropFrame? Frame;
+        internal int HideCount { get; private set; }
         public IntPtr WindowHandle => IntPtr.Zero;
         public event Action? DeviceRemoved { add { } remove { } }
         public void Apply(BackdropFrame frame) => Frame = frame;
         public void MakeBlack() { }
-        public void Hide() { }
+        public void Hide()
+        {
+            HideCount++;
+            if (Frame != null) Frame = Frame with { Visible = false };
+        }
         public void Dispose() { }
     }
 
