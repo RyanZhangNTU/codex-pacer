@@ -29,7 +29,7 @@ struct CompactBarSnapshot {
     var badgeTask: ActivityTaskRowPresentation?
 
     var metrics: CompactBarMetrics {
-        menuBar ? CompactBarMetrics(scale: 0.8) : output.metrics ?? .standard
+        output.metrics ?? .standard
     }
 }
 

@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import PacerCore
 import PacerMacSupport
 import QuartzCore
@@ -26,8 +27,9 @@ final class MenuBarDisplayModeTests: XCTestCase {
     }
 
     private final class TestScreen: NSScreen {
+        var menuBarHeight: CGFloat = 25
         override var frame: NSRect { NSRect(x: 0, y: 0, width: 1440, height: 900) }
-        override var visibleFrame: NSRect { NSRect(x: 0, y: 0, width: 1440, height: 875) }
+        override var visibleFrame: NSRect { NSRect(x: 0, y: 0, width: 1440, height: frame.height - menuBarHeight) }
         override var localizedName: String { "Test display" }
         override var safeAreaInsets: NSEdgeInsets { NSEdgeInsets() }
         override var maximumFramesPerSecond: Int { 0 }
@@ -198,17 +200,64 @@ final class MenuBarDisplayModeTests: XCTestCase {
     func testStatusButtonKeepsSelectionAndDefersAppearanceThroughPopupFades() async throws {
         // Exercise the installed status view without registering a system item
         // or letting AppKit persist the production autosave name.
+        final class Button: NSStatusBarButton {
+            var mouseDowns: [NSEvent.ModifierFlags] = []
+            var highlights: [Bool] = []
+            var willHighlight: ((Bool) -> Void)?
+            override func mouseDown(with event: NSEvent) {
+                mouseDowns.append(event.modifierFlags)
+            }
+            override func highlight(_ flag: Bool) {
+                willHighlight?(flag)
+                highlights.append(flag)
+                super.highlight(flag)
+            }
+        }
         final class Item: NSStatusItem {
+            let nativeButton: Button
+            let widthConstraint: NSLayoutConstraint
+            @MainActor init(button: Button) {
+                nativeButton = button
+                widthConstraint = button.widthAnchor.constraint(equalToConstant: button.frame.width)
+                super.init()
+            }
+            override var length: CGFloat {
+                get { super.length }
+                set {
+                    super.length = newValue
+                    MainActor.assumeIsolated {
+                        widthConstraint.constant = newValue
+                    }
+                }
+            }
             override var autosaveName: NSStatusItem.AutosaveName! { get { nil } set {} }
+            override var isVisible: Bool { get { true } set {} }
+            override var button: NSStatusBarButton? { nativeButton }
+            override func responds(to selector: Selector!) -> Bool {
+                if selector == NSSelectorFromString("setExpandedInterfaceDelegate:") { return false }
+                return super.responds(to: selector)
+            }
+            override var view: NSView? {
+                get { nil }
+                set { XCTFail("The native button must remain installed") }
+            }
         }
         final class Bar: NSStatusBar {
-            let item = Item()
+            let item: Item
+            init(item: Item) {
+                self.item = item
+                super.init()
+            }
             override var thickness: CGFloat { 24 }
             override func statusItem(withLength length: CGFloat) -> NSStatusItem {
                 item.length = length
                 return item
             }
             override func removeStatusItem(_ item: NSStatusItem) {}
+        }
+        final class StatusWindow: NSWindow {
+            override var isVisible: Bool { true }
+            override var occlusionState: NSWindow.OcclusionState { .visible }
         }
         func drainStatusQueue() async {
             await withCheckedContinuation { continuation in
@@ -218,34 +267,82 @@ final class MenuBarDisplayModeTests: XCTestCase {
 
         let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
-        let bar = Bar()
+        let button = Button(frame: CGRect(x: 0, y: 0, width: 30, height: 2))
+        button.autoresizesSubviews = false
+        button.translatesAutoresizingMaskIntoConstraints = false
+        // macOS 27 hosts the button in a menu-bar-height slot inside a taller status window.
+        let statusWindow = StatusWindow(contentRect: CGRect(x: 1134, y: 851, width: 100, height: 65),
+                                        styleMask: .borderless, backing: .buffered, defer: false)
+        let statusContent = NSView(frame: CGRect(x: 0, y: 16, width: 100, height: 33))
+        try XCTUnwrap(statusWindow.contentView).addSubview(statusContent)
+        statusContent.addSubview(button)
+        let bar = Bar(item: Item(button: button))
+        NSLayoutConstraint.activate([
+            button.leadingAnchor.constraint(equalTo: statusContent.leadingAnchor),
+            button.bottomAnchor.constraint(equalTo: statusContent.bottomAnchor),
+            bar.item.widthConstraint
+        ])
         let screen = TestScreen()
+        screen.menuBarHeight = statusContent.frame.height
         var now = 100.0
         let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
             makeDisplayLink: { _, _, _ in nil }, statusBar: bar)
         defer { controller.stop() }
-        let button = try XCTUnwrap(bar.item.view as? MenuBarStatusButton)
-        XCTAssertEqual(model.menuBarLight, button.isLight)
-        let icon = try XCTUnwrap(button.subviews.first as? NSHostingView<MenuBarStatusContent>)
+        let view = try XCTUnwrap(button.subviews.first as? MenuBarStatusView)
+        XCTAssertEqual(view.frame, button.bounds)
+        XCTAssertEqual(model.menuBarLight, view.isLight)
+        let icon = try XCTUnwrap(view.subviews.first as? NSHostingView<MenuBarStatusContent>)
+        // AppKit must lay out the registered button at full height from its constraints.
+        // The nominal thickness is smaller than this display's menu bar.
+        bar.item.length = 43
+        statusContent.layoutSubtreeIfNeeded()
+        XCTAssertEqual(button.bounds.height, screen.menuBarHeight)
+        XCTAssertEqual(view.frame, button.bounds)
+        XCTAssertEqual(icon.frame, view.bounds)
+        XCTAssertEqual(view.accessibilityFrame().size, button.bounds.size)
+        let hit = try XCTUnwrap(button.hitTest(CGPoint(x: 15, y: 12)))
+        XCTAssertTrue(hit === view, "The input view must receive the press rather than the button cell")
         let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "Codex Pacer" })
         let popup = try XCTUnwrap(panel.contentView as? MenuBarPopup)
-        func clickEvent(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: [], timestamp: now,
+        button.willHighlight = { [weak panel, weak popup] _ in
+            XCTAssertEqual(popup?.isAnimating, false)
+            XCTAssertEqual(panel?.isVisible, false, "Set selection before order-in and clear it after order-out")
+        }
+        func clickEvent(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: now,
                 windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
         button.appearance = NSAppearance(named: .aqua)
         await drainStatusQueue()
+        XCTAssertEqual(model.menuBarItemVisible, true)
         XCTAssertEqual(model.menuBarLight, true)
         XCTAssertFalse(button.isHighlighted)
 
+        let statusPress = view.press
+        var pressTypes: [NSEvent.EventType] = []
+        view.press = { if let event = $0 { pressTypes.append(event.type) } }
+        hit.rightMouseDown(with: try clickEvent(.rightMouseDown))
+        view.press = statusPress
+        XCTAssertEqual(pressTypes, [.rightMouseDown])
+
+        hit.mouseDown(with: try clickEvent(.leftMouseDown, modifiers: .command))
+        XCTAssertEqual(button.mouseDowns, [.command])
+        XCTAssertFalse(model.expanded)
+        XCTAssertEqual(button.highlights, [])
+
         // An appearance pass already enqueued when the opening press arrives.
         button.appearance = NSAppearance(named: .darkAqua)
-        button.mouseDown(with: try clickEvent(.leftMouseDown))
-        button.mouseUp(with: try clickEvent(.leftMouseUp))
+        hit.mouseDown(with: try clickEvent(.leftMouseDown))
+        hit.mouseUp(with: try clickEvent(.leftMouseUp))
+        let statusFrame = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let anchored = IslandGeometry.menuBarDropdownFrame(anchor: statusFrame,
+            visible: screen.visibleFrame, width: panel.frame.width, contentHeight: panel.frame.height)
+        XCTAssertEqual(panel.frame, anchored)
         await drainStatusQueue()
         XCTAssertTrue(popup.isAnimating)
         XCTAssertTrue(button.isHighlighted)
-        XCTAssertNotNil(button.layer?.backgroundColor)
+        XCTAssertEqual(button.highlights, [true])
+        XCTAssertEqual(button.mouseDowns, [.command])
         XCTAssertEqual(model.menuBarLight, true)
         XCTAssertEqual(icon.appearance?.name, .aqua)
         now += 0.125
@@ -257,18 +354,22 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(model.menuBarLight, false)
         XCTAssertEqual(icon.appearance?.name, .darkAqua)
 
-        // AXPress closes, keyboard activation reverses, then AXPress closes
-        // again. Only the last close can release the highlight.
-        XCTAssertTrue(button.accessibilityPerformPress())
+        // The closing click's release leaves selection on. Keyboard activation
+        // reverses that fade and AXPress closes again.
+        hit.mouseDown(with: try clickEvent(.leftMouseDown))
+        hit.mouseUp(with: try clickEvent(.leftMouseUp))
+        XCTAssertTrue(popup.isAnimating)
+        XCTAssertFalse(model.expanded)
+        XCTAssertTrue(button.isHighlighted)
         button.appearance = NSAppearance(named: .aqua)
         let oldWidth = bar.item.length
         icon.rootView.updateWidth(oldWidth + 10)
         icon.rootView.updateWidth(oldWidth + 20)
         now += 0.06
         controller.advanceMotion(to: now)
-        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(bar.item.action), to: bar.item.target, from: bar.item))
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
         XCTAssertTrue(model.expanded)
-        XCTAssertTrue(button.accessibilityPerformPress())
+        XCTAssertTrue(view.accessibilityPerformPress())
         await drainStatusQueue()
         XCTAssertTrue(popup.isAnimating)
         XCTAssertTrue(panel.isVisible)
@@ -276,6 +377,10 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(icon.appearance?.name, .darkAqua)
         XCTAssertEqual(model.menuBarLight, false)
         XCTAssertEqual(bar.item.length, oldWidth)
+        XCTAssertEqual(button.highlights, [true])
+        button.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.frame, button.bounds)
+        XCTAssertEqual(icon.frame, view.bounds)
 
         // Leave the last close to the deadline, without another display tick.
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -283,9 +388,285 @@ final class MenuBarDisplayModeTests: XCTestCase {
         }, object: nil)
         await fulfillment(of: [closed], timeout: 2)
         XCTAssertFalse(button.isHighlighted)
-        XCTAssertNil(button.layer?.backgroundColor)
+        XCTAssertEqual(button.highlights, [true, false])
         XCTAssertEqual(icon.appearance?.name, .aqua)
         XCTAssertEqual(bar.item.length, oldWidth + 20)
+        button.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.frame, button.bounds)
+        XCTAssertEqual(icon.frame, view.bounds)
+        XCTAssertTrue(view.accessibilityPerformPress())
+        let axAnchor = statusWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        XCTAssertEqual(panel.frame, IslandGeometry.menuBarDropdownFrame(anchor: axAnchor, visible: screen.visibleFrame,
+            width: panel.frame.width, contentHeight: panel.frame.height))
+        await model.shutdown()
+    }
+
+    func testExpandedInterfaceAppliesAppKitTransitionsAndCancelsPacerClosuresOnce() async throws {
+        guard #available(macOS 27.0, *) else { throw XCTSkip("AppKit expanded interfaces require macOS 27") }
+        final class Session: NSObject {
+            var cancellations = 0
+            @objc func cancel() { cancellations += 1 }
+        }
+        final class Button: NSStatusBarButton {
+            override func highlight(_ flag: Bool) { XCTFail("AppKit owns the native selection") }
+        }
+        final class Item: NSStatusItem {
+            let nativeButton: Button
+            init(button: Button) {
+                nativeButton = button
+                super.init()
+            }
+            @objc var testSession: Session?
+            override var button: NSStatusBarButton? { nativeButton }
+            override var autosaveName: NSStatusItem.AutosaveName! { get { nil } set {} }
+        }
+        final class Bar: NSStatusBar {
+            let item: Item
+            init(item: Item) {
+                self.item = item
+                super.init()
+            }
+            override func statusItem(withLength length: CGFloat) -> NSStatusItem { item }
+            override func removeStatusItem(_ item: NSStatusItem) {}
+        }
+        func drainStatusQueue() async {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.main.async { continuation.resume() }
+            }
+        }
+
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let sessionGetter = try XCTUnwrap(class_getInstanceMethod(Item.self, #selector(getter: Item.testSession)))
+        XCTAssertTrue(class_addMethod(Item.self, NSSelectorFromString("expandedInterfaceSession"),
+            method_getImplementation(sessionGetter), method_getTypeEncoding(sessionGetter)))
+        let item = Item(button: Button(frame: CGRect(x: 0, y: 0, width: 43, height: 24)))
+        let bar = Bar(item: item)
+        let screen = TestScreen()
+        var now = 100.0
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
+            makeDisplayLink: { _, _, _ in nil }, statusBar: bar)
+        var stopped = false
+        defer { if !stopped { controller.stop() } }
+        let delegateKey = "expandedInterfaceDelegate"
+        let delegate = try XCTUnwrap(item.value(forKey: delegateKey) as? NSObject)
+        XCTAssertTrue(delegate.conforms(to: try XCTUnwrap(objc_getProtocol("NSStatusItemExpandedInterfaceDelegate"))))
+        let beginSelector = NSSelectorFromString("statusItem:didBeginExpandedInterfaceSession:")
+        let endSelector = NSSelectorFromString("statusItemDidEndExpandedInterfaceSession:animated:")
+        XCTAssertTrue(delegate.responds(to: beginSelector))
+        XCTAssertTrue(delegate.responds(to: endSelector))
+        func begin(_ session: Session) {
+            item.testSession = session
+            delegate.perform(beginSelector, with: item, with: session)
+        }
+        func end(animated: Bool) {
+            item.testSession = nil
+            typealias Callback = @convention(c) (NSObject, Selector, NSStatusItem, Bool) -> Void
+            let callback = unsafeBitCast(delegate.method(for: endSelector), to: Callback.self)
+            callback(delegate, endSelector, item, animated)
+        }
+        let button = try XCTUnwrap(item.button)
+        let view = try XCTUnwrap(button.subviews.first as? MenuBarStatusView)
+        let panel = try XCTUnwrap(NSApp.windows.first { $0.title == "Codex Pacer" })
+        let popup = try XCTUnwrap(panel.contentView as? MenuBarPopup)
+        XCTAssertTrue(button.target === controller)
+        XCTAssertNotNil(button.action, "Accessibility presses reach the button without a session")
+        XCTAssertFalse(view.isAccessibilityElement())
+        view.updateAccessibilityLabel("Codex Pacer, 2 tasks running")
+        XCTAssertEqual(button.accessibilityLabel(), "Codex Pacer, 2 tasks running")
+        func mouseDown(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: .zero, modifierFlags: modifiers,
+                timestamp: now, windowNumber: 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        XCTAssertFalse(view.handlesPress(try mouseDown(.leftMouseDown)))
+        XCTAssertFalse(view.handlesPress(try mouseDown(.leftMouseDown, modifiers: .command)))
+        XCTAssertTrue(view.handlesPress(try mouseDown(.rightMouseDown)))
+        XCTAssertTrue(view.handlesPress(try mouseDown(.leftMouseDown, modifiers: .control)))
+
+        let first = Session()
+        begin(first)
+        XCTAssertTrue(model.expanded)
+        XCTAssertFalse(panel.isVisible, "AppKit's callback must return before order-in")
+        await drainStatusQueue()
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(popup.isAnimating)
+        now += 1
+        controller.advanceMotion(to: now)
+        now += 1
+        controller.advanceMotion(to: now)
+        XCTAssertFalse(popup.isAnimating)
+
+        model.close()
+        controller.layout()
+        XCTAssertEqual(first.cancellations, 1)
+        XCTAssertFalse(model.expanded)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(popup.isAnimating, "Wait for AppKit to end the session before fading")
+        end(animated: true)
+        XCTAssertFalse(popup.isAnimating, "AppKit's callback must return before the close fade")
+        await drainStatusQueue()
+        XCTAssertTrue(popup.isAnimating)
+        now += 1
+        controller.advanceMotion(to: now)
+        XCTAssertFalse(panel.isVisible)
+
+        let second = Session()
+        begin(second)
+        await drainStatusQueue()
+        model.togglePin()
+        XCTAssertTrue(model.pinned)
+        end(animated: false)
+        await drainStatusQueue()
+        XCTAssertTrue(model.expanded, "Focus loss retires the session and keeps the pinned dropdown")
+        XCTAssertTrue(model.pinned)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(second.cancellations, 0, "A system end must not cancel again")
+
+        let third = Session()
+        begin(third)
+        XCTAssertFalse(model.expanded, "The next press closes the pinned panel that outlived its session")
+        XCTAssertFalse(model.pinned)
+        XCTAssertEqual(third.cancellations, 1)
+        end(animated: false)
+        await drainStatusQueue()
+        XCTAssertFalse(panel.isVisible)
+
+        let fourth = Session()
+        begin(fourth)
+        await drainStatusQueue()
+        XCTAssertTrue(model.expanded, "Another press opens with a fresh session")
+        XCTAssertTrue(panel.isVisible)
+        end(animated: false)
+        await drainStatusQueue()
+        XCTAssertFalse(model.expanded)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertEqual(fourth.cancellations, 0)
+
+        // The test button has no status window, so AppKit reports the press as unhandled.
+        _ = button.accessibilityPerformPress()
+        XCTAssertTrue(model.expanded, "An accessibility press opens without a session")
+        XCTAssertNil(item.testSession)
+        _ = button.accessibilityPerformPress()
+        XCTAssertFalse(model.expanded)
+        await drainStatusQueue()
+        now += 1
+        controller.advanceMotion(to: now)
+        XCTAssertFalse(panel.isVisible)
+
+        controller.show()
+        XCTAssertTrue(model.expanded)
+        XCTAssertNil(item.testSession)
+        let standalone = Session()
+        begin(standalone)
+        XCTAssertFalse(model.expanded, "The first native press closes a standalone panel")
+        XCTAssertEqual(standalone.cancellations, 1)
+        end(animated: false)
+        await drainStatusQueue()
+
+        let removed = Session()
+        begin(removed)
+        IslandDisplayMode.floating.save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        await drainStatusQueue()
+        XCTAssertEqual(removed.cancellations, 1)
+        XCTAssertNil(item.value(forKey: delegateKey))
+        XCTAssertFalse(model.expanded, "Mode changes discard an already queued session layout")
+        begin(removed)
+        XCTAssertFalse(model.expanded, "A removed item cannot reopen the panel")
+
+        item.testSession = nil
+        IslandDisplayMode.menuBar.save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        let last = Session()
+        begin(last)
+        await drainStatusQueue()
+        XCTAssertTrue(panel.isVisible)
+        controller.stop()
+        stopped = true
+        XCTAssertEqual(last.cancellations, 1)
+        XCTAssertFalse(panel.isVisible, "Quitting orders out before removing the status item")
+        XCTAssertNil(item.value(forKey: delegateKey))
+        await model.shutdown()
+    }
+
+    func testItemClickClosesOnlyAfterTheSessionBegan() {
+        // macOS 27 can deliver the opening click to the global monitor after the session began.
+        XCTAssertFalse(PanelController.clickFollowsSession(clickTime: 10, sessionBegan: nil))
+        XCTAssertFalse(PanelController.clickFollowsSession(clickTime: 10, sessionBegan: 10.04))
+        XCTAssertTrue(PanelController.clickFollowsSession(clickTime: 11.5, sessionBegan: 10.04))
+    }
+
+    func testPinnedSessionEndRecognizesOnlyStatusMouseDownAndEscapeKeyDown() throws {
+        let statusWindow = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 43, height: 24),
+            styleMask: .borderless, backing: .buffered, defer: false)
+        // Headless test windows have no WindowServer number for a synthesized event to resolve.
+        final class MouseEvent: NSEvent {
+            override var type: NSEvent.EventType { mouseType }
+            override var window: NSWindow? { targetWindow }
+            private let mouseType: NSEvent.EventType
+            private let targetWindow: NSWindow?
+
+            init(_ type: NSEvent.EventType, in window: NSWindow?) {
+                mouseType = type
+                targetWindow = window
+                super.init()
+            }
+
+            required init?(coder: NSCoder) { nil }
+        }
+        func key(_ type: NSEvent.EventType, code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+        }
+        func dismisses(_ event: NSEvent?) -> Bool {
+            PanelController.dismissesPinnedMenuBarPanel(event: event, statusWindow: statusWindow)
+        }
+        XCTAssertTrue(dismisses(MouseEvent(.leftMouseDown, in: statusWindow)))
+        XCTAssertTrue(dismisses(MouseEvent(.rightMouseDown, in: statusWindow)))
+        XCTAssertFalse(dismisses(MouseEvent(.leftMouseUp, in: statusWindow)))
+        XCTAssertFalse(dismisses(MouseEvent(.leftMouseDown, in: nil)))
+        XCTAssertTrue(dismisses(try key(.keyDown, code: 53)))
+        XCTAssertFalse(dismisses(try key(.keyUp, code: 53)))
+        XCTAssertFalse(dismisses(try key(.keyDown, code: 36)))
+        XCTAssertFalse(dismisses(nil))
+    }
+
+    func testMenuBarUsesSystemFontAndCentersQuotaInTheStatusRow() async throws {
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        func descendant<T: NSView>(of type: T.Type, in view: NSView) -> T? {
+            (view as? T) ?? view.subviews.lazy.compactMap { descendant(of: type, in: $0) }.first
+        }
+        let layout = model.menuBarLayout
+        let quota = try XCTUnwrap(layout.quotaItems.first)
+        let systemSize = NSFont.menuBarFont(ofSize: 0).pointSize
+        var rowWidths: [CGFloat] = []
+        for size in [CompactBarSize.small, .extraLarge] {
+            size.save(to: defaults)
+            let snapshot = model.compactBarSnapshot(menuBar: true)
+            XCTAssertEqual(snapshot.output.item(quota.rawValue)?.entries.count, 2)
+            let host = NSHostingView(rootView: MenuBarMiniBar(model: model, snapshot: snapshot, light: true)
+                .environment(\.islandLayoutProbe, true))
+            let fittingSize = host.fittingSize
+            host.setFrameSize(fittingSize)
+            host.layoutSubtreeIfNeeded()
+            rowWidths.append(fittingSize.width)
+            XCTAssertEqual(fittingSize.height, MenuBarMiniBar.height)
+
+            let ring = try XCTUnwrap(descendant(of: QuotaRingsView.self, in: host))
+            let ringFrame = host.convert(ring.bounds, from: ring)
+            XCTAssertGreaterThanOrEqual(ringFrame.height, 18)
+            XCTAssertLessThan(ringFrame.height, fittingSize.height)
+            XCTAssertEqual(ringFrame.midY, host.bounds.midY, accuracy: 0.5)
+
+            let quotaView = try XCTUnwrap(descendant(of: AlternatingQuotaView.self, in: host))
+            let text = try XCTUnwrap((quotaView.layer?.sublayers?.first as? CATextLayer)?.string as? NSAttributedString)
+            for index in [0, text.length - 1] {
+                let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+                XCTAssertEqual(font.pointSize, systemSize)
+            }
+        }
+        XCTAssertEqual(rowWidths.first, rowWidths.last, "The island size preference must not resize the menu bar item")
         await model.shutdown()
     }
 

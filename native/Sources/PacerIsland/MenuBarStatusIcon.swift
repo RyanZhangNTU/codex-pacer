@@ -27,7 +27,7 @@ enum MenuBarLayout {
     }
 }
 
-/// The status button owns clicks and VoiceOver. The hosted view only draws.
+/// The hosted view only draws. The status item supplies the accessibility element.
 struct MenuBarStatusContent: View {
     @ObservedObject var model: IslandModel
     let updateWidth: (CGFloat) -> Void
@@ -44,6 +44,15 @@ struct MenuBarStatusContent: View {
     }
 }
 
+enum MenuBarItemMetrics {
+    static let fontSize = NSFont.menuBarFont(ofSize: 0).pointSize
+    static let gap: CGFloat = 6
+    static let badge: CGFloat = 21
+    static let gauge: CGFloat = 19
+    static let warning: CGFloat = 17
+    static let stopwatchScale: CGFloat = 1.4
+}
+
 struct MenuBarMiniBar: View {
     let model: IslandModel
     let snapshot: CompactBarSnapshot
@@ -57,7 +66,7 @@ struct MenuBarMiniBar: View {
 
     var body: some View {
         let items = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
-        HStack(spacing: snapshot.metrics.gap) {
+        HStack(spacing: MenuBarItemMetrics.gap) {
             if items.isEmpty {
                 Self.fallbackMark
             } else {
@@ -121,62 +130,96 @@ enum MenuBarStatusLabel {
     }
 }
 
-/// Mouse and accessibility presses send the action directly, without a
-/// button cell's highlight loop.
-final class MenuBarStatusButton: NSView {
+/// Fills the registered button and handles the secondary menu on every macOS version.
+/// Before macOS 27 it also handles primary presses without cell tracking.
+final class MenuBarStatusView: NSView {
     private let icon: NSHostingView<MenuBarStatusContent>
+    private let nominalThickness: CGFloat
+    private lazy var buttonHeight = heightAnchor.constraint(equalToConstant: nominalThickness)
+    let usesExpandedInterface: Bool
     var press: ((NSEvent?) -> Void)?
     var windowChanged: (() -> Void)?
     var appearanceChanged: (() -> Void)?
 
-    var isHighlighted = false {
-        didSet { if oldValue != isHighlighted { updateHighlight() } }
-    }
-
-    init(frame: CGRect, content: MenuBarStatusContent) {
+    init(button: NSStatusBarButton, content: MenuBarStatusContent, thickness: CGFloat, usesExpandedInterface: Bool) {
         icon = NSHostingView(rootView: content)
-        super.init(frame: frame)
+        nominalThickness = thickness
+        self.usesExpandedInterface = usesExpandedInterface
+        super.init(frame: button.bounds)
+        translatesAutoresizingMaskIntoConstraints = false
         wantsLayer = true
-        layer?.cornerRadius = 5
-        layer?.actions = ["backgroundColor": NSNull()]
         icon.sizingOptions = []
         icon.safeAreaRegions = []
-        icon.autoresizingMask = [.width, .height]
-        icon.frame = bounds
+        icon.translatesAutoresizingMaskIntoConstraints = false
         // The icon uses an explicit palette. Isolate it from AppKit's
         // transient appearances and change its tone only with the menu bar.
         updateIconAppearance(light: isLight)
         addSubview(icon)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.menuBarItem)
-        setAccessibilityLabel("Codex Pacer")
+        button.addSubview(self)
+        updateButtonHeight()
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: button.leadingAnchor),
+            trailingAnchor.constraint(equalTo: button.trailingAnchor),
+            topAnchor.constraint(equalTo: button.topAnchor),
+            bottomAnchor.constraint(equalTo: button.bottomAnchor),
+            buttonHeight,
+            icon.leadingAnchor.constraint(equalTo: leadingAnchor),
+            icon.trailingAnchor.constraint(equalTo: trailingAnchor),
+            icon.topAnchor.constraint(equalTo: topAnchor),
+            icon.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        setAccessibilityElement(!usesExpandedInterface)
+        if !usesExpandedInterface { setAccessibilityRole(.menuBarItem) }
     }
 
     required init?(coder: NSCoder) { nil }
 
     var isLight: Bool { effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua }
 
+    func updateButtonHeight() {
+        // The button's slot reflects the display's menu bar height. On macOS 27
+        // the status window is taller than the slot, so only the slot counts.
+        // NSStatusBar.thickness supplies the nominal height before it attaches.
+        let slot = superview?.superview?.bounds.height ?? 0
+        let height = slot > 0 ? slot : nominalThickness
+        if buttonHeight.constant != height { buttonHeight.constant = height }
+    }
+
     func updateIconAppearance(light: Bool) {
         let name: NSAppearance.Name = light ? .aqua : .darkAqua
         guard icon.appearance?.name != name else { return }
         icon.appearance = NSAppearance(named: name)
-        updateHighlight()
     }
 
-    private func updateHighlight() {
-        let ink: NSColor = icon.appearance?.name == .aqua ? .black : .white
-        layer?.backgroundColor = isHighlighted ? ink.withAlphaComponent(0.16).cgColor : nil
+    func updateAccessibilityLabel(_ label: String) {
+        if usesExpandedInterface { superview?.setAccessibilityLabel(label) }
+        else { setAccessibilityLabel(label) }
     }
 
-    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    static func isContextPress(_ event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return event.type == .rightMouseDown ||
+            (event.type == .leftMouseDown && event.modifierFlags.contains(.control)
+             && !event.modifierFlags.contains(.command))
+    }
+
+    func handlesPress(_ event: NSEvent?) -> Bool {
+        if Self.isContextPress(event) { return true }
+        return !usesExpandedInterface && event?.modifierFlags.contains(.command) != true
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard handlesPress(NSApp.currentEvent), super.hitTest(point) != nil else { return nil }
+        return self
+    }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command) { super.mouseDown(with: event) }
-        else { press?(event) }
+        if handlesPress(event) { press?(event) }
+        else { super.mouseDown(with: event) }
     }
     override func rightMouseDown(with event: NSEvent) { press?(event) }
     override func accessibilityPerformPress() -> Bool {
-        guard let press else { return false }
+        guard !usesExpandedInterface, let press else { return false }
         press(nil)
         return true
     }

@@ -60,7 +60,7 @@ struct CompactLayoutEditor: View {
         let items = layout.editorItems(in: .trailing, enabled: providers)
         return GeometryReader { geometry in
             ScrollView(.horizontal) {
-                HStack(spacing: snapshot.metrics.gap) {
+                HStack(spacing: MenuBarItemMetrics.gap) {
                     ForEach(items) { component in
                         chip(component, snapshot: snapshot)
                     }

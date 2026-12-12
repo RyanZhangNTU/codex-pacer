@@ -669,15 +669,21 @@ struct WelcomeDragScene: View {
 struct WelcomeMenuBarScene: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: IslandModel
+    @State private var itemWidth: CGFloat = 80
     let width: CGFloat
     private static let screen = WelcomeScreen.size
-    private static let icon = CGPoint(x: 454, y: 16)
+    private static let itemInset: CGFloat = 34
     private static let closed = CGRect(x: 414, y: screen.height - 46, width: 80, height: 8)
     private static let opened = CGRect(x: 244, y: screen.height - 252, width: 266, height: 214)
     private static let period: TimeInterval = 5
     private static let clicksAt: TimeInterval = 0.9, closesAt: TimeInterval = 3.3
     private static let opening = IslandMotion(from: .resting(at: closed, expanded: false), to: opened, opening: true, start: 1.05)
     private static let closing = IslandMotion(from: .resting(at: opened, expanded: true), to: closed, opening: false, start: closesAt)
+
+    private var icon: CGPoint {
+        let right = Self.screen.width - Self.itemInset
+        return CGPoint(x: right - min(itemWidth, right) / 2, y: WelcomeScreen.menuBar / 2)
+    }
 
     var body: some View {
         let scale = width / Self.screen.width
@@ -705,8 +711,12 @@ struct WelcomeMenuBarScene: View {
                 .overlay(alignment: .trailing) {
                     MenuBarMiniBar(model: model, snapshot: snapshot, light: light)
                         .environment(\.islandLayoutProbe, true)
-                        .background(.primary.opacity(showsPanel ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 5))
-                        .padding(.trailing, 34)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { itemWidth = $0 }
+                        .background {
+                            Capsule().fill((light ? Color.black : Color.white).opacity(showsPanel ? 0.14 : 0))
+                                .frame(height: 18).padding(.horizontal, -7)
+                        }
+                        .padding(.trailing, Self.itemInset)
                 }
             if showsPanel {
                 WelcomePanelContent().opacity(sample.content)
@@ -719,7 +729,7 @@ struct WelcomeMenuBarScene: View {
                 let diameter = 14 + 28 * WelcomeScreen.ease(pulse)
                 Circle().strokeBorder(.white, lineWidth: 2).opacity(0.9 * (1 - pulse))
                     .frame(width: diameter, height: diameter)
-                    .offset(x: Self.icon.x - diameter / 2, y: Self.icon.y - diameter / 2)
+                    .offset(x: icon.x - diameter / 2, y: icon.y - diameter / 2)
             }
             WelcomePointer().frame(width: 26, height: 42).offset(pointerPosition(at: time))
         }
@@ -728,7 +738,7 @@ struct WelcomeMenuBarScene: View {
 
     private func pointerPosition(at time: TimeInterval) -> CGSize {
         let away = CGSize(width: Self.screen.width * 0.66, height: Self.screen.height * 0.72)
-        let over = CGSize(width: Self.icon.x, height: Self.icon.y)
+        let over = CGSize(width: icon.x, height: icon.y)
         let fraction: Double
         switch time {
         case ..<0.3: fraction = 0

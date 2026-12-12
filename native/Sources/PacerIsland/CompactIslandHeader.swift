@@ -181,6 +181,8 @@ struct CompactIslandComponent: View {
     }
 
     private var scale: CGFloat { CGFloat(metrics.scale) }
+    private var menuBarFontSize: CGFloat? { snapshot.menuBar ? MenuBarItemMetrics.fontSize : nil }
+    private var gaugeSize: CGFloat { snapshot.menuBar ? MenuBarItemMetrics.gauge : metrics.gauge }
 
     static func isVisible(_ component: CompactBarConfiguration.Item, model: IslandModel, showsStatus: Bool = true,
                           snapshot: CompactBarSnapshot? = nil) -> Bool {
@@ -237,30 +239,33 @@ struct CompactIslandComponent: View {
     @ViewBuilder private func content(_ item: CompactBarPresentation.Component) -> some View {
         switch component {
         case .activity:
-            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: metrics.badge, task: snapshot.badgeTask)
-                .frame(width: snapshot.menuBar ? metrics.badge + 8 : nil)
+            let size = snapshot.menuBar ? MenuBarItemMetrics.badge : metrics.badge
+            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: size, task: snapshot.badgeTask)
+                .frame(width: snapshot.menuBar ? size + 8 : nil)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(snapshot.activity.delegatedRunning > 0
                     ? item.accessibility + " · " + L10n.text("delegation.badge", snapshot.activity.delegatedRunning) : item.accessibility)
         case .status:
             CompactStatusText(text: item.text ?? "", tone: item.tone,
-                maxWidth: item.maxWidth.map { snapshot.menuBar ? $0 * scale : $0 } ?? (108 * scale).rounded(), size: metrics.status)
+                maxWidth: item.maxWidth ?? (108 * scale).rounded(), size: menuBarFontSize ?? metrics.status)
         case .tps:
             CompactValueText(number: item.text ?? "000", unit: item.unit, metrics: metrics,
-                color: snapshot.context.rateFresh ? palette.primary : palette.secondary)
+                color: snapshot.context.rateFresh ? palette.primary : palette.secondary, menuBarFontSize: menuBarFontSize)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .firstOutput:
-            CompactValueText(number: item.text ?? "—", unit: item.unit, metrics: metrics, color: palette.primary, glyph: .stopwatch)
+            CompactValueText(number: item.text ?? "—", unit: item.unit, metrics: metrics, color: palette.primary,
+                glyph: .stopwatch, menuBarFontSize: menuBarFontSize)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .warnings:
-            CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit, height: metrics.warning)
+            CompactWarningMarks(items: snapshot.context.warnings, style: choices.warningStyle, limit: choices.warningLimit,
+                height: snapshot.menuBar ? MenuBarItemMetrics.warning : metrics.warning)
                 .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
         case .quota:
             quotaContent(item)
         case .priceClock:
             if let clock = snapshot.clock {
                 PriceClockGlyph(hourly: clock.hourly, peaks: clock.peaks, now: clock.angle, dimmed: clock.dimmed,
-                    side: metrics.gauge, compact: true, peakNow: clock.peakNow)
+                    side: gaugeSize, compact: true, peakNow: clock.peakNow)
                     .accessibilityElement(children: .ignore).accessibilityLabel(item.accessibility)
             }
         default:
@@ -273,10 +278,11 @@ struct CompactIslandComponent: View {
     }
 
     private func quotaContent(_ item: CompactBarPresentation.Component) -> some View {
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: metrics.gap))
+        let spacing = snapshot.menuBar ? MenuBarItemMetrics.gap : metrics.gap
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: spacing))
         return layout {
             if let drawing = item.quota,
-               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: metrics.gauge, animates: !layoutProbe, light: palette.isLight) {
+               let glyph = QuotaRingsGlyph(drawing: drawing, vertical: vertical, size: gaugeSize, animates: !layoutProbe, light: palette.isLight) {
                 glyph
             }
             if !item.entries.isEmpty { quotaNumber(item) }
@@ -307,10 +313,11 @@ struct CompactIslandComponent: View {
             }
         } else if entries.count > 1 {
             AlternatingQuotaText(entries: entries.map { .init(text: $0.text, color: NSColor(valueColor($0))) },
-                animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: metrics.value, weight: .semibold),
-                unitSize: metrics.unit, unitColor: NSColor(palette.unit))
+                animates: !layoutProbe, font: .monospacedDigitSystemFont(ofSize: menuBarFontSize ?? metrics.value, weight: .semibold),
+                unitSize: menuBarFontSize ?? metrics.unit, unitColor: NSColor(palette.unit))
         } else if let entry = entries.first {
-            CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry), splitsPercent: true)
+            CompactValueText(number: entry.text, unit: nil, metrics: metrics, color: valueColor(entry),
+                menuBarFontSize: menuBarFontSize, splitsPercent: true)
         }
     }
     /// The strip's stacked forms: each number sits above its unit, sized for
@@ -345,14 +352,14 @@ struct CompactIslandComponent: View {
 }
 
 /// The bar's one typesetting: a value in tabular figures, its unit one step
-/// smaller in the unit color on the same baseline, optionally after a glyph.
+/// smaller in the island, in the unit color on the same baseline, optionally after a glyph.
 struct CompactValueText: View {
     let number: String
     let unit: String?
     let metrics: CompactBarMetrics
     let color: Color
     var glyph: CompactGlyph.Kind? = nil
-    var size: Double? = nil
+    var menuBarFontSize: CGFloat? = nil
     /// A trailing "%" draws as the unit.
     var splitsPercent = false
 
@@ -363,11 +370,11 @@ struct CompactValueText: View {
         let percent = splitsPercent && number.count > 1 && number.hasSuffix("%")
         let shown = percent ? String(number.dropLast()) : number, sign = percent ? "%" : unit
         HStack(spacing: 4 * scale) {
-            if let glyph { CompactGlyph(kind: glyph, scale: scale) }
+            if let glyph { CompactGlyph(kind: glyph, scale: menuBarFontSize == nil ? scale : MenuBarItemMetrics.stopwatchScale) }
             HStack(alignment: .firstTextBaseline, spacing: 1.5 * scale) {
-                Text(shown).font(.system(size: size ?? metrics.value, weight: .semibold)).monospacedDigit().foregroundStyle(color)
+                Text(shown).font(.system(size: menuBarFontSize ?? metrics.value, weight: .semibold)).monospacedDigit().foregroundStyle(color)
                 if let sign, !sign.isEmpty {
-                    Text(sign).font(.system(size: metrics.unit, weight: .medium)).foregroundStyle((previewPalette ?? .current).unit)
+                    Text(sign).font(.system(size: menuBarFontSize ?? metrics.unit, weight: .medium)).foregroundStyle((previewPalette ?? .current).unit)
                 }
             }
         }
