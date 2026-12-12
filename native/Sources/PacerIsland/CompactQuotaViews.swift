@@ -306,10 +306,10 @@ struct QuotaRingsGlyph: NSViewRepresentable {
 }
 
 extension QuotaRingsGlyph {
-    init?(drawing: CompactBarPresentation.QuotaDrawing, vertical: Bool = false, size: CGFloat, animates: Bool) {
+    init?(drawing: CompactBarPresentation.QuotaDrawing, vertical: Bool = false, size: CGFloat, animates: Bool, light: Bool = PacerPalette.light) {
         guard !drawing.rings.isEmpty, let style = drawing.ringStyle else { return nil }
         self.init(rings: drawing.rings.map { ring in
-            .init(tint: ring.provider.tint, remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil,
+            .init(tint: ring.provider.shade(light: light), remaining: ring.remaining, stale: ring.dimmed || ring.remaining == nil,
                 time: ring.time, low: ring.low == true, exhausted: ring.exhausted == true, reading: ring.reading)
         }, layout: style, vertical: vertical, size: size,
             link: drawing.dimOrder.map { .init(order: $0.map(Optional.some), animates: animates) })
@@ -500,13 +500,13 @@ struct WarningMark: View {
     }
 
     /// The mark that stands for the warnings past the limit.
-    static func more(_ count: Int, height: CGFloat, dot: Bool) -> some View {
+    static func more(_ count: Int, height: CGFloat, dot: Bool, palette: PacerPalette = .current) -> some View {
         let scale = height / 15
-        return Text("+\(count)").font(.system(size: 8.5 * scale, weight: .bold)).foregroundStyle(PacerPalette.unit)
+        return Text("+\(count)").font(.system(size: 8.5 * scale, weight: .bold)).foregroundStyle(palette.unit)
             .lineLimit(1).fixedSize()
             .padding(.horizontal, dot ? 0 : 3 * scale)
             .frame(minWidth: dot ? 0 : height).frame(height: dot ? (7 * scale * 2).rounded() / 2 : height)
-            .background { if !dot { Capsule().strokeBorder(PacerPalette.unit, lineWidth: 1.2 * scale) } }
+            .background { if !dot { Capsule().strokeBorder(palette.unit, lineWidth: 1.2 * scale) } }
             .fixedSize().accessibilityHidden(true)
     }
 }
@@ -522,24 +522,26 @@ struct CompactWarningMarks: View {
     var vertical = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.islandLayoutProbe) private var layoutProbe
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     var body: some View {
+        let palette = previewPalette ?? .current
         let visible = CompactWarningPresentation.visible(items, limit: limit), dot = style == .dot
         let gap = (dot ? 3 : 4) * height / 15
         let layout = vertical ? AnyLayout(VStackLayout(spacing: gap)) : AnyLayout(HStackLayout(spacing: gap))
         layout {
             ForEach(Array(visible.shown.enumerated()), id: \.offset) { _, item in
-                WarningMark(label: item.label, symbol: item.symbol, tint: Self.tint(item), solid: item.solid, height: height, dot: dot)
+                WarningMark(label: item.label, symbol: item.symbol, tint: Self.tint(item, palette: palette), solid: item.solid, height: height, dot: dot)
                     .id(item.kind.rawValue + (item.provider ?? "") + (item.solid ? ".solid" : ""))
                     .transition(reduceMotion || layoutProbe ? .identity : .scale(scale: 0.6).combined(with: .opacity))
             }
-            if visible.hidden > 0 { WarningMark.more(visible.hidden, height: height, dot: dot) }
+            if visible.hidden > 0 { WarningMark.more(visible.hidden, height: height, dot: dot, palette: palette) }
         }
         .animation(reduceMotion || layoutProbe ? nil : .spring(duration: 0.3, bounce: 0.35), value: visible.shown.map { "\($0.kind)\($0.solid)" })
     }
 
-    static func tint(_ item: CompactWarningPresentation.Item) -> Color {
-        item.provider.flatMap(AgentProvider.init(rawValue:))?.tint ?? PacerPalette.attention
+    static func tint(_ item: CompactWarningPresentation.Item, palette: PacerPalette = .current) -> Color {
+        item.provider.flatMap(AgentProvider.init(rawValue:))?.shade(light: palette.isLight) ?? palette.attention
     }
 }
 
@@ -584,6 +586,7 @@ struct PriceClockGlyph: View {
     var side: CGFloat = 18
     var compact = false
     var peakNow = false
+    @Environment(\.pacerPreviewPalette) private var previewPalette
 
     var body: some View {
         Canvas { context, size in
@@ -596,26 +599,27 @@ struct PriceClockGlyph: View {
     }
 
     private func drawCompact(in context: inout GraphicsContext, side: CGFloat) {
+        let palette = previewPalette ?? .current
         let k = side / 20, centre = CGPoint(x: 10 * k, y: 10 * k)
-        let faint = PacerPalette.overlay(28 / 255)
+        let faint = palette.overlay(28 / 255)
         for radius in [8.75, 5.45] {
             context.stroke(Path(ellipseIn: CGRect(x: centre.x - radius * k, y: centre.y - radius * k, width: 2 * radius * k, height: 2 * radius * k)),
                 with: .color(faint), lineWidth: 2.2 * k)
         }
         for span in peaks where span.upperBound - span.lowerBound > 4 {
-            context.stroke(arc(centre, 8.75 * k, span.lowerBound + 2, span.upperBound - 2), with: .color(PacerPalette.attention),
+            context.stroke(arc(centre, 8.75 * k, span.lowerBound + 2, span.upperBound - 2), with: .color(palette.attention),
                 style: StrokeStyle(lineWidth: 2.2 * k, lineCap: .round))
         }
         let currentHour = Int(now / 15)
         for hour in 0..<min(24, hourly.count) where hourly[hour] >= 0.0005 && hour <= currentHour {
             let start = Double(hour) * 15, end = hour == currentHour ? max(start + 4, now) : start + 15
-            context.stroke(arc(centre, 5.45 * k, start, end), with: .color(AgentProvider.deepseek.tint), style: StrokeStyle(lineWidth: 2.2 * k))
+            context.stroke(arc(centre, 5.45 * k, start, end), with: .color(AgentProvider.deepseek.shade(light: palette.isLight)), style: StrokeStyle(lineWidth: 2.2 * k))
         }
         let radians = (now - 90) * .pi / 180
         var hand = Path()
         hand.move(to: CGPoint(x: centre.x + 2.4 * k * cos(radians), y: centre.y + 2.4 * k * sin(radians)))
         hand.addLine(to: CGPoint(x: centre.x + 9.6 * k * cos(radians), y: centre.y + 9.6 * k * sin(radians)))
-        context.stroke(hand, with: .color(peakNow ? PacerPalette.attention : PacerPalette.tick), style: StrokeStyle(lineWidth: 1.6 * k, lineCap: .round))
+        context.stroke(hand, with: .color(peakNow ? palette.attention : Color(nsColor: palette.tickInk)), style: StrokeStyle(lineWidth: 1.6 * k, lineCap: .round))
     }
 
     private func draw(in context: inout GraphicsContext, side: CGFloat) {

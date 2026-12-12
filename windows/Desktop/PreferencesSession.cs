@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,7 +11,7 @@ internal enum PreferencesApplyResult { Applied, Invalid, EngineFailed, SaveFaile
 /// Serializes immediate settings edits against the acknowledged engine state.
 internal sealed class PreferencesSession
 {
-    private readonly System.Collections.Generic.HashSet<(string? Saved, string Projected)> pendingCompact = new();
+    private readonly System.Collections.Generic.HashSet<(bool Taskbar, string? Saved, string Projected)> pendingCompact = new();
     private readonly SemaphoreSlim changes = new(1, 1);
     private readonly Func<object, Task> configure;
     private readonly Func<DesktopPreferences, bool> save;
@@ -26,16 +27,19 @@ internal sealed class PreferencesSession
         Current = initial; this.configure = configure; this.save = save; this.acknowledge = acknowledge;
     }
 
-    internal async Task SaveCompactProjectionAsync(string? saved, string projected, string[] warnings)
+    internal async Task SaveCompactProjectionAsync(string? saved, string projected, string[] warnings, bool taskbar = false)
     {
-        if (Current.CompactBarConfiguration != saved || saved == projected) return;
-        var candidate = (saved, projected);
+        bool Matches(DesktopPreferences value) => value.TaskbarMode == taskbar
+            && (taskbar ? value.TaskbarConfiguration : value.CompactBarConfiguration) == saved;
+        if (!Matches(Current) || saved == projected) return;
+        var candidate = (taskbar, saved, projected);
         lock (pendingCompact) { if (!pendingCompact.Add(candidate)) return; }
         try
         {
             // A user edit or another projection may have committed while this read waited.
-            await ChangeAsync(current => current.CompactBarConfiguration == saved
-                ? current with { CompactBarConfiguration = projected, WarningKinds = warnings } : current);
+            await ChangeAsync(current => !Matches(current) ? current : taskbar
+                ? current with { TaskbarConfiguration = projected }
+                : current with { CompactBarConfiguration = projected, WarningKinds = warnings });
         }
         finally { lock (pendingCompact) pendingCompact.Remove(candidate); }
     }
@@ -58,9 +62,14 @@ internal sealed class PreferencesSession
             if (!next.IsValid) return PreferencesApplyResult.Invalid;
             if (acknowledge != null)
             {
+                // Taskbar and its editor leave the island's saved layout byte for byte.
+                var requested = next;
                 try { next = await acknowledge(next); }
                 catch (Exception error) when (error is System.IO.IOException or OperationCanceledException or EngineCommandException or TimeoutException)
                 { return PreferencesApplyResult.EngineFailed; }
+                if ((previous.TaskbarMode || requested.TaskbarMode) && requested.CompactBarConfiguration == previous.CompactBarConfiguration
+                    && requested.WarningKinds.SequenceEqual(previous.WarningKinds))
+                    next = next with { CompactBarConfiguration = requested.CompactBarConfiguration, WarningKinds = requested.WarningKinds };
                 if (!next.IsValid) return PreferencesApplyResult.Invalid;
             }
             bool engineChanged = JsonSerializer.Serialize(previous.EngineConfiguration()) != JsonSerializer.Serialize(next.EngineConfiguration());

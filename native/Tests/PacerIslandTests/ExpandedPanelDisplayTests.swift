@@ -257,7 +257,8 @@ final class ExpandedPanelDisplayTests: XCTestCase {
         let preferences = SettingsPane.groups(services: [])[2]
         XCTAssertEqual(preferences, [.appearance, .position, .collapseExpand, .layout, .notifications, .general])
         XCTAssertEqual(Set(preferences.map(\.symbol)).count, preferences.count)
-        XCTAssertEqual(PositionRow.allCases, [.position, .reset, .display, .memory, .fullscreen])
+        XCTAssertEqual(PositionRow.shown(menuBar: false, attached: false, iconVisible: nil),
+                       [.position, .reset, .display, .memory, .fullscreen])
         XCTAssertEqual(CollapseExpandRow.allCases, [.hide, .expand, .popups, .retention])
         XCTAssertEqual(SettingsLayoutTab.allCases, [.collapsedBar, .expandedPanel])
     }

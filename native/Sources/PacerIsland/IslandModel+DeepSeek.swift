@@ -164,7 +164,7 @@ extension IslandModel {
     /// The one collapsed alert, from the reminders that are on.
     var deepseekAlert: DeepSeekAlert? {
         guard isModuleEnabled(.deepseek) else { return nil }
-        let kinds = compactLayout.warnings
+        let kinds = activeCompactLayout.warnings
         return deepseekWallet.alert(lowBalance: kinds.contains(.lowBalance), spike: kinds.contains(.spendSpike), budget: kinds.contains(.budget))
     }
 
@@ -191,7 +191,7 @@ extension IslandModel {
     /// Spend spikes and budget lines, after either the local estimate or the balance moves.
     func presentDeepSeekSpendNotices() {
         guard isModuleEnabled(.deepseek), !demo else { return }
-        let kinds = compactLayout.shownWarnings
+        let kinds = activeCompactLayout.shownWarnings
         present(deepseekBalanceAttention.spendNotices(deepseekWallet, spike: kinds.contains(.spendSpike), budget: kinds.contains(.budget),
             snoozedUntil: deepseekSpikeSnoozedUntil, now: now))
     }
@@ -331,7 +331,7 @@ extension IslandModel {
         lastDeepSeekBalanceAttempt = state.lastAttempt ?? .distantPast
         if successful {
             now = Date()
-            present(deepseekBalanceAttention.balanceNotices(deepseekWallet, low: compactLayout.shownWarnings.contains(.lowBalance)))
+            present(deepseekBalanceAttention.balanceNotices(deepseekWallet, low: activeCompactLayout.shownWarnings.contains(.lowBalance)))
             presentDeepSeekSpendNotices()
         }
         onLayoutChange?()

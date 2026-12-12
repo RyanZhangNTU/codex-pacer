@@ -19,12 +19,14 @@ internal sealed partial class SettingsWindow
         collapsePreview?.Dispose(); collapsePreview = null; collapseControls = null; retention = null;
     }
     private void UpdateCollapseExpandMotion() =>
-        collapsePreview?.SetMotion(IsVisible && WindowState != WindowState.Minimized, appearance.Current.Animations);
+        collapsePreview?.SetMotion(!session.Current.TaskbarMode && IsVisible && WindowState != WindowState.Minimized, appearance.Current.Animations);
 
     private void BuildCollapseExpand()
     {
-        SetSubtitle("collapse_expand.subtitle");
-        collapsePreview = new() { Margin = new Thickness(0, 0, 0, 22) }; form.Children.Add(collapsePreview);
+        if (!session.Current.TaskbarMode)
+        {
+            collapsePreview = new() { Margin = new Thickness(0, 0, 0, 22) }; form.Children.Add(collapsePreview);
+        }
         collapseControls = new(ui, "settings.collapseExpand", editors, () => !synchronizing && !busy, edit => Change(edit));
         var picker = new ComboBox { SelectedValuePath = "Tag" };
         retention = picker; Identify(picker, "settings.collapseExpand.retention", ui.Text("reminders.retention")); editors.Add(picker);
@@ -38,7 +40,7 @@ internal sealed partial class SettingsWindow
         var card = Card([.. collapseControls.Rows, InfoRow(ui.Text("reminders.retention"), picker)]);
         Identify(card, "settings.collapseExpand.card", PaneTitle("collapseExpand")); form.Children.Add(card);
         RefreshCollapseExpand(); UpdateCollapseExpandMotion();
-        _ = LoadCollapseExpandAlert(guideRevision);
+        if (!session.Current.TaskbarMode) _ = LoadCollapseExpandAlert(guideRevision);
     }
 
     private async Task LoadCollapseExpandAlert(int revision)
@@ -62,8 +64,15 @@ internal sealed partial class SettingsWindow
     {
         if (collapseControls != null)
         {
+            bool taskbar = session.Current.TaskbarMode;
+            SetSubtitle(taskbar ? "windows.taskbar_collapse_subtitle" : "collapse_expand.subtitle");
             bool canHide = collapseControls.Refresh(session.Current);
-            collapsePreview?.Refresh(session.Current, canHide);
+            if (collapsePreview != null)
+            {
+                collapsePreview.Visibility = taskbar ? Visibility.Collapsed : Visibility.Visible;
+                if (!taskbar) collapsePreview.Refresh(session.Current, canHide);
+            }
+            UpdateCollapseExpandMotion();
         }
         if (retention != null) retention.SelectedValue = session.Current.RetentionMinutes;
     }
@@ -106,8 +115,9 @@ internal sealed class CollapseExpandControls
 
     internal bool Refresh(DesktopPreferences p)
     {
+        Rows[0].Visibility = Rows[1].Visibility = p.TaskbarMode ? Visibility.Collapsed : Visibility.Visible;
         var dock = p.IslandPlacement?.Edge ?? IslandLayout.LegacyDock(p.PositionIndex);
-        bool canHide = geometry.CanHide(p.DisplayMode == "notch" ? null : dock);
+        bool canHide = !p.TaskbarMode && geometry.CanHide(p.DisplayMode == "notch" ? null : dock);
         hideTrack.IsEnabled = canHide;
         islandOnly.Visibility = canHide ? Visibility.Collapsed : Visibility.Visible;
         foreach (var (mode, choice) in hideModes) choice.IsChecked = mode == p.IslandHideMode;

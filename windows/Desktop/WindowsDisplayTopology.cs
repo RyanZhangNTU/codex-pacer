@@ -55,6 +55,19 @@ internal sealed class WindowsDisplayTopology : IDisplayTopologySource
         if (disposed) return;
         disposed = true; SystemEvents.DisplaySettingsChanged -= DisplayChanged;
     }
+    internal static TimeSpan FrameInterval(string? device)
+    {
+        var mode = new DisplayMode { Size = 220 };
+        uint hz = EnumDisplaySettings(device, -1, ref mode) && mode.Frequency > 1 ? mode.Frequency : 60;
+        return TimeSpan.FromSeconds(1.0 / hz);
+    }
+    // DEVMODEW fields read by EnumDisplaySettingsW.
+    [StructLayout(LayoutKind.Explicit, Size = 220)]
+    private struct DisplayMode
+    {
+        [FieldOffset(68)] internal ushort Size;
+        [FieldOffset(184)] internal uint Frequency;
+    }
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MonitorInfo
     {
@@ -76,4 +89,6 @@ internal sealed class WindowsDisplayTopology : IDisplayTopologySource
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo value);
     [DllImport("user32.dll", EntryPoint = "EnumDisplayDevicesW", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool EnumDisplayDevices(string device, uint index, ref DisplayDevice value, uint flags);
+    [DllImport("user32.dll", EntryPoint = "EnumDisplaySettingsW", CharSet = CharSet.Unicode)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumDisplaySettings(string? device, int mode, ref DisplayMode value);
 }

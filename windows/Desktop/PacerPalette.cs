@@ -137,7 +137,11 @@ internal static class PacerPalette
     }
     /// Codex's shade in either tone, for a preview of a material that is not the current one.
     internal static Brush CodexShade(bool light) => ProviderShade("codex", light);
-    internal static Brush ProviderShade(string provider, bool light) => AccentPalette.ProviderShade(Accent, provider, light) is { } color
+    internal static Brush AttentionShade(bool light) => light ? LightAttention : DarkAttention;
+    internal static Brush DangerShade(bool light) => light ? LightDanger : DarkDanger;
+    internal static Brush PausedShade(bool light) => light ? LightPaused : DarkPaused;
+    internal static Brush ProviderShade(string provider, bool light) => ProviderShade(provider, light, Accent);
+    internal static Brush ProviderShade(string provider, bool light, string accent) => AccentPalette.ProviderShade(accent, provider, light) is { } color
         ? Ink(color.R, color.G, color.B) : BrandShade(provider, light);
     private static void Shade()
     {

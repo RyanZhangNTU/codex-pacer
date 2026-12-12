@@ -125,8 +125,14 @@ internal static class GuidePageChecks
             Select(click); await Until(() => session.Current.IslandExpandMode == "click" && click.IsEnabled);
             bool wasOn = session.Current.IslandAlertPopups;
             Toggle(popups); await Until(() => session.Current.IslandAlertPopups != wasOn && popups.IsEnabled);
+            var taskbar = Find<RadioButton>(window, "welcome.mode.taskbar");
+            Select(taskbar); await Until(() => session.Current.TaskbarMode && taskbar.IsEnabled);
+            Check(taskbar.IsChecked == true && !hide.IsVisible && !click.IsVisible && popups.IsVisible
+                && session.Current.DisplayMode == "notch" && session.Current.IslandHideMode == "idle" && session.Current.IslandExpandMode == "click",
+                "Welcome saves Taskbar and keeps the alert switch and saved island settings");
             Select(free); await Until(() => session.Current.DisplayMode == "floating" && notch.IsEnabled && free.IsEnabled);
-            Check(!hide.IsEnabled && click.IsEnabled, "A freely floating bar can change how it opens and keeps the hide choices disabled");
+            Check(!session.Current.TaskbarMode && !hide.IsEnabled && click.IsVisible && click.IsEnabled,
+                "Free Move restores the island choices and keeps the hide choices disabled");
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-3-" + language + (dark ? "-dark" : "-light") + ".png"));
             // A service not found on this computer folds below the others. Its disclosure style comes from the
             // guide window's resources; looking it up in the application's crashed every such onboarding.

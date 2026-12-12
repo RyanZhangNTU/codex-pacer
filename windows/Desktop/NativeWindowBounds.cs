@@ -69,6 +69,49 @@ internal static class NativeWindowBounds
     }
     internal static void ApplyPixels(Window window, MotionBounds bounds)
         => ApplyPixels(new WindowInteropHelper(window).Handle, bounds);
+    internal static void ClipToPolygon(IntPtr window, double[]? polygon)
+    {
+        IntPtr region = IntPtr.Zero;
+        if (polygon is { Length: 0 })
+        {
+            region = CreateRectRgn(0, 0, 0, 0);
+            if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        else if (polygon != null)
+        {
+            var points = new RegionPoint[polygon.Length / 2];
+            for (int i = 0; i < points.Length; i++)
+                points[i] = new((int)Math.Round(polygon[2 * i], MidpointRounding.AwayFromZero), (int)Math.Round(polygon[2 * i + 1], MidpointRounding.AwayFromZero));
+            region = CreatePolygonRgn(points, points.Length, 2); // WINDING
+            if (region == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        if (SetWindowRgn(window, region, false) != 0) return;
+        int error = Marshal.GetLastWin32Error();
+        if (region != IntPtr.Zero) DeleteObject(region);
+        throw new Win32Exception(error);
+    }
+    internal static void ClearLayeredPixels(IntPtr window)
+    {
+        if (!GetWindowRect(window, out var bounds)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        var size = new LayerSize(bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+        using var blank = new System.Drawing.Bitmap(size.Width, size.Height);
+        IntPtr bitmap = blank.GetHbitmap(), memory = IntPtr.Zero;
+        try
+        {
+            memory = CreateCompatibleDC(IntPtr.Zero);
+            if (memory == IntPtr.Zero || SelectObject(memory, bitmap) == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            var origin = default(RegionPoint);
+            uint blend = 0; // AC_SRC_OVER with SourceConstantAlpha = 0 in the four-byte BLENDFUNCTION.
+            if (!UpdateLayeredWindow(window, IntPtr.Zero, IntPtr.Zero, in size, memory, in origin, 0, in blend, 2 /* ULW_ALPHA */))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        finally
+        {
+            if (memory != IntPtr.Zero) DeleteDC(memory);
+            DeleteObject(bitmap);
+        }
+    }
     private static void ApplyPixels(IntPtr handle, MotionBounds bounds)
     {
         static int Pixel(double value) => checked((int)Math.Round(value, MidpointRounding.AwayFromZero));
@@ -86,8 +129,20 @@ internal static class NativeWindowBounds
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)] private static extern IntPtr GetWindowLongPtr(IntPtr hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
     [StructLayout(LayoutKind.Sequential)] private struct WindowRect { internal int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private readonly struct RegionPoint(int x, int y) { internal readonly int X = x, Y = y; }
+    [StructLayout(LayoutKind.Sequential)] private readonly struct LayerSize(int width, int height) { internal readonly int Width = width, Height = height; }
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreatePolygonRgn([In] RegionPoint[] points, int count, int fillMode);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr SelectObject(IntPtr dc, IntPtr value);
+    [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(IntPtr value);
+    [DllImport("user32.dll", SetLastError = true)] private static extern int SetWindowRgn(IntPtr window, IntPtr region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr window, out WindowRect rectangle);
+    [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateLayeredWindow(IntPtr window, IntPtr destination, IntPtr position, in LayerSize size,
+        IntPtr source, in RegionPoint origin, uint colorKey, in uint blend, uint flags);
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
 }

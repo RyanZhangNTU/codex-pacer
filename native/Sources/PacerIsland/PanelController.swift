@@ -1,4 +1,5 @@
 import AppKit
+import ObjectiveC
 import SwiftUI
 import PacerCore
 import QuartzCore
@@ -18,6 +19,25 @@ final class PanelController: NSObject {
     private let hardwareCameraFrame: (NSScreen) -> CGRect
     private let mediaTime: () -> TimeInterval
     private let makeDisplayLink: (NSScreen, Any, Selector) -> CADisplayLink?
+    private let statusBar: NSStatusBar?
+    private var usesExpandedInterface: Bool { statusView?.usesExpandedInterface == true }
+    private var statusItem: NSStatusItem?
+    private var statusView: MenuBarStatusView?
+    private var statusSessionLayoutAnimated: Bool?
+    private var statusSessionCancelling = false
+    /// When the current macOS 27 session began, on the event clock.
+    private var statusSessionBegan: TimeInterval?
+    private var statusObservers: [NSObjectProtocol] = []
+    private var statusVisibilityObservation: NSKeyValueObservation?
+    private var statusLayoutQueued = false
+    private var pendingStatusWidth: CGFloat?
+    private var pendingStatusLabel: String?
+    private var statusMenuOpen = false
+    private typealias MenuBarAnchor = (screen: NSScreen, frame: CGRect)
+    private var menuBarClick: MenuBarAnchor?
+    private var statusMenuClick: MenuBarAnchor?
+    private var statusItemStarted = 0.0
+    private var menuBarPopup: MenuBarPopup?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
     private var displayLink: CADisplayLink?
@@ -47,12 +67,14 @@ final class PanelController: NSObject {
     init(model: IslandModel, screens: @escaping () -> [NSScreen] = { NSScreen.screens },
          mediaTime: @escaping () -> TimeInterval = CACurrentMediaTime,
          makeDisplayLink: @escaping (NSScreen, Any, Selector) -> CADisplayLink? = { $0.displayLink(target: $1, selector: $2) },
-         hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil) {
+         hardwareCameraFrame: ((NSScreen) -> CGRect)? = nil,
+         statusBar: NSStatusBar? = .system) {
         self.model = model
         self.screens = screens
         self.hardwareCameraFrame = hardwareCameraFrame ?? Self.cameraFrame(on:)
         self.mediaTime = mediaTime
         self.makeDisplayLink = makeDisplayLink
+        self.statusBar = statusBar
         let presentation = IslandPresentation()
         self.presentation = presentation
         hosting = NSHostingView(rootView: IslandView(model: model, presentation: presentation))
@@ -83,11 +105,35 @@ final class PanelController: NSObject {
         }
         model.onBeginMove = { [weak self] grab in self?.beginMove(grab: grab) }
         model.pointerInAlertArea = { [weak self] in
-            self?.presentation.alertPlacement?.frame.contains(NSEvent.mouseLocation) == true
+            guard let self else { return false }
+            let frame = self.model.isMenuBar ? self.menuBarPopup?.targetFrame : self.presentation.alertPlacement?.frame
+            return frame?.contains(NSEvent.mouseLocation) == true
+        }
+        model.permitsMenuBarAlert = { [weak self] in
+            guard let self, let screen = self.menuBarScreen else { return false }
+            return self.model.showInFullscreen || !self.menuBarScreenIsFullscreen(screen)
         }
         model.onEndMoveGesture = { [weak self] in self?.finishMove() }
         observers.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.layout(animated: false) }
+        })
+        let workspace = NSWorkspace.shared.notificationCenter
+        observers.append(workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            Task { @MainActor in
+                guard let self, self.model.isMenuBar else { return }
+                if pid != ProcessInfo.processInfo.processIdentifier, self.model.expanded, !self.model.pinned { self.model.close() }
+                self.queueStatusLayout()
+            }
+        })
+        observers.append(workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.queueStatusLayout() }
+        })
+        observers.append(workspace.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                if self?.menuBarPopup != nil { self?.layout() }
+            }
         })
         // A pinned panel covered by full-screen windows or on a dark display is not being read.
         observers.append(NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: panel, queue: .main) { [weak self] _ in
@@ -96,18 +142,28 @@ final class PanelController: NSObject {
                 self.model.setVisibilityBlocked(.occluded, self.panel.isVisible && !self.panel.occlusionState.contains(.visible))
             }
         })
-        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] _ in
+        if let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
+            let primary = event.type == .leftMouseDown, time = event.timestamp, location = event.locationInWindow
             Task { @MainActor in
+                guard let self else { return }
+                if primary, self.expandedSessionClickCloses(at: location, time: time) {
+                    self.model.close()
+                    return
+                }
                 // Clicks elsewhere while collapsed have nothing to close.
-                guard let self, self.move != nil || self.model.expanded || self.model.pinned,
-                      !self.panel.frame.contains(NSEvent.mouseLocation) else { return }
+                guard self.move != nil || self.model.expanded || self.model.pinned,
+                      !self.keepsMenuBarPanelOpen,
+                      !self.panel.frame.contains(NSEvent.mouseLocation),
+                      !self.isMouseInStatusItem() else { return }
                 self.cancelMove()
                 self.model.close()
             }
         }) { monitors.append(monitor) }
         if let monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] event in
-            if let self, self.model.expandMode == .click, self.move == nil, self.model.expanded || self.model.pinned,
-               Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview) {
+            if let self, (self.model.expandMode == .click || self.model.isMenuBar), self.move == nil, self.model.expanded || self.model.pinned,
+               !self.keepsMenuBarPanelOpen,
+               Self.isOutsideIsland(event.window, panel: self.panel, preview: self.snapPreview),
+               !self.isEventInStatusItem(event) {
                 self.cancelMove()
                 self.model.close()
             }
@@ -128,7 +184,7 @@ final class PanelController: NSObject {
             return event
         }) { monitors.append(monitor) }
         layout(animated: false)
-        panel.orderFrontRegardless()
+        if !model.isMenuBar { panel.orderFrontRegardless() }
         if model.pinned { panel.makeKey() }
     }
 
@@ -143,9 +199,11 @@ final class PanelController: NSObject {
 
     func show() {
         guard !model.interactionSuspended else { return }
-        model.pinned = true
+        if !model.isMenuBar { model.pinned = true }
+        // AppKit provides no public equivalent to cancel() for starting a
+        // session. Requests from Pacer can still show its standalone panel.
         model.setExpanded(true)
-        panel.orderFrontRegardless()
+        if !model.isMenuBar { panel.orderFrontRegardless() }
         panel.makeKey()
     }
 
@@ -184,13 +242,34 @@ final class PanelController: NSObject {
         return CGRect(x: screen.frame.midX, y: screen.frame.maxY - height, width: 0, height: height)
     }
 
-    private func layout(animated: Bool = true) {
+    func layout(animated: Bool = true) {
         if move != nil, !Self.buttonHeld { checkForLostMouseUp() }
         guard move == nil else { return }
-        if !model.expanded { panel.resignKey() }
-        guard let screen = selectedScreen else { return }
-        let hardware = hardwareCameraFrame(screen)
-        let demoNotch = model.isDemo && hardware.height == 0 && CommandLine.arguments.contains("--demo-notch")
+        // Ordering out resigns key after the fade. Keep the glass in its
+        // current activation state while the dropdown is still on screen.
+        let closingMenuBar = menuBarPopup != nil && model.displayMode == .menuBar && model.alert == nil
+        if !model.expanded && !closingMenuBar { panel.resignKey() }
+        guard let fallbackScreen = selectedScreen else { return }
+        let hardwareFallback = hardwareCameraFrame(fallbackScreen)
+        let forceNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
+        let demoNotch = forceNotch && hardwareFallback.height == 0
+        let mode: IslandDisplayMode = forceNotch ? .notch : model.displayMode
+        if mode == .menuBar {
+            layoutMenuBar(fallbackScreen: fallbackScreen, animated: animated)
+            return
+        }
+        let animated = animated && menuBarPopup == nil
+        if menuBarPopup != nil {
+            stopMotion()
+            panel.orderOut(nil)
+            panel.contentView = hosting
+            menuBarPopup = nil
+        }
+        removeStatusItem()
+        panel.becomesKeyOnlyIfNeeded = true
+        if model.isMenuBar { model.isMenuBar = false }
+        let screen = fallbackScreen
+        let hardware = hardwareFallback
         let camera = demoNotch
             ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
         syncDisplayChoice(screen)
@@ -199,7 +278,6 @@ final class PanelController: NSObject {
         _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
-        let mode: IslandDisplayMode = demoNotch ? .notch : model.displayMode
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
             size: CompactBarSize.load(from: model.defaults))
         if model.isAttached != layout.attached { model.isAttached = layout.attached }
@@ -326,22 +404,439 @@ final class PanelController: NSObject {
             motion = IslandTransition(from: current, to: frame, rest: rest,
                                       hasBlackHeader: hasBlackHeader, anchor: moving, start: mediaTime(), reduceMotion: reduceMotion)
             motionRevision += 1
-            if displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) {
-                let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
-                                                                maximum: refreshRate, preferred: refreshRate)
-                displayLink = link
-                link.add(to: .main, forMode: .common)
-            }
+            startDisplayLink(on: screen)
         } else {
             stopMotion()
             apply(target)
         }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    // MARK: Menu Bar Mode
+
+    private var keepsMenuBarPanelOpen: Bool { model.isMenuBar && model.pinned }
+
+    private var statusItemButtonScreenFrame: CGRect? {
+        guard let button = statusItem?.button, let window = button.window else { return nil }
+        let frame = window.convertToScreen(button.convert(button.bounds, to: nil))
+        return frame.isEmpty ? nil : frame
+    }
+
+    private func screen(containing frame: CGRect) -> NSScreen? {
+        let displays = screens()
+        return IslandGeometry.menuBarScreenIndex(anchor: frame, screens: displays.map(\.frame)).map { displays[$0] }
+    }
+
+    private var menuBarScreen: NSScreen? {
+        if let click = menuBarClick, screens().contains(click.screen) { return click.screen }
+        return statusItemButtonScreenFrame.flatMap(screen(containing:)) ??
+            statusItem?.button?.window?.screen ??
+            screens().first { $0.frame.contains(NSEvent.mouseLocation) } ?? screens().first
+    }
+
+    private var visibleStatusFrame: CGRect? {
+        guard let statusItem, statusItem.isVisible, let button = statusItem.button,
+              !button.isHiddenOrHasHiddenAncestor, button.visibleRect.contains(button.bounds),
+              let window = button.window, window.isVisible, window.alphaValue > 0,
+              window.occlusionState.contains(.visible),
+              let frame = statusItemButtonScreenFrame, let screen = screen(containing: frame),
+              IslandGeometry.menuBarContainsItem(frame, screen: screen.frame, visible: screen.visibleFrame,
+                  systemThickness: statusBar?.thickness ?? 0, safeAreaTop: screen.safeAreaInsets.top,
+                  camera: hardwareCameraFrame(screen)) else { return nil }
+        return frame
+    }
+
+    private func isMouseInStatusItem(_ location: CGPoint = NSEvent.mouseLocation) -> Bool {
+        if let click = menuBarClick, click.frame.contains(location) { return true }
+        return visibleStatusFrame?.contains(location) == true
+    }
+
+    /// macOS 27 consumes clicks on the item and keeps an active session through
+    /// another click, so that click closes the panel here. The opening click
+    /// can arrive after the session began; its earlier timestamp excludes it.
+    private func expandedSessionClickCloses(at location: CGPoint, time: TimeInterval) -> Bool {
+        guard usesExpandedInterface, model.expanded,
+              Self.clickFollowsSession(clickTime: time, sessionBegan: statusSessionBegan) else { return false }
+        return isMouseInStatusItem(location)
+    }
+
+    static func clickFollowsSession(clickTime: TimeInterval, sessionBegan: TimeInterval?) -> Bool {
+        guard let sessionBegan else { return false }
+        return clickTime > sessionBegan
+    }
+
+    private func isEventInStatusItem(_ event: NSEvent) -> Bool {
+        guard let window = statusItem?.button?.window else { return false }
+        return event.window === window
+    }
+
+    static func dismissesPinnedMenuBarPanel(event: NSEvent?, statusWindow: NSWindow?) -> Bool {
+        // AppKit uses the same end callback for focus changes and explicit dismissals.
+        guard let event else { return false }
+        switch event.type {
+        case .keyDown:
+            return event.keyCode == 53
+        case .leftMouseDown, .rightMouseDown:
+            return statusWindow != nil && event.window === statusWindow
+        default:
+            return false
+        }
+    }
+
+    private func ensureStatusItem() {
+        guard statusItem == nil, let statusBar else { return }
+        let item = statusBar.statusItem(withLength: 30)
+        guard let button = item.button else {
+            statusBar.removeStatusItem(item)
+            return
+        }
+        statusItem = item
+        statusItemStarted = mediaTime()
+        item.autosaveName = "CodexPacer"
+        statusVisibilityObservation = item.observe(\.isVisible) { [weak self] _, _ in
+            Task { @MainActor in self?.queueStatusLayout() }
+        }
+        let content = MenuBarStatusContent(model: model, updateWidth: { [weak self, weak item] width in
+            guard let self, let item, self.statusItem === item, width > 0,
+                  ceil(width) != (self.pendingStatusWidth ?? item.length) else { return }
+            self.pendingStatusWidth = ceil(width)
+            self.queueStatusLayout()
+        }, updateLabel: { [weak self, weak item] label in
+            guard let self, let item, self.statusItem === item else { return }
+            self.pendingStatusLabel = label
+            self.queueStatusLayout()
+        })
+        let usesExpandedInterface: Bool
+        if #available(macOS 27.0, *) {
+            usesExpandedInterface = StatusItemExpandedInterface.install(delegate: self, on: item)
+        } else {
+            usesExpandedInterface = false
+        }
+        button.postsFrameChangedNotifications = true
+        let view = MenuBarStatusView(button: button, content: content, thickness: statusBar.thickness,
+                                     usesExpandedInterface: usesExpandedInterface)
+        statusView = view
+        view.press = { [weak self] event in self?.statusItemClicked(event: event) }
+        view.windowChanged = { [weak self] in self?.observeStatusWindow() }
+        view.appearanceChanged = { [weak self, weak view] in
+            guard let self, let view, view.isLight != self.model.menuBarLight else { return }
+            self.queueStatusLayout()
+        }
+        view.updateAccessibilityLabel("Codex Pacer")
+        button.target = self
+        if usesExpandedInterface {
+            // Clicks go to the session delegate; only accessibility presses reach the button.
+            button.action = #selector(performAccessibilityStatusItemPress(_:))
+        } else {
+            button.setAccessibilityElement(false)
+            button.action = #selector(performStatusItemAction(_:))
+        }
+        updateStatusAppearance()
+        observeStatusWindow()
+        // The system can install the button's window after this layout.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self, weak item] in
+            guard let self, let item, self.statusItem === item else { return }
+            self.queueStatusLayout()
+        }
+    }
+
+    private func observeStatusWindow() {
+        statusObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        statusObservers.removeAll()
+        if let button = statusItem?.button {
+            statusObservers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification,
+                object: button, queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.queueStatusLayout() }
+            })
+        }
+        if let window = statusItem?.button?.window {
+            for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification,
+                         NSWindow.didChangeScreenNotification, NSWindow.didChangeOcclusionStateNotification] {
+                statusObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                    Task { @MainActor in self?.queueStatusLayout() }
+                })
+            }
+        }
+        queueStatusLayout()
+    }
+
+    private func queueStatusLayout() {
+        guard statusItem != nil, !statusLayoutQueued else { return }
+        statusLayoutQueued = true
+        scheduleStatusLayoutIfIdle()
+    }
+
+    private func scheduleStatusLayoutIfIdle() {
+        guard statusLayoutQueued, statusSessionLayoutAnimated == nil, !statusSessionCancelling,
+              menuBarPopup?.isAnimating != true else { return }
+        DispatchQueue.main.async { [weak self, weak item = statusItem] in
+            // A press can start or reverse a fade after the work was queued.
+            guard let self, let item, self.statusItem === item, self.statusLayoutQueued,
+                  self.statusSessionLayoutAnimated == nil, !self.statusSessionCancelling,
+                  self.menuBarPopup?.isAnimating != true else { return }
+            self.statusLayoutQueued = false
+            if let width = self.pendingStatusWidth {
+                self.pendingStatusWidth = nil
+                if item.length != width { item.length = width }
+            }
+            if let label = self.pendingStatusLabel {
+                self.pendingStatusLabel = nil
+                self.statusView?.updateAccessibilityLabel(label)
+            }
+            self.statusView?.updateButtonHeight()
+            self.updateStatusAppearance()
+            self.layout(animated: false)
+        }
+    }
+
+    private func updateStatusAppearance() {
+        guard let view = statusView else { return }
+        let light = view.isLight
+        view.updateIconAppearance(light: light)
+        if model.menuBarLight != light { model.menuBarLight = light }
+    }
+
+    private func removeStatusItem() {
+        guard let statusItem else { return }
+        self.statusItem = nil
+        if #available(macOS 27.0, *), usesExpandedInterface {
+            if !statusSessionCancelling, let session = StatusItemExpandedInterface.session(on: statusItem) {
+                StatusItemExpandedInterface.cancel(session)
+            }
+            StatusItemExpandedInterface.setDelegate(nil, on: statusItem)
+        }
+        statusSessionLayoutAnimated = nil
+        statusSessionCancelling = false
+        statusVisibilityObservation = nil
+        statusView?.windowChanged = nil
+        statusView?.removeFromSuperview()
+        statusView = nil
+        statusObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        statusObservers.removeAll()
+        statusLayoutQueued = false
+        pendingStatusWidth = nil
+        pendingStatusLabel = nil
+        statusBar?.removeStatusItem(statusItem)
+        menuBarClick = nil
+        model.menuBarItemVisible = nil
+        model.menuBarLight = nil
+    }
+
+    /// A full-screen window fills the display in the active space. The window
+    /// server provides its bounds without reading titles or requesting capture.
+    private func menuBarScreenIsFullscreen(_ screen: NSScreen) -> Bool {
+        guard let primary = screens().first,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                  as? [[String: Any]] else { return false }
+        let frame = screen.frame
+        let bounds = CGRect(x: frame.minX, y: primary.frame.maxY - frame.maxY, width: frame.width, height: frame.height)
+        return windows.contains { window in
+            guard let layer = window[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = window[kCGWindowOwnerPID as String] as? Int32, pid != ProcessInfo.processInfo.processIdentifier,
+                  let raw = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let rect = CGRect(dictionaryRepresentation: raw as CFDictionary) else { return false }
+            return rect.insetBy(dx: -1, dy: -1).contains(bounds) && bounds.insetBy(dx: -1, dy: -1).contains(rect)
+        }
+    }
+
+    private func menuBarAnchor(for event: NSEvent?) -> MenuBarAnchor? {
+        guard statusItem?.isVisible == true, let frame = statusItemButtonScreenFrame,
+              let source = screen(containing: frame) else { return nil }
+        guard let event, [.leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp].contains(event.type),
+              isEventInStatusItem(event) else { return (source, frame) }
+        let location = NSEvent.mouseLocation
+        guard let clicked = screens().first(where: { $0.frame.contains(location) }) else { return nil }
+        if source == clicked { return (clicked, frame) }
+        // The system can mirror a status button on a second display.
+        let mirrored = frame.offsetBy(dx: clicked.frame.maxX - source.frame.maxX, dy: clicked.frame.maxY - source.frame.maxY)
+        let anchor = mirrored.contains(location) ? mirrored : CGRect(x: location.x - frame.width / 2, y: mirrored.minY,
+                                                                     width: frame.width, height: frame.height)
+        return (clicked, anchor)
+    }
+
+    @objc private func performStatusItemAction(_ sender: Any?) {
+        statusItemClicked(event: NSApp.currentEvent)
+    }
+
+    @objc private func performAccessibilityStatusItemPress(_ sender: Any?) {
+        guard !model.interactionSuspended else { return }
+        if model.expanded {
+            model.close()
+        } else {
+            menuBarClick = menuBarAnchor(for: nil)
+            show()
+        }
+    }
+
+    private func statusItemClicked(event: NSEvent?) {
+        guard let view = statusView else { return }
+        if MenuBarStatusView.isContextPress(event) {
+            showStatusItemMenu(from: view, event: event)
+            return
+        }
+        guard !usesExpandedInterface, !model.interactionSuspended,
+              event?.modifierFlags.contains(.command) != true else { return }
+        if model.expanded {
+            model.close()
+        } else {
+            menuBarClick = menuBarAnchor(for: event)
+            show()
+        }
+    }
+
+    private func showStatusItemMenu(from view: MenuBarStatusView, event: NSEvent?) {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ key: String, _ action: Selector, shortcut: String = "", enabled: Bool = true) {
+            let item = NSMenuItem(title: L10n.text(key), action: action, keyEquivalent: shortcut)
+            item.target = self
+            item.isEnabled = enabled
+            menu.addItem(item)
+        }
+        if model.expanded {
+            add("menu_bar.close_panel", #selector(closeMenuBarDropdown), enabled: !model.interactionSuspended)
+        } else {
+            add("menu_bar.open_panel", #selector(openMenuBarDropdown), enabled: !model.interactionSuspended)
+        }
+        add("activity.mark_all_read", #selector(markAllReadFromStatusMenu), enabled: model.canMarkAllRead)
+        menu.addItem(.separator())
+        add("common.refresh", #selector(refreshFromStatusMenu),
+            enabled: !model.enabledProviders.allSatisfy { model.providerRefreshing($0) })
+        add("common.settings_menu", #selector(openSettingsFromStatusMenu), shortcut: ",")
+        menu.addItem(.separator())
+        add("common.quit", #selector(quitFromStatusMenu), shortcut: "q")
+        statusMenuClick = menuBarAnchor(for: event)
+        statusMenuOpen = true
+        updateStatusHighlight()
+        defer {
+            statusMenuClick = nil
+            statusMenuOpen = false
+            updateStatusHighlight()
+        }
+        let bottom = view.isFlipped ? view.bounds.maxY : view.bounds.minY
+        menu.popUp(positioning: nil, at: CGPoint(x: view.bounds.minX, y: bottom), in: view)
+    }
+
+    @objc private func closeMenuBarDropdown() { model.close() }
+    @objc private func openMenuBarDropdown() {
+        guard !model.interactionSuspended, let item = statusItem else { return }
+        let click = statusMenuClick
+        // Finish the context menu's tracking before presenting the panel.
+        DispatchQueue.main.async { [weak self, weak item] in
+            guard let self, let item, self.statusItem === item else { return }
+            self.menuBarClick = click
+            self.show()
+        }
+    }
+    @objc private func markAllReadFromStatusMenu() { model.markAllRead() }
+    @objc private func refreshFromStatusMenu() {
+        model.refreshQuota()
+        model.refreshTaskSources()
+    }
+    @objc private func openSettingsFromStatusMenu() {
+        model.onSettings?(nil)
+    }
+    @objc private func quitFromStatusMenu() {
+        model.onQuit?()
+    }
+
+    private func layoutMenuBar(fallbackScreen: NSScreen, animated: Bool) {
+        ensureStatusItem()
+        guard statusSessionLayoutAnimated == nil, !statusSessionCancelling else { return }
+        if #available(macOS 27.0, *), usesExpandedInterface, !model.expanded,
+           let item = statusItem, let session = StatusItemExpandedInterface.session(on: item) {
+            statusSessionCancelling = true
+            StatusItemExpandedInterface.cancel(session)
+            return
+        }
+        let visibleFrame = visibleStatusFrame
+        if statusItem != nil, visibleFrame != nil || mediaTime() - statusItemStarted >= 0.45 {
+            let visible = visibleFrame != nil
+            if model.menuBarItemVisible != visible { model.menuBarItemVisible = visible }
+        }
+        if !model.expanded { menuBarClick = nil }
+        let screen = menuBarScreen ?? fallbackScreen
+        let hardware = hardwareCameraFrame(screen)
+        if model.screenNotchSize != hardware.size { model.screenNotchSize = hardware.size }
+        if !model.isMenuBar { model.isMenuBar = true }
+        if model.isAttached { model.isAttached = false }
+        if model.atHardwareNotch { model.atHardwareNotch = false }
+        if model.notchWidth != 0 { model.notchWidth = 0 }
+        if model.sideDock != nil { model.sideDock = nil }
+        if model.opensUp { model.opensUp = false }
+        if model.dockedEdge != nil { model.dockedEdge = nil }
+        panel.becomesKeyOnlyIfNeeded = false
+        let dropdownWidth = IslandWidth.sidePanel(contentWidth: model.measuredContentWidth)
+        let buttonFrame = visibleFrame.flatMap {
+            self.screen(containing: $0) == screen ? $0 : nil
+        } ?? (menuBarClick?.screen == screen ? menuBarClick?.frame : nil)
+        let expandedFrame = IslandGeometry.menuBarDropdownFrame(anchor: buttonFrame, visible: screen.visibleFrame,
+            width: dropdownWidth, contentHeight: model.panelContentHeight)
+        let alertSize = IslandAlertMotion.size(summary: model.alert?.summary.isEmpty == false)
+        let alertPlacement = model.alert.flatMap { _ in
+            IslandAlertPlacement.menuBar(anchor: buttonFrame, size: alertSize, visible: screen.visibleFrame,
+                fullScreen: !model.showInFullscreen && menuBarScreenIsFullscreen(screen), showsInFullscreen: model.showInFullscreen)
+        }
+        if alertPlacement == nil { model.dismissAlert(layout: false) }
+        let appearance = NSAppearance(named: model.appearance.isLight ? .aqua : .darkAqua)
+        if panel.appearance?.name != appearance?.name { panel.appearance = appearance }
+        model.coverTone(false)
+        // A click can open the panel from a temporarily revealed menu bar.
+        // The full-screen preference gates unsolicited alerts above.
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        if !panel.hasShadow { panel.hasShadow = true }
+        if menuBarPopup == nil {
+            stopMotion()
+            panel.orderOut(nil)
+            decoration?.orderOut(nil)
+            alertDepth?.orderOut(nil)
+            presentation.alert = nil
+            let popup = MenuBarPopup(model: model, mediaTime: mediaTime)
+            popup.didFinishFade = { [weak self] in
+                self?.updateStatusHighlight()
+                self?.scheduleStatusLayoutIfIdle()
+            }
+            menuBarPopup = popup
+            panel.contentView = popup
+            if !model.expanded && model.alert == nil { popup.prepareDropdown(frame: expandedFrame) }
+        }
+        let frame = alertPlacement?.frame ?? (model.expanded ? expandedFrame : nil)
+        if model.expanded { updateStatusHighlight() }
+        menuBarPopup?.update(frame: frame, item: buttonFrame, alert: model.alert, animated: animated,
+                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        if menuBarPopup?.isAnimating == true {
+            startDisplayLink(on: screen)
+        } else if displayLink != nil {
+            stopMotion()
+        }
+    }
+
+    private func updateStatusHighlight() {
+        guard !usesExpandedInterface, menuBarPopup?.isAnimating != true, let button = statusItem?.button else { return }
+        let highlighted = model.expanded || statusMenuOpen
+        guard button.isHighlighted != highlighted else { return }
+        button.highlight(highlighted)
+        // Submit the native selection while a synchronous draw is safe.
+        button.displayIfNeeded()
+    }
+
+    private func startDisplayLink(on screen: NSScreen) {
+        guard displayLink == nil, let link = makeDisplayLink(screen, self, #selector(step(_:))) else { return }
+        let refreshRate = Float(max(30, screen.maximumFramesPerSecond))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, refreshRate),
+                                                        maximum: refreshRate, preferred: refreshRate)
+        displayLink = link
+        link.add(to: .main, forMode: .common)
     }
 
     @objc private func step(_ link: CADisplayLink) { advanceMotion(to: link.targetTimestamp) }
 
     func advanceMotion(to time: TimeInterval) {
+        if let popup = menuBarPopup {
+            popup.advanceFade(to: time)
+            if !popup.isAnimating { stopMotion() }
+            return
+        }
         guard var motion else { stopMotion(); return }
         let revision = motionRevision
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion != motion.reduceMotion {
@@ -507,15 +1002,128 @@ final class PanelController: NSObject {
 
     func stop() {
         cancelMove()
+        panel.orderOut(nil)
+        stopMotion()
+        removeStatusItem()
+        if menuBarPopup != nil {
+            panel.contentView = nil
+            menuBarPopup = nil
+        }
         snapPreview?.close(); snapPreview = nil
         if let decoration { panel.removeChildWindow(decoration); decoration.close() }
         decoration = nil
         if let alertDepth { panel.removeChildWindow(alertDepth); alertDepth.close() }
         alertDepth = nil
-        stopMotion()
         monitors.forEach { NSEvent.removeMonitor($0) }
-        observers.forEach { NotificationCenter.default.removeObserver($0) }
-        panel.orderOut(nil)
+        observers.forEach {
+            NotificationCenter.default.removeObserver($0)
+            NSWorkspace.shared.notificationCenter.removeObserver($0)
+        }
+    }
+}
+
+@available(macOS 27.0, *)
+extension PanelController {
+    #if compiler(>=6.4)
+    typealias ExpandedInterfaceSession = NSStatusItemExpandedInterfaceSession
+    #else
+    typealias ExpandedInterfaceSession = NSObject
+    #endif
+
+    @objc(statusItem:didBeginExpandedInterfaceSession:)
+    func statusItem(_ item: NSStatusItem, didBegin session: ExpandedInterfaceSession) {
+        guard statusItem === item, StatusItemExpandedInterface.session(on: item) === session else { return }
+        guard model.displayMode == .menuBar, !model.interactionSuspended else {
+            statusSessionCancelling = true
+            StatusItemExpandedInterface.cancel(session)
+            return
+        }
+        // A standalone panel can already be up after an Open Panel command.
+        // Treat activation in that state as a close, just as for a tracked panel.
+        if model.expanded {
+            model.close()
+            return
+        }
+        statusSessionBegan = mediaTime()
+        queueStatusSessionLayout(item: item, animated: true)
+        menuBarClick = menuBarAnchor(for: NSApp.currentEvent)
+        model.setExpanded(true)
+    }
+
+    @objc(statusItemDidEndExpandedInterfaceSession:animated:)
+    func statusItemDidEndExpandedInterfaceSession(_ item: NSStatusItem, animated: Bool) {
+        guard statusItem === item, StatusItemExpandedInterface.session(on: item) == nil else { return }
+        let cancelledByPacer = statusSessionCancelling
+        statusSessionCancelling = false
+        statusSessionBegan = nil
+        queueStatusSessionLayout(item: item, animated: animated)
+        if !cancelledByPacer, !keepsMenuBarPanelOpen ||
+            Self.dismissesPinnedMenuBarPanel(event: NSApp.currentEvent, statusWindow: item.button?.window) {
+            model.close()
+        }
+    }
+
+    private func queueStatusSessionLayout(item: NSStatusItem, animated: Bool) {
+        let alreadyQueued = statusSessionLayoutAnimated != nil
+        statusSessionLayoutAnimated = animated
+        guard !alreadyQueued else { return }
+        // Let AppKit unwind menu navigation before starting the popup fade.
+        DispatchQueue.main.async { [weak self, weak item] in
+            guard let self, let item, self.statusItem === item,
+                  let animated = self.statusSessionLayoutAnimated else { return }
+            self.statusSessionLayoutAnimated = nil
+            self.layout(animated: animated)
+            self.scheduleStatusLayoutIfIdle()
+        }
+    }
+}
+
+#if compiler(>=6.4)
+// The SDK checks both required Objective-C selectors against the methods above.
+@available(macOS 27.0, *)
+extension PanelController: @preconcurrency NSStatusItemExpandedInterfaceDelegate {}
+#endif
+
+@available(macOS 27.0, *)
+@MainActor
+private enum StatusItemExpandedInterface {
+    #if compiler(>=6.4)
+    private static let delegateSetter = #selector(setter: NSStatusItem.expandedInterfaceDelegate)
+    private static let sessionGetter = #selector(getter: NSStatusItem.expandedInterfaceSession)
+    private static let cancelSelector = #selector(NSStatusItemExpandedInterfaceSession.cancel)
+    #else
+    private static let delegateSetter = NSSelectorFromString("setExpandedInterfaceDelegate:")
+    private static let sessionGetter = NSSelectorFromString("expandedInterfaceSession")
+    private static let cancelSelector = NSSelectorFromString("cancel")
+    #endif
+
+    // Use direct AppKit API once CI builds with the macOS 27 SDK.
+    static func install(delegate: PanelController, on item: NSStatusItem) -> Bool {
+        guard item.responds(to: delegateSetter), item.responds(to: sessionGetter) else { return false }
+        if let delegateProtocol = objc_getProtocol("NSStatusItemExpandedInterfaceDelegate"),
+           !class_conformsToProtocol(PanelController.self, delegateProtocol) {
+            class_addProtocol(PanelController.self, delegateProtocol)
+        }
+        // AppDelegate owns the controller for the life of this weak delegate.
+        setDelegate(delegate, on: item)
+        return true
+    }
+
+    static func setDelegate(_ delegate: PanelController?, on item: NSStatusItem) {
+        typealias Setter = @convention(c) (NSStatusItem, Selector, PanelController?) -> Void
+        let implementation = unsafeBitCast(item.method(for: delegateSetter), to: Setter.self)
+        implementation(item, delegateSetter, delegate)
+    }
+
+    static func session(on item: NSStatusItem) -> NSObject? {
+        item.value(forKey: NSStringFromSelector(sessionGetter)) as? NSObject
+    }
+
+    static func cancel(_ session: NSObject) {
+        typealias Cancel = @convention(c) (NSObject, Selector) -> Void
+        guard session.responds(to: cancelSelector) else { return }
+        let implementation = unsafeBitCast(session.method(for: cancelSelector), to: Cancel.self)
+        implementation(session, cancelSelector)
     }
 }
 

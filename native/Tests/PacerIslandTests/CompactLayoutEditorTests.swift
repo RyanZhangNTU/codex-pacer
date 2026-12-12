@@ -29,7 +29,7 @@ final class CompactLayoutEditorTests: XCTestCase {
         var position: IslandPosition?
         let pane = SettingsPositionPane(model: model, displayMode: Binding(get: { mode }, set: { mode = $0 }),
             position: Binding(get: { position }, set: { position = $0 }),
-            displayID: .constant(0), fullscreen: .constant(false), positionPerDisplay: .constant(true))
+            displayID: .constant(0), fullscreen: .constant(false), positionPerDisplay: .constant(true), openLayout: {})
         model.screenNotchSize = .zero
         XCTAssertEqual(pane.customBinding.wrappedValue, .center)
         XCTAssertNil(position, "Showing the legacy Automatic choice must not save a position")
@@ -132,6 +132,43 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertNotEqual(codex, none, "A disabled quota keeps a placeholder in the editor")
         XCTAssertEqual(draft, original)
         XCTAssertEqual(defaults.persistentDomain(forName: name) as NSDictionary?, before, "Rendering drafts must not save Settings")
+        await model.shutdown()
+    }
+
+    func testMenuBarStripDragCanMoveToEitherEndOfTheSameRow() throws {
+        var layout = CompactBarConfiguration.menuBarStandard(enabled: [.claude])
+        let quota = try XCTUnwrap(layout.quotaItems.first)
+        let settings = layout.quotas
+        func drag(_ item: CompactBarConfiguration.Item, to x: CGFloat) {
+            let strip = CGRect(x: 0, y: 0, width: 524, height: 24)
+            let chips = layout.trailing.enumerated().map { index, item in
+                CompactEditorDropRegion(lane: .trailing, before: item,
+                    frame: CGRect(x: 400 + index * 40, y: 0, width: 36, height: 22))
+            }
+            CompactEditorDropRegion.move(item, at: CGPoint(x: x, y: 12),
+                regions: [.init(lane: .trailing, before: nil, frame: strip)] + chips, layout: &layout)
+        }
+        drag(.warnings, to: 50)
+        XCTAssertEqual(layout.trailing, [.warnings, .activity, quota])
+        drag(.activity, to: 523)
+        XCTAssertEqual(layout.trailing, [.warnings, quota, .activity])
+        XCTAssertTrue(layout.leading.isEmpty)
+        XCTAssertEqual(layout.quotas, settings)
+    }
+
+    func testMenuBarEditorFitsInOneStripWhenTheItemIsNarrow() async throws {
+        let (model, _, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let providers = Set(model.enabledProviders)
+        var draft = CompactBarConfiguration()
+        draft.trailing = [.activity]
+        let snapshot = model.compactBarSnapshot(preview: draft, menuBar: true)
+        XCTAssertEqual(snapshot.output.trailing, [CompactBarConfiguration.Item.activity.rawValue])
+        let editor = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers, snapshot: snapshot)
+        let host = NSHostingView(rootView: editor.frame(width: 524))
+        let height = host.fittingSize.height
+        XCTAssertGreaterThanOrEqual(height, MenuBarMiniBar.height)
+        XCTAssertLessThanOrEqual(height, 24, "The menu bar preview and editing controls share one strip")
         await model.shutdown()
     }
 }

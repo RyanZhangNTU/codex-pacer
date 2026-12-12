@@ -147,6 +147,26 @@ Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 e
 
 Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle-cpu-checks).
 
+## Taskbar mode
+
+One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
+
+The taskbar layout has its own Core projection and starts from Core's menu bar default, which uses the `trailing` lane. The editor and tray show one row, with older layouts read leading first, then trailing. A drop with no chip to anchor to goes in `trailing`. Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
+
+The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`, which can be the overflow chevron. Alerts use icon 1. The shell places the HWND once in the anchor monitor's work area before showing the flyout. The surface rests 12 pixels from the taskbar. Height changes resize the surface and its region inside the fixed window. The glass backdrop follows the same outline, and clicks outside it pass through.
+
+After the first snapshot, the shell lays out the flyout by icon 1, shows it behind an empty window region, then initializes the hidden glass backdrop. Each step runs separately at dispatcher idle so a click can interrupt between steps. The shell draws full and partially faded frames before hiding the flyout and keeping its controls and backdrop for the next open. This repeats when you switch to Taskbar mode or a display change invalidates the canvas.
+
+The panel and alerts start transparent. Ticks less than half a display frame apart count as the same frame. The fade begins after two consecutive intervals no longer than the greater of 1.5 display frames and 25 ms, or on the first tick after a 120 ms timeout. Each tick advances the fade and slide by at most the greater of 1.5 display frames and 1/60 second, so slow frames stretch the motion. At regular cadence the panel and alerts open in 200 ms with cubic ease-out and close in 140 ms, then the window hides. A tray click during motion reverses the panel immediately from its current progress, with duration scaled to the distance left. Turning off Windows Animation effects keeps the fade and removes the slide. Panel input ends when closing starts. A tray click within 400 ms of a deactivation close is consumed so the same click cannot reopen the panel.
+
+For both glass appearances, WPF draws the tint in the same layer as the rim and content, so they fade together. The native underlay still supplies blur, brightness and noise.
+
+On Windows 11, the visible Settings or Welcome page checks the registered IDs against `IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`. It watches the key with `RegNotifyChangeKeyValue`. Explorer writes an executable's record some time after its icon first appears; a new build had none even after quitting. Until a record exists, a background read compares each icon's `Shell_NotifyIconGetRect` with the taskbar's UI Automation buttons. A hidden icon reports the overflow button (`SystemTrayIcon`), and a promoted one reports its own `NotifyItemIcon`. A record always wins. Windows 10 shows no promotion hint.
+
+The tray menu takes the foreground before it reads the panel state, so an unpinned panel has already closed and the first item says Open Panel.
+
+Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu, alerts and settings checks.
+
 ## Glass and Composition backdrop
 
 `islandAppearance` uses the Mac values `classic` (Black), `liquidGlass`, `liquidGlassLight` and `graphite`. A missing or unknown value means `liquidGlass`. A change saves at once without restarting the engine or collectors.

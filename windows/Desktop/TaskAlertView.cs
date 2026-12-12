@@ -12,6 +12,9 @@ namespace CodexPacer.Windows;
 
 internal sealed class TaskAlertView : Grid
 {
+    internal static AlertFace SettledFace { get; } = new(true, 1, 1, 0, true, true,
+        new(1, 1, 1, 1, 1, 1, 1), default, default, new(1, 1, 1, 1, 1, 1, 1),
+        1, 1, 1, 0, 0, 0, 0);
     internal EngineTaskAlert Alert { get; }
     internal Color Tint => tint.Color;
     private readonly EngineAlertTone tone;

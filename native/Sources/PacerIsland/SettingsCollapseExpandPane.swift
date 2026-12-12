@@ -6,22 +6,29 @@ enum CollapseExpandRow: String, CaseIterable {
     case expand = "main.panel.expand"
     case popups = "show_expand.popups"
     case retention = "reminders.retention"
+
+    static func shown(menuBar: Bool, welcome: Bool = false) -> [Self] {
+        allCases.filter { !(menuBar && ($0 == .hide || $0 == .expand)) && !(welcome && $0 == .retention) }
+    }
 }
 
 struct SettingsCollapseExpandPane: View {
     @ObservedObject var model: IslandModel
     let attachesHere: Bool
+    let menuBar: Bool
     @Binding var retention: Int
     /// The top centre, or a moved island resting against a screen edge.
     private var canHide: Bool { IslandHiddenGeometry.canHide(attached: attachesHere, edge: model.dockedEdge) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 22) {
-            CollapseExpandPreview(settings: .init(hideMode: model.islandHideMode, canHide: canHide,
-                notch: model.atHardwareNotch ? model.screenNotchSize : .zero,
-                alerts: model.islandAlertPopups, expandMode: model.expandMode), appearance: model.appearance)
+            if !menuBar {
+                CollapseExpandPreview(settings: .init(hideMode: model.islandHideMode, canHide: canHide,
+                    notch: model.atHardwareNotch ? model.screenNotchSize : .zero,
+                    alerts: model.islandAlertPopups, expandMode: model.expandMode), appearance: model.appearance)
+            }
             MainCard {
-                ForEach(CollapseExpandRow.allCases, id: \.self) { row in
+                ForEach(CollapseExpandRow.shown(menuBar: menuBar), id: \.self) { row in
                     if row == .retention {
                         CardPicker(title: L10n.text(row.rawValue), selection: $retention, options: [
                             (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),

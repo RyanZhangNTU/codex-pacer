@@ -285,7 +285,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         panel = PanelController(model: model)
         reopenObserver = DistributedNotificationCenter.default().addObserver(forName: showExistingIsland,
             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.panel.show() }
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.model.isMenuBar { self.showSettings() } else { self.panel.show() }
+                }
             }
         model.onSettings = { [weak self] in self?.showSettingsPane($0) }
         model.onQuit = { [weak self] in self?.quit() }
@@ -575,9 +578,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if policy == .accessory, open { NSApp.activate(ignoringOtherApps: true) }
     }
 
-    /// A click on the Dock icon brings the main window back.
+    /// Reopening from Finder or the Dock brings the main window back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if settingsWindow?.isVisible != true { showSettings() }
+        if model.isMenuBar || settingsWindow?.isVisible != true { showSettings() }
         return true
     }
 

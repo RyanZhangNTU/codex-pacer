@@ -134,6 +134,8 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
 
+On Mac, choose **Settings → Position → Menu Bar** to tuck Pacer into the menu bar. Click the item to open the panel or right-click for quick actions such as Refresh and Settings. Choose what the item shows under **Settings → Layout → Menu Bar**. On Windows, choose **Taskbar** instead to keep Pacer in the taskbar's notification area.
+
 <img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
 
 <a id="install"></a>

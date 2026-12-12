@@ -65,18 +65,23 @@ internal sealed partial class SettingsWindow
         }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
     private string[] CompactProviders() => NativeCompactBar.Providers(session.Current, engine?.LatestSnapshot);
-    private CompactProjection ReadCompact() => NativeCompactBar.Shared.Read(session.Current, ui.Language, CompactProviders(), engine?.LatestSnapshot?.CompactContext, session: session);
+    private NativeCompactBar LayoutBar => session.Current.TaskbarMode ? NativeCompactBar.Taskbar : NativeCompactBar.Shared;
+    private CompactProjection ReadCompact(bool taskbar = false) => (taskbar ? NativeCompactBar.Taskbar : NativeCompactBar.Shared)
+        .Read(session.Current, ui.Language, CompactProviders(), engine?.LatestSnapshot?.CompactContext, session: session);
     private async Task EditCompact(CompactEdit edit)
     {
         if (sourceClosed || !CollapsedEditorOpen || busy || compactEditor?.IsVisible != true) return;
         bool removingQuota = edit.Kind == "hide" && edit.Component == compactSelected && edit.Component?.StartsWith("quota:", StringComparison.Ordinal) == true;
+        bool taskbar = session.Current.TaskbarMode;
+        var bar = LayoutBar;
         CompactProjection? edited = null;
         var snapshot = engine?.LatestSnapshot ?? ShellProjection.Client?.LatestSnapshot;
         if (snapshot == null) return;
         var result = await Change(async p =>
         {
-            edited = await NativeCompactBar.Shared.ReadAsync(p, ui.Language, NativeCompactBar.Providers(p, snapshot), snapshot?.CompactContext, action: edit);
-            return edited.Apply(p);
+            if (p.TaskbarMode != taskbar) return p;
+            edited = await bar.ReadAsync(p, ui.Language, NativeCompactBar.Providers(p, snapshot), snapshot.CompactContext, action: edit);
+            return edited.Apply(p, taskbar);
         });
         if (result != PreferencesApplyResult.Applied)
         {
@@ -107,13 +112,14 @@ internal sealed partial class SettingsWindow
     /// sits behind the inspector's info button.
     private void BuildCollapsed()
     {
-        compactProjection = ReadCompact();
+        bool taskbar = session.Current.TaskbarMode;
+        compactProjection = ReadCompact(taskbar);
         if (compactProjection.Components.Length == 0)
         {
-            form.Children.Add(Detail(!ShellProjection.HasFailure("projectCompactBar") ? "…" : ui.Text("windows.connection.refresh_failed")));
+            form.Children.Add(Detail(!LayoutBar.HasFailure ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
         }
-        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor);
+        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact, taskbar) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor);
         var restore = new Button { Content = ui.Text("common.restore_defaults") };
         Identify(restore, "compact.restore", ui.Text("common.restore_defaults")); editors.Add(restore);
         restore.Click += async (_, _) => { if (CollapsedEditorOpen && restore.IsEnabled && restore.IsVisible) { await EditCompact(new("restore")); RefreshValues(); } };
@@ -327,12 +333,14 @@ internal sealed partial class SettingsWindow
     private void RefreshCollapsed()
     {
         if (compactEditor == null) return;
-        var projection = ReadCompact();
+        bool taskbar = session.Current.TaskbarMode;
+        var projection = ReadCompact(taskbar);
         if (projection.Components.Length == 0) { compactEditor.IsEnabled = false; return; }
         compactProjection = projection;
         bool docked = session.Current.DisplayMode != "notch" &&
             (session.Current.IslandPlacement?.Vertical ?? session.Current.Position != "center");
-        compactEditor.Update(projection, docked, session.Current.DisplayMode == "notch", engine?.LatestSnapshot); compactEditor.IsEnabled = !busy && !session.RequiresRestart;
+        compactEditor.Update(projection, !taskbar && docked, !taskbar && session.Current.DisplayMode == "notch",
+            engine?.LatestSnapshot, session.Current.AccentColor); compactEditor.IsEnabled = !busy && !session.RequiresRestart;
         var components = projection.Components.ToDictionary(value => value.Id);
         // The chosen component, or the first one on the bar, so the inspector always describes something.
         var available = projection.Groups.SelectMany(group => group.Components).Where(id => components.TryGetValue(id, out var item) && item.Available);

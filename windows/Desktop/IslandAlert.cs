@@ -38,7 +38,8 @@ public partial class IslandWindow
     internal bool HoldsDemoAlert { get; init; }
     internal bool ShowingAlert => alert != null;
     private bool CanReceiveAlert => compactPreferences.IslandAlertPopups && !expanded && !pinned && !updateInputSuspended &&
-        !presentationStopped && presence.Present && IsVisible && !FullscreenSuppressed;
+        !presentationStopped && presence.Present &&
+        (InTaskbarMode ? compactPreferences.ShowInFullscreen || !FullscreenOnTarget : IsVisible && !FullscreenSuppressed);
     private bool CanPresentAlert => CanReceiveAlert && move == null && displayedPlacement == null;
     private readonly TaskCompletionSource firstDemoAlert = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal Task WaitForDemoAlertAsync() => firstDemoAlert.Task.WaitAsync(TimeSpan.FromSeconds(15));
@@ -70,6 +71,11 @@ public partial class IslandWindow
             return;
         }
         moveAlert = null;
+        if (InTaskbarMode)
+        {
+            CancelTaskbarPreparation();
+            taskbarAlertAnchor = ReadTaskbarAnchor();
+        }
         bool replacing = alert != null;
         alert = next; alertNoticeId = lead.Id; alertPalette = palette; alertSummary = groups;
         alertRow = snapshot.Presentation?.Rows.FirstOrDefault(row => row.Id == next.TaskId);
@@ -80,8 +86,9 @@ public partial class IslandWindow
         AlertAction.IsEnabled = true; AlertAction.Visibility = Visibility.Visible;
         AutomationProperties.SetName(AlertAction, announcement);
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
-        var peer = UIElementAutomationPeer.CreatePeerForElement(AlertAction);
-        peer.RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, announcement, "island.alert");
+        void Announce() => UIElementAutomationPeer.CreatePeerForElement(AlertAction)
+            .RaiseNotificationEvent(AutomationNotificationKind.Other, AutomationNotificationProcessing.MostRecent, announcement, "island.alert");
+        if (!InTaskbarMode) Announce();
         if (!replacing)
         {
             alertInside = false;
@@ -89,6 +96,7 @@ public partial class IslandWindow
         }
         else if (alertLanded && !alertInside) ArmAlertDeadline(5);
         Relayout();
+        if (InTaskbarMode && ShowingAlert) Announce();
         if (demo) firstDemoAlert.TrySetResult();
     }
 
@@ -124,9 +132,10 @@ public partial class IslandWindow
     {
         var previous = alertView;
         ClearAlertViews();
-        var next = new TaskAlertView(content, alertPalette!, islandAppearance == "liquidGlassLight", motion.AlertWidth);
+        var next = new TaskAlertView(InTaskbarMode && content.Layout == "wings" ? content with { Layout = "centered" } : content,
+            alertPalette!, islandAppearance == "liquidGlassLight", motion.AlertWidth);
         alertView = next;
-        if (replacing && previous != null)
+        if (replacing && previous != null && (!InTaskbarMode || AnimationsEnabled))
         {
             AlertLayers.Children.Add(previous);
             oldAlertFade = Fade(previous, 1, 0, () => AlertLayers.Children.Remove(previous));
@@ -173,6 +182,12 @@ public partial class IslandWindow
     {
         if (alertInside == inside) return;
         alertInside = inside;
+        if (InTaskbarMode)
+        {
+            if (inside) alertDeadline.Stop();
+            else ArmAlertDeadline(1.5);
+            return;
+        }
         ArmAlertDeadline(inside ? .4 : 1.5);
     }
     private void ArmAlertDeadline(double seconds)
@@ -187,6 +202,7 @@ public partial class IslandWindow
     {
         alertDeadline.Stop();
         if (alert == null) return;
+        if (InTaskbarMode) { if (!alertInside) DismissAlert(); return; }
         if (!alertInside || !CanPresentAlert) { DismissAlert(); return; }
         scrollToAlertTask = alert.TaskId;
         pageBeforeAlert = page; scrollBeforeAlert = ExpandedScroll.VerticalOffset;
@@ -222,6 +238,7 @@ public partial class IslandWindow
         alertDeadline.Stop(); alertLanded = alertInside = false;
         _ = Send("setAlertTask", new { id = (string?)null });
         alert = null; alertRow = null; alertNoticeId = null; alertSummary = [];
+        if (InTaskbarMode) taskbarAlertAnchor = null;
         AlertAction.IsEnabled = false; AlertAction.Visibility = Visibility.Collapsed;
         UIElementAutomationPeer.FromElement(this)?.ResetChildrenCache();
         if (layoutNow) Relayout();

@@ -306,7 +306,7 @@
 "settings.glass_requirement" = "Liquid Glass requires macOS 26 or later";
 "settings.hide_projects" = "Hide Project Names";
 "appearance.style" = "Style";
-"position.subtitle" = "Which display the island uses and where it sits.";
+"position.subtitle" = "Where the island sits, or whether it goes in the menu bar.";
 "collapse_expand.subtitle" = "When the island shows, how it opens and how it alerts you.";
 "layout.subtitle" = "What the collapsed bar and the expanded panel show, and in what order.";
 "show_expand.collapse_expand" = "Collapse & Expand";
@@ -318,7 +318,7 @@
 "show_expand.island_only" = "Only at the top center or against a screen edge";
 "show_expand.popups" = "Pop-up alerts";
 "show_expand.popups_info" = "When a task ends, or one needs your approval or reply, the island briefly pops up an alert and tucks away after about 5 seconds. Point at it to keep it; rest a moment longer to open the full panel; click to open that conversation. System notifications are set in Notifications.";
-"main.search.position" = "screen fullscreen display per-display memory notch placement";
+"main.search.position" = "screen fullscreen display per-display memory notch placement menu bar icon dropdown";
 "main.search.collapseExpand" = "hide retention ended tasks opening alerts hover click";
 "main.search.appearance_look" = "theme material glass transparency accent color collapsed bar size style";
 "appearance.position" = "Position";
@@ -348,6 +348,8 @@
 "appearance.screen_position" = "Screen Position";
 "appearance.free_move" = "Free Move";
 "appearance.free_move_detail" = "Drag the status bar. Release near an edge to snap.";
+"appearance.menu_bar" = "Menu Bar";
+"appearance.menu_bar_detail" = "Tuck it into the menu bar. Click the icon to open the panel.";
 "appearance.position_reset" = "Return to Top Center";
 "position.center" = "Center";
 "position.topLeft" = "Top Left";
@@ -697,6 +699,20 @@
 "welcome.placement.title" = "Where It Sits and How It Opens";
 "welcome.placement.island_detail" = "At the top center of the screen, joined to the notch.";
 "welcome.placement.free_detail" = "Drag it anywhere; near a screen edge it snaps into a strip.";
+"welcome.placement.menu_bar_detail" = "Tuck it into the menu bar. Click the icon to open the panel.";
+"menu_bar.open_panel" = "Open Panel";
+"menu_bar.close_panel" = "Close Panel";
+"menu_bar.layout_subtitle" = "What the menu bar and expanded panel show, and in what order.";
+"menu_bar.collapse_subtitle" = "Click the menu bar icon to open the panel. Hovering over it does nothing.";
+"menu_bar.width_hint" = "If the item is too wide for the menu bar, macOS can hide it behind the notch.";
+"menu_bar.hidden" = "Pacer’s icon is hidden. If it’s behind the notch, hold Command and drag it to the right. You can also allow Codex Pacer under Menu Bar in System Settings.";
+"menu_bar.layout_link" = "What the menu bar shows";
+"menu_bar.open_layout" = "Set in Layout ›";
+"menu_bar.fullscreen_detail" = "Show pop-up alerts in full screen";
+"menu_bar.accessibility_running_one" = "%ld task running";
+"menu_bar.accessibility_attention" = "%ld need you";
+"menu_bar.accessibility_attention_one" = "%ld needs you";
+"menu_bar.accessibility_quota" = "%1$@ %2$ld%% left";
 "settings.open_at_login" = "Open at Login";
 "settings.open_at_login_detail" = "Start Codex Pacer when you log in to your Mac";
 "settings.login_item_approval" = "macOS hasn’t allowed Codex Pacer to open at login. Allow it in System Settings > General > Login Items.";

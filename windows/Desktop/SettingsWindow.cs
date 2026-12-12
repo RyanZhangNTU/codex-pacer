@@ -78,7 +78,7 @@ internal sealed partial class SettingsWindow : Window
 
     internal SettingsWindow(UiText ui, PreferencesSession session, IStartupRegistration startup, bool demo, bool? darkOverride = null, EngineClient? engine = null, Task? sourceReady = null, NotificationSession? notifications = null,
         DeepSeekConnectionCoordinator? webConnection = null, ClaudeConnectionCoordinator? claudeConnection = null, Action? openNotificationSettings = null, IslandWindow? surfaceWindow = null, PreferencesStore? preferencesStore = null, IDisplayTopologySource? displayTopology = null, Func<Uri, bool>? guideLinkLauncher = null, Action<string>? guideCopyLink = null, ISystemAppearanceSource? appearanceSource = null, Func<Uri, bool>? systemSettingsLauncher = null, WindowsUpdateService? updater = null,
-        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null)
+        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null, ITrayIconPromotionSource? taskbarPromotionSource = null)
     {
         if (darkOverride != null && !demo) throw new ArgumentException("Theme fixtures require demo mode.");
         WindowRendering.Prepare(this);
@@ -90,6 +90,7 @@ internal sealed partial class SettingsWindow : Window
         this.claudeConnection = claudeConnection;
         this.notifications = notifications;
         this.taskAlertSounds = taskAlertSounds ?? TaskAlertSounds.SystemSounds;
+        this.taskbarPromotionSource = taskbarPromotionSource;
         this.surfaceWindow = surfaceWindow;
         appearance = appearanceSource ?? surfaceWindow?.AppearanceSource ?? new SystemAppearanceSource(action => Dispatcher.BeginInvoke(action));
         Resources[typeof(ISystemAppearanceSource)] = appearance;
@@ -232,7 +233,7 @@ internal sealed partial class SettingsWindow : Window
             return;
         }
         // Some pages first measure a loading label. Keep their opening cue until the content arrives.
-        paneFlashPending = (CollapsedEditorOpen && compactEditor == null && !ShellProjection.HasFailure("projectCompactBar"))
+        paneFlashPending = (CollapsedEditorOpen && compactEditor == null && !LayoutBar.HasFailure)
             || (ExpandedEditorOpen && panelEditor == null && !ShellProjection.HasFailure("projectExpandedPanel"))
             || (activePane is "about" or "support" && guideContent == null)
             || (EnginePane(activePane) && engine?.LatestSnapshot == null);
@@ -465,12 +466,14 @@ internal sealed partial class SettingsWindow : Window
         RefreshConnections();
     }
     private string appliedLook = "";
+    private bool paneTaskbar;
     private void OnPreferencesChanged(DesktopPreferences value)
     {
         string look = value.AppTheme + "/" + value.AccentColor;
         if (look != appliedLook) { appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = historyKey = null; }
         if (!ReadOnlyGuidePane(activePane) && (ResolvePane(value.LastSettingsPane) != activePane
-            || activePane == "layout" && layoutTab != value.SelectedLayoutTab))
+            || activePane == "layout" && layoutTab != value.SelectedLayoutTab
+            || (CollapsedEditorOpen || activePane == "collapseExpand") && paneTaskbar != value.TaskbarMode))
             RebuildPane(value.LastSettingsPane);
         RefreshValues();
     }
@@ -516,6 +519,7 @@ internal sealed partial class SettingsWindow : Window
                 aboutTab = "whatsNew";
             activePane = nextPane;
             layoutTab = nextTab;
+            paneTaskbar = session.Current.TaskbarMode;
             if (layoutTabs != null) layoutTabs.Visibility = activePane == "layout" ? Visibility.Visible : Visibility.Collapsed;
             foreach (UIElement child in form.Children)
                 if (child != issue && child != recoveryRestart) PageAccessibility.Retire(child);

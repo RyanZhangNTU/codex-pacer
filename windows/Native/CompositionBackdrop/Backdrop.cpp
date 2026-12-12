@@ -41,6 +41,16 @@ constexpr float TintOpacity = .72f;
 // Light Liquid Glass washes the blurred desktop with a near-white tint instead.
 constexpr float LightTintOpacity = .78f;
 
+constexpr float TintAlpha(bool fixedWindow, bool light, float alertShape) {
+    if (fixedWindow) return 0; // WPF draws the taskbar tint with the content.
+    if (alertShape < 0) return light ? LightTintOpacity : TintOpacity;
+    return light ? .62f + .18f * alertShape : .55f + .17f * alertShape;
+}
+static_assert(TintAlpha(true, false, -1) == 0 && TintAlpha(true, true, -1) == 0);
+static_assert(TintAlpha(true, false, 1) == 0 && TintAlpha(true, true, 1) == 0);
+static_assert(TintAlpha(false, false, -1) == .72f && TintAlpha(false, true, -1) == .78f);
+static_assert(TintAlpha(false, false, 0) == .55f && TintAlpha(false, true, 0) == .62f);
+
 struct GeometrySource : implements<GeometrySource, IGeometrySource2D, ABI::Windows::Graphics::IGeometrySource2DInterop> {
     com_ptr<ID2D1PathGeometry> geometry;
     explicit GeometrySource(com_ptr<ID2D1PathGeometry> value) : geometry(std::move(value)) {}
@@ -139,6 +149,9 @@ struct Surface {
     bool removalRegistered{};
     float scale{};
     bool solid{};
+    bool fixedSurface{};
+    int fixedWidth{}, fixedHeight{};
+    std::vector<double> fixedContour;
     bool orbitMode{}, orbitRunning{};
     CompositionDrawingSurface orbitTexture{nullptr};
 
@@ -227,19 +240,16 @@ struct Surface {
         brightness.Opacity(0); tint.Opacity(0); noise.Opacity(0);
     }
     float alertShape = -1;
-    float TintAlpha() const {
-        if (alertShape < 0) return light ? LightTintOpacity : TintOpacity;
-        return light ? .62f + .18f * alertShape : .55f + .17f * alertShape;
-    }
+    void UpdateTint() { tint.Opacity(TintAlpha(fixedSurface, light, alertShape)); }
     void AlertShape(float shape) {
         alertShape = shape;
-        if (!solid && tint) tint.Opacity(TintAlpha());
+        if (!solid && tint) UpdateTint();
     }
     void Tone(bool value) {
         if (orbitMode || !compositor || !tint) return;
         light = value;
         tint.Brush(compositor.CreateColorBrush(light ? winrt::Windows::UI::Color{255, 246, 246, 248} : winrt::Windows::UI::Color{255, 11, 12, 14}));
-        if (solid) Solid(); else { tint.Opacity(TintAlpha()); brightness.Opacity(light ? 0 : .025f); }
+        if (solid) Solid(); else { UpdateTint(); brightness.Opacity(light ? 0 : .025f); }
     }
     void HideOrbit() {
         if (backdrop) backdrop.StopAnimation(L"RotationAngleInDegrees");
@@ -313,41 +323,75 @@ struct Surface {
             check_bool(SetWindowPos(window, above ? above : HWND_TOP, x, y, width, height, flags));
         } else HideOrbit();
     }
-    void Update(int x, int y, int width, int height, double const* values, int count, float dpiScale, bool show) {
+    bool ownsContentRegion = false;
+    void Update(int x, int y, int width, int height, double const* values, int count, float dpiScale, bool show, bool fixedWindow) {
         if (GetCurrentThreadId() != thread || width < 1 || height < 1 || width > 16384 || height > 16384 ||
             !values || count < 3 || count > 2048 || !std::isfinite(dpiScale) || dpiScale < .5f || dpiScale > 8) throw hresult_invalid_argument();
         if (removed) throw hresult_error(DXGI_ERROR_DEVICE_REMOVED);
         check_hresult(device->GetDeviceRemovedReason());
-        std::vector<D2D1_POINT_2F> points; std::vector<POINT> region; points.reserve(count); region.reserve(count);
-        for (int i = 0; i < count; i++) {
-            double px = values[i * 2], py = values[i * 2 + 1];
-            if (!std::isfinite(px) || !std::isfinite(py) || std::abs(px) > 32768 || std::abs(py) > 32768) throw hresult_invalid_argument();
-            points.push_back({static_cast<float>(px), static_cast<float>(py)});
-            region.push_back({static_cast<LONG>(std::lround(px)), static_cast<LONG>(std::lround(py))});
+        bool modeChanged = fixedSurface != fixedWindow;
+        bool contourChanged = !fixedWindow || modeChanged || fixedContour.size() != static_cast<size_t>(count * 2)
+            || !std::equal(fixedContour.begin(), fixedContour.end(), values);
+        std::vector<D2D1_POINT_2F> points; std::vector<POINT> region;
+        if (contourChanged) {
+            points.reserve(count); region.reserve(count);
+            for (int i = 0; i < count; i++) {
+                double px = values[i * 2], py = values[i * 2 + 1];
+                if (!std::isfinite(px) || !std::isfinite(py) || std::abs(px) > 32768 || std::abs(py) > 32768) throw hresult_invalid_argument();
+                points.push_back({static_cast<float>(px), static_cast<float>(py)});
+                region.push_back({static_cast<LONG>(std::lround(px)), static_cast<LONG>(std::lround(py))});
+            }
+        }
+        if (modeChanged) {
+            fixedSurface = fixedWindow;
+            fixedWidth = fixedHeight = 0; fixedContour.clear();
+            if (!solid) UpdateTint();
         }
         if (solid || scale != dpiScale) {
             auto parameter = CompositionEffectSourceParameter(L"Backdrop");
             auto effect = compositor.CreateEffectFactory(make<Blur>(parameter, 18 * dpiScale)).CreateBrush();
             effect.SetSourceParameter(L"Backdrop", compositor.CreateHostBackdropBrush()); backdrop.Brush(effect); scale = dpiScale;
-            brightness.Opacity(light ? 0 : .025f); tint.Opacity(TintAlpha()); noise.Opacity(1); solid = false;
+            brightness.Opacity(light ? 0 : .025f); UpdateTint(); noise.Opacity(1); solid = false;
         }
-        winrt::Windows::Foundation::Numerics::float2 size{static_cast<float>(width), static_cast<float>(height)};
-        root.Size(size); backdrop.Size(size); brightness.Size(size); tint.Size(size); noise.Size(size); Grain();
-        com_ptr<ID2D1PathGeometry> path; check_hresult(factory->CreatePathGeometry(path.put()));
-        com_ptr<ID2D1GeometrySink> sink; check_hresult(path->Open(sink.put()));
-        sink->BeginFigure(points.front(), D2D1_FIGURE_BEGIN_FILLED); sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
-        sink->EndFigure(D2D1_FIGURE_END_CLOSED); check_hresult(sink->Close());
-        auto geometry = compositor.CreatePathGeometry(CompositionPath(make<GeometrySource>(path)));
-        root.Clip(compositor.CreateGeometricClip(geometry));
-        HRGN input = CreatePolygonRgn(region.data(), static_cast<int>(region.size()), WINDING);
-        check_bool(input != nullptr);
-        if (!SetWindowRgn(window, input, FALSE)) { DeleteObject(input); throw_last_error(); }
+        if (!fixedWindow || fixedWidth != width || fixedHeight != height) {
+            winrt::Windows::Foundation::Numerics::float2 size{static_cast<float>(width), static_cast<float>(height)};
+            root.Size(size); backdrop.Size(size); brightness.Size(size); tint.Size(size); noise.Size(size); Grain();
+            if (fixedWindow) { fixedWidth = width; fixedHeight = height; }
+        }
+        if (contourChanged) {
+            com_ptr<ID2D1PathGeometry> path; check_hresult(factory->CreatePathGeometry(path.put()));
+            com_ptr<ID2D1GeometrySink> sink; check_hresult(path->Open(sink.put()));
+            sink->BeginFigure(points.front(), D2D1_FIGURE_BEGIN_FILLED); sink->AddLines(points.data() + 1, static_cast<UINT32>(points.size() - 1));
+            sink->EndFigure(D2D1_FIGURE_END_CLOSED); check_hresult(sink->Close());
+            auto geometry = compositor.CreatePathGeometry(CompositionPath(make<GeometrySource>(path)));
+            root.Clip(compositor.CreateGeometricClip(geometry));
+            HRGN input = CreatePolygonRgn(region.data(), static_cast<int>(region.size()), WINDING);
+            check_bool(input != nullptr);
+            if (!SetWindowRgn(window, input, FALSE)) { DeleteObject(input); throw_last_error(); }
+            if (fixedWindow) fixedContour.assign(values, values + count * 2);
+        }
+        if (fixedWindow) {
+            // WPF applies the shared contour even when the glass material is unavailable.
+            ownsContentRegion = false;
+            RECT bounds{}; check_bool(GetWindowRect(window, &bounds));
+            bool placed = bounds.left == x && bounds.top == y && bounds.right - bounds.left == width && bounds.bottom - bounds.top == height;
+            bool visible = show && IsWindowVisible(content);
+            if (!placed || (visible && (!IsWindowVisible(window) || GetWindow(content, GW_HWNDNEXT) != window))) {
+                UINT flags = SWP_NOACTIVATE;
+                if (visible) flags |= SWP_SHOWWINDOW;
+                if (placed) flags |= SWP_NOMOVE | SWP_NOSIZE;
+                check_bool(SetWindowPos(window, content, x, y, width, height, flags));
+            }
+            if (!visible && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+            return;
+        }
         // WPF can present its layered bitmap a frame later than Composition.
         // The identical native region bounds both visuals and input immediately,
         // including when the displayed WPF bitmap still contains an older size.
         HRGN contentClip = CreatePolygonRgn(region.data(), static_cast<int>(region.size()), WINDING);
         check_bool(contentClip != nullptr);
         if (!SetWindowRgn(content, contentClip, FALSE)) { DeleteObject(contentClip); throw_last_error(); }
+        ownsContentRegion = true;
         if (show && IsWindowVisible(content)) {
             check_bool(SetWindowPos(window, content, x, y, width, height, SWP_NOACTIVATE | SWP_SHOWWINDOW));
         } else ShowWindow(window, SW_HIDE);
@@ -357,7 +401,7 @@ struct Surface {
         if (removalDevice && removalRegistered) { removalDevice->UnregisterDeviceRemoved(removalCookie); removalRegistered = false; }
         if (removalEvent) { CloseHandle(removalEvent); removalEvent = nullptr; }
         try { if (target) target.Root(nullptr); if (compositor) compositor.Close(); } catch (...) {}
-        if (!orbitMode && IsWindow(content)) (void)SetWindowRgn(content, nullptr, FALSE);
+        if (ownsContentRegion && IsWindow(content)) (void)SetWindowRgn(content, nullptr, FALSE);
         if (window) { DestroyWindow(window); window = nullptr; }
     }
     ~Surface() { Close(); }
@@ -406,9 +450,9 @@ extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_create(HWND conte
     } catch (...) { return to_hresult(); }
 }
 extern "C" __declspec(dllexport) HWND __cdecl pacer_surface_window(void* value) noexcept { return value ? static_cast<Surface*>(value)->window : nullptr; }
-extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_update(void* value, int x, int y, int width, int height, double const* points, int count, double scale, int show) noexcept {
+extern "C" __declspec(dllexport) HRESULT __cdecl pacer_surface_update(void* value, int x, int y, int width, int height, double const* points, int count, double scale, int flags) noexcept {
     if (!value) return E_INVALIDARG;
-    try { static_cast<Surface*>(value)->Update(x, y, width, height, points, count, static_cast<float>(scale), show != 0); return S_OK; }
+    try { static_cast<Surface*>(value)->Update(x, y, width, height, points, count, static_cast<float>(scale), (flags & 1) != 0, (flags & 2) != 0); return S_OK; }
     catch (...) { return to_hresult(); }
 }
 extern "C" __declspec(dllexport) void __cdecl pacer_surface_hide(void* value) noexcept { if (value) ShowWindow(static_cast<Surface*>(value)->window, SW_HIDE); }
