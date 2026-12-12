@@ -11,6 +11,41 @@ final class QuotaStorageTests: XCTestCase {
         value.accountScope = scope
         return value
     }
+    func testScheduledPruningMatchesEveryTickOnUnsortedAndReplacedHistories() throws {
+        let day = 86400.0, week = 7 * day
+        let origin = epoch.addingTimeInterval(0.125)
+        let points = [day, 0, 2 * day].map { QuotaPoint(timestamp: origin.addingTimeInterval($0), remaining: 50) }
+        let cycles = [
+            QuotaCycle(id: "empty", bucketName: nil, startedAt: origin, resetsAt: origin.addingTimeInterval(week), points: []),
+            QuotaCycle(id: "short", bucketName: nil, startedAt: origin, resetsAt: origin.addingTimeInterval(day), points: points),
+            QuotaCycle(id: "later", bucketName: nil, startedAt: origin, resetsAt: origin.addingTimeInterval(week * 2), points: points)
+        ]
+        let data = try JSONEncoder().encode(["cycles": cycles])
+        var original = try JSONDecoder().decode(QuotaCycleHistory.self, from: data)
+        var scheduled = original, schedule = scheduled.pruningSchedule
+        func tick(_ offset: Double, line: UInt = #line) {
+            let date = origin.addingTimeInterval(offset), before = original
+            original.prune(at: date)
+            XCTAssertEqual(schedule.isDue(at: date), before != original, line: line)
+            if schedule.isDue(at: date) {
+                scheduled.prune(at: date)
+                schedule = scheduled.pruningSchedule
+            }
+            XCTAssertEqual(scheduled, original, line: line)
+        }
+        for offset in [0, 0, day - 0.01, day, week, week + 0.001, week - day, week + day,
+                       week + day + 1, week + 2 * day + 1, week * 2] { tick(offset) }
+        for reading in [try snapshot(0), try snapshot(40, remaining: 95, reset: week + 30),
+                        try snapshot(90, remaining: 99, scope: "other", reset: week + 90)] {
+            original.record(reading)
+            scheduled.record(reading)
+            schedule = scheduled.pruningSchedule
+            tick(100)
+        }
+        tick(week + 89.875)
+        tick(week + 100)
+    }
+
     func testFrequentReadingsKeepEndpointsAndOnlyCoarseHistory() throws {
         var history = QuotaCycleHistory()
         for seconds in stride(from: 0, through: 604_770, by: 30) {
