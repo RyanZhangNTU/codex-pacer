@@ -93,6 +93,8 @@ extension IslandModel {
 
     /// The visible bar and its ideal-size copy draw from the same inputs.
     func compactBarSnapshot(showsStatus: Bool = true, preview: CompactBarConfiguration? = nil) -> CompactBarSnapshot {
+        let energy = Energy.live?.span(.compact, nil, .init(rows: activities.count))
+        defer { energy?() }
         let layout = preview ?? compactLayout
         let (context, tasks, wallet) = compactInputs(layout: layout)
         let output = compactPresentation(showsStatus: showsStatus, context: context, configuration: layout, strip: preview == nil && sideDock != nil)
@@ -113,7 +115,10 @@ extension IslandModel {
         if !showsStatus { layout.hide(.status) }
         let request = CompactBarPresentation.Request(providers: enabledProviders,
             context: context, attached: isAttached, strip: strip, size: compactBarSize.rawValue)
-        if let cached = compactPresentationCache[showsStatus], cached.layout == layout, cached.request == request { return cached.output }
+        if let cached = compactPresentationCache[showsStatus], cached.layout == layout, cached.request == request {
+            Energy.live?.hit(.compactCacheHit)
+            return cached.output
+        }
         guard let output = CompactBarPresentation.project(request, configuration: layout) else { return .empty }
         compactPresentationCache[showsStatus] = (layout, request, output)
         return output

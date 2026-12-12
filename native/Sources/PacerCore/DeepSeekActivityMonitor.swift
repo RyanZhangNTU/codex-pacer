@@ -74,6 +74,7 @@ public actor DeepSeekActivityMonitor {
     }
     private func read(discover: Bool, publishNow: Bool = false) async {
         guard let home else { return }
+        let energy = Energy.live?.span(discover ? .discovery : .read, .deepSeek)
         let date = clock(), result = reader.read(home: home, discover: discover, retaining: state.openSessions(now: date), now: date)
         for line in result.lines { state.consume(line.record, session: line.session, attaching: line.attaching, now: date) }
         state.measureContext(result.levels)
@@ -100,6 +101,8 @@ public actor DeepSeekActivityMonitor {
                 await self?.retryDiscovery()
             }
         }
+        Energy.live?.hit(.input, nil, .init(rows: result.lines.count))
+        energy?()
         if result.caughtUp {
             scheduleWake(state.nextWakeDeadline)
             await schedulePublish(immediate: publishNow || finished || result.lines.contains { Self.urgent($0.record.event) })

@@ -259,6 +259,7 @@ enum PacerMain {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     private var model: IslandModel!
+    private let energy = EnergySession()
     private var updater: AppUpdater!
     private var panel: PanelController!
     private lazy var notificationPreference = SystemNotificationPreference()
@@ -280,6 +281,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if guideDemo { demoArguments.append("--demo-antigravity") }
         model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
+        energy?.attach(model)
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
         panel = PanelController(model: model)
@@ -676,6 +678,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         // The floating guide outlives Settings: the user works in the app with Settings closed.
         if closing === settingsWindow { updateDockIcon(windowOpen: false) }
     }
+
+    func applicationWillTerminate(_ notification: Notification) { energy?.flush(exit: true) }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         ClaudeWebLogin.close()

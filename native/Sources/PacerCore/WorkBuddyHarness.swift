@@ -575,6 +575,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         if watchURLs.isEmpty { watcher.update(baseWatches, interval: policy.interval) }
         let watchCount = await watcher.activeWatchCount()
         guard current == generation, revision == readRevision else { return }
+        let energy = Energy.live?.span(.read, .workBuddy)
         watchURLs = baseWatches
         let now = io.now()
         var observation = HarnessActivity(status: .missing)
@@ -583,6 +584,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         // there, an unreadable copy is a write in progress, not a sign-out.
         if selectedOwner == nil, owner != nil, accountRetries < 4, io.files.metadata(account)?.isRegularFile == true {
             accountRetries += 1
+            energy?()
             scheduleRetry(after: 1)
             return
         }
@@ -647,6 +649,8 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         } else {
             scheduleRetry(after: observation.activities.isEmpty ? min(300, 15 << failureCount) : 5)
         }
+        Energy.live?.hit(.input, nil, .init(rows: observation.activities.count))
+        energy?()
         guard lastObservation != observation else { return }
         lastObservation = observation
         await publish(observation)
@@ -897,6 +901,8 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
     }
 
     private func probeChanged(_ current: UInt64) -> Bool {
+        let energy = Energy.live?.span(.probe, .workBuddy)
+        defer { energy?() }
         guard current == generation, probe != nil else { return false }
         // The agent logs grow all the time; only a new stage asks for a read.
         let staged = home.map { runLog.read(home: $0, files: io.files, now: io.now(), within: WorkBuddySessionStore.activityLifetime) } ?? false

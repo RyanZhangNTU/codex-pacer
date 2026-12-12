@@ -432,7 +432,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             performanceMeter.hasPendingOutput || displayedOutputEstimate(at: now)?.isFresh != true
     }
     public mutating func mergeDisplayMetadata(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id else { return }
+        guard canonicalID == other.canonicalID else { return }
         // A socket observation can omit the review role supplied by the
         // same thread's rollout header.
         if other.isCodexReviewRun { reviewSubthread = true }
@@ -531,14 +531,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         return payload[kind.lowercased() == "reasoning" ? "completed_at_ms" : "started_at_ms"] as? Double
     }
     mutating func mergePerformance(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id, turnID == other.turnID else { return }
+        guard canonicalID == other.canonicalID, turnID == other.turnID else { return }
         performanceMeter.merge(from: other.performanceMeter)
         performanceMeter.apply(sample: nil, latency: other.firstTokenLatency)
         if firstTokenReportedAt == nil { firstTokenReportedAt = other.firstTokenReportedAt }
         rememberRate()
     }
     mutating func applyPerformance(_ update: SessionPerformanceUpdate) {
-        guard canonicalized().id == update.id, turnID == update.turnID else { return }
+        guard canonicalID == update.id, turnID == update.turnID else { return }
         performanceMeter.apply(sample: update.response, latency: update.firstTokenLatency, responses: update.settledResponses)
         if firstTokenReportedAt == nil { firstTokenReportedAt = update.firstTokenReportedAt }
         rememberRate()
@@ -550,6 +550,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var liveStatusOnly = false
     private var retiredTurns: [String] = []
     private var lastIdentifiedTurn: String?
+    var canonicalID: String {
+        guard let threadID else { return id }
+        return provider.activityID(sessionID: threadID, sourceHostID: sourceHostID)
+    }
     public func canonicalized() -> SessionActivity {
         guard let threadID else { return self }
         var value = self

@@ -80,6 +80,7 @@ public actor RealtimeActivityMonitor {
     }
 
     private func reconcile(home: URL, includeSSH: Bool, useSSHFallback: Bool, refreshPolicy: ActivityRefreshPolicy) async {
+        Energy.live?.hit(.discovery, .codexRoutes)
         let generation = startGeneration
         let targets: [RemoteActivityTarget]
         if includeSSH, let discover = services.sshTargets { targets = await discover(home) }
@@ -121,7 +122,7 @@ public actor RealtimeActivityMonitor {
         await updateRefreshPolicy(refreshPolicy)
         guard generation == startGeneration else { return }
         scheduleRetry()
-        await publish()
+        await publish(.codexRoutes)
     }
 
     /// Updates existing owned transports, without discovery or reconnecting.
@@ -215,6 +216,7 @@ public actor RealtimeActivityMonitor {
         guard var connection = connections[id], connection.id == identity else { return }
         connection.buffer.append(data)
         guard connection.buffer.count <= 4 * 1024 * 1024 else { await closed(id, identity: identity); return }
+        var energyCause: Energy.Cause?
         var publishFrame = false
         while let end = connection.buffer.firstIndex(of: 10) {
             let line = connection.buffer.prefix(upTo: end)
@@ -222,9 +224,14 @@ public actor RealtimeActivityMonitor {
             guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
             connection.lastFrame = Date()
             let kind = frame["kind"] as? String
+            let energy = Energy.live?.span(.frameInput,
+                kind == "status" ? .codexHeartbeat : kind == "fallbackChunk" ? .codexFallback : .codexStream,
+                .init(bytes: line.count))
+            defer { energy?() }
             let recovered = failed[id] != nil || disconnected[id] != nil
             let previousStatus = connection.state.status
-            let previousActivities = kind == "status" ? connection.state.activities : []
+            let compareActivities = kind == "status" && connection.state.needsHeartbeatComparison(frame)
+            let previousActivities = compareActivities ? connection.state.activities : []
             connection.state.consume(frame)
             if services.diagnostics.enabled { services.diagnostics.record("remoteFrame", source: id, frame: frame,
                 activities: connection.state.activities, status: connection.state.status) }
@@ -233,11 +240,23 @@ public actor RealtimeActivityMonitor {
             if kind == "status" {
                 // Helper heartbeats carry CPU and loop counters every 15 seconds.
                 if recovered || !connection.state.status.sameState(as: previousStatus) ||
-                    connection.state.activities != previousActivities { publishFrame = true }
-            } else if kind != "fallbackChunk" || frame["final"] as? Bool == true { publishFrame = true }
+                    (compareActivities && connection.state.activities != previousActivities) {
+                    publishFrame = true
+                    if Energy.live != nil, energyCause == nil { energyCause = .codexHeartbeat }
+                }
+            } else if kind != "fallbackChunk" || frame["final"] as? Bool == true {
+                publishFrame = true
+                if Energy.live != nil {
+                    let cause: Energy.Cause = kind == "fallbackChunk" ? .codexFallback : .codexStream
+                    // A changed status can accompany a data frame in one read.
+                    if let previous = energyCause, previous != .codexHeartbeat, previous != cause {
+                        energyCause = .mixed
+                    } else { energyCause = cause }
+                }
+            }
         }
         connections[id] = connection
-        if publishFrame { await publish() }
+        if publishFrame { await publish(energyCause ?? .codexStream) }
     }
 
     private func closed(_ id: String, identity: UUID) async {
@@ -250,7 +269,7 @@ public actor RealtimeActivityMonitor {
         // A helper that delivered frames recovered; one that dies before its
         // first frame (an unreachable host) keeps backing off.
         failed[id] = connection.source; retryAfter[id] = Date().addingTimeInterval(backoff(id))
-        stop(id); scheduleRetry(); await publish()
+        stop(id); scheduleRetry(); await publish(.codexDisconnect)
     }
 
     private func stop(_ id: String) {
@@ -277,7 +296,8 @@ public actor RealtimeActivityMonitor {
         await reconcile(home: config.home, includeSSH: config.includeSSH, useSSHFallback: config.useSSHFallback, refreshPolicy: refreshPolicy)
     }
 
-    private func publish() async {
+    private func publish(_ cause: Energy.Cause = .codexStream) async {
+        let energy = Energy.live?.span(.publish, cause)
         let status = statuses()
         let down = failed.values.filter { status[$0.id]?.connected != true }
         let value = RealtimeActivitySnapshot(discoveredTargets: discoveredTargets, activities: activities(), statuses: status,
@@ -286,7 +306,10 @@ public actor RealtimeActivityMonitor {
             performance: connections.values.flatMap { $0.state.performanceUpdates })
         for id in Array(connections.keys) { connections[id]?.state.releasePublishedState() }
         // Release this captured publication before an async consumer reenters.
-        await callback?(value)
+        energy?()
+        if Energy.live != nil {
+            await Energy.$publication.withValue(cause) { await callback?(value) }
+        } else { await callback?(value) }
     }
 }
 

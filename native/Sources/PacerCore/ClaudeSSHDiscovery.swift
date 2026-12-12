@@ -46,6 +46,7 @@ public actor ClaudeSSHDiscovery {
     }
 
     public func discovered(codexHome: URL, claudeHome: URL, userHome: URL, desktopFile: URL? = nil) async -> [RemoteActivityTarget] {
+        let energy = Energy.live?.span(.routeLookup, .claudeRoutes)
         let codex = RemoteActivityTarget.claudeCodexTargets(home: codexHome)
         let desktopFile = desktopFile ?? userHome.appendingPathComponent("Library/Application Support/Claude/ssh_configs.json")
         let settingsFile = claudeHome.appendingPathComponent("settings.json")
@@ -54,8 +55,9 @@ public actor ClaudeSSHDiscovery {
         // Claude's user settings override a Desktop entry with the same ID.
         let overridden = Set(settings.map(\.id))
         let saved = (settings + desktop.filter { !overridden.contains($0.id) }).prefix(32)
-        guard !codex.isEmpty || !saved.isEmpty else { return [] }
+        guard !codex.isEmpty || !saved.isEmpty else { energy?(); return [] }
         let signature = sshSignature(userHome: userHome)
+        energy?()
         var result: [RemoteActivityTarget] = [], keys: [String: Int] = [:]
         for target in codex {
             let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)
@@ -140,9 +142,11 @@ public actor ClaudeSSHDiscovery {
     /// An SSH config alias and a host added in Desktop can reach the same
     /// account; the first entry keeps the helper and lists the others.
     public func configuredCodex(home: URL, userHome: URL) async -> [RemoteActivityTarget] {
+        let energy = Energy.live?.span(.routeLookup, .codexRoutes)
         let targets = RemoteActivityTarget.configured(home: home)
-        guard !targets.isEmpty else { return [] }
+        guard !targets.isEmpty else { energy?(); return [] }
         let signature = sshSignature(userHome: userHome)
+        energy?()
         var keys: [String: Int] = [:], result: [RemoteActivityTarget] = []
         for target in targets {
             let key = await routeKey(host: target.effectiveSSHHost, port: target.sshPort, userHome: userHome, signature: signature)

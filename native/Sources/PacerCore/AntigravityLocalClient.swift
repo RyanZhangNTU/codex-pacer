@@ -115,6 +115,8 @@ package actor AntigravityLocalClient {
     }
 
     private func discoverBinding() -> Binding? {
+        let energy = Energy.live?.span(.discovery, .antigravity)
+        defer { energy?() }
         guard let host = io.antigravity, let stamp = io.files.metadata(directory), stamp.isDirectory else { return nil }
         if directoryStamp != stamp {
             guard let entries = try? io.files.entries(in: directory, maximum: host.maximumHubDirectoryEntries) else { return nil }
@@ -231,6 +233,7 @@ package actor AntigravityLocalClient {
         if response.0 == 401 || response.0 == 403 { connectionLost(current); throw Failure.revoked }
         guard response.0 == 200 else { throw Failure.unsupported }
         guard response.1.count <= cap else { throw Failure.oversized }
+        Energy.live?.hit(.frameInput, .antigravity, .init(bytes: response.1.count))
         return response.1
     }
 }

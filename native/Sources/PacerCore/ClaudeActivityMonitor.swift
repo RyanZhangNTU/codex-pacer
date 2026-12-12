@@ -26,6 +26,12 @@ public actor ClaudeActivityMonitor {
     private var pendingPublish: Task<Void, Never>?
     private var urgency = ClaudeUrgency()
     private var lastPublication: Publication?
+    private struct RemoteRevision: Equatable {
+        let identity: UUID
+        let state: UInt64
+    }
+    private var projectedRemotes: [RemoteRevision]?
+    private var projectedLocal: UInt64 = 0
     private var publicationRevision: UInt64 = 0
     private var policy: ActivityRefreshPolicy = .collapsed
     private let sshExecutable: URL
@@ -44,13 +50,13 @@ public actor ClaudeActivityMonitor {
         var retainedTranscripts: Set<String> = []
     }
     private var connections: [String: Connection] = [:]
-    private var disconnected: [String: ClaudeActivityState] = [:]
+    private var disconnected: [String: ClaudeActivityState] = [:] { didSet { projectedRemotes = nil } }
     private var targetRevision = 0
     private var wanted: [String: RemoteActivityTarget] = [:]
     private var retry: [String: Date] = [:]
     /// Polled separately, published with everything else. It outlives this
     /// actor's shutdown because cloud work continues while the Mac sleeps.
-    private var cloud: (activities: [SessionActivity], status: RuntimeStreamStatus?, attention: [PendingAttentionRequest]) = ([], nil, [])
+    private var cloud: (activities: [SessionActivity], status: RuntimeStreamStatus?, attention: [PendingAttentionRequest]) = ([], nil, []) { didSet { projectedRemotes = nil } }
     public init(sshExecutable: URL, processes: any HelperProcessLauncher,
                 fileEvents: any ActivityFileEvents, telemetryTransport: any TelemetryTransport,
                 remoteMirrorSessionIDs: @escaping @Sendable (URL) -> Set<String>,
@@ -112,7 +118,7 @@ public actor ClaudeActivityMonitor {
         for id in retrying where wanted[id] != nil && connections[id] == nil { retry.removeValue(forKey: id); failureCounts[id] = nil }
         let started = await connectWanted()
         // Periodic reconciliation is common; publish only an actual change.
-        if started || before != Set(connections.keys).union(disconnected.keys) { await publish() }
+        if started || before != Set(connections.keys).union(disconnected.keys) { await publish(.claudeRoutes) }
     }
     /// Explicit refresh/setup bypasses backoff only for wanted inactive hosts;
     /// healthy helpers and retained completions keep their state.
@@ -143,7 +149,7 @@ public actor ClaudeActivityMonitor {
     public func activities() -> [SessionActivity] { local.activities + connections.values.flatMap { $0.state.activities } + disconnected.values.flatMap { $0.activities } + cloud.activities }
     public func updateCloud(activities: [SessionActivity], status: RuntimeStreamStatus?, attention: [PendingAttentionRequest]) async {
         cloud = (activities, status, attention)
-        if home != nil { await publish() }
+        if home != nil { await publish(.cloud) }
     }
     /// Cached source-scoped exclusions; reading these never scans metadata.
     public func excludedLocalActivityIDs() -> Set<String> { local.excludedActivityIDs }
@@ -202,10 +208,11 @@ public actor ClaudeActivityMonitor {
             }
         }
         for (id, connection) in connections where clock().timeIntervalSince(connection.lastFrame) > 45 { closed(id, identity: connection.identity) }
-        await connectWanted(); await publish()
+        await connectWanted(); await publish(.claudeMaintenance)
     }
     private func readLocal(discover: Bool, attaching: Bool = false) async {
         guard let home else { return }
+        let energy = Energy.live?.span(discover ? .discovery : .read, .claudeLocal)
         if discover { refreshLocalExclusions(home: home) }
         let result = localReader.read(home: home, discover: discover, excludingSessionIDs: localMirrorRoots, retaining: local.openTranscriptIDs)
         var watchURLs = result.watchURLs
@@ -219,7 +226,13 @@ public actor ClaudeActivityMonitor {
                 watchURLs.removeAll { removed.contains($0) }
             }
         }
-        for bytes in result.records { local.consume(bytes, now: clock()) }
+        var urgent = attaching
+        for bytes in result.records {
+            let now = clock()
+            guard let frame = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { continue }
+            local.consume(frame, byteCount: bytes.count, now: now)
+            if result.caughtUp { urgent = urgency.isUrgent(frame, source: "local") || urgent }
+        }
         // A request's blocks can straddle a read budget, so ended requests
         // settle only once the reader has caught up.
         if !result.records.isEmpty { localReleasePending = true }
@@ -235,9 +248,10 @@ public actor ClaudeActivityMonitor {
                 await self?.continueRead()
             }
         }
+        Energy.live?.hit(.input, nil, .init(rows: result.records.count))
+        energy?()
         if result.caughtUp {
-            let urgent = result.records.reduce(attaching) { urgency.isUrgent($1, source: "local") || $0 }
-            await schedulePublish(immediate: urgent)
+            await schedulePublish(immediate: urgent, source: .claudeLocal)
         }
     }
     private func fileChanged(discover: Bool, generation: UUID) async {
@@ -251,7 +265,8 @@ public actor ClaudeActivityMonitor {
     private func continueRead() async { catchup = nil; await readLocal(discover: false) }
     private func receiveTelemetry(_ bytes: Data, generation: UUID) async {
         guard localGeneration == generation, home != nil else { return }
-        local.consume(bytes, now: clock()); await schedulePublish(immediate: false)
+        Energy.live?.hit(.frameInput, .claudeTelemetry, .init(bytes: bytes.count))
+        local.consume(bytes, now: clock()); await schedulePublish(immediate: false, source: .claudeTelemetry)
     }
     @discardableResult private func connectWanted() async -> Bool {
         let due = wanted.values.filter { connections[$0.id] == nil && clock() >= (retry[$0.id] ?? .distantPast) }
@@ -294,28 +309,38 @@ public actor ClaudeActivityMonitor {
         connection.buffer.append(bytes)
         guard connection.buffer.count <= 2 * 1024 * 1024 else { closed(id, identity: identity); await publish(); return }
         var urgent = false, received = false, missingHome = false, receivedDelegation = false
+        var energySource = Energy.Cause.claudeHeartbeat
         let previousStatus = connection.state.status
         while let end = connection.buffer.firstIndex(of: 10) {
             let frame = Data(connection.buffer.prefix(upTo: end)); connection.buffer.removeSubrange(...end)
             guard let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else { continue }
+            let energy = Energy.live?.span(.frameInput,
+                value["kind"] as? String == "status" ? .claudeHeartbeat : .claudeRemote, .init(bytes: frame.count))
+            defer { energy?() }
             if let kind = value["kind"] as? String, kind.hasPrefix("delegation") {
                 if !id.hasPrefix(ConnectionSource.wslPrefix), frame.count <= 1 << 20 {
                     connection.delegation.consume(value, target: connection.target)
                     receivedDelegation = true
                     urgent = urgent || kind == "delegationLedger"
                 }
-            } else { connection.state.consume(frame, now: clock()) }
+            } else { connection.state.consume(value, byteCount: frame.count, now: clock()) }
             connection.lastFrame = clock(); received = true; failureCounts[id] = nil
             if value["kind"] as? String == "status" { missingHome = value["claudeHome"] as? Bool == false }
-            else { urgent = urgency.isUrgent(value, source: id) || urgent }
+            else {
+                if Energy.live != nil { energySource = .claudeRemote }
+                urgent = urgency.isUrgent(value, source: id) || urgent
+            }
         }
         // Heartbeats bypass batching only when the visible state changed.
         if !connection.state.status.sameState(as: previousStatus) { urgent = true }
-        if receivedDelegation { connection.delegationSnapshot = connection.delegation.snapshot(connection.target) }
+        if receivedDelegation {
+            connection.delegationSnapshot = connection.delegation.snapshot(connection.target)
+            projectedRemotes = nil
+        }
         retainRemoteTranscripts(&connection)
         connections[id] = connection
         if missingHome { park(id, identity: identity); await publish(); return }
-        if received { await schedulePublish(immediate: urgent) }
+        if received { await schedulePublish(immediate: urgent, source: energySource) }
     }
     private func retainRemoteTranscripts(_ connection: inout Connection) {
         let active = connection.state.openTranscriptIDs
@@ -349,18 +374,36 @@ public actor ClaudeActivityMonitor {
         // The host owns stdin EOF, IO cancellation and termination escalation.
         connection.process.close()
     }
-    private func publish() async {
+    private func publish(_ cause: Energy.Cause = .claudeOther) async {
+        let energy = Energy.live?.span(.publish, cause)
         pendingPublish?.cancel(); pendingPublish = nil
-        let attention = local.attention + connections.values.flatMap { $0.state.attention } + cloud.attention
-        let performance = local.performanceUpdates + connections.values.flatMap { $0.state.performanceUpdates }
-        let delegation = connections.values.compactMap(\.delegationSnapshot).sorted { $0.target.id < $1.target.id }
-        let publication = Publication(activities: activities(), statuses: statuses(), attention: attention, performance: performance, delegation: delegation)
+        // Check at the original delivery deadline. A diagnostic heartbeat
+        // can arm a batch that later collects real work from another source.
+        let remotes = connections.values.map { RemoteRevision(identity: $0.identity, state: $0.state.projectionRevision) }
+        let previous = projectedLocal == local.projectionRevision && projectedRemotes == remotes ? lastPublication : nil
+        projectedLocal = local.projectionRevision
+        projectedRemotes = remotes
+        let attention = previous?.attention ?? (local.attention + connections.values.flatMap { $0.state.attention } + cloud.attention)
+        let performance = previous?.performance ?? (local.performanceUpdates + connections.values.flatMap { $0.state.performanceUpdates })
+        let delegation = previous?.delegation ?? connections.values.compactMap(\.delegationSnapshot).sorted { $0.target.id < $1.target.id }
+        let publication = Publication(activities: previous?.activities ?? activities(), statuses: statuses(), attention: attention, performance: performance, delegation: delegation)
         // Heartbeats, minute maintenance and reads of unrelated files in a
         // watched folder repeat the last publication; the host already has it.
-        if let lastPublication, lastPublication.matches(publication) { return }
+        if let lastPublication, lastPublication.matches(publication) {
+            Energy.live?.hit(.unchanged)
+            energy?()
+            return
+        }
         lastPublication = publication
         publicationRevision &+= 1
-        await callback?(publication.activities, publication.statuses, attention, performance, delegation, publicationRevision)
+        energy?()
+        if Energy.live != nil {
+            await Energy.$publication.withValue(cause) {
+                await callback?(publication.activities, publication.statuses, attention, performance, delegation, publicationRevision)
+            }
+        } else {
+            await callback?(publication.activities, publication.statuses, attention, performance, delegation, publicationRevision)
+        }
     }
     private struct Publication {
         let activities: [SessionActivity]
@@ -374,14 +417,22 @@ public actor ClaudeActivityMonitor {
                 statuses.allSatisfy { key, value in other.statuses[key].map(value.sameState(as:)) == true }
         }
     }
-    private func schedulePublish(immediate: Bool) async {
-        if immediate { await publish(); return }
-        guard pendingPublish == nil else { return }
+    private func schedulePublish(immediate: Bool, source: Energy.Cause) async {
+        // Ordinary delivery belongs to the source that armed the batch.
+        let cause = Energy.live.map { sink in
+            sink.hit(immediate ? .urgent : .ordinary, source)
+            return source.delivery(urgent: immediate)
+        } ?? .claudeOther
+        if immediate { await publish(cause); return }
+        guard pendingPublish == nil else {
+            Energy.live?.hit(.coalesced, source)
+            return
+        }
         let delay = UInt64(policy.interval * 1_000_000_000)
         pendingPublish = Task { [weak self] in
             try? await Task.sleep(nanoseconds: delay)
             guard !Task.isCancelled else { return }
-            await self?.publish()
+            await self?.publish(cause)
         }
     }
     private static func startsNewSession(_ bytes: Data, known: Set<String>) -> Bool {

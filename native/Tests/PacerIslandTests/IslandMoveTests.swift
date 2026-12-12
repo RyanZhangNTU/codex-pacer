@@ -455,15 +455,25 @@ final class IslandMoveTests: XCTestCase {
         let (model, defaults, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         IslandDisplayMode.floating.save(to: defaults)
+        let reading = ClaudeQuotaState(context: 0, connectionContext: "synthetic", enabled: true, webAvailable: true,
+            refreshing: true, snapshot: try XCTUnwrap(model.fullQuota(.claude)), history: model.providerHistory(.claude),
+            error: nil, warning: nil, failure: nil, source: .webSession, organizations: [], lastAttempt: model.now,
+            failureCount: 0, successCount: 1)
+        model.applyClaudeQuota(reading)
+        model.updateMeasuredContentHeight(420)
         let screens = NSScreen.screens.isEmpty ? [TestScreen()] : NSScreen.screens
         let controller = PanelController(model: model, screens: { screens }, makeDisplayLink: { _, _, _ in nil })
         defer { controller.stop() }
         // No button is held here, as just after a release whose mouse-up is still queued.
         model.onBeginMove?(CGPoint(x: 0.5, y: 0.5))
         XCTAssertTrue(model.islandMoving)
-        model.onLayoutChange?()
+        model.applyClaudeQuota(reading)
+        // Only the repeated callback should arm recovery, not a later SwiftUI measurement.
+        let layout = model.onLayoutChange
+        model.onLayoutChange = nil
         XCTAssertTrue(model.islandMoving, "A layout before the queued mouse-up must not drop the drop")
         try await TestWait.until { !model.islandMoving }
+        model.onLayoutChange = layout
         XCTAssertFalse(model.islandMoving, "A mouse-up that never arrives ends the move")
         XCTAssertNil(IslandPlacement.load(from: defaults), "and nothing is saved")
         // A saved hide preference leaves the draggable bar at full size.

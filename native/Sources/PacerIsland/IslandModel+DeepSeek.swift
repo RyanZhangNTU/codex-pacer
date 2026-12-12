@@ -239,6 +239,8 @@ extension IslandModel {
 
     func receiveDeepSeekUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest],
                                performance: [SessionPerformanceUpdate] = [], usage: DeepSeekLocalUsage = DeepSeekLocalUsage()) {
+        let energy = Energy.live?.span(.callback, .deepSeek, .init(rows: values.count, requests: requests.count, performance: performance.count))
+        defer { energy?() }
         let endedTurns = Set(values.filter { [.completed, .interrupted].contains($0.phase) }.compactMap(\.turnID))
             .subtracting(deepseekReceivedActivities.filter { [.completed, .interrupted].contains($0.phase) }.compactMap(\.turnID))
         now = Date()
@@ -256,6 +258,8 @@ extension IslandModel {
     }
 
     func refreshDeepSeekBalance(force: Bool = false, scheduled: Bool = false, active: Bool? = nil, turnEnded: Bool = false, signedIn: Bool? = nil) {
+        let energy = Energy.live?.span(.quotaCheck, .deepSeekBalance)
+        defer { energy?() }
         guard isModuleEnabled(.deepseek), !sleeping, !stopped, !demo else { return }
         synchronizeDeepSeekBalanceSource()
         guard deepseekBalanceTask == nil, !deepseekRefreshing, force || deepseekBalanceError?.needsConnection != true else { return }
@@ -270,6 +274,7 @@ extension IslandModel {
         guard DeepSeekBalanceCoordinator.isDue(lastAttempt: deepseekBalanceState?.lastAttempt,
             failures: deepseekFailureCount, active: active, force: force, requested: requested, turnEnded: turnEnded, now: Date()) else { return }
         let owner = deepseekBalanceCoordinatorID, generation = deepseekGeneration, sourceHome = deepseekHome
+        Energy.live?.hit(.quotaStart, .deepSeekBalance)
         let source = DeepSeekBalanceSource.load(from: defaults), recent = deepseekUsage.provider
         let coordinator = ensureDeepSeekBalanceCoordinator(key: key)
         deepseekRefreshing = true; deepseekBalanceStarting = true
@@ -318,6 +323,8 @@ extension IslandModel {
         return deepseekBalanceCoordinator!
     }
     private func receiveDeepSeekBalance(_ state: DeepSeekBalanceState, owner: UUID) {
+        let energy = Energy.live?.span(.callback, .deepSeekBalance)
+        defer { energy?() }
         guard owner == deepseekBalanceCoordinatorID, state.context == UInt64(deepseekGeneration), !stopped, !sleeping, isModuleEnabled(.deepseek) else { return }
         // A profile can switch billing modes while Core is awaiting a read.
         // Rebind on MainActor so the replacement samples its own credential;

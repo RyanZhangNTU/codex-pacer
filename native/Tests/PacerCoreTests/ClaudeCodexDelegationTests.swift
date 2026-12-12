@@ -56,6 +56,17 @@ final class ClaudeCodexDelegationTests: XCTestCase {
         ingest(tid, parent: nil, percent: 15, review: false); ingest(reviewer, parent: tid, percent: 47, review: true)
         ingest(worker, parent: tid, percent: 98, review: false)
         let snapshot = try XCTUnwrap(a.snapshot(host)), others = try XCTUnwrap(b.snapshot(other))
+        var ledgerView = ClaudeCodexDelegation.Ledger()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        ledgerView.remote = [others, snapshot]
+        XCTAssertEqual(ledgerView.remoteActivities, others.activities + snapshot.activities)
+        XCTAssertEqual(ledgerView.runs(home: home, at: now, runnerExited: { _ in false }), others.runs + snapshot.runs)
+        let rows = ledgerView.remoteActivities
+        ledgerView.remote = [others, snapshot]
+        XCTAssertTrue(ledgerView.remoteActivities.sharesRows(with: rows))
+        ledgerView.remote.removeAll { $0.target == host }
+        XCTAssertEqual(ledgerView.remoteActivities, others.activities)
+        XCTAssertEqual(ledgerView.runs(home: home, at: now, runnerExited: { _ in false }), others.runs)
         // A worker keeps its own estimate for its own row; only the reviewer's fills the run's line below.
         XCTAssertEqual(snapshot.activities.first { $0.threadID == worker }?.currentProgress?.percent, 98)
         let links = ClaudeCodexDelegation.links([local] + snapshot.runs + others.runs, activities: snapshot.activities)

@@ -43,7 +43,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
     /// One thread can have several rollouts, such as before and after a revert
     /// (#259): the most recently observed one is the thread, once.
     public static func inheriting(_ values: [SessionActivity]) -> [SessionActivity] {
-        var result = Dictionary(values.map { ($0.canonicalized().id, $0) }, uniquingKeysWith: { old, new in
+        var result = Dictionary(values.map { ($0.canonicalID, $0) }, uniquingKeysWith: { old, new in
             (new.lastObserved ?? .distantPast) >= (old.lastObserved ?? .distantPast) ? new : old
         })
         for _ in 0..<64 {
@@ -58,7 +58,7 @@ public struct CodexSessionOrigin: Equatable, Sendable {
         }
         var seen = Set<String>()
         return values.compactMap { value in
-            let id = value.canonicalized().id
+            let id = value.canonicalID
             return seen.insert(id).inserted ? result[id] : nil
         }
     }
@@ -107,6 +107,7 @@ public struct CodexRolloutMetadata: Sendable {
             try? handle.seek(toOffset: 0)
             while head.count < 1024 * 1024, !head.contains(10) {
                 guard let chunk = try? handle.read(upToCount: 32768), !chunk.isEmpty else { break }
+                Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: chunk.count))
                 head.append(chunk)
             }
         }
@@ -115,6 +116,7 @@ public struct CodexRolloutMetadata: Sendable {
         if size > UInt64(head.count) {
             try? handle.seek(toOffset: size - min(size, 128 * 1024))
             let tail = (try? handle.read(upToCount: 128 * 1024)) ?? Data()
+            Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: tail.count))
             rows += tail.split(separator: UInt8(10)).dropFirst().map { Data($0) }
         }
         var found: Self?

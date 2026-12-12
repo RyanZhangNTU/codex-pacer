@@ -66,6 +66,8 @@ public actor LocalActivityReader {
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
                      subagentStates: [String: SessionActivity.SubagentEvidence] = [:]) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+        let energy = Energy.live?.span(.read, .codexLocal, .init(rows: cursors.count))
+        defer { energy?() }
         let baseline = observingSince ?? now
         observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
@@ -98,6 +100,7 @@ public actor LocalActivityReader {
         // event for it, so a metrics-only read that saw new rows discovers as well.
         let hooksChanged = hooks.read(home: home, now: now, retaining: recentlyActiveHookThreads(at: now)) { self.signature($0) }
         let metricsOnly = metricsOnly && !hooksChanged
+        if !metricsOnly { Energy.live?.hit(.discovery) }
         hooks.locateChildren(home: home, now: now) { folder in
             (try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         }
@@ -149,6 +152,7 @@ public actor LocalActivityReader {
                     var head = Data()
                     while head.count < 1024 * 1024 {
                         guard let chunk = try? handle.read(upToCount: 32768), !chunk.isEmpty else { break }
+                        Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: chunk.count))
                         head.append(chunk)
                         if let end = head.firstIndex(of: 10) { activity.consume(head.prefix(upTo: end)); break }
                     }
@@ -226,6 +230,7 @@ public actor LocalActivityReader {
             do {
                 try handle.seek(toOffset: current.offset)
                 let data = try handle.read(upToCount: budget) ?? Data()
+                Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: data.count))
                 current.offset += UInt64(data.count)
                 current.fragment.append(data)
                 if dropPartial, let end = current.fragment.firstIndex(of: 10) {
@@ -368,6 +373,7 @@ public actor LocalActivityReader {
         while offset < to {
             guard (try? handle.seek(toOffset: offset)) != nil,
                   let chunk = try? handle.read(upToCount: Int(min(1 << 20, to - offset))), !chunk.isEmpty else { return true }
+            Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: chunk.count))
             let data = carry + chunk
             if found(data) { return true }
             carry = Data(data.suffix(overlap)); offset += UInt64(chunk.count)
@@ -386,6 +392,7 @@ public actor LocalActivityReader {
             do {
                 try handle.seek(toOffset: start)
                 var data = try handle.read(upToCount: Int(offset - start)) ?? Data()
+                Energy.live?.hit(.fileRead, .codexLocal, .init(bytes: data.count))
                 data.append(fragment)
                 let lines = data.split(separator: 10, omittingEmptySubsequences: false)
                 for line in lines.dropFirst().reversed() {
