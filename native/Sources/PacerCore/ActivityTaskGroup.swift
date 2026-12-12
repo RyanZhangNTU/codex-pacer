@@ -74,6 +74,28 @@ public struct ActivityTaskGroup: Sendable {
         return input.resolve()
     }
 
+    /// Canonical node inputs for a single non-Codex publication. The
+    /// previous display is keyed by *raw* ID, even for noncanonical rows.
+    /// Keep the simple one-to-one case here and run the ordinary row
+    /// transform for collisions, reviews and time-dependent sources.
+    struct Contribution: Sendable {
+        fileprivate var pairs: [(String, SessionActivity)] = []
+        fileprivate var indices: [String: Int] = [:]
+        fileprivate var hasEvidence = false
+
+        init?(_ rows: [SessionActivity]) {
+            pairs.reserveCapacity(rows.count)
+            indices.reserveCapacity(rows.count)
+            for row in rows {
+                guard row.provider != .codex, !row.isInternalReview, row.codexGoalDeadline == nil,
+                      indices.updateValue(pairs.count, forKey: row.id) == nil else { return nil }
+                let value = row.canonicalized()
+                pairs.append((value.id, value))
+                if !value.subagentStates.isEmpty { hasEvidence = true }
+            }
+        }
+    }
+
     /// Preserve the original insertion sequence and dictionary sizing, including
     /// duplicate IDs. Review rows suppress synthesized children even when the
     /// review arrives after its parent.
@@ -88,6 +110,24 @@ public struct ActivityTaskGroup: Sendable {
             if canonical.isInternalReview { reviews.insert(canonical.id); return }
             if !canonical.subagentStates.isEmpty { hasEvidence = true }
             pairs.append((canonical.id, canonical))
+        }
+
+        mutating func append(_ source: Contribution, previous: [String: SessionActivity], ignoring ignored: Set<String>) -> Bool {
+            guard !ignored.contains(where: { source.indices[$0] != nil }) else { return false }
+            let offset = pairs.count
+            pairs.append(contentsOf: source.pairs)
+            if source.hasEvidence { hasEvidence = true }
+            for (id, old) in previous {
+                guard let index = source.indices[id] else { continue }
+                let position = offset + index
+                pairs[position].1.mergeDisplayMetadata(from: old)
+                if pairs[position].1.isInternalReview {
+                    pairs.removeSubrange(offset...)
+                    return false
+                }
+                if !pairs[position].1.subagentStates.isEmpty { hasEvidence = true }
+            }
+            return true
         }
 
         func resolve() -> [String: SessionActivity] {

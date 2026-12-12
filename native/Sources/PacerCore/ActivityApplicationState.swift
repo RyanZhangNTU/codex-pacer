@@ -31,14 +31,15 @@ public struct ActivityApplicationState: Sendable {
         get { codex.streamed }
         set { codex.streamed = newValue }
     }
+    private var contributions: [AgentProvider: ActivityTaskGroup.Contribution] = [:]
     private(set) var harnesses: [AgentProvider: HarnessActivity] = [:]
     public var claudeActivities: [SessionActivity] {
         get { harnesses[.claude]?.activities ?? [] }
-        set { harnesses[.claude, default: HarnessActivity()].activities = newValue }
+        set { replaceRows(.claude, with: newValue) }
     }
     public var deepseekActivities: [SessionActivity] {
         get { harnesses[.deepseek]?.activities ?? [] }
-        set { harnesses[.deepseek, default: HarnessActivity()].activities = newValue }
+        set { replaceRows(.deepseek, with: newValue) }
     }
     public var codexReceivedRequests: [PendingAttentionRequest] {
         get { codex.streamedRequests }
@@ -119,16 +120,29 @@ public struct ActivityApplicationState: Sendable {
         activities.first { $0.id == id || $0.canonicalID == id }.flatMap(codexDelegation(for:)) ?? codexDelegations[id]
     }
 
+    private mutating func replaceRows(_ provider: AgentProvider, with rows: [SessionActivity]) {
+        if !rows.sharesRows(with: harnesses[provider]?.activities ?? []) {
+            contributions[provider] = nil
+        }
+        harnesses[provider, default: HarnessActivity()].activities = rows
+    }
+
     public mutating func replaceHarness(_ provider: AgentProvider, with snapshot: HarnessActivity) {
         if provider == .codex {
             // Codex reconciles its logged and streamed views before the shared inbox.
             codex.logged = snapshot.activities
             codex.loggedRequests = snapshot.requests
-        } else { harnesses[provider] = snapshot }
+        } else {
+            if !snapshot.activities.sharesRows(with: harnesses[provider]?.activities ?? []) {
+                contributions[provider] = nil
+            }
+            harnesses[provider] = snapshot
+        }
     }
 
     public mutating func removeHarness(_ provider: AgentProvider) {
         if provider == .codex { codex = CodexActivityInput() }
+        contributions[provider] = nil
         harnesses.removeValue(forKey: provider)
         attention.removeValue(forKey: provider)
         inbox.remove(provider: provider)
@@ -306,24 +320,41 @@ public struct ActivityApplicationState: Sendable {
         let snapshotEnergy = Energy.live?.span(.codexSnapshot, nil, .init(
             rows: codex.logged.count + codex.streamed.count + codex.delegatedRollouts.count,
             requests: codex.loggedRequests.count + codex.streamedRequests.count, retained: codex.endings.count))
-        let codexSnapshot = codex.snapshot(inbox: inbox)
+        let codexSnapshot = codex.incrementalSnapshot(inbox: inbox)
         snapshotEnergy?()
-        var sourceRows = codexSnapshot.activities, sourceRequests = codexSnapshot.requests
-        for provider in harnesses.keys.sorted(by: HarnessRegistry.orderedBefore) {
-            guard let source = harnesses[provider] else { continue }
-            sourceRows.append(contentsOf: source.activities)
-            sourceRequests.append(contentsOf: source.requests)
-        }
-        Energy.live?.hit(.sourceInput, nil, .init(rows: sourceRows.count, requests: sourceRequests.count))
+        let providers = harnesses.keys.sorted(by: HarnessRegistry.orderedBefore)
+        let count = codexSnapshot.activities.count + harnesses.values.reduce(0) { $0 + $1.activities.count }
+        var sourceRequests = codexSnapshot.requests
         let previous = Dictionary(activities.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
-        let merged = sourceRows.compactMap { row -> SessionActivity? in
-            guard !ignored.contains(row.id), !row.codexGoalExpired(at: now) else { return nil }
-            var row = row
-            if let old = previous[row.id] { row.mergeDisplayMetadata(from: old) }
-            if row.provider == .codex { row.codexDelegation = codexDelegation(for: row) }
-            return row
+        var input = ActivityTaskGroup.NodeInput(capacity: count)
+        var mergedCount = 0
+        func append(_ rows: [SessionActivity], canonical: Bool) {
+            for item in rows where !ignored.contains(item.id) && !item.codexGoalExpired(at: now) {
+                var row = item
+                if let old = previous[row.id] { row.mergeDisplayMetadata(from: old) }
+                if row.provider == .codex { row.codexDelegation = codexDelegation(for: row) }
+                input.append(canonical ? row : row.canonicalized())
+                mergedCount += 1
+            }
         }
-        let nodes = ActivityTaskGroup.nodes(in: merged)
+        append(codexSnapshot.activities, canonical: true)
+        for provider in providers {
+            guard let source = harnesses[provider] else { continue }
+            sourceRequests.append(contentsOf: source.requests)
+            guard !source.activities.isEmpty else { continue }
+            if contributions[provider] == nil {
+                contributions[provider] = ActivityTaskGroup.Contribution(source.activities)
+            }
+            if let contribution = contributions[provider], input.append(contribution, previous: previous, ignoring: ignored) {
+                mergedCount += source.activities.count
+            } else {
+                append(source.activities, canonical: false)
+            }
+        }
+        Energy.live?.hit(.sourceInput, nil, .init(rows: count, requests: sourceRequests.count))
+        let nodeEnergy = Energy.live?.span(.nodes, nil, .init(rows: mergedCount))
+        let nodes = input.resolve()
+        nodeEnergy?()
         var rows = Array(nodes.values)
         if sourceRequests.contains(where: { $0.provider == .codex }) || rows.contains(where: { $0.provider == .codex && $0.phase == .waitingForInput }) {
             var delegatedIDs = Set(codexDelegations.keys)
