@@ -18,7 +18,7 @@ public actor LocalActivityReader {
     private var metadata: [URL: (identity: String, activity: SessionActivity)] = [:]
     /// Codex names a conversation seconds after it starts (11 s, seen 11/15)
     /// and reads while it runs are metrics-only, so names are reread from its
-    /// index at most this often then too; discovery reads always reread them.
+    /// index at most this often, across both discovery and metrics-only reads.
     static let titleRefreshInterval: TimeInterval = 5
     private var titlesReadAt: Date?
     private var originSizes: [URL: UInt64] = [:]
@@ -118,8 +118,8 @@ public actor LocalActivityReader {
             files = hooks.transcripts(now: now, recent: Self.recentWindow).map { ($0.url, $0.at) }
         }
         let titlesDue = titlesReadAt.map { now.timeIntervalSince($0) >= Self.titleRefreshInterval || $0 > now } ?? true
-        let named = titlesDue && !(files.isEmpty && cursors.isEmpty) ? SessionIndex.entries(home: home) : []
-        if titlesDue && !(files.isEmpty && cursors.isEmpty) { titlesReadAt = now }
+        let refreshTitles = titlesDue && !(files.isEmpty && cursors.isEmpty)
+        if refreshTitles { titlesReadAt = now }
         for file in Array(cursors.keys) {
             if let cursor = cursors[file] { cursors[file] = retainingCompletion(cursor) }
         }
@@ -179,6 +179,7 @@ public actor LocalActivityReader {
             originSizes = originSizes.filter { metadata[$0.key] != nil }
         }
         if !metricsOnly { cursors = cursors.filter { selected.contains($0.key) } }
+        let named = refreshTitles ? SessionIndex.entries(home: home, matching: selected) : []
         for file in selected {
             guard let facts = signature(file) else {
                 if let cursor = cursors.removeValue(forKey: file) {

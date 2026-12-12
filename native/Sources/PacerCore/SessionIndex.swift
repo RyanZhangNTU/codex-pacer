@@ -8,8 +8,29 @@ public enum SessionIndex {
         public let title: String?
         public let parentThreadID: String?
     }
-    public static func files(home: URL, limit: Int = 256) -> [URL] { entries(home: home, limit: limit).map(\.url) }
+    public static func files(home: URL, limit: Int = 256) -> [URL] {
+        read(home: home, limit: limit) { url, _ in url }
+    }
+
     public static func entries(home: URL, limit: Int = 256) -> [Entry] {
+        read(home: home, limit: limit, row: entry)
+    }
+
+    static func entries(home: URL, matching files: [URL]) -> [Entry] {
+        guard !files.isEmpty else { return [] }
+        return read(home: home, limit: 256, matching: Set(files), row: entry)
+    }
+
+    private static func entry(_ url: URL, _ statement: OpaquePointer) -> Entry {
+        let name = sqlite3_column_text(statement, 1).map { String(cString: $0) }
+        let raw = sqlite3_column_text(statement, 2).map { String(cString: $0) }
+        let source = raw.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }
+        let parent = source.flatMap { SessionActivity.parentID(in: ["source": $0]) }
+        return Entry(url: url, title: name, parentThreadID: parent)
+    }
+
+    private static func read<Row>(home: URL, limit: Int, matching files: Set<URL>? = nil,
+                                  row: (URL, OpaquePointer) -> Row) -> [Row] {
         let manager = FileManager.default
         let databases = ((try? manager.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)) ?? [])
             .filter { $0.lastPathComponent.range(of: #"^state_[0-9]+\.sqlite$"#, options: .regularExpression) != nil }
@@ -38,22 +59,21 @@ public enum SessionIndex {
             let source = columns.contains("source") ? "source" : "NULL"
             let query = "SELECT rollout_path, \(title), \(source) FROM threads WHERE \(predicates.joined(separator: " AND ")) ORDER BY \(order) DESC LIMIT \(min(1024, max(1, limit)))"
             var statement: OpaquePointer?
-            guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK else { continue }
+            guard sqlite3_prepare_v2(db, query, -1, &statement, nil) == SQLITE_OK, let statement else { continue }
             defer { sqlite3_finalize(statement) }
-            var result: [Entry] = []
+            // Filter after ORDER BY/LIMIT. Missing and unrelated rows still take
+            // their slots, and only the first existing match supplies a name and parent.
+            let root = CodexHookSpool.TranscriptRoot(home)
+            let names = files.map { Set($0.map(\.lastPathComponent)) }
+            var remaining = files
+            var result: [Row] = []
             while sqlite3_step(statement) == SQLITE_ROW {
-                // Codex can store a Windows rollout as `\\?\C:\...` or in another letter case.
-                // The hook spool's rule reads every spelling as the home's own, so a row
-                // matches the rollout its hooks name; outside the home's rollout trees, no row does.
                 guard let raw = sqlite3_column_text(statement, 0),
-                      let url = CodexHookSpool.transcript(String(cString: raw), home: home) else { continue }
-                if manager.fileExists(atPath: url.path) {
-                    let name = sqlite3_column_text(statement, 1).map { String(cString: $0) }
-                    let raw = sqlite3_column_text(statement, 2).map { String(cString: $0) }
-                    let source = raw.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) }
-                    let parent = source.flatMap { SessionActivity.parentID(in: ["source": $0]) }
-                    result.append(Entry(url: url, title: name, parentThreadID: parent))
-                }
+                      let url = root.transcript(String(cString: raw), matchingNames: names),
+                      remaining?.contains(url) != false, manager.fileExists(atPath: url.path) else { continue }
+                result.append(row(url, statement))
+                remaining?.remove(url)
+                if remaining?.isEmpty == true { break }
             }
             return result
         }

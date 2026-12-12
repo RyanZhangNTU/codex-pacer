@@ -157,6 +157,113 @@ final class SourceDiscoveryTests: XCTestCase {
         let named = await reader.read(home: home, now: now.addingTimeInterval(6), metricsOnly: true)
         XCTAssertEqual(named.activities.first?.title, "Random number generator")
     }
+    func testFollowedTitlesUseTheFirstExistingRowInsideTheOriginalWindow() throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        func rollout(_ name: String) throws -> URL {
+            let url = home.appendingPathComponent("sessions/" + name + ".jsonl")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: url)
+            return try XCTUnwrap(CodexHookSpool.transcript(url.path, home: home))
+        }
+        let first = try rollout("2025/01/01/same"), other = try rollout("2026/01/01/same")
+        let last = try rollout("2025/01/01/空 # %"), beyond = try rollout("2025/01/01/beyond")
+        let parent = "019a0000-0000-7000-8000-000000000001"
+        let source = #"{"subAgent":{"threadSpawn":{"parentThreadId":"\#(parent)"}}}"#
+        func path(_ url: URL) -> String { url.path.replacingOccurrences(of: "'", with: "''") }
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        // Three eligible rows and 252 missing ones place the old rollout exactly at 256.
+        let sql = """
+        CREATE TABLE threads (rollout_path TEXT, archived INTEGER, recency_at_ms INTEGER, thread_source TEXT,
+                              model TEXT, title TEXT, name TEXT, source TEXT);
+        INSERT INTO threads VALUES
+          ('\(path(first))',1,900,'user',NULL,'archived',NULL,NULL),
+          ('\(path(first))',0,800,'guardian_review',NULL,'guardian',NULL,NULL),
+          ('\(path(first))',0,700,'auto_review',NULL,'review',NULL,NULL),
+          ('\(path(first))',0,600,'autoreview',NULL,'review',NULL,NULL),
+          ('\(path(first))',0,500,NULL,'codex-auto-review-small','model',NULL,NULL),
+          ('\(path(other))',0,400,NULL,NULL,'same basename',NULL,NULL),
+          ('\(path(first))',0,300,NULL,NULL,'original','assigned','\(source)'),
+          ('\(path(first))',0,200,NULL,NULL,'duplicate',NULL,NULL),
+          ('\(path(last))',0,2,NULL,NULL,'last','  ',NULL),
+          ('\(path(beyond))',0,1,NULL,NULL,'outside',NULL,NULL);
+        WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<252)
+        INSERT INTO threads SELECT '\(path(first)).missing.jsonl',0,100,NULL,NULL,NULL,NULL,NULL FROM seq;
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        let all = SessionIndex.entries(home: home)
+        XCTAssertEqual(all.map(\.url), [other, first, first, last])
+        XCTAssertEqual(SessionIndex.files(home: home), all.map(\.url))
+        let selected = SessionIndex.entries(home: home, matching: [beyond, last, first, first])
+        XCTAssertEqual(selected.map(\.url), [first, last])
+        XCTAssertEqual(selected.map(\.title), ["assigned", "last"])
+        XCTAssertEqual(selected.map(\.parentThreadID), [parent, nil])
+        try FileManager.default.removeItem(at: first)
+        XCTAssertTrue(SessionIndex.entries(home: home, matching: [first, beyond]).isEmpty)
+    }
+
+    func testTitleRefreshReopensTheNewestUsableDatabaseAndFollowsReplacement() async throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        let folder = home.appendingPathComponent("sessions/2024/01/01", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let now = Date(), id = UUID().uuidString.lowercased()
+        let reader = LocalActivityReader(fileMetadata: { TestFileSystem().metadata($0) })
+        let file = folder.appendingPathComponent("rollout-\(id).jsonl")
+        func replace(_ turn: String) throws {
+            let log = try record("session_meta", payload: ["id": id, "originator": "codex-tui"], at: now)
+                + record("event_msg", payload: ["type": "task_started", "turn_id": turn], at: now)
+            try log.write(to: file, options: .atomic)
+        }
+        try replace("one")
+        try CodexHookFixture.announce([file], home: home, turn: "one", at: now)
+        try CodexHookFixture.announce([file], home: home, event: "PermissionRequest", turn: "one", approval: "exec", at: now)
+        let missing = await reader.read(home: home, now: now)
+        XCTAssertNil(missing.activities.first?.title)
+        XCTAssertEqual(missing.requests.count, 1)
+        try database(home: home, rollout: file)
+        let soon = await reader.read(home: home, now: now.addingTimeInterval(4.99))
+        XCTAssertNil(soon.activities.first?.title)
+        let found = await reader.read(home: home, now: now.addingTimeInterval(5), metricsOnly: true)
+        XCTAssertEqual(CodexOriginLookup(home: home).lookup(id)?.url.lastPathComponent, file.lastPathComponent)
+        XCTAssertEqual(found.activities.first?.title, "Resumed analysis")
+        XCTAssertEqual(found.watchURLs, missing.watchURLs)
+        XCTAssertEqual(found.requests.map(\.id), missing.requests.map(\.id))
+
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_12.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        func execute(_ sql: String) { XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK) }
+        let path = file.path.replacingOccurrences(of: "'", with: "''")
+        let parent = UUID().uuidString.lowercased()
+        let source = #"{"subagent":{"thread_spawn":{"parent_thread_id":"\#(parent)"}}}"#
+        execute("CREATE TABLE threads (rollout_path TEXT, name TEXT, source TEXT); INSERT INTO threads VALUES ('\(path)','new','\(source)'); BEGIN EXCLUSIVE")
+        let start = ProcessInfo.processInfo.systemUptime
+        let locked = await reader.read(home: home, now: now.addingTimeInterval(10), metricsOnly: true)
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - start, 0.04, "Allow SQLite its 50 ms busy timeout")
+        XCTAssertEqual(locked.activities.first?.title, "Resumed analysis")
+        execute("COMMIT")
+        let early = await reader.read(home: home, now: now.addingTimeInterval(14.99))
+        XCTAssertEqual(early.activities.first?.title, "Resumed analysis")
+        let newer = await reader.read(home: home, now: now.addingTimeInterval(15), metricsOnly: true)
+        XCTAssertEqual(newer.activities.first?.title, "new")
+        XCTAssertEqual(newer.activities.first?.parentThreadID, parent)
+        XCTAssertTrue(newer.requests.isEmpty, "A permission request is no longer on a root turn")
+        execute("UPDATE threads SET name='renamed'")
+        try replace("two")
+        let replaced = await reader.read(home: home, now: now.addingTimeInterval(20))
+        XCTAssertEqual(replaced.activities.first?.turnID, "two")
+        XCTAssertEqual(replaced.activities.first?.parentThreadID, parent)
+        XCTAssertEqual(replaced.activities.first?.title, "renamed")
+        XCTAssertEqual(replaced.watchURLs, missing.watchURLs)
+        XCTAssertTrue(replaced.requests.isEmpty)
+        try FileManager.default.removeItem(at: file)
+        let lost = await reader.read(home: home, now: now.addingTimeInterval(25), metricsOnly: true)
+        XCTAssertEqual(lost.activities.first?.phase, .unknown)
+        XCTAssertEqual(lost.activities.first?.title, "renamed")
+        XCTAssertFalse(lost.watchURLs.contains(file))
+    }
+
     func testIndexCannotReadPathsOutsideSelectedCodexHome() throws {
         let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
         let outside = home.appendingPathComponent("private.jsonl")
