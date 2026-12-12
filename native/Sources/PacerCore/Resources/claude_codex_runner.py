@@ -53,6 +53,9 @@ UUID = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 SAFE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 WINDOWS = os.name == 'nt'
 NO_WINDOW = 0x08000000
+CODEX_APPS = ('/Applications/Codex.app', '~/Applications/Codex.app')
+CODEX_CHOICE = {}
+PATH_WARNING_SHOWN = False
 
 USAGE = """Usage (RUN is the command your skill gives):
   RUN [task] [options] (-f - <<'EOF' … EOF | -f <brief-file> | <prompt text>)
@@ -254,29 +257,106 @@ def read_prompt(o):
 # ---------------------------------------------------------------- processes
 
 
+def desktop_package_roots():
+    """Ask Windows for Codex Desktop folders, newest first. Standard users can't list WindowsApps."""
+    if not WINDOWS:
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except (ImportError, OSError):
+        return []
+    try:
+        kernel = ctypes.WinDLL('kernel32')
+        packages = kernel.GetPackagesByPackageFamily
+        package_path = kernel.GetPackagePathByFullName
+        size = ctypes.POINTER(ctypes.c_uint32)
+        packages.argtypes = [wintypes.LPCWSTR, size, ctypes.POINTER(wintypes.LPWSTR), size, wintypes.LPWSTR]
+        packages.restype = wintypes.LONG
+        package_path.argtypes = [wintypes.LPCWSTR, size, wintypes.LPWSTR]
+        package_path.restype = wintypes.LONG
+
+        family = 'OpenAI.Codex_2p2nqsd0c76g0'
+        count, length = ctypes.c_uint32(), ctypes.c_uint32()
+        if packages(family, ctypes.byref(count), None, ctypes.byref(length), None) != 122:  # ERROR_INSUFFICIENT_BUFFER
+            return []
+        if not (0 < count.value <= 32 and 0 < length.value <= 65536):
+            return []
+        names = (wintypes.LPWSTR * count.value)()
+        buffer = ctypes.create_unicode_buffer(length.value)
+        if packages(family, ctypes.byref(count), names, ctypes.byref(length), buffer) != 0:
+            return []
+
+        roots = []
+        path = ctypes.create_unicode_buffer(32768)
+        for name in names[:count.value]:
+            version = re.match(r'[^_]+_(\d+)\.(\d+)\.(\d+)\.(\d+)_', name or '')
+            if not version:
+                continue
+            capacity = ctypes.c_uint32(len(path))
+            if package_path(name, ctypes.byref(capacity), path) == 0 and path.value:
+                roots.append((tuple(map(int, version.groups())), path.value))
+        return [root for version, root in sorted(roots, reverse=True)]
+    except (AttributeError, OSError, TypeError, ValueError, ctypes.ArgumentError):
+        return []
+
+
+def desktop_codex():
+    if WINDOWS:
+        for root in desktop_package_roots():
+            for parts in (('app', 'resources', 'codex.exe'), ('resources', 'codex.exe')):
+                path = os.path.join(root, *parts)
+                if os.path.isfile(path):
+                    return path
+    else:
+        for app in CODEX_APPS:
+            root = Path(os.path.expanduser(app))
+            for relative in ('Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+                             'Contents/Resources/codex', 'Contents/MacOS/codex'):
+                path = str(root / relative)
+                if os.path.isfile(path) and os.access(path, os.X_OK):
+                    return path
+    return None
+
+
 def resolve_codex():
-    """The Codex program: CODEX_BIN, the one Pacer found, then PATH."""
-    candidates = []
-    if os.environ.get('CODEX_BIN'):
-        candidates.append(os.environ['CODEX_BIN'])
-    chosen = config().get('codex')
-    if isinstance(chosen, str) and chosen:
-        candidates.append(chosen)
-    for path in candidates:
-        if WINDOWS and re.match(r'^/[A-Za-z]:[\\/]', path):
-            path = path[1:]
-        if os.path.isfile(path):
-            return [path]
+    """Try CODEX_BIN, Pacer's choice, Codex Desktop, then PATH."""
+    def program(path):
+        if not isinstance(path, str):
+            return ''
+        return path[1:] if WINDOWS and re.match(r'^/[A-Za-z]:[\\/]', path) else path
+
+    override = program(os.environ.get('CODEX_BIN'))
+    recorded = config().get('codex')
+    configured = program(recorded)
+    CODEX_CHOICE.clear()
+
+    def choose(path, source):
+        skipped = recorded if configured and configured != path else None
+        CODEX_CHOICE.update(path=path, source=source, skipped=skipped)
+        return [path]
+
+    if override and os.path.isfile(override):
+        return choose(override, 'CODEX_BIN')
+    # An update can leave the old package on disk alongside the current one.
+    package = WINDOWS and re.search(r'(?:^|[\\/])OpenAI\.Codex_[^\\/]+__2p2nqsd0c76g0[\\/]', configured, re.I)
+    if configured and not package and os.path.isfile(configured):
+        return choose(configured, 'Pacer')
+    desktop = desktop_codex()
+    if desktop:
+        return choose(desktop, 'Codex Desktop')
+    if package and os.path.isfile(configured):
+        return choose(configured, 'Pacer')
     if not WINDOWS:
         found = shutil.which('codex')
-        return [found] if found else None
+        return choose(found, 'PATH') if found else None
     for folder in (os.environ.get('PATH') or '').split(os.pathsep):
         folder = folder.strip().strip('"')
         if not folder:
             continue
         exe = os.path.join(folder, 'codex.exe')
         if os.path.isfile(exe):
-            return [exe]
+            return choose(exe, 'PATH')
         # An npm global install: codex.cmd beside node_modules, whose platform
         # package carries the native program.
         packages = os.path.join(folder, 'node_modules', '@openai', 'codex', 'node_modules', '@openai')
@@ -289,7 +369,7 @@ def resolve_codex():
                     for relative in (('bin', 'codex.exe'), ('codex', 'codex.exe')):
                         exe = os.path.join(vendor, target, *relative)
                         if os.path.isfile(exe):
-                            return [exe]
+                            return choose(exe, 'PATH')
         except OSError:
             pass
     return None
@@ -447,6 +527,29 @@ def run_quiet(command, cwd=None, timeout=60):
         return subprocess.run(command, **options)
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def codex_version(codex):
+    if 'version' not in CODEX_CHOICE:
+        result = run_quiet(codex + ['--version'], timeout=30)
+        version = None
+        if result is not None and result.returncode == 0:
+            version = (result.stdout.decode('utf-8', 'replace').split() or [None])[-1]
+        CODEX_CHOICE['version'] = version
+    return CODEX_CHOICE['version']
+
+
+def command_codex(required=True):
+    """Report PATH fallback to Claude. Detached cleanup calls resolve_codex directly."""
+    global PATH_WARNING_SHOWN
+    codex = resolve_codex()
+    if not codex and required:
+        fail('Codex not found. Install it (npm install -g @openai/codex) or set its path in Pacer.', 3)
+    if codex and not PATH_WARNING_SHOWN and CODEX_CHOICE.get('source') == 'PATH' and CODEX_CHOICE.get('skipped'):
+        PATH_WARNING_SHOWN = True
+        sys.stderr.write('pacer-codex: warning: the Codex program Pacer recorded is gone (%s). Using %s from PATH (%s).\n'
+                         % (CODEX_CHOICE['skipped'], codex[0], codex_version(codex) or 'unknown'))
+    return codex
 
 # ---------------------------------------------------------------- Codex threads
 
@@ -1021,7 +1124,7 @@ def sweep(codex, current=None, from_stop=False):
 
 
 def list_models(o):
-    codex = resolve_codex() or fail('Codex not found. Install it (npm install -g @openai/codex) or set its path in Pacer.', 3)
+    codex = command_codex()
     result = run_quiet(codex + ['debug', 'models'], timeout=120)
     if result is None or result.returncode != 0:
         fail('codex debug models failed', 1)
@@ -1049,12 +1152,10 @@ def list_models(o):
 def doctor():
     """Pacer's self-check: everything a run needs, without calling a model.
     Prints one JSON object."""
-    codex = resolve_codex()
+    codex = command_codex(required=False)
     version = login = None
     if codex:
-        result = run_quiet(codex + ['--version'], timeout=30)
-        if result is not None and result.returncode == 0:
-            version = (result.stdout.decode('utf-8', 'replace').strip().split() or [None])[-1]
+        version = codex_version(codex)
         result = run_quiet(codex + ['login', 'status'], timeout=30)
         login = 'unknown' if result is None else 'ok' if result.returncode == 0 else 'missing'
     try:
@@ -1070,7 +1171,8 @@ def doctor():
         except OSError:
             pass
     skill = ROOT.parent / 'plugin' / 'pacer' / 'skills' / 'codex' / 'SKILL.md'
-    print(json.dumps({'codex': {'found': bool(codex), 'path': codex[0] if codex else None, 'version': version}, 'login': login,
+    print(json.dumps({'codex': {'found': bool(codex), 'path': codex[0] if codex else None, 'version': version,
+                                'source': CODEX_CHOICE.get('source')}, 'login': login,
                       'ledger': ledger, 'skill': skill.is_file(), 'config': CONFIG.is_file(), 'pending': pending_count(),
                       'python': '%d.%d.%d' % sys.version_info[:3]}, ensure_ascii=False))
 
@@ -1300,7 +1402,7 @@ def run_job(o):
         if o.title:
             scope += '\nReview title: ' + o.title
         prompt = scope + '\n\n' + prompt
-    codex = resolve_codex() or fail('Codex not found. Install it (npm install -g @openai/codex) or set its path in Pacer.', 3)
+    codex = command_codex()
     if not o.dry_run and records(config())[0] == 'timed':
         clean_session(SESSION, codex, 'alive')
     resume_id = None
@@ -1518,6 +1620,8 @@ def run_job(o):
     label = {'ok': 'ok', 'stopped': reason.get(by, 'stopped'),
              'timedOut': 'timed out after %g min' % o.timeout, 'failed': 'failed (exit %s)' % exit_code}[status]
     print('codex %s · %.1fs · model %s · effort %s · fast %s · sandbox %s' % (label, seconds, model, effort, fast, sandbox))
+    if meta['reason'] == 'model':
+        print('codex program: %s (%s, %s)' % (codex[0], CODEX_CHOICE.get('source') or 'unknown', codex_version(codex) or 'unknown'))
     usage = events.usage or {}
     tokens = ' · tokens in %s (cached %s) out %s' % (usage.get('input_tokens', '?'), usage.get('cached_input_tokens', 0), usage.get('output_tokens', '?')) \
         if usage.get('input_tokens') or usage.get('output_tokens') else ''
