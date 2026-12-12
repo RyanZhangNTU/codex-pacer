@@ -36,6 +36,29 @@ public struct CompletionInbox: Sendable {
         fileprivate let namespace: String?
     }
     private var entries: [String: Entry] = [:]
+    // Identity also distinguishes independently mutated copies of an inbox.
+    // Replacing one entry only changes its provider. A structural change can
+    // reorder even unrelated entries (including aliases of one canonical ID).
+    final class RetainedRevision: Sendable {}
+    private var revision = RetainedRevision()
+    private var replacements: [AgentProvider: RetainedRevision] = [:]
+
+    func retainedRevision(for provider: AgentProvider) -> RetainedRevision {
+        replacements[provider] ?? revision
+    }
+    private mutating func invalidateRetainedRows() {
+        revision = RetainedRevision()
+        replacements.removeAll(keepingCapacity: true)
+    }
+    private mutating func store(_ entry: Entry, for id: String) {
+        let provider = entry.activity.provider
+        if entries[id]?.activity.provider == provider { replacements[provider] = RetainedRevision() }
+        else { invalidateRetainedRows() }
+        entries[id] = entry
+    }
+    private mutating func removeEntry(_ id: String) {
+        if entries.removeValue(forKey: id) != nil { invalidateRetainedRows() }
+    }
     var energyRetainedCount: Int { entries.count }
     private var dismissed: [String: Identity] = [:]
     /// Unconfirmed tasks the user cleared. Each stays hidden while it keeps the
@@ -74,6 +97,7 @@ public struct CompletionInbox: Sendable {
         }
         if let old = sourceNamespaces[provider], old != namespaces {
             let changed = Set(old.keys).union(namespaces.keys).filter { old[$0] != namespaces[$0] }
+            invalidateRetainedRows()
             entries = entries.filter { $0.value.activity.provider != provider || !changed.contains($0.value.activity.sourceHostID ?? "local") }
             dismissed = dismissed.filter { $0.value.provider != provider || !changed.contains($0.value.sourceHostID ?? "local") }
             clearedUnconfirmed = clearedUnconfirmed.filter { $0.value.identity.provider != provider || !changed.contains($0.value.identity.sourceHostID ?? "local") }
@@ -187,6 +211,7 @@ public struct CompletionInbox: Sendable {
 
     /// Disabling one module must not dismiss the other module's unread endings.
     public mutating func remove(provider: AgentProvider) {
+        invalidateRetainedRows()
         entries = entries.filter { $0.value.activity.provider != provider }
         dismissed = dismissed.filter { $0.value.provider != provider }
         clearedUnconfirmed = clearedUnconfirmed.filter { $0.value.identity.provider != provider }
@@ -196,7 +221,7 @@ public struct CompletionInbox: Sendable {
     /// Remove a verified source mirror without acknowledging any real ending.
     public mutating func remove(activityIDs: Set<String>) {
         for id in activityIDs {
-            entries.removeValue(forKey: id)
+            removeEntry(id)
             dismissed.removeValue(forKey: id)
             clearedUnconfirmed.removeValue(forKey: id)
             previous.removeValue(forKey: id)
@@ -257,7 +282,7 @@ public struct CompletionInbox: Sendable {
         }
         persistDismissal(entry.activity)
         dismissed[activity.id] = Identity(activity)
-        entries.removeValue(forKey: activity.id)
+        removeEntry(activity.id)
         return true
     }
     public mutating func updateNames(_ updates: [SessionNameUpdate]) {
@@ -265,14 +290,14 @@ public struct CompletionInbox: Sendable {
             guard var entry = entries[update.id] else { continue }
             update.apply(to: &entry.activity)
             entry.nameUpdate = update
-            entries[update.id] = entry
+            store(entry, for: update.id)
         }
     }
     public mutating func updatePerformance(_ updates: [SessionPerformanceUpdate]) {
         for update in updates {
             guard var entry = entries[update.id] else { continue }
             update.apply(to: &entry.activity)
-            entries[update.id] = entry
+            store(entry, for: update.id)
         }
     }
     /// True only for a complete, unique set of independent rows whose
@@ -332,16 +357,16 @@ public struct CompletionInbox: Sendable {
         for activity in current.values {
             guard !activity.isInternalReview, [.completed, .interrupted].contains(activity.phase),
                   let changedAt = activity.phaseChangedAt else {
-                entries.removeValue(forKey: activity.id); dismissed.removeValue(forKey: activity.id)
+                removeEntry(activity.id); dismissed.removeValue(forKey: activity.id)
                 if [.running, .waitingForInput].contains(activity.phase) { forgetCloudSettlement(activity) }
                 continue
             }
             let identity = Identity(activity)
-            if let old = entries[activity.id], Identity(old.activity) != identity { entries.removeValue(forKey: activity.id) }
+            if let old = entries[activity.id], Identity(old.activity) != identity { removeEntry(activity.id) }
             if (persistentDigest(activity).map { persistedDigestSet.contains($0) } ?? false) || isAcknowledgedCloudSettlement(activity) {
                 persistDismissal(activity)
                 dismissed[activity.id] = identity
-                entries.removeValue(forKey: activity.id)
+                removeEntry(activity.id)
                 continue
             }
             guard dismissed[activity.id] != identity else {
@@ -359,14 +384,14 @@ public struct CompletionInbox: Sendable {
                 entry.activity.mergePerformance(from: previousMetrics)
                 // Older log replay must not undo a later metadata-only rename.
                 entry.nameUpdate?.apply(to: &entry.activity)
-                entries[activity.id] = entry
+                store(entry, for: activity.id)
             } else {
                 let old = previous[activity.id]
                 let unread = !activity.isHistoricalCompletion && ((activity.hasLiveEvidence && activity.liveTurnStarted) || (old.map {
                     [.running, .waitingForInput].contains($0.phase) &&
                         ($0.turnID == activity.turnID || ($0.turnID == nil && $0.hasLiveEvidence))
                 } ?? false))
-                entries[activity.id] = Entry(activity: activity, unread: unread, nameUpdate: nil)
+                store(Entry(activity: activity, unread: unread, nameUpdate: nil), for: activity.id)
             }
         }
         previous = current.values.contains(where: \.isInternalReview) ? current.filter { !$0.value.isInternalReview } : current
@@ -378,7 +403,7 @@ public struct CompletionInbox: Sendable {
         guard retention > 0 else { return }
         for (id, entry) in entries where now.timeIntervalSince(entry.activity.phaseChangedAt ?? .distantPast) >= retention {
             dismissed[id] = Identity(entry.activity)
-            entries.removeValue(forKey: id)
+            removeEntry(id)
         }
     }
 }

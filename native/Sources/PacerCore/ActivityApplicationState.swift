@@ -21,15 +21,24 @@ public struct ActivityApplicationState: Sendable {
     private(set) var codex = CodexActivityInput()
     public var delegatedRollouts: [SessionActivity] {
         get { codex.delegatedRollouts }
-        set { codex.delegatedRollouts = newValue }
+        set {
+            if !newValue.sharesRows(with: codex.delegatedRollouts) { prepared[.codex] = nil }
+            codex.delegatedRollouts = newValue
+        }
     }
     public var localActivities: [SessionActivity] {
         get { codex.logged }
-        set { codex.logged = newValue }
+        set {
+            if !newValue.sharesRows(with: codex.logged) { prepared[.codex] = nil }
+            codex.logged = newValue
+        }
     }
     public var remoteActivities: [SessionActivity] {
         get { codex.streamed }
-        set { codex.streamed = newValue }
+        set {
+            if !newValue.sharesRows(with: codex.streamed) { prepared[.codex] = nil }
+            codex.streamed = newValue
+        }
     }
     private var contributions: [AgentProvider: ActivityTaskGroup.Contribution] = [:]
     private(set) var harnesses: [AgentProvider: HarnessActivity] = [:]
@@ -71,13 +80,13 @@ public struct ActivityApplicationState: Sendable {
     }
     public var pendingCodexEndings: [String: SessionActivity] {
         get { codex.endings }
-        set { codex.endings = newValue }
+        set { prepared[.codex] = nil; codex.endings = newValue }
     }
     /// Demo source data is separate from observed data. Module switches only
     /// filter this snapshot; an I/O-isolated test can still supply observed facts.
-    public var demoActivities: [SessionActivity] = []
+    public var demoActivities: [SessionActivity] = [] { didSet { prepared.removeAll() } }
     public var demoRequests: [PendingAttentionRequest] = []
-    public var includesDemoMetadata = false
+    public var includesDemoMetadata = false { didSet { prepared.removeAll() } }
     private var attention: [AgentProvider: AttentionPolicy] = [:]
     public var codexAttention: AttentionPolicy {
         get { attention[.codex] ?? .init() }
@@ -121,20 +130,19 @@ public struct ActivityApplicationState: Sendable {
     }
 
     private mutating func replaceRows(_ provider: AgentProvider, with rows: [SessionActivity]) {
-        if !rows.sharesRows(with: harnesses[provider]?.activities ?? []) {
-            contributions[provider] = nil
-        }
-        harnesses[provider, default: HarnessActivity()].activities = rows
+        var snapshot = harnesses[provider] ?? HarnessActivity()
+        snapshot.activities = rows
+        replaceHarness(provider, with: snapshot)
     }
 
     public mutating func replaceHarness(_ provider: AgentProvider, with snapshot: HarnessActivity) {
         if provider == .codex {
             // Codex reconciles its logged and streamed views before the shared inbox.
-            codex.logged = snapshot.activities
+            localActivities = snapshot.activities
             codex.loggedRequests = snapshot.requests
         } else {
             if !snapshot.activities.sharesRows(with: harnesses[provider]?.activities ?? []) {
-                contributions[provider] = nil
+                contributions[provider] = nil; prepared[provider] = nil
             }
             harnesses[provider] = snapshot
         }
@@ -142,7 +150,7 @@ public struct ActivityApplicationState: Sendable {
 
     public mutating func removeHarness(_ provider: AgentProvider) {
         if provider == .codex { codex = CodexActivityInput() }
-        contributions[provider] = nil
+        contributions[provider] = nil; prepared[provider] = nil
         harnesses.removeValue(forKey: provider)
         attention.removeValue(forKey: provider)
         inbox.remove(provider: provider)
@@ -160,16 +168,83 @@ public struct ActivityApplicationState: Sendable {
             let value = item.canonicalized()
             values[value.id] = value
         }
-        let samples = includesDemoMetadata ? demoActivities.filter { $0.provider == provider } : []
-        for item in samples + incoming {
+        func add(_ item: SessionActivity) {
             var value = item.canonicalized()
             if let old = values[value.id] { value.mergeDisplayMetadata(from: old) }
             values[value.id] = value
         }
+        if includesDemoMetadata {
+            for sample in demoActivities where sample.provider == provider { add(sample) }
+        }
+        for item in incoming { add(item) }
         let rows = Array(values.values)
         if provider == .codex, rows.contains(where: { $0.parentThreadID != nil }) { return CodexSessionOrigin.inheriting(rows) }
         return rows
     }
+    // Only for set/lookup consumers. The public knownActivities API still
+    // performs a fresh dictionary traversal. A retained change between
+    // request visibility and task visibility must be visible immediately.
+    private struct PreparedRows: Sendable {
+        let revision: CompletionInbox.RetainedRevision
+        let rows: [SessionActivity]
+        var embedded: Set<String>?
+        var local: [SessionActivity]?
+    }
+    private var prepared: [AgentProvider: PreparedRows] = [:]
+
+    private mutating func prepare(_ provider: AgentProvider) -> [SessionActivity] {
+        let revision = inbox.retainedRevision(for: provider)
+        if let cached = prepared[provider], cached.revision === revision { return cached.rows }
+        let rows = knownActivities(for: provider)
+        if provider == .codex {
+            // The bounded origin walk can depend on traversal for cycles
+            // and long chains. Only reuse independent roots and direct children.
+            let children = Set(rows.lazy.filter { $0.parentThreadID != nil }.map(\.id))
+            for row in rows {
+                if let parent = row.parentThreadID,
+                   children.contains(AgentProvider.codex.activityID(sessionID: parent, sourceHostID: row.sourceHostID)) {
+                    prepared[provider] = nil
+                    return rows
+                }
+            }
+        }
+        prepared[provider] = PreparedRows(revision: revision, rows: rows)
+        return rows
+    }
+
+    // Tracking reduces local references by session using OR and maximum
+    // launch date. Navigation resolution, version checks, scans and retries
+    // still use current facts on every call.
+    package mutating func hostReferences(for provider: AgentProvider) -> [SessionActivity] {
+        let rows = prepare(provider)
+        if let local = prepared[provider]?.local { return local }
+        // The Windows scan also uses the last local rollout per folded
+        // session, including rows that did not themselves trigger a scan.
+        var files = Set<String>()
+        var local: [SessionActivity] = []
+        for row in rows where row.sourceHostID == nil {
+            if let session = row.threadID, row.rolloutURL != nil {
+                guard files.insert(session.lowercased()).inserted else { return knownActivities(for: provider) }
+            } else if row.provider != provider || row.isIgnoredCodexSession ||
+                        (provider != .claude && !row.launchedByEmbeddingApp) { continue }
+            local.append(row)
+        }
+        prepared[provider]?.local = local
+        return local
+    }
+
+    private mutating func knownForVisibility() -> [SessionActivity] {
+        // If a malformed ledger names another delegated row as an owner,
+        // processing that owner may change the hidden set during traversal.
+        if !codexDelegations.isEmpty {
+            let owners = Set(codexDelegations.values.map(\.parentID))
+            if let rows = prepared[.codex]?.rows, rows.contains(where: { $0.isCodexDelegation && owners.contains($0.id) }) {
+                prepared[.codex] = nil
+            }
+        }
+        return prepare(.codex)
+    }
+
     /// Ignored Codex threads, and Codex for Claude threads no ledger entry
     /// names any more: their runs were cleaned up, or never filed.
     public var ignoredCodexActivityIDs: Set<String> {
@@ -184,12 +259,40 @@ public struct ActivityApplicationState: Sendable {
         let knownCodex = knownActivities(for: .codex)
         return hiddenActivityIDs(visibility, knownCodex: knownCodex, ignoring: ignoredCodexActivityIDs(in: knownCodex))
     }
+    package mutating func preparedHiddenActivityIDs(_ visibility: ActivityVisibilityOptions) -> Set<String> {
+        let codex = knownForVisibility()
+        return preparedHidden(visibility, knownCodex: codex, ignoring: ignoredCodexActivityIDs(in: codex))
+    }
+
+    private mutating func preparedHidden(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
+                                         ignoring ignored: Set<String>) -> Set<String> {
+        var known: [AgentProvider: [SessionActivity]] = [:]
+        var embedded: [AgentProvider: Set<String>] = [:]
+        let providers = Set(harnesses.keys).union(HarnessRegistry.legacyIDs)
+        for provider in providers where !visibility.embeddedProviders.contains(provider) {
+            let rows = provider == .codex ? knownCodex : prepare(provider)
+            known[provider] = rows
+            if let ids = prepared[provider]?.embedded { embedded[provider] = ids }
+            else {
+                let ids = EmbeddedSessionVisibility.embeddedActivityIDs(rows)
+                prepared[provider]?.embedded = ids
+                embedded[provider] = ids
+            }
+        }
+        if known[.claude] == nil && (!visibility.showsClaudeCloudProjects || knownCodex.contains(where: \.isCodexDelegation)) {
+            known[.claude] = prepare(.claude)
+        }
+        return hiddenActivityIDs(visibility, knownCodex: knownCodex, ignoring: ignored, knownRows: known, embedded: embedded)
+    }
+
     func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
-                                   ignoring ignored: Set<String>) -> Set<String> {
+                           ignoring ignored: Set<String>, knownRows: [AgentProvider: [SessionActivity]] = [:],
+                           embedded: [AgentProvider: Set<String>] = [:]) -> Set<String> {
         let energy = Energy.live?.span(.visibility, nil, .init(rows: knownCodex.count))
         defer { energy?() }
         var knownClaude: [SessionActivity]?
         func known(_ provider: AgentProvider) -> [SessionActivity] {
+            if let rows = knownRows[provider] { return rows }
             guard provider == .claude else { return knownActivities(for: provider) }
             if let knownClaude { return knownClaude }
             let values = knownActivities(for: .claude)
@@ -202,14 +305,14 @@ public struct ActivityApplicationState: Sendable {
             hidden.formUnion(claudeReceivedRequests.filter { $0.claudeCloud != nil }.map { $0.activity.id })
         }
         if !visibility.embeddedProviders.contains(.codex) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(knownCodex))
+            hidden.formUnion(embedded[.codex] ?? EmbeddedSessionVisibility.embeddedActivityIDs(knownCodex))
         }
         for provider in harnesses.keys where provider != .codex && !visibility.embeddedProviders.contains(provider) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
+            hidden.formUnion(embedded[provider] ?? EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
         }
         // A retained completion may still be present before its collector's first update.
         for provider in HarnessRegistry.legacyIDs where provider != .codex && harnesses[provider] == nil && !visibility.embeddedProviders.contains(provider) {
-            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
+            hidden.formUnion(embedded[provider] ?? EmbeddedSessionVisibility.embeddedActivityIDs(known(provider)))
         }
         // A Codex for Claude thread shows exactly when its Claude task shows,
         // whatever the embedded-app preference says about Codex.
@@ -283,7 +386,7 @@ public struct ActivityApplicationState: Sendable {
             for name in names where name.id == remoteActivities[index].id { name.apply(to: &remoteActivities[index]) }
             for sample in performance where sample.id == remoteActivities[index].id { sample.apply(to: &remoteActivities[index]) }
         }
-        let hidden = hiddenActivityIDs(visibility)
+        let hidden = preparedHiddenActivityIDs(visibility)
         for sample in performance where !hidden.contains(sample.id) {
             rememberFirstOutput(sample.firstTokenLatency, reportedAt: sample.firstTokenReportedAt, at: now)
         }
@@ -313,7 +416,7 @@ public struct ActivityApplicationState: Sendable {
     @discardableResult public mutating func reconcile(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate {
         let energy = Energy.live?.span(.reconcile, nil, .init(retained: inbox.energyRetainedCount))
         defer { energy?() }
-        let knownCodex = knownActivities(for: .codex), ignored = ignoredCodexActivityIDs(in: knownCodex)
+        let knownCodex = knownForVisibility(), ignored = ignoredCodexActivityIDs(in: knownCodex)
         // Removing a retained Codex row can also change its descendants' inherited origin.
         let removesKnownCodex = !ignored.isEmpty && inbox.activities.contains { $0.provider == .codex && ignored.contains($0.id) }
         if !ignored.isEmpty { inbox.remove(activityIDs: ignored) }
@@ -381,13 +484,14 @@ public struct ActivityApplicationState: Sendable {
             }
             for index in rows.indices where delegatedIDs.contains(rows[index].id) { rows[index].suppressDelegatedInputWait() }
         }
-        let hiddenRequests = sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility,
-            knownCodex: removesKnownCodex ? knownActivities(for: .codex) : knownCodex, ignoring: ignored)
+        let hiddenRequests = sourceRequests.isEmpty ? [] : preparedHidden(visibility,
+            knownCodex: removesKnownCodex ? knownForVisibility() : knownCodex, ignoring: ignored)
         let notices = observeAttentionRequests(sourceRequests, hiding: hiddenRequests)
         let observed = inbox.observe(rows, at: now, retention: retention)
+        if !codex.endings.isEmpty { prepared[.codex] = nil }
         codex.releaseVisibleEndings(inbox: inbox)
         for ending in inbox.activities where ending.claudeCloud?.readInClaude == true { inbox.dismiss(ending) }
-        let hidden = hiddenActivityIDs(visibility, knownCodex: knownActivities(for: .codex), ignoring: ignored)
+        let hidden = preparedHidden(visibility, knownCodex: knownForVisibility(), ignoring: ignored)
         let shown = hidden.isEmpty ? observed : observed.filter { !hidden.contains($0.id) }
         observeFirstOutputs(shown, at: now)
         let activeRoots = ActivityTaskGroup.runningRoots(in: shown)

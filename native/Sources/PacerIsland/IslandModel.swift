@@ -2586,7 +2586,7 @@ final class IslandModel: ObservableObject {
             publishHostApplications(layout: false)
             return
         }
-        let decision = hostTracking.prepare(provider: provider, references: knownActivities(for: provider), activities: activities, inbox: completionInbox,
+        let decision = hostTracking.prepare(provider: provider, references: activityState.hostReferences(for: provider), activities: activities, inbox: completionInbox,
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)), version: UInt64(sourceGeneration(for: provider)), now: now,
             active: !stopped && !sleeping, demo: demo)
         publishHostApplications(layout: false)
@@ -3068,12 +3068,11 @@ final class IslandModel: ObservableObject {
 
     /// Reader metadata wins over an older retained ending. Both providers use
     /// the same visibility rule; hiding never acknowledges or deletes a card.
-    private func knownActivities(for provider: AgentProvider) -> [SessionActivity] { activityState.knownActivities(for: provider) }
     private var activityVisibility: ActivityVisibilityOptions {
         .init(embeddedProviders: Set(AgentProvider.allCases.filter { showsEmbeddedSessions(for: $0) }), showsClaudeCloudProjects: showsClaudeCloudProjects)
     }
     private var ignoredCodexActivityIDs: Set<String> { activityState.ignoredCodexActivityIDs }
-    private var hiddenEmbeddedActivityIDs: Set<String> { activityState.hiddenActivityIDs(activityVisibility) }
+    private var hiddenEmbeddedActivityIDs: Set<String> { activityState.preparedHiddenActivityIDs(activityVisibility) }
     func refilterEmbeddedSessions(repeatedRemote: Bool = false) {
         combineActivities(repeatedRemote: repeatedRemote)
         for provider in AgentProvider.allCases { trackHostApplications(for: provider) }

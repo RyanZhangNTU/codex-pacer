@@ -51,7 +51,7 @@ final class IncrementalActivityTests: XCTestCase {
 
         mutating func track(_ provider: AgentProvider, at now: Date, reference: Bool) -> Decision {
             let version = lifecycle.version(provider), active = lifecycle.acceptsObservedWork
-            let references = state.knownActivities(for: provider)
+            let references = reference ? state.knownActivities(for: provider) : state.hostReferences(for: provider)
             switch tracking.prepare(provider: provider, references: references, activities: state.activities, inbox: state.inbox,
                                     version: version, now: now, active: active, demo: false) {
             case .idle: return .idle
@@ -89,7 +89,7 @@ final class IncrementalActivityTests: XCTestCase {
             XCTAssertEqual(actual.state.inbox.endings, reference.state.inbox.endings, line: line)
             XCTAssertEqual(actual.state.inbox.unreadActivities, reference.state.inbox.unreadActivities, line: line)
             XCTAssertEqual(actual.state.ignoredCodexActivityIDs, reference.state.ignoredCodexActivityIDs, line: line)
-            XCTAssertEqual(actual.state.hiddenActivityIDs(visibility), reference.state.hiddenActivityIDs(visibility), line: line)
+            XCTAssertEqual(actual.state.preparedHiddenActivityIDs(visibility), reference.state.hiddenActivityIDs(visibility), line: line)
             XCTAssertEqual(actual.state.visibleNotices(result.notices, visibility: visibility),
                            reference.state.visibleNotices(full.notices, visibility: visibility), line: line)
             let options = TaskPresentationOptions(hideProjects: Int(seconds).isMultiple(of: 2))
@@ -98,7 +98,12 @@ final class IncrementalActivityTests: XCTestCase {
             XCTAssertEqual(a.groups.map(\.members), b.groups.map(\.members), line: line)
             XCTAssertEqual(a.groups.map(\.delegations), b.groups.map(\.delegations), line: line)
             XCTAssertEqual(a.rows.map(\.activity), b.rows.map(\.activity), line: line)
+            XCTAssertEqual(a.visibleActivities, b.visibleActivities, line: line)
             XCTAssertEqual(a.rows.map(\.rate), b.rows.map(\.rate), line: line)
+            XCTAssertEqual(a.rows.map(\.title), b.rows.map(\.title), line: line)
+            XCTAssertEqual(a.rows.map(\.status), b.rows.map(\.status), line: line)
+            XCTAssertEqual(a.rows.map(\.turnTime), b.rows.map(\.turnTime), line: line)
+            XCTAssertEqual(a.rows.map(\.unread), b.rows.map(\.unread), line: line)
             XCTAssertEqual(a.rows.map(\.attention), b.rows.map(\.attention), line: line)
             XCTAssertEqual(a.overview.displayedRate?.bitPattern, b.overview.displayedRate?.bitPattern, line: line)
             XCTAssertEqual(a.readableCompletions, b.readableCompletions, line: line)
@@ -271,6 +276,52 @@ final class IncrementalActivityTests: XCTestCase {
         }
         replay.step(11)
         replay.step(40)
+        var reporting = parent, review = row(11)
+        reporting.consumeLive(["method": "subagents/updated", "threadId": parent.threadID!, "turnId": "turn",
+                               "at": start.addingTimeInterval(41).timeIntervalSince1970,
+                               "states": [review.threadID!: "running", self.row(12).threadID!: "running"]])
+        review.consumeLive(["method": "metadata", "threadId": review.threadID!, "source": "guardian_review",
+                            "at": start.timeIntervalSince1970])
+        XCTAssertTrue(review.isInternalReview)
+        XCTAssertEqual(reporting.subagentStates.count, 2)
+        replay.step(41) { host, _ in
+            host.state.localActivities = [reporting]
+            host.state.replaceHarness(.deepseek, with: .init(activities: [review]))
+        }
+        replay.step(42) { host, _ in host.state.removeHarness(.deepseek) }
+        replay.step(43) { host, _ in
+            host.state.remoteActivities = [remote, remote, reporting]
+            host.state.claudeActivities = [first, first, second]
+        }
+        replay.step(44)
+    }
+
+    func testRetainedReferencesFollowInboxCopiesAndRebinding() {
+        let home = FileManager.default.temporaryDirectory
+        var state = ActivityApplicationState()
+        var original = CompletionInbox()
+        original.bindSourceHomes(provider: .claude, localHome: home)
+        let ended = row(1, .claude, .finished)
+        original.observe([ended], at: start, retention: 30)
+        state.inbox = original
+        XCTAssertEqual(state.hostReferences(for: .claude), [ended])
+        for name in ["First", "Second"] {
+            var inbox = original
+            var renamed = ended
+            renamed.updateName(name)
+            inbox.updateNames([SessionNameUpdate(renamed)!])
+            state.inbox = inbox
+            XCTAssertEqual(state.hostReferences(for: .claude), state.knownActivities(for: .claude))
+            XCTAssertEqual(state.hostReferences(for: .claude).first?.title, name)
+        }
+        state.inbox.bindSourceHomes(provider: .claude, localHome: home.appendingPathComponent("changed"))
+        XCTAssertTrue(state.hostReferences(for: .claude).isEmpty)
+        var local = row(2)
+        local.setCodexRollout(home.appendingPathComponent("rollout.jsonl"))
+        state.localActivities = [local]
+        XCTAssertEqual(state.hostReferences(for: .codex).first?.rolloutURL, local.rolloutURL)
+        state.localActivities = []
+        XCTAssertTrue(state.hostReferences(for: .codex).isEmpty)
     }
 
     func testQuietWriterDeadlines() async throws {
