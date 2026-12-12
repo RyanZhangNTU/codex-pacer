@@ -124,6 +124,8 @@ internal static class TaskbarSettingsChecks
             Check(Equals(Find<RadioButton>(window, "settings.layout.tab.collapsedBar").Content, ui.Text("settings.pane.collapsed"))
                 && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("layout.subtitle")
                 && session.Current.TaskbarConfiguration == taskbarLayout, "Leaving Taskbar restores the collapsed-bar tab and keeps the Taskbar layout");
+            // The page shows a placeholder until Core projects the island layout, then rebuilds with the editor.
+            await Wait(() => FindOrNull<StackPanel>(window, "compact.lane.leading") != null, "The island editor appears once Core projects the collapsed bar");
             Check(Find<StackPanel>(window, "compact.lane.leading") != Find<StackPanel>(window, "compact.lane.trailing")
                 && FindOrNull<StackPanel>(window, "compact.taskbar.row") == null, "The island editor keeps two lanes");
         }
