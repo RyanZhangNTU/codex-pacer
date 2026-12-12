@@ -525,7 +525,7 @@ final class ActivityApplicationStateTests: XCTestCase {
             let date = now.addingTimeInterval(seconds)
             actual.remoteActivities = rows; original.remoteActivities = rows
             actual.codexReceivedRequests = requests; original.codexReceivedRequests = requests
-            let expected = original.reconcile(at: date, retention: retention, visibility: visible)
+            let expected = original.reconcileFull(at: date, retention: retention, visibility: visible)
             let reused = actual.reconcileRepeatedRemote(at: date, retention: retention, visibility: visible)
             if let repeatable { XCTAssertEqual(reused != nil, repeatable, line: line) }
             if reused != nil { replayCount += 1 }
@@ -594,7 +594,7 @@ final class ActivityApplicationStateTests: XCTestCase {
         state.reconcile(at: now, retention: 300, visibility: visible)
         var original = state
         let repeatUpdate = state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible)
-        let expected = original.reconcile(at: now, retention: 300, visibility: visible)
+        let expected = original.reconcileFull(at: now, retention: 300, visibility: visible)
         XCTAssertNotNil(repeatUpdate)
         XCTAssertEqual(repeatUpdate?.activities, expected.activities)
         XCTAssertEqual(repeatUpdate?.notices, expected.notices)

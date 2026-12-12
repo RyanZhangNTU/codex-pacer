@@ -18,7 +18,7 @@ public struct ActivityApplicationUpdate: Sendable {
 /// One instance per application host. Collectors supply facts; this value owns
 /// retention, visibility, acknowledgment, per-provider notices and display caches.
 public struct ActivityApplicationState: Sendable {
-    private var codex = CodexActivityInput()
+    private(set) var codex = CodexActivityInput()
     public var delegatedRollouts: [SessionActivity] {
         get { codex.delegatedRollouts }
         set { codex.delegatedRollouts = newValue }
@@ -31,7 +31,7 @@ public struct ActivityApplicationState: Sendable {
         get { codex.streamed }
         set { codex.streamed = newValue }
     }
-    private var harnesses: [AgentProvider: HarnessActivity] = [:]
+    private(set) var harnesses: [AgentProvider: HarnessActivity] = [:]
     public var claudeActivities: [SessionActivity] {
         get { harnesses[.claude]?.activities ?? [] }
         set { harnesses[.claude, default: HarnessActivity()].activities = newValue }
@@ -161,7 +161,7 @@ public struct ActivityApplicationState: Sendable {
     public var ignoredCodexActivityIDs: Set<String> {
         ignoredCodexActivityIDs(in: knownActivities(for: .codex))
     }
-    private func ignoredCodexActivityIDs(in known: [SessionActivity]) -> Set<String> {
+    func ignoredCodexActivityIDs(in known: [SessionActivity]) -> Set<String> {
         excludedCodexActivityIDs.union(known.filter {
             $0.isIgnoredCodexSession || ($0.isCodexDelegation && codexDelegation(for: $0) == nil)
         }.map(\.id))
@@ -170,7 +170,7 @@ public struct ActivityApplicationState: Sendable {
         let knownCodex = knownActivities(for: .codex)
         return hiddenActivityIDs(visibility, knownCodex: knownCodex, ignoring: ignoredCodexActivityIDs(in: knownCodex))
     }
-    private func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
+    func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
                                    ignoring ignored: Set<String>) -> Set<String> {
         let energy = Energy.live?.span(.visibility, nil, .init(rows: knownCodex.count))
         defer { energy?() }
@@ -274,7 +274,7 @@ public struct ActivityApplicationState: Sendable {
             rememberFirstOutput(sample.firstTokenLatency, reportedAt: sample.firstTokenReportedAt, at: now)
         }
     }
-    private mutating func observeFirstOutputs(_ values: [SessionActivity], at now: Date) {
+    mutating func observeFirstOutputs(_ values: [SessionActivity], at now: Date) {
         for activity in values where !activity.isInternalReview {
             rememberFirstOutput(activity.firstTokenLatency, reportedAt: activity.firstTokenReportedAt, at: now)
         }
@@ -282,7 +282,7 @@ public struct ActivityApplicationState: Sendable {
     public mutating func observeAttentionRequests(_ values: [PendingAttentionRequest], visibility: ActivityVisibilityOptions) -> [IslandNotice] {
         observeAttentionRequests(values, hiding: values.isEmpty ? [] : hiddenActivityIDs(visibility))
     }
-    private mutating func observeAttentionRequests(_ values: [PendingAttentionRequest], hiding hidden: Set<String>) -> [IslandNotice] {
+    mutating func observeAttentionRequests(_ values: [PendingAttentionRequest], hiding hidden: Set<String>) -> [IslandNotice] {
         let shown = hidden.isEmpty ? values : values.filter { !hidden.contains($0.activity.id) }
         if requests != shown { requests = shown; cachedPresentation = nil }
         if shown.isEmpty {
@@ -427,7 +427,7 @@ public struct ActivityApplicationState: Sendable {
         return finishNotices(notices, at: now)
     }
 
-    private mutating func finishNotices(_ requestNotices: [IslandNotice], at now: Date) -> ActivityApplicationUpdate {
+    mutating func finishNotices(_ requestNotices: [IslandNotice], at now: Date) -> ActivityApplicationUpdate {
         var notices = requestNotices
         let tasks = taskGroups().filter { !($0.isRunning && [.completed, .interrupted].contains($0.primary.phase)) }.map(\.primary)
         let grouped = Dictionary(grouping: tasks, by: \.provider)
