@@ -62,6 +62,46 @@ final class SharedActivityMonitorTests: XCTestCase {
         RemoteActivityTarget(id: "remote-ssh-discovered:" + id, name: "Synthetic SSH", alias: id, home: "~/.claude")
     }
     private func row(_ value: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: value) + Data([10]) }
+    func testRouteAndFallbackReplayStillDeliverHealthReleaseAndRecoveryInOrder() async throws {
+        actor Deliveries {
+            var snapshots: [RealtimeActivitySnapshot] = []
+            func add(_ snapshot: RealtimeActivitySnapshot) { snapshots.append(snapshot) }
+        }
+        let launcher = Launcher(), source = target(), deliveries = Deliveries()
+        let monitor = RealtimeActivityMonitor(services: .init(processes: launcher, ssh: URL(fileURLWithPath: "/ssh"),
+            sshTargets: { _ in [source] }, sshArguments: { _ in ["--", "fixture"] }))
+        func discover() async {
+            await monitor.startAsync(home: FileManager.default.temporaryDirectory) { await deliveries.add($0) }
+        }
+        await discover()
+        let child = try XCTUnwrap(launcher.children.first)
+        let connected = try row(["kind": "status", "connected": true])
+        let fallback = try row(["kind": "fallbackChunk", "snapshotId": "snapshot", "part": 0, "final": true, "sessions": []])
+        await child.output(connected)
+        await discover()
+        await child.output(fallback)
+        await child.output(fallback)
+        let thread = "019a0000-0000-7000-8000-000000000001", time = Date().timeIntervalSince1970
+        let events: [[String: Any]] = ["turn/started", "turn/completed", "stream/released"].map {
+            ["method": $0, "threadId": thread, "turnId": "turn", "at": time, "status": "completed"]
+        }
+        await child.output(try row(["kind": "runtimeBatch", "events": events]))
+        await discover()
+        await child.ended()
+        await discover()
+        XCTAssertEqual(launcher.children.count, 1)
+        await monitor.reconnectUnreachableSSH()
+        XCTAssertEqual(launcher.children.count, 2)
+        await launcher.children[1].output(connected)
+        let snapshots = await deliveries.snapshots
+        XCTAssertEqual(snapshots.count, 11)
+        XCTAssertTrue(snapshots.allSatisfy { $0.discoveredTargets == [source] })
+        XCTAssertEqual(snapshots.map { $0.activities.map(\.phase) }, [[], [], [], [], [], [.completed], [], [], [], [], []])
+        XCTAssertEqual(snapshots.map { $0.statuses[source.id]?.connected }, [false, true, true, true, true, true, true, nil, nil, false, true])
+        XCTAssertEqual(snapshots.filter { !$0.unavailableSources.isEmpty }.map(\.unavailableSources), Array(repeating: [source.id], count: 3))
+        await monitor.shutdown()
+    }
+
     func testCodexHeartbeatsMatchPreAndPostProjection() async throws {
         actor Updates {
             var snapshots: [RealtimeActivitySnapshot] = []

@@ -1820,6 +1820,7 @@ final class IslandModel: ObservableObject {
     private let durableMonitor: MacDurableMonitor
     /// SSH tasks and Dot tasks, which arrive separately and show together.
     private var sshActivities: [SessionActivity] = []
+    private var remotePublicationGeneration: Int?
     private var durableActivities: [SessionActivity] = []
     /// A thread-safe copy of whether the panel can be seen, for the Dot poll's pacing.
     private let durablePanelInView = DurableVisibility()
@@ -3073,8 +3074,8 @@ final class IslandModel: ObservableObject {
     }
     private var ignoredCodexActivityIDs: Set<String> { activityState.ignoredCodexActivityIDs }
     private var hiddenEmbeddedActivityIDs: Set<String> { activityState.hiddenActivityIDs(activityVisibility) }
-    func refilterEmbeddedSessions() {
-        combineActivities()
+    func refilterEmbeddedSessions(repeatedRemote: Bool = false) {
+        combineActivities(repeatedRemote: repeatedRemote)
         for provider in AgentProvider.allCases { trackHostApplications(for: provider) }
     }
 
@@ -3184,6 +3185,7 @@ final class IslandModel: ObservableObject {
                     let energy = Energy.live?.span(.callback, energyCause, .init(rows: snapshot.activities.count, performance: snapshot.performance.count))
                     defer { energy?() }
                     if self.discoveredCodexTargets != snapshot.discoveredTargets {
+                        self.remotePublicationGeneration = nil
                         self.discoveredCodexTargets = snapshot.discoveredTargets
                         self.bindCompletionSources(.codex)
                     }
@@ -3206,7 +3208,14 @@ final class IslandModel: ObservableObject {
         let oldLocal = Set(remoteActivities.filter { $0.sourceHostID == nil }.map { $0.id + ":" + ($0.turnID ?? "") })
         let newLocal = Set(activities.filter { $0.sourceHostID == nil }.map { $0.id + ":" + ($0.turnID ?? "") })
         let agentStatesChanged = localSubagentStates(remoteActivities) != localSubagentStates(activities)
-        now = Date(); sshActivities = activities; remoteActivities = activities + durableActivities
+        now = Date()
+        let combined = activities + durableActivities
+        let sameStatus = Self.sameVisibleStreamState(streamStatuses, statuses)
+        let repeated = remotePublicationGeneration == sourceGeneration && names.isEmpty && performance.isEmpty &&
+            requests.isEmpty && codexReceivedRequests.isEmpty && sameStatus && unavailableSSH == unavailable &&
+            sshActivities == activities && remoteActivities == combined
+        remotePublicationGeneration = sourceGeneration
+        sshActivities = activities; remoteActivities = combined
         let hidden = performance.isEmpty ? [] : hiddenEmbeddedActivityIDs
         let ignored = names.isEmpty && performance.isEmpty ? [] : ignoredCodexActivityIDs
         for update in performance where !hidden.contains(update.id) {
@@ -3214,10 +3223,10 @@ final class IslandModel: ObservableObject {
         }
         completionInbox.updateNames(names.filter { !ignored.contains($0.id) })
         completionInbox.updatePerformance(performance.filter { !ignored.contains($0.id) })
-        if !Self.sameVisibleStreamState(streamStatuses, statuses) { streamStatuses = statuses }
+        if !sameStatus { streamStatuses = statuses }
         if unavailableSSH != unavailable { unavailableSSH = unavailable }
         codexReceivedRequests = requests.filter { permitsSSHHost($0.sourceHostID) }
-        refilterEmbeddedSessions()
+        refilterEmbeddedSessions(repeatedRemote: repeated)
         if oldLocal != newLocal { refreshActivity() }
         else if agentStatesChanged { refreshActivity(metricsOnly: true) }
         // A host that just connected can get the progress tool.
@@ -3284,12 +3293,14 @@ final class IslandModel: ObservableObject {
               let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
         return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
-    private func combineActivities() {
+    private func combineActivities(repeatedRemote: Bool = false) {
         let energy = Energy.live?.span(.combine)
         defer { energy?() }
         let oldHeight = panelContentHeight
         activityState.codexDelegations = codexDelegationLinks(at: now)
-        let update = activityState.reconcile(at: now, retention: completedRetention, visibility: activityVisibility)
+        let retention = completedRetention, visibility = activityVisibility
+        let repeated = repeatedRemote ? activityState.reconcileRepeatedRemote(at: now, retention: retention, visibility: visibility) : nil
+        let update = repeated ?? activityState.reconcile(at: now, retention: retention, visibility: visibility)
         applyActivityUpdate(update)
         if RuntimeDiagnostics.enabled { RuntimeDiagnostics.record("ui", source: "combined", activities: update.activities) }
         if oldHeight != panelContentHeight { onLayoutChange?() }

@@ -352,7 +352,7 @@ public struct ActivityApplicationState: Sendable {
         }
         let hiddenRequests = sourceRequests.isEmpty ? [] : hiddenActivityIDs(visibility,
             knownCodex: removesKnownCodex ? knownActivities(for: .codex) : knownCodex, ignoring: ignored)
-        var notices = observeAttentionRequests(sourceRequests, hiding: hiddenRequests)
+        let notices = observeAttentionRequests(sourceRequests, hiding: hiddenRequests)
         let observed = inbox.observe(rows, at: now, retention: retention)
         codex.releaseVisibleEndings(inbox: inbox)
         for ending in inbox.activities where ending.claudeCloud?.readInClaude == true { inbox.dismiss(ending) }
@@ -373,6 +373,62 @@ public struct ActivityApplicationState: Sendable {
             var value = ending; value.codexDelegation = link; return value
         }
         replaceActivities(combined, at: now)
+        return finishNotices(notices, at: now)
+    }
+
+    /// The host has already consumed a repeated remote publication and
+    /// refreshed the ledger. Prove the result from current inputs, including
+    /// other providers and the retained cards. A miss leaves reconciliation
+    /// to the ordinary path.
+    package mutating func reconcileRepeatedRemote(at now: Date, retention: TimeInterval,
+                                                  visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate? {
+        guard !includesDemoMetadata, codex.endings.isEmpty, codex.excludedIDs.isEmpty,
+              codexDelegations.isEmpty, codex.delegatedRollouts.isEmpty,
+              codex.streamedRequests.isEmpty, codex.loggedRequests.isEmpty, requests.isEmpty,
+              harnesses.values.allSatisfy({ $0.requests.isEmpty }) else { return nil }
+
+        // Without overlaps, families, origin inheritance or hidden rows,
+        // normalization only canonicalizes IDs and carries display metadata.
+        func independent(_ row: SessionActivity) -> Bool {
+            row.parentThreadID == nil && row.subagentStates.isEmpty && row.claudeCloud == nil &&
+                !row.isInternalReview && !row.isIgnoredCodexSession && !row.isCodexDelegation &&
+                !row.awaitsCodexGoal && (!row.launchedByEmbeddingApp || visibility.embeddedProviders.contains(row.provider))
+        }
+        let retained = inbox.activities
+        guard retained.allSatisfy(independent) else { return nil }
+        var rows = codex.logged + codex.streamed
+        for source in harnesses.values { rows.append(contentsOf: source.activities) }
+        let previous = Dictionary(activities.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        var ids = Set<String>(), reports = Set<Date>()
+        var active: SessionActivity?
+        for index in rows.indices {
+            var row = rows[index]
+            guard independent(row), row.canonicalized().id == row.id, ids.insert(row.id).inserted else { return nil }
+            if let old = previous[row.id] {
+                row.mergeDisplayMetadata(from: old)
+                guard independent(row) else { return nil }
+            }
+            // A dictionary traversal may change the order of live rows or
+            // the winner among first-output samples with identical dates.
+            if let stamp = row.firstTokenReportedAt, !reports.insert(stamp).inserted { return nil }
+            if row.phase == .running || row.phase == .waitingForInput {
+                guard active == nil else { return nil }
+                active = row
+            }
+            rows[index] = row
+        }
+        let combined = active.map { [$0] + retained } ?? retained
+        guard combined == activities, inbox.repeatsObservation(rows, at: now, retention: retention) else { return nil }
+        // Even identical rows can now have an eligible measurement or notice.
+        // Advance both notice baselines and the 60-second deduplication window.
+        let notices = observeAttentionRequests([], hiding: [])
+        observeFirstOutputs(rows, at: now)
+        observeFirstOutputs(activities, at: now)
+        return finishNotices(notices, at: now)
+    }
+
+    private mutating func finishNotices(_ requestNotices: [IslandNotice], at now: Date) -> ActivityApplicationUpdate {
+        var notices = requestNotices
         let tasks = taskGroups().filter { !($0.isRunning && [.completed, .interrupted].contains($0.primary.phase)) }.map(\.primary)
         let grouped = Dictionary(grouping: tasks, by: \.provider)
         let activityNotices = Set(grouped.keys).union(attention.keys).union(HarnessRegistry.ids).sorted(by: HarnessRegistry.orderedBefore).flatMap { provider in

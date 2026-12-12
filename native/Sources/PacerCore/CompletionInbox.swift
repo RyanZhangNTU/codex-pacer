@@ -275,6 +275,32 @@ public struct CompletionInbox: Sendable {
             entries[update.id] = entry
         }
     }
+    /// True only for a complete, unique set of independent rows whose
+    /// observation would preserve the baseline, cards and dismissal state.
+    mutating func repeatsObservation(_ rows: [SessionActivity], at now: Date, retention: TimeInterval) -> Bool {
+        guard rows.count == previous.count, clearedUnconfirmed.isEmpty else { return false }
+        if retention > 0, entries.values.contains(where: {
+            now.timeIntervalSince($0.activity.phaseChangedAt ?? .distantPast) >= retention
+        }) { return false }
+        for row in rows {
+            guard previous[row.id] == row, dismissed[row.id] == nil, row.claudeCloud == nil else { return false }
+            if row.phase == .running || row.phase == .waitingForInput {
+                guard entries[row.id] == nil else { return false }
+                continue
+            }
+            guard row.phase == .completed || row.phase == .interrupted,
+                  let entry = entries[row.id], entry.activity == row, entry.nameUpdate == nil,
+                  let end = row.phaseChangedAt, now.timeIntervalSince(end) >= -0.001,
+                  persistentDigest(row).map(persistedDigestSet.contains) != true else { return false }
+            // A self-merge can still correct duplicate response IDs or fill
+            // missing measurement metadata. Let observe perform any such write.
+            var replay = row
+            replay.mergePerformance(from: entry.activity)
+            guard replay == row else { return false }
+        }
+        return true
+    }
+
     @discardableResult
     public mutating func observe(_ activities: [SessionActivity], at now: Date, retention: TimeInterval) -> [SessionActivity] {
         let energy = Energy.live?.span(.inbox, nil, .init(rows: activities.count, retained: entries.count))

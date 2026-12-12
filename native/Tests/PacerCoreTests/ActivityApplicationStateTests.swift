@@ -515,6 +515,105 @@ final class ActivityApplicationStateTests: XCTestCase {
         XCTAssertEqual(state.latestFirstOutput?.seconds, 1.25, "A hidden session cannot replace the visible latest TTFT")
     }
 
+    func testRepeatedRemotePublicationsMatchFullReconciliationEventByEvent() throws {
+        let host = "remote-ssh-discovered:fixture"
+        var actual = ActivityApplicationState(), original = ActivityApplicationState()
+        let running = task(host: host), ended = task(host: host, ended: true)
+        var replayCount = 0
+        func step(_ rows: [SessionActivity], _ seconds: Double, requests: [PendingAttentionRequest] = [],
+                  retention: Double = 300, repeatable: Bool? = nil, line: UInt = #line) {
+            let date = now.addingTimeInterval(seconds)
+            actual.remoteActivities = rows; original.remoteActivities = rows
+            actual.codexReceivedRequests = requests; original.codexReceivedRequests = requests
+            let expected = original.reconcile(at: date, retention: retention, visibility: visible)
+            let reused = actual.reconcileRepeatedRemote(at: date, retention: retention, visibility: visible)
+            if let repeatable { XCTAssertEqual(reused != nil, repeatable, line: line) }
+            if reused != nil { replayCount += 1 }
+            let received = reused ?? actual.reconcile(at: date, retention: retention, visibility: visible)
+            XCTAssertEqual(received.activities, expected.activities, line: line)
+            XCTAssertEqual(received.requests, expected.requests, line: line)
+            XCTAssertEqual(received.notices, expected.notices, line: line)
+            XCTAssertEqual(received.latestFirstOutputLatency, expected.latestFirstOutputLatency, line: line)
+            XCTAssertEqual(actual.firstOutputHistory, original.firstOutputHistory, line: line)
+            XCTAssertEqual(actual.inbox.endings, original.inbox.endings, line: line)
+            XCTAssertEqual(actual.inbox.unreadActivities, original.inbox.unreadActivities, line: line)
+            XCTAssertEqual(actual.nextDisplayDeadline(at: date, retention: retention),
+                           original.nextDisplayDeadline(at: date, retention: retention), line: line)
+        }
+
+        step([], -6)
+        step([], -5, repeatable: true)
+        step([running], -4, repeatable: false)
+        step([running], -3, repeatable: true)
+        let requests = [request(running), request(running, kind: .approval, id: "approval")]
+        step([running], -2, requests: requests, repeatable: false)
+        step([running], -1, requests: requests)
+        step([ended], -0.1, repeatable: false)
+        step([ended], -0.01, repeatable: false)
+        step([ended], 0, repeatable: false)
+        step([ended], 1, repeatable: true)
+        step([], 2, repeatable: false) // Release changes the previous-observation baseline.
+        step([], 3, repeatable: true)
+        var renamed = ended
+        renamed.updateName("Synthetic task")
+        let name = try XCTUnwrap(SessionNameUpdate(renamed))
+        let metric = try XCTUnwrap(SessionPerformanceUpdate(id: ended.id, turnID: "first", response: nil,
+            firstTokenLatency: 1.25, firstTokenReportedAt: now.addingTimeInterval(5)))
+        actual.inbox.updateNames([name]); original.inbox.updateNames([name])
+        actual.inbox.updatePerformance([metric]); original.inbox.updatePerformance([metric])
+        step([], 4, repeatable: false)
+        step([], 5, repeatable: true)
+        XCTAssertEqual(actual.latestFirstOutput?.seconds, 1.25)
+        step([ended], 6, repeatable: false)
+        step([], 59)
+        step([], 60, repeatable: true)
+        step([], 299.999, repeatable: true)
+        step([], 300, repeatable: false)
+        step([ended], 301)
+        step([ended], 302, retention: 0)
+        XCTAssertTrue(actual.activities.isEmpty)
+        let another = task(2, host: host, ended: true)
+        actual.rememberCodexEndings([another]); original.rememberCodexEndings([another])
+        step([], 303, retention: 0, repeatable: false)
+        step([], 304, retention: 0)
+        XCTAssertEqual(actual.markAllRead(at: now), original.markAllRead(at: now))
+        step([another], 305, retention: 0, repeatable: false)
+        var gap = task(3, host: host)
+        gap.markSourceUnavailable()
+        step([gap], 306, repeatable: false)
+        step([gap], 895, repeatable: false)
+        step([task(3, host: host)], 896, repeatable: false)
+        XCTAssertGreaterThanOrEqual(replayCount, 7)
+    }
+
+    func testRemoteReplayRejectsOrderAmbiguityAndChangedDependencies() {
+        let host = "remote-ssh-discovered:fixture"
+        let running = task(host: host), other = task(2, host: host), ended = task(3, host: host, ended: true)
+        var state = ActivityApplicationState()
+        state.remoteActivities = [running, ended, task(4, host: host, ended: true)]
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        var original = state
+        let repeatUpdate = state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible)
+        let expected = original.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertNotNil(repeatUpdate)
+        XCTAssertEqual(repeatUpdate?.activities, expected.activities)
+        XCTAssertEqual(repeatUpdate?.notices, expected.notices)
+        for rows in [[running, other], [running, running], [running, task(2, host: host, parent: 1)]] {
+            state.remoteActivities = rows
+            state.reconcile(at: now, retention: 300, visibility: visible)
+            XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
+        }
+        state.remoteActivities = [task(host: host, embedded: true)]
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: .init(embeddedProviders: [])))
+        state.codexDelegations[running.id] = .init(parentID: "owner", label: nil, mode: .task, write: false,
+            worktree: false, status: .running, started: now, directory: FileManager.default.temporaryDirectory)
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
+        state.codexDelegations = [:]
+        state.claudeActivities = [cloudTask(.working(.working))]
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
+    }
+
     func testDisplayDeadlinePrunesRetentionWithoutChangingRequestBaseline() {
         var state = ActivityApplicationState()
         let ended = task(ended: true), pending = request(task(2))
