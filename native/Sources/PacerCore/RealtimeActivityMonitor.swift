@@ -224,7 +224,8 @@ public actor RealtimeActivityMonitor {
             let kind = frame["kind"] as? String
             let recovered = failed[id] != nil || disconnected[id] != nil
             let previousStatus = connection.state.status
-            let previousActivities = kind == "status" ? connection.state.activities : []
+            let compareActivities = kind == "status" && connection.state.needsHeartbeatComparison(frame)
+            let previousActivities = compareActivities ? connection.state.activities : []
             connection.state.consume(frame)
             if services.diagnostics.enabled { services.diagnostics.record("remoteFrame", source: id, frame: frame,
                 activities: connection.state.activities, status: connection.state.status) }
@@ -233,7 +234,7 @@ public actor RealtimeActivityMonitor {
             if kind == "status" {
                 // Helper heartbeats carry CPU and loop counters every 15 seconds.
                 if recovered || !connection.state.status.sameState(as: previousStatus) ||
-                    connection.state.activities != previousActivities { publishFrame = true }
+                    (compareActivities && connection.state.activities != previousActivities) { publishFrame = true }
             } else if kind != "fallbackChunk" || frame["final"] as? Bool == true { publishFrame = true }
         }
         connections[id] = connection

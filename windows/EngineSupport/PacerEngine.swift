@@ -2199,7 +2199,7 @@ actor EngineRuntime {
         guard !demo, enabled.contains(.claude), enabled.contains(.codex) else {
             activityState.delegatedRollouts = []; codexDelegationRuns = []; return [:]
         }
-        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        activityState.delegatedRollouts = codexDelegationLedger.remoteActivities
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }
@@ -3916,7 +3916,7 @@ actor EngineRuntime {
         for provider in [AgentProvider.codex, .claude] { trackActivityHosts(for: provider) }
     }
     private func trackActivityHosts(for provider: AgentProvider) {
-        let references = activityState.knownActivities(for: provider)
+        let references = activityState.hostReferences(for: provider)
         let decision = hostTracking.prepare(provider: provider, references: references, activities: activities, inbox: inbox,
             version: lifecycle.version(provider), now: now(), active: active, demo: demo)
         let retryKey = ApplicationWorkRegistry.Key(.hostRetry, provider: provider)

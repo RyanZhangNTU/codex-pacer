@@ -49,7 +49,15 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         var reading = DemoScenario.antigravityQuota(at: captured)
         reading.refreshing = true; reading.error = "offline"; reading.warning = "warning"
         await first(reading, [])
+        model.updateMeasuredContentHeight(420)
+        var layoutCount = 0
+        model.onLayoutChange = { layoutCount += 1 }
+        await first(reading, [])
+        XCTAssertEqual(layoutCount, 1, "Even an unchanged local callback requests layout")
+        XCTAssertEqual(model.providerHistoryWarning(.antigravity), reading.warning)
+        XCTAssertEqual(model.providerQuotaError(.antigravity), reading.error)
         await model.bindLocalQuota(.antigravity, factory: nil, home: home, version: 0)
+        XCTAssertEqual(layoutCount, 2)
         XCTAssertEqual(model.fullQuota(.antigravity), reading.snapshot)
         XCTAssertEqual(model.providerHistory(.antigravity), reading.history)
         XCTAssertFalse(model.providerRefreshing(.antigravity))
@@ -57,8 +65,11 @@ final class AntigravityBackgroundQuotaTests: XCTestCase {
         XCTAssertNil(model.providerQuotaError(.antigravity))
         await first(.init(), [])
         XCTAssertEqual(model.fullQuota(.antigravity), reading.snapshot, "The retired server cannot publish")
+        XCTAssertEqual(layoutCount, 2)
 
         let next = try await bind()
+        XCTAssertEqual(layoutCount, 3, "Retaining the same reading again still requests layout")
+        model.onLayoutChange = nil
         var loading = LocalHarnessQuotaState()
         loading.refreshing = true; loading.lastAttempt = Date()
         await next(loading, [])

@@ -73,7 +73,8 @@ struct AntigravityProjection {
         var conflictingState = false
     }
 
-    static func typedSteps(_ data: Data, offset: Int, anchor: Int?, cascade: String, trajectory: String) throws -> [TypedStep] {
+    static func typedSteps(_ data: Data, offset: Int, anchor: Int?, cascade: String, trajectory: String,
+                           parseDate: (String?) -> Date? = AntigravityStore.date) throws -> [TypedStep] {
         guard let list = try JSONFieldView.document(data).fields(["steps"])["steps"] else { throw JSONFieldView.Failure.malformed }
         return try list.elements(maximumCount: 128).enumerated().map { position, element in
             let index = offset + position
@@ -103,7 +104,7 @@ struct AntigravityProjection {
             }
             let transitions = try meta["internalMetadata"]?.fields(["statusTransitions"])["statusTransitions"]?.elements(maximumCount: 64)
             let changed = try transitions?.last?.fields(["updatedStatus", "timestamp"])
-            let transition = changed?["updatedStatus"]?.string() == status ? AntigravityStore.date(changed?["timestamp"]?.string()) : nil
+            let transition = changed?["updatedStatus"]?.string() == status ? parseDate(changed?["timestamp"]?.string()) : nil
             var percent: Int?
             var usesProgressServer = false, unidentifiedMCPTool = false
             var asksForProgress = false
@@ -137,11 +138,11 @@ struct AntigravityProjection {
                 }
             }
             return TypedStep(index: index, type: type, status: typedStatus,
-                             created: AntigravityStore.date(meta["createdAt"]?.string()), transition: transition,
-                             viewable: AntigravityStore.date(meta["viewableAt"]?.string()),
-                             finished: AntigravityStore.date(meta["finishedGeneratingAt"]?.string()),
+                             created: parseDate(meta["createdAt"]?.string()), transition: transition,
+                             viewable: parseDate(meta["viewableAt"]?.string()),
+                             finished: parseDate(meta["finishedGeneratingAt"]?.string()),
                              execution: meta["executionId"]?.string(limit: 128), wait: wait, progress: percent,
-                             completed: AntigravityStore.date(meta["completedAt"]?.string()) ?? transition, requestsProgressApproval: asksForProgress,
+                             completed: parseDate(meta["completedAt"]?.string()) ?? transition, requestsProgressApproval: asksForProgress,
                              usesProgressServer: usesProgressServer, unidentifiedMCPTool: unidentifiedMCPTool)
         }
     }

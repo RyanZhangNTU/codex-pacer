@@ -11,6 +11,10 @@ import time
 
 
 LIMIT = 1024 * 1024
+REQUEST_PREFIX = re.compile(
+    rb'^[ \t\r]*\{[ \t\r]*(?:"(?:jsonrpc|method)"[ \t\r]*:[ \t\r]*"[^"\\\x00-\x1f]{0,64}"[ \t\r]*,[ \t\r]*)*'
+    rb'"id"[ \t\r]*:[ \t\r]*(?:-?(?:0|[1-9][0-9]{0,14})|"[A-Za-z0-9._:-]{1,256}")[ \t\r]*,'
+)
 SERVER = "pacer_progress"
 TOOL = "report_progress"
 # PacerCore's ProgressPrompt.toolDescription, shared by every module.
@@ -170,10 +174,23 @@ def respond(message, flag, durable=False):
 def serve(flag, durable=False):
     while True:
         line = sys.stdin.buffer.readline(LIMIT + 1)
-        if not line or len(line) > LIMIT:
+        if not line:
             return
         try:
-            reply = respond(json.loads(line), flag, durable)
+            if len(line) == LIMIT + 1 and not line.endswith(b"\n"):
+                match = REQUEST_PREFIX.match(line[:4096])
+                while not line.endswith(b"\n"):
+                    line = sys.stdin.buffer.readline(65536)
+                    if not line:
+                        return
+                if not match:
+                    continue
+                # Close the matched object at the comma after the top-level id.
+                request = json.loads(match.group()[:-1].decode("utf-8") + "}")
+                reply = {"jsonrpc": "2.0", "id": request["id"],
+                         "error": {"code": -32600, "message": "Request too large"}}
+            else:
+                reply = respond(json.loads(line), flag, durable)
         except (ValueError, UnicodeError, RecursionError):
             continue
         if reply is not None:

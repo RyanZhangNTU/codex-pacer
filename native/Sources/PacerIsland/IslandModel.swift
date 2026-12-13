@@ -193,7 +193,10 @@ final class IslandModel: ObservableObject {
         get { activityState.remoteActivities }
         set { activityState.remoteActivities = newValue }
     }
-    @Published private var codexHistory = QuotaCycleHistory()
+    private var codexPruning = QuotaCycleHistory().pruningSchedule
+    @Published private var codexHistory = QuotaCycleHistory() {
+        didSet { codexPruning = codexHistory.pruningSchedule }
+    }
     @Published private var codexHistoryWarning: String?
     @Published private var codexErrorMessage: String?
     @Published var quotaCLI: CodexExecutableResolver.Candidate?
@@ -201,7 +204,10 @@ final class IslandModel: ObservableObject {
     @Published private var claudeQuota: QuotaSnapshot?
     @Published private(set) var claudeConnectionNeeded = false
     @Published private(set) var claudeConnectionSaved: Bool?
-    @Published private var claudeHistory = QuotaCycleHistory()
+    private var claudePruning = QuotaCycleHistory().pruningSchedule
+    @Published private var claudeHistory = QuotaCycleHistory() {
+        didSet { claudePruning = claudeHistory.pruningSchedule }
+    }
     @Published private var claudeHistoryWarning: String?
     @Published private var claudeErrorMessage: String?
     @Published private var claudeRefreshing = false
@@ -1752,13 +1758,15 @@ final class IslandModel: ObservableObject {
         menuBarLayout = MenuBarLayout.standard(enabled: enabled)
     }
 
-    private func resolveCompactPeriod(_ provider: AgentProvider, snapshot: QuotaSnapshot?) {
-        guard !isMenuBar, let snapshot else { return }
+    @discardableResult
+    private func resolveCompactPeriod(_ provider: AgentProvider, snapshot: QuotaSnapshot?) -> Bool {
+        guard !isMenuBar, let snapshot else { return false }
         var updated = compactLayout
         updated.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
-        guard updated != compactLayout else { return }
+        guard updated != compactLayout else { return false }
         compactLayout = updated
         saveCompactConfiguration(updated)
+        return true
     }
     /// The expanded panel's saved blocks, nil while they follow the services,
     /// and how they draw. Settings writes both keys and reloads them here.
@@ -1815,11 +1823,12 @@ final class IslandModel: ObservableObject {
     private var claudeQuotaOwnerID = UUID()
     private var claudeQuotaReceiptID: UUID?
     private var claudeQuotaStarting = false
-    let reader = LocalActivityReader(writerProbe: MacRolloutWriters.probe)
+    let reader = LocalActivityReader(fileMetadata: MacFileSystem.codexMetadata, writerProbe: MacRolloutWriters.probe)
     private let realtimeMonitor = RealtimeActivityMonitor()
     private let durableMonitor: MacDurableMonitor
     /// SSH tasks and Dot tasks, which arrive separately and show together.
     private var sshActivities: [SessionActivity] = []
+    private var remotePublicationGeneration: Int?
     private var durableActivities: [SessionActivity] = []
     /// A thread-safe copy of whether the panel can be seen, for the Dot poll's pacing.
     private let durablePanelInView = DurableVisibility()
@@ -2024,7 +2033,7 @@ final class IslandModel: ObservableObject {
     private let claudeQuotaReads: ClaudeQuotaReadDependencies
     var onClaudeLogin: (() -> Void)?
     var onClaudeOrganizationSelection: (([ClaudeWebOrganization]) -> Void)?
-    private var claudeOrganizationChoices: [ClaudeWebOrganization] = []
+    @Published private var claudeOrganizationChoices: [ClaudeWebOrganization] = []
     private var claudeQuotaRestartTask: Task<Void, Never>? { ownedWork.task(.init(.quotaRestart, provider: .claude)) }
     private var claudeQuotaTask: Task<Void, Never>? { ownedWork.task(.init(.quota, provider: .claude)) }
     private var claudeActivityTask: Task<Void, Never>? { ownedWork.task(.init(.activity, provider: .claude)) }
@@ -2577,7 +2586,13 @@ final class IslandModel: ObservableObject {
         if hostTracking.record(found, provider: provider) { publishHostApplications() }
     }
     func trackHostApplications(for provider: AgentProvider, now: Date = Date()) {
-        let decision = hostTracking.prepare(provider: provider, references: knownActivities(for: provider), activities: activities, inbox: completionInbox,
+        // Only Codex can supply a non-Claude activity with an embedded launch.
+        // Existing state still needs its usual pruning and publication.
+        guard provider == .codex || provider == .claude || hostTracking.hasState(for: provider) else {
+            publishHostApplications(layout: false)
+            return
+        }
+        let decision = hostTracking.prepare(provider: provider, references: activityState.hostReferences(for: provider), activities: activities, inbox: completionInbox,
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)), version: UInt64(sourceGeneration(for: provider)), now: now,
             active: !stopped && !sleeping, demo: demo)
         publishHostApplications(layout: false)
@@ -2652,7 +2667,7 @@ final class IslandModel: ObservableObject {
         var kept = LocalHarnessQuotaState()
         kept.snapshot = snapshot; kept.history = history
         showingRetainedQuota.insert(provider)
-        localQuota[provider] = kept
+        if localQuota[provider] != kept { localQuota[provider] = kept }
         onLayoutChange?()
     }
 
@@ -2683,9 +2698,11 @@ final class IslandModel: ObservableObject {
                 showingRetainedQuota.remove(provider)
             }
         }
-        localQuota[provider] = shown; now = Date()
+        if localQuota[provider] != shown { localQuota[provider] = shown; now = Date() }
+        else { redrawClock() }
         if shown.error == nil { resolveCompactPeriod(provider, snapshot: providerQuota(provider)) }
-        present(notices); onLayoutChange?()
+        present(notices)
+        onLayoutChange?()
     }
 
     private func refreshLocalQuota(_ provider: AgentProvider, force: Bool) {
@@ -2718,7 +2735,8 @@ final class IslandModel: ObservableObject {
         }
         guard let coordinator = codexQuotaCoordinator else { return }
         codexQuotaReceiptID = receipt
-        codexQuotaStarting = true; codexRefreshing = true
+        codexQuotaStarting = true
+        if !codexRefreshing { codexRefreshing = true }
         launchOwnedWork(.init(.quota, provider: .codex)) { [weak self] workTicket in
             guard let self else { return }
             defer { if self.codexQuotaReceiptID == receipt { self.ownedWork.finish(workTicket); self.codexQuotaReceiptID = nil } }
@@ -2733,14 +2751,29 @@ final class IslandModel: ObservableObject {
     }
     private func receiveCodexQuota(_ state: CodexQuotaState, owner: UUID) {
         guard owner == codexQuotaOwnerID, state.context == UInt64(sourceGeneration), !stopped, !sleeping, isModuleEnabled(.codex) else { return }
+        applyCodexQuota(state)
+    }
+
+    @discardableResult
+    func applyCodexQuota(_ state: CodexQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (codexQuotaState?.successCount ?? 0)
-        codexQuotaState = state; codexQuota = state.snapshot; codexHistory = state.history
-        resolveCompactPeriod(.codex, snapshot: state.snapshot)
-        codexErrorMessage = state.error; codexHistoryWarning = state.warning; codexRefreshing = state.refreshing || codexQuotaStarting; quotaCLI = state.executable
-        if successful, let snapshot = state.snapshot {
-            now = Date(); present(attention.quotaNotices(snapshot, at: now))
-            remindResetExpiry()
-        }
+        codexQuotaState = state
+        var changed = false
+        if codexQuota != state.snapshot { codexQuota = state.snapshot; changed = true }
+        if codexHistory != state.history { codexHistory = state.history; changed = true }
+        if resolveCompactPeriod(.codex, snapshot: state.snapshot) { changed = true }
+        if codexErrorMessage != state.error { codexErrorMessage = state.error; changed = true }
+        if codexHistoryWarning != state.warning { codexHistoryWarning = state.warning; changed = true }
+        let refreshing = state.refreshing || codexQuotaStarting
+        if codexRefreshing != refreshing { codexRefreshing = refreshing; changed = true }
+        if quotaCLI != state.executable { quotaCLI = state.executable; changed = true }
+        guard successful, let snapshot = state.snapshot else { return [] }
+        // Even a byte-identical success advances freshness and reminder time.
+        if changed { now = clock() } else { redrawClock(clock()) }
+        let notices = attention.quotaNotices(snapshot, at: now)
+        present(notices)
+        remindResetExpiry()
+        return notices
     }
     /// How many days ahead Codex's banked resets count as expiring, for the
     /// collapsed bar's warning and its notification.
@@ -2857,7 +2890,8 @@ final class IslandModel: ObservableObject {
         }
         guard let coordinator = claudeQuotaCoordinator else { return }
         claudeQuotaReceiptID = receipt
-        claudeQuotaStarting = true; claudeRefreshing = true
+        claudeQuotaStarting = true
+        if !claudeRefreshing { claudeRefreshing = true }
         launchOwnedWork(.init(.quota, provider: .claude)) { [weak self] workTicket in
             guard let self else { return }
             defer { if self.claudeQuotaReceiptID == receipt { self.ownedWork.finish(workTicket); self.claudeQuotaReceiptID = nil } }
@@ -2872,20 +2906,38 @@ final class IslandModel: ObservableObject {
     }
     private func receiveClaudeQuota(_ state: ClaudeQuotaState, owner: UUID) {
         guard owner == claudeQuotaOwnerID, state.context == UInt64(claudeGeneration), !stopped, !sleeping, isModuleEnabled(.claude) else { return }
+        applyClaudeQuota(state)
+    }
+
+    @discardableResult
+    func applyClaudeQuota(_ state: ClaudeQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (claudeQuotaState?.successCount ?? 0)
-        claudeQuotaState = state; claudeQuota = state.snapshot; claudeHistory = state.history
-        resolveCompactPeriod(.claude, snapshot: state.snapshot)
-        claudeErrorMessage = state.error; claudeHistoryWarning = state.warning; claudeRefreshing = state.refreshing || claudeQuotaStarting; claudeQuotaSource = state.source
-        claudeConnectionNeeded = state.failure.map { [ClaudeQuotaError.notLoggedIn, .credentialsExpired, .keychainAccessRequired, .accountChanged, .webChallenge, .organizationSelectionRequired].contains($0) } ?? false
-        claudeOrganizationChoices = state.failure == .organizationSelectionRequired ? state.organizations : []
-        if claudeConnectionNeeded { claudeConnectionSaved = nil }
+        claudeQuotaState = state
+        var changed = false
+        if claudeQuota != state.snapshot { claudeQuota = state.snapshot; changed = true }
+        if claudeHistory != state.history { claudeHistory = state.history; changed = true }
+        if resolveCompactPeriod(.claude, snapshot: state.snapshot) { changed = true }
+        if claudeErrorMessage != state.error { claudeErrorMessage = state.error; changed = true }
+        if claudeHistoryWarning != state.warning { claudeHistoryWarning = state.warning; changed = true }
+        let refreshing = state.refreshing || claudeQuotaStarting
+        if claudeRefreshing != refreshing { claudeRefreshing = refreshing; changed = true }
+        if claudeQuotaSource != state.source { claudeQuotaSource = state.source; changed = true }
+        let needed = state.failure.map { [ClaudeQuotaError.notLoggedIn, .credentialsExpired, .keychainAccessRequired, .accountChanged, .webChallenge, .organizationSelectionRequired].contains($0) } ?? false
+        if claudeConnectionNeeded != needed { claudeConnectionNeeded = needed; changed = true }
+        let choices = state.failure == .organizationSelectionRequired ? state.organizations : []
+        if claudeOrganizationChoices != choices { claudeOrganizationChoices = choices; changed = true }
+        if needed, claudeConnectionSaved != nil { claudeConnectionSaved = nil; changed = true }
+        var notices: [IslandNotice] = []
         if successful, let snapshot = state.snapshot {
-            now = Date()
-            present(claudeQuotaAttention.quotaNotices(snapshot, at: now).map {
+            if changed { now = clock() } else { redrawClock(clock()) }
+            notices = claudeQuotaAttention.quotaNotices(snapshot, at: now).map {
                 IslandNotice(id: "claude:" + $0.id, kind: $0.kind, title: "Claude · " + $0.title, detail: $0.detail)
-            })
+            }
+            present(notices)
         }
+        // Layout also checks for a lost mouse-up, even when the reading repeats.
         onLayoutChange?()
+        return notices
     }
     @discardableResult private func detachClaudeQuota(preservingCadence: Bool = true) -> ClaudeQuotaCoordinator? {
         let previous = claudeQuotaCoordinator; previous?.invalidateSource()
@@ -2988,8 +3040,8 @@ final class IslandModel: ObservableObject {
         now = Date(); claudeStreamStatuses = statuses.filter { permitsSSHHost($0.key) }
         activityState.replaceHarness(.claude, with: .init(activities: values.filter { !excluded.contains($0.id) && permitsSSHHost($0.sourceHostID) },
             requests: requests.filter { permitsSSHHost($0.sourceHostID) }))
-        let hidden = hiddenEmbeddedActivityIDs
         let measured = performance.filter { !excluded.contains($0.id) }
+        let hidden = measured.isEmpty ? [] : hiddenEmbeddedActivityIDs
         completionInbox.updatePerformance(measured)
         for update in measured where !hidden.contains(update.id) {
             rememberFirstOutput(update.firstTokenLatency, reportedAt: update.firstTokenReportedAt)
@@ -3001,14 +3053,13 @@ final class IslandModel: ObservableObject {
 
     /// Reader metadata wins over an older retained ending. Both providers use
     /// the same visibility rule; hiding never acknowledges or deletes a card.
-    private func knownActivities(for provider: AgentProvider) -> [SessionActivity] { activityState.knownActivities(for: provider) }
     private var activityVisibility: ActivityVisibilityOptions {
         .init(embeddedProviders: Set(AgentProvider.allCases.filter { showsEmbeddedSessions(for: $0) }), showsClaudeCloudProjects: showsClaudeCloudProjects)
     }
     private var ignoredCodexActivityIDs: Set<String> { activityState.ignoredCodexActivityIDs }
-    private var hiddenEmbeddedActivityIDs: Set<String> { activityState.hiddenActivityIDs(activityVisibility) }
-    func refilterEmbeddedSessions() {
-        combineActivities()
+    private var hiddenEmbeddedActivityIDs: Set<String> { activityState.preparedHiddenActivityIDs(activityVisibility) }
+    func refilterEmbeddedSessions(repeatedRemote: Bool = false) {
+        combineActivities(repeatedRemote: repeatedRemote)
         for provider in AgentProvider.allCases { trackHostApplications(for: provider) }
     }
 
@@ -3113,6 +3164,7 @@ final class IslandModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self, generation == self.sourceGeneration, !self.stopped, !self.sleeping else { return }
                     if self.discoveredCodexTargets != snapshot.discoveredTargets {
+                        self.remotePublicationGeneration = nil
                         self.discoveredCodexTargets = snapshot.discoveredTargets
                         self.bindCompletionSources(.codex)
                     }
@@ -3135,17 +3187,25 @@ final class IslandModel: ObservableObject {
         let oldLocal = Set(remoteActivities.filter { $0.sourceHostID == nil }.map { $0.id + ":" + ($0.turnID ?? "") })
         let newLocal = Set(activities.filter { $0.sourceHostID == nil }.map { $0.id + ":" + ($0.turnID ?? "") })
         let agentStatesChanged = localSubagentStates(remoteActivities) != localSubagentStates(activities)
-        now = Date(); sshActivities = activities; remoteActivities = activities + durableActivities
-        let hidden = hiddenEmbeddedActivityIDs, ignored = ignoredCodexActivityIDs
+        now = Date()
+        let combined = activities + durableActivities
+        let sameStatus = Self.sameVisibleStreamState(streamStatuses, statuses)
+        let repeated = remotePublicationGeneration == sourceGeneration && names.isEmpty && performance.isEmpty &&
+            requests.isEmpty && codexReceivedRequests.isEmpty && sameStatus && unavailableSSH == unavailable &&
+            sshActivities == activities && remoteActivities == combined
+        remotePublicationGeneration = sourceGeneration
+        sshActivities = activities; remoteActivities = combined
+        let hidden = performance.isEmpty ? [] : hiddenEmbeddedActivityIDs
+        let ignored = names.isEmpty && performance.isEmpty ? [] : ignoredCodexActivityIDs
         for update in performance where !hidden.contains(update.id) {
             rememberFirstOutput(update.firstTokenLatency, reportedAt: update.firstTokenReportedAt)
         }
         completionInbox.updateNames(names.filter { !ignored.contains($0.id) })
         completionInbox.updatePerformance(performance.filter { !ignored.contains($0.id) })
-        if !Self.sameVisibleStreamState(streamStatuses, statuses) { streamStatuses = statuses }
+        if !sameStatus { streamStatuses = statuses }
         if unavailableSSH != unavailable { unavailableSSH = unavailable }
         codexReceivedRequests = requests.filter { permitsSSHHost($0.sourceHostID) }
-        refilterEmbeddedSessions()
+        refilterEmbeddedSessions(repeatedRemote: repeated)
         if oldLocal != newLocal { refreshActivity() }
         else if agentStatesChanged { refreshActivity(metricsOnly: true) }
         // A host that just connected can get the progress tool.
@@ -3182,7 +3242,7 @@ final class IslandModel: ObservableObject {
         guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else {
             codexDelegationRuns = []; activityState.delegatedRollouts = []; return [:]
         }
-        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        activityState.delegatedRollouts = codexDelegationLedger.remoteActivities
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: ProcessOwnership.hasExited)
         noteCodexDelegationSighting(.init(runs: codexDelegationRuns))
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
@@ -3208,10 +3268,12 @@ final class IslandModel: ObservableObject {
               let target = codexDelegationLedger.stopTarget(for: link, monitored: claudeRemoteTargets) else { return false }
         return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
-    private func combineActivities() {
+    private func combineActivities(repeatedRemote: Bool = false) {
         let oldHeight = panelContentHeight
         activityState.codexDelegations = codexDelegationLinks(at: now)
-        let update = activityState.reconcile(at: now, retention: completedRetention, visibility: activityVisibility)
+        let retention = completedRetention, visibility = activityVisibility
+        let repeated = repeatedRemote ? activityState.reconcileRepeatedRemote(at: now, retention: retention, visibility: visibility) : nil
+        let update = repeated ?? activityState.reconcile(at: now, retention: retention, visibility: visibility)
         applyActivityUpdate(update)
         if RuntimeDiagnostics.enabled { RuntimeDiagnostics.record("ui", source: "combined", activities: update.activities) }
         if oldHeight != panelContentHeight { onLayoutChange?() }
@@ -3596,6 +3658,10 @@ final class IslandModel: ObservableObject {
         // Display deadlines redraw only. A quiet Codex turn gets one read at its own deadline.
         DispatchQueue.main.asyncAfter(deadline: .now() + max(0, deadline.timeIntervalSinceNow) + 0.01, execute: work)
     }
+    func pruneQuotaHistory(at date: Date) {
+        if codexPruning.isDue(at: date) { codexHistory.prune(at: date) }
+        if claudePruning.isDue(at: date) { claudeHistory.prune(at: date) }
+    }
     private func tick() {
         redrawClock()
         harnessMaintenance()
@@ -3625,7 +3691,7 @@ final class IslandModel: ObservableObject {
             case .clock: scheduleClock()
             case .displayExpiry: scheduleRateExpiry()
             case .pruneActivities: pruneCompletions()
-            case .pruneHistory: codexHistory.prune(at: now); claudeHistory.prune(at: now)
+            case .pruneHistory: pruneQuotaHistory(at: now)
             case .resetSource(let provider): activityAdapters[provider]?.reset()
             case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval)
             case .cloud: syncClaudeCloudMonitor()

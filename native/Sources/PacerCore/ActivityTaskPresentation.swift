@@ -604,7 +604,7 @@ public struct ActivityTaskPresentation: Sendable {
         }
         visibleActivities = displayed
         rows = displayed.map { activity in
-            let group = groups.first { $0.primary.id == activity.canonicalized().id }
+            let group = groups.first { $0.primary.id == activity.canonicalID }
             return ActivityTaskRowPresentation(activity: activity, group: group, attention: attention(activity),
                 unread: group?.isRunning != true && inbox.isUnread(activity), options: options, at: now)
         }
@@ -619,7 +619,7 @@ public struct ActivityTaskPresentation: Sendable {
     }
     public func attentionKind(for activity: SessionActivity) -> PendingAttentionRequest.Kind? { Self.attentionKind(activity, groups: groups, requests: requests) }
     public static func attentionKind(_ activity: SessionActivity, groups: [ActivityTaskGroup], requests: [PendingAttentionRequest]) -> PendingAttentionRequest.Kind? {
-        let group = groups.first { $0.primary.id == activity.canonicalized().id }
+        let group = groups.first { $0.primary.id == activity.canonicalID }
         let ids = Set(group?.members.map(\.id) ?? [activity.id]), matching = requests.filter { ids.contains($0.activity.id) }
         if matching.contains(where: { $0.kind == .approval }) { return .approval }
         if matching.contains(where: { $0.kind == .decision }) { return .decision }

@@ -197,9 +197,18 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
-    private var autoReviewedTurnID: String?
+    struct CodexApprovalReviewer: Equatable, Sendable {
+        enum Kind: Equatable, Sendable { case auto, user }
+        let turn: String
+        let kind: Kind
+        let at: Date
+    }
+    /// The reviewer from the last turn context survives a gap that clears `turnID`.
+    private(set) var codexApprovalReviewer: CodexApprovalReviewer?
     /// Whether the current turn's context names Codex as its default reviewer.
-    public var codexReviewsApprovals: Bool { turnID != nil && turnID == autoReviewedTurnID }
+    public var codexReviewsApprovals: Bool {
+        codexApprovalReviewer?.kind == .auto && codexApprovalReviewer?.turn == turnID
+    }
     enum Charge: Equatable, Sendable {
         case estimatedYuan(total: Double, peak: Double)
         case credits(Double)
@@ -432,7 +441,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             performanceMeter.hasPendingOutput || displayedOutputEstimate(at: now)?.isFresh != true
     }
     public mutating func mergeDisplayMetadata(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id else { return }
+        guard canonicalID == other.canonicalID else { return }
         // A socket observation can omit the review role supplied by the
         // same thread's rollout header.
         if other.isCodexReviewRun { reviewSubthread = true }
@@ -531,14 +540,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         return payload[kind.lowercased() == "reasoning" ? "completed_at_ms" : "started_at_ms"] as? Double
     }
     mutating func mergePerformance(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id, turnID == other.turnID else { return }
+        guard canonicalID == other.canonicalID, turnID == other.turnID else { return }
         performanceMeter.merge(from: other.performanceMeter)
         performanceMeter.apply(sample: nil, latency: other.firstTokenLatency)
         if firstTokenReportedAt == nil { firstTokenReportedAt = other.firstTokenReportedAt }
         rememberRate()
     }
     mutating func applyPerformance(_ update: SessionPerformanceUpdate) {
-        guard canonicalized().id == update.id, turnID == update.turnID else { return }
+        guard canonicalID == update.id, turnID == update.turnID else { return }
         performanceMeter.apply(sample: update.response, latency: update.firstTokenLatency, responses: update.settledResponses)
         if firstTokenReportedAt == nil { firstTokenReportedAt = update.firstTokenReportedAt }
         rememberRate()
@@ -550,6 +559,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var liveStatusOnly = false
     private var retiredTurns: [String] = []
     private var lastIdentifiedTurn: String?
+    var canonicalID: String {
+        guard let threadID else { return id }
+        return provider.activityID(sessionID: threadID, sourceHostID: sourceHostID)
+    }
     public func canonicalized() -> SessionActivity {
         guard let threadID else { return self }
         var value = self
@@ -903,10 +916,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             }
             updateModel(in: payload, effort: "effort", at: date)
             if modelName?.lowercased().hasPrefix("codex-auto-review") == true { autoReviewThread = true }
+            guard let turn = CodexProgressEvidence.identifier(payload["turn_id"]),
+                  payload["thread_id"].map({ ($0 as? String)?.lowercased() == threadID }) ?? true else { return }
+            let reviewer: CodexApprovalReviewer.Kind
             switch payload["approvals_reviewer"] as? String {
-            case "auto_review", "guardian_subagent": autoReviewedTurnID = turnID
-            default: autoReviewedTurnID = nil
+            case "auto_review", "guardian_subagent": reviewer = .auto
+            default: reviewer = .user
             }
+            codexApprovalReviewer = .init(turn: turn, kind: reviewer, at: date)
             return
         }
         if value["type"] as? String == "token_usage_record" {

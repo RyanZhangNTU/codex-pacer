@@ -13,7 +13,18 @@ extension ClaudeCodexDelegation {
     }
 
     public struct Ledger: Sendable {
-        public var remote: [RemoteSnapshot] = []
+        // Flatten in publication order once. Reassembling the same rollouts
+        // on unrelated callbacks also invalidates the Codex merge unnecessarily.
+        public var remote: [RemoteSnapshot] = [] {
+            didSet {
+                remoteRuns = remote.flatMap(\.runs)
+                if remote.count != oldValue.count || !zip(remote, oldValue).allSatisfy({ $0.activities.sharesRows(with: $1.activities) }) {
+                    remoteActivities = remote.flatMap(\.activities)
+                }
+            }
+        }
+        package private(set) var remoteActivities: [SessionActivity] = []
+        private var remoteRuns: [Run] = []
         private var local: (home: URL, at: Date, runs: [Run])?
         public init() {}
         public func stopTarget(for link: CodexDelegationLink, monitored: [RemoteActivityTarget]) -> RemoteActivityTarget? {
@@ -29,7 +40,7 @@ extension ClaudeCodexDelegation {
             if local?.home != home || abs(date.timeIntervalSince(local?.at ?? .distantPast)) >= 1 {
                 local = (home, date, ClaudeCodexDelegation.runs(home: home, runnerExited: runnerExited))
             }
-            return (local?.runs ?? []) + remote.flatMap(\.runs)
+            return (local?.runs ?? []) + remoteRuns
         }
     }
 }

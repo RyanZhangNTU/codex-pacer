@@ -693,6 +693,13 @@ def check_mac_reporter(executable, home):
         args = {"name": "report_progress", "arguments": {"percent": 41}}
         if reporter.rpc("tools/call", args, mcp=True)["isError"]:
             raise RuntimeError("The bundled macOS reporter rejected a valid estimate")
+        reporter.send({"jsonrpc": "2.0", "id": -1, "method": "tools/call",
+                       "params": {**args, "_meta": {"padding": "x" * (1024 * 1024)}}})
+        if reporter.queue.get(timeout=20) != {"jsonrpc": "2.0", "id": -1,
+                                              "error": {"code": -32600, "message": "Request too large"}}:
+            raise RuntimeError("The bundled macOS reporter did not reject an oversized request")
+        if reporter.rpc("tools/call", args, mcp=True)["isError"]:
+            raise RuntimeError("The bundled macOS reporter rejected the next valid estimate")
         flag.unlink()
         if not reporter.rpc("tools/call", args, mcp=True)["isError"]:
             raise RuntimeError("The bundled macOS reporter kept reporting after disable")

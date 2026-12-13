@@ -94,14 +94,38 @@ public enum CodexHookSpool {
     /// rules, case included. The home decides, so Core needs no platform branch.
     public static func transcript(_ path: String?, home: URL) -> URL? {
         guard let path else { return nil }
-        if windowsComponents(home.standardizedFileURL.path) != nil { return windowsTranscript(path, home: home) }
-        guard path.hasPrefix("/") || path.dropFirst().hasPrefix(":\\") || path.dropFirst().hasPrefix(":/") else { return nil }
-        let url = URL(fileURLWithPath: path).standardizedFileURL
-        guard url.pathExtension == "jsonl", !url.pathComponents.contains("..") else { return nil }
-        let base = home.standardizedFileURL.pathComponents
-        let parts = url.pathComponents
-        guard parts.count > base.count + 1, Array(parts.prefix(base.count)) == base else { return nil }
-        return ["sessions", "archived_sessions"].contains(parts[base.count]) ? url : nil
+        return TranscriptRoot(home).transcript(path)
+    }
+
+    /// Resolve the home once for a batch of index rows, using the same path rules as a hook.
+    struct TranscriptRoot {
+        private let home: URL
+        private let windows: [String]?
+        private let base: [String]
+
+        init(_ home: URL) {
+            let root = home.standardizedFileURL
+            self.home = root
+            windows = windowsComponents(root.path)
+            base = root.pathComponents
+        }
+
+        func transcript(_ path: String, matchingNames names: Set<String>? = nil) -> URL? {
+            if let windows { return windowsTranscript(path, home: home, base: windows) }
+            guard path.hasPrefix("/") || path.dropFirst().hasPrefix(":\\") || path.dropFirst().hasPrefix(":/") else { return nil }
+            // Only reject unrelated printable ASCII basenames before URL construction.
+            // URL can strip a leading U+FEFF or escape a control character, and ".."
+            // can resolve links and change even an ASCII basename.
+            if let names, path.hasPrefix("/"), path.hasSuffix(".jsonl"), !path.contains("/../") {
+                let name = (path as NSString).lastPathComponent
+                if name.utf8.allSatisfy({ (0x20...0x7E).contains($0) }), !names.contains(name) { return nil }
+            }
+            let url = URL(fileURLWithPath: path).standardizedFileURL
+            let parts = url.pathComponents
+            guard url.pathExtension == "jsonl", !parts.contains(".."),
+                  parts.count > base.count + 1, parts.starts(with: base) else { return nil }
+            return ["sessions", "archived_sessions"].contains(parts[base.count]) ? url : nil
+        }
     }
 
     /// Windows names one file in several spellings: with an extended-length
@@ -110,13 +134,13 @@ public enum CodexHookSpool {
     /// home's own spelling, so every spelling follows the same file. Anything
     /// Windows would read differently is refused: `..`, streams, device and
     /// relative paths.
-    static func windowsTranscript(_ path: String, home: URL) -> URL? {
-        guard let parts = windowsComponents(path), let base = windowsComponents(home.standardizedFileURL.path),
+    private static func windowsTranscript(_ path: String, home: URL, base: [String]) -> URL? {
+        guard let parts = windowsComponents(path),
               parts.count > base.count + 1, zip(base, parts).allSatisfy({ folded($0) == folded($1) }),
               ["sessions", "archived_sessions"].contains(where: { folded($0) == folded(parts[base.count]) }),
               let name = parts.last, name.count > 6, folded(String(name.suffix(6))) == folded(".jsonl") else { return nil }
         let tail = parts.dropFirst(base.count)
-        var url = home.standardizedFileURL
+        var url = home
         for (index, part) in tail.enumerated() { url.appendPathComponent(part, isDirectory: index < tail.count - 1) }
         return url
     }
