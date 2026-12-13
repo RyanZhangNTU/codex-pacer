@@ -203,6 +203,72 @@ final class SourceDiscoveryTests: XCTestCase {
         XCTAssertTrue(SessionIndex.entries(home: home, matching: [first, beyond]).isEmpty)
     }
 
+    func testDiscoveryClassifiesTheRolloutReplacedDuringTitleLookup() async throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date(), id = UUID().uuidString.lowercased()
+        let file = home.appendingPathComponent("sessions/rollout-\(id).jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: file)
+        try CodexHookFixture.announce([file], home: home, turn: "turn", at: now)
+
+        // Only classification can see the ignored header outside the 512 KiB attachment tail.
+        let replacement = try record("session_meta", payload: ["id": id, "originator": "fixture-client",
+                                                               "cwd": "/fixture/zotero-chat/translate"], at: now)
+            + record("ignored", payload: ["padding": String(repeating: "x", count: 600_000)], at: now)
+            + record("event_msg", payload: ["type": "task_started", "turn_id": "turn"], at: now)
+        let reader = LocalActivityReader(indexEntries: { _, files in
+            XCTAssertTrue(files.contains(file.standardizedFileURL))
+            do { try replacement.write(to: file, options: .atomic) }
+            catch { XCTFail("Replacement failed: \(error)") }
+            return []
+        })
+        let result = await reader.read(home: home, now: now)
+        XCTAssertEqual(result.excludedIDs, ["local:" + id])
+        XCTAssertTrue(result.activities.isEmpty)
+        XCTAssertFalse(result.watchURLs.contains(file.standardizedFileURL))
+    }
+
+    func testMetricsDropsWatchesForARolloutDeletedDuringTitleLookup() async throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date(), file = home.appendingPathComponent("sessions/rollout-\(UUID().uuidString).jsonl")
+        let directory = file.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try record("event_msg", payload: ["type": "task_started", "turn_id": "turn"], at: now).write(to: file)
+        try CodexHookFixture.announce([file], home: home, turn: "turn", at: now)
+        let reader = LocalActivityReader(indexEntries: { home, files in
+            let entries = SessionIndex.entries(home: home, matching: files)
+            if !entries.isEmpty {
+                do { try FileManager.default.removeItem(at: file) }
+                catch { XCTFail("Deletion failed: \(error)") }
+            }
+            return entries
+        })
+        let first = await reader.read(home: home, now: now)
+        XCTAssertEqual(first.activities.first?.phase, .running)
+        XCTAssertTrue(first.watchURLs.contains(file.standardizedFileURL))
+        XCTAssertTrue(first.watchURLs.contains(directory.standardizedFileURL))
+
+        try database(home: home, rollout: file)
+        let lost = await reader.read(home: home, now: now.addingTimeInterval(5), metricsOnly: true)
+        XCTAssertEqual(lost.activities.first?.phase, .unknown)
+        XCTAssertFalse(lost.watchURLs.contains(file.standardizedFileURL))
+        XCTAssertFalse(lost.watchURLs.contains(directory.standardizedFileURL))
+    }
+
+    func testDiscoveryRefreshesARunningCursorAfterItsHookAgesOut() async throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date(), file = home.appendingPathComponent("sessions/rollout-\(UUID().uuidString).jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try record("event_msg", payload: ["type": "task_started", "turn_id": "turn"], at: now).write(to: file)
+        try CodexHookFixture.announce([file], home: home, at: now.addingTimeInterval(1 - LocalActivityReader.recentWindow))
+        let reader = LocalActivityReader()
+        let first = await reader.read(home: home, now: now)
+        XCTAssertEqual(first.activities.first?.phase, .running)
+        try database(home: home, rollout: file)
+        let refreshed = await reader.read(home: home, now: now.addingTimeInterval(5))
+        XCTAssertEqual(refreshed.activities.first?.title, "Resumed analysis")
+    }
+
     func testTitleRefreshReopensTheNewestUsableDatabaseAndFollowsReplacement() async throws {
         let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
         let folder = home.appendingPathComponent("sessions/2024/01/01", isDirectory: true)
