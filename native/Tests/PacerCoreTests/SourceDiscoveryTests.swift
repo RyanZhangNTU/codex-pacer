@@ -209,6 +209,9 @@ final class SourceDiscoveryTests: XCTestCase {
         let file = home.appendingPathComponent("sessions/\u{FEFF}rollout-\(id).jsonl")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try record("event_msg", payload: ["type": "task_started", "turn_id": "turn"], at: now).write(to: file)
+        // The name prefilter is POSIX only. Where hook paths cannot name this file (Windows), it is never followed.
+        try XCTSkipIf(CodexHookSpool.transcript(file.path, home: home) != file.standardizedFileURL,
+                      "This host's hook paths cannot name a rollout that starts with U+FEFF")
         try CodexHookFixture.announce([file], home: home, at: now)
         try database(home: home, rollout: file)
         var db: OpaquePointer?
