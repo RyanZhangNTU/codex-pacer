@@ -203,6 +203,27 @@ final class SourceDiscoveryTests: XCTestCase {
         XCTAssertTrue(SessionIndex.entries(home: home, matching: [first, beyond]).isEmpty)
     }
 
+    func testIndexedTitleAndParentSurviveALeadingByteOrderMarkInTheRolloutName() async throws {
+        let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
+        let now = Date(), id = UUID().uuidString.lowercased(), parent = UUID().uuidString.lowercased()
+        let file = home.appendingPathComponent("sessions/\u{FEFF}rollout-\(id).jsonl")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try record("event_msg", payload: ["type": "task_started", "turn_id": "turn"], at: now).write(to: file)
+        try CodexHookFixture.announce([file], home: home, at: now)
+        try database(home: home, rollout: file)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(home.appendingPathComponent("state_5.sqlite").path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        let source = #"{"subagent":{"thread_spawn":{"parent_thread_id":"\#(parent)"}}}"#
+        let sql = "ALTER TABLE threads ADD COLUMN source TEXT; UPDATE threads SET source='\(source)'"
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(SessionIndex.entries(home: home).first?.url, file.standardizedFileURL)
+
+        let result = await LocalActivityReader().read(home: home, now: now)
+        XCTAssertEqual(result.activities.first?.title, "Resumed analysis")
+        XCTAssertEqual(result.activities.first?.parentThreadID, parent)
+    }
+
     func testDiscoveryClassifiesTheRolloutReplacedDuringTitleLookup() async throws {
         let home = try temp(); defer { try? FileManager.default.removeItem(at: home) }
         let now = Date(), id = UUID().uuidString.lowercased()

@@ -113,11 +113,13 @@ public enum CodexHookSpool {
         func transcript(_ path: String, matchingNames names: Set<String>? = nil) -> URL? {
             if let windows { return windowsTranscript(path, home: home, base: windows) }
             guard path.hasPrefix("/") || path.dropFirst().hasPrefix(":\\") || path.dropFirst().hasPrefix(":/") else { return nil }
-            // A plain absolute POSIX path keeps its basename. Avoid even the directory
-            // probes of URL construction for unrelated rows. A ".." can resolve links
-            // and change the basename, so always run the full check in that case.
-            if let names, path.hasPrefix("/"), path.hasSuffix(".jsonl"), !path.contains("/../"),
-               !names.contains((path as NSString).lastPathComponent) { return nil }
+            // Only reject unrelated printable ASCII basenames before URL construction.
+            // URL can strip a leading U+FEFF or escape a control character, and ".."
+            // can resolve links and change even an ASCII basename.
+            if let names, path.hasPrefix("/"), path.hasSuffix(".jsonl"), !path.contains("/../") {
+                let name = (path as NSString).lastPathComponent
+                if name.utf8.allSatisfy({ (0x20...0x7E).contains($0) }), !names.contains(name) { return nil }
+            }
             let url = URL(fileURLWithPath: path).standardizedFileURL
             let parts = url.pathComponents
             guard url.pathExtension == "jsonl", !parts.contains(".."),
