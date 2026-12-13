@@ -59,7 +59,6 @@ public struct CompletionInbox: Sendable {
     private mutating func removeEntry(_ id: String) {
         if entries.removeValue(forKey: id) != nil { invalidateRetainedRows() }
     }
-    var energyRetainedCount: Int { entries.count }
     private var dismissed: [String: Identity] = [:]
     /// Unconfirmed tasks the user cleared. Each stays hidden while it keeps the
     /// same unconfirmed state, and shows again once it starts or ends a turn.
@@ -328,8 +327,6 @@ public struct CompletionInbox: Sendable {
 
     @discardableResult
     public mutating func observe(_ activities: [SessionActivity], at now: Date, retention: TimeInterval) -> [SessionActivity] {
-        let energy = Energy.live?.span(.inbox, nil, .init(rows: activities.count, retained: entries.count))
-        defer { energy?() }
         // A released stream may be followed by an older log baseline. Only a
         // newer state/new live turn can supersede a retained or dismissed ending.
         let current = Dictionary(activities.compactMap { row -> (String, SessionActivity)? in

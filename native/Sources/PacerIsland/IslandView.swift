@@ -7,7 +7,6 @@ struct IslandView: View {
 
     var body: some View {
         let sample = presentation.sample
-        let _ = Energy.live?.hit(.body)
         let precise = sample.geometry.hidden > 0
         fullIsland
             .overlay {

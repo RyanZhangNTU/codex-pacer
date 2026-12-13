@@ -65,7 +65,6 @@ import WebKit
 
     func refresh() {
         guard enabled, !busy, defaults.bool(forKey: key) else { return }
-        Energy.live?.hit(.quotaStart, .workBuddyCredits)
         begin { [weak self] current in
             guard let self else { return }
             let result = try? await readCredits()
@@ -219,8 +218,6 @@ import WebKit
     private var failures = 0
 
     private func apply(_ result: HarnessAccountCredits?) {
-        let energy = Energy.live?.span(.apply, .workBuddyCredits)
-        defer { energy?() }
         failures = result?.reading() != nil || result?.state == .signIn ? 0 : failures + 1
         if result?.reading() != nil { update(result, .ready) }
         // An expired session needs signing in again, so the button returns.

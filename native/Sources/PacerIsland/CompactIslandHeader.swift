@@ -12,8 +12,6 @@ struct CompactRowLayout: Layout {
         subviews.count == 3 ? (0, 2) : subviews.count == 2 ? (0, 1) : nil
     }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let energy = Energy.live?.span(.layoutMeasure, nil, .init(rows: subviews.count))
-        defer { energy?() }
         guard let (first, last) = lanes(subviews) else { return .zero }
         let sizes = [subviews[first], subviews[last]].map { $0.sizeThatFits(.unspecified) }
         let left = sizes[0].width, right = sizes[1].width
@@ -22,8 +20,6 @@ struct CompactRowLayout: Layout {
         return CGSize(width: proposal.width ?? natural, height: sizes.map(\.height).max() ?? 0)
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let energy = Energy.live?.span(.layoutMeasure, nil, .init(rows: subviews.count))
-        defer { energy?() }
         guard let (first, last) = lanes(subviews) else { return }
         let views = [subviews[first], subviews[last]]
         let sizes = views.map { $0.sizeThatFits(.unspecified) }

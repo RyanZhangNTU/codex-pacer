@@ -157,12 +157,9 @@ public struct ActivityApplicationState: Sendable {
     }
 
     public func knownActivities(for provider: AgentProvider) -> [SessionActivity] {
-        let energy = Energy.live?.span(.known, nil, .init(retained: inbox.energyRetainedCount))
-        defer { energy?() }
         let incoming: [SessionActivity]
         if provider == .codex { incoming = codex.knownActivities }
         else { incoming = harnesses[provider]?.activities ?? [] }
-        Energy.live?.hit(.knownInput, nil, .init(rows: incoming.count))
         var values: [String: SessionActivity] = [:]
         for item in inbox.activities where item.provider == provider {
             let value = item.canonicalized()
@@ -288,8 +285,6 @@ public struct ActivityApplicationState: Sendable {
     private func hiddenActivityIDs(_ visibility: ActivityVisibilityOptions, knownCodex: [SessionActivity],
                                    ignoring ignored: Set<String>, knownRows: [AgentProvider: [SessionActivity]] = [:],
                                    embedded: [AgentProvider: Set<String>] = [:]) -> Set<String> {
-        let energy = Energy.live?.span(.visibility, nil, .init(rows: knownCodex.count))
-        defer { energy?() }
         var knownClaude: [SessionActivity]?
         func known(_ provider: AgentProvider) -> [SessionActivity] {
             if let rows = knownRows[provider] { return rows }
@@ -338,18 +333,11 @@ public struct ActivityApplicationState: Sendable {
     }
     public mutating func overview(at now: Date) -> ActivityOverview {
         if let cachedOverview, cachedOverview.at == now { return cachedOverview.value }
-        let energy = Energy.live?.span(.overview, nil, .init(rows: activities.count))
-        defer { energy?() }
         let value = ActivityOverview(groups: taskGroups(), at: now)
         cachedOverview = (now, value); return value
     }
     public mutating func presentation(at now: Date, options: TaskPresentationOptions = .init()) -> ActivityTaskPresentation {
-        if let cachedPresentation, cachedPresentation.at == now, cachedPresentation.options == options {
-            Energy.live?.hit(.taskCacheHit)
-            return cachedPresentation.value
-        }
-        let energy = Energy.live?.span(.taskPresentation, nil, .init(rows: activities.count, requests: requests.count, retained: inbox.energyRetainedCount))
-        defer { energy?() }
+        if let cachedPresentation, cachedPresentation.at == now, cachedPresentation.options == options { return cachedPresentation.value }
         let groups = taskGroups(), overview = overview(at: now)
         let value = ActivityTaskPresentation(activities: activities, requests: requests, inbox: inbox,
             groups: groups, overview: overview, options: options, at: now)
@@ -414,30 +402,22 @@ public struct ActivityApplicationState: Sendable {
         }
     }
     @discardableResult public mutating func reconcile(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions) -> ActivityApplicationUpdate {
-        let energy = Energy.live?.span(.reconcile, nil, .init(retained: inbox.energyRetainedCount))
-        defer { energy?() }
         let knownCodex = knownForVisibility(), ignored = ignoredCodexActivityIDs(in: knownCodex)
         // Removing a retained Codex row can also change its descendants' inherited origin.
         let removesKnownCodex = !ignored.isEmpty && inbox.activities.contains { $0.provider == .codex && ignored.contains($0.id) }
         if !ignored.isEmpty { inbox.remove(activityIDs: ignored) }
-        let snapshotEnergy = Energy.live?.span(.codexSnapshot, nil, .init(
-            rows: codex.logged.count + codex.streamed.count + codex.delegatedRollouts.count,
-            requests: codex.loggedRequests.count + codex.streamedRequests.count, retained: codex.endings.count))
         let codexSnapshot = codex.incrementalSnapshot(inbox: inbox)
-        snapshotEnergy?()
         let providers = harnesses.keys.sorted(by: HarnessRegistry.orderedBefore)
         let count = codexSnapshot.activities.count + harnesses.values.reduce(0) { $0 + $1.activities.count }
         var sourceRequests = codexSnapshot.requests
         let previous = Dictionary(activities.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         var input = ActivityTaskGroup.NodeInput(capacity: count)
-        var mergedCount = 0
         func append(_ rows: [SessionActivity], canonical: Bool) {
             for item in rows where !ignored.contains(item.id) && !item.codexGoalExpired(at: now) {
                 var row = item
                 if let old = previous[row.id] { row.mergeDisplayMetadata(from: old) }
                 if row.provider == .codex { row.codexDelegation = codexDelegation(for: row) }
                 input.append(canonical ? row : row.canonicalized())
-                mergedCount += 1
             }
         }
         append(codexSnapshot.activities, canonical: true)
@@ -448,16 +428,10 @@ public struct ActivityApplicationState: Sendable {
             if contributions[provider] == nil {
                 contributions[provider] = ActivityTaskGroup.Contribution(source.activities)
             }
-            if let contribution = contributions[provider], input.append(contribution, previous: previous, ignoring: ignored) {
-                mergedCount += source.activities.count
-            } else {
-                append(source.activities, canonical: false)
-            }
+            if let contribution = contributions[provider], input.append(contribution, previous: previous, ignoring: ignored) { continue }
+            append(source.activities, canonical: false)
         }
-        Energy.live?.hit(.sourceInput, nil, .init(rows: count, requests: sourceRequests.count))
-        let nodeEnergy = Energy.live?.span(.nodes, nil, .init(rows: mergedCount))
         let nodes = input.resolve()
-        nodeEnergy?()
         var rows = Array(nodes.values)
         if sourceRequests.contains(where: { $0.provider == .codex }) || rows.contains(where: { $0.provider == .codex && $0.phase == .waitingForInput }) {
             var delegatedIDs = Set(codexDelegations.keys)

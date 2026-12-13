@@ -67,8 +67,6 @@ public struct ActivityTaskGroup: Sendable {
         return displayedRate(at: now)?.isFresh != true || (active.isEmpty ? [primary] : active).contains { $0.displayedRateIsEstimated(at: now) }
     }
     static func nodes(in activities: [SessionActivity]) -> [String: SessionActivity] {
-        let energy = Energy.live?.span(.nodes, nil, .init(rows: activities.count))
-        defer { energy?() }
         var input = NodeInput(capacity: activities.count)
         for activity in activities { input.append(activity.canonicalized()) }
         return input.resolve()
@@ -171,8 +169,6 @@ public struct ActivityTaskGroup: Sendable {
     }
 
     public static func make(_ activities: [SessionActivity]) -> [ActivityTaskGroup] {
-        let energy = Energy.live?.span(.groups, nil, .init(rows: activities.count))
-        defer { energy?() }
         let nodes = nodes(in: activities)
         let grouped = Dictionary(grouping: nodes.values) { root($0) { nodes[$0] } }
         return grouped.keys.sorted().compactMap { id in

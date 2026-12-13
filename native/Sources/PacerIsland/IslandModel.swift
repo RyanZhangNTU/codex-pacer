@@ -357,8 +357,6 @@ final class IslandModel: ObservableObject {
         }
     }
     func taskPresentationOptions(for values: [SessionActivity]) -> TaskPresentationOptions {
-        let energy = Energy.live?.span(.taskOptions, nil, .init(rows: values.count))
-        defer { energy?() }
         let hosts = hostTracking.labels(for: values, activities: activities, inbox: completionInbox,
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id))) { .init(name: $0.name, isClaudeDesktop: $0.isClaudeDesktop) }
         var options = TaskPresentationOptions(hideProjects: hideProjects, hostApplications: hosts,
@@ -729,8 +727,6 @@ final class IslandModel: ObservableObject {
         durableMonitor.start(home: home, panelInView: { visibility.value }) { [weak self] activities, scope in
             DispatchQueue.main.async {
                 guard let self, generation == self.sourceGeneration, !self.stopped else { return }
-                let energy = Energy.live?.span(.callback, .durable, .init(rows: activities.count))
-                defer { energy?() }
                 if self.durableAccountScope != scope { self.durableAccountScope = scope; self.bindCompletionSources(.codex) }
                 self.durableActivities = activities
                 self.now = Date(); self.remoteActivities = self.sshActivities + activities
@@ -866,8 +862,6 @@ final class IslandModel: ObservableObject {
     }
 
     private func scheduleCodexRemoteProgress() {
-        let energy = Energy.live?.span(.setup)
-        defer { energy?() }
         guard monitorsSSH, !demo, !sleeping, !stopped, let digests = codexRemoteProgressDigests else { return }
         let configured = CodexRemoteProgressSetup.configuredDigests(defaults: defaults)
         let schedule = reporterSchedule(configured: configured)
@@ -1735,8 +1729,6 @@ final class IslandModel: ObservableObject {
     /// The docked strip follows its stacked components, as the bar's width does.
     var stripHeight: CGFloat { measuredStripHeight ?? 132 }
     func updateMeasuredStripHeight(_ height: CGFloat) {
-        let energy = Energy.live?.span(.geometry)
-        defer { energy?() }
         guard height.isFinite, height > 0 else { return }
         let rounded = max(56, ceil(height))
         guard rounded != measuredStripHeight else { return }
@@ -1765,8 +1757,6 @@ final class IslandModel: ObservableObject {
         onLayoutChange?()
     }
     func updateMeasuredCompactWidth(_ width: CGFloat) {
-        let energy = Energy.live?.span(.geometry)
-        defer { energy?() }
         guard width.isFinite, width >= 0 else { return }
         let rounded = ceil(width)
         guard rounded != measuredCompactWidth else { return }
@@ -1774,8 +1764,6 @@ final class IslandModel: ObservableObject {
         onLayoutChange?()
     }
     func updateMeasuredContentWidth(_ width: CGFloat) {
-        let energy = Energy.live?.span(.geometry)
-        defer { energy?() }
         guard width.isFinite, width >= 0 else { return }
         let rounded = ceil(width)
         guard rounded != measuredContentWidth else { return }
@@ -1797,8 +1785,6 @@ final class IslandModel: ObservableObject {
         return min(640, max(394, quotaHeight + taskHeight))
     }
     func updateMeasuredContentHeight(_ height: CGFloat) {
-        let energy = Energy.live?.span(.geometry)
-        defer { energy?() }
         guard height.isFinite, height > 0 else { return }
         let rounded = ceil(height)
         guard measuredContentHeight.map({ abs($0 - rounded) >= 1 }) ?? true else { return }
@@ -1963,8 +1949,6 @@ final class IslandModel: ObservableObject {
     }
     /// A client-side removal/replacement retires only its owned collector/setup.
     func reconcileClaudeRemoteTargets(_ discovered: [RemoteActivityTarget]) {
-        let energy = Energy.live?.span(.routeLookup, .claudeRoutes, .init(rows: discovered.count))
-        defer { energy?() }
         if discovered != discoveredClaudeTargets { discoveredClaudeTargets = discovered }
         let targets = monitorsSSH ? sshMonitoring.monitored(discovered) : []
         for previous in claudeRemoteTargets where !targets.contains(previous) {
@@ -1991,7 +1975,6 @@ final class IslandModel: ObservableObject {
         if refresh { claudeDiscoveryTask?.cancel(); cancelOwnedWork(.init(.discovery, provider: .claude)) }
         guard claudeDiscoveryTask == nil else { return }
         lastClaudeDiscovery = Date(); claudeDiscoveryRevision += 1
-        Energy.live?.hit(.discovery, .claudeRoutes)
         let revision = claudeDiscoveryRevision, generation = claudeGeneration
         let codexHome = home, sourceHome = claudeHome, includeSSH = monitorsSSH
         launchOwnedWork(.init(.discovery, provider: .claude)) { [weak self] workTicket in
@@ -2007,8 +1990,6 @@ final class IslandModel: ObservableObject {
         }
     }
     private func scheduleClaudeRemoteSetup() {
-        let energy = Energy.live?.span(.setup)
-        defer { energy?() }
         guard isModuleEnabled(.claude), monitorsSSH,
               !demo, !sleeping, !stopped, let digest = claudeAdapterDigest else { return }
         let targetDigests = Dictionary(uniqueKeysWithValues: claudeRemoteTargets.map { ($0.id, claudeSetupDigest($0) ?? digest) })
@@ -2578,8 +2559,6 @@ final class IslandModel: ObservableObject {
         if hostTracking.record(found, provider: provider) { publishHostApplications() }
     }
     func trackHostApplications(for provider: AgentProvider, now: Date = Date()) {
-        let energy = Energy.live?.span(.hostReferences, nil, .init(rows: activities.count))
-        defer { energy?() }
         // Only Codex can supply a non-Claude activity with an embedded launch.
         // Existing state still needs its usual pruning and publication.
         guard provider == .codex || provider == .claude || hostTracking.hasState(for: provider) else {
@@ -2610,8 +2589,6 @@ final class IslandModel: ObservableObject {
             let owner = ownedWork.begin(.init(.hostScan, provider: provider), version: scan.version)
             let task = Task { [weak self] in
                 let found = await resolve(provider, scan.sessions, sourceHome)
-                let energy = Energy.live?.span(.callback, .hostScan, .init(rows: found.count))
-                defer { energy?() }
                 guard let self else { return }
                 defer { self.ownedWork.finish(owner) }
                 let result = self.hostTracking.complete(scan, found: found, version: UInt64(self.sourceGeneration(for: provider)),
@@ -2683,8 +2660,6 @@ final class IslandModel: ObservableObject {
     }
 
     private func receiveLocalQuota(_ provider: AgentProvider, _ state: LocalHarnessQuotaState, notices: [IslandNotice], owner: UUID) {
-        let energy = Energy.live?.span(.callback, .localQuota)
-        defer { energy?() }
         guard owner == localQuotaOwners[provider], !sleeping, !stopped, isModuleEnabled(provider) else { return }
         var shown = state
         if showingRetainedQuota.contains(provider) {
@@ -2704,20 +2679,15 @@ final class IslandModel: ObservableObject {
     }
 
     private func refreshLocalQuota(_ provider: AgentProvider, force: Bool) {
-        let energy = Energy.live?.span(.quotaCheck, .localQuota)
-        defer { energy?() }
         let key = ApplicationWorkRegistry.Key(.quota, provider: provider)
         guard !sleeping, !stopped, !demo, let coordinator = localQuotaCoordinators[provider], ownedWork.task(key) == nil,
               ProviderQuotaRefreshPolicy.isDue(lastAttempt: localQuota[provider]?.lastAttempt, expanded: visiblyExpanded,
                   failures: localQuota[provider]?.failures ?? 0, now: Date(), force: force) else { return }
         let expanded = visiblyExpanded
-        Energy.live?.hit(.quotaStart, .localQuota)
         launchOwnedWork(key) { _ in await coordinator.refresh(expanded: expanded, force: force) }
     }
 
     private func refreshCodexQuota(force: Bool = true) {
-        let energy = Energy.live?.span(.quotaCheck, .codexQuota)
-        defer { energy?() }
         guard isModuleEnabled(.codex), refreshTask == nil, !sleeping, !stopped, !demo else { return }
         guard ProviderQuotaRefreshPolicy.isDue(lastAttempt: codexQuotaState?.lastAttempt, expanded: visiblyExpanded,
             failures: codexQuotaState?.failureCount ?? 0, now: Date(), force: force) else { return }
@@ -2738,7 +2708,6 @@ final class IslandModel: ObservableObject {
         }
         guard let coordinator = codexQuotaCoordinator else { return }
         codexQuotaReceiptID = receipt
-        Energy.live?.hit(.quotaStart, .codexQuota)
         codexQuotaStarting = true
         if !codexRefreshing { codexRefreshing = true }
         launchOwnedWork(.init(.quota, provider: .codex)) { [weak self] workTicket in
@@ -2754,8 +2723,6 @@ final class IslandModel: ObservableObject {
         }
     }
     private func receiveCodexQuota(_ state: CodexQuotaState, owner: UUID) {
-        let energy = Energy.live?.span(.callback, .codexQuota)
-        defer { energy?() }
         guard owner == codexQuotaOwnerID, state.context == UInt64(sourceGeneration), !stopped, !sleeping, isModuleEnabled(.codex) else { return }
         applyCodexQuota(state)
     }
@@ -2865,8 +2832,6 @@ final class IslandModel: ObservableObject {
         let refresh = claudeQuotaTask; await refresh?.value
     }
     private func refreshClaudeQuota(force: Bool = true) {
-        let energy = Energy.live?.span(.quotaCheck, .claudeQuota)
-        defer { energy?() }
         guard isModuleEnabled(.claude), claudeQuotaTask == nil, claudeQuotaRestartTask == nil, !sleeping, !stopped, !demo else { return }
         guard ProviderQuotaRefreshPolicy.isDue(lastAttempt: claudeQuotaState?.lastAttempt, expanded: visiblyExpanded,
             failures: claudeQuotaState?.failureCount ?? 0, now: Date(), force: force) else { return }
@@ -2898,7 +2863,6 @@ final class IslandModel: ObservableObject {
         }
         guard let coordinator = claudeQuotaCoordinator else { return }
         claudeQuotaReceiptID = receipt
-        Energy.live?.hit(.quotaStart, .claudeQuota)
         claudeQuotaStarting = true
         if !claudeRefreshing { claudeRefreshing = true }
         launchOwnedWork(.init(.quota, provider: .claude)) { [weak self] workTicket in
@@ -2914,8 +2878,6 @@ final class IslandModel: ObservableObject {
         }
     }
     private func receiveClaudeQuota(_ state: ClaudeQuotaState, owner: UUID) {
-        let energy = Energy.live?.span(.callback, .claudeQuota)
-        defer { energy?() }
         guard owner == claudeQuotaOwnerID, state.context == UInt64(claudeGeneration), !stopped, !sleeping, isModuleEnabled(.claude) else { return }
         applyClaudeQuota(state)
     }
@@ -3018,8 +2980,6 @@ final class IslandModel: ObservableObject {
         }
     }
     private func acceptsClaudeCloud(_ state: ClaudeCloudState, generation: Int) -> Bool {
-        let energy = Energy.live?.span(.input, .cloud, .init(rows: state.activities.count, requests: state.attention.count))
-        defer { energy?() }
         guard generation == claudeCloudGeneration, state.context == UInt64(claudeGeneration), !sleeping, !stopped, isModuleEnabled(.claude) else { return false }
         claudeCloudNavigationScope = state.connectionContext + "|" + (defaults.string(forKey: "claudeWebOrganizationID") ?? "")
         if claudeCloudHistoryBinding.observe(state) {
@@ -3044,8 +3004,6 @@ final class IslandModel: ObservableObject {
     }
     func receiveClaudeUpdate(_ values: [SessionActivity], statuses: [String: RuntimeStreamStatus], requests: [PendingAttentionRequest], performance: [SessionPerformanceUpdate] = [], excludedLocalIDs: Set<String> = [],
                             delegation: [ClaudeCodexDelegation.RemoteSnapshot] = []) {
-        let energy = Energy.live?.span(.callback, Energy.publication, .init(rows: values.count, requests: requests.count, performance: performance.count))
-        defer { energy?() }
         codexDelegationLedger.remote = delegation.filter { monitorsSSH && claudeRemoteTargets.contains($0.target) }
         let excluded = Set(excludedLocalIDs.filter { $0.hasPrefix("claude:local:") })
         if !excluded.isEmpty {
@@ -3136,8 +3094,6 @@ final class IslandModel: ObservableObject {
         launchOwnedWork(.init(.activity, provider: .codex)) { [weak self, reader] workTicket in
             let result = await reader.read(home: sourceHome, phaseAwareRate: true, metricsOnly: onlyMetrics, subagentStates: agentStates)
             let expiry = await reader.nextRunningExpiry
-            let energy = Energy.live?.span(.callback, .codexLocal, .init(rows: result.activities.count, requests: result.requests.count))
-            defer { energy?() }
             guard let self else { return }
             defer {
                 if generation == self.sourceGeneration {
@@ -3176,13 +3132,10 @@ final class IslandModel: ObservableObject {
             defer { if generation == self.sourceGeneration { self.ownedWork.finish(workTicket) } }
             await self.realtimeMonitor.startAsync(home: sourceHome, includeSSH: self.monitorsSSH, sshMonitoring: self.sshMonitoring,
                 refreshPolicy: self.activityRefreshPolicy) { [weak self] snapshot in
-                let energyCause = Energy.live.map { _ in Energy.publication }
                 // The monitor publishes serially. Keep that order on the UI
                 // queue so a later empty snapshot cannot overtake an ending.
                 DispatchQueue.main.async {
                     guard let self, generation == self.sourceGeneration, !self.stopped, !self.sleeping else { return }
-                    let energy = Energy.live?.span(.callback, energyCause, .init(rows: snapshot.activities.count, performance: snapshot.performance.count))
-                    defer { energy?() }
                     if self.discoveredCodexTargets != snapshot.discoveredTargets {
                         self.remotePublicationGeneration = nil
                         self.discoveredCodexTargets = snapshot.discoveredTargets
@@ -3236,13 +3189,11 @@ final class IslandModel: ObservableObject {
         lhs.count == rhs.count && lhs.allSatisfy { key, value in rhs[key].map(value.sameState(as:)) == true }
     }
     func applyActivityUpdate(_ update: ActivityApplicationUpdate, alertOnArrival: Bool = true) {
-        let energy = Energy.live?.span(.apply, nil, .init(rows: update.activities.count, requests: update.requests.count))
-        defer { energy?() }
         // A waiting phase and an explicit request can replace each other in
         // one snapshot. Lay out once both parts of its attention state agree.
         if attentionRequests != update.requests { attentionRequests = update.requests }
         if activities != update.activities { activities = update.activities }
-        else { Energy.live?.hit(.activityUnchanged); updateCollapsedVisibility() }
+        else { updateCollapsedVisibility() }
         if latestFirstOutputLatency != update.latestFirstOutputLatency { latestFirstOutputLatency = update.latestFirstOutputLatency }
         if alertOnArrival { presentTaskAlerts(update.notices) }
         refreshAlertSummary()
@@ -3261,8 +3212,6 @@ final class IslandModel: ObservableObject {
     /// Codex for Claude's ledger, read at most once a second: a run's rollout
     /// changes as it starts, runs and is deleted, so each change combines anyway.
     private func codexDelegationLinks(at date: Date) -> [String: CodexDelegationLink] {
-        let energy = Energy.live?.span(.delegation)
-        defer { energy?() }
         guard !demo, isModuleEnabled(.claude), isModuleEnabled(.codex) else {
             codexDelegationRuns = []; activityState.delegatedRollouts = []; return [:]
         }
@@ -3293,8 +3242,6 @@ final class IslandModel: ObservableObject {
         return (try? await claudeRemoteSetup.stopDelegation(target: target, reference: link.reference)) == true
     }
     private func combineActivities(repeatedRemote: Bool = false) {
-        let energy = Energy.live?.span(.combine)
-        defer { energy?() }
         let oldHeight = panelContentHeight
         activityState.codexDelegations = codexDelegationLinks(at: now)
         let retention = completedRetention, visibility = activityVisibility
@@ -3372,8 +3319,6 @@ final class IslandModel: ObservableObject {
     /// sites and turning the module off forget earlier notices; stopping for
     /// sleep does not, so waking with the same low reading stays quiet.
     func receiveHarnessCredits(_ provider: AgentProvider) {
-        let energy = Energy.live?.span(.callback, .workBuddyCredits)
-        defer { energy?() }
         objectWillChange.send()
         if !demo, !sleeping, !stopped {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
@@ -3392,8 +3337,6 @@ final class IslandModel: ObservableObject {
         }
     }
     private func receiveLocalHarness(_ provider: AgentProvider, snapshot: HarnessActivity, home: URL, version: UInt64) {
-        let energy = Energy.live?.span(.callback, provider == .antigravity ? .antigravity : .workBuddy, .init(rows: snapshot.activities.count, requests: snapshot.requests.count))
-        defer { energy?() }
         guard !sleeping, !stopped, isModuleEnabled(provider), lifecycle.version(provider) == version,
               let update = localHarnessActivities.receive(provider, snapshot: snapshot) else { return }
         if update.scopeChanged {
@@ -3624,8 +3567,6 @@ final class IslandModel: ObservableObject {
         codexRefreshing = false
     }
     private func pruneCompletions() {
-        let energy = Energy.live?.span(.prune, nil, .init(rows: activities.count))
-        defer { energy?() }
         let oldHeight = panelContentHeight
         activityState.prune(at: now, retention: completedRetention)
         applyActivityUpdate(activityState.update())
@@ -3640,8 +3581,6 @@ final class IslandModel: ObservableObject {
     private func harnessMaintenance() {
         guard !demo, !sleeping, !stopped, now.timeIntervalSince(harnessMaintenanceAt) >= 60 else { return }
         harnessMaintenanceAt = now
-        let energy = Energy.live?.span(.maintenance)
-        defer { energy?() }
         refreshAntigravityBackgroundGuide()
         if !harnessCredits.isEmpty {
             present(harnessCreditsAttention.notices(harnessCredits, settings: creditSettings,
@@ -3665,8 +3604,6 @@ final class IslandModel: ObservableObject {
         clock?.tolerance = interval * 0.2
     }
     private func scheduleRateExpiry() {
-        let energy = Energy.live?.span(.deadline, nil, .init(rows: activities.count))
-        defer { energy?() }
         let display = activityState.nextDisplayDeadline(at: now, retention: completedRetention, progressRingProviders: progressRingProviders)
         let deadline = [display, codexRunningExpiry].compactMap { $0 }.min()
         guard deadline != rateExpiryAt else { return }
@@ -3676,8 +3613,6 @@ final class IslandModel: ObservableObject {
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.sleeping, !self.stopped else { return }
             self.rateExpiryWork = nil; self.rateExpiryAt = nil
-            let energy = Energy.live?.span(.callback, .expiry)
-            defer { energy?() }
             self.redrawClock()
             if let expiry = self.codexRunningExpiry, expiry <= self.now {
                 self.codexRunningExpiry = nil
@@ -3695,8 +3630,6 @@ final class IslandModel: ObservableObject {
         if claudePruning.isDue(at: date) { claudeHistory.prune(at: date) }
     }
     private func tick() {
-        let energy = Energy.live?.span(.callback, .clock)
-        defer { energy?() }
         redrawClock()
         harnessMaintenance()
         performLifecycle(lifecycle.tick(.init(now: now, expanded: visiblyExpanded,
