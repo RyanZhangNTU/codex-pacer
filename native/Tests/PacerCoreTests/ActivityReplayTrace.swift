@@ -2,7 +2,7 @@ import CryptoKit
 import XCTest
 @testable import PacerCore
 
-#if CAPTURE_ACTIVITY_849FA500
+#if CAPTURE_ACTIVITY_REPLAY
 // Host call sites at 849fa500. Only the capture build needs these adapters.
 extension ActivityApplicationState {
     func hostReferences(for provider: AgentProvider) -> [SessionActivity] { knownActivities(for: provider) }
@@ -16,7 +16,7 @@ extension ClaudeCodexDelegation.Ledger {
 extension ActivityApplicationState {
     mutating func replayPublication(at now: Date, retention: TimeInterval, visibility: ActivityVisibilityOptions,
                                     repeated: Bool) -> (update: ActivityApplicationUpdate, reused: Bool) {
-        #if CAPTURE_ACTIVITY_849FA500
+        #if CAPTURE_ACTIVITY_REPLAY
         // Test repeat eligibility on a copy. Only full reconciliation may
         // advance the reference state or supply an expected publication.
         var probe = self
@@ -41,11 +41,11 @@ struct ActivityReplayTrace {
 
     init(_ name: String) {
         self.name = name
-        #if CAPTURE_ACTIVITY_849FA500
+        #if CAPTURE_ACTIVITY_REPLAY
         expected = []
         #else
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("PresentationTables/activity-849fa500-\(L10n.language.rawValue).txt")
+            .appendingPathComponent("PresentationTables/activity-849fa500-fd369996-\(L10n.language.rawValue).txt")
         do {
             expected = try String(contentsOf: url, encoding: .utf8).split(whereSeparator: \.isNewline)
                 .map { $0.split(separator: " ").map(String.init) }.filter { $0.first == name }
@@ -62,7 +62,7 @@ struct ActivityReplayTrace {
         let ids = update.activities.map { $0.id.replacingOccurrences(of: "019a0000-0000-7000-8000-0000000000", with: "") }
         let frame = [name, String(seconds), "ids=" + ids.joined(separator: ","), "update=" + Self.digest(update)]
             + fields.map { $0.0 + "=" + Self.digest($0.1) }
-        #if CAPTURE_ACTIVITY_849FA500
+        #if CAPTURE_ACTIVITY_REPLAY
         print("REPLAY", L10n.language.rawValue, frame.joined(separator: " "))
         #else
         defer { index += 1 }
@@ -73,14 +73,14 @@ struct ActivityReplayTrace {
         let row = expected[index]
         if row != frame {
             let differences = zip(row, frame).compactMap { $0 == $1 ? nil : "\($0) → \($1)" }
-            XCTFail("\(name) at \(seconds)s differs from 849fa500 (\(row.count)/\(frame.count) fields) " +
+            XCTFail("\(name) at \(seconds)s differs from 849fa500 + fd369996 (\(row.count)/\(frame.count) fields) " +
                     differences.joined(separator: ", "), file: file, line: line)
         }
         #endif
     }
 
     func finish(file: StaticString = #filePath, line: UInt = #line) {
-        #if !CAPTURE_ACTIVITY_849FA500
+        #if !CAPTURE_ACTIVITY_REPLAY
         XCTAssertEqual(index, expected.count, "\(name) event count", file: file, line: line)
         #endif
     }

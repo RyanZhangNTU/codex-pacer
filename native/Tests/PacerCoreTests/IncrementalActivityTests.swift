@@ -219,7 +219,7 @@ final class IncrementalActivityTests: XCTestCase {
     // The frozen multi-row publications include the original dictionary traversal.
     func testOrderedMixedProvidersAndChangingFamilies() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1",
-                          "Run with SWIFT_DETERMINISTIC_HASHING=1 to compare ordered publications with 849fa500")
+                          "Run with SWIFT_DETERMINISTIC_HASHING=1 to compare ordered publications with the frozen reference")
         var replay = Replay("mixed", start: start, ordered: true)
         defer { replay.trace.finish() }
         let first = row(1, .claude), second = row(2, .claude), parent = row(3), other = row(4)
