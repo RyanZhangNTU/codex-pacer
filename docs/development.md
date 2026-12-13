@@ -667,3 +667,31 @@ For the Windows host, see [Task alerts](windows-shell.md#task-alerts).
 Profile the packaged app for UI and energy measurements; keep raw results under ignored `output/`.
 
 Live UI measurements need a verified candidate PID, an unlocked screen and fresh main-panel checks at the interval boundaries; a window with unknown lock timing or possibly stale frames is UI-unconfirmed and excluded. Record task and source changes during the run, since an active run is not idle. Per-process CPU and energy counters cover only the captured processes, not WindowServer, the GPU, remote helpers or whole-system power.
+
+### Local Codex read benchmark
+
+Run `scripts/native/benchmark-local-read.sh b5f1eb32` and `scripts/native/benchmark-local-read.sh` on macOS to compare the baseline with the checkout. Both compile the same driver in a temporary release package. The synthetic home has 256 indexed rollouts across dated folders, a WAL database, two active root turns (one resumed from an old folder) and three children. The dense case announces all 256 and follows 16.
+
+The driver warms the reader, then samples synchronous calls at unchanged EOF with `proc_pidinfo(PROC_PIDTASKINFO)`. It subtracts the sampling syscall and converts user plus system ticks with the Mach timebase. The writer callback returns true to isolate the reader from the live process table. These are process counters from the standalone benchmark. They exclude app reconciliation and cannot predict battery drain.
+
+| Median per operation on Apple silicon, macOS 27.2.1 | Samples | Unix calls before | After | CPU ms before | After |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Metrics, titles due | 71 | 1,398 | 88 | 8.408 | 0.954 |
+| Metrics, between title refreshes | 71 | 54 | 18 | 0.714 | 0.239 |
+| Discovery, five candidates | 71 | 1,433 | 93 | 8.933 | 1.087 |
+| Discovery, 256 candidates | 21 | 3,278 | 399 | 30.815 | 5.357 |
+| Separate origin scan, child and parent | 31 | 1,648 | 944 | 11.566 | 5.860 |
+
+Temporary stage probes in separate builds gave the following breakdown for a title-due metrics read. Values are medians across three paired runs. Independent stage timings can differ from the total above.
+
+| Stage | Unix calls before | After | CPU ms before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Hook state and retention | 10 | 4 | 0.093 | 0.020 |
+| Located children, spool watches and file list | 4 | 4 | 0.025 | 0.023 |
+| Home listing, SQLite setup and closing | 47 | 49 | 0.250 | 0.219 |
+| Ordered index rows and path checks | 1,297 | 21 | 7.160 | 0.483 |
+| Cursor readability and selection | 5 | 5 | 0.093 | 0.078 |
+| Followed rollouts and title updates | 35 | 5 | 0.457 | 0.036 |
+| Expiry, watches and publication | 0 | 0 | 0.114 | 0.106 |
+
+In dense discovery, candidate signatures alone fell from 1,792 calls and 19.016 ms to 256 calls and 1.327 ms. A local read never invoked `CodexOriginLookup`. It uses `CodexRolloutMetadata.read` directly when a candidate needs classification. On Mac the separate lookup serves embedded host discovery and opening. It retains the two-second snapshot and only needs global modification-date ordering when more than 512 distinct URLs compete for places.
