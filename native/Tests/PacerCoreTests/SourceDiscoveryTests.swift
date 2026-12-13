@@ -300,6 +300,7 @@ final class SourceDiscoveryTests: XCTestCase {
         func replace(_ turn: String) throws {
             let log = try record("session_meta", payload: ["id": id, "originator": "codex-tui"], at: now)
                 + record("event_msg", payload: ["type": "task_started", "turn_id": turn], at: now)
+                + record("turn_context", payload: ["turn_id": turn, "approvals_reviewer": "user"], at: now)
             try log.write(to: file, options: .atomic)
         }
         try replace("one")
