@@ -25,6 +25,24 @@ function enabled() {
     }
 }
 
+function write(reply) {
+    process.stdout.write(JSON.stringify(reply) + '\n');
+}
+
+const requestPrefix = /^[ \t\r]*\{[ \t\r]*(?:"(?:jsonrpc|method)"[ \t\r]*:[ \t\r]*"[^"\\\x00-\x1f]{0,64}"[ \t\r]*,[ \t\r]*)*"id"[ \t\r]*:[ \t\r]*(?:-?(?:0|[1-9][0-9]{0,14})|"[A-Za-z0-9._:-]{1,256}")[ \t\r]*,/;
+
+function rejectOversized(line) {
+    // Match one character per byte, then decode only through the top-level id.
+    const match = requestPrefix.exec(line.toString('latin1', 0, 4096));
+    if (!match) return;
+    let id;
+    try {
+        const prefix = new TextDecoder('utf-8', { fatal: true }).decode(line.subarray(0, match[0].length - 1));
+        id = JSON.parse(prefix + '}').id;
+    } catch { return; }
+    write({ jsonrpc: '2.0', id, error: { code: -32600, message: 'Request too large' } });
+}
+
 function respond(line) {
     let request;
     try { request = JSON.parse(line); } catch { return; }
@@ -54,18 +72,22 @@ function respond(line) {
         }
         default: reply.error = { code: -32601, message: 'Method not found' };
     }
-    process.stdout.write(JSON.stringify(reply) + '\n');
+    write(reply);
 }
 
 const limit = 1024 * 1024;
-let pending = Buffer.alloc(0);
+// The extra byte marks an oversized line; the rest of that line is skipped.
+const pending = Buffer.alloc(limit + 1);
+let length = 0;
 for await (const chunk of process.stdin) {
-    pending = Buffer.concat([pending, chunk]);
-    let end;
-    while ((end = pending.indexOf(10)) >= 0) {
-        if (end > limit) process.exit(1);
-        respond(pending.subarray(0, end));
-        pending = pending.subarray(end + 1);
+    let start = 0;
+    while (start < chunk.length) {
+        const end = chunk.indexOf(10, start);
+        if (length <= limit) length += chunk.copy(pending, length, start, end < 0 ? chunk.length : end);
+        if (end < 0) break;
+        if (length > limit) rejectOversized(pending);
+        else respond(pending.subarray(0, length));
+        length = 0;
+        start = end + 1;
     }
-    if (pending.length > limit) process.exit(1);
 }

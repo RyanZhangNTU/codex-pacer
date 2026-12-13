@@ -7,11 +7,15 @@ public struct TaskProgressReporter {
     package static let durableArgument = "--durable"
     package static let localHarnessArgument = "--task-progress-mcp"
     private static let limit = 1024 * 1024
+    private static let requestPrefix = try! NSRegularExpression(pattern:
+        #"^[ \t\r]*\{[ \t\r]*(?:"(?:jsonrpc|method)"[ \t\r]*:[ \t\r]*"[^"\\\x00-\x1f]{0,64}"[ \t\r]*,[ \t\r]*)*"# +
+        #""id"[ \t\r]*:[ \t\r]*(?:-?(?:0|[1-9][0-9]{0,14})|"[A-Za-z0-9._:-]{1,256}")[ \t\r]*,"#)
     private static let instructions = ProgressPrompt.toolDescription
     private let flag: URL?
     private var localFlagEnabled: ((URL) -> Bool)?
     private let capturesDurableReceipts: Bool
     private var pending = Data()
+    private var discarding = false
     private var durableReceipts: [DurableProgressReceipt] = []
 
     public init(home: URL) { self.init(home: home, capturesDurableReceipts: false) }
@@ -57,16 +61,28 @@ public struct TaskProgressReporter {
         var replies: [Data] = []
         for byte in bytes {
             if byte == 10 {
-                if let reply = response(pending) {
+                if let reply = discarding ? oversizedResponse() : response(pending) {
                     replies.append(try JSONSerialization.data(withJSONObject: reply) + Data([10]))
                 }
                 pending.removeAll(keepingCapacity: true)
-            } else {
-                guard pending.count < Self.limit else { throw CocoaError(.fileReadTooLarge) }
+                discarding = false
+            } else if pending.count < Self.limit {
                 pending.append(byte)
+            } else {
+                discarding = true
             }
         }
         return replies
+    }
+
+    private func oversizedResponse() -> [String: Any]? {
+        // Match one code unit per byte, then decode only through the top-level id.
+        let bytes = pending.prefix(4096)
+        let prefix = String(decoding: bytes.map { UInt16($0) }, as: UTF16.self)
+        guard let match = Self.requestPrefix.firstMatch(in: prefix, range: NSRange(location: 0, length: bytes.count)) else { return nil }
+        let header = bytes.prefix(match.range.length - 1) + Data("}".utf8)
+        guard let request = try? JSONSerialization.jsonObject(with: header) as? [String: Any], let id = request["id"] else { return nil }
+        return ["jsonrpc": "2.0", "id": id, "error": ["code": -32600, "message": "Request too large"]]
     }
 
     private var enabled: Bool {

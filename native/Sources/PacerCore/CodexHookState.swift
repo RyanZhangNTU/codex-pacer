@@ -11,11 +11,13 @@ struct CodexHookState: Sendable {
         var openTurn: String?
         var context = TaskContextState()
         var approval: (turn: String?, kind: CodexHookEvent.Approval, at: Date)?
+        /// Keep the rollout's reviewer with the thread so it survives cursor replacement.
+        var approvalReviewer: SessionActivity.CodexApprovalReviewer?
         /// Codex closed the thread (SessionEnd), usually because it quit.
         var endedAt: Date?
         static func == (lhs: Thread, rhs: Thread) -> Bool {
             lhs.transcript == rhs.transcript && lhs.lastAt == rhs.lastAt && lhs.openTurn == rhs.openTurn && lhs.endedAt == rhs.endedAt
-                && lhs.context == rhs.context
+                && lhs.context == rhs.context && lhs.approvalReviewer == rhs.approvalReviewer
                 && lhs.approval?.turn == rhs.approval?.turn && lhs.approval?.kind == rhs.approval?.kind && lhs.approval?.at == rhs.approval?.at
         }
     }
@@ -38,6 +40,11 @@ struct CodexHookState: Sendable {
     private var cursors: [String: (identity: String, offset: UInt64, fragment: Data)] = [:]
 
     mutating func reset() { threads.removeAll(); children.removeAll(); lastRowAt = nil; cursors.removeAll() }
+
+    mutating func recordReviewer(_ reviewer: SessionActivity.CodexApprovalReviewer, for thread: String) {
+        guard reviewer.at >= (threads[thread]?.approvalReviewer?.at ?? .distantPast) else { return }
+        threads[thread]?.approvalReviewer = reviewer
+    }
 
     /// Reads what was appended since the last call. Returns whether anything changed.
     @discardableResult

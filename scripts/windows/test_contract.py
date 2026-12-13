@@ -1,10 +1,16 @@
 import base64
+from contextlib import contextmanager
 import importlib.util
 import json
 from pathlib import Path
 import plistlib
+import queue
 import re
+import shutil
 import struct
+import subprocess
+import sys
+import threading
 import unittest
 import tempfile
 import xml.etree.ElementTree as ET
@@ -520,8 +526,106 @@ class CodexRemoteProgressTests(unittest.TestCase):
         windows = contract.ROOT / "windows/InstallerSupport/Resources/pacer-codex-progress.py"
         self.assertEqual(self.reporter.read_bytes(), windows.read_bytes())
 
+    @contextmanager
+    def running_reporter(self, command):
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
+            pid = process.pid
+            lines = queue.Queue()
+
+            def read():
+                for line in process.stdout:
+                    lines.put(line)
+                lines.put(None)
+
+            def send(data):
+                self.assertEqual(process.pid, pid)
+                self.assertIsNone(process.poll())
+                process.stdin.write(data)
+                process.stdin.flush()
+
+            def reply():
+                line = lines.get(timeout=20)
+                self.assertIsNotNone(line)
+                return json.loads(line)
+
+            threading.Thread(target=read, daemon=True).start()
+            # Also bound a large write if the reporter stops reading stdin.
+            timeout = threading.Timer(20, process.kill)
+            timeout.start()
+            try:
+                yield send, reply
+                self.assertEqual(process.pid, pid)
+                self.assertIsNone(process.poll())
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=20), 0)
+                self.assertIsNone(lines.get(timeout=20))
+            finally:
+                timeout.cancel()
+                if process.poll() is None:
+                    process.kill()
+
+    def check_oversized_requests(self, command):
+        limit = 1024 * 1024
+
+        def call(ident, size=0, late_id=False):
+            params = {"name": "report_progress", "arguments": {"percent": 41}}
+            if size > limit:
+                params["_meta"] = {"id": 99, "padding": ""}
+            request = {"jsonrpc": "2.0", "id": ident, "method": "tools/call", "params": params}
+            if late_id:
+                request = {"method": "tools/call", "params": params, "jsonrpc": "2.0", "id": ident}
+            line = json.dumps(request, separators=(",", ":")).encode()
+            if size == limit:
+                line = line[:-1] + b" " * (size - len(line)) + b"}"
+            elif size > limit:
+                line = line.replace(b'"padding":""', b'"padding":"' + b"x" * (size - len(line)) + b'"')
+            return line + b"\n"
+
+        with self.running_reporter(command) as (send, reply):
+            def accepted(ident, size=0):
+                send(call(ident, size))
+                message = reply()
+                self.assertEqual(message["id"], ident)
+                self.assertIs(message["result"]["isError"], False)
+                self.assertTrue(message["result"]["content"][0]["text"].startswith("pacer-progress:accepted"))
+
+            def rejected(ident, line):
+                send(line)
+                self.assertEqual(reply(), {"jsonrpc": "2.0", "id": ident,
+                                           "error": {"code": -32600, "message": "Request too large"}})
+
+            accepted(1)
+            rejected(-123456789012345, call(-123456789012345, limit + 1))
+            # The comma after the id must fit in the first 4096 bytes.
+            ident = "call.2_a:b-c".ljust(256, "x")
+            large = call(ident, 3 * limit)
+            large = b" " * (4095 - large.index(b',"method"')) + large
+            rejected(ident, large)
+            send(b" " + large)
+            send(call(ident + "x", limit + 1))
+            send(call(1000000000000000, limit + 1))
+            send(call(9, limit + 1, late_id=True))
+            accepted(3)
+            accepted(4, limit)
+            accepted(5)
+
+        with self.running_reporter(command) as (send, _):
+            send(call(6, 3 * limit)[:limit + 100])
+
+    def test_python_reporter_survives_oversized_requests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flag = Path(folder).resolve() / "enabled"
+            flag.write_bytes(b"on\n")
+            self.check_oversized_requests([sys.executable, self.reporter, "--pacer-progress-flag", flag])
+
+    @unittest.skipUnless(shutil.which("node"), "Node is unavailable")
+    def test_deepseek_reporter_survives_oversized_requests(self):
+        with tempfile.TemporaryDirectory() as folder:
+            script = shutil.copy(self.resources / "deepseek-progress.mjs", folder)
+            (Path(folder) / "enabled").write_bytes(b"on\n")
+            self.check_oversized_requests(["node", script])
+
     def run_setup(self, home, enabled):
-        import subprocess, sys
         payload = {"home": str(home), "enabled": enabled}
         if enabled:
             payload["reporter"] = base64.b64encode(self.reporter.read_bytes()).decode()
@@ -532,7 +636,7 @@ class CodexRemoteProgressTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(__import__("os"), "getuid"), "POSIX hosts only")
     def test_setup_owns_one_marked_table_and_leaves_other_entries_alone(self):
-        import os, subprocess, sys
+        import os
         with tempfile.TemporaryDirectory() as folder:
             # Setup refuses linked ancestors; macOS keeps temporary folders under the /var link.
             folder = os.path.realpath(folder)

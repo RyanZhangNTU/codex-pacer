@@ -306,6 +306,52 @@ final class CodexProgressTests: XCTestCase {
         XCTAssertEqual(try report("63")["isError"] as? Bool, true)
     }
 
+    func testCachedMCPConnectionSurvivesOversizedRequests() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let flag = CodexProgressSetup.flag(home)
+        try FileManager.default.createDirectory(at: flag.deletingLastPathComponent(), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try CodexProgressSetup.on.write(to: flag)
+        var reporter = CodexProgressReporter(home: home)
+        let limit = 1024 * 1024
+        let fields = #""name":"report_progress","arguments":{"percent":41}"#
+        func reply(_ input: Data) throws -> [String: Any] {
+            let frames = try reporter.receive(input)
+            XCTAssertEqual(frames.count, 1)
+            let frame = try XCTUnwrap(frames.first)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
+        }
+        func accepted(_ id: Int, exactLimit: Bool = false) throws {
+            var line = #"{"jsonrpc":"2.0","id":\#(id),"method":"tools/call","params":{\#(fields)}"#
+            if exactLimit { line += String(repeating: " ", count: limit - line.utf8.count - 1) }
+            let message = try reply(Data((line + "}\n").utf8))
+            XCTAssertEqual(message["id"] as? Int, id)
+            let result = try XCTUnwrap(message["result"] as? [String: Any])
+            XCTAssertEqual(result["isError"] as? Bool, false)
+            XCTAssertEqual((result["content"] as? [[String: String]])?.first?["text"], CodexProgressEvidence.acknowledgment)
+        }
+
+        try accepted(1)
+        let start = #"{"jsonrpc":"2.0","id":"call-2","method":"tools/call","params":{\#(fields),"_meta":{"padding":""#
+        let end = #""}}}"#
+        let padding = String(repeating: "x", count: limit + 1 - start.utf8.count - end.utf8.count)
+        let oversized = Data((start + padding + end).utf8)
+        for offset in stride(from: 0, to: oversized.count, by: 4096) {
+            XCTAssertTrue(try reporter.receive(oversized[offset..<min(offset + 4096, oversized.count)]).isEmpty)
+        }
+        let message = try reply(Data([10]))
+        XCTAssertEqual(message["id"] as? String, "call-2")
+        let error = try XCTUnwrap(message["error"] as? [String: Any])
+        XCTAssertEqual(error["code"] as? Int, -32600)
+        XCTAssertEqual(error["message"] as? String, "Request too large")
+
+        let meta = #""_meta":{"id":8,"padding":"\#(String(repeating: "x", count: 3 * limit))"}"#
+        let late = #"{"method":"tools/call","params":{\#(fields),\#(meta)},"jsonrpc":"2.0","id":9}"#
+        XCTAssertTrue(try reporter.receive(Data((late + "\n").utf8)).isEmpty)
+        try accepted(3, exactLimit: true)
+        try accepted(4)
+    }
+
     /// A long turn's log can outgrow the 8 MiB anchor search. Skipping an append
     /// that starts, ends or sets no turn keeps the turn and its progress; a new
     /// turn in the skipped part still replaces it.
