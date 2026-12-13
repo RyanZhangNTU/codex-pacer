@@ -11,6 +11,42 @@ final class MacFileSystemTests: XCTestCase {
         return directory
     }
 
+    func testCodexProbeMatchesFoundationAcrossReplacementAndBrokenLinks() throws {
+        let home = fixture(), manager = FileManager.default
+        let file = home.appendingPathComponent("sessions/rollout-测试.jsonl")
+        let link = home.appendingPathComponent("sessions/link.jsonl")
+        func check(_ url: URL) throws {
+            let original = try manager.attributesOfItem(atPath: url.path)
+            let actual = try XCTUnwrap(MacFileSystem.codexMetadata(url))
+            XCTAssertEqual(actual.identity, String(try XCTUnwrap(original[.systemFileNumber] as? NSNumber).uint64Value))
+            XCTAssertEqual(actual.size, try XCTUnwrap(original[.size] as? NSNumber).uint64Value)
+        }
+        XCTAssertNil(MacFileSystem.codexMetadata(file))
+        try manager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data([1, 2]).write(to: file)
+        try manager.createSymbolicLink(at: link, withDestinationURL: file)
+        try check(file); try check(link)
+        let first = MacFileSystem.codexMetadata(file)
+        try Data([3, 4]).write(to: file, options: .atomic)
+        try check(file)
+        XCTAssertNotEqual(first?.identity, MacFileSystem.codexMetadata(file)?.identity)
+        try manager.removeItem(at: file)
+        XCTAssertNil(MacFileSystem.codexMetadata(file))
+        try check(link)
+    }
+
+    func testIndexNameFilterAllowsLinkResolutionAcrossParentSegments() throws {
+        let home = fixture(), manager = FileManager.default
+        let sessions = home.appendingPathComponent("sessions", isDirectory: true)
+        try manager.createDirectory(at: sessions.appendingPathComponent("day"), withIntermediateDirectories: true)
+        let file = sessions.appendingPathComponent("target.jsonl")
+        try Data().write(to: file)
+        try manager.createSymbolicLink(at: sessions.appendingPathComponent("alias.jsonl"), withDestinationURL: file)
+        let path = sessions.path + "/day/../alias.jsonl"
+        let resolved = try XCTUnwrap(CodexHookSpool.transcript(path, home: home))
+        XCTAssertEqual(CodexHookSpool.TranscriptRoot(home).transcript(path, matchingNames: [resolved.lastPathComponent]), resolved)
+    }
+
     func testMetadataDescribesTheLinkUnlessFollowingIsRequested() throws {
         let directory = fixture(), files = MacFileSystem()
         let target = directory.appendingPathComponent("target.json"), link = directory.appendingPathComponent("auth.json")

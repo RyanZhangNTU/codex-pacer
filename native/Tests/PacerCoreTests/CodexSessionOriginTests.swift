@@ -122,6 +122,58 @@ final class CodexSessionOriginTests: XCTestCase {
         XCTAssertTrue(next.activities.contains { $0.threadID == parentID && !$0.launchedByEmbeddingApp })
     }
 
+    func testOriginScanFreezesDuplicateOrderForTwoSecondsIncludingParents() throws {
+        let root = try directory(), manager = FileManager.default
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let days = CodexHookState.dayFolders(home: root, around: now)
+        for folder in days { try manager.createDirectory(at: folder, withIntermediateDirectories: true) }
+        let a = days[0].appendingPathComponent("a-" + session.uppercased() + ".jsonl")
+        let b = days[0].appendingPathComponent("b-" + session + ".jsonl")
+        let agent = days[1].appendingPathComponent("other-" + child + ".jsonl")
+        try metadata(session, origin: "codex-tui").write(to: a)
+        try metadata(session, origin: "embedded").write(to: b)
+        try metadata(child, origin: nil, parent: session).write(to: agent)
+        for file in [a, b] { try manager.setAttributes([.modificationDate: now], ofItemAtPath: file.path) }
+
+        let lookup = CodexOriginLookup(home: root, now: { now })
+        // Trigger a scan for an unrelated ID. The winner for a later lookup
+        // must already be fixed, including a filename tie and case folding.
+        XCTAssertNil(lookup.lookup(UUID().uuidString))
+        try manager.setAttributes([.modificationDate: now.addingTimeInterval(10)], ofItemAtPath: b.path)
+        now.addTimeInterval(1.99)
+        XCTAssertEqual(lookup.lookup(session)?.url.lastPathComponent, a.lastPathComponent)
+        let inherited = try XCTUnwrap(lookup.lookup(child))
+        XCTAssertEqual(inherited.url.lastPathComponent, agent.lastPathComponent)
+        XCTAssertEqual(inherited.parentThreadID, session)
+        XCTAssertFalse(inherited.origin.embedded)
+        now.addTimeInterval(0.01)
+        XCTAssertEqual(lookup.lookup(child)?.origin.embedded, true)
+        XCTAssertEqual(lookup.lookup(session.uppercased())?.url.lastPathComponent, b.lastPathComponent)
+        try manager.removeItem(at: b)
+        XCTAssertNil(lookup.lookup(session), "A vanished winner does not fall through until the next scan")
+        now.addTimeInterval(2)
+        XCTAssertEqual(lookup.lookup(session)?.url.lastPathComponent, a.lastPathComponent)
+    }
+
+    func testOriginWindowKeepsTheGlobalNewest512EvenForUniqueIDs() throws {
+        let root = try directory(), manager = FileManager.default
+        var now = Date(timeIntervalSince1970: 1_800_000_000)
+        let day = CodexHookState.dayFolders(home: root, around: now)[0]
+        try manager.createDirectory(at: day, withIntermediateDirectories: true)
+        let file = day.appendingPathComponent("rollout-" + session + ".jsonl")
+        try metadata(session, origin: "codex-tui").write(to: file)
+        try manager.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)], ofItemAtPath: file.path)
+        for i in 1...511 { try Data().write(to: day.appendingPathComponent("other-\(i).jsonl")) }
+        let lookup = CodexOriginLookup(home: root, now: { now })
+        XCTAssertEqual(lookup.lookup(session)?.url.lastPathComponent, file.lastPathComponent)
+        try Data().write(to: day.appendingPathComponent("other-512.jsonl"))
+        now.addTimeInterval(2)
+        XCTAssertNil(lookup.lookup(session))
+        try manager.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: file.path)
+        now.addTimeInterval(2)
+        XCTAssertEqual(lookup.lookup(session)?.url.lastPathComponent, file.lastPathComponent)
+    }
+
     func testMetadataHeadAndTailKeepTheLatestLaunchAcrossChunkBoundaries() throws {
         let root = try directory(), file = root.appendingPathComponent("sessions/rollout-" + session + ".jsonl")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

@@ -22,6 +22,125 @@ final class ActivityApplicationStateTests: XCTestCase {
               kind: kind, detectedAt: now, provider: task.provider)
     }
 
+    private func previousHidden(_ state: ActivityApplicationState, _ visibility: ActivityVisibilityOptions,
+                                harnesses: Set<AgentProvider> = [], ignoring ignored: Set<String>? = nil) -> Set<String> {
+        let ignored = ignored ?? state.ignoredCodexActivityIDs
+        var hidden = ignored
+        if !visibility.showsClaudeCloudProjects {
+            hidden.formUnion(state.knownActivities(for: .claude).filter { $0.claudeCloud != nil }.map(\.id))
+            hidden.formUnion(state.claudeReceivedRequests.filter { $0.claudeCloud != nil }.map { $0.activity.id })
+        }
+        if !visibility.embeddedProviders.contains(.codex) {
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(state.knownActivities(for: .codex)))
+        }
+        for provider in harnesses.union(HarnessRegistry.legacyIDs) where provider != .codex && !visibility.embeddedProviders.contains(provider) {
+            hidden.formUnion(EmbeddedSessionVisibility.embeddedActivityIDs(state.knownActivities(for: provider)))
+        }
+        let delegated = state.knownActivities(for: .codex).filter(\.isCodexDelegation)
+        if !delegated.isEmpty {
+            let claude = Set(state.knownActivities(for: .claude).map(\.id))
+            for value in delegated {
+                if let owner = state.codexDelegation(for: value)?.parentID, claude.contains(owner),
+                   !hidden.contains(owner), !ignored.contains(value.id) {
+                    hidden.remove(value.id)
+                } else { hidden.insert(value.id) }
+            }
+        }
+        return hidden
+    }
+
+    private func delegatedTask(_ number: Int, owner: SessionActivity, state: inout ActivityApplicationState) -> SessionActivity {
+        var run = task(number)
+        run.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        state.codexDelegations[run.id] = .init(parentID: owner.id, label: nil, mode: .task, write: false, worktree: false,
+            status: .running, started: now, directory: FileManager.default.temporaryDirectory)
+        return run
+    }
+
+    private func cloudTask(_ turn: SessionActivity.ObservedTurnState, readInClaude: Bool = false) -> SessionActivity {
+        let host = ClaudeCloudProjectState.sourceID, thread = "cmsg_fixture"
+        var owner = SessionActivity(id: AgentProvider.claude.activityID(sessionID: thread, sourceHostID: host),
+                                    sourceHostID: host, provider: .claude, sessionID: thread)
+        owner.applyObservedTurn(turn, id: "cloud-turn", started: now.addingTimeInterval(-5), at: now, live: true)
+        owner.setClaudeCloud(.init(projectID: "chan_fixture", projectName: "Fixture", role: .thread, readInClaude: readInClaude))
+        return owner
+    }
+
+    func testHiddenSetsMatchPreviousAlgorithmForDelegatedEmbeddedAndCloudRows() {
+        var state = ActivityApplicationState()
+        var owner = DemoScenario.claudeTask(stage: .thinking, at: now)
+        owner.setClaudeLaunch(embedded: true)
+        let cloud = cloudTask(.working(.working))
+        let linked = delegatedTask(1, owner: owner, state: &state)
+        let cloudLinked = delegatedTask(5, owner: cloud, state: &state)
+        var unlinked = task(2)
+        unlinked.setCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+        let embedded = task(3, embedded: true), child = task(4, parent: 3)
+        let cloudOnlyRequest = PendingAttentionRequest(id: "cloud", threadID: "cmsg_request", sourceHostID: cloud.sourceHostID,
+            sourceName: nil, kind: .input, detectedAt: now, provider: .claude, claudeCloud: cloud.claudeCloud)
+        state.localActivities = [linked, unlinked, embedded, child, cloudLinked]
+        state.replaceHarness(.claude, with: .init(activities: [owner, cloud], requests: [cloudOnlyRequest]))
+
+        for providers: Set<AgentProvider> in [[], [.codex], [.claude], [.codex, .claude]] {
+            for showsCloud in [false, true] {
+                let options = ActivityVisibilityOptions(embeddedProviders: providers, showsClaudeCloudProjects: showsCloud)
+                let hidden = state.hiddenActivityIDs(options)
+                XCTAssertEqual(hidden, previousHidden(state, options, harnesses: [.claude]))
+                XCTAssertTrue(hidden.contains(unlinked.id))
+                XCTAssertEqual(hidden.contains(linked.id), !providers.contains(.claude))
+                XCTAssertEqual(hidden.contains(cloudLinked.id), !showsCloud)
+                XCTAssertEqual(hidden.contains(child.id), !providers.contains(.codex))
+                XCTAssertEqual(hidden.contains(cloudOnlyRequest.activity.id), !showsCloud)
+            }
+        }
+    }
+
+    func testReconcileRebuildsHiddenSetAfterOwnerExpiresOrIsDismissed() {
+        for readInClaude in [false, true] {
+            var state = ActivityApplicationState()
+            let owner = readInClaude ? cloudTask(.finished, readInClaude: true) : DemoScenario.claudeTask(stage: .completed, at: now)
+            state.inbox.observe([owner], at: now, retention: 300)
+            XCTAssertEqual(state.inbox.activities.map(\.id), [owner.id])
+            let linked = delegatedTask(1, owner: owner, state: &state)
+            let unrelated = task(2), pending = request(unrelated)
+            state.localActivities = [linked, unrelated]
+            state.codexReceivedRequests = [pending]
+            let options = ActivityVisibilityOptions(embeddedProviders: [.claude])
+            let ignored = state.ignoredCodexActivityIDs
+            let before = previousHidden(state, options, ignoring: ignored)
+            XCTAssertEqual(state.hiddenActivityIDs(options), before)
+            XCTAssertFalse(before.contains(linked.id), "The owner is still in the inbox during request filtering")
+            let time = readInClaude ? now : now.addingTimeInterval(300)
+            let update = state.reconcile(at: time, retention: 300, visibility: options)
+            XCTAssertTrue(state.inbox.activities.isEmpty)
+            let after = previousHidden(state, options, ignoring: ignored)
+            XCTAssertEqual(state.hiddenActivityIDs(options), after)
+            XCTAssertTrue(after.contains(linked.id))
+            XCTAssertEqual(update.activities.map(\.id), [unrelated.id])
+            XCTAssertEqual(update.requests, [pending])
+        }
+    }
+
+    func testReconcileReadsCodexOriginsAgainIfIgnoredRemovalChangesThem() {
+        var state = ActivityApplicationState()
+        let parent = task(1, ended: true, embedded: true), child = task(2, parent: 1)
+        state.inbox.observe([parent], at: now, retention: 300)
+        state.localActivities = [child]
+        state.excludedCodexActivityIDs = [parent.id]
+        let pending = request(child)
+        state.codexReceivedRequests = [pending]
+        let options = ActivityVisibilityOptions(embeddedProviders: [.claude])
+        let ignored = state.ignoredCodexActivityIDs
+        XCTAssertTrue(previousHidden(state, options, ignoring: ignored).contains(child.id))
+        var afterRemoval = state
+        afterRemoval.inbox.remove(activityIDs: ignored)
+        let expected = previousHidden(afterRemoval, options, ignoring: ignored)
+        XCTAssertFalse(expected.contains(child.id))
+        let update = state.reconcile(at: now, retention: 300, visibility: options)
+        XCTAssertEqual(update.requests, [pending].filter { !expected.contains($0.activity.id) })
+        XCTAssertEqual(update.activities.map(\.id), [child.id])
+    }
+
     func testDemoModuleFilteringDoesNotChangeObservedInputRules() {
         let codex = task(), claude = DemoScenario.claudeTask(stage: .thinking, at: now)
         let deepseek = DemoScenario.deepseekTask(stage: .thinking, at: now)
@@ -394,6 +513,104 @@ final class ActivityApplicationStateTests: XCTestCase {
         state.applyCodexMetadata(names: [], performance: [hidden], at: now,
             visibility: .init(embeddedProviders: [.claude, .deepseek]))
         XCTAssertEqual(state.latestFirstOutput?.seconds, 1.25, "A hidden session cannot replace the visible latest TTFT")
+    }
+
+    func testRepeatedRemotePublicationsMatchFullReconciliationEventByEvent() throws {
+        let host = "remote-ssh-discovered:fixture"
+        var actual = ActivityApplicationState()
+        var trace = ActivityReplayTrace("repeated")
+        defer { trace.finish() }
+        let running = task(host: host), ended = task(host: host, ended: true)
+        var replayCount = 0
+        func step(_ rows: [SessionActivity], _ seconds: Double, requests: [PendingAttentionRequest] = [],
+                  retention: Double = 300, repeatable: Bool? = nil, line: UInt = #line) {
+            let date = now.addingTimeInterval(seconds)
+            actual.remoteActivities = rows
+            actual.codexReceivedRequests = requests
+            let (update, reused) = actual.replayPublication(at: date, retention: retention, visibility: visible, repeated: true)
+            if let repeatable { XCTAssertEqual(reused, repeatable, line: line) }
+            if reused { replayCount += 1 }
+            trace.check(seconds, update, [
+                ("inbox", (actual.inbox.endings, actual.inbox.unreadActivities)),
+                ("timing", (actual.firstOutputHistory, actual.nextDisplayDeadline(at: date, retention: retention)))
+            ], file: #filePath, line: line)
+        }
+
+        step([], -6)
+        step([], -5, repeatable: true)
+        step([running], -4, repeatable: false)
+        step([running], -3, repeatable: true)
+        let requests = [request(running), request(running, kind: .approval, id: "approval")]
+        step([running], -2, requests: requests, repeatable: false)
+        step([running], -1, requests: requests)
+        step([ended], -0.1, repeatable: false)
+        step([ended], -0.01, repeatable: false)
+        step([ended], 0, repeatable: false)
+        step([ended], 1, repeatable: true)
+        step([], 2, repeatable: false) // Release changes the previous-observation baseline.
+        step([], 3, repeatable: true)
+        var renamed = ended
+        renamed.updateName("Synthetic task")
+        let name = try XCTUnwrap(SessionNameUpdate(renamed))
+        let metric = try XCTUnwrap(SessionPerformanceUpdate(id: ended.id, turnID: "first", response: nil,
+            firstTokenLatency: 1.25, firstTokenReportedAt: now.addingTimeInterval(5)))
+        actual.inbox.updateNames([name])
+        actual.inbox.updatePerformance([metric])
+        step([], 4, repeatable: false)
+        step([], 5, repeatable: true)
+        XCTAssertEqual(actual.latestFirstOutput?.seconds, 1.25)
+        step([ended], 6, repeatable: false)
+        step([], 59)
+        step([], 60, repeatable: true)
+        step([], 299.999, repeatable: true)
+        step([], 300, repeatable: false)
+        step([ended], 301)
+        step([ended], 302, retention: 0)
+        XCTAssertTrue(actual.activities.isEmpty)
+        let another = task(2, host: host, ended: true)
+        actual.rememberCodexEndings([another])
+        step([], 303, retention: 0, repeatable: false)
+        step([], 304, retention: 0)
+        XCTAssertTrue(actual.markAllRead(at: now))
+        step([another], 305, retention: 0, repeatable: false)
+        var gap = task(3, host: host)
+        gap.markSourceUnavailable()
+        step([gap], 306, repeatable: false)
+        step([gap], 895, repeatable: false)
+        step([task(3, host: host)], 896, repeatable: false)
+        XCTAssertGreaterThanOrEqual(replayCount, 7)
+    }
+
+    func testRemoteReplayRejectsOrderAmbiguityAndChangedDependencies() {
+        let host = "remote-ssh-discovered:fixture"
+        let running = task(host: host), other = task(2, host: host), ended = task(3, host: host, ended: true)
+        var state = ActivityApplicationState()
+        state.remoteActivities = [running, ended, task(4, host: host, ended: true)]
+        let initial = state.reconcile(at: now, retention: 300, visibility: visible)
+        let (update, reused) = state.replayPublication(at: now, retention: 300, visibility: visible, repeated: true)
+        XCTAssertTrue(reused)
+        XCTAssertEqual(update.activities, initial.activities)
+        XCTAssertTrue(update.notices.isEmpty)
+        // Two retained endings have arbitrary traversal order with normal hashing.
+        if ProcessInfo.processInfo.environment["SWIFT_DETERMINISTIC_HASHING"] == "1" {
+            var trace = ActivityReplayTrace("ambiguity")
+            trace.check(0, update, [])
+            trace.finish()
+        }
+        for rows in [[running, other], [running, running], [running, task(2, host: host, parent: 1)]] {
+            state.remoteActivities = rows
+            state.reconcile(at: now, retention: 300, visibility: visible)
+            XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
+        }
+        state.remoteActivities = [task(host: host, embedded: true)]
+        state.reconcile(at: now, retention: 300, visibility: visible)
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: .init(embeddedProviders: [])))
+        state.codexDelegations[running.id] = .init(parentID: "owner", label: nil, mode: .task, write: false,
+            worktree: false, status: .running, started: now, directory: FileManager.default.temporaryDirectory)
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
+        state.codexDelegations = [:]
+        state.claudeActivities = [cloudTask(.working(.working))]
+        XCTAssertNil(state.reconcileRepeatedRemote(at: now, retention: 300, visibility: visible))
     }
 
     func testDisplayDeadlinePrunesRetentionWithoutChangingRequestBaseline() {

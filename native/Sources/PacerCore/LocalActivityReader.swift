@@ -18,7 +18,7 @@ public actor LocalActivityReader {
     private var metadata: [URL: (identity: String, activity: SessionActivity)] = [:]
     /// Codex names a conversation seconds after it starts (11 s, seen 11/15)
     /// and reads while it runs are metrics-only, so names are reread from its
-    /// index at most this often then too; discovery reads always reread them.
+    /// index at most this often, across both discovery and metrics-only reads.
     static let titleRefreshInterval: TimeInterval = 5
     private var titlesReadAt: Date?
     private var originSizes: [URL: UInt64] = [:]
@@ -34,6 +34,8 @@ public actor LocalActivityReader {
     private let startupBytes = 512 * 1024
 
     private let fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)?
+    typealias IndexReader = @Sendable (_ home: URL, _ files: [URL]) -> [SessionIndex.Entry]
+    private let indexEntries: IndexReader
     /// Whether any process still holds a rollout (inside a Codex home) open for
     /// writing; nil when the platform cannot tell. Codex keeps a running thread's
     /// rollout open, so none means the writer is gone (crashed, killed, shut down).
@@ -46,7 +48,11 @@ public actor LocalActivityReader {
     static let writerCheckDelay: TimeInterval = 120
     static let writerCheckInterval: TimeInterval = 60
     public init(fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)? = nil, writerProbe: WriterProbe? = nil) {
-        self.fileMetadata = fileMetadata; self.writerProbe = writerProbe
+        self.init(fileMetadata: fileMetadata, writerProbe: writerProbe, indexEntries: { SessionIndex.entries(home: $0, matching: $1) })
+    }
+    init(fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)? = nil, writerProbe: WriterProbe? = nil,
+         indexEntries: @escaping IndexReader) {
+        self.fileMetadata = fileMetadata; self.writerProbe = writerProbe; self.indexEntries = indexEntries
     }
     private func signature(_ url: URL) -> (identity: String, size: UInt64)? {
         if let fileMetadata { return fileMetadata(url).map { ($0.identity, $0.size) } }
@@ -115,8 +121,14 @@ public actor LocalActivityReader {
             files = hooks.transcripts(now: now, recent: Self.recentWindow).map { ($0.url, $0.at) }
         }
         let titlesDue = titlesReadAt.map { now.timeIntervalSince($0) >= Self.titleRefreshInterval || $0 > now } ?? true
-        let named = titlesDue && !(files.isEmpty && cursors.isEmpty) ? SessionIndex.entries(home: home) : []
-        if titlesDue && !(files.isEmpty && cursors.isEmpty) { titlesReadAt = now }
+        let named: [SessionIndex.Entry]
+        if titlesDue && !(files.isEmpty && cursors.isEmpty) {
+            // SQLite can wait on a writer. Check readability and classify rollouts after it returns.
+            // Selection starts with surviving cursors and adds only candidates from files.
+            // The only later additions to files are themselves current cursor keys.
+            named = indexEntries(home, files.map(\.0) + cursors.keys)
+            titlesReadAt = now
+        } else { named = [] }
         for file in Array(cursors.keys) {
             if let cursor = cursors[file] { cursors[file] = retainingCompletion(cursor) }
         }

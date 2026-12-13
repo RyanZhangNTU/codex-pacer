@@ -304,12 +304,15 @@ private final class ClaudeActivityDateParser: @unchecked Sendable {
 struct ClaudeActivityState: Sendable {
     let sourceID: String?
     let sourceName: String?
-    private var sessions: [String: SessionActivity] = [:]
+    // The monitor projects these three collections in their original
+    // iteration order. Status (including diagnostics) is tracked separately.
+    private(set) var projectionRevision: UInt64 = 0
+    private var sessions: [String: SessionActivity] = [:] { didSet { projectionRevision &+= 1 } }
     private var hooks: Set<String> = []
     private var historicalRunning: Set<String> = []
     private var unconfirmedBaseline: [String: Date] = [:]
-    private var requests: [String: PendingAttentionRequest] = [:]
-    private var metrics: [String: SessionPerformanceUpdate] = [:]
+    private var requests: [String: PendingAttentionRequest] = [:] { didSet { projectionRevision &+= 1 } }
+    private var metrics: [String: SessionPerformanceUpdate] = [:] { didSet { projectionRevision &+= 1 } }
     private var observedMeters: [String: ClaudeObservedRequestMeter] = [:]
     private var typedInterruptPrompts: [String: String] = [:]
     private struct AgentTool: Sendable { let turn: String; let at: Double }
@@ -484,6 +487,10 @@ struct ClaudeActivityState: Sendable {
     }
     mutating func consume(_ bytes: Data, now: Date = Date(), attaching: Bool = false) {
         guard bytes.count <= 1024 * 1024, let frame = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { return }
+        consume(frame, byteCount: bytes.count, now: now, attaching: attaching)
+    }
+    mutating func consume(_ frame: [String: Any], byteCount: Int, now: Date, attaching: Bool = false) {
+        guard byteCount <= 1024 * 1024 else { return }
         if frame["kind"] as? String == "status" {
             status.connected = frame["connected"] as? Bool == true
             status.sourceAvailable = frame["claudeHome"] as? Bool

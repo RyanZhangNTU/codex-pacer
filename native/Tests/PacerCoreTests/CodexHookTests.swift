@@ -55,6 +55,16 @@ final class CodexHookTests: XCTestCase {
                         "A Windows home compares names without case")
         XCTAssertNil(CodexHookSpool.transcript(#"C:\Users\a\.codex\sessions\..\auth.jsonl"#, home: windowsHome))
         XCTAssertNil(CodexHookSpool.transcript("/Users/a/.codex/sessions/rollout-x.jsonl", home: windowsHome))
+        let rootForIndex = CodexHookSpool.TranscriptRoot(windowsHome)
+        let expected = windowsHome.appendingPathComponent("sessions/rollout-x.jsonl", isDirectory: false)
+        for spelling in [#"\\?\C:\USERS\A\.CODEX\sessions\rollout-x.jsonl"#, "c:/users/A/.codex/sessions/rollout-x.jsonl",
+                         "/C:/Users/a/.codex/sessions/rollout-x.jsonl"] {
+            XCTAssertEqual(rootForIndex.transcript(spelling, matchingNames: ["rollout-x.jsonl"]), expected)
+        }
+        for spelling in [#"C:\Users\a\.codex\sessions\..\sessions\rollout-x.jsonl"#,
+                         #"C:\Users\a\.codex\sessions\file:rollout-x.jsonl"#, #"C:\other\sessions\rollout-x.jsonl"#] {
+            XCTAssertNil(rootForIndex.transcript(spelling, matchingNames: ["rollout-x.jsonl"]))
+        }
     }
 
     func testThePluginDefinesTheFixedHooksAndOnlySessionEndWaits() throws {

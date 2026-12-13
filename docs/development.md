@@ -99,7 +99,7 @@ The expanded island's app buttons and their More menu entries use the transparen
 
 ### Antigravity on Mac
 
-`AntigravityStore` reads conversation summaries and per-conversation step indices, types and statuses from SQLite. It uses a read-only transaction with existing WAL and SHM files, or an immutable snapshot of a closed database after rechecking its files. A partial transcript line is discarded. The transcript tail supplies timestamps and model IDs. The app or its data folder establishes installation, including an empty folder before the first task.
+`AntigravityStore` reads conversation summaries and per-conversation step indices, types and statuses from SQLite. It uses a read-only transaction with existing WAL and SHM files, or an immutable snapshot of a closed database after rechecking its files. A partial transcript line is discarded. The transcript tail supplies timestamps and model IDs. Summary and step timestamp conversions share a bounded memo keyed by the original timestamp bytes. The app or its data folder establishes installation, including an empty folder before the first task.
 
 The watcher batches writes for one second expanded or five seconds collapsed. It also watches the entries in `conversations/`, so a new conversation database triggers a summaries read even while Windows holds the summaries database and WAL open. The same pass services the active-task poll. When idle, it polls every 15 seconds with a verified language-server binding and every 60 seconds without one. An unchanged idle poll costs one bounded summaries read (up to 512 rows) plus binding and file-stamp checks. Active polls reuse unchanged summary rows, and both paths reuse unchanged step indices and projected transcript tails.
 
@@ -568,6 +568,18 @@ Both renderers share these values; keep them in step (`TaskStatusIconView.swift`
 
 ## Tasks, completions and notifications
 
+Both hosts reconcile each accepted publication synchronously. Collectors, source generations, writer probes, ledger checks, notice delivery, layout and timers keep their existing schedules. The caches belong to one `ActivityApplicationState`.
+
+- **Sources.** Each non-Codex contribution keeps canonical rows in publication order and indexes the original IDs for merging previous display metadata. A replacement drops that contribution unless the two arrays share the same live storage. Duplicate source IDs, reviews, goal deadlines and conflicting exclusions take the ordinary row path. Codex caches the logged pairs and the winner for each streamed key before parent-origin inheritance. A change to logs, streams or delegated rollouts invalidates that merge. Request selection also depends on both request lists, connection state and authoritative threads. Buffered endings go through both full merges before release. The delegation ledger flattens remote snapshots in source order when they change.
+- **Ordering.** Rebuild the dictionaries that determine traversal from the original key sequence, including duplicates. A cached array of dictionary values could change child ownership or the first measurement at a tied timestamp. Inbox observation still runs across providers. Unique canonical observations without review or child evidence need only a walk from each running member to identify active roots. Other cases build complete families. The displayed groups and presentation retain their existing activity, request, inbox, clock and option checks.
+- **Visibility.** Request filtering precedes observation. Task filtering follows it and uses the original ignored IDs. Known rows, embedded IDs and local host references can cross that boundary only while source and retained rows agree. Replacing a retained row changes its provider's revision. Structural inbox changes invalidate all revisions because traversal can change. Nested Codex ancestry, ambiguous delegation ownership and colliding rollout paths keep their full lookups. Both hosts resolve navigation and decide scans and retries against current state.
+
+The shared replay tests compare each synthetic publication with fixtures captured from the pre-incremental pipeline at `849fa500` merged with develop at `fd369996` (tree `ff06e14f`). Run `make test TEST_FILTER='IncrementalActivityTests|ActivityApplicationStateTests'` with normal hashing, then repeat with `SWIFT_DETERMINISTIC_HASHING=1`. The latter also compares the mixed-provider stream and the order of multiple retained endings. The app uses normal Swift hashing.
+
+Each fixture line records the stream, time in seconds, abbreviated activity IDs in publication order and named fingerprints (the first 128 bits of SHA-256). The tests preserve array order, encode dates and floating-point values by bit pattern and sort only set and dictionary entries. Separate English and Simplified Chinese captures include localized notices and task rows.
+
+To reproduce the fixtures on macOS, run `scripts/native/capture-activity-replay.sh` and inspect the diff in `native/Tests/PresentationTables`. The script runs `git merge-tree --write-tree` on the two pinned commits and builds an archive of that tree in a temporary directory with only the current event drivers and serializer overlaid. Capture uses the original full reconciliation, known rows, visibility and ledger flattening. Normal tests read the checked-in files offline. A new Swift toolchain can change dictionary traversal even with deterministic hashing, so verify any ordering differences against the pinned build before updating fixtures.
+
 - `ActivityApplicationState` merges activity, applies visibility, retains completions, tracks pending replies and notice baselines, and publishes the earliest display deadline. That wake-up refreshes presentation without starting collection or quota requests.
 - Pending attention joins its task's row without changing a running phase.
 - **Mark All as Read** acknowledges every displayed ended family through `CompletionInbox`, excluding running or waiting families, outstanding requests and hidden sessions. That includes a retained ending that was never unread because it was first seen without live evidence, such as one replayed after a relaunch or an SSH reconnect; only unread endings light the header and send reminders. It never navigates or answers a request.
@@ -657,3 +669,35 @@ For the Windows host, see [Task alerts](windows-shell.md#task-alerts).
 Profile the packaged app for UI and energy measurements; keep raw results under ignored `output/`.
 
 Live UI measurements need a verified candidate PID, an unlocked screen and fresh main-panel checks at the interval boundaries; a window with unknown lock timing or possibly stale frames is UI-unconfirmed and excluded. Record task and source changes during the run, since an active run is not idle. Per-process CPU and energy counters cover only the captured processes, not WindowServer, the GPU, remote helpers or whole-system power.
+
+### Local Codex read benchmark
+
+Run `scripts/native/benchmark-local-read.sh b5f1eb32` and `scripts/native/benchmark-local-read.sh` on macOS to compare the baseline with the checkout. Both compile the same driver in a temporary release package. The synthetic home has 256 indexed rollouts across dated folders, a WAL database, two active root turns (one resumed from an old folder) and three children. The dense case announces all 256 and follows 16.
+
+The driver warms the reader, then samples synchronous calls at unchanged EOF with `proc_pidinfo(PROC_PIDTASKINFO)`. It subtracts the sampling syscall and converts user plus system ticks with the Mach timebase. The writer callback returns true to isolate the reader from the live process table. These are process counters from the standalone benchmark. They exclude app reconciliation and cannot predict battery drain.
+
+Each cell gives median Unix calls / CPU milliseconds per operation on Apple silicon, macOS 27.2.1.
+
+| Operation | Samples | Baseline `b5f1eb32` | Initial changes `427974bf` | Revised `28d87b9b` |
+| --- | ---: | ---: | ---: | ---: |
+| Metrics, titles due | 71 | 1,398 / 8.408 | 88 / 0.954 | 88 / 0.968 |
+| Metrics, between title refreshes | 71 | 54 / 0.714 | 18 / 0.239 | 18 / 0.231 |
+| Discovery, five candidates | 71 | 1,433 / 8.933 | 93 / 1.087 | 93 / 1.071 |
+| Discovery, 256 candidates | 21 | 3,278 / 30.815 | 399 / 5.357 | 1,129 / 11.178 |
+| Separate origin scan, child and parent | 31 | 1,648 / 11.566 | 944 / 5.860 | 944 / 5.719 |
+
+The revised reader checks the index before rollout availability and classification so it sees replacements and deletions during SQLite's busy wait. It matches all announced candidates and existing cursors. Dense discovery therefore checks all 256 indexed paths before selecting 16. The five-rollout reads keep the same syscall counts.
+
+Temporary stage probes compared the baseline with the initial changes for a title-due metrics read. Values are medians across three paired runs. Independent stage timings can differ from the total above.
+
+| Stage | Unix calls before | After | CPU ms before | After |
+| --- | ---: | ---: | ---: | ---: |
+| Hook state and retention | 10 | 4 | 0.093 | 0.020 |
+| Located children, spool watches and file list | 4 | 4 | 0.025 | 0.023 |
+| Home listing, SQLite setup and closing | 47 | 49 | 0.250 | 0.219 |
+| Ordered index rows and path checks | 1,297 | 21 | 7.160 | 0.483 |
+| Cursor readability and selection | 5 | 5 | 0.093 | 0.078 |
+| Followed rollouts and title updates | 35 | 5 | 0.457 | 0.036 |
+| Expiry, watches and publication | 0 | 0 | 0.114 | 0.106 |
+
+In dense discovery, candidate signatures alone fell from 1,792 calls and 19.016 ms to 256 calls and 1.327 ms. A local read never invoked `CodexOriginLookup`. It uses `CodexRolloutMetadata.read` directly when a candidate needs classification. On Mac the separate lookup serves embedded host discovery and opening. It retains the two-second snapshot and only needs global modification-date ordering when more than 512 distinct URLs compete for places.
