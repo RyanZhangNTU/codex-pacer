@@ -674,15 +674,19 @@ Run `scripts/native/benchmark-local-read.sh b5f1eb32` and `scripts/native/benchm
 
 The driver warms the reader, then samples synchronous calls at unchanged EOF with `proc_pidinfo(PROC_PIDTASKINFO)`. It subtracts the sampling syscall and converts user plus system ticks with the Mach timebase. The writer callback returns true to isolate the reader from the live process table. These are process counters from the standalone benchmark. They exclude app reconciliation and cannot predict battery drain.
 
-| Median per operation on Apple silicon, macOS 27.2.1 | Samples | Unix calls before | After | CPU ms before | After |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Metrics, titles due | 71 | 1,398 | 88 | 8.408 | 0.954 |
-| Metrics, between title refreshes | 71 | 54 | 18 | 0.714 | 0.239 |
-| Discovery, five candidates | 71 | 1,433 | 93 | 8.933 | 1.087 |
-| Discovery, 256 candidates | 21 | 3,278 | 399 | 30.815 | 5.357 |
-| Separate origin scan, child and parent | 31 | 1,648 | 944 | 11.566 | 5.860 |
+Each cell gives median Unix calls / CPU milliseconds per operation on Apple silicon, macOS 27.2.1.
 
-Temporary stage probes in separate builds gave the following breakdown for a title-due metrics read. Values are medians across three paired runs. Independent stage timings can differ from the total above.
+| Operation | Samples | Baseline `b5f1eb32` | Initial changes `427974bf` | Revised `28d87b9b` |
+| --- | ---: | ---: | ---: | ---: |
+| Metrics, titles due | 71 | 1,398 / 8.408 | 88 / 0.954 | 88 / 0.968 |
+| Metrics, between title refreshes | 71 | 54 / 0.714 | 18 / 0.239 | 18 / 0.231 |
+| Discovery, five candidates | 71 | 1,433 / 8.933 | 93 / 1.087 | 93 / 1.071 |
+| Discovery, 256 candidates | 21 | 3,278 / 30.815 | 399 / 5.357 | 1,129 / 11.178 |
+| Separate origin scan, child and parent | 31 | 1,648 / 11.566 | 944 / 5.860 | 944 / 5.719 |
+
+The revised reader checks the index before rollout availability and classification so it sees replacements and deletions during SQLite's busy wait. It matches all announced candidates and existing cursors. Dense discovery therefore checks all 256 indexed paths before selecting 16. The five-rollout reads keep the same syscall counts.
+
+Temporary stage probes compared the baseline with the initial changes for a title-due metrics read. Values are medians across three paired runs. Independent stage timings can differ from the total above.
 
 | Stage | Unix calls before | After | CPU ms before | After |
 | --- | ---: | ---: | ---: | ---: |
