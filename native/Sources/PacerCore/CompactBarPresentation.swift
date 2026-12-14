@@ -281,12 +281,16 @@ public enum CompactBarPresentation {
             && ($0.firstOutputs?.count ?? 0) <= CompactFirstOutputHistory.limit }) ?? true
         else { return nil }
         var configuration = suppliedConfiguration
+        var preservedJSON: String?
         var addedQuota: String?
         if configuration != nil || request.useQuotaComponents == true || request.configuration != nil {
             if configuration == nil {
                 if let json = request.configuration {
-                    guard let saved = CompactBarConfiguration.decode(json) else { return nil }
-                    configuration = saved
+                    guard let saved = CompactBarConfiguration.read(json) else { return nil }
+                    configuration = saved.configuration
+                    // Hosts save changed JSON. A read that skips a future service
+                    // must leave its original bytes intact until an edit or migration.
+                    if saved.skippedQuota, request.action == nil { preservedJSON = json }
                 } else if request.layout != nil || request.componentOptions != nil || request.warnings != nil || request.options != Options() {
                     if let warnings = request.warnings { layout.warnings = Set(warnings.compactMap(CompactIslandLayout.Warning.init(rawValue:))) }
                     configuration = .migrate(layout: layout, options: request.options, choices: legacyChoices, enabled: providers, context: context)
@@ -301,6 +305,7 @@ public enum CompactBarPresentation {
                 if let action = request.action {
                     guard apply(action, to: &config, enabled: providers, addedQuota: &addedQuota) else { return nil }
                 }
+                if preservedJSON != nil, config != configuration { preservedJSON = nil }
                 configuration = config
             }
         } else {
@@ -614,7 +619,7 @@ public enum CompactBarPresentation {
                 rings: [], ringStyle: nil, ringReadings: nil, canDimQuotaRings: nil, ringChoices: [], gaugeClock: false,
                 singleTaskCount: singleTask == .count, componentOptions: nil, metrics: metrics,
                 singleTaskPercent: singleTask == .percent, stripLanes: strip)
-            value.configurationJSON = configuration.json; value.addedQuota = addedQuota
+            value.configurationJSON = preservedJSON ?? configuration.json; value.addedQuota = addedQuota
             value.quotaServices = HarnessRegistry.descriptors.filter { $0.balance != nil }.map { descriptor in
                 let id = descriptor.id
                 return .init(provider: id, name: id.displayName, enabled: providers.contains(id), windowed: descriptor.hasQuotaWindows,

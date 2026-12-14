@@ -145,9 +145,27 @@ final class TaskAlertSoundPolicyTests: XCTestCase {
         XCTAssertNotNil(policy.consume([try XCTUnwrap(phase(row, .waitingForInput))], enabled: true, uptime: 2))
     }
 
+    func testDotTurnBetweenEmptyCatalogAndFirstHistoryCanSound() throws {
+        var policy = TaskAlertSoundPolicy(), state = DurableActivityState()
+        state.setCatalog(.init(scope: "a", threadIDs: [], activeThreadIDs: [], pollStartedAt: now))
+        let start = now.addingTimeInterval(1)
+        let end = start.addingTimeInterval(2)
+        state.setCatalog(.init(scope: "a", threadIDs: [thread], activeThreadIDs: [], pollStartedAt: now.addingTimeInterval(10)))
+        let turn = DurableTurnHistory(threadID: thread, name: nil, turnID: "brief", rootTurnID: nil,
+            status: .completed, startedAt: start, completedAt: end, report: nil)
+        state.observe([turn], scope: "a", at: end.addingTimeInterval(10))
+        let item = try XCTUnwrap(phase(try XCTUnwrap(state.activities.first), .completed))
+        XCTAssertEqual(policy.consume([item], enabled: true, uptime: 15), item.eventID)
+
+        state.setCatalog(.init(scope: "b", threadIDs: [thread], activeThreadIDs: [], pollStartedAt: end))
+        state.observe([turn], scope: "b", at: end.addingTimeInterval(15))
+        let prior = try XCTUnwrap(phase(try XCTUnwrap(state.activities.first), .completed))
+        XCTAssertTrue(prior.isBackfill, "The new account has its own baseline")
+    }
+
     func testCatalogHistoryAndNewlyObservedEndingGoThroughTheSameBatchRule() throws {
         var policy = TaskAlertSoundPolicy(), catalog = DurableActivityState()
-        catalog.setCatalog(.init(scope: "scope", threadIDs: [thread]))
+        catalog.setCatalog(.init(scope: "scope", threadIDs: [thread], activeThreadIDs: [], pollStartedAt: now))
         func end(_ id: String, at time: Date) -> DurableTurnHistory {
             .init(threadID: thread, name: nil, turnID: id, rootTurnID: nil, status: .completed,
                   startedAt: time.addingTimeInterval(-1), completedAt: time, report: nil)

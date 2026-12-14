@@ -93,6 +93,7 @@ final class PanelController: NSObject {
         hosting.autoresizingMask = [.width, .height]
         panel.contentView = hosting
         model.onLayoutChange = { [weak self] in self?.layout() }
+        model.onShowPanel = { [weak self] in self?.show() }
         model.onAlertAnnouncement = { [weak panel] message in
             guard let panel else { return }
             NSAccessibility.post(element: panel, notification: .announcementRequested, userInfo: [
@@ -249,13 +250,26 @@ final class PanelController: NSObject {
         // current activation state while the dropdown is still on screen.
         let closingMenuBar = menuBarPopup != nil && model.displayMode == .menuBar && model.alert == nil
         if !model.expanded && !closingMenuBar { panel.resignKey() }
-        guard let fallbackScreen = selectedScreen else { return }
-        let hardwareFallback = hardwareCameraFrame(fallbackScreen)
+        guard let screen = selectedScreen else { return }
         let forceNotch = model.isDemo && CommandLine.arguments.contains("--demo-notch")
-        let demoNotch = forceNotch && hardwareFallback.height == 0
+        if !forceNotch && model.displayMode.isMenuBar {
+            layoutMenuBar(fallbackScreen: screen, animated: animated)
+            return
+        }
+        let hardware = hardwareCameraFrame(screen)
+        let camera = forceNotch && hardware.height == 0
+            ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
+        syncDisplayChoice(screen)
+        let key = DisplayIdentity.key(screen)
+        // Leaving Menu Bar is an explicit position choice, even on the first
+        // island layout after a relaunch. A saved place must not replace it.
+        if menuBarPopup != nil {
+            model.placeMoved(toDisplay: key, name: screen.localizedName)
+        }
+        _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let mode: IslandDisplayMode = forceNotch ? .notch : model.displayMode
         if mode == .menuBar {
-            layoutMenuBar(fallbackScreen: fallbackScreen, animated: animated)
+            layoutMenuBar(fallbackScreen: screen, animated: animated)
             return
         }
         let animated = animated && menuBarPopup == nil
@@ -268,14 +282,6 @@ final class PanelController: NSObject {
         removeStatusItem()
         panel.becomesKeyOnlyIfNeeded = true
         if model.isMenuBar { model.isMenuBar = false }
-        let screen = fallbackScreen
-        let hardware = hardwareFallback
-        let camera = demoNotch
-            ? CGRect(x: screen.frame.midX - 90, y: screen.frame.maxY - 36, width: 180, height: 36) : hardware
-        syncDisplayChoice(screen)
-        // Each display can keep its own place; reaching one applies it first.
-        let key = DisplayIdentity.key(screen)
-        _ = model.arrive(onDisplay: key, name: screen.localizedName, hasNotch: camera.height > 0)
         let screenNotchSize = camera.size
         if model.screenNotchSize != screenNotchSize { model.screenNotchSize = screenNotchSize }
         let layout = mode.layout(safeAreaTop: screenNotchSize.height, hardwareNotchWidth: screenNotchSize.width,
@@ -516,6 +522,9 @@ final class PanelController: NSObject {
         let view = MenuBarStatusView(button: button, content: content, thickness: statusBar.thickness,
                                      usesExpandedInterface: usesExpandedInterface)
         statusView = view
+        // AppKit dims a custom view on an inactive display's menu bar only when
+        // the button has a non-template image; an empty one draws nothing.
+        button.image = NSImage()
         view.press = { [weak self] event in self?.statusItemClicked(event: event) }
         view.windowChanged = { [weak self] in self?.observeStatusWindow() }
         view.appearanceChanged = { [weak self, weak view] in

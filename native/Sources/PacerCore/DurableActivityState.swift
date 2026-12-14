@@ -25,7 +25,8 @@ public struct DurableActivityState: Sendable {
     public mutating func setCatalog(_ value: DurableActivityCatalog?) {
         if value?.scope != catalog?.scope {
             histories.removeAll()
-            observingSince = nil
+            // A whole turn can finish between an empty catalog and the first history.
+            observingSince = value.map { $0.pollStartedAt ?? Date() }
             runtime = RuntimeEventState(sourceID: DurableActivityCatalog.hostID, sourceName: nil)
         }
         catalog = value
@@ -36,7 +37,6 @@ public struct DurableActivityState: Sendable {
     /// and an older turn cannot replace a newer one.
     package mutating func observe(_ observations: [DurableTurnHistory], scope: String, at now: Date) {
         guard let catalog, catalog.scope == scope else { return }
-        if observingSince == nil { observingSince = now }
         var events: [[String: Any]] = []
         for var history in observations where catalog.threadIDs.contains(history.threadID) {
             let thread = history.threadID, turn = history.turnID

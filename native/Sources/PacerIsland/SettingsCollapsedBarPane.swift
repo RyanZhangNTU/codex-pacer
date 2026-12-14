@@ -46,7 +46,7 @@ struct SettingsCollapsedBarPane: View {
                 let quota = layout.quota(selected)
                 ComponentInspector(component: selected, title: title(selected), placed: layout.components.contains(selected),
                     drawing: snapshot.output.item(selected.rawValue)?.quota,
-                    summary: quota.map { QuotaInspectorText.summary(for: $0, periods: standardPeriods) },
+                    summary: quota.map { QuotaInspectorText.summary(for: $0.displayed(enabled: enabled) ?? $0, periods: standardPeriods) },
                     options: { settings(selected) }, toggle: { toggle(selected) })
                     .frame(width: 264)
                     .id(Self.inspectorAnchor)
@@ -207,8 +207,10 @@ struct SettingsCollapsedBarPane: View {
             let showsNumber = quota.show != .ringOnly
             let balanceProviders = quota.services.map(\.provider).filter { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows != true }
             let hasWindowedService = balanceProviders.count < quota.services.count
-            ForEach(quota.disabledServices(enabled: enabled)) { provider in
-                LibraryNote(text: L10n.text("layout.quota_component.disabled", provider.displayName, provider.displayName))
+            if quota.displayed(enabled: enabled) == nil {
+                ForEach(quota.disabledServices(enabled: enabled)) { provider in
+                    LibraryNote(text: L10n.text("layout.quota_component.disabled", provider.displayName, provider.displayName))
+                }
             }
             OptionSegments(title: L10n.text("layout.quota_component.track"), selection: Binding(
                 get: { value.wrappedValue.second != nil },
@@ -221,6 +223,15 @@ struct SettingsCollapsedBarPane: View {
             if showsNumber, hasWindowedService {
                 OptionSegments(title: L10n.text("layout.quota_component.number"), selection: value.number,
                     options: [(.remaining, L10n.text("settings.remaining_quota")), (.pace, L10n.text("quota.pace"))])
+            }
+            ForEach(balanceProviders.filter { HarnessRegistry.descriptor(for: $0)?.reportsAccountCredits == true }) { provider in
+                let title = provider.settingsTitle + " · " + L10n.text("credits.option.bar")
+                let settings = Binding(get: { model.creditSettings(provider) }, set: { model.setCreditSettings(provider, $0) })
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.system(size: 13))
+                    OutlineMenu(title: title, selection: settings.bar,
+                        options: HarnessCreditsFigure.allCases.map { ($0, L10n.text("credits.figure." + $0.rawValue)) })
+                }
             }
             if showsNumber, dual, !hasWindowedService {
                 Text(L10n.text("layout.quota_component.number")).font(.system(size: 13))

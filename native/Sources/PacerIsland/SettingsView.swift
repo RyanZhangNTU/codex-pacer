@@ -138,8 +138,12 @@ struct SettingsView: View {
         .onChange(of: pane) { _, _ in refreshProgressConnection() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshProgressConnection() }
         // Settings apply as they change, like System Settings; there is no Save.
-        .onChange(of: model.compactLayout) { _, saved in
+        .onChange(of: model.compactLayout) { previous, saved in
             guard saved != compactLayout else { return }
+            if compactLayout == previous {
+                compactLayout = saved
+                return
+            }
             var draft = compactLayout
             for provider in model.enabledProviders {
                 if let snapshot = model.providerQuota(provider), model.providerQuotaError(provider) == nil {

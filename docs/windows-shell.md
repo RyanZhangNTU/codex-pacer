@@ -268,7 +268,7 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 
 Windows stores `compactBarConfiguration` as base64-encoded UTF-8 JSON in schema 2, with a 32,768-byte limit on the decoded data. It holds the lanes, warnings, quota instances, shared ring choices and other component settings. On first use, Core imports the 4.10.0 layout, component options, ring choices and quota window IDs. The shell saves the result under the new key and preserves the old settings for downgrade. A fresh profile starts with Core’s standard layout. The wallet still reads `deepseekRingPeriod` for its budget ring.
 
-In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. Turning off a tracked service hides the instance from the bar. Its card keeps the selected services so you can edit the instance or turn the service back on.
+In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. If you turn off one of two services, the bar shows the other one. The component hides only when all its services are off. It keeps its settings and position.
 
 Encoding rules:
 

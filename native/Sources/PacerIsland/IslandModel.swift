@@ -1704,6 +1704,7 @@ final class IslandModel: ObservableObject {
         }
     }
     var onFocusRequested: (() -> Void)?
+    var onShowPanel: (() -> Void)?
     private func conversationTarget(for activity: SessionActivity) -> SessionActivity? {
         ActivityNavigationTarget.resolve(activity, activities: activities, inbox: completionInbox,
             remoteSourceIDs: Set(claudeRemoteTargets.map(\.id)))
@@ -1758,9 +1759,12 @@ final class IslandModel: ObservableObject {
         menuBarLayout = MenuBarLayout.standard(enabled: enabled)
     }
 
+    /// Sample modules and quota windows must never settle a real migration.
+    var canMigrateCompactLayout: Bool { !isMenuBar && !(demo && demoArguments != nil) }
+
     @discardableResult
     private func resolveCompactPeriod(_ provider: AgentProvider, snapshot: QuotaSnapshot?) -> Bool {
-        guard !isMenuBar, let snapshot else { return false }
+        guard canMigrateCompactLayout, let snapshot else { return false }
         var updated = compactLayout
         updated.resolveLegacyPeriods(provider: provider, snapshot: snapshot)
         guard updated != compactLayout else { return false }
@@ -2564,7 +2568,8 @@ final class IslandModel: ObservableObject {
     private func publishNavigationFailure() {
         guard let failure = navigation.failure else { return }
         navigationError = failure.message
-        if !isMenuBar { setExpanded(true) }
+        if isMenuBar, let onShowPanel { onShowPanel() }
+        else { setExpanded(true) }
         let delay = max(0.001, failure.deadline - navigationClock() + 0.001)
         launchOwnedWork(.init(.navigationError)) { [weak self] _ in
             do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }

@@ -61,7 +61,10 @@ final class CompactLayoutEditorTests: XCTestCase {
                 claudeMode: enabled.contains(.claude) ? .enabled : .disabled).save(to: defaults)
             model.applySettings(sourceChanged: false)
             XCTAssertEqual(model.compactLayout, layout, "Applying module choices must keep the saved position and services")
-            XCTAssertEqual(CompactIslandComponent.isVisible(item, model: model), enabled.count == 2)
+            XCTAssertEqual(CompactIslandComponent.isVisible(item, model: model), !enabled.isEmpty)
+            let snapshot = model.compactBarSnapshot(preview: layout)
+            let editor = CompactLayoutEditor(model: model, layout: .constant(layout), providers: enabled, snapshot: snapshot)
+            XCTAssertEqual(editor.liveItem(for: item), enabled.isEmpty ? nil : item)
             XCTAssertTrue(CompactIslandComponent.isVisible(.activity, model: model), "Tasks remain one global component")
             XCTAssertEqual(Set(model.enabledProviders), enabled)
         }
@@ -282,6 +285,8 @@ final class CompactLayoutEditorTests: XCTestCase {
             XCTAssertEqual(snapshot.output.editorTrailing, placed.map(\.rawValue))
             XCTAssertNotNil(snapshot.output.item(second.rawValue)?.quota)
         }
+        preview([first], idleQuota: first)
+        draft.quotas[first.rawValue] = .init(first: .init(.deepseek), second: .init(.codex))
         preview([first], idleQuota: first)
         draft.quotas[first.rawValue] = .init(first: .init(.deepseek))
         preview([second], idleQuota: second)

@@ -7,13 +7,15 @@ public struct DurableActivityCatalog: Equatable, Sendable {
     public let scope: String
     public let threadIDs: Set<String>
     package let activeThreadIDs: Set<String>
+    package let pollStartedAt: Date?
 
     public init(scope: String, threadIDs: [String]) {
         self.init(scope: scope, threadIDs: threadIDs, activeThreadIDs: [])
     }
 
-    package init(scope: String, threadIDs: [String], activeThreadIDs: Set<String>) {
+    package init(scope: String, threadIDs: [String], activeThreadIDs: Set<String>, pollStartedAt: Date? = nil) {
         self.scope = scope
+        self.pollStartedAt = pollStartedAt
         self.threadIDs = Set(threadIDs.compactMap { UUID(uuidString: $0)?.uuidString.lowercased() })
         self.activeThreadIDs = activeThreadIDs.intersection(self.threadIDs)
     }

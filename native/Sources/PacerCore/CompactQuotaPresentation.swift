@@ -17,7 +17,7 @@ extension CompactBarPresentation {
         typealias Reading = (ring: Ring?, entry: Entry, name: String, id: CompactRingReading.ID)
         let now = context?.now ?? Date(timeIntervalSince1970: 0)
         let wallet = context?.wallet
-        let closed = quota.disabledServices(enabled: enabled)
+        let displayed = quota.displayed(enabled: enabled)
         let label = L10n.text("layout.quota_component", language: language)
 
         func ring(_ id: CompactRingReading.ID, remaining: Double?, time: Double? = nil, dimmed: Bool) -> Ring {
@@ -82,16 +82,16 @@ extension CompactBarPresentation {
             return [windowReading(provider, period: period, snapshot: snapshot, failed: failed)]
         }
 
-        let readings = closed.isEmpty ? quota.services.flatMap { serviceReadings($0, split: quota.second == nil) } : []
+        let readings = displayed?.services.flatMap { serviceReadings($0, split: displayed?.second == nil) } ?? []
         let rings: [Ring]
         if quota.show == .numberOnly { rings = [] }
         else if quota.singleRing == true {
-            rings = (readings.first { $0.id.measure == quota.first.period.rawValue } ?? readings.first)?.ring.map { [$0] } ?? []
+            rings = (readings.first { $0.id.measure == displayed?.first.period.rawValue } ?? readings.first)?.ring.map { [$0] } ?? []
         } else { rings = readings.compactMap(\.ring) }
         let style: CompactComponentOptions.RingLayout? = switch rings.count {
         case 0: nil
         case 1: .single
-        default: quota.second == nil ? .split : .concentric
+        default: displayed?.second == nil ? .split : .concentric
         }
 
         let shownNumbers: [Reading]
@@ -120,7 +120,7 @@ extension CompactBarPresentation {
         return .init(id: item.rawValue, label: label, shortLabel: label,
             detail: L10n.text("layout.quota_component.detail", language: language), symbol: item.symbol,
             hideLabel: L10n.text("layout.hide_component", label, language: language),
-            available: closed.isEmpty, shown: true, visible: !rings.isEmpty || !entries.isEmpty, stripEligible: true,
+            available: displayed != nil, shown: true, visible: !rings.isEmpty || !entries.isEmpty, stripEligible: true,
             text: nil, stripText: nil, unit: nil, stripUnit: Set(entries.map(\.stripUnit)).count == 1 ? entries.first?.stripUnit : nil,
             help: help, accessibility: help, entries: entries,
             quota: QuotaDrawing(rings: rings, ringStyle: style, dimOrder: dimOrder))
