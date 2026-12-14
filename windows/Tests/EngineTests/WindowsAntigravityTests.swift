@@ -125,7 +125,12 @@ final class WindowsAntigravityTests: XCTestCase {
         let local = root.appendingPathComponent("Local", isDirectory: true)
         let agy = local.appendingPathComponent("agy/bin/agy.exe")
         try FileManager.default.createDirectory(at: agy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Installation checks require a real PE image.
         try Data("MZ".utf8).write(to: agy)
+        XCTAssertFalse(detected(["LOCALAPPDATA": local.path]))
+        try FileManager.default.removeItem(at: agy)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows")
+            .appendingPathComponent("System32/cmd.exe"), to: agy)
         XCTAssertTrue(detected(["LOCALAPPDATA": local.path]), "agy's own install folder counts")
         try FileManager.default.removeItem(at: agy)
         XCTAssertFalse(detected(["LOCALAPPDATA": local.path]))
