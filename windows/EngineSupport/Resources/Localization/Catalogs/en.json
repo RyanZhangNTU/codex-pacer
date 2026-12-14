@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "919225dde82ccf7366ac5c241d2150ef5a46c4dc93607f887e737de24b794644",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "854ad90953c168a9fda35a391e551f8fcdf7e05f08c8a24d3e99f05f94956295",
     "windows/EngineSupport/Resources/Localization/en.json": "4139444faadb848d65e1ca8b51ab55635adda88c8fa37d5c10370dd707cf195f"
   },
   "strings": {
@@ -911,6 +911,7 @@
     "layout.arrangement": "Layout",
     "layout.badge_average_help": "%d of %d tasks report progress; average %d%%.",
     "layout.collapsed": "Collapsed bar",
+    "layout.collapsed_link": "What the collapsed bar shows",
     "layout.component.activity": "Activity badge",
     "layout.component.firstOutput": "Latest TTFT",
     "layout.component.priceClock": "Price clock",
@@ -948,6 +949,9 @@
     "layout.icons.separate": "Separate Icons",
     "layout.icons.single": "One Icon",
     "layout.icons.single_detail": "Shows task progress while tasks run, and the first quota when idle.",
+    "layout.icons.when_busy": "While tasks run",
+    "layout.icons.when_idle": "When idle",
+    "layout.icons.when_warning": "With warnings",
     "layout.lane.leading": "Left",
     "layout.lane.strip_bottom": "Bottom",
     "layout.lane.strip_top": "Top",

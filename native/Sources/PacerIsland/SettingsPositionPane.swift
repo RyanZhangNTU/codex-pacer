@@ -4,6 +4,7 @@ import SwiftUI
 
 enum PositionRow: String, CaseIterable {
     case position = "settings.notch"
+    case collapsedLayout = "layout.collapsed_link"
     case reset = "appearance.position_reset"
     case display = "settings.display_picker"
     case memory = "appearance.position_per_display"
@@ -15,7 +16,7 @@ enum PositionRow: String, CaseIterable {
         if menuBar {
             return [.position] + (iconVisible == false ? [.menuBarWarning] : []) + [.menuBarLayout, .fullscreen]
         }
-        return allCases.filter { $0 != .menuBarLayout && $0 != .menuBarWarning && ($0 != .reset || !attached) }
+        return [.position, .collapsedLayout] + (attached ? [] : [.reset]) + [.display, .memory, .fullscreen]
     }
 }
 
@@ -89,7 +90,7 @@ struct SettingsPositionPane: View {
         case .memory:
             CardToggle(title: title, info: L10n.text("appearance.position_per_display_info"),
                        isOn: $positionPerDisplay)
-        case .menuBarLayout:
+        case .collapsedLayout, .menuBarLayout:
             CardRow(title: title) {
                 Button(L10n.text("menu_bar.open_layout"), action: openLayout).buttonStyle(.link)
             }

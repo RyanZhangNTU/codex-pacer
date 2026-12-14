@@ -463,6 +463,9 @@
 "layout.icons.single" = "One Icon";
 "layout.icons.separate" = "Separate Icons";
 "layout.icons.single_detail" = "Shows task progress while tasks run, and the first quota when idle.";
+"layout.icons.when_busy" = "While tasks run";
+"layout.icons.when_idle" = "When idle";
+"layout.icons.when_warning" = "With warnings";
 "layout.help" = "Drag to reorder or switch sides; click × to hide.";
 "layout.arrangement" = "Layout";
 "layout.drop_here" = "Drop here";
@@ -711,6 +714,7 @@
 "menu_bar.collapse_subtitle" = "Click the menu bar icon to open the panel. Hovering over it does nothing.";
 "menu_bar.width_hint" = "If the item is too wide for the menu bar, macOS can hide it behind the notch.";
 "menu_bar.hidden" = "Pacer’s icon is hidden. If it’s behind the notch, hold Command and drag it to the right. You can also allow Codex Pacer under Menu Bar in System Settings.";
+"layout.collapsed_link" = "What the collapsed bar shows";
 "menu_bar.layout_link" = "What the menu bar shows";
 "menu_bar.open_layout" = "Set in Layout ›";
 "menu_bar.fullscreen_detail" = "Show pop-up alerts in full screen";

@@ -196,7 +196,61 @@ final class CompactLayoutEditorTests: XCTestCase {
         await model.shutdown()
     }
 
-    func testMenuBarPreviewKeepsHiddenItemsEditableAndLeavesIslandProjectionAlone() async throws {
+    func testSingleIconQuotaTileAndSelectionFollowTheModeWithoutChangingHiddenItems() async throws {
+        let (model, _, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var draft = CompactBarConfiguration()
+        var selection: CompactBarConfiguration.Item?
+        func library(menuBar: Bool = true) -> SettingsCollapsedBarPane.LibraryState {
+            let pane = SettingsCollapsedBarPane(model: model, layout: Binding(get: { draft }, set: { draft = $0 }),
+                selection: Binding(get: { selection }, set: { selection = $0 }),
+                providers: [.codex, .claude], openNotifications: {}, menuBar: menuBar)
+            return pane.libraryState(visible: model.compactBarSnapshot(preview: draft, menuBar: menuBar).output.trailing)
+        }
+        var menu: SettingsCollapsedBarPane.LibraryState { library() }
+        XCTAssertEqual(menu.selected, .activity)
+        XCTAssertFalse(menu.quotaTile.locked)
+        XCTAssertEqual(menu.quotaTile.count, 0)
+        menu.quotaTile.toggle()
+        let first = try XCTUnwrap(draft.quotaItems.first)
+        XCTAssertEqual(menu.selected, first)
+        XCTAssertTrue(menu.quotaTile.locked)
+        menu.quotaTile.toggle()
+        XCTAssertEqual(draft.quotaItems, [first])
+
+        draft.icons = .separate
+        XCTAssertFalse(menu.quotaTile.locked)
+        menu.quotaTile.toggle()
+        let second = try XCTUnwrap(selection)
+        XCTAssertNotEqual(second, first)
+        draft.trailing = [.status, .warnings, first, .tps, second, .firstOutput, .priceClock]
+        let saved = draft
+        XCTAssertEqual(menu.quotaTile.count, 2)
+        XCTAssertEqual(menu.selected, second)
+        draft.icons = .single
+        for hidden in [second, .status, .tps, .firstOutput, .priceClock] {
+            selection = hidden
+            XCTAssertEqual(menu.selected, .activity, "The first tile is selectable even when the badge is unplaced")
+            XCTAssertEqual(library(menuBar: false).selected, hidden)
+        }
+        selection = .warnings
+        XCTAssertEqual(menu.selected, .warnings)
+        XCTAssertTrue(menu.quotaTile.locked)
+        XCTAssertEqual(menu.quotaTile.count, 1)
+        menu.quotaTile.select()
+        menu.quotaTile.select()
+        XCTAssertEqual(selection, first)
+        XCTAssertEqual(menu.selected, first)
+        XCTAssertFalse(library(menuBar: false).quotaTile.locked)
+        XCTAssertEqual(library(menuBar: false).quotaTile.count, 2)
+        draft.icons = .separate
+        menu.quotaTile.select()
+        XCTAssertEqual(menu.selected, second)
+        XCTAssertEqual(draft, saved)
+        await model.shutdown()
+    }
+
+    func testMenuBarPreviewFiltersOnlySingleIconChipsAndLeavesIslandProjectionAlone() async throws {
         let (model, _, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         let providers = Set(model.enabledProviders)
@@ -209,22 +263,60 @@ final class CompactLayoutEditorTests: XCTestCase {
         let island = model.compactBarSnapshot(preview: draft)
         XCTAssertNil(island.menuBarFace)
         XCTAssertEqual(island.output.trailing, placed.map(\.rawValue))
-        func preview(_ expected: [CompactBarConfiguration.Item]) {
+        func preview(_ expected: [CompactBarConfiguration.Item], idleQuota: CompactBarConfiguration.Item) {
             let snapshot = model.compactBarSnapshot(preview: draft, menuBar: true)
+            let editor = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers, snapshot: snapshot)
+            XCTAssertEqual(editor.menuBarItems, draft.icons == .single ? [.activity, idleQuota] : placed)
+            XCTAssertEqual(editor.menuBarItems.compactMap { editor.liveItem(for: $0) }, expected)
             XCTAssertEqual(snapshot.menuBarFace?.items, expected)
             XCTAssertEqual(draft.editorItems(in: .trailing, enabled: providers), placed)
             XCTAssertEqual(snapshot.output.editorTrailing, placed.map(\.rawValue))
             XCTAssertNotNil(snapshot.output.item(second.rawValue)?.quota)
         }
-        preview([first])
+        preview([first], idleQuota: first)
         draft.quotas[first.rawValue] = .init(first: .init(.deepseek))
-        preview([second]) // Only the first visible quota can take the idle slot.
-        draft.quotas[first.rawValue] = .init(first: .init(.codex))
+        preview([second], idleQuota: second)
+        var selection: CompactBarConfiguration.Item? = first
+        let pane = SettingsCollapsedBarPane(model: model, layout: Binding(get: { draft }, set: { draft = $0 }),
+            selection: Binding(get: { selection }, set: { selection = $0 }),
+            providers: model.enabledProviders, openNotifications: {}, menuBar: true)
+        var library: SettingsCollapsedBarPane.LibraryState {
+            pane.libraryState(visible: model.compactBarSnapshot(preview: draft, menuBar: true).output.trailing)
+        }
+        XCTAssertEqual(library.selected, .activity, "The disabled first quota is outside the single-icon library")
+        library.quotaTile.select()
+        XCTAssertEqual(selection, second)
+        XCTAssertEqual(library.selected, second)
+        XCTAssertTrue(library.quotaTile.selected)
+        draft.quotas[second.rawValue] = .init(first: .init(.deepseek))
+        preview([.activity], idleQuota: first)
+        library.quotaTile.select()
+        XCTAssertEqual(library.selected, first, "Keep the first placement editable when no quota is visible")
+        draft.quotas[second.rawValue] = .init(first: .init(.claude))
         model.setDemoStage(.thinking)
-        preview([.activity])
+        preview([.activity], idleQuota: second)
+        library.quotaTile.select()
+        XCTAssertEqual(library.selected, second, "The activity badge leaves the idle quota editable")
+        draft.quotas[first.rawValue] = .init(first: .init(.codex))
+        preview([.activity], idleQuota: first)
         draft.icons = .separate
-        preview(placed)
+        preview(placed, idleQuota: first)
         XCTAssertEqual(model.compactBarSnapshot(preview: draft).output.trailing, island.output.trailing)
+        draft.trailing = [.status, .warnings, first, .tps, second, .firstOutput, .activity, .priceClock]
+        draft.warnings = [.quotaDelay]
+        model.errorMessage = "Synthetic quota failure"
+        func editor() -> CompactLayoutEditor {
+            CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers.union([.deepseek]),
+                                snapshot: model.compactBarSnapshot(preview: draft, menuBar: true))
+        }
+        XCTAssertEqual(editor().menuBarItems, draft.trailing)
+        draft.icons = .single
+        let single = editor()
+        XCTAssertEqual(single.menuBarItems, [.warnings, first, .activity])
+        XCTAssertEqual(single.snapshot.menuBarFace?.warningDot, true)
+        XCTAssertNil(single.liveItem(for: .warnings))
+        XCTAssertNil(single.liveItem(for: first))
+        XCTAssertEqual(single.liveItem(for: .activity), .activity)
         XCTAssertEqual(model.menuBarLayout, saved)
         await model.shutdown()
     }

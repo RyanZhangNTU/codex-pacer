@@ -1,6 +1,19 @@
 import SwiftUI
 import PacerCore
 
+extension CompactBarConfiguration {
+    /// Use the idle icon's quota even while the activity badge is live.
+    /// If all services are off, keep the first placement editable.
+    func singleIconQuota(visible: [String]) -> Item? {
+        visible.lazy.compactMap(Item.init(rawValue:)).first { $0.quotaID != nil } ?? quotaItems.first
+    }
+
+    /// Activity and warnings can be selected before placement. A quota needs a saved instance.
+    func singleIconItems(visible: [String]) -> [Item] {
+        [.activity, singleIconQuota(visible: visible), .warnings].compactMap { $0 }
+    }
+}
+
 /// The Collapsed Bar page's preview: the bar on a desktop, drawn with the
 /// island's own components and live values. Clicking a component selects it
 /// for the settings beside the preview. Dragging reorders the menu bar row
@@ -92,13 +105,18 @@ struct CompactLayoutEditor: View {
         .environment(\.colorScheme, menuBarLight ? .light : .dark)
     }
 
-    private var menuBarItem: some View {
+    var menuBarItems: [CompactBarConfiguration.Item] {
         let items = layout.editorItems(in: .trailing, enabled: providers)
-        return GeometryReader { geometry in
+        guard layout.icons == .single else { return items }
+        return items.filter(layout.singleIconItems(visible: snapshot.output.trailing).contains)
+    }
+
+    private var menuBarItem: some View {
+        GeometryReader { geometry in
             ScrollView(.horizontal) {
                 HStack(spacing: MenuBarItemMetrics.gap) {
-                    ForEach(items) { component in
-                        chip(component, snapshot: snapshot)
+                    ForEach(menuBarItems) { component in
+                        chip(component)
                     }
                     if snapshot.menuBarFace?.items.isEmpty == true {
                         MenuBarMiniBar.fallbackMark(snapshot).accessibilityHidden(true)
@@ -141,9 +159,9 @@ struct CompactLayoutEditor: View {
 
     private var bar: some View {
         HStack(spacing: 0) {
-            laneEditor(.leading, snapshot: snapshot)
+            laneEditor(.leading)
             camera
-            laneEditor(.trailing, snapshot: snapshot)
+            laneEditor(.trailing)
         }
         .padding(.horizontal, 10)
         .frame(height: Self.barHeight)
@@ -184,7 +202,7 @@ struct CompactLayoutEditor: View {
         return L10n.text(lane == .leading ? "layout.lane.strip_top" : "layout.lane.strip_bottom")
     }
 
-    private func laneEditor(_ lane: CompactIslandLayout.Lane, snapshot: CompactBarSnapshot) -> some View {
+    private func laneEditor(_ lane: CompactIslandLayout.Lane) -> some View {
         let components = layout.editorItems(in: lane, enabled: providers)
         let palette = PacerPalette.current
         return HStack(spacing: attached ? 4 : 6) {
@@ -195,7 +213,7 @@ struct CompactLayoutEditor: View {
                     .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(palette.overlay(0.25), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
             } else {
-                ForEach(components) { component in chip(component, snapshot: snapshot) }
+                ForEach(components) { component in chip(component) }
             }
         }
         .frame(minWidth: 64, minHeight: Self.barHeight, alignment: lane == .leading ? .leading : .trailing)
@@ -203,27 +221,32 @@ struct CompactLayoutEditor: View {
         .accessibilityElement(children: .contain).accessibilityLabel(title(lane))
     }
 
-    private func chip(_ component: CompactBarConfiguration.Item, snapshot: CompactBarSnapshot) -> some View {
+    func liveItem(for component: CompactBarConfiguration.Item) -> CompactBarConfiguration.Item? {
+        guard layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true else { return nil }
+        let visible = snapshot.menuBarFace?.items.contains(component)
+            ?? CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot)
+        return visible ? component : nil
+    }
+
+    private func chip(_ component: CompactBarConfiguration.Item) -> some View {
         let selected = selection.wrappedValue == component
-        let enabled = layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true
-        let showsLive = enabled && (snapshot.menuBar ? snapshot.menuBarFace?.items.contains(component) == true
-            : CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot))
+        let live = liveItem(for: component)
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         let palette = snapshot.menuBar ? PacerPalette(isLight: menuBarLight) : .current
         return Group {
-            if showsLive {
-                CompactIslandComponent(model: model, component: component, snapshot: snapshot).allowsHitTesting(false)
+            if let live {
+                CompactIslandComponent(model: model, component: live, snapshot: snapshot).allowsHitTesting(false)
             } else {
                 Label(component.shortLabel, systemImage: component.symbol).labelStyle(CompactChipLabelStyle())
                     .frame(height: snapshot.menuBar ? 18 : 24)
             }
         }
-        .padding(.horizontal, snapshot.menuBar && showsLive ? 0 : 5)
+        .padding(.horizontal, snapshot.menuBar && live != nil ? 0 : 5)
         .background(selected ? accent.opacity(0.3) : hovered == component ? palette.overlay(0.1) : .clear, in: shape)
         .overlay(shape.strokeBorder(selected || focusedComponent == component ? accent : .clear, lineWidth: 1.5))
         .contentShape(shape)
         .opacity(dragged == component ? 0.35 : 1)
-        .help(showsLive ? component.label : L10n.text("main.collapsed.nothing_now", component.label))
+        .help(live != nil ? component.label : L10n.text("main.collapsed.nothing_now", component.label))
         .onHover { hovered = $0 ? component : (hovered == component ? nil : hovered) }
         .onTapGesture { selection.wrappedValue = component; focusedComponent = component }
         .gesture(rearrangeGesture(component))

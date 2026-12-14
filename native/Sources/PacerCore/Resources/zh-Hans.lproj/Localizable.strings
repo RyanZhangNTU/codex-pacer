@@ -463,6 +463,9 @@
 "layout.icons.single" = "单图标";
 "layout.icons.separate" = "多图标";
 "layout.icons.single_detail" = "有任务时显示进度，空闲时显示第一个额度。";
+"layout.icons.when_busy" = "有任务时";
+"layout.icons.when_idle" = "空闲时";
+"layout.icons.when_warning" = "有警告时";
 "layout.help" = "拖动调整顺序或换边，点 × 隐藏。";
 "layout.arrangement" = "布局";
 "layout.drop_here" = "拖到这里";
@@ -711,6 +714,7 @@
 "menu_bar.collapse_subtitle" = "菜单栏模式：点图标打开面板，不会悬停展开。";
 "menu_bar.width_hint" = "菜单栏放不下时，系统会把图标藏到刘海后面。";
 "menu_bar.hidden" = "菜单栏里看不到 Pacer 图标。可能被刘海挡住了，按住 Command 把它拖到右边；或在系统设置的「菜单栏」里允许 Codex Pacer。";
+"layout.collapsed_link" = "折叠栏里显示什么";
 "menu_bar.layout_link" = "菜单栏里显示什么";
 "menu_bar.open_layout" = "在「布局」里设置 ›";
 "menu_bar.fullscreen_detail" = "全屏时也弹出提醒";

@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "32759b2c2d364f08f61ec1b9e07e2304b69e61143f95eb0202778d2e2d146d41",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "45cb8886f513519e00fb154d6e13195c3826fa19c46f0a320a61e1a55597eb01",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "8b039ea159e1629bc4d85f6930f0537c00e91bcb4c66865e00246e013ef25c85"
   },
   "strings": {
@@ -911,6 +911,7 @@
     "layout.arrangement": "\u5e03\u5c40",
     "layout.badge_average_help": "%d/%d \u4e2a\u4efb\u52a1\u6709\u8fdb\u5ea6\uff0c\u5e73\u5747 %d%%\u3002",
     "layout.collapsed": "\u6298\u53e0\u680f",
+    "layout.collapsed_link": "\u6298\u53e0\u680f\u91cc\u663e\u793a\u4ec0\u4e48",
     "layout.component.activity": "\u6d3b\u52a8\u5fbd\u6807",
     "layout.component.firstOutput": "\u6700\u65b0 TTFT",
     "layout.component.priceClock": "\u4ef7\u683c\u949f",
@@ -948,6 +949,9 @@
     "layout.icons.separate": "\u591a\u56fe\u6807",
     "layout.icons.single": "\u5355\u56fe\u6807",
     "layout.icons.single_detail": "\u6709\u4efb\u52a1\u65f6\u663e\u793a\u8fdb\u5ea6\uff0c\u7a7a\u95f2\u65f6\u663e\u793a\u7b2c\u4e00\u4e2a\u989d\u5ea6\u3002",
+    "layout.icons.when_busy": "\u6709\u4efb\u52a1\u65f6",
+    "layout.icons.when_idle": "\u7a7a\u95f2\u65f6",
+    "layout.icons.when_warning": "\u6709\u8b66\u544a\u65f6",
     "layout.lane.leading": "\u5de6\u4fa7",
     "layout.lane.strip_bottom": "\u4e0b\u6bb5",
     "layout.lane.strip_top": "\u4e0a\u6bb5",

@@ -1219,9 +1219,9 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(PositionRow.shown(menuBar: true, attached: false, iconVisible: false),
                        [.position, .menuBarWarning, .menuBarLayout, .fullscreen])
         XCTAssertEqual(PositionRow.shown(menuBar: false, attached: false, iconVisible: false),
-                       [.position, .reset, .display, .memory, .fullscreen])
+                       [.position, .collapsedLayout, .reset, .display, .memory, .fullscreen])
         XCTAssertEqual(PositionRow.shown(menuBar: false, attached: true, iconVisible: nil),
-                       [.position, .display, .memory, .fullscreen])
+                       [.position, .collapsedLayout, .display, .memory, .fullscreen])
         XCTAssertEqual(CollapseExpandRow.shown(menuBar: true), [.popups, .retention])
         XCTAssertEqual(CollapseExpandRow.shown(menuBar: false), [.hide, .expand, .popups, .retention])
         XCTAssertEqual(CollapseExpandRow.shown(menuBar: true, welcome: true), [.popups])
