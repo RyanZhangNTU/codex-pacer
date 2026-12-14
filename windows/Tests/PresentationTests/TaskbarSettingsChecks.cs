@@ -348,8 +348,9 @@ internal static class TaskbarSettingsChecks
         {
             Check(groups.Children[2 * i] is TextBlock { IsVisible: true, FontSize: 11.5 } heading && heading.Text == ui.Text(headings[i])
                 && AutomationProperties.GetHeadingLevel(heading) == AutomationHeadingLevel.Level3
-                && groups.Children[2 * i + 1] is UniformGrid { Columns: 2, Children.Count: 1 } row
-                && FindOrNull<Button>(row, tiles[i])?.IsVisible == true, headings[i] + " groups just " + tiles[i]);
+                && groups.Children[2 * i + 1] is UniformGrid { Columns: 1, Children.Count: 1 } row
+                && FindOrNull<Button>(row, tiles[i]) is { IsVisible: true } tile && tile.ActualWidth > groups.ActualWidth * 0.9,
+                headings[i] + " groups just " + tiles[i] + " across the whole row");
         }
     }
 

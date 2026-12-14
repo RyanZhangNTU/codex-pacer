@@ -175,7 +175,8 @@ internal sealed partial class SettingsWindow
                 heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
                 groups.Children.Add(heading);
             }
-            var tiles = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -6, -6) };
+            // One Icon's three groups hold one tile each, so each spans the row like a list of choices, as on the Mac.
+            var tiles = new UniformGrid { Columns = SingleTaskbarIcon ? 1 : 2, Margin = new Thickness(0, 0, -6, -6) };
             groups.Children.Add(tiles);
             foreach (string id in ids)
                 tiles.Children.Add(compactTiles.TryGetValue(id, out var tile) ? tile.Root
