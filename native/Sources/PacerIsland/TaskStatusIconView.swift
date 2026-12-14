@@ -20,6 +20,7 @@ struct TaskStatusIconView: NSViewRepresentable {
     let animates: Bool
     var completionPulseOnly = false
     var spotlight: Spotlight?
+    var showsGlyph = true
     @Environment(\.pacerPreviewPalette) private var previewPalette
 
     func makeNSView(context: Context) -> TaskStatusIconNSView { TaskStatusIconNSView() }
@@ -28,6 +29,7 @@ struct TaskStatusIconView: NSViewRepresentable {
                           color: NSColor(color).cgColor, animates: animates,
                           completionPulseOnly: completionPulseOnly), palette: previewPalette ?? .current)
         if let spotlight { view.setSpotlight(spotlight) }
+        view.setGlyphVisible(showsGlyph)
     }
 }
 
@@ -279,6 +281,8 @@ final class TaskStatusIconNSView: NSView {
     deinit { if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver) } }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func setGlyphVisible(_ visible: Bool) { glyphHost.isHidden = !visible }
 
     /// SwiftUI may size the view after its first layout pass; the icon stays centred.
     override func setFrameSize(_ newSize: NSSize) {

@@ -147,6 +147,37 @@ Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 e
 
 Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle-cpu-checks).
 
+## Taskbar mode
+
+One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
+
+Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout.
+
+- **One Icon** (`single`, the default) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
+- **Separate Icons** (`separate`) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
+
+In One Icon the Quota tile works like the other two: a plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota. You can choose which warnings to show. One Icon always uses a dot, so it hides the style and limit controls.
+
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. An active warning adds a dot at the top left of the first icon if warnings are in the layout.
+
+Click a preview icon or press Enter or Space to inspect it. In Separate Icons, use Left or Right to move a quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
+
+Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
+
+The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`, which can be the overflow chevron. Alerts use icon 1. The shell places the HWND once in the anchor monitor's work area before showing the flyout. The surface rests 12 pixels from the taskbar. Height changes resize the surface and its region inside the fixed window. The glass backdrop follows the same outline, and clicks outside it pass through.
+
+After the first snapshot, the shell lays out the flyout by icon 1, shows it behind an empty window region, then initializes the hidden glass backdrop. Each step runs separately at dispatcher idle so a click can interrupt between steps. The shell draws full and partially faded frames before hiding the flyout and keeping its controls and backdrop for the next open. This repeats when you switch to Taskbar mode or a display change invalidates the canvas.
+
+The panel and alerts start transparent. Ticks less than half a display frame apart count as the same frame. The fade begins after two consecutive intervals no longer than the greater of 1.5 display frames and 25 ms, or on the first tick after a 120 ms timeout. Each tick advances the fade and slide by at most the greater of 1.5 display frames and 1/60 second, so slow frames stretch the motion. At regular cadence the panel and alerts open in 200 ms with cubic ease-out and close in 140 ms, then the window hides. A tray click during motion reverses the panel immediately from its current progress, with duration scaled to the distance left. Turning off Windows Animation effects keeps the fade and removes the slide. Panel input ends when closing starts. A tray click within 400 ms of a deactivation close is consumed so the same click cannot reopen the panel.
+
+For both glass appearances, WPF draws the tint in the same layer as the rim and content, so they fade together. The native underlay still supplies blur, brightness and noise.
+
+On Windows 11, the visible Settings or Welcome page checks the registered IDs against `IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`. It watches the key with `RegNotifyChangeKeyValue`. Explorer writes an executable's record some time after its icon first appears; a new build had none even after quitting. Until a record exists, a background read compares each icon's `Shell_NotifyIconGetRect` with the taskbar's UI Automation buttons. A hidden icon reports the overflow button (`SystemTrayIcon`), and a promoted one reports its own `NotifyItemIcon`. A record always wins. Windows 10 shows no promotion hint.
+
+The tray menu takes the foreground before it reads the panel state, so an unpinned panel has already closed and the first item says Open Panel.
+
+Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu, alerts and settings checks.
+
 ## Glass and Composition backdrop
 
 `islandAppearance` uses the Mac values `classic` (Black), `liquidGlass`, `liquidGlassLight` and `graphite`. A missing or unknown value means `liquidGlass`. A change saves at once without restarting the engine or collectors.
@@ -183,6 +214,7 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 ## Displays and fullscreen
 
+- In Settings → Position, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint.
 - The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.

@@ -11,12 +11,13 @@ public partial class IslandWindow
 {
     private bool hideCollapsed, canHideCollapsed, hiddenHoverFeedback;
     private readonly DispatcherTimer hiddenDwell = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    internal bool ShowsHiddenIsland => canHideCollapsed && hideCollapsed && !expanded && !pinned && !ShowingAlert && move?.Active != true;
+    internal bool ShowsHiddenIsland => !InTaskbarMode && canHideCollapsed && hideCollapsed && !expanded && !pinned && !ShowingAlert && move?.Active != true;
 
     // Core counts running groups and marks the panel's top-level unread endings. Its expiry
     // snapshot removes an ending even if there has been no other activity.
     private bool UpdateCollapsedVisibility()
     {
+        if (InTaskbarMode) return false;
         string mode = compactPreferences.IslandHideMode;
         bool hide = mode switch
         {

@@ -22,8 +22,7 @@ public partial class App : Application
     private DeepSeekConnectionCoordinator? webConnection;
     private ClaudeConnectionCoordinator? claudeConnection;
     private HarnessAccounts? harnessAccounts;
-    private Forms.NotifyIcon? tray;
-    private System.Drawing.Icon? trayIcon;
+    internal TrayIcons? Tray { get; private set; }
     private IslandWindow? island;
     private bool quitting, sleeping;
     private DesktopPreferences preferences = new();
@@ -353,16 +352,15 @@ public partial class App : Application
                 value.IslandPlacement != preferences.IslandPlacement) launchPosition = null;
             preferences = value;
             island.ApplyPreferences(launchPosition is int forced ? value with { Position = positions[forced], DisplayMode = "floating", IslandPlacement = null } : value);
+            Tray?.ApplyPreferences(value);
         };
         island.ApplyPreferences(positionIndex >= 0 ? preferences with { Position = positions[position], DisplayMode = "floating", IslandPlacement = null } : preferences);
         MainWindow = island;
-        var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add(ui.Text("windows.show_island"), null, (_, _) => Dispatcher.Invoke(island.Reveal));
-        menu.Items.Add(ui.Text("common.settings"), null, (_, _) => Dispatcher.Invoke(OpenSettings));
-        menu.Items.Add(ui.Text("common.quit"), null, (_, _) => Dispatcher.Invoke(Quit));
-        trayIcon = new System.Drawing.Icon(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"), 32, 32);
-        tray = new Forms.NotifyIcon { Icon = trayIcon, Text = "Codex Pacer", ContextMenuStrip = menu, Visible = capture < 0 };
-        tray.DoubleClick += (_, _) => Dispatcher.Invoke(island.Reveal);
+        if (capture < 0)
+        {
+            var tray = Tray = new TrayIcons(ui, island, engine, preferences, OpenSettings, Quit);
+            island.TaskbarIconAnchor = uid => tray.Anchor(uid);
+        }
         island.QuitRequested += Quit;
         island.SettingsRequested += OpenSettings;
         island.ProviderSettingsRequested += OpenProviderSettings;
@@ -373,7 +371,8 @@ public partial class App : Application
             catch (Exception error) when (DeepSeekLoginWindow.Recoverable(error) || error is EngineCommandException)
             { if (!quitting) island.SetStatus(ui.Text("windows.connection.refresh_failed")); }
         };
-        island.Show();
+        if (preferences.TaskbarMode) island.StartTaskbarPresentation();
+        else island.Show();
         if (activationQa != null && e.Args.Contains("--hide-before-activation")) island.Hide();
         if (capture < 0 && e.Args.Contains("--settings")) OpenSettings();
         string executable = Path.Combine(AppContext.BaseDirectory, "Engine", "PacerEngine.exe");
@@ -421,7 +420,7 @@ public partial class App : Application
             await island.SynchronizeExpansionAsync();
             if (preferencesUnavailable) island.SetStatus(ui.Text("windows.settings.read_failed"));
             if (demo && stage != 0) await engine.SendAsync("demoStage", new { demoStage = stage });
-            if (demo && demoAlert == null && !e.Args.Contains("--collapsed")) island.Reveal();
+            if (demo && demoAlert == null && !e.Args.Contains("--collapsed") && (!preferences.TaskbarMode || capture >= 0)) island.Reveal();
             if (capture < 0 && !preferencesUnavailable) await BeginGuidesAsync(e.Args);
             if (capture < 0) await StartWindowsUpdaterAsync(e.Args);
             if (capture >= 0)
@@ -618,6 +617,7 @@ public partial class App : Application
     {
         if (quitting) return;
         quitting = true;
+        Tray?.Dispose();
         StopKernelWatchdog();
         HarnessGuideFloat.Current?.Close();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
@@ -637,11 +637,15 @@ public partial class App : Application
         notifications?.Dispose();
         notificationLifetime.Dispose();
         if (engine != null) await engine.DisposeAsync();
-        tray?.Dispose();
-        trayIcon?.Dispose();
         if (island != null) island.AllowClose = true;
         instance?.Dispose();
         Shutdown();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        Tray?.Dispose();
+        base.OnExit(e);
     }
 
     private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs change)

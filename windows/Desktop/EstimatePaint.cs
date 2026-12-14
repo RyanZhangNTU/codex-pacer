@@ -96,6 +96,7 @@ internal sealed class EstimatePaint : FrameworkElement
     internal bool Stale { get => stale; set { if (stale == value) return; stale = value; InvalidateVisual(); } }
     internal bool Flowing { get => flowing; set { if (flowing == value) return; flowing = value; InvalidateVisual(); } }
     internal Color? PreviewTrack { get; set; }
+    internal TaskbarInk? Taskbar { get; set; }
     /// The arc layer also draws the faint full circle under the estimate.
     internal bool Track { get => track; set { if (track == value) return; track = value; InvalidateVisual(); } }
     /// The arc layer also marks its head with a small white dot.
@@ -108,13 +109,14 @@ internal sealed class EstimatePaint : FrameworkElement
         switch (layer)
         {
             case Layer.Arc:
-                if (track) drawing.DrawEllipse(null, Pen(WithAlpha(PreviewTrack ?? PacerPalette.Neutral, 0.11), stroke, PenLineCap.Flat), center, radius, radius);
+                if (track) drawing.DrawEllipse(null, Pen((Taskbar?.Track as SolidColorBrush)?.Color ??
+                    WithAlpha(PreviewTrack ?? PacerPalette.Neutral, 0.11), stroke, PenLineCap.Flat), center, radius, radius);
                 if (f <= 0.0005) return;
                 // The glow goes once the estimate is stale, as on the Mac.
                 if (!stale && glow > 0) drawing.DrawGeometry(null, Pen(WithAlpha(ink, 0.22), glow, PenLineCap.Round), Arc(center, radius, 0, f));
                 drawing.DrawGeometry(null, Pen(ink, stroke, PenLineCap.Round), Arc(center, radius, 0, f));
                 if (head && f is > 0.02 and < 0.9995)
-                    drawing.DrawEllipse(Brushes.White, null, new Point(center.X + radius * Math.Sin(f * 2 * Math.PI), center.Y - radius * Math.Cos(f * 2 * Math.PI)), 1.25, 1.25);
+                    drawing.DrawEllipse(Taskbar?.Neutral ?? Brushes.White, null, new Point(center.X + radius * Math.Sin(f * 2 * Math.PI), center.Y - radius * Math.Cos(f * 2 * Math.PI)), 1.25, 1.25);
                 break;
             case Layer.Flow:
                 double end = Math.Min(f, limit), begin = Math.Min(start, end);
@@ -251,9 +253,9 @@ internal sealed class HelperLight
         double from = Math.Max(0, head) + Gap, to = end - Gap;
         return to - from < 2 * Gap ? null : (from, to);
     }
-    internal void Set((double Start, double End)? stretch, bool animate, bool live, int frameRate)
+    internal void Set((double Start, double End)? stretch, bool animate, bool live, int frameRate, TaskbarInk? taskbar = null)
     {
-        Paint.Ink = PacerPalette.Provider("codex") is SolidColorBrush brush ? brush.Color : PacerPalette.Neutral;
+        Paint.Ink = (taskbar?.Provider("codex") ?? PacerPalette.Provider("codex")) is SolidColorBrush brush ? brush.Color : PacerPalette.Neutral;
         Paint.Start = stretch?.Start ?? 0; Paint.Limit = stretch?.End ?? 0;
         Paint.Still = stretch != null && !animate;
         bool travel = stretch != null && animate && live;

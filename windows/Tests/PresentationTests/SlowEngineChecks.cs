@@ -27,6 +27,7 @@ internal static class SlowEngineChecks
         void ReplyCounts(string id) => Reply(new { protocolVersion = 1, type = "result", id, ok = true,
             value = new { requests = Volatile.Read(ref requests), replies = Volatile.Read(ref replies) } });
         using var alertNotifications = mode == "alert" ? new AlertNotificationListener() : null;
+        int alertFixtureCommands = 0;
         string? prepared = null, completed = null, alertTask = null;
         int hookUpdates = 0;
         string? pendingHookUpdate = null;
@@ -38,7 +39,10 @@ internal static class SlowEngineChecks
         {
             using var json = JsonDocument.Parse(line); string id = json.RootElement.GetProperty("id").GetString()!;
             string method = json.RootElement.GetProperty("method").GetString()!;
-            if (alertNotifications != null && method == "listenForAlertNotifications")
+            if (alertNotifications != null && method != "taskbarCommandCount") alertFixtureCommands++;
+            if (alertNotifications != null && method == "taskbarCommandCount")
+                Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = alertFixtureCommands });
+            else if (alertNotifications != null && method == "listenForAlertNotifications")
             {
                 var subscription = alertNotifications.Subscribe(new IntPtr(json.RootElement.GetProperty("params").GetProperty("window").GetInt64()));
                 Reply(new { protocolVersion = 1, type = "result", id, ok = true, value = subscription });

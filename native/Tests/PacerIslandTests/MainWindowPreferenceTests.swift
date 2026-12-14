@@ -89,7 +89,7 @@ final class MainWindowPreferenceTests: XCTestCase {
     func testPreferenceSearchOpensThePaneAndEditorForEachRow() {
         let routes: [(SettingsDestination, [String])] = [
             (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
-            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "settings.main_display"]),
+            (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display"]),
             (.page(.collapseExpand), CollapseExpandRow.allCases.map(\.rawValue) + ["main.panel.expand.click"]),
             (.page(.layout), ["layout.arrangement"]),
             (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.quota_component.track",
@@ -103,6 +103,9 @@ final class MainWindowPreferenceTests: XCTestCase {
                 XCTAssertEqual(SettingsDestination.matches(L10n.text(key), services: []).first, destination, key)
             }
         }
+        let menuBar = SettingsDestination.matches(L10n.text("appearance.menu_bar"), services: [])
+        XCTAssertTrue(menuBar.contains(.page(.position)))
+        XCTAssertTrue(menuBar.contains(.page(.layout)))
     }
 
     func testAboutKeepsTheHelpTabForAnOldHelpPage() {

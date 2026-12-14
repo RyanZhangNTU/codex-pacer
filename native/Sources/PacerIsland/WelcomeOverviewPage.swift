@@ -290,16 +290,22 @@ private struct WelcomeDockedStrip: View {
 }
 
 struct WelcomePlacementPreview: View {
-    let attached: Bool
+    enum Mode { case notch, floating, menuBar }
+    let mode: Mode
+    var model: IslandModel? = nil
+
+    init(attached: Bool) { self.mode = attached ? .notch : .floating }
+    init(mode: Mode, model: IslandModel) { self.mode = mode; self.model = model }
 
     var body: some View {
         WelcomeScreenPreview(menuBarHeight: 14) { size in
-            if attached {
+            switch mode {
+            case .notch:
                 Color.clear.frame(width: 92, height: 14)
                     .modifier(IslandSurface(appearance: .classic, attached: true, expanded: false, collapsedRadius: 7, notchBlack: 1))
                     .position(x: size.width / 2, y: 7)
                 WelcomePointer().frame(width: 11, height: 18).position(x: size.width * 0.68, y: 79)
-            } else {
+            case .floating:
                 WelcomeMiniBar(attached: false, width: 124).position(x: 112, y: 65)
                 Path { path in
                     path.move(to: CGPoint(x: 184, y: 64))
@@ -308,6 +314,41 @@ struct WelcomePlacementPreview: View {
                 .stroke(.white.opacity(0.45), style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [0.5, 5]))
                 WelcomeDockedStrip().frame(width: 16, height: 52).position(x: size.width - 2, y: 66)
                 WelcomePointer().frame(width: 11, height: 18).position(x: 138, y: 75)
+            case .menuBar:
+                if let model {
+                    let light = model.menuBarLight ?? false
+                    Rectangle().fill(light ? Color(white: 0.88) : Color(white: 0.23))
+                        .frame(width: size.width, height: 14)
+                        .overlay(alignment: .trailing) {
+                            MenuBarMiniBar(model: model, snapshot: model.compactBarSnapshot(menuBar: true), light: light)
+                                .environment(\.islandLayoutProbe, true)
+                                .scaleEffect(14 / MenuBarMiniBar.height, anchor: .trailing)
+                                .padding(.trailing, 6)
+                        }
+                        .position(x: size.width / 2, y: 7)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous).fill(AgentProvider.codex.shade(light: false).opacity(0.45)).frame(width: 12, height: 12)
+                        Capsule().fill(.white.opacity(0.7)).frame(width: 44, height: 4)
+                    }
+                    HStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 3, style: .continuous).fill(AgentProvider.claude.shade(light: false).opacity(0.45)).frame(width: 12, height: 12)
+                        Capsule().fill(.white.opacity(0.5)).frame(width: 32, height: 4)
+                    }
+                    HStack(spacing: 12) {
+                        Circle().trim(from: 0, to: 0.6).stroke(AgentProvider.codex.shade(light: false), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).frame(width: 14, height: 14)
+                        Circle().trim(from: 0, to: 0.8).stroke(AgentProvider.claude.shade(light: false), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90)).frame(width: 14, height: 14)
+                    }
+                    .padding(.leading, 18)
+                }
+                .padding(10)
+                .frame(width: 96, height: 68, alignment: .topLeading)
+                .modifier(IslandSurface(appearance: .classic, attached: false, expanded: true, collapsedRadius: 10))
+                .position(x: size.width - 56, y: 52)
+                WelcomePointer().frame(width: 11, height: 18).position(x: size.width - 14, y: 16)
             }
         }
         .frame(height: 124)

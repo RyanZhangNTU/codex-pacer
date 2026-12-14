@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 
 namespace CodexPacer.Windows;
@@ -12,8 +13,11 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     private CompactLayoutEditorView? compactEditor;
+    private TextBlock? compactIconsDetail;
+    private StackPanel? compactGroups, compactWarningOptions;
     private readonly Dictionary<string, ComboBox> compactChoices = new();
     private CompactProjection? compactProjection;
+    private bool SingleTaskbarIcon => session.Current.TaskbarMode && compactProjection?.Settings?.SeparateIcons != true;
     private bool revealQuota;
 
     private void OnShellProjectionChanged(string method)
@@ -37,7 +41,8 @@ internal sealed partial class SettingsWindow
     private void ClearCollapsed()
     {
         compactEditor?.CancelGesture(); if (compactEditor != null) compactEditor.IsEnabled = false;
-        compactEditor = null; compactChoices.Clear(); compactProjection = null;
+        compactEditor = null; compactIconsDetail = null; compactChoices.Clear(); compactProjection = null;
+        compactGroups = compactWarningOptions = null;
         quotaMenus.Clear(); quotaPanel = null; quotaCardState = null; quotaSummary = null;
         compactTiles.Clear(); compactInspector = null; compactInspectorTitle = null; compactInspectorToggle = null; compactInspectorIcon = null; compactNotice = null;
         compactInspectorPanels.Clear();
@@ -65,18 +70,23 @@ internal sealed partial class SettingsWindow
         }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
     private string[] CompactProviders() => NativeCompactBar.Providers(session.Current, engine?.LatestSnapshot);
-    private CompactProjection ReadCompact() => NativeCompactBar.Shared.Read(session.Current, ui.Language, CompactProviders(), engine?.LatestSnapshot?.CompactContext, session: session);
+    private NativeCompactBar LayoutBar => session.Current.TaskbarMode ? NativeCompactBar.Taskbar : NativeCompactBar.Shared;
+    private CompactProjection ReadCompact(bool taskbar = false) => (taskbar ? NativeCompactBar.Taskbar : NativeCompactBar.Shared)
+        .Read(session.Current, ui.Language, CompactProviders(), engine?.LatestSnapshot?.CompactContext, session: session);
     private async Task EditCompact(CompactEdit edit)
     {
         if (sourceClosed || !CollapsedEditorOpen || busy || compactEditor?.IsVisible != true) return;
         bool removingQuota = edit.Kind == "hide" && edit.Component == compactSelected && edit.Component?.StartsWith("quota:", StringComparison.Ordinal) == true;
+        bool taskbar = session.Current.TaskbarMode;
+        var bar = LayoutBar;
         CompactProjection? edited = null;
         var snapshot = engine?.LatestSnapshot ?? ShellProjection.Client?.LatestSnapshot;
         if (snapshot == null) return;
         var result = await Change(async p =>
         {
-            edited = await NativeCompactBar.Shared.ReadAsync(p, ui.Language, NativeCompactBar.Providers(p, snapshot), snapshot?.CompactContext, action: edit);
-            return edited.Apply(p);
+            if (p.TaskbarMode != taskbar) return p;
+            edited = await bar.ReadAsync(p, ui.Language, NativeCompactBar.Providers(p, snapshot), snapshot.CompactContext, action: edit);
+            return edited.Apply(p, taskbar);
         });
         if (result != PreferencesApplyResult.Applied)
         {
@@ -86,7 +96,7 @@ internal sealed partial class SettingsWindow
         }
         if (edited == null) return;
         if (edited.AddedQuota is { } added) compactSelected = added;
-        else if (removingQuota)
+        else if (removingQuota && !SingleTaskbarIcon)
             compactSelected = edited.QuotaIds.FirstOrDefault();
         RefreshValues();
     }
@@ -97,48 +107,81 @@ internal sealed partial class SettingsWindow
     private Button? compactInspectorToggle;
     private TextBlock? quotaSummary;
     private string? compactSelected;
+    /// The component the Layout inspector describes; read by the presentation checks.
+    internal string? CompactSelected => compactSelected;
 
     private Button? compactInfoButton;
     // Each component choice's segments, by option and value.
     private readonly Dictionary<string, Dictionary<string, RadioButton>> compactSegments = new();
 
-    /// As on the Mac: the bar to click and drag, every component by group to add
-    /// or remove, and the settings of the one selected. What each component is
-    /// sits behind the inspector's info button.
+    /// The desktop preview and component library share one selection and inspector.
     private void BuildCollapsed()
     {
-        compactProjection = ReadCompact();
-        if (compactProjection.Components.Length == 0)
+        bool taskbar = session.Current.TaskbarMode;
+        var projection = ReadCompact(taskbar); compactProjection = projection;
+        if (projection.Components.Length == 0)
         {
-            form.Children.Add(Detail(!ShellProjection.HasFailure("projectCompactBar") ? "…" : ui.Text("windows.connection.refresh_failed")));
+            form.Children.Add(Detail(!LayoutBar.HasFailure ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
         }
-        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor);
+        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact, taskbar) { Margin = new Thickness(0, 0, 0, taskbar ? 8 : 22) }; editors.Add(compactEditor);
         var restore = new Button { Content = ui.Text("common.restore_defaults") };
         Identify(restore, "compact.restore", ui.Text("common.restore_defaults")); editors.Add(restore);
         restore.Click += async (_, _) => { if (CollapsedEditorOpen && restore.IsEnabled && restore.IsVisible) { await EditCompact(new("restore")); RefreshValues(); } };
-        AddEditorHint("main.collapsed.subtitle", restore);
+        if (taskbar)
+        {
+            var icons = SegmentChoices("compact.icons", "layout.icons", compactSegments["icons"] = new(),
+                [("single", "layout.icons.single"), ("separate", "layout.icons.separate")],
+                value => EditCompact(new("icons", Value: value)));
+            form.Children.Add(Card(InfoRow(ui.Text("layout.icons"), icons)));
+            form.Children.Add(compactIconsDetail = CardFooter(""));
+        }
+        else AddEditorHint("main.collapsed.subtitle", restore);
         form.Children.Add(compactEditor);
+        if (taskbar) AddEditorHint("windows.taskbar_layout_hint", restore);
         compactEditor.ComponentSelected += SelectCompactComponent;
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition()); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(264) });
         var library = new StackPanel(); library.Children.Add(SectionTitle(ui.Text("main.collapsed.components")));
-        var groups = new StackPanel { Margin = new Thickness(14) };
-        foreach (var group in compactProjection.Groups)
-        {
-            var heading = Label(group.Label, 11.5); heading.Margin = new Thickness(0, groups.Children.Count == 0 ? 0 : 14, 0, 7);
-            heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
-            var tiles = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -6, -6) };
-            groups.Children.Add(heading); groups.Children.Add(tiles);
-            foreach (string id in group.Components)
-                tiles.Children.Add(id == "quotaComponent" ? QuotaTile() : CompactTile(compactProjection.Components.Single(value => value.Id == id)));
-        }
-        library.Children.Add(Card(groups)); columns.Children.Add(library);
+        compactGroups = new StackPanel { Margin = new Thickness(14) };
+        ArrangeCompactGroups(compactGroups, projection);
+        library.Children.Add(Card(compactGroups)); columns.Children.Add(library);
         var inspector = new StackPanel(); inspector.Children.Add(SectionTitle(ui.Text("main.collapsed.selected")));
         inspector.Children.Add(compactInspector = Card(BuildCompactInspector()));
         Grid.SetColumn(inspector, 2); columns.Children.Add(inspector);
         form.Children.Add(columns);
         RevealQuota();
+    }
+
+    private void ArrangeCompactGroups(StackPanel groups, CompactProjection projection)
+    {
+        // Reuse the tile buttons when the icon choice changes.
+        foreach (var grid in groups.Children.OfType<UniformGrid>()) grid.Children.Clear();
+        groups.Children.Clear();
+        if (SingleTaskbarIcon)
+        {
+            AddTiles(["activity"], ui.Text("layout.icons.when_busy"));
+            AddTiles(["quotaComponent"], ui.Text("layout.icons.when_idle"));
+            AddTiles(["warnings"], ui.Text("layout.icons.when_warning"));
+        }
+        else if (session.Current.TaskbarMode) AddTiles(projection.Groups.SelectMany(group => group.Components));
+        else foreach (var group in projection.Groups) AddTiles(group.Components, group.Label);
+
+        void AddTiles(IEnumerable<string> ids, string? label = null)
+        {
+            if (label != null)
+            {
+                var heading = Label(label, 11.5); heading.Margin = new Thickness(0, groups.Children.Count == 0 ? 0 : 14, 0, 7);
+                heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+                groups.Children.Add(heading);
+            }
+            // One Icon's three groups hold one tile each, so each spans the row like a list of choices, as on the Mac.
+            var tiles = new UniformGrid { Columns = SingleTaskbarIcon ? 1 : 2, Margin = new Thickness(0, 0, -6, -6) };
+            groups.Children.Add(tiles);
+            foreach (string id in ids)
+                tiles.Children.Add(compactTiles.TryGetValue(id, out var tile) ? tile.Root
+                    : id == "quotaComponent" ? QuotaTile() : CompactTile(projection.Components.Single(value => value.Id == id)));
+        }
     }
 
     private FrameworkElement QuotaTile()
@@ -147,9 +190,15 @@ internal sealed partial class SettingsWindow
         var tile = BuildLibraryTile("compact.component." + id, ui.Text("layout.quota_component"), "circle.circle",
             ui.Text("layout.quota_component.detail"), () =>
             {
+                if (SingleTaskbarIcon)
+                {
+                    if (compactEditor?.PrimaryQuota is { } quota) SelectCompactComponent(quota);
+                    return;
+                }
                 var ids = compactProjection?.QuotaIds ?? [];
                 if (ids.Length > 0) SelectCompactComponent(ids[(Array.IndexOf(ids, compactSelected) + 1) % ids.Length]);
-            }, () => EditCompact(new("addQuota")));
+            // One Icon's quota tile works like its neighbors: the check removes the quota the icon shows.
+            }, () => SingleTaskbarIcon && compactEditor?.PrimaryQuota is { } shown ? EditCompact(new("hide", shown)) : EditCompact(new("addQuota")));
         compactTiles[id] = tile;
         tile.Root.Margin = new Thickness(0, 0, 6, 6);
         return tile.Root;
@@ -258,8 +307,7 @@ internal sealed partial class SettingsWindow
         clock.Children.Add(Choice("clockShow", "layout.option.clock_show", CompactOptionSegments("clockShow", "layout.option.clock_show",
             [("always", "layout.option.clock_show.always"), ("peak", "layout.option.clock_show.peak")], value => Choose("clockShow", value))));
         compactInspectorPanels["priceClock"] = clock; body.Children.Add(clock);
-        // Which warnings the bar shows is chosen in Notifications, beside their
-        // system notifications; this card keeps their style and limit.
+        // One Icon always uses a dot. All modes link to Notifications for the warning choices.
         var warnings = new StackPanel(); warnings.Children.Add(Hair());
         var chooseRow = new Grid();
         chooseRow.ColumnDefinitions.Add(new ColumnDefinition()); chooseRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -270,9 +318,10 @@ internal sealed partial class SettingsWindow
         Identify(chooseWarnings, "compact.warnings.choose", ui.Text("main.collapsed.warnings_choose"));
         chooseWarnings.Click += async (_, _) => { if (CollapsedEditorOpen) await NavigateAsync("reminders"); };
         warnings.Children.Add(chooseWarnings);
-        warnings.Children.Add(Choice("warningStyle", "layout.option.warning_style", CompactOptionSegments("warningStyle", "layout.option.warning_style",
+        compactWarningOptions = new StackPanel(); warnings.Children.Add(compactWarningOptions);
+        compactWarningOptions.Children.Add(Choice("warningStyle", "layout.option.warning_style", CompactOptionSegments("warningStyle", "layout.option.warning_style",
             [("capsule", "layout.option.warning_style.capsule"), ("dot", "layout.option.warning_style.dot")], value => Choose("warningStyle", value))));
-        warnings.Children.Add(Choice("warningLimit", "layout.option.warning_limit", CompactOptionSegments("warningLimit", "layout.option.warning_limit",
+        compactWarningOptions.Children.Add(Choice("warningLimit", "layout.option.warning_limit", CompactOptionSegments("warningLimit", "layout.option.warning_limit",
             [("2", "layout.option.warning_limit.two"), ("0", "layout.option.warning_limit.all")], value => Choose("warningLimit", value == "2" ? 2 : 0))));
         compactInspectorPanels["warnings"] = warnings; body.Children.Add(warnings);
         return body;
@@ -327,17 +376,36 @@ internal sealed partial class SettingsWindow
     private void RefreshCollapsed()
     {
         if (compactEditor == null) return;
-        var projection = ReadCompact();
-        if (projection.Components.Length == 0) { compactEditor.IsEnabled = false; return; }
+        bool taskbar = session.Current.TaskbarMode;
+        var projection = ReadCompact(taskbar);
+        if (projection.Components.Length == 0)
+        {
+            compactEditor.IsEnabled = false;
+            // A pending projection may already include a newly added quota.
+            if (taskbar) compactTiles["quotaComponent"].Toggle!.IsEnabled = false;
+            return;
+        }
+        bool wasSingle = SingleTaskbarIcon;
         compactProjection = projection;
+        bool single = SingleTaskbarIcon;
+        if (single != wasSingle) ArrangeCompactGroups(compactGroups!, projection);
+        compactWarningOptions!.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
         bool docked = session.Current.DisplayMode != "notch" &&
             (session.Current.IslandPlacement?.Vertical ?? session.Current.Position != "center");
-        compactEditor.Update(projection, docked, session.Current.DisplayMode == "notch", engine?.LatestSnapshot); compactEditor.IsEnabled = !busy && !session.RequiresRestart;
+        compactEditor.Update(projection, !taskbar && docked, !taskbar && session.Current.DisplayMode == "notch",
+            engine?.LatestSnapshot, session.Current.AccentColor); compactEditor.IsEnabled = !busy && !session.RequiresRestart;
         var components = projection.Components.ToDictionary(value => value.Id);
         // The chosen component, or the first one on the bar, so the inspector always describes something.
         var available = projection.Groups.SelectMany(group => group.Components).Where(id => components.TryGetValue(id, out var item) && item.Available);
         var placedIds = projection.EditorLeading.Concat(projection.EditorTrailing);
         var ids = projection.QuotaIds;
+        if (single)
+        {
+            placedIds = placedIds.Where(id => id is "activity" or "warnings" || id == compactEditor.PrimaryQuota);
+            // One Icon has one quota: any quota selection means the one the icon shows now.
+            if (compactSelected?.StartsWith("quota:", StringComparison.Ordinal) == true && compactSelected != compactEditor.PrimaryQuota)
+                compactSelected = compactEditor.PrimaryQuota;
+        }
         string? selected = compactSelected != null && (placedIds.Contains(compactSelected) || available.Contains(compactSelected))
             ? compactSelected : placedIds.FirstOrDefault() ?? available.FirstOrDefault();
         compactSelected = selected;
@@ -351,16 +419,19 @@ internal sealed partial class SettingsWindow
         var quotaTile = compactTiles["quotaComponent"];
         bool quotaSelected = selected != null && ids.Contains(selected);
         PaintLibraryTile(quotaTile, ids.Length > 0, quotaSelected, false, true, null, "main.library.add_to_bar", "main.library.remove_from_bar");
-        PaintLibraryToggle(quotaTile.Toggle!, quotaTile.Label, false, false, "main.library.add_to_bar", "main.library.remove_from_bar");
-        quotaTile.Toggle!.IsEnabled = !busy && !session.RequiresRestart && ids.Length < CompactBarSettings.MaximumQuotas && projection.QuotaServices.Any(service => service.Enabled);
-        quotaTile.Name.Text = quotaTile.Label + "  " + ids.Length;
-        AutomationProperties.SetItemStatus(quotaTile.Body, ids.Length.ToString());
+        // One Icon shows a check for its one quota, like the tiles beside it; Separate Icons counts and keeps adding.
+        bool quotaAdded = single && ids.Length > 0;
+        PaintLibraryToggle(quotaTile.Toggle!, quotaTile.Label, quotaAdded, false, "main.library.add_to_bar", "main.library.remove_from_bar");
+        quotaTile.Toggle!.IsEnabled = !busy && !session.RequiresRestart && (quotaAdded
+            || ids.Length < CompactBarSettings.MaximumQuotas && projection.QuotaServices.Any(service => service.Enabled));
+        quotaTile.Name.Text = single ? quotaTile.Label : quotaTile.Label + "  " + ids.Length;
+        if (!single) AutomationProperties.SetItemStatus(quotaTile.Body, ids.Length.ToString());
         var chosen = selected != null ? components[selected] : null;
         bool placed = chosen?.Shown == true;
         compactInspector!.Visibility = chosen == null ? Visibility.Collapsed : Visibility.Visible;
         if (chosen != null)
         {
-            string title = quotaSelected && ids.Length > 1 ? ui.Text("layout.quota_component.numbered").Replace("%ld", (Array.IndexOf(ids, selected) + 1).ToString()) : chosen.Label;
+            string title = quotaSelected && ids.Length > 1 && !single ? ui.Text("layout.quota_component.numbered").Replace("%ld", (Array.IndexOf(ids, selected) + 1).ToString()) : chosen.Label;
             compactInspectorTitle!.Text = title; AutomationProperties.SetName(compactInspectorTitle, title);
             if (compactInfoButton != null) AutomationProperties.SetName(compactInfoButton, ui.Text("main.info").Replace("%@", chosen.Label, StringComparison.Ordinal));
             if (chosen.Quota is { Rings.Length: > 0 } drawing)
@@ -390,6 +461,11 @@ internal sealed partial class SettingsWindow
         var choices = projection.Choices;
         compactChoices["multiRing"].SelectedValue = choices.MultiRing; compactChoices["statusShow"].SelectedValue = choices.StatusShow;
         void Pick(string id, string value) { foreach (var segment in compactSegments[id]) segment.Value.IsChecked = segment.Key == value; }
+        if (compactIconsDetail != null)
+        {
+            Pick("icons", single ? "single" : "separate");
+            compactIconsDetail.Text = ui.Text(single ? "layout.icons.single_detail" : "windows.taskbar_icons_separate_detail");
+        }
         Pick("multiCore", choices.MultiCore); Pick("endMark", choices.EndMark ? "on" : "off"); Pick("statusWidth", choices.StatusWidth);
         Pick("rateMeasure", choices.RateMeasure); Pick("firstOutput", choices.FirstOutput);
         Pick("clockShow", choices.ClockShow);

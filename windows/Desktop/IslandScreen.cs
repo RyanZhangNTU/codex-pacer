@@ -83,6 +83,13 @@ public partial class IslandWindow
     private void QueueDisplayRefresh(bool force = false)
     {
         if (presentationStopped || screenGeometry != null || move?.Active == true) return;
+        if (InTaskbarMode)
+        {
+            // Moving the tray panel also sends WM_WINDOWPOSCHANGED. Only topology
+            // changes need to resolve the icon again.
+            if (force) RefreshTaskbarAnchor();
+            return;
+        }
         displayForce |= force;
         if (displayRefreshPending) { displayRefreshAgain = true; return; }
         displayRefreshPending = true;
@@ -90,7 +97,7 @@ public partial class IslandWindow
         {
             try
             {
-                if (presentationStopped || !Shell.IsLoaded || move?.Active == true) return;
+                if (presentationStopped || InTaskbarMode || !Shell.IsLoaded || move?.Active == true) return;
                 bool requested = displayForce; displayForce = false;
                 var selected = SelectedDisplay.Display;
                 ArriveOnDisplay(selected);
@@ -115,6 +122,7 @@ public partial class IslandWindow
     }
     private ScreenRectangle TargetMonitorBounds()
     {
+        if (InTaskbarMode) return ActiveTaskbarAnchor?.Monitor ?? taskbarMonitor;
         if (SelectedDisplay.Display is { } selected) return selected.Bounds;
         var current = IslandScreen.Read(this);
         return new((int)Math.Round(current.Screen.X * current.Scale), (int)Math.Round(current.Screen.Y * current.Scale),

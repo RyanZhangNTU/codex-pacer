@@ -7,6 +7,83 @@ import PacerTestSupport
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+    private func settingsWindow<Pane: View>(_ pane: Pane) async throws -> NSWindow {
+        let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 850).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 850), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        return window
+    }
+
+    func testSettingsPositionLinksEveryModeToTheBarEditor() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.position")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        for mode in [IslandDisplayMode.notch, .floating, .menuBar] {
+            var navigation = SettingsSelection(from: defaults)
+            navigation.open(.editor(.expandedPanel))
+            navigation.open(.page(.position))
+            let pane = SettingsPositionPane(model: model, displayMode: .constant(mode), position: .constant(nil),
+                displayID: .constant(0), fullscreen: .constant(false), positionPerDisplay: .constant(false),
+                openLayout: { navigation.open(.editor(.collapsedBar)) })
+            let window = try await settingsWindow(pane)
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+            let labels = accessibilityValues(.staticText, in: host)
+            XCTAssertEqual(labels.contains(L10n.text("layout.collapsed_link")), mode != .menuBar)
+            XCTAssertEqual(labels.contains(L10n.text("menu_bar.layout_link")), mode == .menuBar)
+            let link = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == L10n.text("menu_bar.open_layout") })
+            XCTAssertEqual(link.accessibilityPerformPress?(), true)
+            XCTAssertEqual(navigation.destination, .editor(.collapsedBar))
+        }
+        await model.shutdown()
+    }
+
+    func testMenuBarLibraryAndWarningInspectorFollowTheIconMode() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.menuBarLibrary")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let headings = ["layout.icons.when_busy", "layout.icons.when_idle", "layout.icons.when_warning"].map { L10n.text($0) }
+        let groups = CompactIslandLayout.Group.allCases.map(\.label)
+        let activity = CompactBarConfiguration.Item.activity.label
+        let quota = L10n.text("layout.quota_component")
+        let warnings = CompactBarConfiguration.Item.warnings.label
+        let tiles = [activity, CompactBarConfiguration.Item.status.label, CompactBarConfiguration.Item.tps.label,
+                     CompactBarConfiguration.Item.firstOutput.label, quota, CompactBarConfiguration.Item.priceClock.label, warnings]
+
+        for (menuBar, icons) in [(true, CompactBarConfiguration.Icons.single), (true, .separate), (false, .single)] {
+            var layout = CompactBarConfiguration()
+            layout.icons = icons
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(.warnings),
+                providers: [.codex, .deepseek], openNotifications: {}, menuBar: menuBar)
+            let window = try await settingsWindow(pane)
+            defer { window.close() }
+            let single = menuBar && icons == .single
+            let elements = accessibilityElements(in: try XCTUnwrap(window.contentView))
+            let labels = elements.compactMap { element -> String? in
+                guard element.accessibilityRole?() != .button else { return nil }
+                let value: String? = element.accessibilityValue?()
+                return value ?? element.accessibilityLabel?() ?? element.accessibilityTitle?()
+            }
+            let buttons = elements.compactMap { element -> String? in
+                guard element.accessibilityRole?() == .button else { return nil }
+                return element.accessibilityLabel?()
+            }
+            let library = labels.prefix { $0 != L10n.text("main.collapsed.selected") }
+            XCTAssertEqual(library.filter { headings.contains($0) || groups.contains($0) }, single ? headings : groups)
+            XCTAssertEqual(buttons.filter(tiles.contains), single ? [activity, quota, warnings] : tiles)
+            XCTAssertTrue(buttons.contains(L10n.text("main.collapsed.warnings_choose")))
+            XCTAssertEqual(labels.contains(L10n.text("layout.option.warning_style")), !single)
+            XCTAssertEqual(labels.contains(L10n.text("layout.option.warning_limit")), !single)
+        }
+        await model.shutdown()
+    }
+
     func testQuotaInspectorUsesServiceRowsAndHidesRingHintsForNumberOnly() async throws {
         let suite = testDefaultsName("SettingsWindowTests.rings")
         defer { removeTestDefaults(suite) }

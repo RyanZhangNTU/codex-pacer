@@ -63,10 +63,12 @@ internal static class PreferencesCodec
         }
         foreach (string key in new[] { "islandHideMode", "settingsLayoutTab" })
             if (root[key] != null && (root[key] is not JsonValue choice || !choice.TryGetValue<string>(out _))) root.Remove(key);
+        if (root["taskbarMode"] is not JsonValue taskbar || !taskbar.TryGetValue<bool>(out _)) root.Remove("taskbarMode");
         DesktopPreferences value;
         if (version == 1)
         {
             root.Remove("compactBarConfiguration");
+            root.Remove("taskbarConfiguration");
             value = root.Deserialize<DesktopPreferences>(Json) ?? throw new JsonException();
             value = Normalize(value) with { HasLegacyCompactSettings = root.ContainsKey("compactLayout") || root.ContainsKey("compactSingleTask") };
         }
@@ -75,7 +77,7 @@ internal static class PreferencesCodec
             var properties = JsonSerializer.SerializeToNode(new DesktopPreferences(), Json)!.AsObject();
             foreach (string property in properties.Select(pair => pair.Key).ToArray())
             {
-                if (property is "schemaVersion" or "compactBarConfiguration" or "compactLayout" or "compactComponentOptions" or "islandDisplayPlaces" or "expandedPanelLayout" or "expandedPanelOptions" or "warningKinds" or "providerModes" or "positionChosen" or "displaySelection" or "displayID" or "islandPlacement") continue;
+                if (property is "schemaVersion" or "compactBarConfiguration" or "taskbarConfiguration" or "compactLayout" or "compactComponentOptions" or "islandDisplayPlaces" or "expandedPanelLayout" or "expandedPanelOptions" or "warningKinds" or "providerModes" or "positionChosen" or "displaySelection" or "displayID" or "islandPlacement") continue;
                 if (root.TryGetPropertyValue(Key(property), out var saved)) properties[property] = saved?.DeepClone();
             }
             string displayID = ReadDisplayID(root);
@@ -124,10 +126,12 @@ internal static class PreferencesCodec
             }
             string? configuration = ReadData(root["compactBarConfiguration"], CompactBarSettings.ByteLimit);
             var compact = CompactBarSettings.Read(configuration);
+            string? taskbarConfiguration = ReadData(root["taskbarConfiguration"], CompactBarSettings.ByteLimit);
             if (compact != null) properties["warningKinds"] = JsonSerializer.SerializeToNode(compact.Warnings.Where(DesktopPreferences.WarningChoices.Contains).Distinct());
             value = Normalize(properties.Deserialize<DesktopPreferences>(Json) ?? throw new JsonException()) with
             {
                 CompactBarConfiguration = compact == null ? null : configuration,
+                TaskbarConfiguration = CompactBarSettings.Read(taskbarConfiguration) == null ? null : taskbarConfiguration,
                 HasLegacyCompactSettings = LegacyCompactKeys.Any(key => key != "deepseekRingPeriod" && root.ContainsKey(key)),
                 IslandPlacement = ReadIslandPlacement(root["islandPlacement"]), CompactComponentOptions = ReadData(root["compactComponentOptions"], CompactChoices.ByteLimit),
                 IslandDisplayPlaces = ReadDisplayPlaces(root["islandDisplayPlaces"]),
@@ -231,7 +235,7 @@ internal static class PreferencesCodec
         root["schemaVersion"] = Version;
         foreach (var property in properties)
         {
-            if (property.Key is "schemaVersion" or "compactBarConfiguration" or "compactLayout" or "compactComponentOptions" or "islandDisplayPlaces" or "expandedPanelLayout" or "expandedPanelOptions" or "warningKinds" or "providerModes" or "positionChosen" or "displaySelection" or "displayID") continue;
+            if (property.Key is "schemaVersion" or "compactBarConfiguration" or "taskbarConfiguration" or "compactLayout" or "compactComponentOptions" or "islandDisplayPlaces" or "expandedPanelLayout" or "expandedPanelOptions" or "warningKinds" or "providerModes" or "positionChosen" or "displaySelection" or "displayID") continue;
             string key = Key(property.Key);
             if (LegacyCompactKeys.Contains(key) && (preserveLegacy ||
                 !root.ContainsKey(key) && JsonNode.DeepEquals(property.Value, defaults[property.Key]))) continue;
@@ -271,7 +275,8 @@ internal static class PreferencesCodec
         else root["compactBarConfiguration"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(value.CompactBarConfiguration));
         if (value.IslandDisplayPlaces == null) root.Remove("islandDisplayPlaces");
         else root["islandDisplayPlaces"] = Convert.ToBase64String(Encoding.UTF8.GetBytes(value.IslandDisplayPlaces));
-        foreach (var (key, data) in new[] { ("expandedPanelLayout", value.ExpandedPanelLayout), ("expandedPanelOptions", value.ExpandedPanelOptions) })
+        foreach (var (key, data) in new[] { ("taskbarConfiguration", value.TaskbarConfiguration),
+            ("expandedPanelLayout", value.ExpandedPanelLayout), ("expandedPanelOptions", value.ExpandedPanelOptions) })
             if (data == null) root.Remove(key); else root[key] = Convert.ToBase64String(Encoding.UTF8.GetBytes(data));
         byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(root, Json);
         if (bytes.Length > PreferencesStore.MaximumBytes) throw new JsonException();

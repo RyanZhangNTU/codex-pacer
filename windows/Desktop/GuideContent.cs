@@ -103,7 +103,13 @@ internal sealed partial class GuideContent : StackPanel
         var content = new StackPanel();
         for (int i = 0; i < rows.Length; i++)
         {
-            if (i > 0) { var line = new Border { Height = 1, Margin = new Thickness(14, 0, 14, 0) }; line.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator"); content.Children.Add(line); }
+            if (i > 0)
+            {
+                var line = new Border { Height = 1, Margin = new Thickness(14, 0, 14, 0) }; line.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator");
+                var visible = new System.Windows.Data.MultiBinding { Converter = SeparatorVisibility.Instance };
+                for (int j = 0; j <= i; j++) visible.Bindings.Add(new System.Windows.Data.Binding(nameof(Visibility)) { Source = rows[j] });
+                line.SetBinding(VisibilityProperty, visible); content.Children.Add(line);
+            }
             content.Children.Add(rows[i]);
         }
         var group = new Border { Child = content, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1) };
@@ -175,11 +181,12 @@ internal sealed partial class GuideContent : StackPanel
                 if (catalog.Samples is { } samples) TaskRowGuide(samples, this, help: false);
                 break;
             case 2:
-                var cards = new Grid();
-                cards.ColumnDefinitions.Add(new ColumnDefinition()); cards.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); cards.ColumnDefinitions.Add(new ColumnDefinition());
-                cards.Children.Add(ModeCard(true, ui.Text("settings.notch"), ui.Text("welcome.placement.island_detail"), GuideArt.Placement(true)));
-                var free = ModeCard(false, ui.Text("appearance.free_move"), ui.Text("welcome.placement.free_detail"), GuideArt.Placement(false, catalog.Samples?.Badge));
-                Grid.SetColumn(free, 2); cards.Children.Add(free); Children.Add(cards);
+                Children.Add(SettingsWindow.ModeCards(14, new Thickness(0),
+                    ModeCard("notch", ui.Text("settings.notch"), ui.Text("welcome.placement.island_detail"), GuideArt.Placement(true)),
+                    ModeCard("free", ui.Text("appearance.free_move"), ui.Text("welcome.placement.free_detail"), GuideArt.Placement(false, catalog.Samples?.Badge)),
+                    ModeCard("taskbar", ui.Text("windows.taskbar"), ui.Text("windows.taskbar_detail"), GuideArt.TaskbarScene())));
+                var hint = new TaskbarPromotionHint(ui, "welcome.placement");
+                Children.Add(hint); refresh.Add(() => hint.Refresh(session.Current));
                 var controls = new CollapseExpandControls(ui, "welcome.placement", editors, () => !syncing && !changing && !session.RequiresRestart,
                     change => Edit(() => Preference(change)));
                 var group = Group(0, controls.Rows); group.Margin = new Thickness(0, 14, 0, 0); Children.Add(group);
@@ -253,7 +260,7 @@ internal sealed partial class GuideContent : StackPanel
             .Select(module => (module.Provider, module.Installed != false)).ToArray();
     }
 
-    private RadioButton ModeCard(bool attached, string title, string detail, FrameworkElement art)
+    private RadioButton ModeCard(string mode, string title, string detail, FrameworkElement art)
     {
         var card = new RadioButton { Style = (Style)FindResource("SettingsArtChoice"), GroupName = "welcome.mode", Height = double.NaN, HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var content = new StackPanel { Margin = new Thickness(2, 2, 2, 4) };
@@ -262,16 +269,22 @@ internal sealed partial class GuideContent : StackPanel
         var mark = new IconGlyph { Width = 17, Height = 17, VerticalAlignment = VerticalAlignment.Center }; DockPanel.SetDock(mark, Dock.Right); heading.Children.Add(mark);
         heading.Children.Add(Text(title, 14, true)); content.Children.Add(heading);
         var text = Text(detail, 11.5); text.Margin = new Thickness(0, 3, 0, 0); text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); content.Children.Add(text);
-        card.Content = content; Identify(card, attached ? "welcome.mode.notch" : "welcome.mode.free", title);
+        card.Content = content; Identify(card, "welcome.mode." + mode, title);
+        bool Selected(DesktopPreferences p) => mode == "taskbar" ? p.TaskbarMode
+            : !p.TaskbarMode && (p.DisplayMode == "notch") == (mode == "notch");
         refresh.Add(() =>
         {
-            bool selected = (session.Current.DisplayMode == "notch") == attached;
+            bool selected = Selected(session.Current);
             card.IsChecked = selected;
             mark.Symbol = selected ? "checkmark.circle" : "empty.circle";
             mark.SetResourceReference(IconGlyph.InkProperty, selected ? "SettingsAccent" : "SettingsSecondary");
         });
         editors.Add(card);
-        card.Checked += async (_, _) => { if (!syncing && (session.Current.DisplayMode == "notch") != attached) await Edit(() => Preference(p => p with { DisplayMode = attached ? "notch" : "floating" })); };
+        card.Checked += async (_, _) =>
+        {
+            if (!syncing && !Selected(session.Current)) await Edit(() => Preference(p => mode == "taskbar"
+                ? p with { TaskbarMode = true } : p with { TaskbarMode = false, DisplayMode = mode == "notch" ? "notch" : "floating" }));
+        };
         return card;
     }
     /// A row of the last page: a tile, the title with an info button, then its control.

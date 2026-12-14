@@ -133,6 +133,7 @@ internal static class Program
                 if (Has("progress") || Has("all")) await Attempt(nameof(ContextLevelChecks), () => ContextLevelChecks.Run(output));
                 await projections.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, "en", referenceFixture: true);
                 ShellProjection.Client = projections;
+                if (All("settings") || Has("taskbar")) await Attempt(nameof(TaskbarPresentationChecks), TaskbarPresentationChecks.Run);
                 if (All("alert"))
                 {
                     await Attempt(nameof(TaskAlertChecks), () => TaskAlertChecks.Run(output));
@@ -195,6 +196,7 @@ internal static class Program
                         }
                         if (Has("deepseek")) { await Attempt(nameof(DeepSeekSettingsChecks), () => DeepSeekSettingsChecks.Run(language, dark, output)); await Attempt(nameof(ReminderSettingsChecks), () => ReminderSettingsChecks.Run(language, dark, output)); }
                         if (All("display") || All("settings") || Has("displaySettings")) await Attempt(nameof(DisplaySettingsChecks), () => DisplaySettingsChecks.Run(language, dark));
+                        if (All("settings") || Has("taskbar")) await Attempt(nameof(TaskbarSettingsChecks), () => TaskbarSettingsChecks.Run(language, dark));
                         if (All("pages")) await Attempt(nameof(GuidePageChecks), () => GuidePageChecks.Run(language, dark, output));
                         if (All("updates"))
                         {

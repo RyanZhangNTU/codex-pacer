@@ -125,7 +125,8 @@ internal sealed partial class SettingsWindow
             }
             Row(new QuotaServiceRow(Label(label, 13), hint, menus));
         }
-        Segments("show", Q("show"), quota.Show, new[] { "ringAndNumber", "ringOnly", "numberOnly" }.Select(key => (key, Q("show." + key))).ToArray());
+        if (!session.Current.TaskbarMode)
+            Segments("show", Q("show"), quota.Show, new[] { "ringAndNumber", "ringOnly", "numberOnly" }.Select(key => (key, Q("show." + key))).ToArray());
         if (quota.Show != "ringOnly")
         {
             if (selections.Select(Service).Any(s => s.Windowed))

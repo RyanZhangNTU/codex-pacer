@@ -13,7 +13,7 @@ extension IslandModel {
                                         uptime: ProcessInfo.processInfo.systemUptime) != nil {
             playTaskAlertSound(taskAlertSoundName)
         }
-        guard islandAlertPopups, !expanded, !pinned, !interactionSuspended,
+        guard islandAlertPopups, !expanded, !pinned, !interactionSuspended, !isMenuBar || permitsMenuBarAlert(),
               var next = IslandAlert(arrivals: items) else { return }
         next.summary = IslandAlert.summary(rows: tasks.rows, requests: tasks.requests, excluding: next.latest.activity.id)
         let replacing = alert != nil
@@ -52,6 +52,7 @@ extension IslandModel {
                 guard let self, self.islandPointerInside, let item = self.alert?.latest else { return }
                 self.alertTaskID = item.activity.id
                 self.setExpanded(true)
+                if self.isMenuBar, self.expanded { self.onFocusRequested?() }
                 self.alertHandoff = self.expanded
             }
             alertDeadline = work

@@ -63,20 +63,24 @@ struct WelcomeView: View {
             VStack(spacing: 0) {
                 WelcomePageTitle(key: "welcome.placement.title")
                 HStack(alignment: .top, spacing: Self.modeSpacing) {
-                    modeCard(attached: true, title: L10n.text("settings.notch"),
+                    modeCard(mode: .notch, title: L10n.text("settings.notch"),
                              detail: L10n.text("welcome.placement.island_detail"))
-                    modeCard(attached: false, title: L10n.text("appearance.free_move"),
+                    modeCard(mode: .floating, title: L10n.text("appearance.free_move"),
                              detail: L10n.text("welcome.placement.free_detail"))
+                    modeCard(mode: .menuBar, title: L10n.text("appearance.menu_bar"),
+                             detail: L10n.text("welcome.placement.menu_bar_detail"))
                 }
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
 
                 MainCard {
-                    CollapseExpandControl(model: model, row: .hide, canHide: canHide)
-                    CollapseExpandControl(model: model, row: .expand, canHide: canHide)
-                    CollapseExpandControl(model: model, row: .popups, canHide: canHide)
+                    ForEach(CollapseExpandRow.shown(menuBar: isMenuBarNow, welcome: true), id: \.self) {
+                        CollapseExpandControl(model: model, row: $0, canHide: canHide)
+                    }
+                    if isMenuBarNow && model.menuBarItemVisible == false { MenuBarVisibilityWarning() }
                 }
                 .padding(.top, 14)
                 .animation(WelcomeMotion.fade, value: canHide)
+                .animation(WelcomeMotion.fade, value: isMenuBarNow)
                 .animation(WelcomeMotion.fade, value: model.islandHideMode)
                 .animation(WelcomeMotion.fade, value: model.expandMode)
             }
@@ -96,27 +100,39 @@ struct WelcomeView: View {
                                                hardwareNotchWidth: model.screenNotchSize.width, size: CompactBarSize.load()).attached
     }
 
-    /// As in Settings: the top centre, or a moved island resting against a screen edge.
-    private var canHide: Bool { attachesNow || model.dockedEdge != nil }
+    private var isMenuBarNow: Bool {
+        _ = displayModeValue
+        return IslandDisplayMode.load() == .menuBar
+    }
 
-    private func chooseMode(attached: Bool) {
-        if attached {
+    private var currentPlacementMode: WelcomePlacementPreview.Mode {
+        isMenuBarNow ? .menuBar : attachesNow ? .notch : .floating
+    }
+
+    /// As in Settings: the top centre, or a moved island resting against a screen edge.
+    private var canHide: Bool { !isMenuBarNow && (attachesNow || model.dockedEdge != nil) }
+
+    private func chooseMode(_ mode: WelcomePlacementPreview.Mode) {
+        switch mode {
+        case .notch:
             IslandDisplayMode.notch.save()
-        } else {
+        case .floating:
             // Free Move starts where Appearance would: the saved spot, or a
             // corner when the island leaves the notch.
             IslandPosition.custom(saved: IslandPosition.saved(), attached: attachesNow).save()
             IslandDisplayMode.floating.save()
+        case .menuBar:
+            IslandDisplayMode.menuBar.save()
         }
         model.applySettings(sourceChanged: false)
     }
 
-    private func modeCard(attached: Bool, title: String, detail: String) -> some View {
-        let selected = attachesNow == attached
+    private func modeCard(mode: WelcomePlacementPreview.Mode, title: String, detail: String) -> some View {
+        let selected = currentPlacementMode == mode
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
-        return Button { withAnimation(WelcomeMotion.fade) { chooseMode(attached: attached) } } label: {
+        return Button { withAnimation(WelcomeMotion.fade) { chooseMode(mode) } } label: {
             VStack(alignment: .leading, spacing: 0) {
-                WelcomePlacementPreview(attached: attached)
+                WelcomePlacementPreview(mode: mode, model: model)
                 HStack(spacing: 8) {
                     Text(title).font(.system(size: 14, weight: .semibold))
                     Spacer(minLength: 4)
@@ -645,6 +661,93 @@ struct WelcomeDragScene: View {
             Capsule().fill(Color.white.opacity(0.35)).frame(width: 44, height: 9)
         }
         .padding(.horizontal, 14)
+    }
+}
+
+/// Menu Bar: the pointer clicks the Pacer icon in the top-right menu bar and
+/// the dropdown panel opens beneath it. Reduce Motion shows it open.
+struct WelcomeMenuBarScene: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ObservedObject var model: IslandModel
+    @State private var itemWidth: CGFloat = 80
+    let width: CGFloat
+    private static let screen = WelcomeScreen.size
+    private static let itemInset: CGFloat = 34
+    private static let closed = CGRect(x: 414, y: screen.height - 46, width: 80, height: 8)
+    private static let opened = CGRect(x: 244, y: screen.height - 252, width: 266, height: 214)
+    private static let period: TimeInterval = 5
+    private static let clicksAt: TimeInterval = 0.9, closesAt: TimeInterval = 3.3
+    private static let opening = IslandMotion(from: .resting(at: closed, expanded: false), to: opened, opening: true, start: 1.05)
+    private static let closing = IslandMotion(from: .resting(at: opened, expanded: true), to: closed, opening: false, start: closesAt)
+
+    private var icon: CGPoint {
+        let right = Self.screen.width - Self.itemInset
+        return CGPoint(x: right - min(itemWidth, right) / 2, y: WelcomeScreen.menuBar / 2)
+    }
+
+    var body: some View {
+        let scale = width / Self.screen.width
+        let snapshot = model.compactBarSnapshot(menuBar: true)
+        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
+            let time = reduceMotion ? 1.8 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.period)
+            scene(at: time, snapshot: snapshot)
+                .scaleEffect(scale, anchor: .topLeading)
+                .frame(width: width, height: Self.screen.height * scale, alignment: .topLeading)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func scene(at time: TimeInterval, snapshot: CompactBarSnapshot) -> some View {
+        let sample = time < Self.closesAt ? Self.opening.sample(at: time) : Self.closing.sample(at: time)
+        let frame = sample.frame
+        let showsPanel = time >= 1.05 && (sample.expansion > 0.02 || sample.content > 0.02)
+        let pulse = (Self.clicksAt..<1.25).contains(time) ? (time - Self.clicksAt) / 0.35 : nil
+        return ZStack(alignment: .topLeading) {
+            WelcomeScreen.desk
+            let light = model.menuBarLight ?? false
+            Rectangle().fill(light ? Color(white: 0.88) : Color(white: 0.23))
+                .frame(width: Self.screen.width, height: WelcomeScreen.menuBar)
+                .overlay(alignment: .trailing) {
+                    MenuBarMiniBar(model: model, snapshot: snapshot, light: light)
+                        .environment(\.islandLayoutProbe, true)
+                        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { itemWidth = $0 }
+                        .background {
+                            Capsule().fill((light ? Color.black : Color.white).opacity(showsPanel ? 0.14 : 0))
+                                .frame(height: 18).padding(.horizontal, -7)
+                        }
+                        .padding(.trailing, Self.itemInset)
+                }
+            if showsPanel {
+                WelcomePanelContent().opacity(sample.content)
+                    .offset(y: -26)
+                    .frame(width: frame.width, height: frame.height, alignment: .top)
+                    .modifier(IslandSurface(appearance: .classic, attached: false, expanded: false, progress: sample.expansion))
+                    .offset(x: frame.minX, y: Self.screen.height - frame.maxY)
+            }
+            if let pulse {
+                let diameter = 14 + 28 * WelcomeScreen.ease(pulse)
+                Circle().strokeBorder(.white, lineWidth: 2).opacity(0.9 * (1 - pulse))
+                    .frame(width: diameter, height: diameter)
+                    .offset(x: icon.x - diameter / 2, y: icon.y - diameter / 2)
+            }
+            WelcomePointer().frame(width: 26, height: 42).offset(pointerPosition(at: time))
+        }
+        .frame(width: Self.screen.width, height: Self.screen.height, alignment: .topLeading)
+    }
+
+    private func pointerPosition(at time: TimeInterval) -> CGSize {
+        let away = CGSize(width: Self.screen.width * 0.66, height: Self.screen.height * 0.72)
+        let over = CGSize(width: icon.x, height: icon.y)
+        let fraction: Double
+        switch time {
+        case ..<0.3: fraction = 0
+        case ..<Self.clicksAt: fraction = WelcomeScreen.ease((time - 0.3) / (Self.clicksAt - 0.3))
+        case ..<3.0: fraction = 1
+        case ..<3.5: fraction = 1 - WelcomeScreen.ease((time - 3.0) / 0.5)
+        default: fraction = 0
+        }
+        return CGSize(width: away.width + (over.width - away.width) * fraction, height: away.height + (over.height - away.height) * fraction)
     }
 }
 

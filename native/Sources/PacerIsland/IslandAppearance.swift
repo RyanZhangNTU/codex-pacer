@@ -108,6 +108,7 @@ struct IslandSurface: ViewModifier {
     /// fades as the bar opens.
     var notchBlack: Double = 0
     var motion: IslandTransition.Sample?
+    var menuBarAlert = false
     var camera = false
     /// An alert's sides against the screen edge keep square corners.
     var alertFlat: IslandAlertPlacement.Sides = .top
@@ -193,7 +194,7 @@ struct IslandSurface: ViewModifier {
     @ViewBuilder private var material: some View {
         if glassVisible {
             if #available(macOS 26.0, *) {
-                let alert = min(1, max(0, motion?.alert?.shape ?? 0))
+                let alert = min(1, max(0, motion?.alert?.shape ?? (menuBarAlert ? 1 : 0)))
                 shape.fill(appearance.isLight
                     ? Color(red: 246 / 255, green: 246 / 255, blue: 248 / 255).opacity(contrast == .increased ? 0.85 : 0.62 + 0.18 * alert)
                     : Color.black.opacity(contrast == .increased ? 0.75 : 0.55 + 0.17 * alert))

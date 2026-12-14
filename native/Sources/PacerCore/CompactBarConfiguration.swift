@@ -5,6 +5,8 @@ import Foundation
 public struct CompactBarConfiguration: Codable, Equatable, Sendable {
     public typealias Lane = CompactIslandLayout.Lane
     public typealias Warning = CompactIslandLayout.Warning
+    /// The menu bar and taskbar share this choice. Island layouts ignore it.
+    public enum Icons: String, Codable, Sendable { case single, separate }
 
     public enum Item: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
         case standard(CompactIslandLayout.Component)
@@ -173,6 +175,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
     public var shared = Shared()
     public var options = CompactComponentOptions()
     public var singleTask = CompactBarPresentation.SingleTask.stage
+    public var icons = Icons.single
 
     public init() {}
 
@@ -263,6 +266,18 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         result.append(Quota(first: .init(first), second: second, show: .ringAndNumber,
             numberFrom: second == nil ? .second : .alternate), to: .trailing)
         return result
+    }
+
+    public static func menuBarStandard(enabled: Set<AgentProvider>) -> Self {
+        let island = standard(enabled: enabled)
+        var layout = Self()
+        layout.trailing = [.activity]
+        if let item = island.quotaItems.first {
+            layout.trailing.append(item)
+            layout.quotas[item.rawValue] = island.quota(item)
+        }
+        layout.trailing.append(.warnings)
+        return layout
     }
 
     /// Migrate the released preferences after resolving the actual enabled services.
@@ -371,7 +386,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         quotas[item.rawValue] = quota; self[lane].append(item)
     }
 
-    private enum CodingKeys: String, CodingKey { case version, leading, trailing, warnings, quotas, shared, options, singleTask }
+    private enum CodingKeys: String, CodingKey { case version, leading, trailing, warnings, quotas, shared, options, singleTask, icons }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -401,6 +416,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         shared = try values.decodeIfPresent(Shared.self, forKey: .shared) ?? .init()
         options = (try values.decodeIfPresent(CompactComponentOptions.self, forKey: .options) ?? .init()).commonChoices
         singleTask = try values.decodeIfPresent(CompactBarPresentation.SingleTask.self, forKey: .singleTask) ?? .stage
+        icons = (try? values.decode(Icons.self, forKey: .icons)) ?? .single
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -413,6 +429,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         try values.encode(shared, forKey: .shared)
         try options.encode(to: values.superEncoder(forKey: .options), includeLegacyQuota: false)
         try values.encode(singleTask, forKey: .singleTask)
+        try values.encode(icons, forKey: .icons)
     }
 
     public static func decode(_ json: String) -> Self? {

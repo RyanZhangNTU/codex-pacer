@@ -253,7 +253,7 @@ public partial class IslandWindow
         // The pager's divider only separates it from the buttons beside it.
         PageDivider.Visibility = ReferenceEquals(PanelActions.Parent, TaskHeaderTrailing) ? Visibility.Visible : Visibility.Collapsed;
         ApplyHeaderActions();
-        if (!MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
+        if (!TaskbarPreparing && !MoreButton.ContextMenu.IsOpen) BuildMoreMenu();
         // New heading text can widen the panel.
         string headingText = string.Join("\u001e", headings);
         if (headingText != drawnHeadings) { drawnHeadings = headingText; changed = true; }
@@ -345,7 +345,7 @@ public partial class IslandWindow
     /// The panel's own rotations, like the reset capsule's, pause while the island is covered or the
     /// display is dark, as the bar's do. Unlike the bar's, they keep turning with reduced motion, as on
     /// the Mac, or the time left would never show.
-    private bool PanelRotationsRun => !decorationsOccluded && presence.Present;
+    private bool PanelRotationsRun => !decorationsOccluded && presence.Present && (!InTaskbarMode || TaskbarPanelSettled);
     /// Called when the island is covered or uncovered, or the display goes dark or lights.
     private void RefreshPanelRotations()
     {
@@ -452,7 +452,7 @@ public partial class IslandWindow
         PinButton.Visibility = panelOptions.InHeader("pin") ? Visibility.Visible : Visibility.Collapsed;
         SettingsButton.Visibility = panelOptions.InHeader("settings") ? Visibility.Visible : Visibility.Collapsed;
         // Return to Top Center is for Free Move, and waits while the island already sits there, as Settings' button.
-        RecenterButton.Visibility = panelOptions.InHeader("recenter") && compactPreferences.DisplayMode != "notch" ? Visibility.Visible : Visibility.Collapsed;
+        RecenterButton.Visibility = !InTaskbarMode && panelOptions.InHeader("recenter") && compactPreferences.DisplayMode != "notch" ? Visibility.Visible : Visibility.Collapsed;
         RecenterButton.IsEnabled = SaveIslandPlacement != null && (compactPreferences.IslandPlacement != null || compactPreferences.Position != "center");
     }
 

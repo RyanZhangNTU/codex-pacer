@@ -30,6 +30,10 @@
     <Compile Include="../../Desktop/PreferencesCodec.cs" Link="PreferencesCodec.cs"/>
     <Compile Include="../../Desktop/CompactBarSettings.cs" Link="CompactBarSettings.cs"/>
     <Compile Include="../../Desktop/CompactChoices.cs" Link="CompactChoices.cs"/>
+    <Compile Include="../../Desktop/TaskbarLayout.cs" Link="TaskbarLayout.cs"/>
+    <Compile Include="../../Desktop/TrayIconPromotion.cs" Link="TrayIconPromotion.cs"/>
+    <Compile Include="../../Desktop/TrayIconSet.cs" Link="TrayIconSet.cs"/>
+    <Compile Include="../../Desktop/TaskbarPanelPlacement.cs" Link="TaskbarPanelPlacement.cs"/>
     <Compile Include="../../Desktop/PanelChoices.cs" Link="PanelChoices.cs"/>
     <Compile Include="../../Desktop/IslandScreenMemory.cs" Link="IslandScreenMemory.cs"/>
     <Compile Include="../../Desktop/PreferencesStore.cs" Link="PreferencesStore.cs"/>

@@ -17,7 +17,6 @@ internal sealed partial class SettingsWindow
 
     private void BuildLayout()
     {
-        SetSubtitle("layout.subtitle");
         form.MaxWidth = CollapsedEditorOpen ? ColumnWidth : PanelPageWidth;
         if (layoutTabs == null)
         {
@@ -44,8 +43,14 @@ internal sealed partial class SettingsWindow
 
     private void RefreshLayoutTabs()
     {
-        if (activePane == "layout")
-            foreach (var (tab, choice) in layoutChoices) choice.IsChecked = tab == layoutTab;
+        if (activePane != "layout") return;
+        bool taskbar = session.Current.TaskbarMode;
+        SetSubtitle(taskbar ? "windows.taskbar_layout_subtitle" : "layout.subtitle");
+        foreach (var (tab, choice) in layoutChoices)
+        {
+            if (tab == "collapsedBar") choice.Content = taskbar ? ui.Text("windows.taskbar") : PaneTitle(tab);
+            choice.IsChecked = tab == layoutTab;
+        }
     }
 
     private void AddEditorHint(string key, Button restore)

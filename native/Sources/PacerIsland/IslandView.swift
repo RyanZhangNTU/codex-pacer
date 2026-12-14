@@ -31,7 +31,11 @@ struct IslandView: View {
     private var fullIsland: some View {
         let sample = presentation.sample
         return Group {
-            if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
+            if let dock = model.sideDock, let side = dock.side {
+                docked(dock, side: side)
+            } else {
+                centered
+            }
         }
         // The black bar at a hardware notch draws the dark tone even under light glass. The
         // tokens are read as views draw, so a change of tone redraws them all.
@@ -126,7 +130,7 @@ struct IslandView: View {
     }
 }
 
-private struct IslandExpandedContent: View {
+struct IslandExpandedContent: View {
     @ObservedObject var model: IslandModel
     /// Below the header there is little room to leave; beside a strip the
     /// panel's own top edge needs some.
@@ -357,7 +361,7 @@ struct IslandPanelControls: View {
                 IslandIconButton(symbol: model.pinned ? "pin.fill" : "pin", title: pinTitle, active: model.pinned) { model.togglePin() }
             }
             // A Free Move shortcut: the notch island has no place to return from.
-            if actions.contains(.recenter), !model.isAttached {
+            if actions.contains(.recenter), !model.isAttached, !model.isMenuBar {
                 IslandIconButton(symbol: "arrow.up.to.line", title: L10n.text("appearance.position_reset", language: language)) {
                     model.resetIslandPlacement()
                 }

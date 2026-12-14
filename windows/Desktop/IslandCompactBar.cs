@@ -59,7 +59,7 @@ public partial class IslandWindow
     }
     private bool UpdateCompactBar(bool projectionOnly = false)
     {
-        if (compactRow.Count == 0) return false;
+        if (InTaskbarMode || compactRow.Count == 0) return false;
         var providers = NativeCompactBar.Providers(compactPreferences, latest);
         // Source values change with every rate update. Until their projection
         // arrives, keep the bar as displayed: clearing it removed the badge,

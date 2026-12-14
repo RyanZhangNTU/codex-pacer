@@ -10,10 +10,12 @@ struct SettingsCollapsedBarPane: View {
     @Binding var selection: CompactBarConfiguration.Item?
     let providers: [AgentProvider]
     let openNotifications: () -> Void
+    var menuBar = false
     static let inspectorAnchor = "quotaComponent"
 
-    private typealias Item = CompactBarConfiguration.Item
+    typealias Item = CompactBarConfiguration.Item
     private typealias Quota = CompactBarConfiguration.Quota
+    private var singleIcon: Bool { menuBar && layout.icons == .single }
     private var enabled: Set<AgentProvider> { Set(providers) }
     private var supported: [AgentProvider] { model.supportedModules.filter { HarnessRegistry.descriptor(for: $0)?.balance != nil } }
     private var available: [Item] {
@@ -21,18 +23,26 @@ struct SettingsCollapsedBarPane: View {
             .filter { $0.standardComponent?.isAvailable(for: enabled) == true }
     }
 
-    private var selected: Item? {
+    private func selected(visible: [String]) -> Item? {
+        if singleIcon {
+            let items = layout.singleIconItems(visible: visible)
+            if let selection, items.contains(selection) { return selection }
+            // One Icon has one quota: a selected quota follows the one the icon draws.
+            if selection?.quotaID != nil, let quota = items.first(where: { $0.quotaID != nil }) { return quota }
+            return items.first
+        }
         if let selection, available.contains(selection) || layout.components.contains(selection) { return selection }
         return CompactIslandLayout.Lane.allCases.lazy.flatMap { layout.editorItems(in: $0, enabled: enabled) }.first ?? available.first
     }
 
     var body: some View {
-        let snapshot = model.compactBarSnapshot(preview: layout)
+        let snapshot = model.compactBarSnapshot(preview: layout, menuBar: menuBar)
+        let library = libraryState(visible: snapshot.output.trailing)
         CompactLayoutEditor(model: model, layout: $layout, providers: enabled, snapshot: snapshot,
-                            selection: Binding(get: { selected }, set: { selection = $0 }))
+                            selection: Binding(get: { library.selected }, set: { selection = $0 }))
         HStack(alignment: .top, spacing: 14) {
-            library.frame(maxWidth: .infinity)
-            if let selected {
+            componentLibrary(library).frame(maxWidth: .infinity)
+            if let selected = library.selected {
                 let quota = layout.quota(selected)
                 ComponentInspector(component: selected, title: title(selected), placed: layout.components.contains(selected),
                     drawing: snapshot.output.item(selected.rawValue)?.quota,
@@ -45,6 +55,7 @@ struct SettingsCollapsedBarPane: View {
     }
 
     private func title(_ item: Item) -> String {
+        guard !singleIcon else { return item.label }
         let quotas = layout.quotaItems
         guard quotas.count > 1, let index = quotas.firstIndex(of: item) else { return item.label }
         return L10n.text("layout.quota_component.numbered", index + 1)
@@ -52,25 +63,23 @@ struct SettingsCollapsedBarPane: View {
 
     // MARK: Library
 
-    private var library: some View {
+    struct LibraryState {
+        let selected: Item?
+        let quotaTile: LibraryTile
+    }
+
+    private func componentLibrary(_ library: LibraryState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L10n.text("main.collapsed.components")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                 .padding(.leading, 4).accessibilityAddTraits(.isHeader)
             VStack(alignment: .leading, spacing: 14) {
-                ForEach(CompactIslandLayout.Group.allCases, id: \.self) { group in
-                    let items = group.components.compactMap { Item(rawValue: $0.rawValue) }.filter(available.contains)
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text(group.label).font(.system(size: 11.5)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-                        if items.isEmpty && group != .quota {
-                            Text(L10n.text("layout.no_quota_providers")).font(.system(size: 12)).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
-                                      alignment: .leading, spacing: 6) {
-                                if group == .quota { quotaTile }
-                                ForEach(items) { tile($0) }
-                            }
-                        }
+                if singleIcon {
+                    libraryGroup(L10n.text("layout.icons.when_busy")) { tile(.activity, selected: library.selected) }
+                    libraryGroup(L10n.text("layout.icons.when_idle")) { library.quotaTile }
+                    libraryGroup(L10n.text("layout.icons.when_warning")) { tile(.warnings, selected: library.selected) }
+                } else {
+                    ForEach(CompactIslandLayout.Group.allCases, id: \.self) { group in
+                        libraryGroup(group.label) { tiles(in: group, library: library) }
                     }
                 }
             }
@@ -80,8 +89,29 @@ struct SettingsCollapsedBarPane: View {
         }
     }
 
+    private func libraryGroup<Tiles: View>(_ title: String, @ViewBuilder tiles: () -> Tiles) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title).font(.system(size: 11.5)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
+            tiles()
+        }
+    }
+
+    @ViewBuilder private func tiles(in group: CompactIslandLayout.Group, library: LibraryState) -> some View {
+        let items = group.components.compactMap { Item(rawValue: $0.rawValue) }.filter(available.contains)
+        if items.isEmpty && group != .quota {
+            Text(L10n.text("layout.no_quota_providers")).font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)],
+                      alignment: .leading, spacing: 6) {
+                if group == .quota { library.quotaTile }
+                ForEach(items) { tile($0, selected: library.selected) }
+            }
+        }
+    }
+
     /// Clicking selects; the round button adds or removes.
-    private func tile(_ component: Item) -> some View {
+    private func tile(_ component: Item, selected: Item?) -> some View {
         LibraryTile(label: component.label, symbol: component.symbol, placed: layout.components.contains(component),
                     selected: selected == component,
                     addLabel: L10n.text("main.library.add_to_bar", component.label),
@@ -92,19 +122,35 @@ struct SettingsCollapsedBarPane: View {
     private func toggle(_ component: Item) {
         if layout.components.contains(component) {
             layout.hide(component)
-            if component.quotaID != nil { selection = layout.nextQuota(after: nil) }
+            if component.quotaID != nil {
+                selection = singleIcon
+                    ? layout.singleIconQuota(visible: model.compactBarSnapshot(preview: layout, menuBar: true).output.trailing)
+                    : layout.nextQuota(after: nil)
+            }
         } else {
-            layout.move(component, to: component.preferredLane)
+            layout.move(component, to: menuBar ? .trailing : component.preferredLane)
         }
     }
 
-    private var quotaTile: some View {
+    func libraryState(visible: [String]) -> LibraryState {
+        let selected = selected(visible: visible)
         let label = L10n.text("layout.quota_component")
-        return LibraryTile(label: label, symbol: "circle.circle", placed: !layout.quotaItems.isEmpty,
-            selected: selected?.quotaID != nil, locked: enabled.intersection(supported).isEmpty || layout.quotaItems.count >= CompactBarConfiguration.maximumQuotas,
-            count: layout.quotaItems.count, addLabel: L10n.text("main.library.add_to_bar", label),
-            select: { selection = layout.nextQuota(after: selected) },
-            toggle: { if let item = layout.addQuota(enabled: enabled) { selection = item } })
+        let count = layout.quotaItems.count
+        // One Icon uses one quota, so its tile works like the others: a check
+        // removes the quota the icon draws, and a plus adds one.
+        let slot = singleIcon ? layout.singleIconQuota(visible: visible) : nil
+        let quotaTile = LibraryTile(label: label, symbol: "circle.circle", placed: count > 0,
+            selected: selected?.quotaID != nil,
+            locked: enabled.intersection(supported).isEmpty || (!singleIcon && count >= CompactBarConfiguration.maximumQuotas),
+            count: singleIcon ? nil : count, addLabel: L10n.text("main.library.add_to_bar", label),
+            removeLabel: L10n.text("main.library.remove_from_bar", label),
+            select: { selection = singleIcon ? slot : layout.nextQuota(after: selected) },
+            toggle: {
+                if let slot { toggle(slot); return }
+                guard layout.quotaItems.count < CompactBarConfiguration.maximumQuotas else { return }
+                if let item = layout.addQuota(enabled: enabled) { selection = item }
+            })
+        return LibraryState(selected: selected, quotaTile: quotaTile)
     }
 
     // MARK: Settings of the selected component
@@ -143,10 +189,12 @@ struct SettingsCollapsedBarPane: View {
                            options: CompactComponentOptions.ClockShow.allCases.map { ($0, L10n.text("layout.option.clock_show." + $0.rawValue)) })
         case .warnings:
             warningKinds
-            OptionSegments(title: L10n.text("layout.option.warning_style"), selection: $layout.options.warningStyle,
-                           options: CompactComponentOptions.WarningStyle.allCases.map { ($0, L10n.text("layout.option.warning_style." + $0.rawValue)) })
-            OptionSegments(title: L10n.text("layout.option.warning_limit"), selection: $layout.options.warningLimit,
-                           options: [(2, L10n.text("layout.option.warning_limit.two")), (0, L10n.text("layout.option.warning_limit.all"))])
+            if !singleIcon {
+                OptionSegments(title: L10n.text("layout.option.warning_style"), selection: $layout.options.warningStyle,
+                               options: CompactComponentOptions.WarningStyle.allCases.map { ($0, L10n.text("layout.option.warning_style." + $0.rawValue)) })
+                OptionSegments(title: L10n.text("layout.option.warning_limit"), selection: $layout.options.warningLimit,
+                               options: [(2, L10n.text("layout.option.warning_limit.two")), (0, L10n.text("layout.option.warning_limit.all"))])
+            }
         default:
             EmptyView()
         }
