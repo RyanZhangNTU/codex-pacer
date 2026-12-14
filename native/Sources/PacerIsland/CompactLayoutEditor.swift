@@ -105,7 +105,7 @@ struct CompactLayoutEditor: View {
                     }
                 }
                 .fixedSize()
-                .padding(.horizontal, MenuBarMiniBar.horizontalInset)
+                .padding(.horizontal, MenuBarMiniBar.systemPadding)
                 .frame(minWidth: geometry.size.width, minHeight: Self.menuBarHeight, alignment: .trailing)
                 .background(dropRegion(.trailing, before: nil))
             }

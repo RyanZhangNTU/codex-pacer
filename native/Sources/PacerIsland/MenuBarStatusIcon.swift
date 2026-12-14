@@ -103,7 +103,11 @@ struct MenuBarMiniBar: View {
     let snapshot: CompactBarSnapshot
     let light: Bool
     static let height: CGFloat = 22
-    static let horizontalInset: CGFloat = 4
+    /// The row draws to its edges. AppKit pads a fixed-length status item by
+    /// 8 pt on each side, the same room a standard image item keeps inside its button.
+    static let horizontalInset: CGFloat = 0
+    /// That system padding, drawn around the item in the Settings preview.
+    static let systemPadding: CGFloat = 8
     static func fallbackMark(_ snapshot: CompactBarSnapshot) -> some View {
         Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
             .frame(width: 18, height: 18)

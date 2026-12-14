@@ -788,7 +788,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
             let badge = try XCTUnwrap(descendant(of: ActivityOrbitView.self, in: host))
             let badgeFrame = host.convert(badge.bounds, from: badge)
             XCTAssertEqual(badgeFrame.size, CGSize(width: 21, height: 21))
-            XCTAssertEqual(badgeFrame.minX, 4, accuracy: 0.5)
+            XCTAssertEqual(badgeFrame.minX, 0, accuracy: 0.5)
             XCTAssertEqual(badgeFrame.midY, host.bounds.midY, accuracy: 0.5)
             let ring = try XCTUnwrap(descendant(of: QuotaRingsView.self, in: host))
             let ringFrame = host.convert(ring.bounds, from: ring)
@@ -799,7 +799,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
             let quotaView = try XCTUnwrap(descendant(of: AlternatingQuotaView.self, in: host))
             let numberFrame = host.convert(quotaView.bounds, from: quotaView)
             XCTAssertEqual(numberFrame.minX - ringFrame.maxX, 6, accuracy: 0.5)
-            XCTAssertEqual(fittingSize.width - numberFrame.maxX, 4, accuracy: 0.5)
+            XCTAssertEqual(fittingSize.width - numberFrame.maxX, 0, accuracy: 0.5)
             let readings = (quotaView.layer?.sublayers ?? []).compactMap { ($0 as? CATextLayer)?.string as? NSAttributedString }
             XCTAssertEqual(readings.count, 2)
             XCTAssertEqual(numberFrame.width, ceil(try XCTUnwrap(readings.map { $0.size().width }.max())), accuracy: 0.5)
@@ -814,7 +814,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         await model.shutdown()
     }
 
-    func testMenuBarBadgeInkHasFourPointMarginsInBothModes() async throws {
+    func testMenuBarBadgeInkReachesTheItemEdgesInBothModes() async throws {
         let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         var layout = CompactBarConfiguration()
@@ -827,12 +827,12 @@ final class MenuBarDisplayModeTests: XCTestCase {
                 let renderer = ImageRenderer(content: MenuBarMiniBar(model: model, snapshot: snapshot, light: light))
                 renderer.scale = 2
                 let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
-                XCTAssertEqual(image.pixelsWide, 58, "21 pt badge plus two 4 pt insets at 2×")
+                XCTAssertEqual(image.pixelsWide, 42, "21 pt badge at 2×; AppKit adds the side padding")
                 let ink = (0..<image.pixelsWide).filter { x in
                     (image.colorAt(x: x, y: image.pixelsHigh / 2)?.alphaComponent ?? 0) > 0.1
                 }
-                XCTAssertEqual(ink.first, 8)
-                XCTAssertEqual(ink.last, image.pixelsWide - 1 - 8)
+                XCTAssertEqual(ink.first, 0)
+                XCTAssertEqual(ink.last, image.pixelsWide - 1)
             }
         }
         await model.shutdown()
