@@ -220,7 +220,7 @@ struct CompactIslandComponent: View {
     var body: some View {
         if let item {
             if snapshot.menuBar {
-                content(item).lineLimit(1)
+                content(item).lineLimit(1).modifier(MenuBarWarningDot(snapshot: snapshot))
             } else {
                 Button { model.barClicked(component.standardComponent) } label: {
                     Group { if vertical { stripContent(item) } else { content(item) } }
@@ -240,8 +240,8 @@ struct CompactIslandComponent: View {
         switch component {
         case .activity:
             let size = snapshot.menuBar ? MenuBarItemMetrics.badge : metrics.badge
-            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: size, task: snapshot.badgeTask)
-                .frame(width: snapshot.menuBar ? size + 8 : nil)
+            ActivityBadge(activity: snapshot.activity, options: badgeOptions, size: size, task: snapshot.badgeTask,
+                menuBar: snapshot.menuBar)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(snapshot.activity.delegatedRunning > 0
                     ? item.accessibility + " · " + L10n.text("delegation.badge", snapshot.activity.delegatedRunning) : item.accessibility)

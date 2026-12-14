@@ -364,7 +364,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         button.appearance = NSAppearance(named: .aqua)
         let oldWidth = bar.item.length
         icon.rootView.updateWidth(oldWidth + 10)
-        icon.rootView.updateWidth(oldWidth + 20)
+        icon.rootView.updateWidth(oldWidth + 20.5)
         now += 0.06
         controller.advanceMotion(to: now)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(button.action), to: button.target, from: button))
@@ -390,7 +390,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertFalse(button.isHighlighted)
         XCTAssertEqual(button.highlights, [true, false])
         XCTAssertEqual(icon.appearance?.name, .aqua)
-        XCTAssertEqual(bar.item.length, oldWidth + 20)
+        XCTAssertEqual(bar.item.length, oldWidth + 20.5)
         button.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.frame, button.bounds)
         XCTAssertEqual(icon.frame, view.bounds)
@@ -631,43 +631,229 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertFalse(dismisses(nil))
     }
 
+    func testSingleIconFollowsTheTaskHeaderAndOnlyTheFirstPlacedQuota() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var layout = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        let first = try XCTUnwrap(layout.quotaItems.first)
+        let second = try XCTUnwrap(layout.addQuota(enabled: [.claude]))
+        layout.warnings = [.quotaDelay]
+        model.saveMenuBarLayout(layout)
+        func snapshot() -> CompactBarSnapshot { model.compactBarSnapshot(menuBar: true) }
+        let idle = snapshot()
+        XCTAssertEqual(idle.menuBarFace?.items, [first])
+        XCTAssertEqual(idle.menuBarFace?.warningDot, false)
+        let label = MenuBarStatusLabel.text(model: model, snapshot: idle)
+        XCTAssertTrue(label.contains(AgentProvider.codex.displayName))
+        XCTAssertFalse(label.contains(AgentProvider.claude.displayName))
+
+        layout.move(second, to: .trailing, before: first)
+        model.saveMenuBarLayout(layout)
+        XCTAssertEqual(snapshot().menuBarFace?.items, [second])
+        model.errorMessage = "Synthetic quota failure"
+        XCTAssertEqual(snapshot().menuBarFace?.warningDot, true)
+        XCTAssertEqual(snapshot().menuBarFace?.items, [second])
+        model.observeAttentionRequests([.init(id: "synthetic", threadID: UUID().uuidString.lowercased(),
+            sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: model.now)])
+        XCTAssertEqual(snapshot().activity.attention, .approval)
+        XCTAssertEqual(snapshot().menuBarFace?.items, [.activity])
+        XCTAssertEqual(snapshot().menuBarFace?.warningDot, true)
+        model.observeAttentionRequests([])
+        layout.hide(.warnings)
+        model.saveMenuBarLayout(layout)
+        XCTAssertFalse(snapshot().context.warnings.isEmpty)
+        XCTAssertEqual(snapshot().menuBarFace?.warningDot, false)
+
+        model.setDemoStage(.thinking)
+        let busy = snapshot()
+        XCTAssertGreaterThan(busy.activity.activeCount, 0)
+        XCTAssertEqual(busy.menuBarFace?.items, [.activity])
+        XCTAssertFalse(MenuBarStatusLabel.text(model: model, snapshot: busy).contains(AgentProvider.claude.displayName))
+        var quotaOnly = layout
+        quotaOnly.hide(.activity)
+        let hiddenBadge = model.compactBarSnapshot(preview: quotaOnly, menuBar: true)
+        XCTAssertEqual(hiddenBadge.menuBarFace?.items, [second])
+        XCTAssertTrue(hiddenBadge.output.item("activity")?.visible == true, "The available but unplaced badge stays off the bar")
+        model.setDemoStage(.completed)
+        let running = Set(model.running.map(\.id))
+        model.activities.removeAll { running.contains($0.id) }
+        XCTAssertTrue(snapshot().activity.endingIsCore)
+        XCTAssertEqual(snapshot().menuBarFace?.items, [.activity])
+        model.saveMenuBarLayout(.init())
+        XCTAssertEqual(snapshot().menuBarFace?.items, [], "An empty layout still draws the fallback mark")
+        await model.shutdown()
+    }
+
+    func testSingleIconFallsBackToTheMarkWithOnlyWarningsPlaced() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var layout = CompactBarConfiguration()
+        layout.trailing = [.warnings]
+        layout.warnings = [.quotaDelay]
+        func face() throws -> MenuBarFace {
+            try XCTUnwrap(model.compactBarSnapshot(preview: layout, menuBar: true).menuBarFace)
+        }
+        XCTAssertEqual(try face().items, [])
+        XCTAssertFalse(try face().warningDot)
+        model.errorMessage = "Synthetic quota failure"
+        model.setDemoStage(.thinking)
+        XCTAssertEqual(try face().items, [])
+        XCTAssertTrue(try face().warningDot)
+        layout.hide(.warnings)
+        XCTAssertFalse(try face().warningDot)
+        await model.shutdown()
+    }
+
+    func testIdleTrackSurroundsTheDotOnlyInTheMenuBar() throws {
+        let idle = HeaderActivity(core: .idle, activeCount: 0, orbit: [:])
+        for light in [true, false] {
+            for menuBar in [true, false] {
+                let badge = ActivityBadge(activity: idle, size: MenuBarItemMetrics.badge, menuBar: menuBar)
+                    .environment(\.pacerPreviewPalette, PacerPalette(isLight: light))
+                let renderer = ImageRenderer(content: badge)
+                renderer.scale = 2
+                let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                XCTAssertEqual(image.pixelsWide, 42)
+                XCTAssertEqual(image.pixelsHigh, 42)
+                func alpha(_ x: Int) throws -> CGFloat {
+                    try XCTUnwrap(image.colorAt(x: x, y: image.pixelsHigh / 2)).alphaComponent
+                }
+                XCTAssertGreaterThan(try alpha(image.pixelsWide / 2), 0, "The center dot is shared")
+                XCTAssertEqual(try alpha(image.pixelsWide / 4), 0, "The track stays hollow")
+                XCTAssertEqual(try alpha(1), menuBar ? 0.22 : 0, accuracy: 0.02)
+            }
+        }
+    }
+
+    func testSeparateIconsKeepTheirPlacesAndWarningsWhenIdleOrBusy() async throws {
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var layout = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        let first = try XCTUnwrap(layout.quotaItems.first)
+        let second = try XCTUnwrap(layout.addQuota(enabled: [.claude]))
+        layout.warnings = [.quotaDelay]
+        model.errorMessage = "Synthetic quota failure"
+        layout.icons = .separate
+        model.saveMenuBarLayout(layout)
+        func checkRow() {
+            let row = model.compactBarSnapshot(menuBar: true)
+            XCTAssertEqual(row.menuBarFace?.items, [.activity, first, .warnings, second])
+            XCTAssertEqual(row.menuBarFace?.warningDot, false)
+        }
+        checkRow()
+        model.setDemoStage(.thinking)
+        checkRow()
+        layout.icons = .single
+        model.saveMenuBarLayout(layout)
+        XCTAssertEqual(MenuBarLayout.load(from: defaults, enabled: Set(model.enabledProviders)), layout)
+        XCTAssertEqual(layout.trailing, [.activity, first, .warnings, second])
+        model.activities = []
+        layout.hide(first)
+        layout.hide(second)
+        let idle = model.compactBarSnapshot(preview: layout, menuBar: true)
+        XCTAssertEqual(idle.activity.core, .idle)
+        XCTAssertEqual(idle.menuBarFace?.items, [.activity])
+        XCTAssertEqual(idle.menuBarFace?.warningDot, true)
+        XCTAssertEqual(model.compactBarSnapshot(preview: .init(), menuBar: true).menuBarFace?.items, [])
+        await model.shutdown()
+    }
+
     func testMenuBarUsesSystemFontAndCentersQuotaInTheStatusRow() async throws {
         let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         func descendant<T: NSView>(of type: T.Type, in view: NSView) -> T? {
             (view as? T) ?? view.subviews.lazy.compactMap { descendant(of: type, in: $0) }.first
         }
-        let layout = model.menuBarLayout
+        var layout = model.menuBarLayout
+        layout.hide(.warnings)
+        layout.icons = .separate
+        model.saveMenuBarLayout(layout)
+        model.setDemoStage(.thinking)
         let quota = try XCTUnwrap(layout.quotaItems.first)
         let systemSize = NSFont.menuBarFont(ofSize: 0).pointSize
         var rowWidths: [CGFloat] = []
-        for size in [CompactBarSize.small, .extraLarge] {
+        for (size, slot, light) in [(CompactBarSize.small, CGFloat(22), true), (.extraLarge, 24, false)] {
             size.save(to: defaults)
             let snapshot = model.compactBarSnapshot(menuBar: true)
             XCTAssertEqual(snapshot.output.item(quota.rawValue)?.entries.count, 2)
-            let host = NSHostingView(rootView: MenuBarMiniBar(model: model, snapshot: snapshot, light: true)
-                .environment(\.islandLayoutProbe, true))
+            let host = NSHostingView(rootView: MenuBarMiniBar(model: model, snapshot: snapshot, light: light)
+                .environment(\.islandLayoutProbe, true).frame(height: slot))
             let fittingSize = host.fittingSize
             host.setFrameSize(fittingSize)
             host.layoutSubtreeIfNeeded()
             rowWidths.append(fittingSize.width)
-            XCTAssertEqual(fittingSize.height, MenuBarMiniBar.height)
+            XCTAssertEqual(fittingSize.height, slot)
 
+            let badge = try XCTUnwrap(descendant(of: ActivityOrbitView.self, in: host))
+            let badgeFrame = host.convert(badge.bounds, from: badge)
+            XCTAssertEqual(badgeFrame.size, CGSize(width: 21, height: 21))
+            XCTAssertEqual(badgeFrame.minX, 4, accuracy: 0.5)
+            XCTAssertEqual(badgeFrame.midY, host.bounds.midY, accuracy: 0.5)
             let ring = try XCTUnwrap(descendant(of: QuotaRingsView.self, in: host))
             let ringFrame = host.convert(ring.bounds, from: ring)
-            XCTAssertGreaterThanOrEqual(ringFrame.height, 18)
-            XCTAssertLessThan(ringFrame.height, fittingSize.height)
+            XCTAssertEqual(ringFrame.size, CGSize(width: 19, height: 19))
+            XCTAssertEqual(ringFrame.minX - badgeFrame.maxX, 6, accuracy: 0.5)
             XCTAssertEqual(ringFrame.midY, host.bounds.midY, accuracy: 0.5)
 
             let quotaView = try XCTUnwrap(descendant(of: AlternatingQuotaView.self, in: host))
-            let text = try XCTUnwrap((quotaView.layer?.sublayers?.first as? CATextLayer)?.string as? NSAttributedString)
-            for index in [0, text.length - 1] {
-                let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
-                XCTAssertEqual(font.pointSize, systemSize)
+            let numberFrame = host.convert(quotaView.bounds, from: quotaView)
+            XCTAssertEqual(numberFrame.minX - ringFrame.maxX, 6, accuracy: 0.5)
+            XCTAssertEqual(fittingSize.width - numberFrame.maxX, 4, accuracy: 0.5)
+            let readings = (quotaView.layer?.sublayers ?? []).compactMap { ($0 as? CATextLayer)?.string as? NSAttributedString }
+            XCTAssertEqual(readings.count, 2)
+            XCTAssertEqual(numberFrame.width, ceil(try XCTUnwrap(readings.map { $0.size().width }.max())), accuracy: 0.5)
+            for text in readings {
+                for index in [0, text.length - 1] {
+                    let font = try XCTUnwrap(text.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+                    XCTAssertEqual(font.pointSize, systemSize)
+                }
             }
         }
         XCTAssertEqual(rowWidths.first, rowWidths.last, "The island size preference must not resize the menu bar item")
         await model.shutdown()
+    }
+
+    func testMenuBarBadgeInkHasFourPointMarginsInBothModes() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var layout = CompactBarConfiguration()
+        layout.trailing = [.activity]
+        for mode in [CompactBarConfiguration.Icons.single, .separate] {
+            layout.icons = mode
+            let snapshot = model.compactBarSnapshot(preview: layout, menuBar: true)
+            XCTAssertEqual(snapshot.activity.core, .idle)
+            for light in [true, false] {
+                let renderer = ImageRenderer(content: MenuBarMiniBar(model: model, snapshot: snapshot, light: light))
+                renderer.scale = 2
+                let image = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+                XCTAssertEqual(image.pixelsWide, 58, "21 pt badge plus two 4 pt insets at 2×")
+                let ink = (0..<image.pixelsWide).filter { x in
+                    (image.colorAt(x: x, y: image.pixelsHigh / 2)?.alphaComponent ?? 0) > 0.1
+                }
+                XCTAssertEqual(ink.first, 8)
+                XCTAssertEqual(ink.last, image.pixelsWide - 1 - 8)
+            }
+        }
+        await model.shutdown()
+    }
+
+    func testMenuBarAlternatingQuotaReservesOnlyTheWidestActualReading() {
+        let entries: [AlternatingQuotaText.Entry] = [.init(text: "7%", color: .white), .init(text: "100%", color: .white)]
+        func number(_ readings: [AlternatingQuotaText.Entry], animates: Bool) -> AlternatingQuotaText {
+            AlternatingQuotaText(entries: readings, animates: animates, unitSize: MenuBarItemMetrics.fontSize)
+        }
+        let text = number(entries, animates: false)
+        let narrow = ceil(text.attributed(entries[0]).size().width)
+        let wide = ceil(text.attributed(entries[1]).size().width)
+        XCTAssertLessThan(narrow, wide)
+        for animates in [true, false] {
+            let host = NSHostingView(rootView: number(entries, animates: animates))
+            XCTAssertEqual(host.fittingSize.width, wide)
+            host.rootView = number(entries.reversed(), animates: animates)
+            XCTAssertEqual(host.fittingSize.width, wide)
+            host.rootView = number([entries[0], .init(text: "4%", color: .white)], animates: animates)
+            XCTAssertEqual(host.fittingSize.width, narrow)
+        }
     }
 
     func testHeightChangesKeepTheTopEdgeAndOnlyResizeToTheMeasuredHeights() async throws {

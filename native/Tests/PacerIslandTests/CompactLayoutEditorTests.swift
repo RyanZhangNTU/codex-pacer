@@ -156,20 +156,76 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertEqual(layout.quotas, settings)
     }
 
-    func testMenuBarEditorMatchesIslandDesktopWhenTheItemIsNarrow() async throws {
+    func testIconPickerOnlyAppearsAboveTheMenuBarPreviewAndSavesWithoutRearranging() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let providers = Set(model.enabledProviders)
+        var draft = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        let second = try XCTUnwrap(draft.addQuota(enabled: [.claude]))
+        draft.move(second, to: .trailing, before: .activity)
+        model.saveMenuBarLayout(draft)
+        let savedIsland = defaults.data(forKey: CompactBarConfiguration.defaultsKey)
+        let island = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers,
+                                         snapshot: model.compactBarSnapshot(preview: draft))
+        XCTAssertNil(island.iconPicker)
+        let islandSize = NSHostingView(rootView: island.frame(width: 524)).fittingSize
+        XCTAssertEqual(islandSize.height, 122)
+
+        let binding = Binding(get: { model.menuBarLayout }, set: { model.saveMenuBarLayout($0) })
+        func editor() -> CompactLayoutEditor {
+            CompactLayoutEditor(model: model, layout: binding, providers: providers,
+                                snapshot: model.compactBarSnapshot(menuBar: true))
+        }
+        let picker = try XCTUnwrap(editor().iconPicker)
+        XCTAssertEqual(picker.label, L10n.text("layout.icons"))
+        XCTAssertEqual(picker.options.map(\.value), [.single, .separate])
+        XCTAssertEqual(picker.options.map(\.title), [L10n.text("layout.icons.single"), L10n.text("layout.icons.separate")])
+        XCTAssertEqual(picker.selection, .single)
+        let menuSize = NSHostingView(rootView: editor().frame(width: 524)).fittingSize
+        XCTAssertGreaterThan(menuSize.height, islandSize.height)
+        XCTAssertEqual(menuSize.width, islandSize.width)
+        for mode in [CompactBarConfiguration.Icons.separate, .single] {
+            picker.selection = mode
+            draft.icons = mode
+            XCTAssertEqual(editor().iconPicker?.selection, mode)
+            XCTAssertEqual(model.menuBarLayout, draft)
+            XCTAssertEqual(MenuBarLayout.load(from: defaults, enabled: providers), draft)
+            XCTAssertEqual(NSHostingView(rootView: editor().frame(width: 524)).fittingSize, menuSize)
+        }
+        XCTAssertEqual(defaults.data(forKey: CompactBarConfiguration.defaultsKey), savedIsland)
+        await model.shutdown()
+    }
+
+    func testMenuBarPreviewKeepsHiddenItemsEditableAndLeavesIslandProjectionAlone() async throws {
         let (model, _, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         let providers = Set(model.enabledProviders)
-        var draft = CompactBarConfiguration()
-        draft.trailing = [.activity]
-        let snapshot = model.compactBarSnapshot(preview: draft, menuBar: true)
-        XCTAssertEqual(snapshot.output.trailing, [CompactBarConfiguration.Item.activity.rawValue])
-        let editor = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers, snapshot: snapshot)
-        let host = NSHostingView(rootView: editor.frame(width: 524))
-        let island = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers,
-                                         snapshot: model.compactBarSnapshot(preview: draft))
-        XCTAssertEqual(host.fittingSize.height, 122)
-        XCTAssertEqual(host.fittingSize, NSHostingView(rootView: island.frame(width: 524)).fittingSize)
+        var draft = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        let first = try XCTUnwrap(draft.quotaItems.first)
+        let second = try XCTUnwrap(draft.addQuota(enabled: [.claude]))
+        draft.hide(.warnings)
+        let saved = model.menuBarLayout
+        let placed = draft.trailing
+        let island = model.compactBarSnapshot(preview: draft)
+        XCTAssertNil(island.menuBarFace)
+        XCTAssertEqual(island.output.trailing, placed.map(\.rawValue))
+        func preview(_ expected: [CompactBarConfiguration.Item]) {
+            let snapshot = model.compactBarSnapshot(preview: draft, menuBar: true)
+            XCTAssertEqual(snapshot.menuBarFace?.items, expected)
+            XCTAssertEqual(draft.editorItems(in: .trailing, enabled: providers), placed)
+            XCTAssertEqual(snapshot.output.editorTrailing, placed.map(\.rawValue))
+            XCTAssertNotNil(snapshot.output.item(second.rawValue)?.quota)
+        }
+        preview([first])
+        draft.quotas[first.rawValue] = .init(first: .init(.deepseek))
+        preview([second]) // Only the first visible quota can take the idle slot.
+        draft.quotas[first.rawValue] = .init(first: .init(.codex))
+        model.setDemoStage(.thinking)
+        preview([.activity])
+        draft.icons = .separate
+        preview(placed)
+        XCTAssertEqual(model.compactBarSnapshot(preview: draft).output.trailing, island.output.trailing)
+        XCTAssertEqual(model.menuBarLayout, saved)
         await model.shutdown()
     }
 }

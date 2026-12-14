@@ -25,7 +25,8 @@ struct CompactBarSnapshot {
     let clock: PriceClock?
     let stripWidth: CGFloat
     let choices: CompactComponentOptions
-    var menuBar = false
+    let menuBarFace: MenuBarFace?
+    var menuBar: Bool { menuBarFace != nil }
     var badgeTask: ActivityTaskRowPresentation?
 
     var metrics: CompactBarMetrics {
@@ -108,7 +109,8 @@ extension IslandModel {
         return CompactBarSnapshot(output: output, context: context,
             activity: activity,
             hasPendingAttention: !pendingInputRequests.isEmpty || !tasks.pendingCompletions.isEmpty,
-            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth, choices: layout.options, menuBar: menuBar,
+            clock: wallet.map { .init(wallet: $0, now: context.now) }, stripWidth: stripWidth, choices: layout.options,
+            menuBarFace: menuBar ? MenuBarFace(layout: layout, visible: output.trailing, activity: activity) : nil,
             badgeTask: menuBar ? tasks.rows.first { $0.activity.id == badgeID } : nil)
     }
 

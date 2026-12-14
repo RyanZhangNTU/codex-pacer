@@ -27,6 +27,51 @@ enum MenuBarLayout {
     }
 }
 
+/// Choose what to draw without changing the saved row or the drawings
+/// Settings needs to inspect and rearrange hidden items.
+struct MenuBarFace {
+    typealias Item = CompactBarConfiguration.Item
+    let items: [Item]
+    let warningDot: Bool
+
+    init(layout: CompactBarConfiguration, visible: [String], activity: HeaderActivity) {
+        let row = visible.compactMap(Item.init(rawValue:))
+        switch layout.icons {
+        case .single:
+            warningDot = row.contains(.warnings)
+            let busy = activity.activeCount > 0 || activity.attention != nil || activity.ending != nil
+            let hasActivity = row.contains(.activity)
+            if busy && hasActivity {
+                items = [.activity]
+            } else if let first = row.first(where: { $0.quotaID != nil }) {
+                items = [first]
+            } else {
+                items = hasActivity ? [.activity] : []
+            }
+        case .separate:
+            items = row
+            warningDot = false
+        }
+    }
+}
+
+/// Keep the opposite corner free for the activity badge's ending mark.
+struct MenuBarWarningDot: ViewModifier {
+    let snapshot: CompactBarSnapshot
+    @Environment(\.pacerPreviewPalette) private var previewPalette
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .topLeading) {
+            if snapshot.menuBarFace?.warningDot == true {
+                let palette = previewPalette ?? .current
+                WarningMark(label: nil, symbol: nil, tint: palette.attention, solid: true, height: 11, dot: true)
+                    .background(Circle().fill(palette.isLight ? .white : .black).padding(-1))
+                    .offset(y: -2)
+            }
+        }
+    }
+}
+
 /// The hosted view only draws. The status item supplies the accessibility element.
 struct MenuBarStatusContent: View {
     @ObservedObject var model: IslandModel
@@ -58,17 +103,18 @@ struct MenuBarMiniBar: View {
     let snapshot: CompactBarSnapshot
     let light: Bool
     static let height: CGFloat = 22
-    static let horizontalInset: CGFloat = 6
-    static var fallbackMark: some View {
+    static let horizontalInset: CGFloat = 4
+    static func fallbackMark(_ snapshot: CompactBarSnapshot) -> some View {
         Image(nsImage: NSApp.applicationIconImage).resizable().interpolation(.high)
             .frame(width: 18, height: 18)
+            .modifier(MenuBarWarningDot(snapshot: snapshot))
     }
 
     var body: some View {
-        let items = snapshot.output.trailing.compactMap(CompactBarConfiguration.Item.init(rawValue:))
+        let items = snapshot.menuBarFace?.items ?? []
         HStack(spacing: MenuBarItemMetrics.gap) {
             if items.isEmpty {
-                Self.fallbackMark
+                Self.fallbackMark(snapshot)
             } else {
                 ForEach(items) { item in
                     CompactIslandComponent(model: model, component: item, snapshot: snapshot)
@@ -89,9 +135,9 @@ enum MenuBarStatusLabel {
         let tasks = model.taskPresentation
         var seen = Set<AgentProvider>()
         var quotas: [String] = []
-        for id in snapshot.output.trailing {
-            guard let item = CompactBarConfiguration.Item(rawValue: id), let quota = model.menuBarLayout.quota(item),
-                  let drawing = snapshot.output.item(id) else { continue }
+        for item in snapshot.menuBarFace?.items ?? [] {
+            guard let quota = model.menuBarLayout.quota(item),
+                  let drawing = snapshot.output.item(item.rawValue) else { continue }
             let rings = drawing.quota?.rings ?? []
             for entry in drawing.entries where !entry.dimmed {
                 let remaining = rings.first { $0.reading == entry.reading }?.remaining

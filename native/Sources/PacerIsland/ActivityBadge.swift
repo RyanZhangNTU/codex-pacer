@@ -38,6 +38,7 @@ struct ActivityBadge: View {
     /// The badge's side; its drawing keeps the 20-point geometry and scales.
     var size: CGFloat = 20
     var task: ActivityTaskRowPresentation?
+    var menuBar = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pacerPreviewPalette) private var previewPalette
     private var palette: PacerPalette { previewPalette ?? .current }
@@ -104,6 +105,8 @@ struct ActivityBadge: View {
                     }, progress: estimate, helpers: estimate == nil ? 0 : helpers, ink: estimateInk, lineWidth: 2 * k,
                         light: palette.isLight, animates: !reduceMotion && !layoutProbe)
                     .transition(.opacity)
+                } else if menuBar, activity.core == .idle {
+                    Circle().strokeBorder(palette.overlay(0.22), lineWidth: 2 * k)
                 }
             }
             .background {

@@ -26,8 +26,26 @@ struct CompactLayoutEditor: View {
     private var attached: Bool { model.isAttached }
     private var menuBarLight: Bool { model.menuBarLight ?? (scheme == .light) }
 
+    var iconPicker: MainSegmented<CompactBarConfiguration.Icons>? {
+        guard snapshot.menuBar else { return nil }
+        let selection = Binding(get: { layout.icons }, set: { icons in
+            let edit = CompactBarPresentation.Action(kind: "icons", value: icons.rawValue)
+            if let updated = CompactBarPresentation.applying(edit, to: layout, enabled: providers) {
+                layout = updated
+            }
+        })
+        return MainSegmented(options: [(.single, L10n.text("layout.icons.single")),
+                                       (.separate, L10n.text("layout.icons.separate"))],
+                             selection: selection, label: L10n.text("layout.icons"))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let iconPicker {
+                MainCard(footer: L10n.text(layout.icons == .single ? "layout.icons.single_detail" : "menu_bar.icons.separate_detail")) {
+                    CardRow(title: iconPicker.label) { iconPicker }
+                }
+            }
             desk
             if snapshot.menuBar && statusWidth > 130 {
                 Text(L10n.text("menu_bar.width_hint")).font(.system(size: 11.5)).foregroundStyle(.secondary)
@@ -82,8 +100,8 @@ struct CompactLayoutEditor: View {
                     ForEach(items) { component in
                         chip(component, snapshot: snapshot)
                     }
-                    if items.isEmpty {
-                        MenuBarMiniBar.fallbackMark.accessibilityHidden(true)
+                    if snapshot.menuBarFace?.items.isEmpty == true {
+                        MenuBarMiniBar.fallbackMark(snapshot).accessibilityHidden(true)
                     }
                 }
                 .fixedSize()
@@ -188,7 +206,7 @@ struct CompactLayoutEditor: View {
     private func chip(_ component: CompactBarConfiguration.Item, snapshot: CompactBarSnapshot) -> some View {
         let selected = selection.wrappedValue == component
         let enabled = layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true
-        let showsLive = enabled && (snapshot.menuBar ? snapshot.output.item(component.rawValue)?.visible == true
+        let showsLive = enabled && (snapshot.menuBar ? snapshot.menuBarFace?.items.contains(component) == true
             : CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot))
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         let palette = snapshot.menuBar ? PacerPalette(isLight: menuBarLight) : .current

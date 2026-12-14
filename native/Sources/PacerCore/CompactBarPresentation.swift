@@ -664,6 +664,16 @@ public enum CompactBarPresentation {
         }
     }
 
+    /// Native editors can apply the same action as a host projection without
+    /// serializing the layout or recomputing every component.
+    public static func applying(_ action: Action, to layout: CompactBarConfiguration,
+                                enabled: Set<AgentProvider>) -> CompactBarConfiguration? {
+        var edited = layout
+        var addedQuota: String?
+        guard apply(action, to: &edited, enabled: enabled, addedQuota: &addedQuota) else { return nil }
+        return edited
+    }
+
     private static func apply(_ action: Action, to config: inout CompactBarConfiguration,
                               enabled: Set<AgentProvider>, addedQuota: inout String?) -> Bool {
         switch action.kind {
@@ -727,6 +737,9 @@ public enum CompactBarPresentation {
         case "singleTask":
             guard let value = action.value.flatMap(SingleTask.init(rawValue:)) else { return false }
             config.singleTask = value
+        case "icons":
+            guard let value = action.value.flatMap(CompactBarConfiguration.Icons.init(rawValue:)) else { return false }
+            config.icons = value
         case "warning", "warningOff":
             guard let raw = action.component, let warning = CompactIslandLayout.Warning(rawValue: raw) else { return false }
             config.setWarning(warning, on: action.kind == "warning")

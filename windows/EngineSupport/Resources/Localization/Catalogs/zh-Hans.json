@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "c5a7c929301ca373c5e25b341675bf0e53b316a44ae88e9aad3a76b3f83c47e8",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "32759b2c2d364f08f61ec1b9e07e2304b69e61143f95eb0202778d2e2d146d41",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "8b039ea159e1629bc4d85f6930f0537c00e91bcb4c66865e00246e013ef25c85"
   },
   "strings": {
@@ -944,6 +944,10 @@
     "layout.group.warnings": "\u8b66\u544a",
     "layout.help": "\u62d6\u52a8\u8c03\u6574\u987a\u5e8f\u6216\u6362\u8fb9\uff0c\u70b9 \u00d7 \u9690\u85cf\u3002",
     "layout.hide_component": "\u9690\u85cf%@",
+    "layout.icons": "\u56fe\u6807",
+    "layout.icons.separate": "\u591a\u56fe\u6807",
+    "layout.icons.single": "\u5355\u56fe\u6807",
+    "layout.icons.single_detail": "\u6709\u4efb\u52a1\u65f6\u663e\u793a\u8fdb\u5ea6\uff0c\u7a7a\u95f2\u65f6\u663e\u793a\u7b2c\u4e00\u4e2a\u989d\u5ea6\u3002",
     "layout.lane.leading": "\u5de6\u4fa7",
     "layout.lane.strip_bottom": "\u4e0b\u6bb5",
     "layout.lane.strip_top": "\u4e0a\u6bb5",
@@ -1315,6 +1319,7 @@
     "menu_bar.collapse_subtitle": "\u83dc\u5355\u680f\u6a21\u5f0f\uff1a\u70b9\u56fe\u6807\u6253\u5f00\u9762\u677f\uff0c\u4e0d\u4f1a\u60ac\u505c\u5c55\u5f00\u3002",
     "menu_bar.fullscreen_detail": "\u5168\u5c4f\u65f6\u4e5f\u5f39\u51fa\u63d0\u9192",
     "menu_bar.hidden": "\u83dc\u5355\u680f\u91cc\u770b\u4e0d\u5230 Pacer \u56fe\u6807\u3002\u53ef\u80fd\u88ab\u5218\u6d77\u6321\u4f4f\u4e86\uff0c\u6309\u4f4f Command \u628a\u5b83\u62d6\u5230\u53f3\u8fb9\uff1b\u6216\u5728\u7cfb\u7edf\u8bbe\u7f6e\u7684\u300c\u83dc\u5355\u680f\u300d\u91cc\u5141\u8bb8 Codex Pacer\u3002",
+    "menu_bar.icons.separate_detail": "\u6bcf\u4e2a\u7ec4\u4ef6\u5404\u5360\u4e00\u5904\uff0c\u7a7a\u95f2\u65f6\u4e5f\u4e0d\u5207\u6362\u3002",
     "menu_bar.layout_link": "\u83dc\u5355\u680f\u91cc\u663e\u793a\u4ec0\u4e48",
     "menu_bar.layout_subtitle": "\u83dc\u5355\u680f\u548c\u5c55\u5f00\u9762\u677f\u91cc\u663e\u793a\u4ec0\u4e48\u3001\u600e\u4e48\u6392\u3002",
     "menu_bar.open_layout": "\u5728\u300c\u5e03\u5c40\u300d\u91cc\u8bbe\u7f6e \u203a",

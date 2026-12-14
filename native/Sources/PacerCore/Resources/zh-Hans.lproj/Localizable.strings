@@ -459,6 +459,10 @@
 
 // Collapsed bar component layout
 "layout.collapsed" = "折叠栏";
+"layout.icons" = "图标";
+"layout.icons.single" = "单图标";
+"layout.icons.separate" = "多图标";
+"layout.icons.single_detail" = "有任务时显示进度，空闲时显示第一个额度。";
 "layout.help" = "拖动调整顺序或换边，点 × 隐藏。";
 "layout.arrangement" = "布局";
 "layout.drop_here" = "拖到这里";
@@ -703,6 +707,7 @@
 "menu_bar.open_panel" = "打开面板";
 "menu_bar.close_panel" = "收起面板";
 "menu_bar.layout_subtitle" = "菜单栏和展开面板里显示什么、怎么排。";
+"menu_bar.icons.separate_detail" = "每个组件各占一处，空闲时也不切换。";
 "menu_bar.collapse_subtitle" = "菜单栏模式：点图标打开面板，不会悬停展开。";
 "menu_bar.width_hint" = "菜单栏放不下时，系统会把图标藏到刘海后面。";
 "menu_bar.hidden" = "菜单栏里看不到 Pacer 图标。可能被刘海挡住了，按住 Command 把它拖到右边；或在系统设置的「菜单栏」里允许 Codex Pacer。";

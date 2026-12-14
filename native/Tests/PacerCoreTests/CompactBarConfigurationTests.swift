@@ -40,6 +40,29 @@ final class CompactBarConfigurationTests: XCTestCase {
         }
     }
 
+    func testMenuBarIconsDefaultAndRoundTripThroughTheHostProjection() throws {
+        var layout = Configuration.menuBarStandard(enabled: enabled)
+        XCTAssertEqual(layout.icons, .single)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(layout.json.utf8)) as? [String: Any])
+        XCTAssertEqual(object["icons"] as? String, "single")
+        for value: String? in [nil, "future"] {
+            object["icons"] = value
+            let data = try JSONSerialization.data(withJSONObject: object)
+            XCTAssertEqual(Configuration.decode(String(decoding: data, as: UTF8.self)), layout)
+        }
+
+        let request = CompactBarPresentation.Request(providers: Array(enabled),
+            action: .init(kind: "icons", value: "separate"), useQuotaComponents: true, configuration: layout.json)
+        let output = try XCTUnwrap(CompactBarPresentation.project(request))
+        layout.icons = .separate
+        XCTAssertEqual(output.configurationJSON, layout.json)
+        XCTAssertEqual(Configuration.decode(layout.json), layout)
+        XCTAssertEqual(output.editorTrailing, layout.trailing.map(\.rawValue))
+        var invalid = request
+        invalid.action = .init(kind: "icons", value: "future")
+        XCTAssertNil(CompactBarPresentation.project(invalid))
+    }
+
     func testDeepSeekOnlyStandardProjectsThePriceClockBeforeTheWalletNumber() throws {
         let balance = DeepSeekBalance(total: 86, capturedAt: now, source: .apiKey)
         let wallet = DeepSeekWallet(balance: balance, connected: true, ledger: .init(), now: now, budgets: .init(weekly: 40))

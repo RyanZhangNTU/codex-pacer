@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f5e882f17b550c54781991a5d0c0b75dc1abcdf24f02c1d109f777326153587f",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "919225dde82ccf7366ac5c241d2150ef5a46c4dc93607f887e737de24b794644",
     "windows/EngineSupport/Resources/Localization/en.json": "4139444faadb848d65e1ca8b51ab55635adda88c8fa37d5c10370dd707cf195f"
   },
   "strings": {
@@ -944,6 +944,10 @@
     "layout.group.warnings": "Warnings",
     "layout.help": "Drag to reorder or switch sides; click \u00d7 to hide.",
     "layout.hide_component": "Hide %@",
+    "layout.icons": "Icons",
+    "layout.icons.separate": "Separate Icons",
+    "layout.icons.single": "One Icon",
+    "layout.icons.single_detail": "Shows task progress while tasks run, and the first quota when idle.",
     "layout.lane.leading": "Left",
     "layout.lane.strip_bottom": "Bottom",
     "layout.lane.strip_top": "Top",
@@ -1315,6 +1319,7 @@
     "menu_bar.collapse_subtitle": "Click the menu bar icon to open the panel. Hovering over it does nothing.",
     "menu_bar.fullscreen_detail": "Show pop-up alerts in full screen",
     "menu_bar.hidden": "Pacer\u2019s icon is hidden. If it\u2019s behind the notch, hold Command and drag it to the right. You can also allow Codex Pacer under Menu Bar in System Settings.",
+    "menu_bar.icons.separate_detail": "Each component keeps its own place, even when idle.",
     "menu_bar.layout_link": "What the menu bar shows",
     "menu_bar.layout_subtitle": "What the menu bar and expanded panel show, and in what order.",
     "menu_bar.open_layout": "Set in Layout \u203a",

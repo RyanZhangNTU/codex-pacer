@@ -459,6 +459,10 @@
 
 // Collapsed bar component layout
 "layout.collapsed" = "Collapsed bar";
+"layout.icons" = "Icons";
+"layout.icons.single" = "One Icon";
+"layout.icons.separate" = "Separate Icons";
+"layout.icons.single_detail" = "Shows task progress while tasks run, and the first quota when idle.";
 "layout.help" = "Drag to reorder or switch sides; click × to hide.";
 "layout.arrangement" = "Layout";
 "layout.drop_here" = "Drop here";
@@ -703,6 +707,7 @@
 "menu_bar.open_panel" = "Open Panel";
 "menu_bar.close_panel" = "Close Panel";
 "menu_bar.layout_subtitle" = "What the menu bar and expanded panel show, and in what order.";
+"menu_bar.icons.separate_detail" = "Each component keeps its own place, even when idle.";
 "menu_bar.collapse_subtitle" = "Click the menu bar icon to open the panel. Hovering over it does nothing.";
 "menu_bar.width_hint" = "If the item is too wide for the menu bar, macOS can hide it behind the notch.";
 "menu_bar.hidden" = "Pacer’s icon is hidden. If it’s behind the notch, hold Command and drag it to the right. You can also allow Codex Pacer under Menu Bar in System Settings.";
