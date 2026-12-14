@@ -224,7 +224,8 @@ struct SettingsCollapsedBarPane: View {
                 OptionSegments(title: L10n.text("layout.quota_component.number"), selection: value.number,
                     options: [(.remaining, L10n.text("settings.remaining_quota")), (.pace, L10n.text("quota.pace"))])
             }
-            ForEach(balanceProviders.filter { HarnessRegistry.descriptor(for: $0)?.reportsAccountCredits == true }) { provider in
+            // The figure is the number only; Ring Only leaves nothing for it to change.
+            ForEach(showsNumber ? balanceProviders.filter { HarnessRegistry.descriptor(for: $0)?.reportsAccountCredits == true } : []) { provider in
                 let title = provider.settingsTitle + " · " + L10n.text("credits.option.bar")
                 let settings = Binding(get: { model.creditSettings(provider) }, set: { model.setCreditSettings(provider, $0) })
                 VStack(alignment: .leading, spacing: 6) {

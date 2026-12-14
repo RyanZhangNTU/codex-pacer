@@ -114,17 +114,19 @@ final class SettingsWindowTests: XCTestCase {
         model.setCreditSettings(.workbuddy, .init(center: .available, bar: .monthlyRemaining))
         var layout = CompactBarConfiguration.standard(enabled: [.codex])
         let item = try XCTUnwrap(layout.quotaItems.first)
-        for provider in [AgentProvider.workbuddy, .claude] {
+        for (provider, show) in [(AgentProvider.workbuddy, CompactBarConfiguration.Quota.Show.ringAndNumber), (.claude, .ringAndNumber),
+                                 (.workbuddy, .ringOnly)] {
             layout.quotas[item.rawValue]?.second = .init(provider)
+            layout.quotas[item.rawValue]?.show = show
             let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
                 providers: [.codex, .claude, .workbuddy], openNotifications: {})
             let window = try await settingsWindow(pane)
             defer { window.close() }
             let host = try XCTUnwrap(window.contentView)
             let title = AgentProvider.workbuddy.settingsTitle + " · " + L10n.text("credits.option.bar")
-            XCTAssertEqual(accessibilityValues(.staticText, in: host).contains(title), provider == .workbuddy)
-            XCTAssertEqual(accessibilityValues(.menuButton, in: host).contains(L10n.text("credits.figure.monthlyRemaining")),
-                           provider == .workbuddy)
+            let shown = provider == .workbuddy && show != .ringOnly
+            XCTAssertEqual(accessibilityValues(.staticText, in: host).contains(title), shown)
+            XCTAssertEqual(accessibilityValues(.menuButton, in: host).contains(L10n.text("credits.figure.monthlyRemaining")), shown)
         }
         await model.shutdown()
     }
