@@ -233,7 +233,10 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertEqual(menu.quotaTile.count, 2)
         XCTAssertEqual(menu.selected, second)
         draft.icons = .single
-        for hidden in [second, .status, .tps, .firstOutput, .priceClock] {
+        selection = second
+        XCTAssertEqual(menu.selected, first, "A selected quota follows the one the icon draws")
+        XCTAssertEqual(library(menuBar: false).selected, second)
+        for hidden in [CompactBarConfiguration.Item.status, .tps, .firstOutput, .priceClock] {
             selection = hidden
             XCTAssertEqual(menu.selected, .activity, "The first tile is selectable even when the badge is unplaced")
             XCTAssertEqual(library(menuBar: false).selected, hidden)
@@ -289,7 +292,7 @@ final class CompactLayoutEditorTests: XCTestCase {
         var library: SettingsCollapsedBarPane.LibraryState {
             pane.libraryState(visible: model.compactBarSnapshot(preview: draft, menuBar: true).output.trailing)
         }
-        XCTAssertEqual(library.selected, .activity, "The disabled first quota is outside the single-icon library")
+        XCTAssertEqual(library.selected, second, "A selected quota outside the slot follows the one the icon draws")
         library.quotaTile.select()
         XCTAssertEqual(selection, second)
         XCTAssertEqual(library.selected, second)

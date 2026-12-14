@@ -27,6 +27,8 @@ struct SettingsCollapsedBarPane: View {
         if singleIcon {
             let items = layout.singleIconItems(visible: visible)
             if let selection, items.contains(selection) { return selection }
+            // One Icon has one quota: a selected quota follows the one the icon draws.
+            if selection?.quotaID != nil, let quota = items.first(where: { $0.quotaID != nil }) { return quota }
             return items.first
         }
         if let selection, available.contains(selection) || layout.components.contains(selection) { return selection }
