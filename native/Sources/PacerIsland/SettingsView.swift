@@ -382,7 +382,7 @@ struct SettingsView: View {
             if let provider = pane.provider { providerPane(provider) }
         case .remote:
             SettingsConnectionsPane(model: model, monitorSSH: $monitorSSH,
-                codexEnabled: moduleEnabled(.codex), claudeEnabled: moduleEnabled(.claude))
+                codexEnabled: moduleEnabled(.codex), claudeEnabled: moduleEnabled(.claude), antigravityEnabled: moduleEnabled(.antigravity))
         case .about:
             SettingsAboutPane(updater: updater, automaticallyChecks: $automaticUpdateChecks, launchAtLogin: launchAtLogin,
                 onShowWelcome: onShowWelcome, openPane: { navigation.open($0) })

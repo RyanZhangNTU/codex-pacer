@@ -444,6 +444,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return showDemoDestination(title: L10n.text("demo.chat_title")) { DemoConversationView(activity: activity, onReturn: $0) }
         }
+        if activity.provider == .antigravity, let session = activity.threadID, AntigravitySession.isCLI(session) {
+            // A CLI task opens in the terminal running agy, never in the app.
+            guard activity.sourceHostID == nil, let cliHome = model.antigravityCLIHome else {
+                if activity.sourceHostID != nil { return .failed(L10n.text("activity.antigravity_cli_remote")) }
+                return .failed(L10n.text("activity.antigravity_cli_host_missing"))
+            }
+            let current = await Task.detached(priority: .userInitiated) {
+                HostApplication.resolve(sessions: [session], provider: .antigravity, home: cliHome)[session]
+            }.value
+            guard let host = current ?? model.hostApplication(for: activity) else {
+                return .failed(L10n.text("activity.antigravity_cli_host_missing"))
+            }
+            model.close()
+            return await HostApplication.activate(host, provider: .antigravity)
+        }
         if activity.provider.opensApplicationForTasks {
             guard await MacLocalHarnessApplication.openApplication(provider: activity.provider) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()

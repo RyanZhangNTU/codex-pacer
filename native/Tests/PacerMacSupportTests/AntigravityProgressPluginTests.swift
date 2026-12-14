@@ -100,6 +100,15 @@ final class AntigravityProgressPluginTests: XCTestCase {
         _ = try await sync(ring: false)
         XCTAssertFalse(storage.exists(schemas))
         XCTAssertTrue(storage.isDirectory(sibling))
+
+        // agy keeps the same cache in its own folder.
+        let cliSchemas = profile.appendingPathComponent(".gemini/antigravity-cli/mcp/" + AntigravityProgressPlugin.server)
+        try FileManager.default.createDirectory(at: cliSchemas, withIntermediateDirectories: true)
+        try tool.write(to: cliSchemas.appendingPathComponent("report_progress.json"))
+        try Data(ProgressPrompt.toolDescription.utf8).write(to: cliSchemas.appendingPathComponent("instructions.md"))
+        _ = try await sync()
+        _ = try await sync(ring: false)
+        XCTAssertFalse(storage.exists(cliSchemas))
     }
 
     func testForeignModifiedAndLinkedFilesRemainUntouched() async throws {

@@ -98,6 +98,14 @@ internal static class ConversationApplicationChecks
             appOnly with { Pid = 12 }, appOnly with { Started = 34 }, appOnly with { Terminal = "fixture" } })
             Check(!await antigravity.OpenAsync(mixed), "Antigravity accepted navigation arguments");
         Check(opens == 1, "Only the argument-free application plan reaches the launcher");
+        var terminals = new List<(uint, ulong)>();
+        var cli = new WindowsConversationApplication(_ => false, host: (pid, started) => { terminals.Add((pid, started)); return true; },
+            openApplication: _ => Task.FromResult(false));
+        var terminal = new EngineNavigationPlan(context, "antigravity", "host", null, null, 12, 34);
+        Check(await cli.OpenAsync(terminal) && terminals.Count == 1 && WindowsConversationApplication.IsHostPlan(terminal),
+            "An Antigravity CLI task opens the terminal running agy");
+        Check(!await cli.OpenAsync(terminal with { Url = "antigravity://chat/" + session }) && terminals.Count == 1,
+            "A terminal plan carries no link");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

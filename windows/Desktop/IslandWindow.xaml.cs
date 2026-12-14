@@ -1321,7 +1321,9 @@ public partial class IslandWindow : Window
         catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException)
         {
             if (CurrentConversationLink(link)) await ReportNavigationFailureAsync(ui.Text(error is EngineCommandException command ? command.Code switch {
-                "missingClaudeHost" => "activity.claude_host_missing", "missingCodexHost" => "activity.codex_host_missing", _ => "activity.open_failed"
+                "missingClaudeHost" => "activity.claude_host_missing", "missingCodexHost" => "activity.codex_host_missing",
+                "missingAntigravityCliHost" => "activity.antigravity_cli_host_missing",
+                "remoteAntigravityCli" => "activity.antigravity_cli_remote", _ => "activity.open_failed"
             } : "activity.open_failed"), link.Context);
         }
         finally
@@ -1361,7 +1363,9 @@ public partial class IslandWindow : Window
         catch (Exception error) when (error is IOException or OperationCanceledException or InvalidOperationException)
         {
             if (CurrentConversationLink(link)) await ReportNavigationFailureAsync(ui.Text(error is EngineCommandException command ? command.Code switch {
-                "missingClaudeHost" => "activity.claude_host_missing", "missingCodexHost" => "activity.codex_host_missing", _ => "activity.open_failed"
+                "missingClaudeHost" => "activity.claude_host_missing", "missingCodexHost" => "activity.codex_host_missing",
+                "missingAntigravityCliHost" => "activity.antigravity_cli_host_missing",
+                "remoteAntigravityCli" => "activity.antigravity_cli_remote", _ => "activity.open_failed"
             } : "activity.open_failed"), link.Context);
         }
         finally

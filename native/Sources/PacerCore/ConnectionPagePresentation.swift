@@ -31,15 +31,18 @@ public struct ConnectionPagePresentation: Codable, Equatable, Sendable {
                 setup: [String: Setup] = [:], canRetrySetup: Bool = false, quotaSources: Set<String> = [],
                 transportProblemsFirst: Bool = false, hostsOnly: Bool = false,
                 delegation: [String: ClaudeRemoteSetup.DelegationStatus] = [:],
-                codexTargets: [RemoteActivityTarget] = [], monitoring: SSHHostMonitoring = .init()) {
+                codexTargets: [RemoteActivityTarget] = [], antigravityHosts: AntigravityRemoteHosts = .init(),
+                monitoring: SSHHostMonitoring = .init()) {
         let enabled = Set(enabledProviders)
-        let streams = statuses.filter { enabled.contains($0.key) }
+        var streams = statuses.filter { enabled.contains($0.key) }
+        if let values = streams[.antigravity] { streams[.antigravity] = antigravityHosts.visible(values) }
         let sourceValues = ConnectionSource.sources(statuses: streams, unavailableSSH: unavailableSSH, names: names, monitoring: monitoring)
             .filter { !hostsOnly || ConnectionSummary.isHost($0.key) }
         let ssh = SSHHost.hosts(codex: enabled.contains(.codex) ? streams[.codex] ?? [:] : nil,
             unavailableCodex: enabled.contains(.codex) ? unavailableSSH : [],
             claude: enabled.contains(.claude) ? streams[.claude] ?? [:] : nil, claudeAliases: claudeAliases, claudeIDs: claudeIDs,
-            configured: configured, configuring: configuring, failed: failed, names: names, delegation: delegation, codexTargets: codexTargets, monitoring: monitoring)
+            configured: configured, configuring: configuring, failed: failed, names: names, delegation: delegation, codexTargets: codexTargets,
+            antigravity: enabled.contains(.antigravity) ? streams[.antigravity] ?? [:] : nil, antigravityHosts: antigravityHosts, monitoring: monitoring)
         var overrides: [String: SSHHost.State] = [:]
         for source in sourceValues where source.provider == .claude && source.key.hasPrefix(ConnectionSource.wslPrefix) && source.state != .paused {
             if setup[source.key] == .failed && (!transportProblemsFirst || source.state == .connected) { overrides[source.id] = .setupFailed }

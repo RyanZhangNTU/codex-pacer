@@ -101,8 +101,9 @@ public struct ConnectionSource: Equatable, Identifiable {
 }
 
 /// One SSH host with the state of each enabled module on it. Codex follows the
-/// hosts Codex Desktop connects to and Claude also watches added aliases, but
-/// both read the same way here: one row per host, one status per module.
+/// hosts Codex Desktop connects to, Claude also watches added aliases and
+/// Antigravity the hosts in its own SSH list, but all read the same way here:
+/// one row per host, one status per module.
 public struct SSHHost: Equatable, Identifiable {
     public enum State: Int, Comparable, Sendable {
         /// Ordered so problems sort first.
@@ -126,7 +127,7 @@ public struct SSHHost: Equatable, Identifiable {
     public var monitored: Bool { modules.first?.state != .notMonitored }
     public var claudeSetupFailed: Bool { modules.contains { $0.provider == .claude && $0.state == .setupFailed } }
 
-    /// `codex`/`claude` are nil for a disabled module. Claude setup runs by
+    /// `codex`/`claude`/`antigravity` are nil for a disabled module. Claude setup runs by
     /// itself, so a connected host is only "connected" once its hooks are current.
     public static func hosts(codex: [String: RuntimeStreamStatus]?, unavailableCodex: [String],
                       claude: [String: RuntimeStreamStatus]?, claudeAliases: [String], claudeIDs: [String: String] = [:],
@@ -134,6 +135,7 @@ public struct SSHHost: Equatable, Identifiable {
                       configuring: Set<String>, failed: Set<String>, names: [String: String] = [:],
                       telemetryConflicts: [String: ClaudeTelemetryConflict] = [:], delegation: [String: ClaudeRemoteSetup.DelegationStatus] = [:],
                       codexTargets: [RemoteActivityTarget] = [],
+                      antigravity: [String: RuntimeStreamStatus]? = nil, antigravityHosts: AntigravityRemoteHosts = .init(),
                       monitoring: SSHHostMonitoring = .init()) -> [SSHHost] {
         let prefix = ConnectionSource.sshPrefix
         var modules: [String: [Module]] = [:], notes: [String: ClaudeTelemetryConflict] = [:]
@@ -167,12 +169,25 @@ public struct SSHHost: Equatable, Identifiable {
                 if state == .connected, status?.exactRequestSpans != true, let note = telemetryConflicts[alias] { notes[id] = note }
             }
         }
+        if let antigravity {
+            let selected = Set(antigravityHosts.targets.map(\.id))
+            for target in antigravityHosts.candidates {
+                let id = target.id, status = antigravity[id]
+                // Pacer's other hosts show Antigravity only where it was found.
+                guard antigravityHosts.listed.contains(id) || status?.sourceAvailable == true else { continue }
+                let state: State = off.contains(id) ? .notMonitored : !selected.contains(id) ? .queued :
+                    status?.connected == true ? .connected : status?.sourceAvailable == false ? .paused :
+                    status?.hasConnectionFailure == true ? .retrying : .waiting
+                modules[id, default: []].append(.init(provider: .antigravity, state: state, sessions: state == .connected ? status?.attachedThreads ?? 0 : 0))
+            }
+        }
+        let antigravityNames = Dictionary(antigravityHosts.candidates.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let claudeAlias = Dictionary(claudeIDs.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
         return modules.map { id, values in
             let discovered = id.hasPrefix(prefix)
             let alias = discovered ? String(id.dropFirst(prefix.count)) : claudeAlias[id] ?? String(id.dropFirst(ConnectionSource.managedSSHPrefix.count))
             let displayName = discovered ? names[alias] : codex?[id]?.sourceName ?? names[id] ?? claudeAlias[id].flatMap { names[$0] }
-            var host = SSHHost(id: id, alias: alias, name: ConnectionSource.sshName(id, displayName: displayName ?? discoveredCodex[id]),
+            var host = SSHHost(id: id, alias: alias, name: ConnectionSource.sshName(id, displayName: displayName ?? discoveredCodex[id] ?? antigravityNames[id]),
                 modules: values.sorted { $0.provider == .codex && $1.provider != .codex })
             host.claudeTelemetryNote = notes[id] ?? .none
             if values.contains(where: { $0.provider == .claude && $0.state == .connected }),
