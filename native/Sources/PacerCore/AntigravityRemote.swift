@@ -244,3 +244,54 @@ enum AntigravityRemoteFrame {
         return Evidence(steps: facts, calls: calls, child: child, conflictingFamily: value["conflictingFamily"] as? Bool ?? false)
     }
 }
+
+/// Pacer's progress tool for Antigravity on an SSH host: the plugin the local app
+/// gets, with the host's python3 running the reporter. Antigravity asks the user
+/// before the first call; nothing here grants it. See `antigravity_remote_progress_setup.py`.
+enum AntigravityRemoteProgress {
+    struct Status: Equatable, Sendable {
+        let configured: Bool
+        let conflict: Bool
+        let connection: LocalHarnessProgressConnection?
+    }
+
+    private static let resources: (installer: Data, reporter: Data)? = {
+        guard let installer = Bundle.module.url(forResource: "antigravity_remote_progress_setup", withExtension: "py").flatMap({ try? Data(contentsOf: $0) }),
+              let reporter = Bundle.module.url(forResource: "codex_progress_mcp", withExtension: "py").flatMap({ try? Data(contentsOf: $0) }),
+              !installer.isEmpty, !reporter.isEmpty else { return nil }
+        return (installer, reporter)
+    }()
+
+    /// Off is a request too: a host Pacer set up loses Pacer's files.
+    static func command(enabled: Bool) -> String? {
+        guard let (installer, reporter) = resources else { return nil }
+        var request: [String: Any] = ["enabled": enabled]
+        if enabled {
+            request["reporter"] = reporter.base64EncodedString()
+            request["rule"] = AntigravityProgressPlugin.rule.base64EncodedString()
+            request["manifest"] = AntigravityProgressPlugin.manifest.base64EncodedString()
+        }
+        guard let payload = try? JSONSerialization.data(withJSONObject: request, options: [.sortedKeys]) else { return nil }
+        return "python3 -I -u -c 'import base64;exec(base64.b64decode(\"\(installer.base64EncodedString())\").decode())' " + payload.base64EncodedString()
+    }
+
+    /// Identifies what a run installs, so a host is set up again only when it changes.
+    static func digest(enabled: Bool) -> String? { enabled ? onDigest : offDigest }
+    private static let onDigest = command(enabled: true).map { CompletionDismissalStore.digest([$0]) }
+    private static let offDigest = command(enabled: false).map { CompletionDismissalStore.digest([$0]) }
+
+    static func status(_ data: Data) -> Status? {
+        guard data.count <= 4096, let value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              Set(value.keys) == ["configured", "conflict", "connection"],
+              let configured = value["configured"] as? Bool, let conflict = value["conflict"] as? Bool else { return nil }
+        let connection: LocalHarnessProgressConnection?
+        switch value["connection"] {
+        case is NSNull: connection = nil
+        case let word as String:
+            guard let known = LocalHarnessProgressConnection(rawValue: word), [.trusted, .needsTrust, .disabled].contains(known) else { return nil }
+            connection = known
+        default: return nil
+        }
+        return Status(configured: configured, conflict: conflict, connection: connection)
+    }
+}

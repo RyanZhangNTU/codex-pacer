@@ -210,10 +210,13 @@ package protocol LocalHarnessMonitor: Sendable {
     func stop() async
     /// SSH hosts to read as well, for modules that read hosts.
     func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async
+    /// Whether the module's progress ring is on, for its plugin on SSH hosts.
+    func updateRemoteProgress(_ enabled: Bool) async
 }
 
 package extension LocalHarnessMonitor {
     func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async {}
+    func updateRemoteProgress(_ enabled: Bool) async {}
 }
 
 /// Converts complete local observations to ordered updates. A full projection

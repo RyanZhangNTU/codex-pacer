@@ -193,9 +193,10 @@ private final class CLIFixture {
         try summary(id, in: cli, label: "antigravity", state: "IDLE", at: at, steps: 2, input: at - 5)
     }
 
-    func monitor(cliHome: Bool = true, remote: AntigravityRemoteIO? = nil) throws -> any LocalHarnessMonitor {
+    func monitor(cliHome: Bool = true, remote: AntigravityRemoteIO? = nil,
+                 now: @escaping @Sendable () -> Date = { cliEpoch }) throws -> any LocalHarnessMonitor {
         var modules = LocalHarnessMonitors(platform: .macOS, io: .init(files: files, events: NoEvents(), antigravity: host,
-            antigravityCLIHome: cliHome ? cli : nil, antigravityRemote: remote, now: { cliEpoch }))
+            antigravityCLIHome: cliHome ? cli : nil, antigravityRemote: remote, now: now))
         return modules.monitor(for: try XCTUnwrap(modules.definition(for: .antigravity)))
     }
 }
@@ -396,6 +397,13 @@ private final class ScriptedHost: ChildProcessConnection, @unchecked Sendable {
     func send(_ json: String) async { await output(Data((json + "\n").utf8)) }
 }
 
+private final class MovableClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = cliEpoch
+    var now: Date { lock.withLock { value } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { value += seconds } }
+}
+
 private final class ScriptedLauncher: HelperProcessLauncher, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [(command: String, host: ScriptedHost)] = []
@@ -528,6 +536,49 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(status.sourceAvailable, false); XCTAssertEqual(status.remoteHostOnline, true); XCTAssertFalse(status.hasConnectionFailure)
         await m.refresh()
         XCTAssertEqual(launcher.children.count, 1)
+        await m.stop()
+    }
+
+    func testHostsWithAntigravityGetThePluginOnceForEachRingState() async throws {
+        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates(), clock = MovableClock()
+        let m = try f.monitor(cliHome: false, remote: remote(launcher), now: { clock.now })
+        await m.start(home: try local(), policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let helper = try XCTUnwrap(launcher.children.first)
+        await helper.send(#"{"kind":"status","roots":{"app":false,"cli":true},"now":1800000000}"#)
+        await m.refresh()
+        XCTAssertEqual(launcher.children.count, 1, "Nothing is set up before the app states the ring")
+        await m.updateRemoteProgress(true)
+        XCTAssertEqual(launcher.commands.count, 2)
+        XCTAssertEqual(launcher.commands[1], AntigravityRemoteProgress.command(enabled: true))
+        await launcher.children[1].send(#"{"configured":true,"conflict":false,"connection":null}"#)
+        await launcher.children[1].ended()
+        await m.refresh(); await m.refresh()
+        XCTAssertEqual(launcher.children.count, 2, "A host stays quiet until the ring or Pacer's files change")
+
+        // A failed run waits 15 minutes, and the host keeps what it has meanwhile.
+        await m.updateRemoteProgress(false)
+        XCTAssertEqual(launcher.commands.last, AntigravityRemoteProgress.command(enabled: false))
+        await launcher.children[2].ended()
+        await m.updateRemoteProgress(true)
+        await m.updateRemoteProgress(false)
+        XCTAssertEqual(launcher.children.count, 3)
+        clock.advance(901)
+        await helper.send(#"{"kind":"status","roots":{"app":false,"cli":true},"now":1800000901}"#)
+        await m.refresh()
+        XCTAssertEqual(launcher.commands.count, 4)
+        XCTAssertEqual(launcher.commands.last, AntigravityRemoteProgress.command(enabled: false))
+        await launcher.children[3].send(#"{"configured":false,"conflict":false,"connection":null}"#)
+        await launcher.children[3].ended()
+
+        // A host without Antigravity is never set up.
+        await m.updateRemoteTargets([])
+        await m.updateRemoteTargets([gpu])
+        XCTAssertEqual(launcher.children.count, 5)
+        await launcher.children[4].send(#"{"kind":"status","roots":{"app":false,"cli":false},"now":1800000901}"#)
+        await m.updateRemoteProgress(true)
+        await m.refresh()
+        XCTAssertEqual(launcher.children.count, 5)
         await m.stop()
     }
 

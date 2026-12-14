@@ -1004,6 +1004,10 @@ final class IslandModel: ObservableObject {
             let id = definition.descriptor.id
             guard provider == nil || provider == id else { continue }
             let enabled = isModuleEnabled(id) && showsHarnessProgress(id)
+            if !inspectOnly, let monitor = localHarnesses[id] {
+                // Hosts get the same plugin; see `AntigravityRemoteProgress`.
+                Task { await monitor.updateRemoteProgress(enabled) }
+            }
             if inspectOnly {
                 guard enabled, definition.installsProgressPlugin || definition.progressConnection != nil, localHarnessProgressStatuses[id]?.setup == .configured,
                       localHarnessProgressTasks[id] == nil else { continue }
@@ -3392,6 +3396,7 @@ final class IslandModel: ObservableObject {
             if provider == .antigravity {
                 self.syncAntigravityRemoteHosts(); self.refreshAntigravitySSHList()
                 await monitor.updateRemoteTargets(self.antigravityRemoteHosts.targets)
+                await monitor.updateRemoteProgress(self.isModuleEnabled(provider) && self.showsHarnessProgress(provider))
                 guard self.lifecycle.owns(ticket) else { return }
             }
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in

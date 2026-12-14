@@ -1631,6 +1631,9 @@ actor EngineRuntime {
         if provider == .antigravity {
             syncAntigravityRemoteHosts()
             await monitor.updateRemoteTargets(antigravityRemoteHosts.targets)
+            if !demo, managesLocalHarnessProgress, clientSupportsHarnessModules {
+                await monitor.updateRemoteProgress(enabled.contains(provider) && !disabledHarnessProgress.contains(provider))
+            }
             guard active, lifecycle.version(provider) == context else { return }
         }
         await monitor.start(home: home, policy: expanded ? .expanded : .collapsed) { [weak self] snapshot in
@@ -1915,6 +1918,10 @@ actor EngineRuntime {
         let home = localHarnessHome(definition)
         let reporter = EngineCodexSourceReport.path(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL)
         let wanted = enabled.contains(provider) && !disabledHarnessProgress.contains(provider)
+        if !inspectOnly, let monitor = localHarnesses[provider] {
+            // Hosts get the same plugin; see `AntigravityRemoteProgress`.
+            Task { await monitor.updateRemoteProgress(wanted) }
+        }
         if inspectOnly {
             guard wanted, localProgressStatuses[provider]?.setup == .configured, localProgressTasks[provider] == nil else { return }
         }

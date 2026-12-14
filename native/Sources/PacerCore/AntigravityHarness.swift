@@ -194,6 +194,17 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     /// SSH hosts the platform asked for, and their helpers while this monitor runs.
     private var remoteTargets: [RemoteActivityTarget] = []
     private var hosts: [String: Host] = [:]
+    /// The progress ring for host tasks, unknown until the app says, and each host's plugin setup.
+    private var remoteRing: Bool?
+    private var setups: [String: Setup] = [:]
+    private struct Setup {
+        var identity = UUID()
+        var process: (any ChildProcessConnection)?
+        var output = Data()
+        /// What the last finished run installed or removed.
+        var digest: String?
+        var retryAt: Date?
+    }
     private var revision: UInt64 = 0
     private static let maximumHosts = 8
     /// The feed's store takes at most this many tasks from one source.
@@ -267,6 +278,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         app = nil; cli = nil; scope = nil; publish = nil; previous = nil; hubGeneration = nil
         for id in Array(hosts.keys) { close(id, failed: false) }
         hosts.removeAll()
+        for setup in setups.values { setup.process?.close() }
+        setups = setups.mapValues { Setup(digest: $0.process == nil ? $0.digest : nil) }
         defer { client = nil }
         return client
     }
@@ -701,6 +714,15 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         await refresh()
     }
 
+    /// With the ring on, hosts with Antigravity get Pacer's progress plugin;
+    /// with it off, hosts Pacer set up lose it.
+    func updateRemoteProgress(_ enabled: Bool) async {
+        guard io.antigravityRemote != nil, enabled != remoteRing else { return }
+        remoteRing = enabled
+        // A run for the other state finishes first, then the host is set up again.
+        maintainSetups()
+    }
+
     /// Starts helpers for new hosts and stops those no longer asked for, at most eight.
     private func syncHosts() {
         guard let remote = io.antigravityRemote, publish != nil else { return }
@@ -709,6 +731,11 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             wanted[target.id] = target
         }
         for (id, host) in hosts where wanted[id] != host.target { close(id, failed: false); hosts[id] = nil }
+        for (id, setup) in setups where wanted[id] == nil {
+            setup.process?.close()
+            // A host that comes back is checked again.
+            setups[id] = nil
+        }
         for (id, target) in wanted where hosts[id] == nil { hosts[id] = Host(target: target) }
         maintainHosts()
     }
@@ -723,6 +750,52 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             if host.process != nil, let last = host.lastFrame ?? host.startedAt, now.timeIntervalSince(last) > 45 { close(id, failed: true) }
             if hosts[id]?.process == nil, (hosts[id]?.retryAt ?? .distantPast) <= now { connect(id) }
         }
+        maintainSetups()
+    }
+
+    /// One setup run at a time per host, on hosts whose helper answers and found
+    /// Antigravity there. A failed run waits 15 minutes.
+    private func maintainSetups() {
+        guard publish != nil, let remote = io.antigravityRemote, let ring = remoteRing, let digest = AntigravityRemoteProgress.digest(enabled: ring),
+              let command = AntigravityRemoteProgress.command(enabled: ring) else { return }
+        let now = io.now()
+        for (id, host) in hosts.sorted(by: { $0.key < $1.key }) where host.answering && host.found == true {
+            let setup = setups[id] ?? Setup()
+            guard setup.process == nil, setup.digest != digest, (setup.retryAt ?? .distantPast) <= now,
+                  let arguments = remote.sshArguments(host.target) else { continue }
+            let identity = UUID()
+            do {
+                let process = try remote.processes.launch(ChildProcessRequest(executable: remote.sshExecutable, arguments: arguments + [command],
+                    environment: ProcessInfo.processInfo.environment), output: { [weak self] bytes in
+                        await self?.receiveSetup(bytes, host: id, identity: identity)
+                    }, ended: { [weak self] in await self?.endSetup(host: id, identity: identity, digest: digest) })
+                setups[id] = Setup(identity: identity, process: process, digest: setup.digest)
+            } catch {
+                setups[id] = Setup(digest: setup.digest, retryAt: now.addingTimeInterval(900))
+            }
+        }
+    }
+
+    private func receiveSetup(_ bytes: Data, host id: String, identity: UUID) {
+        guard let setup = setups[id], setup.identity == identity, setup.process != nil else { return }
+        // One short reply line; anything longer is refused when the run ends.
+        let room = max(0, 4097 - setup.output.count)
+        setups[id]?.output.append(bytes.prefix(room))
+    }
+
+    private func endSetup(host id: String, identity: UUID, digest: String) {
+        guard var setup = setups[id], setup.identity == identity, setup.process != nil else { return }
+        setup.process?.close(); setup.process = nil
+        let line = setup.output.split(separator: 10).first.map { Data($0) } ?? Data()
+        setup.output = Data()
+        if AntigravityRemoteProgress.status(line) != nil {
+            // A host where someone else's plugin stays is checked again after an update.
+            setup.digest = digest; setup.retryAt = nil
+        } else {
+            setup.retryAt = io.now().addingTimeInterval(900)
+        }
+        setups[id] = setup
+        maintainSetups()
     }
 
     private func connect(_ id: String) {
