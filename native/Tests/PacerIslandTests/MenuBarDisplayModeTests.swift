@@ -390,7 +390,8 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertFalse(button.isHighlighted)
         XCTAssertEqual(button.highlights, [true, false])
         XCTAssertEqual(icon.appearance?.name, .aqua)
-        XCTAssertEqual(bar.item.length, oldWidth + 20.5)
+        // A fractional row width rounds up so later items stay on whole points.
+        XCTAssertEqual(bar.item.length, ceil(oldWidth + 20.5))
         button.layoutSubtreeIfNeeded()
         XCTAssertEqual(view.frame, button.bounds)
         XCTAssertEqual(icon.frame, view.bounds)
