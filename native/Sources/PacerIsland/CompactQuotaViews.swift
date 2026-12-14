@@ -345,9 +345,31 @@ final class QuotaRingsView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     func update(_ drawing: Drawing) {
+        let drawing = drawing.snappingTicks(pixel: 1 / max(2, window?.backingScaleFactor ?? 2))
         guard drawing != self.drawing else { return }
         self.drawing = drawing
         rebuild()
+    }
+
+    /// Where each ring lies in the 20-point square, its arc and its tick.
+    fileprivate struct Geometry {
+        let center: CGPoint, radius: CGFloat, stroke: CGFloat, from: Double, span: Double, tick: (CGFloat, CGFloat)
+    }
+    fileprivate static func geometry(_ arrangement: Arrangement, ring index: Int, vertical: Bool) -> Geometry {
+        switch arrangement {
+        case .split:
+            let (from, span) = index == 0 ? (204.0, 132.0) : (348.0, 204.0)
+            return .init(center: CGPoint(x: 10, y: 10), radius: 8, stroke: 2.1, from: from, span: span, tick: (5.9, 10.1))
+        case .side:
+            let center = vertical ? CGPoint(x: 10, y: index == 0 ? 8 : 28) : CGPoint(x: index == 0 ? 8 : 28, y: 10)
+            return .init(center: center, radius: 6.3, stroke: 2.1, from: start, span: sweep, tick: (6.3 - 2, 6.3 + 2))
+        case .single:
+            return .init(center: CGPoint(x: 10, y: 10), radius: 8.5, stroke: 3, from: start, span: sweep, tick: (8.5 - 2, 8.5 + 2))
+        case .concentric:
+            let radius: CGFloat = index == 0 ? 8.75 : 5.45
+            return .init(center: CGPoint(x: 10, y: 10), radius: radius, stroke: 2.1, from: start, span: sweep,
+                         tick: (radius - 2, radius + 2))
+        }
     }
 
     override func layout() {
@@ -386,20 +408,9 @@ final class QuotaRingsView: NSView {
             let group = CALayer(), body = CALayer()
             group.frame = bounds; body.frame = bounds
             group.addSublayer(body); root.addSublayer(group); groups.append(group)
-            let center: CGPoint, radius: CGFloat, stroke: CGFloat, from: Double, span: Double, tick: (CGFloat, CGFloat)
-            switch drawing.arrangement {
-            case .split:
-                center = CGPoint(x: 10, y: 10); radius = 8; stroke = 2.1
-                (from, span) = index == 0 ? (204, 132) : (348, 204); tick = (5.9, 10.1)
-            case .side:
-                center = drawing.vertical ? CGPoint(x: 10, y: index == 0 ? 8 : 28) : CGPoint(x: index == 0 ? 8 : 28, y: 10)
-                radius = 6.3; stroke = 2.1; (from, span) = (Self.start, Self.sweep); tick = (radius - 2, radius + 2)
-            case .single:
-                center = CGPoint(x: 10, y: 10); radius = 8.5; stroke = 3; (from, span) = (Self.start, Self.sweep); tick = (radius - 2, radius + 2)
-            case .concentric:
-                center = CGPoint(x: 10, y: 10); radius = index == 0 ? 8.75 : 5.45; stroke = 2.1
-                (from, span) = (Self.start, Self.sweep); tick = (radius - 2, radius + 2)
-            }
+            let geometry = Self.geometry(drawing.arrangement, ring: index, vertical: drawing.vertical)
+            let center = geometry.center, radius = geometry.radius, stroke = geometry.stroke
+            let from = geometry.from, span = geometry.span, tick = geometry.tick
             body.opacity = ring.stale ? 0.5 : 1
             func arc(_ sweep: Double) -> CGPath {
                 let path = CGMutablePath()
@@ -457,6 +468,24 @@ final class QuotaRingsView: NSView {
             }
             group.add(AlternatingQuotaView.loop("opacity", times: times, values: values, total: total), forKey: "link")
         }
+    }
+}
+
+extension QuotaRingsView.Drawing {
+    /// The pace tick moves in whole pixels at its outer end, about one step
+    /// an hour or two for a week. A finer change would draw the same picture,
+    /// yet still rebuild every layer of the rings.
+    func snappingTicks(pixel: CGFloat) -> Self {
+        let rings = rings.enumerated().map { index, ring -> QuotaRingsView.Ring in
+            guard index < 2, let time = ring.time, time.isFinite else { return ring }
+            let geometry = QuotaRingsView.geometry(arrangement, ring: index, vertical: vertical)
+            let travel = geometry.span * .pi / 180 * Double(geometry.tick.1 * unit / pixel)
+            guard travel >= 1 else { return ring }
+            return .init(tint: ring.tint, remaining: ring.remaining, stale: ring.stale, time: (time * travel).rounded() / travel,
+                         low: ring.low, exhausted: ring.exhausted, reading: ring.reading)
+        }
+        return .init(rings: rings, arrangement: arrangement, vertical: vertical, size: size, unit: unit,
+                     tick: tick, attention: attention, danger: danger, link: link)
     }
 }
 

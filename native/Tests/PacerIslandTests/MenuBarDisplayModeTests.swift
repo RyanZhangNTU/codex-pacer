@@ -10,7 +10,8 @@ import PacerTestSupport
 
 @MainActor
 final class MenuBarDisplayModeTests: XCTestCase {
-    private func fixture(menuBarAtLaunch: Bool = false) throws -> (IslandModel, UserDefaults, String, URL) {
+    private func fixture(menuBarAtLaunch: Bool = false,
+                         demoClock: @escaping () -> Date = { Date() }) throws -> (IslandModel, UserDefaults, String, URL) {
         let name = testDefaultsName("menubar-display-mode-tests")
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-menubar-" + UUID().uuidString)
@@ -19,7 +20,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         defaults.set(directory.path, forKey: "claudeHome")
         ProviderModules(codexMode: .enabled, claudeMode: .enabled).save(to: defaults)
         if menuBarAtLaunch { IslandDisplayMode.menuBar.save(to: defaults) }
-        let model = IslandModel(demo: true, initiallyExpanded: menuBarAtLaunch, demoArguments: nil, defaults: defaults,
+        let model = IslandModel(demo: true, initiallyExpanded: menuBarAtLaunch, demoClock: demoClock, demoArguments: nil, defaults: defaults,
             installation: .init(codexInstalled: false, claudeInstalled: false),
             historyDirectory: directory,
             completionDismissalStore: CompletionDismissalStore(fileURL: directory.appendingPathComponent("dismissals.json")))
@@ -983,14 +984,15 @@ final class MenuBarDisplayModeTests: XCTestCase {
         let popup = MenuBarPopup(model: model, mediaTime: { now })
         window.contentView = popup
         popup.prepareDropdown(frame: frame)
+        XCTAssertTrue(popup.isParked)
         model.setExpanded(true)
-        let committed = expectation(description: "Transparent content committed")
-        CATransaction.begin()
-        CATransaction.setCompletionBlock { committed.fulfill() }
         popup.update(frame: frame, item: nil, alert: nil, animated: true, reduceMotion: false)
-        CATransaction.commit()
+        XCTAssertFalse(popup.isParked)
+        XCTAssertFalse(popup.openingCommitted)
         CATransaction.flush()
-        await fulfillment(of: [committed], timeout: 2)
+        // The returning content's own loops must not hold the transparent frame back.
+        try await TestWait.until { popup.openingCommitted }
+        XCTAssertTrue(popup.openingCommitted, "Transparent content committed")
 
         now += 0.050
         popup.advanceFade(to: now)
@@ -1017,6 +1019,111 @@ final class MenuBarDisplayModeTests: XCTestCase {
         window.didOrderOut = nil
         XCTAssertFalse(window.isVisible)
         XCTAssertFalse(popup.isAnimating)
+        XCTAssertTrue(popup.isParked, "A finished close takes the content out of the window")
+        await model.shutdown()
+    }
+
+    func testClosedDropdownLeavesTheWindowAndOpensAtTheSizeItsContentNowHas() async throws {
+        let clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true, demoClock: { clock })
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        var now = 100.0
+        let screen = TestScreen()
+        let controller = PanelController(model: model, screens: { [screen] }, mediaTime: { now },
+            makeDisplayLink: { _, _, _ in nil }, statusBar: nil)
+        defer { controller.stop() }
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" })
+        let popup = try XCTUnwrap(panel.contentView as? MenuBarPopup)
+        XCTAssertTrue(popup.isParked, "The dropdown prepared at launch leaves the window")
+
+        // Queued size reports arrive on later turns.
+        func reportsArrive() async throws { try await Task.sleep(nanoseconds: 300_000_000) }
+        func finishMotion() { for _ in 0..<2 { now += 1; controller.advanceMotion(to: now) } }
+        func restyle(_ style: ExpandedPanelOptions.RowStyle) {
+            var options = ExpandedPanelOptions.load(from: defaults)
+            options.rowStyle = style
+            options.save(to: defaults)
+            model.reloadPanelSettings()
+        }
+        // The first frame must already be the one the live content asks for.
+        func checkOpening(_ open: () -> Void) async throws -> CGRect {
+            open()
+            XCTAssertFalse(popup.isParked)
+            let first = panel.frame
+            XCTAssertEqual(popup.targetFrame, first)
+            finishMotion()
+            try await reportsArrive()
+            XCTAssertEqual(popup.targetFrame, first, "No correction follows the opening")
+            XCTAssertEqual(panel.frame, first)
+            return first
+        }
+        func close() {
+            model.close()
+            now += 0.05
+            controller.advanceMotion(to: now)
+            XCTAssertTrue(panel.isVisible)
+            XCTAssertFalse(popup.isParked, "The closing face stays in the window")
+            finishMotion()
+            XCTAssertFalse(panel.isVisible)
+            XCTAssertTrue(popup.isParked)
+        }
+
+        try await reportsArrive()
+        let launchHeight = model.panelContentHeight
+        model.setDemoStage(.thinking)
+        XCTAssertGreaterThan(model.visibleActivities.count, 1)
+        let twoLine = try await checkOpening { controller.show() }
+        XCTAssertGreaterThan(model.panelContentHeight, launchHeight, "Tasks that arrived while parked are measured as it opens")
+        close()
+        let measured = model.panelContentHeight
+        restyle(.oneLine)
+        try await reportsArrive()
+        XCTAssertEqual(model.panelContentHeight, measured, "Nothing lays out a parked dropdown")
+        let oneLine = try await checkOpening { controller.show() }
+        XCTAssertLessThan(oneLine.height, twoLine.height)
+        XCTAssertEqual(oneLine.maxY, twoLine.maxY)
+
+        // A reopened close continues with the face it was closing.
+        model.close()
+        now += 0.05
+        controller.advanceMotion(to: now)
+        controller.show()
+        XCTAssertFalse(popup.isParked)
+        XCTAssertEqual(popup.targetFrame, oneLine)
+        finishMotion()
+        XCTAssertEqual(panel.alphaValue, 1)
+        close()
+
+        // An alert takes the window; the dropdown behind it follows nothing until the alert lands in it.
+        restyle(.twoLine)
+        let alert = try XCTUnwrap(CollapseExpandPreview.sampleAlert)
+        model.alert = alert
+        controller.layout(animated: true)
+        XCTAssertFalse(popup.isParked)
+        XCTAssertNotEqual(panel.frame.size, twoLine.size)
+        finishMotion()
+        try await reportsArrive()
+        let behindAlert = model.panelContentHeight
+        restyle(.oneLine)
+        try await reportsArrive()
+        XCTAssertEqual(model.panelContentHeight, behindAlert, "Nothing lays out the dropdown behind an alert")
+        let landed = try await checkOpening { model.setExpanded(true) }
+        XCTAssertNil(model.alert)
+        XCTAssertEqual(landed, oneLine)
+        close()
+
+        // A dismissed alert releases its face; the next opening builds the dropdown afresh.
+        model.alert = alert
+        controller.layout(animated: true)
+        finishMotion()
+        model.dismissAlert()
+        finishMotion()
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertTrue(popup.isParked)
+        restyle(.twoLine)
+        let reopened = try await checkOpening { controller.show() }
+        XCTAssertEqual(reopened, twoLine)
+        close()
         await model.shutdown()
     }
 

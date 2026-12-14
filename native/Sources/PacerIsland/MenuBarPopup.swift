@@ -91,6 +91,7 @@ private final class MenuBarPopupState: ObservableObject {
 private struct MenuBarPopupContent: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var state: MenuBarPopupState
+    let measurement: ExpandedContentMeasurement
 
     var body: some View {
         if state.height > 0 {
@@ -98,7 +99,7 @@ private struct MenuBarPopupContent: View {
                 if let alert = state.alert {
                     IslandAlertView(alert: alert, face: .landed, light: model.appearance.isLight, open: model.clickAlert)
                 } else {
-                    IslandExpandedContent(model: model, topInset: 12)
+                    IslandExpandedContent(model: model, topInset: 12, measurement: measurement)
                         .padding(.horizontal, IslandMetrics.edgeInset)
                 }
             }
@@ -130,6 +131,7 @@ final class MenuBarPopup: NSView {
     private let model: IslandModel
     private let mediaTime: () -> CFTimeInterval
     private let state = MenuBarPopupState()
+    private let measurement = ExpandedContentMeasurement()
     private let carrier = NSView()
     private let hosting: NSHostingView<MenuBarPopupContent>
     private(set) var targetFrame: CGRect?
@@ -152,12 +154,18 @@ final class MenuBarPopup: NSView {
     private static let motionKey = "menuBarPopup"
 
     var isAnimating: Bool { activeMotion != nil }
+    /// The opening's transparent first frame has been committed.
+    var openingCommitted: Bool { activeMotion?.contentCommitted == true }
     var didFinishFade: (() -> Void)?
+    /// A closed popup takes its content out of the window, so nothing in it
+    /// follows the model's updates until it shows again. The content keeps its
+    /// views and their state; showing it lays out the latest values first.
+    var isParked: Bool { hosting.superview == nil }
 
     init(model: IslandModel, mediaTime: @escaping () -> CFTimeInterval = CACurrentMediaTime) {
         self.model = model
         self.mediaTime = mediaTime
-        hosting = NSHostingView(rootView: MenuBarPopupContent(model: model, state: state))
+        hosting = NSHostingView(rootView: MenuBarPopupContent(model: model, state: state, measurement: measurement))
         super.init(frame: .zero)
         wantsLayer = true
         carrier.wantsLayer = true
@@ -202,25 +210,54 @@ final class MenuBarPopup: NSView {
 
     func prepareDropdown(frame: CGRect) {
         guard let window, !window.isVisible else { return }
+        attachContent()
         size(to: frame, in: window, animateHeight: false)
+        // The warm layout leaves its measurements for the first opening.
+        parkContent()
     }
 
-    func update(frame: CGRect?, item: CGRect?, alert: IslandAlert?, animated: Bool, reduceMotion: Bool) {
+    /// Lays the content out as it returns, before any motion begins, so an
+    /// opening's first frame commits without waiting on what changed meanwhile.
+    private func attachContent() {
+        guard isParked else { return }
+        hosting.frame = carrier.bounds
+        carrier.addSubview(hosting)
+        hosting.needsLayout = true
+        hosting.layoutSubtreeIfNeeded()
+    }
+
+    private func parkContent() {
+        hosting.removeFromSuperview()
+    }
+
+    /// `settle` takes the dropdown's reported size and returns the frame for
+    /// it. A dropdown laid out afresh, after the park or an alert, moves to
+    /// that frame before it shows.
+    func update(frame: CGRect?, item: CGRect?, alert: IslandAlert?, animated: Bool, reduceMotion: Bool,
+                settle: ((ExpandedContentMeasurement) -> CGRect)? = nil) {
         guard let window, let layer = carrier.layer else { return }
         let previous = targetFrame
         let requestedAt = mediaTime()
         let switchingFace = frame != nil && window.isVisible && (alert == nil) != (state.alert == nil)
+        let remeasures = frame != nil && alert == nil && (isParked || state.alert != nil || state.height == 0)
         let opening = frame != nil
         let changedMotion = (previous == nil) != (frame == nil) || switchingFace
             || (isAnimating && reduced != reduceMotion)
         targetFrame = frame
         reduced = reduceMotion
 
-        if let frame {
+        if var frame {
             pivot = MenuBarPopupMotion.anchor(item: item, frame: frame)
+            // Choose the face first, so the returning content lays out with it.
             if state.alert?.id != alert?.id || state.alert?.summary != alert?.summary { state.alert = alert }
+            attachContent()
             if frame != previous {
                 size(to: frame, in: window, animateHeight: previous != nil && !switchingFace && !reduceMotion)
+            }
+            if remeasures, let settle {
+                frame = settled(frame, in: window, by: settle)
+                targetFrame = frame
+                pivot = MenuBarPopupMotion.anchor(item: item, frame: frame)
             }
             updatePivot()
         }
@@ -314,13 +351,29 @@ final class MenuBarPopup: NSView {
             if state.alert != nil { model.alertLanded() }
         } else {
             window.orderOut(nil)
-            // Keep the measured dropdown mounted while hidden. Release a dismissed alert.
+            // Release a dismissed alert. A closed dropdown keeps its views for the next opening.
             if state.alert != nil {
                 state.height = 0
                 state.alert = nil
             }
+            parkContent()
         }
         didFinishFade?()
+    }
+
+    /// Lays the dropdown out at `frame`, then follows the size it reports
+    /// until the frame and the content agree. A new width can rewrap rows.
+    private func settled(_ frame: CGRect, in window: NSWindow,
+                         by settle: (ExpandedContentMeasurement) -> CGRect) -> CGRect {
+        var frame = frame
+        for _ in 0..<3 {
+            hosting.layoutSubtreeIfNeeded()
+            let next = settle(measurement)
+            guard next != frame else { break }
+            frame = next
+            size(to: frame, in: window, animateHeight: false)
+        }
+        return frame
     }
 
     private func size(to frame: CGRect, in window: NSWindow, animateHeight: Bool) {

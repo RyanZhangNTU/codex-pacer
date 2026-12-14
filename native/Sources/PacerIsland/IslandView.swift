@@ -135,6 +135,9 @@ struct IslandExpandedContent: View {
     /// Below the header there is little room to leave; beside a strip the
     /// panel's own top edge needs some.
     var topInset: CGFloat = 4
+    /// Receives each size report at once, for a menu bar dropdown that sizes
+    /// itself before it shows.
+    var measurement: ExpandedContentMeasurement? = nil
 
     /// Room below the last section now that panel actions sit in the task header.
     private static let bottomInset: CGFloat = 14
@@ -155,10 +158,21 @@ struct IslandExpandedContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(ExpandedContentHeight.self) { height in
             guard height > 0 else { return }
-            DispatchQueue.main.async { model.updateMeasuredContentHeight(height + Self.bottomInset) }
+            let height = height + Self.bottomInset
+            measurement?.height = height
+            DispatchQueue.main.async {
+                // A later report replaces this one.
+                guard measurement.map({ $0.height == height }) ?? true else { return }
+                model.updateMeasuredContentHeight(height)
+            }
         }
         .onPreferenceChange(ExpandedContentIdealWidth.self) { width in
-            DispatchQueue.main.async { model.updateMeasuredContentWidth(width > 0 ? width + 2 * IslandMetrics.edgeInset : 0) }
+            let width = width > 0 ? width + 2 * IslandMetrics.edgeInset : 0
+            measurement?.width = width
+            DispatchQueue.main.async {
+                guard measurement.map({ $0.width == width }) ?? true else { return }
+                model.updateMeasuredContentWidth(width)
+            }
         }
     }
 
@@ -409,6 +423,14 @@ struct IslandPanelControls: View {
         Divider()
         Button(L10n.text("common.quit", language: language)) { model.onQuit?() }
     }
+}
+
+/// The expanded content's latest size reports, kept as they arrive, ready for
+/// the model. A menu bar dropdown reads them right after its own layout,
+/// before the model's update runs on the next turn.
+final class ExpandedContentMeasurement {
+    var height: CGFloat?
+    var width: CGFloat?
 }
 
 private struct ExpandedContentHeight: PreferenceKey {
