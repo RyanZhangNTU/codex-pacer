@@ -113,6 +113,26 @@ final class WindowsAntigravityTests: XCTestCase {
         XCTAssertTrue(detected(), "An empty Antigravity data directory counts")
     }
 
+    func testAgyCommandOrDataFolderDetectsModule() throws {
+        let root = try directory()
+        let definition = try XCTUnwrap(HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity })
+        func detected(_ environment: [String: String] = [:]) -> Bool {
+            WindowsProviderInstallation.detect(userHome: root, environment: environment,
+                applicationURLs: [.codex: [], .claude: [], .deepseek: [], .antigravity: []], systemBinDirectories: [],
+                packageLocations: { _ in [] }, registeredHandlers: { _ in [] }).isInstalled(.antigravity)
+        }
+        XCTAssertFalse(detected())
+        let local = root.appendingPathComponent("Local", isDirectory: true)
+        let agy = local.appendingPathComponent("agy/bin/agy.exe")
+        try FileManager.default.createDirectory(at: agy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("MZ".utf8).write(to: agy)
+        XCTAssertTrue(detected(["LOCALAPPDATA": local.path]), "agy's own install folder counts")
+        try FileManager.default.removeItem(at: agy)
+        XCTAssertFalse(detected(["LOCALAPPDATA": local.path]))
+        try FileManager.default.createDirectory(at: try XCTUnwrap(definition.defaultCLIHome(userHome: root)), withIntermediateDirectories: true)
+        XCTAssertTrue(detected(), "agy's data folder counts")
+    }
+
     private func post(_ server: LoopbackHTTPServer, cap: Int = 32) -> Task<(Int, Data), Error> {
         Task {
             try await WindowsAntigravityLocalHost(server: { nil }).post(.init(port: server.port, path: "/fixture",

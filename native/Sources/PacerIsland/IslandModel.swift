@@ -109,7 +109,13 @@ final class IslandModel: ObservableObject {
     private var hostTracking = HostApplicationTrackingState<HostApplication>()
     var lifecycle = ApplicationLifecycleCoordinator()
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .macOS,
-        io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(), now: { Date() }))
+        io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(),
+                  antigravityCLIHome: antigravityCLIHome, now: { Date() }))
+    /// agy's own data folder. The demo and a supplied installation read none.
+    var antigravityCLIHome: URL? {
+        guard installationOverride == nil, !demo else { return nil }
+        return HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity }?.defaultCLIHome()
+    }
     private var localHarnessActivities = HarnessActivitySources()
     @Published private var localHarnessRevision = 0
     /// Account credits by module, for each module that reads them from its bill.
@@ -1251,6 +1257,7 @@ final class IslandModel: ObservableObject {
                                     view: harnessAppViews[provider], openedConnectors: harnessOpenedConnectors[provider] != nil,
                                     pluginPlatform: localHarnesses.definition(for: provider)?.installsProgressPlugin == true ? .macOS : nil,
                                     requestsApproval: localHarnessActivities[provider]?.requestsProgressApproval == true,
+                                    approvalInTerminal: localHarnessActivities[provider]?.requestsProgressApprovalInTerminal == true,
                                     missedConversation: localHarnessActivities[provider]?.missedProgressConversation, language: language)
     }
 
@@ -2588,7 +2595,8 @@ final class IslandModel: ObservableObject {
     func trackHostApplications(for provider: AgentProvider, now: Date = Date()) {
         // Only Codex can supply a non-Claude activity with an embedded launch.
         // Existing state still needs its usual pruning and publication.
-        guard provider == .codex || provider == .claude || hostTracking.hasState(for: provider) else {
+        guard provider == .codex || provider == .claude || (provider == .antigravity && antigravityCLIHome != nil) ||
+              hostTracking.hasState(for: provider) else {
             publishHostApplications(layout: false)
             return
         }
@@ -2612,7 +2620,8 @@ final class IslandModel: ObservableObject {
             ownedWork.attach(task, to: owner)
         case .scan(let scan):
             ownedWork.cancel(retryKey)
-            let sourceHome = provider == .codex ? home : claudeHome, resolve = hostApplicationResolver
+            let sourceHome = provider == .codex ? home : provider == .antigravity ? antigravityCLIHome ?? claudeHome : claudeHome
+            let resolve = hostApplicationResolver
             let owner = ownedWork.begin(.init(.hostScan, provider: provider), version: scan.version)
             let task = Task { [weak self] in
                 let found = await resolve(provider, scan.sessions, sourceHome)
@@ -3376,6 +3385,7 @@ final class IslandModel: ObservableObject {
         activityState.replaceHarness(provider, with: update.activity)
         now = Date()
         combineActivities()
+        trackHostApplications(for: provider)
         localHarnessRevision &+= 1
         noteLocalHarnessProgress(provider, snapshot: snapshot)
         updateProgressGuideFloat(provider)

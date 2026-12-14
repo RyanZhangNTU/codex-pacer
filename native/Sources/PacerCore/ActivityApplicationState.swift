@@ -223,7 +223,7 @@ public struct ActivityApplicationState: Sendable {
             if let session = row.threadID, row.rolloutURL != nil {
                 guard files.insert(session.lowercased()).inserted else { return knownActivities(for: provider) }
             } else if row.provider != provider || row.isIgnoredCodexSession ||
-                        (provider != .claude && !row.launchedByEmbeddingApp) { continue }
+                        !row.tracksHostApplication { continue }
             local.append(row)
         }
         prepared[provider]?.local = local

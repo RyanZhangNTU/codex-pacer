@@ -64,6 +64,32 @@ struct WindowsAntigravityLocalHost: AntigravityLocalHost {
         return "\(pid):\(process.started)"
     }
 
+    /// agy.exe holds a running conversation's database, and a root's presence lock,
+    /// open for writing. Nil when a database's writers cannot be read.
+    func cliHolders(_ files: [String: [URL]]) -> [String: Int32]? {
+        var result: [String: Int32] = [:]
+        for (key, urls) in files {
+            for (index, url) in urls.reversed().enumerated() {
+                // conversations/<id>.db and presence/<id>.lock sit one folder below agy's.
+                let home = url.deletingLastPathComponent().deletingLastPathComponent()
+                guard let writers = WindowsProcessOwnership.writers(of: url, within: home) else {
+                    if index == 0 { return nil }
+                    continue
+                }
+                if let agy = writers.first(where: Self.isAgy) { result[key] = Int32(bitPattern: agy.pid); break }
+            }
+        }
+        return result
+    }
+
+    static func isAgy(_ writer: WindowsProcessIdentity) -> Bool {
+        var identity = pacer_process_identity()
+        var image = [UInt16](repeating: 0, count: 32768)
+        guard pacer_process_image(writer.pid, writer.started, &identity, &image, image.count) != 0 else { return false }
+        let path = String(decoding: image.prefix { $0 != 0 }, as: UTF16.self)
+        return URL(fileURLWithPath: path).lastPathComponent.lowercased() == "agy.exe"
+    }
+
     func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data) {
         let deadline = GetTickCount64() + 2000
         guard let stream = WindowsHTTPStream() else { throw URLError(.cannotConnectToHost) }

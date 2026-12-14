@@ -95,6 +95,7 @@ public enum PacerEngine {
             dismissalStore: readOnly ? nil : .applicationDefault,
             notificationStore: notificationStore,
             antigravityHost: demo || readOnly ? nil : WindowsAntigravityLocalHost(),
+            antigravityCLIHome: demo || readOnly ? nil : HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity }?.defaultCLIHome(),
             localQuotaDirectory: demo || readOnly ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("CodexPacerIsland/CurrentCycle", isDirectory: true),
             quotaServices: demo ? nil : readOnly ? (quotaDiagnostics ? .readOnlyDiagnostics : nil) : .live, desktopServices: demo ? nil : .platformLive,
@@ -370,6 +371,8 @@ actor EngineRuntime {
         HarnessRegistry.legacyIDs + (clientSupportsHarnessModules ? localHarnesses.definitions.map(\.descriptor.id) : [])
     }
     private let antigravityHost: (any AntigravityLocalHost)?
+    /// agy's own data folder; nil in the demo and read-only runs.
+    private let antigravityCLIHome: URL?
     private let localQuotaDirectory: URL?
     private var localQuotaStores: [AgentProvider: QuotaHistoryStore] = [:]
     private var localQuotaSources: [AgentProvider: UUID] = [:]
@@ -384,7 +387,8 @@ actor EngineRuntime {
     private var harnessQuotaGroups: [String: String] = [:]
     private let localHarnessDefinitions: [LocalHarnessDefinition]
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .windows,
-        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost, now: now), registered: localHarnessDefinitions)
+        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost,
+                  antigravityCLIHome: antigravityCLIHome, now: now), registered: localHarnessDefinitions)
     private typealias ActivityAdapters = HarnessActivityAdapters<@Sendable () async -> Void>
     private lazy var activityAdapters: ActivityAdapters = makeActivityAdapters()
 
@@ -592,6 +596,7 @@ actor EngineRuntime {
          dismissalStore: CompletionDismissalStore? = .applicationDefault,
          notificationStore: EngineNotificationRegistry.Store? = nil,
          antigravityHost: (any AntigravityLocalHost)? = nil,
+         antigravityCLIHome: URL? = nil,
          localQuotaDirectory: URL? = nil,
          quotaServices: CodexQuotaServices? = nil,
          desktopServices: CodexDesktopServices? = nil,
@@ -626,7 +631,8 @@ actor EngineRuntime {
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
          demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
          demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
-        self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
+        self.antigravityHost = antigravityHost; self.antigravityCLIHome = antigravityCLIHome
+        self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
         self.demoCodexWindows = demo && demoCodexWindows
@@ -796,7 +802,14 @@ actor EngineRuntime {
                 if let profile = input.wslProfile, let services = wslServices,
                    !(await services.validate(profile, provider: target.provider)) { throw ActivityNavigationError.unavailable }
                 let plan: EngineNavigationPlan
-                if target.provider == .antigravity {
+                if target.provider == .antigravity, !demo, let session = target.threadID, AntigravitySession.isCLI(session) {
+                    // A CLI task opens in the terminal running agy, never in the app.
+                    guard target.sourceHostID == nil, let cliHome = antigravityCLIHome else { throw ActivityNavigationError.missingAntigravityCLIHost }
+                    let files = AntigravitySession.cliFiles(session, cliHome: cliHome)?.last.map { [session: $0] } ?? [:]
+                    let current = await activityHostServices.resolve(.init(provider: .antigravity, sessions: [session], home: cliHome, files: files))
+                    guard let host = current[session] ?? input.cachedHost else { throw ActivityNavigationError.missingAntigravityCLIHost }
+                    plan = .init(context: context, provider: target.provider, host: host)
+                } else if target.provider == .antigravity {
                     // A demo shows its own chat window; opening the real app could record private conversations.
                     plan = demo ? try await navigationServices.resolve(input) : .init(applicationContext: context, provider: target.provider)
                 } else if localHarnesses.definition(for: target.provider) != nil {
@@ -823,6 +836,7 @@ actor EngineRuntime {
                 }
                 else { failure(id: command.id, code: "navigationUnavailable") }
             } catch ActivityNavigationError.missingClaudeHost { failure(id: command.id, code: "missingClaudeHost") }
+              catch ActivityNavigationError.missingAntigravityCLIHost { failure(id: command.id, code: "missingAntigravityCliHost") }
               catch ActivityNavigationError.missingCodexHost { failure(id: command.id, code: "missingCodexHost") }
               catch { failure(id: command.id, code: "navigationUnavailable") }
             return true
@@ -830,7 +844,8 @@ actor EngineRuntime {
             guard let context = command.params?.context, let entry = navigationEntry(context: context), navigationIsCurrent(entry),
                   let operation = navigationOpens[context], navigationState.owns(operation),
                   operation.isCurrent(version: lifecycle.version(entry.target.provider), active: active, inbox: inbox, scope: entry.cloudContext),
-                  let host = navigationHosts.removeValue(forKey: operation.id), host.home == navigationHome(for: entry.target.provider) else {
+                  let host = navigationHosts.removeValue(forKey: operation.id),
+                  host.home == navigationHome(for: entry.target.provider) || (entry.target.provider == .antigravity && host.home == antigravityCLIHome) else {
                 failure(id: command.id, code: "staleActivityOpen"); return true
             }
             let opened = await activityHostServices.activate(host)
@@ -1792,6 +1807,7 @@ actor EngineRuntime {
                 addedAt: state?.addedAt, removedAt: state?.removedAt, app: localHarnessApps[provider], view: localHarnessViews[provider],
                 openedConnectors: openedHarnessConnectors[provider] != nil, pluginPlatform: definition?.installsProgressPlugin == true ? .windows : nil,
                 requestsApproval: harnessActivities[provider]?.requestsProgressApproval == true,
+                approvalInTerminal: harnessActivities[provider]?.requestsProgressApprovalInTerminal == true,
                 missedConversation: harnessActivities[provider]?.missedProgressConversation)
             if module.progressGuide?.stage == .conversationMissedTool {
                 module.missedProgressConversation = harnessActivities[provider]?.missedProgressConversation
@@ -3913,7 +3929,7 @@ actor EngineRuntime {
         ownedWork.cancel(kinds: [.hostScan, .hostRetry])
     }
     private func trackActivityHosts() {
-        for provider in [AgentProvider.codex, .claude] { trackActivityHosts(for: provider) }
+        for provider in [AgentProvider.codex, .claude, .antigravity] { trackActivityHosts(for: provider) }
     }
     private func trackActivityHosts(for provider: AgentProvider) {
         let references = activityState.hostReferences(for: provider)
@@ -3933,11 +3949,18 @@ actor EngineRuntime {
         case .scan(let scan):
             ownedWork.cancel(retryKey)
             let owner = ownedWork.begin(.init(.hostScan, provider: provider), version: scan.version)
-            let home = navigationHome(for: provider), services = activityHostServices, claude = claudeActivityMonitor
+            // An Antigravity CLI task's host is the terminal whose agy.exe writes its database.
+            let cliHome = provider == .antigravity ? antigravityCLIHome : nil
+            let home = cliHome ?? navigationHome(for: provider), services = activityHostServices, claude = claudeActivityMonitor
             let task = Task { [weak self] in
                 var files: [String: URL] = [:]
                 for row in references where row.sourceHostID == nil {
                     if let session = row.threadID, let file = row.rolloutURL { files[session.lowercased()] = file }
+                }
+                if let cliHome {
+                    for session in scan.sessions {
+                        if let database = AntigravitySession.cliFiles(session, cliHome: cliHome)?.last { files[session] = database }
+                    }
                 }
                 if provider == .claude {
                     for session in scan.sessions { if let file = await claude.transcriptURL(for: session) { files[session] = file } }

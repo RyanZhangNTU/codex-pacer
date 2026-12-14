@@ -9,7 +9,37 @@ enum AntigravityHarness {
         windowsExecutables: ["antigravity/Antigravity.exe", "Programs/antigravity/Antigravity.exe"],
         macApplicationNames: ["Antigravity"], macBundleIdentifiers: ["com.google.antigravity"], macTeamIdentifier: "EQHXZ8M8AV",
         installsProgressPlugin: true,
+        cliCommand: "agy", cliHome: ".gemini/antigravity-cli", windowsCLIExecutables: ["agy/bin/agy.exe"],
         makeMonitor: { AntigravityMonitor(io: $0) })
+}
+
+/// CLI conversations get their own session spelling, so a task, its requests and its
+/// route never mix with the App's. The UUID itself stays raw in SQL and file names.
+package enum AntigravitySession {
+    package static let cliPrefix = "cli-"
+    package static func cli(_ id: String) -> String { cliPrefix + id }
+    package static func isCLI(_ session: String?) -> Bool { cliConversation(session) != nil }
+    /// The conversation UUID of a CLI session, nil for any other spelling.
+    package static func cliConversation(_ session: String?) -> String? {
+        guard let session, session.hasPrefix(cliPrefix) else { return nil }
+        let id = String(session.dropFirst(cliPrefix.count))
+        return AntigravityStore.uuid(id) == id ? id : nil
+    }
+    /// The files an agy process holds open while a CLI conversation runs: the
+    /// conversation's presence lock (roots only) and its database.
+    package static func cliFiles(_ session: String, cliHome: URL) -> [URL]? {
+        guard let id = cliConversation(session) else { return nil }
+        return [cliHome.appendingPathComponent("presence/\(id).lock", isDirectory: false),
+                cliHome.appendingPathComponent("conversations/\(id).db", isDirectory: false)]
+    }
+}
+
+extension SessionActivity {
+    /// A task whose app Pacer finds from the process running it: a terminal or
+    /// another embedding app. An Antigravity CLI task runs in a terminal.
+    package var tracksHostApplication: Bool {
+        provider == .claude || launchedByEmbeddingApp || (provider == .antigravity && AntigravitySession.isCLI(threadID))
+    }
 }
 
 actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
@@ -63,22 +93,50 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var gap: Date?
     }
 
+    /// One data folder: the App's, which has a local service to ask, or the agy CLI's.
+    /// Each keeps its own caches and baseline, so one appearing, failing or losing its
+    /// service never replays or retires the other's tasks.
+    private struct Root {
+        let store: AntigravityStore
+        let scope: String
+        var cache: [String: Cached] = [:]
+        var summaryCache: (stamps: [PlatformFileMetadata?], rows: [AntigravityStore.Summary])?
+        var watermark: Date?
+        var lastProgressToolAt: Date?
+
+        init(_ store: AntigravityStore) {
+            self.store = store
+            scope = CompletionDismissalStore.digest(["antigravity-home", store.home.standardizedFileURL.path])
+        }
+        var owner: AntigravityStore.Owner { store.owner }
+        func thread(_ id: String) -> String { owner == .cli ? AntigravitySession.cli(id) : id }
+        func owns(_ activity: SessionActivity) -> Bool { AntigravitySession.isCLI(activity.threadID) == (owner == .cli) }
+    }
+
+    private struct Part {
+        var root: Root
+        var status: HarnessSourceStatus
+        var activities: [SessionActivity] = []
+        var requests: [PendingAttentionRequest] = []
+        var missed: MissedProgressConversation?
+        var watched: [URL] = []
+    }
+
     private let io: LocalHarnessIO
-    private var store: AntigravityStore?
+    private var app: Root?
+    private var cli: Root?
+    /// The App folder's scope stays the feed's, whichever folders hold tasks.
+    private var scope: String?
     private var client: AntigravityLocalClient?
     private var watcher: ActivityLogWatcher?
     private var urls: [URL] = []
     private let schedule: ActivityLogWatcher.Schedule
-    private var summaryCache: (stamps: [PlatformFileMetadata?], rows: [AntigravityStore.Summary])?
     private var retryFiles = false
     private var publish: (@Sendable (HarnessActivity) async -> Void)?
     private var generation: UInt64 = 0
     private var reading = false, dirty = false
     private var disagreements = Set<String>()
     private var policy = ActivityRefreshPolicy.collapsed
-    private var cache: [String: Cached] = [:]
-    private var lastProgressToolAt: Date?
-    private var watermark: Date?
     private var hubGeneration: UInt64?
     private var pass: UInt64 = 0
     private var previous: HarnessActivity?
@@ -93,16 +151,35 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         await old?.revoke()
         guard generation == current else { return }
         let store = AntigravityStore(home: home, files: io.files)
-        self.store = store; self.policy = policy; self.publish = publish
-        client = AntigravityLocalClient(home: home, io: io)
-        let watcher = ActivityLogWatcher(files: io.files, events: io.events, interval: policy.interval, fileExtensions: nil, schedule: schedule) { [weak self] discover in
+        scope = Root(store).scope
+        let cliStore = io.antigravityCLIHome.map { AntigravityStore(home: $0, files: io.files, owner: .cli) }
+        // A chosen App folder that is the CLI's own is read once, as the CLI's.
+        if let cliStore, Self.sameFolder(cliStore.home, store.home) {
+            app = nil
+        } else {
+            app = Root(store)
+            client = AntigravityLocalClient(home: home, io: io)
+        }
+        cli = cliStore.map(Root.init)
+        self.policy = policy; self.publish = publish
+        let watcher = ActivityLogWatcher(files: io.files, events: io.events, interval: policy.interval, maximumDirectoryWatches: 5,
+                                         fileExtensions: nil, schedule: schedule) { [weak self] discover in
             Task { await self?.refresh(ifCurrent: current, discover: discover) }
         }
         self.watcher = watcher
-        urls = baseURLs(store)
+        urls = baseURLs()
         watcher.update(urls, interval: policy.interval)
         _ = await watcher.activeWatchCount()
         await refresh(ifCurrent: current)
+    }
+
+    private static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        let left = a.standardizedFileURL.path, right = b.standardizedFileURL.path
+        #if os(Windows)
+        return left.lowercased() == right.lowercased()
+        #else
+        return left == right
+        #endif
     }
 
     private func baseURLs(_ store: AntigravityStore) -> [URL] {
@@ -112,16 +189,26 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             if parent.path == directory.path || parent.path.isEmpty { break }
             directory = parent
         }
-        return [directory, store.home.appendingPathComponent("daemon", isDirectory: true), store.conversationsDirectory,
-                store.summariesURL, sidecar(store.summariesURL)]
+        // Only the App writes a hub for its local service.
+        let daemon = store.owner == .app ? [store.home.appendingPathComponent("daemon", isDirectory: true)] : []
+        return [directory] + daemon + [store.conversationsDirectory, store.summariesURL, sidecar(store.summariesURL)]
+    }
+
+    private func baseURLs() -> [URL] {
+        Self.unique([app, cli].compactMap { $0 }.flatMap { baseURLs($0.store) })
+    }
+
+    private static func unique(_ urls: [URL]) -> [URL] {
+        var seen = Set<String>()
+        return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
     private func sidecar(_ url: URL) -> URL { URL(fileURLWithPath: url.path + "-wal", isDirectory: false) }
 
     private func reset() -> AntigravityLocalClient? {
         generation &+= 1; reading = false; dirty = false
-        watcher?.stop(); watcher = nil; summaryCache = nil
-        store = nil; publish = nil; cache = [:]; previous = nil; lastProgressToolAt = nil; watermark = nil; hubGeneration = nil
+        watcher?.stop(); watcher = nil
+        app = nil; cli = nil; scope = nil; publish = nil; previous = nil; hubGeneration = nil
         defer { client = nil }
         return client
     }
@@ -135,14 +222,14 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         guard current == generation else { return }
         // A new conversation DB can appear while the open summary DB and WAL
         // still have their old Windows timestamps.
-        if discover { summaryCache = nil }
+        if discover { app?.summaryCache = nil; cli?.summaryCache = nil }
         await refresh()
     }
     func refresh() async {
-        guard let store, let client, let publish else { return }
+        guard app != nil || cli != nil, let publish else { return }
         if reading {
             dirty = true
-            if let hubGeneration { _ = await client.isCurrent(hubGeneration) }
+            if let client, let hubGeneration { _ = await client.isCurrent(hubGeneration) }
             return
         }
         reading = true
@@ -154,7 +241,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             dirty = false
             let retryIDs = disagreements
             disagreements.removeAll(); retryFiles = false
-            let observation = await reconcile(store, client: client, generation: current, rechecking: retryIDs)
+            let observation = await reconcile(generation: current, rechecking: retryIDs)
             guard current == generation else { return }
             if !disagreements.isEmpty && !rechecked {
                 rechecked = true
@@ -167,8 +254,9 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             if !dirty || attempts >= 3 { break }
         } while true
         reading = false
+        let cached = [app, cli].compactMap { $0 }.flatMap { $0.cache.values }
         let active = previous?.activities.contains { [.running, .waitingForInput].contains($0.phase) } == true ||
-            cache.values.contains { $0.summary?.running == true || $0.summary?.background == true }
+            cached.contains { $0.summary?.running == true || $0.summary?.background == true }
         if dirty || !disagreements.isEmpty || retryFiles || active {
             watcher?.poll(after: policy.interval)
         } else {
@@ -176,43 +264,86 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         }
     }
 
-    private func reconcile(_ store: AntigravityStore, client: AntigravityLocalClient, generation current: UInt64, rechecking: Set<String>) async -> HarnessActivity? {
-        let session = await client.discover()
-        guard current == generation else { return nil }
-        if session != hubGeneration {
-            watermark = nil
-            for key in cache.keys { cache[key]?.metadata = .init(); cache[key]?.witnessed = nil; cache[key]?.gap = nil }
-            hubGeneration = session
-            if let session {
-                await quotaObserver? { home, credential, history, output in
-                    AntigravityQuotaCoordinator(client: client, session: session, home: home, credential: credential,
-                                                history: history, output: output)
-                }
-            } else { await quotaObserver?(nil) }
+    private func reconcile(generation current: UInt64, rechecking: Set<String>) async -> HarnessActivity? {
+        var session: UInt64?
+        if app != nil, let client {
+            session = await client.discover()
             guard current == generation else { return nil }
+            if session != hubGeneration {
+                // A new or lost service rebaselines the App's tasks only.
+                if var root = app {
+                    root.watermark = nil
+                    for key in root.cache.keys { root.cache[key]?.metadata = .init(); root.cache[key]?.witnessed = nil; root.cache[key]?.gap = nil }
+                    app = root
+                }
+                hubGeneration = session
+                if let session {
+                    await quotaObserver? { home, credential, history, output in
+                        AntigravityQuotaCoordinator(client: client, session: session, home: home, credential: credential,
+                                                    history: history, output: output)
+                    }
+                } else { await quotaObserver?(nil) }
+                guard current == generation else { return nil }
+            }
         }
+        var parts: [Part] = []
+        for root in [app, cli].compactMap({ $0 }) {
+            guard let part = await reconcile(root, session: root.owner == .app ? session : nil, generation: current, rechecking: rechecking),
+                  current == generation else { return nil }
+            parts.append(part)
+        }
+        guard !dirty, disagreements.isEmpty || !rechecking.isEmpty else { return nil }
+        let statuses = Set(parts.map(\.status))
+        var value = HarnessActivity(status: statuses.contains(.ready) ? .ready : statuses.contains(.incompatible) ? .incompatible
+                                    : statuses.contains(.unavailable) ? .unavailable : .missing)
+        value.scope = scope
+        for index in parts.indices {
+            value.activities += parts[index].activities
+            value.requests += parts[index].requests
+            if let missed = parts[index].missed { value.missedProgressConversation = missed }
+            // A folder confirmed empty or absent is a baseline too, so the CLI's first
+            // task can still announce its ending.
+            if parts[index].root.watermark == nil,
+               parts[index].status == .ready || (parts[index].status == .missing && parts[index].root.owner == .cli) {
+                parts[index].root.watermark = io.now()
+            }
+            if parts[index].root.owner == .app { app = parts[index].root } else { cli = parts[index].root }
+        }
+        let progressToolAt = parts.compactMap(\.root.lastProgressToolAt).max()
+        if value.requestsProgressApproval || (value.missedProgressConversation?.firstInputAt ?? .distantPast) <= (progressToolAt ?? .distantPast) {
+            value.missedProgressConversation = nil
+        }
+        urls = Self.unique(parts.flatMap(\.watched)); watcher?.update(urls, interval: policy.interval)
+        return value
+    }
+
+    /// One folder's pass. Nil abandons the whole pass: a newer generation, or files
+    /// that changed while they were read.
+    private func reconcile(_ initial: Root, session: UInt64?, generation current: UInt64, rechecking: Set<String>) async -> Part? {
+        var root = initial
+        let store = root.store
         let summaryFiles = [store.summariesURL, sidecar(store.summariesURL),
                             URL(fileURLWithPath: store.summariesURL.path + "-shm", isDirectory: false),
                             URL(fileURLWithPath: store.summariesURL.path + "-journal", isDirectory: false)]
         let summaryStamps = summaryFiles.map { io.files.metadata($0) }
         let rows: [AntigravityStore.Summary]
         do {
-            if let summaryCache, summaryCache.stamps == summaryStamps { rows = summaryCache.rows }
+            if let summaryCache = root.summaryCache, summaryCache.stamps == summaryStamps { rows = summaryCache.rows }
             else { rows = try store.summaries(includeDatabaseDates: false) }
         } catch {
-            retryFiles = error as? AntigravityStore.Failure == .retrySoon
-            watermark = nil; cache = [:]; summaryCache = nil
-            var value = HarnessActivity(status: .unavailable)
+            if error as? AntigravityStore.Failure == .retrySoon { retryFiles = true }
+            root.watermark = nil; root.cache = [:]; root.summaryCache = nil
+            var part = Part(root: root, status: .unavailable)
             if let failure = error as? AntigravityStore.Failure {
-                switch failure { case .missing: value.status = .missing; case .incompatible: value.status = .incompatible; default: break }
+                switch failure { case .missing: part.status = .missing; case .incompatible: part.status = .incompatible; default: break }
             }
-            value.activities = previous?.activities.map { old in
+            part.activities = previous?.activities.filter(root.owns).map { old in
                 var row = old
                 if [.running, .waitingForInput].contains(row.phase) { row.markSourceUnavailable() }
                 return row
             } ?? []
-            urls = baseURLs(store); watcher?.update(urls, interval: policy.interval)
-            return value
+            part.watched = baseURLs(store)
+            return part
         }
         let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Park orphans, cycles and paths deeper than the grouping layer can resolve.
@@ -233,7 +364,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var hot = [AntigravityStore.Summary]()
         for index in family.indices {
             var row = family[index].0
-            var item = cache[row.id] ?? Cached(store, id: row.id)
+            var item = root.cache[row.id] ?? Cached(store, id: row.id)
             let stamps = item.databaseStamps(io.files)
             if let db = stamps[0], db.isRegularFile { row.updated = max(row.updated, db.modified) }
             family[index].0 = row
@@ -263,15 +394,21 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             let open = item.trajectory?.unresolved.isEmpty == false
             // An idle summary can lag an input or a completed tool before the next
             // planner is written. Historical completed planners need no API poll.
-            let lacksEnding = item.trajectory?.last.map { $0.status != 6 && !($0.type == 15 && $0.status == 3) } ?? false
-            let settled = item.trajectory?.tail.last { $0.type == 15 && AntigravityProjection.Status(database: $0.status)?.settled == true }
-            let needsFinalCall = watermark.map { row.updated > $0 } == true &&
+            let lacksEnding = item.trajectory?.last.map { last in
+                let status = AntigravityProjection.Status(database: last.status, owner: store.owner)
+                return status != .canceled && !(last.type == 15 && status == .done)
+            } ?? false
+            let settled = item.trajectory?.tail.last {
+                $0.type == 15 && AntigravityProjection.Status(database: $0.status, owner: store.owner)?.settled == true
+            }
+            let needsFinalCall = root.watermark.map { row.updated > $0 } == true &&
                 settled.map { $0.index != item.metadata.fetchedPlanner } == true
             if needsFinalCall || row.running || row.background || open || lacksEnding || item.metadata.runState == .running ||
                 item.needsInspection || item.metadata.conflictingState {
                 hot.append(row)
             }
-            if changed || session == nil { item.metadata.fresh = false; item.metadata.runState = nil }
+            // The App's service supplies live state; the CLI's evidence comes from its files.
+            if changed || (store.owner == .app && session == nil) { item.metadata.fresh = false; item.metadata.runState = nil }
             item.stamps = stamps; item.summary = row
             next[row.id] = item
         }
@@ -280,33 +417,45 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             return a == b ? lhs.updated > rhs.updated : a < b
         }
         let selected = Set(hot.prefix(16).map(\.id))
-        let prior = Dictionary(uniqueKeysWithValues: (previous?.activities ?? []).map { ($0.threadID ?? $0.id, $0) })
+        let holders = cliHolders(family: family, cache: next, store: store)
+        let prior = Dictionary((previous?.activities ?? []).map { ($0.threadID ?? $0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var childEnd: [String: Date] = [:], unconfirmedParents = Set<String>()
-        var value = HarnessActivity(status: .ready)
-        var progressToolAt = lastProgressToolAt
-        let scope = CompletionDismissalStore.digest(["antigravity-home", store.home.standardizedFileURL.path])
-        value.scope = scope
+        var part = Part(root: root, status: .ready)
+        var progressToolAt = root.lastProgressToolAt
         for (row, parents) in family {
             guard var item = next[row.id] else { continue }
             if selected.contains(row.id) { watched += [item.db, item.wal, item.log] }
-            if let session, selected.contains(row.id), let trajectory = item.trajectory, let id = UUID(uuidString: row.id) {
-                item.lastInspection = pass; item.needsInspection = false
-                await enrich(&item.metadata, row: row, trajectory: trajectory, id: id,
-                             root: parents.last ?? row.id, client: client, session: session)
-                guard current == generation else { return nil }
-                if item.databaseStamps(io.files) != item.stamps { dirty = true; return nil }
+            if selected.contains(row.id), let trajectory = item.trajectory {
+                if store.owner == .cli {
+                    item.lastInspection = pass; item.needsInspection = false
+                    enrichCLI(&item.metadata, store: store, row: row, trajectory: trajectory, root: parents.last ?? row.id)
+                    if item.databaseStamps(io.files) != item.stamps { dirty = true; return nil }
+                } else if let session, let client, let id = UUID(uuidString: row.id) {
+                    item.lastInspection = pass; item.needsInspection = false
+                    await enrich(&item.metadata, row: row, trajectory: trajectory, id: id,
+                                 root: parents.last ?? row.id, client: client, session: session)
+                    guard current == generation else { return nil }
+                    if item.databaseStamps(io.files) != item.stamps { dirty = true; return nil }
+                }
             }
-            let latestPlanner = item.trajectory?.tail.last { $0.type == 15 && $0.status == 3 }?.index ?? item.metadata.planner?.index
-            if let session, let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
+            let latestPlanner = item.trajectory?.tail.last {
+                $0.type == 15 && AntigravityProjection.Status(database: $0.status, owner: store.owner) == .done
+            }?.index ?? item.metadata.planner?.index
+            if let session, let client, let id = latestPlanner.flatMap({ item.transcript.records[$0]?.model }) ?? item.metadata.call?.modelID {
                 item.metadata.catalog = await client.modelCatalog(for: id, session: session)
                 guard current == generation else { return nil }
             }
             if item.metadata.conflictingState { disagreements.insert(row.id) }
             if item.metadata.conflictingFamily { next[row.id] = item; continue }
-            let result = AntigravityProjection.project(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata,
+            var result = AntigravityProjection.project(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata,
                 dependent: activeParents.contains(row.id), unconfirmedDependent: unconfirmedParents.contains(row.id),
-                watermark: item.gap ?? watermark, turnCache: &item.turn, witnessed: item.witnessed, previous: prior[row.id],
-                dependentEnded: childEnd[row.id], scope: scope)
+                watermark: item.gap ?? root.watermark, turnCache: &item.turn, witnessed: item.witnessed, previous: prior[root.thread(row.id)],
+                dependentEnded: childEnd[row.id], scope: root.scope, owner: store.owner)
+            // A CLI turn whose agy process is gone cannot still be running or waiting.
+            if let holders, holders.checked.contains(row.id), holders.live[row.id] == nil,
+               [.running, .waitingForInput].contains(result.activity.phase) {
+                result.activity.markSourceUnavailable(); result.request = nil
+            }
             if result.needsRecheck { disagreements.insert(row.id) }
             if [.running, .waitingForInput].contains(result.activity.phase) {
                 activeParents.formUnion(parents); item.witnessed = result.activity.turnID
@@ -316,16 +465,16 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             } else if let ended = result.activity.phaseChangedAt {
                 for parent in parents { childEnd[parent] = max(childEnd[parent] ?? ended, ended) }
             }
-            if let miss = item.progressToolHistory.observe(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata),
-               miss.firstInputAt > (value.missedProgressConversation?.firstInputAt ?? .distantPast) {
-                value.missedProgressConversation = miss
-            }
+            // Report and approval evidence counts from either folder. Only the App's
+            // history can show a missed report: the CLI often omits its model's tool list.
+            let miss = item.progressToolHistory.observe(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata)
+            if store.owner == .app, let miss, miss.firstInputAt > (part.missed?.firstInputAt ?? .distantPast) { part.missed = miss }
             if let at = item.progressToolHistory.lastProgressToolAt { progressToolAt = max(progressToolAt ?? .distantPast, at) }
             next[row.id] = item
-            value.activities.append(result.activity)
-            if let request = result.request { value.requests.append(request) }
+            part.activities.append(result.activity)
+            if let request = result.request { part.requests.append(request) }
         }
-        if let session {
+        if let session, let client {
             guard await client.isCurrent(session, checkDirectory: true) else { if current == generation { dirty = true }; return nil }
             guard current == generation else { return nil }
         }
@@ -334,19 +483,71 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         if summaryFiles.map({ io.files.metadata($0) }) != summaryStamps, (try? store.summaries(includeDatabaseDates: false)) != rows {
             dirty = true; return nil
         }
-        guard !dirty, disagreements.isEmpty || !rechecking.isEmpty else { return nil }
-        let visible = Set(value.activities.compactMap(\.threadID))
-        let orphans = Set(family.compactMap { row, parents in parents.contains(where: { !visible.contains($0) }) ? row.id : nil })
-        value.activities.removeAll { $0.threadID.map(orphans.contains) == true }
-        value.requests.removeAll { orphans.contains($0.threadID) }
-        lastProgressToolAt = progressToolAt
-        if value.requestsProgressApproval || (value.missedProgressConversation?.firstInputAt ?? .distantPast) <= (progressToolAt ?? .distantPast) {
-            value.missedProgressConversation = nil
+        let visible = Set(part.activities.compactMap(\.threadID))
+        let orphans = Set(family.compactMap { row, parents in
+            parents.contains(where: { !visible.contains(root.thread($0)) }) ? root.thread(row.id) : nil
+        })
+        part.activities.removeAll { $0.threadID.map(orphans.contains) == true }
+        part.requests.removeAll { orphans.contains($0.threadID) }
+        root.lastProgressToolAt = progressToolAt
+        root.summaryCache = (summaryStamps, rows)
+        root.cache = next
+        part.root = root
+        part.watched = watched
+        return part
+    }
+
+    /// The agy processes holding each open-looking CLI conversation: its root's presence
+    /// lock or its own database. Nil for the App's folder or a host that cannot look.
+    private func cliHolders(family: [(AntigravityStore.Summary, [String])], cache: [String: Cached],
+                            store: AntigravityStore) -> (checked: Set<String>, live: [String: Int32])? {
+        guard store.owner == .cli, let host = io.antigravity else { return nil }
+        var files: [String: [URL]] = [:]
+        for (row, parents) in family {
+            guard let trajectory = cache[row.id]?.trajectory else { continue }
+            let open = !trajectory.unresolved.isEmpty || trajectory.tail.contains {
+                AntigravityProjection.Status(database: $0.status, owner: .cli)?.settled != true
+            }
+            if open || row.running || row.background {
+                files[row.id] = [store.presenceURL(parents.last ?? row.id), store.conversationURL(row.id)]
+            }
         }
-        summaryCache = (summaryStamps, rows)
-        cache = next; urls = watched; watcher?.update(urls, interval: policy.interval)
-        if watermark == nil { watermark = io.now() }
-        return value
+        guard !files.isEmpty, let live = host.cliHolders(files) else { return nil }
+        return (Set(files.keys), live)
+    }
+
+    private func enrichCLI(_ live: inout AntigravityProjection.Enrichment, store: AntigravityStore, row: AntigravityStore.Summary,
+                           trajectory: AntigravityStore.Trajectory, root: String) {
+        live.fresh = false
+        live.runState = nil
+        let settled = trajectory.tail.last { $0.type == 15 && AntigravityProjection.Status(database: $0.status, owner: .cli)?.settled == true }
+        let evidence: AntigravityStore.CLIEvidence
+        do {
+            evidence = try store.cliEvidence(row, trajectory: trajectory, root: root,
+                                             readCalls: settled.map { $0.index != live.fetchedPlanner } ?? false,
+                                             readChild: row.parent != nil && live.child == nil)
+        } catch AntigravityStore.Failure.retrySoon {
+            retryFiles = true; return
+        } catch {
+            // An unreadable record leaves the step statuses from SQL in charge.
+            return
+        }
+        live.steps = Dictionary(evidence.steps.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
+        live.conflictingState = false
+        live.fresh = true
+        if let first = trajectory.firstPlanner, let visible = live.steps[first]?.viewable { live.firstViewable = visible }
+        let planners = evidence.steps.filter { $0.type == 15 && $0.status?.settled == true }.sorted { $0.index < $1.index }
+        if let planner = planners.last {
+            live.planner = planner
+            if let calls = evidence.calls {
+                live.responses = planners.compactMap { step in calls[step.index].map { (step, $0) } }
+                live.fetchedPlanner = planner.index
+            }
+        }
+        if row.parent != nil {
+            if evidence.conflictingFamily { live.conflictingFamily = true }
+            else if let child = evidence.child { live.child = child; live.conflictingFamily = false }
+        }
     }
 
     private func enrich(_ live: inout AntigravityProjection.Enrichment, row: AntigravityStore.Summary,

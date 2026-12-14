@@ -83,6 +83,12 @@ enum WindowsProviderInstallation {
                 let home = definition.resolveHome(override: WindowsEnvironment.value(definition.homeEnvironmentKey, in: environment),
                     isAbsolute: WindowsCodexExecutableDiscovery.absolute, userHome: userHome)
                 if definition.hasLocalData(home: home) { return true }
+                // agy: its own data folder, or its command on PATH or under %LOCALAPPDATA%.
+                if definition.defaultCLIHome(userHome: userHome).map(definition.hasLocalData) == true { return true }
+                if let command = definition.cliCommand, cli(command) { return true }
+                if let local = WindowsEnvironment.value("LOCALAPPDATA", in: environment),
+                   WindowsCodexExecutableDiscovery.absolute(local),
+                   app([URL(fileURLWithPath: local)], paths: definition.windowsCLIExecutables) { return true }
                 if let applicationURLs {
                     return WindowsAntigravityInstallation().resolve { applicationURLs[.antigravity] ?? [] } != nil
                 }

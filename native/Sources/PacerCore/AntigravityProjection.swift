@@ -5,7 +5,7 @@ struct AntigravityProjection {
         case done = "DONE", canceled = "CANCELED", error = "ERROR", waiting = "WAITING"
         case running = "RUNNING", generating = "GENERATING", pending = "PENDING"
 
-        init?(database: Int) {
+        init?(database: Int, owner: AntigravityStore.Owner = .app) {
             switch database {
             case 2: self = .running
             case 3: self = .done
@@ -13,6 +13,12 @@ struct AntigravityProjection {
             case 7: self = .error
             case 8: self = .generating
             case 9: self = .waiting
+            // The agy CLI leaves INVALID on a refused first attempt and defines
+            // PENDING, QUEUED, CLEARED and INTERRUPTED. The App's mapping is unchanged.
+            case 1 where owner == .cli, 11 where owner == .cli: self = .pending
+            case 4 where owner == .cli: self = .error
+            case 5 where owner == .cli: self = .done
+            case 12 where owner == .cli: self = .canceled
             default: return nil
             }
         }
@@ -223,19 +229,43 @@ struct AntigravityProjection {
         }
     }
 
+    /// Attributes generator records to the owned planners they name. A planner named
+    /// by two records, or by a record from another execution, gets no measurement.
+    struct CallMatcher {
+        private let owned: [Int: TypedStep]
+        private var matches: [Int: Call] = [:]
+        private var ambiguous: Set<Int> = []
+
+        init(planners: [TypedStep]) { owned = Dictionary(uniqueKeysWithValues: planners.map { ($0.index, $0) }) }
+
+        func ownedIndices(_ indices: [Int], execution: String?) -> [Int] {
+            indices.filter { index in
+                guard let planner = owned[index] else { return false }
+                if let execution, let owner = planner.execution, execution != owner { return false }
+                return true
+            }
+        }
+
+        mutating func add(_ indices: [Int], call: Call, used: Int?, capacity: Int?) {
+            var call = call
+            for index in Set(indices) {
+                if let step = owned[index], let at = step.created ?? step.finished {
+                    call.contextLevel = TaskContextLevel(used: used, capacity: capacity, at: at)
+                } else { call.contextLevel = nil }
+                if matches.updateValue(call, forKey: index) != nil { ambiguous.insert(index) }
+            }
+        }
+
+        var result: [Int: Call] { matches.filter { !ambiguous.contains($0.key) } }
+    }
+
     static func calls(_ data: Data, planners: [TypedStep]) throws -> [Int: Call] {
-        let owned = Dictionary(uniqueKeysWithValues: planners.map { ($0.index, $0) })
+        var matcher = CallMatcher(planners: planners)
         let records = try JSONFieldView.document(data).fields(["generatorMetadata"])["generatorMetadata"]?.elements(maximumCount: 4096)
-        var matches: [Int: Call] = [:]
-        var ambiguous: Set<Int> = []
         for record in records ?? [] {
             let fields = try record.fields(["stepIndices", "executionId", "chatModel"])
-            let execution = fields["executionId"]?.string()
-            let indices = try fields["stepIndices"]?.elements(maximumCount: 128).compactMap { value -> Int? in
-                guard let index = value.integer(), let planner = owned[index] else { return nil }
-                if let execution, let owner = planner.execution, execution != owner { return nil }
-                return index
-            } ?? []
+            let indices = matcher.ownedIndices(try fields["stepIndices"]?.elements(maximumCount: 128).compactMap { $0.integer() } ?? [],
+                                               execution: fields["executionId"]?.string())
             guard !indices.isEmpty,
                   let model = try fields["chatModel"]?.fields(["responseModel", "modelDisplayName", "streamingDuration", "timeToFirstToken", "usage", "tools", "chatStartMetadata"]) else { continue }
             let usage = try model["usage"]?.fields(["outputTokens", "thinkingOutputTokens", "responseOutputTokens"])
@@ -255,20 +285,13 @@ struct AntigravityProjection {
             let duration = seconds("timeToFirstToken").flatMap { first in seconds("streamingDuration").map { first + $0 } }
             let start = try? model["chatStartMetadata"]?.fields(["contextWindowMetadata"])
             let window = try? start?["contextWindowMetadata"]?.fields(["estimatedTokensUsed", "maxContextTokens"])
-            let used = window?["estimatedTokensUsed"]?.unsignedInteger().flatMap(Int.init(exactly:))
-            let capacity = window?["maxContextTokens"]?.unsignedInteger().flatMap(Int.init(exactly:))
-            var call = Call(modelID: model["responseModel"]?.string(limit: 128),
-                         displayName: model["modelDisplayName"]?.string(limit: 120), tokens: tokens, duration: duration,
-                         permitsMissedToolInference: permitsMissedToolInference(model["tools"]))
-            for index in Set(indices) {
-                if let step = owned[index], let at = step.created ?? step.finished {
-                    call.contextLevel = TaskContextLevel(used: used, capacity: capacity, at: at)
-                } else { call.contextLevel = nil }
-                if matches.updateValue(call, forKey: index) != nil { ambiguous.insert(index) }
-            }
+            let call = Call(modelID: model["responseModel"]?.string(limit: 128),
+                            displayName: model["modelDisplayName"]?.string(limit: 120), tokens: tokens, duration: duration,
+                            permitsMissedToolInference: permitsMissedToolInference(model["tools"]))
+            matcher.add(indices, call: call, used: window?["estimatedTokensUsed"]?.unsignedInteger().flatMap(Int.init(exactly:)),
+                        capacity: window?["maxContextTokens"]?.unsignedInteger().flatMap(Int.init(exactly:)))
         }
-        for index in ambiguous { matches.removeValue(forKey: index) }
-        return matches
+        return matcher.result
     }
 
     struct Turn {
@@ -293,11 +316,13 @@ struct AntigravityProjection {
 
     static func project(_ row: AntigravityStore.Summary, trajectory: AntigravityStore.Trajectory?,
                         transcript: AntigravityTranscript, live: Enrichment, dependent: Bool, unconfirmedDependent: Bool, watermark: Date?,
-                        turnCache: inout Turn?, witnessed: String?, previous: SessionActivity?, dependentEnded: Date?, scope: String) -> Result {
+                        turnCache: inout Turn?, witnessed: String?, previous: SessionActivity?, dependentEnded: Date?, scope: String,
+                        owner: AntigravityStore.Owner = .app) -> Result {
         let updated = max(row.updated, live.updated ?? .distantPast)
+        let thread = owner == .cli ? AntigravitySession.cli(row.id) : row.id
         func session(_ stage: ActivityStage) -> SessionActivity {
-            var task = SessionActivity.observedSession(provider: .antigravity, session: row.id, stage: stage, at: updated)
-            task.updateParent(row.parent)
+            var task = SessionActivity.observedSession(provider: .antigravity, session: thread, stage: stage, at: updated)
+            task.updateParent(row.parent.map { owner == .cli ? AntigravitySession.cli($0) : $0 })
             task.applyObservedTitle(row.parent == nil ? row.title : nil, project: nil)
             task.subagentDisplay = live.child
             return task
@@ -311,7 +336,7 @@ struct AntigravityProjection {
 
         let typed = live.fresh ? live.steps : [:]
         func status(_ step: AntigravityStore.Step) -> Status? {
-            typed[step.index]?.status ?? Status(database: step.status)
+            typed[step.index]?.status ?? Status(database: step.status, owner: owner)
         }
         // An API transition can arrive before its integer reaches SQLite (and vice versa).
         // Keep unresolved DB steps older than the bounded API tail, too.
@@ -336,7 +361,7 @@ struct AntigravityProjection {
         // transcript, summary and API fill in the time on subsequent passes.
         if turnCache?.reconcileStart(created) != true {
             let identity = created.map { String(floor($0.timeIntervalSince1970)) } ?? "undated"
-            turnCache = Turn(id: CompletionDismissalStore.digest([scope, row.id, trajectory.id, String(anchor.index), identity]),
+            turnCache = Turn(id: CompletionDismissalStore.digest([scope, thread, trajectory.id, String(anchor.index), identity]),
                              started: created ?? updated, dated: created != nil)
         }
         guard let cached = turnCache else { return unknown() }
@@ -371,9 +396,9 @@ struct AntigravityProjection {
             let waiting = waits.first(where: \.requestsProgressApproval) ?? waits.first { $0.wait != nil }
             if let waiting, let kind = waiting.wait {
                 at = waiting.transition ?? waiting.created ?? at
-                let identity = waiting.requestsProgressApproval ? [row.id, String(waiting.index)] : [turn, String(waiting.index), kind.rawValue]
+                let identity = waiting.requestsProgressApproval ? [thread, String(waiting.index)] : [turn, String(waiting.index), kind.rawValue]
                 pending = PendingAttentionRequest(id: CompletionDismissalStore.digest(identity),
-                    threadID: row.id, sourceHostID: nil, sourceName: AgentProvider.antigravity.displayName,
+                    threadID: thread, sourceHostID: nil, sourceName: AgentProvider.antigravity.displayName,
                     kind: kind, detectedAt: at, provider: .antigravity, suppressesNotice: watermark.map { at <= $0 } ?? true)
                 pending?.requestsProgressApproval = waiting.requestsProgressApproval
                 state = .waiting(kind)

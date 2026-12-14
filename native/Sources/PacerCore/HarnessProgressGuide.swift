@@ -95,11 +95,12 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
     package init?(setup: LocalHarnessProgressStatus?, connection: LocalHarnessProgressConnection?, reported: Bool,
                   ringOn: Bool, name: String, addedAt: Date? = nil, removedAt: Date? = nil, app: AppPresence? = nil,
                   view: AppView? = nil, openedConnectors: Bool = false, pluginPlatform: HarnessPlatform? = nil,
-                  requestsApproval: Bool = false, missedConversation: MissedProgressConversation? = nil, language: AppLanguage? = nil) {
+                  requestsApproval: Bool = false, approvalInTerminal: Bool = false,
+                  missedConversation: MissedProgressConversation? = nil, language: AppLanguage? = nil) {
         if let pluginPlatform {
             guard let guide = Self(pluginSetup: setup, connection: connection, reported: reported, ringOn: ringOn, name: name,
                                    platform: pluginPlatform, addedAt: addedAt, app: app, requestsApproval: requestsApproval,
-                                   missedConversation: missedConversation, language: language)
+                                   approvalInTerminal: approvalInTerminal, missedConversation: missedConversation, language: language)
             else { return nil }
             self = guide
             return
@@ -227,7 +228,8 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
 
     private init?(pluginSetup setup: LocalHarnessProgressStatus?, connection: LocalHarnessProgressConnection?,
                   reported: Bool, ringOn: Bool, name: String, platform: HarnessPlatform, addedAt: Date?,
-                  app: AppPresence?, requestsApproval: Bool, missedConversation: MissedProgressConversation?, language: AppLanguage?) {
+                  app: AppPresence?, requestsApproval: Bool, approvalInTerminal: Bool,
+                  missedConversation: MissedProgressConversation?, language: AppLanguage?) {
         func text(_ key: String, _ args: CVarArg...) -> String { L10n.text("progress_guide." + key, arguments: args, language: language) }
         guard let setup else { return nil }
         let stage: Stage
@@ -262,7 +264,9 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         let conversation = text(stage == .conversationMissedTool ? "plugin.conversation_missed_tool" : "plugin.conversation")
         let conversationStep: Stage = stage == .conversationMissedTool ? .conversationMissedTool : .newConversation
         example = stage == conversationStep ? text("plugin.example") : nil
-        let allow = text("plugin.allow", card.title, card.always, card.submit)
+        // agy asks in the terminal running it, not in the app's card.
+        let terminal = requestsApproval && approvalInTerminal
+        let allow = terminal ? text("plugin.allow_terminal") : text("plugin.allow", card.title, card.always, card.submit)
         let reason = text("plugin.reason") + "\n" + text("plugin.scopes")
         let done = text("plugin.report")
         let flow: [Stage] = platform == .windows ? [.restartForPlugin, conversationStep, .allowTool, .ready] : [conversationStep, .allowTool, .ready]
@@ -278,12 +282,14 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
             }
         } else { steps = [] }
         waitingText = nil
-        picture = ringOn && stage != .ready ? .antigravityApproval : nil
+        picture = ringOn && stage != .ready && !(terminal && stage == .allowTool) ? .antigravityApproval : nil
         approvalCard = picture == nil ? nil : card
         floatPicture = requestsApproval ? picture : nil
         if floatPicture == .antigravityApproval {
             floatTitle = text("plugin.choose", card.always, card.submit)
             floatNext = reason
+        } else if terminal, stage == .allowTool {
+            floatTitle = allow; floatNext = reason
         } else {
             switch stage {
             case .newConversation, .conversationMissedTool: floatTitle = conversation; floatNext = nil
@@ -317,7 +323,7 @@ public struct HarnessProgressGuide: Codable, Equatable, Sendable {
         }
         attention = tone == .attention || tone == .error
         switch stage {
-        case .allowTool: summary = text("plugin.allow_hint")
+        case .allowTool: summary = text(terminal ? "plugin.allow_hint_terminal" : "plugin.allow_hint")
         case .conversationMissedTool: summary = conversation
         case .newConversation: summary = text("plugin.conversation_hint")
         case .restartForPlugin: summary = text("plugin.restart")

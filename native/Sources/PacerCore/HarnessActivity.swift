@@ -16,6 +16,11 @@ public struct HarnessActivity: Equatable, Sendable {
     public var requests: [PendingAttentionRequest]
     public var status: HarnessSourceStatus?
     package var requestsProgressApproval: Bool { requests.contains(where: \.requestsProgressApproval) }
+    /// Only agy asks: the request waits in a terminal, not in the app.
+    package var requestsProgressApprovalInTerminal: Bool {
+        requests.contains { $0.requestsProgressApproval } &&
+            requests.filter(\.requestsProgressApproval).allSatisfy { AntigravitySession.isCLI($0.threadID) }
+    }
     package var missedProgressConversation: MissedProgressConversation?
     package var scope: String?
     package var conversationURLs: [String: URL] = [:]
@@ -140,10 +145,20 @@ package struct LocalHarnessDefinition: Sendable {
     /// The app's own log, under its data folder, where it notes opening its
     /// custom connectors (`HarnessAppLog`).
     package var appLogFile: String?
+    /// A command-line edition with its own data folder under the user's home, as agy
+    /// keeps `~/.gemini/antigravity-cli`. Its command or folder counts as an installation.
+    package var cliCommand: String?
+    package var cliHome: String?
+    /// The command's Windows locations under `%LOCALAPPDATA%`.
+    package var windowsCLIExecutables: [String] = []
     let makeMonitor: @Sendable (LocalHarnessIO) -> any LocalHarnessMonitor
 
     package func defaultHome(userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
         userHome.appendingPathComponent(home, isDirectory: true)
+    }
+
+    package func defaultCLIHome(userHome: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL? {
+        cliHome.map { userHome.appendingPathComponent($0, isDirectory: true) }
     }
 
     package var homeEnvironmentKey: String {
@@ -173,9 +188,14 @@ package struct LocalHarnessIO: Sendable {
     let now: @Sendable () -> Date
 
     let antigravity: (any AntigravityLocalHost)?
+    /// The agy CLI's own data folder (`~/.gemini/antigravity-cli`). Hosts pass the
+    /// user's; tests and demos pass an isolated one or none, which reads no CLI tasks.
+    let antigravityCLIHome: URL?
 
-    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil, now: @escaping @Sendable () -> Date) {
+    package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
+                 antigravityCLIHome: URL? = nil, now: @escaping @Sendable () -> Date) {
         self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
+        self.antigravityCLIHome = antigravityCLIHome
     }
 }
 
@@ -255,7 +275,8 @@ package struct LocalHarnessMonitors: Sendable {
         let id = definition.descriptor.id
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
-        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity, now: io.now))
+        let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
+                                                   antigravityCLIHome: io.antigravityCLIHome, now: io.now))
         monitors[id] = monitor
         return monitor
     }

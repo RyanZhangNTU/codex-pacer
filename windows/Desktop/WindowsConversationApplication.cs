@@ -166,8 +166,12 @@ internal sealed class WindowsConversationApplication
         try
         {
             if (plan.Provider == "antigravity")
+            {
+                // A CLI task opens in the terminal running agy.
+                if (plan.Kind == "host") return plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0 && host(plan.Pid.Value, plan.Started.Value);
                 return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
                     plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
+            }
             if (RegisteredApplications.ContainsKey(plan.Provider))
                 return plan.Kind == "application" && plan.Pid == null && plan.Started == null && plan.Terminal == null &&
                     TryDestination(plan.Provider, plan.Url, plan.WebUrl, out var target, out _) &&
@@ -185,7 +189,7 @@ internal sealed class WindowsConversationApplication
         }
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
-    internal static bool IsHostPlan(EngineNavigationPlan plan) => Guid.TryParse(plan.Context, out _) && plan.Provider is "claude" or "codex"
+    internal static bool IsHostPlan(EngineNavigationPlan plan) => Guid.TryParse(plan.Context, out _) && plan.Provider is "claude" or "codex" or "antigravity"
         && plan.Kind == "host" && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0;
     internal static bool TryDestination(string provider, string? value, string? fallbackValue, out Uri? uri, out Uri? fallback)
     {
