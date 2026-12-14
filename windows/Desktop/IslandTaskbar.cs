@@ -179,6 +179,14 @@ public partial class IslandWindow
 
     internal void RefreshTaskbarAnchor() => RefreshTaskbarAnchor(relayoutUnchanged: true);
 
+    internal void TaskbarIconsChanged(uint[] registered)
+    {
+        if (!InTaskbarMode || TaskbarIconAnchor == null) return;
+        // The panel can outlive its quota icon when switching to one icon.
+        if (!registered.Contains(taskbarPanelUid)) taskbarPanelUid = TaskbarLayout.PrimaryUid;
+        RefreshTaskbarAnchor(relayoutUnchanged: false);
+    }
+
     private void RefreshTaskbarAnchor(bool relayoutUnchanged)
     {
         if (!InTaskbarMode || presentationStopped) return;

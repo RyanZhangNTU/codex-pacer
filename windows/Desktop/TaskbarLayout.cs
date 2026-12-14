@@ -15,17 +15,33 @@ internal static class TaskbarLayout
     private static bool QuotaId(string id, out Guid uuid) =>
         Guid.TryParseExact(id.StartsWith("quota:", StringComparison.Ordinal) ? id.AsSpan(6) : default, "D", out uuid);
 
-    internal static TaskbarIcon[] Icons(CompactBarSettings? settings, bool showsActivity = false, bool hasWarning = false)
+    internal static bool Busy(EngineHeader? header) =>
+        header is { ActiveCount: > 0 } or { Attention: not null } or { Ending: not null };
+
+    // Without a projection every placed quota is eligible. Visibility never changes the set of UIDs.
+    internal static TaskbarIcon[] Icons(CompactBarSettings? settings, EngineHeader? header = null, bool hasWarning = false,
+        IReadOnlySet<string>? visibleQuotaIds = null) => Icons(settings, header, hasWarning, visibleQuotaIds, out _);
+
+    internal static TaskbarIcon[] Icons(CompactBarSettings? settings, EngineHeader? header, bool hasWarning,
+        IReadOnlySet<string>? visibleQuotaIds, out string? primaryQuota)
     {
         string[] ids = settings == null ? [] : settings.Leading.Concat(settings.Trailing).ToArray();
         var quotas = ids.Where(id => QuotaId(id, out _) && settings!.Quotas.ContainsKey(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        bool activity = showsActivity && ids.Contains("activity");
-        var first = new TaskbarIcon(PrimaryUid, activity ? TaskbarFaceKind.Activity : quotas.Length > 0 ? TaskbarFaceKind.Quota : TaskbarFaceKind.Logo,
-            activity ? "activity" : quotas.FirstOrDefault(), hasWarning && ids.Contains("warnings"));
+        bool activity = ids.Contains("activity"), dot = hasWarning && ids.Contains("warnings");
+        bool separate = settings?.SeparateIcons == true;
+        string? quota = separate || visibleQuotaIds == null ? quotas.FirstOrDefault() : quotas.FirstOrDefault(visibleQuotaIds.Contains);
+        // The editor keeps the idle quota selectable even when activity takes its place.
+        primaryQuota = separate && activity ? null : quota ?? quotas.FirstOrDefault();
+        var first = activity && (separate || Busy(header) || quota == null)
+            ? new TaskbarIcon(PrimaryUid, TaskbarFaceKind.Activity, "activity", dot)
+            : new TaskbarIcon(PrimaryUid, quota == null ? TaskbarFaceKind.Logo : TaskbarFaceKind.Quota, quota, dot);
+        if (!separate) return [first];
+
+        var extras = quotas.Skip(activity ? 0 : 1);
         var used = new HashSet<uint> { 0, PrimaryUid };
         var assigned = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
         // Version 4 callbacks carry only 16 bits of the ID. Resolve collisions in UUID order.
-        foreach (string id in quotas.Skip(1).OrderBy(id => id, StringComparer.OrdinalIgnoreCase))
+        foreach (string id in extras.OrderBy(id => id, StringComparer.OrdinalIgnoreCase))
         {
             QuotaId(id, out var uuid);
             uint hash = 2166136261;
@@ -34,11 +50,8 @@ internal static class TaskbarLayout
             while (!used.Add(uid)) uid = (uid + 1) & 0xffff;
             assigned.Add(id, uid);
         }
-        return [first, .. quotas.Skip(1).Select(id => new TaskbarIcon(assigned[id], TaskbarFaceKind.Quota, id))];
+        return [first, .. extras.Select(id => new TaskbarIcon(assigned[id], TaskbarFaceKind.Quota, id))];
     }
-
-    internal static TaskbarIcon[] Icons(CompactBarSettings? settings, EngineHeader? header, bool hasWarning) =>
-        Icons(settings, header is { ActiveCount: > 0 } or { Attention: not null } or { Ending: not null }, hasWarning);
 
     /// A saved taskbar layout keeps only what a tray icon can draw. The default comes from Core's
     /// menu bar default (`NativeCompactBar` asks the engine with the taskbar flag).

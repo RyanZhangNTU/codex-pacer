@@ -12,12 +12,15 @@ internal sealed class TrayIconSet(Func<TrayCommand, uint, IntPtr, bool> notify, 
 {
     private sealed record Entry(object Signature, IntPtr Handle, bool Registered);
     private readonly Dictionary<uint, Entry> entries = new();
-    internal uint[] RegisteredIds => entries.Where(item => item.Value.Registered).Select(item => item.Key).ToArray();
+    private uint[] order = [];
+    internal uint[] RegisteredIds => order.Where(Contains).ToArray();
     internal bool Contains(uint uid) => entries.TryGetValue(uid, out var entry) && entry.Registered;
 
     internal void Update(IReadOnlyList<TrayImage> wanted, bool force = false)
     {
-        foreach (uint uid in entries.Keys.Where(uid => !wanted.Any(image => image.Uid == uid)).ToArray()) Remove(uid);
+        // Remember the latest order for Explorer without removing icons that moved.
+        order = wanted.Select(image => image.Uid).ToArray();
+        foreach (uint uid in entries.Keys.Where(uid => !order.Contains(uid)).ToArray()) Remove(uid);
         foreach (var image in wanted)
         {
             entries.TryGetValue(image.Uid, out var current);
@@ -41,7 +44,8 @@ internal sealed class TrayIconSet(Func<TrayCommand, uint, IntPtr, bool> notify, 
 
     internal void ExplorerRestarted()
     {
-        foreach (uint uid in entries.Keys.ToArray()) Add(uid, entries[uid]);
+        foreach (uint uid in order)
+            if (entries.TryGetValue(uid, out var entry)) Add(uid, entry);
     }
 
     private void Add(uint uid, Entry entry)

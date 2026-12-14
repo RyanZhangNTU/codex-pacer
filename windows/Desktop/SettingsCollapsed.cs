@@ -12,6 +12,7 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     private CompactLayoutEditorView? compactEditor;
+    private TextBlock? compactIconsDetail;
     private readonly Dictionary<string, ComboBox> compactChoices = new();
     private CompactProjection? compactProjection;
     private bool revealQuota;
@@ -37,7 +38,7 @@ internal sealed partial class SettingsWindow
     private void ClearCollapsed()
     {
         compactEditor?.CancelGesture(); if (compactEditor != null) compactEditor.IsEnabled = false;
-        compactEditor = null; compactChoices.Clear(); compactProjection = null;
+        compactEditor = null; compactIconsDetail = null; compactChoices.Clear(); compactProjection = null;
         quotaMenus.Clear(); quotaPanel = null; quotaCardState = null; quotaSummary = null;
         compactTiles.Clear(); compactInspector = null; compactInspectorTitle = null; compactInspectorToggle = null; compactInspectorIcon = null; compactNotice = null;
         compactInspectorPanels.Clear();
@@ -117,12 +118,21 @@ internal sealed partial class SettingsWindow
             form.Children.Add(Detail(!LayoutBar.HasFailure ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
         }
-        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact, taskbar) { Margin = new Thickness(0, 0, 0, 22) }; editors.Add(compactEditor);
+        compactEditor = new CompactLayoutEditorView(ui, Resources, EditCompact, taskbar) { Margin = new Thickness(0, 0, 0, taskbar ? 8 : 22) }; editors.Add(compactEditor);
         var restore = new Button { Content = ui.Text("common.restore_defaults") };
         Identify(restore, "compact.restore", ui.Text("common.restore_defaults")); editors.Add(restore);
         restore.Click += async (_, _) => { if (CollapsedEditorOpen && restore.IsEnabled && restore.IsVisible) { await EditCompact(new("restore")); RefreshValues(); } };
-        AddEditorHint(taskbar ? "windows.taskbar_layout_hint" : "main.collapsed.subtitle", restore);
+        if (taskbar)
+        {
+            var icons = SegmentChoices("compact.icons", "layout.icons", compactSegments["icons"] = new(),
+                [("single", "layout.icons.single"), ("separate", "layout.icons.separate")],
+                value => EditCompact(new("icons", Value: value)));
+            form.Children.Add(Card(InfoRow(ui.Text("layout.icons"), icons)));
+            form.Children.Add(compactIconsDetail = CardFooter(""));
+        }
+        else AddEditorHint("main.collapsed.subtitle", restore);
         form.Children.Add(compactEditor);
+        if (taskbar) AddEditorHint("windows.taskbar_layout_hint", restore);
         compactEditor.ComponentSelected += SelectCompactComponent;
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition()); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(264) });
@@ -401,6 +411,12 @@ internal sealed partial class SettingsWindow
         var choices = projection.Choices;
         compactChoices["multiRing"].SelectedValue = choices.MultiRing; compactChoices["statusShow"].SelectedValue = choices.StatusShow;
         void Pick(string id, string value) { foreach (var segment in compactSegments[id]) segment.Value.IsChecked = segment.Key == value; }
+        if (compactIconsDetail != null)
+        {
+            bool separate = projection.Settings?.SeparateIcons == true;
+            Pick("icons", separate ? "separate" : "single");
+            compactIconsDetail.Text = ui.Text(separate ? "windows.taskbar_icons_separate_detail" : "layout.icons.single_detail");
+        }
         Pick("multiCore", choices.MultiCore); Pick("endMark", choices.EndMark ? "on" : "off"); Pick("statusWidth", choices.StatusWidth);
         Pick("rateMeasure", choices.RateMeasure); Pick("firstOutput", choices.FirstOutput);
         Pick("clockShow", choices.ClockShow);

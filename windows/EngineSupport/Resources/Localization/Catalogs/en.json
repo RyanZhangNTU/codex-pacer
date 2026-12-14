@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "854ad90953c168a9fda35a391e551f8fcdf7e05f08c8a24d3e99f05f94956295",
-    "windows/EngineSupport/Resources/Localization/en.json": "4139444faadb848d65e1ca8b51ab55635adda88c8fa37d5c10370dd707cf195f"
+    "windows/EngineSupport/Resources/Localization/en.json": "1913f8171dbd401a3e9728b69478907abf69463df526858919cc93e6a88d65d6"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2036,7 +2036,8 @@
     "windows.taskbar_collapse_subtitle": "Taskbar mode: click the icon to open the panel; it doesn't open on hover.",
     "windows.taskbar_detail": "Tucked into the taskbar; click the icon to open the panel.",
     "windows.taskbar_hidden": "The Pacer icon is in the taskbar's hidden icons. Turn on Codex Pacer under Other system tray icons in taskbar settings to keep it visible.",
-    "windows.taskbar_layout_hint": "Click an icon to see its settings. While tasks run, the icon shows their progress; when idle, it shows the first quota, and each extra quota gets an icon of its own.",
+    "windows.taskbar_icons_separate_detail": "Activity and each quota get a tray icon of their own and don't switch when idle.",
+    "windows.taskbar_layout_hint": "Click an icon to see its settings.",
     "windows.taskbar_layout_subtitle": "What the taskbar and expanded panel show, and in what order.",
     "windows.taskbar_link": "What the taskbar shows",
     "windows.updates.available": "An update is available. Use the update window to install it.",

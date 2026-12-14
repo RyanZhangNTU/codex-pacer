@@ -41,6 +41,7 @@ WPF sends `useQuotaComponents: true` with every `projectCompactBar` request. A f
 | `shared` | Set `field` to `paceTick` or `lowColor` and `value` to the string `"true"` or `"false"`. |
 | `option` | Set `field` to `multiRing`, `multiCore`, `endMark`, `statusShow`, `statusWidth`, `rateMeasure`, `firstOutput`, `clockShow`, `warningStyle` or `warningLimit`. The string in `value` contains a JSON literal, including the quotes for a string option. The other options keep their saved values. |
 | `singleTask` | Set `value` to `stage`, `count` or `percent`. |
+| `icons` | Set `value` to `single` or `separate` for the taskbar. The island ignores this choice. |
 
 `hide`, `move` and `shift` accept instance IDs. `restore` replaces the configuration with the standard one for the enabled services. Core rejects the whole request for an unknown instance or edit field, an invalid row, or a value it cannot read, including an option literal of the wrong type or an unknown choice.
 

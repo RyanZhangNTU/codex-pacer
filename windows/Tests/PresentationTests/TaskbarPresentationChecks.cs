@@ -369,6 +369,10 @@ internal static class TaskbarPresentationChecks
                 "Growing the open panel only resizes its surface");
             CheckPanel("Open panel after growing to three rows", extra);
             CheckViewportRegion(window, openingBounds);
+            window.TaskbarIconsChanged([TaskbarLayout.PrimaryUid, 2, 3]);
+            CheckPanel("Adding a quota preserves the clicked icon", extra);
+            window.TaskbarIconsChanged([TaskbarLayout.PrimaryUid]);
+            CheckPanel("Switching to one icon moves the open panel to it", primary);
             Snapshot(notice: true, unread: true);
             Check(!window.ShowingAlert, "The open panel suppresses task alerts");
             using (var menu = Menu(true))

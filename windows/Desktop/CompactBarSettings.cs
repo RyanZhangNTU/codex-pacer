@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace CodexPacer.Windows;
 
@@ -12,8 +13,23 @@ internal sealed record CompactSharedSettings(
     [property: System.Text.Json.Serialization.JsonRequired] bool PaceTick,
     [property: System.Text.Json.Serialization.JsonRequired] bool LowColor);
 internal sealed record CompactBarSettings(int Version, string[] Leading, string[] Trailing, string[] Warnings,
-    Dictionary<string, CompactQuotaSettings> Quotas, CompactSharedSettings? Shared, JsonElement Options, string? SingleTask)
+    Dictionary<string, CompactQuotaSettings> Quotas, CompactSharedSettings? Shared, JsonElement Options, string? SingleTask,
+    [property: JsonConverter(typeof(CompactBarSettings.IconChoiceConverter))] string? Icons = null)
 {
+    internal bool SeparateIcons => Icons == "separate";
+
+    // Core treats even a non-string icons value as the default.
+    private sealed class IconChoiceConverter : JsonConverter<string>
+    {
+        public override string? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.String) return reader.GetString();
+            reader.Skip();
+            return null;
+        }
+        public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value);
+    }
+
     // Only projected, Core-normalized options are read by the renderer.
     internal CompactChoices Choices => Options.ValueKind == JsonValueKind.Object
         ? Options.Deserialize<CompactChoices>(PreferencesCodec.Json) ?? CompactChoices.Default : CompactChoices.Default;

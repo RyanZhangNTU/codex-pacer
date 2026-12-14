@@ -25,7 +25,8 @@ internal sealed class CompactLayoutEditorView : Grid
     private readonly Grid? taskbarStrip;
     private readonly StackPanel? tray;
     private string[] trayQuotas = [];
-    private string primaryId = "warnings";
+    private const string PrimaryHandle = "primary";
+    private string? primaryQuota;
     private (CompactProjection Projection, EngineHeader? Header, TaskbarInk Ink)? trayState;
     private bool taskbarLight;
     private readonly Dictionary<string, StackPanel> lanes = new();
@@ -102,6 +103,12 @@ internal sealed class CompactLayoutEditorView : Grid
 
     internal void Update(CompactProjection value, bool docked, bool attached = false, EngineSnapshot? snapshot = null, string accent = "multicolor")
     {
+        if (tray != null)
+        {
+            UpdateTray(value, snapshot?.Presentation?.Header, accent);
+            Paint();
+            return;
+        }
         data = value;
         if (bar != null)
         {
@@ -122,15 +129,7 @@ internal sealed class CompactLayoutEditorView : Grid
             CancelGesture(); signature = next;
             foreach (var chip in chips.Values) PageAccessibility.Retire(chip);
             chips.Clear();
-            if (tray != null)
-            {
-                tray.Children.Clear();
-                trayQuotas = value.QuotaIds;
-                primaryId = value.EditorLeading.Contains("activity") || value.EditorTrailing.Contains("activity")
-                    ? "activity" : trayQuotas.FirstOrDefault() ?? "warnings";
-                hovered = null;
-            }
-            else foreach (var lane in lanes) FillRow(lane.Value, lane.Key == "trailing" ? value.EditorTrailing : value.EditorLeading);
+            foreach (var lane in lanes) FillRow(lane.Value, lane.Key == "trailing" ? value.EditorTrailing : value.EditorLeading);
 
             void FillRow(StackPanel row, IEnumerable<string> ids)
             {
@@ -144,17 +143,14 @@ internal sealed class CompactLayoutEditorView : Grid
                 if (row.Children.Count == 0) row.Children.Add(DropHere());
             }
         }
-        if (tray != null) UpdateTray(value, snapshot?.Presentation?.Header, accent);
-        if (focus != null && chips.TryGetValue(HandleId(focus), out var restore)) restore.Focus();
-        if (tray == null)
-            foreach (var chip in chips)
-                if (value.Components.FirstOrDefault(item => item.Id == chip.Key) is { } component) Fill(chip.Value, component, value, snapshot);
+        if (focus != null && chips.TryGetValue(focus, out var restore)) restore.Focus();
+        foreach (var chip in chips)
+            if (value.Components.FirstOrDefault(item => item.Id == chip.Key) is { } component) Fill(chip.Value, component, value, snapshot);
         Paint();
     }
 
-    /// Activity, warnings and the first quota share the primary icon, but only while they are on the taskbar.
-    private string HandleId(string id) => tray != null && (id == trayQuotas.FirstOrDefault()
-        || (id is "activity" or "warnings" && data != null && (data.EditorLeading.Contains(id) || data.EditorTrailing.Contains(id)))) ? primaryId : id;
+    private string HandleId(string id) => tray != null && (id == primaryQuota
+        || (id is "activity" or "warnings" && data != null && (data.EditorLeading.Contains(id) || data.EditorTrailing.Contains(id)))) ? PrimaryHandle : id;
 
     private void TaskbarThemeChanged(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e) =>
         _ = Dispatcher.InvokeAsync(() => { if (IsLoaded) RefreshTaskbarTheme(); });
@@ -179,17 +175,39 @@ internal sealed class CompactLayoutEditorView : Grid
             taskbarStrip!.Background = ink.Background;
             systemArea!.Child = SystemIcons(ink);
         }
-        trayState = (value, header, ink);
-        // Keep focus and any open menu when a live update changes just the face.
         bool warning = value.Components.Any(component => component.Id == "warnings" && component.Visible);
-        foreach (var icon in TaskbarLayout.Icons(value.Settings, header, warning))
+        var icons = TaskbarLayout.Icons(value.Settings, header, warning, value.VisibleQuotaIds, out var nextPrimaryQuota);
+        bool separate = value.Settings?.SeparateIcons == true;
+        string next = string.Join(",", value.EditorLeading) + ":" + string.Join(",", value.EditorTrailing) + ":" + separate + ":" + nextPrimaryQuota;
+        string? focus = null;
+        // Keep the buttons and any open menu when only a live face changes.
+        if (next != signature)
+        {
+            if (Keyboard.FocusedElement is ChipHandle { Tag: string id } focused && chips.ContainsValue(focused))
+                focus = selected != null && HandleId(selected) == HandleId(id) ? selected : id;
+            foreach (var chip in chips.Values) PageAccessibility.Retire(chip);
+            chips.Clear(); tray.Children.Clear(); hovered = null;
+            signature = next; trayQuotas = value.QuotaIds; primaryQuota = nextPrimaryQuota;
+        }
+        data = value;
+        trayState = (value, header, ink);
+        string primaryId = value.EditorLeading.Contains("activity") || value.EditorTrailing.Contains("activity")
+            ? "activity" : primaryQuota ?? "warnings";
+        foreach (var icon in icons) AddIcon(icon);
+        if (!separate)
+            foreach (string id in trayQuotas)
+                if (id != primaryQuota) AddIcon(new(0, TaskbarFaceKind.Quota, id));
+        if (focus != null && chips.TryGetValue(HandleId(focus), out var restore)) restore.Focus();
+
+        void AddIcon(TaskbarIcon icon)
         {
             bool primary = icon.Uid == TaskbarLayout.PrimaryUid;
-            string id = primary ? primaryId : icon.ComponentId!;
-            if (!chips.TryGetValue(id, out var chip))
+            string key = primary ? PrimaryHandle : icon.ComponentId!;
+            if (!chips.TryGetValue(key, out var chip))
             {
+                string id = primary ? primaryId : key;
                 chip = Chip(value.Components.Single(component => component.Id == id), primary);
-                chips.Add(id, chip); tray.Children.Add(chip);
+                chips.Add(key, chip); tray.Children.Add(chip);
             }
             chip.Child = TaskbarIconFace.Create(icon, value, header, ink, 2 * TaskbarIconFace.LogicalSize);
         }
@@ -245,8 +263,9 @@ internal sealed class CompactLayoutEditorView : Grid
         }
         chip.Invoked = () => { if (IsEnabled && chip.IsVisible) ComponentSelected?.Invoke(value.Id); };
         chip.GotKeyboardFocus += (_, _) => Paint(); chip.LostKeyboardFocus += (_, _) => Paint();
-        chip.MouseEnter += (_, _) => { hovered = value.Id; Paint(); };
-        chip.MouseLeave += (_, _) => { if (hovered == value.Id) hovered = null; Paint(); };
+        string handleId = primary ? PrimaryHandle : value.Id;
+        chip.MouseEnter += (_, _) => { hovered = handleId; Paint(); };
+        chip.MouseLeave += (_, _) => { if (hovered == handleId) hovered = null; Paint(); };
         chip.KeyDown += async (_, e) =>
         {
             if (!IsEnabled || !chip.IsVisible) return;
@@ -346,7 +365,8 @@ internal sealed class CompactLayoutEditorView : Grid
             chip.Value.Background = isSelected ? new SolidColorBrush(Color.FromArgb(77, accent.Color.R, accent.Color.G, accent.Color.B))
                 : chip.Key == hovered ? trayState?.Ink.Track ?? PacerPalette.Overlay(26) : Brushes.Transparent;
             chip.Value.BorderBrush = isSelected || chip.Value.IsKeyboardFocused ? accent : Brushes.Transparent;
-            chip.Value.Opacity = chip.Key == dragged ? .35 : 1;
+            bool placeholder = tray != null && chip.Key != PrimaryHandle && data?.Settings?.SeparateIcons != true;
+            chip.Value.Opacity = chip.Key == dragged ? .35 : placeholder ? .4 : 1;
         }
         if (dragged != null) { desk.BorderBrush = new SolidColorBrush(Color.FromArgb(153, accent.Color.R, accent.Color.G, accent.Color.B)); desk.BorderThickness = new Thickness(1.5); }
         else { desk.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder"); desk.BorderThickness = new Thickness(1); }
@@ -362,7 +382,7 @@ internal sealed class CompactLayoutEditorView : Grid
         if (tray == null) return Apply(new("shift", id, Offset: offset), id);
         // Step over quotas only, then anchor the edit in the neighbor's original lane.
         int index = Array.IndexOf(trayQuotas, id), neighbor = index + offset;
-        if (data == null || index < 1 || neighbor < 0 || neighbor >= trayQuotas.Length) return Task.CompletedTask;
+        if (data == null || index < 0 || neighbor < 0 || neighbor >= trayQuotas.Length) return Task.CompletedTask;
         string target = trayQuotas[neighbor];
         bool leading = data.EditorLeading.Contains(target);
         var lane = leading ? data.EditorLeading : data.EditorTrailing;

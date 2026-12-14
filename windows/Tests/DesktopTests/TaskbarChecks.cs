@@ -55,6 +55,17 @@ internal static class TaskbarChecks
     {
         Check(new[] { "activity", "warnings", First }.All(TaskbarLayout.Allowed)
             && !new[] { "status", "tps", "firstOutput", "priceClock", "quotaComponent", "quota:broken" }.Any(TaskbarLayout.Allowed), "Only taskbar components are allowed");
+        Check(CompactBarSettings.Read(Layout) is { SeparateIcons: false }, "Older layouts default to one icon");
+        var json = JsonNode.Parse(Layout)!.AsObject();
+        foreach (string encoded in new[] { "null", "\"future\"", "\"Separate\"", "42", "{}", "[]", "\"single\"", "\"separate\"" })
+        {
+            json["icons"] = JsonNode.Parse(encoded);
+            Check(CompactBarSettings.Read(json.ToJsonString()) is { } parsed && parsed.SeparateIcons == (encoded == "\"separate\""),
+                "Only the exact separate choice opts into several icons");
+        }
+        var quiet = new EngineHeader(0, null, new Dictionary<string, int>(), null, null, null, false);
+        var running = quiet with { ActiveCount = 1 };
+        EngineHeader[] busy = [running, quiet with { Attention = "approval" }, quiet with { Ending = "checkmark.circle" }];
         string[] ids = [First, Second, Third];
         var quota = new CompactQuotaSettings(new("codex", "7d"), null, "numberOnly", "remaining", "second");
         for (int count = 0; count <= ids.Length; count++)
@@ -63,26 +74,60 @@ internal static class TaskbarChecks
             var leading = badge ? new[] { "activity" }.Concat(ids.Take(1).Take(count)).ToArray() : ids.Take(1).Take(count).ToArray();
             var trailing = ids.Take(count).Skip(1).Append("warnings").ToArray();
             var settings = new CompactBarSettings(1, leading, trailing, ["ssh"], ids.Take(count).ToDictionary(id => id, _ => quota), null, default, null);
-            var idle = TaskbarLayout.Icons(settings);
-            var active = TaskbarLayout.Icons(settings, true, true);
-            Check(idle.Length == Math.Max(1, count) && idle[0].Uid == 1 && idle[0].Face == (count == 0 ? TaskbarFaceKind.Logo : TaskbarFaceKind.Quota),
-                "The primary icon uses the first ring or the logo while idle");
-            Check(active[0].Face == (badge ? TaskbarFaceKind.Activity : idle[0].Face) && active[0].WarningDot && active.Skip(1).All(icon => !icon.WarningDot),
-                "Activity and the warning dot belong to the primary icon");
-            Check(active.Select(icon => icon.Uid).SequenceEqual(idle.Select(icon => icon.Uid)) && idle.All(icon => icon.Uid is > 0 and <= ushort.MaxValue)
-                && idle.Select(icon => icon.Uid).Distinct().Count() == idle.Length && idle.Skip(1).Select(icon => icon.ComponentId).SequenceEqual(ids.Take(count).Skip(1)),
-                "Tray IDs are stable across faces, distinct and ordered by lane");
+            var separate = settings with { Icons = "separate" };
+            var logo = new TaskbarIcon(TaskbarLayout.PrimaryUid, TaskbarFaceKind.Logo, null);
+            var activity = new TaskbarIcon(TaskbarLayout.PrimaryUid, TaskbarFaceKind.Activity, "activity");
+            var fallback = badge ? activity : logo;
+            var idle = count > 0 ? new TaskbarIcon(TaskbarLayout.PrimaryUid, TaskbarFaceKind.Quota, First) : fallback;
+            Check(TaskbarLayout.Icons(settings, quiet).Single() == idle && TaskbarLayout.Icons(settings).Single() == idle,
+                "One idle icon shows the first quota, the placed activity badge or the logo");
+            var all = TaskbarLayout.Icons(separate, quiet);
+            Check(all.Length == Math.Max(1, count + (badge ? 1 : 0)) && all[0] == (badge ? activity : idle)
+                && all.Where(icon => icon.Face == TaskbarFaceKind.Quota).Select(icon => icon.ComponentId).SequenceEqual(ids.Take(count)),
+                "Separate icons put activity first and keep every quota in lane order");
+            Check(all.All(icon => icon.Uid is > 0 and <= ushort.MaxValue) && all.Select(icon => icon.Uid).Distinct().Count() == all.Length
+                && all.SequenceEqual(TaskbarLayout.Icons(separate)), "Settings alone yield the same distinct 16-bit IDs for promotion");
+            foreach (var header in busy)
+            {
+                var live = badge ? activity : idle;
+                Check(TaskbarLayout.Icons(settings, header, true).Single() == (live with { WarningDot = true }),
+                    "Running tasks, attention and endings take the single icon only with activity placed");
+                var active = TaskbarLayout.Icons(separate, header, true);
+                Check(active[0] == (all[0] with { WarningDot = true }) && active.Skip(1).SequenceEqual(all.Skip(1)),
+                    "Separate faces and IDs stay in place and only the first icon gets the dot");
+            }
+            foreach (var layout in new[] { settings, separate })
+            {
+                var withoutWarnings = layout with { Trailing = trailing.Where(id => id != "warnings").ToArray() };
+                Check(TaskbarLayout.Icons(withoutWarnings, quiet, true).SequenceEqual(TaskbarLayout.Icons(layout, quiet)),
+                    "Removing warnings leaves the idle icons intact, including the empty layout's logo");
+            }
+            var none = new HashSet<string>();
+            Check(TaskbarLayout.Icons(settings, quiet, true, none).Single() == (fallback with { WarningDot = true })
+                && TaskbarLayout.Icons(separate, quiet, false, none).SequenceEqual(all),
+                "Without visible readings one icon falls back to activity or the logo, and separate quotas keep their IDs");
             if (count == 3)
             {
-                var reordered = TaskbarLayout.Icons(settings with { Trailing = [Third, Second, "warnings"] });
-                Check(reordered[1] == idle[2] && reordered[2] == idle[1], "Reordering quota icons preserves their UUID-based IDs");
+                var visible = new HashSet<string> { Third, Second };
+                Check(TaskbarLayout.Icons(settings, quiet, false, visible).Single() == (idle with { ComponentId = Second })
+                    && TaskbarLayout.Icons(separate, quiet, false, visible).SequenceEqual(all),
+                    "One icon skips a hidden leading quota in layout order, separate icons keep it");
+                var reordered = TaskbarLayout.Icons(separate with { Trailing = [Third, Second, "warnings"] });
+                Check(reordered[^2] == all[^1] && reordered[^1] == all[^2] && reordered[0] == all[0],
+                    "Reordering quota icons preserves their UUID-based IDs");
+                if (badge)
+                {
+                    var moved = TaskbarLayout.Icons(separate with { Leading = [Second, First], Trailing = ["activity", Third, "warnings"] });
+                    Check(all[1].Uid == 15778 && moved.SequenceEqual([activity, all[2], all[1], all[3]]),
+                        "With activity placed even the first quota keeps its UUID hash when other items move");
+                }
             }
         }
         var standard = new CompactBarSettings(1, ["activity", "tps", First], ["warnings", Second, "priceClock"],
-            ["ssh"], new() { [First] = quota, [Second] = quota }, new(true, true), JsonSerializer.SerializeToElement(new { }), "stage");
+            ["ssh"], new() { [First] = quota, [Second] = quota }, new(true, true), JsonSerializer.SerializeToElement(new { }), "stage", "separate");
         string standardJson = JsonSerializer.Serialize(standard, PreferencesCodec.Json);
         var filtered = CompactBarSettings.Read(TaskbarLayout.FilterConfiguration(standardJson))!;
-        Check(filtered.Leading.SequenceEqual(["activity", First]) && filtered.Trailing.SequenceEqual(["warnings", Second])
+        Check(filtered.SeparateIcons && filtered.Leading.SequenceEqual(["activity", First]) && filtered.Trailing.SequenceEqual(["warnings", Second])
             && filtered.Quotas.Keys.ToHashSet().SetEquals([First, Second]), "A saved taskbar layout drops what a tray icon cannot draw and keeps the rest in order");
         foreach (bool leading in new[] { false, true })
         {
@@ -90,12 +135,12 @@ internal static class TaskbarChecks
             var single = standard with { Leading = leading ? row : [], Trailing = leading ? [] : row };
             var saved = CompactBarSettings.Read(TaskbarLayout.FilterConfiguration(JsonSerializer.Serialize(single, PreferencesCodec.Json)))!;
             Check(saved.Leading.Concat(saved.Trailing).SequenceEqual(filtered.Leading.Concat(filtered.Trailing))
-                && TaskbarLayout.Icons(saved, true, true).SequenceEqual(TaskbarLayout.Icons(filtered, true, true)),
+                && TaskbarLayout.Icons(saved, running, true).SequenceEqual(TaskbarLayout.Icons(filtered, running, true)),
                 "Filtering and tray order are the same with either single lane or both lanes");
         }
         Check(CompactBarSettings.Read(TaskbarLayout.RingConfiguration(standardJson))!.Quotas[First].Show == "ringAndNumber"
             && filtered.Quotas[First].Show == "numberOnly", "Ring drawing leaves the saved Show choice intact");
-        Check(!TaskbarLayout.Icons(filtered with { Trailing = [] }, true, true)[0].WarningDot, "A removed warnings component leaves off the dot");
+        Check(!TaskbarLayout.Icons(filtered with { Trailing = [] }, running, true)[0].WarningDot, "A removed warnings component leaves off the dot");
     }
 
     private static void Placement()
@@ -148,9 +193,9 @@ internal static class TaskbarChecks
             "Island mode registers only the original artwork and sets the callback version");
 
         var quota = new CompactQuotaSettings(new("codex", "7d"), null, "ringOnly", "remaining", "first");
-        var layout = new CompactBarSettings(1, ["activity", First], [Second, Third], [],
-            new() { [First] = quota, [Second] = quota, [Third] = quota }, null, default, null);
-        var faces = TaskbarLayout.Icons(layout, true);
+        var layout = new CompactBarSettings(1, ["activity", First], [Second], [],
+            new() { [First] = quota, [Second] = quota }, null, default, null, "separate");
+        var faces = TaskbarLayout.Icons(layout);
         var images = faces.Select(icon => Image(icon.Uid, icon.Face.ToString())).ToArray();
         calls.Clear(); host.Update(images);
         Check(host.RegisteredIds.SequenceEqual(faces.Select(icon => icon.Uid)) &&
@@ -163,9 +208,14 @@ internal static class TaskbarChecks
         host.Update([Image(1, "progress"), .. images.Skip(1)]);
         failModify = false;
         Check(destroyed.SequenceEqual([new IntPtr(1), new IntPtr(5)]), "A rejected replacement releases only its new handle");
-        calls.Clear(); host.ExplorerRestarted();
+        calls.Clear();
+        host.Update([images[0], images[2], images[1]]);
+        Check(calls.Count == 0 && host.RegisteredIds.SequenceEqual([1u, images[2].Uid, images[1].Uid]),
+            "Moving quotas keeps the same tray registrations");
+        host.ExplorerRestarted();
         Check(calls.Select(call => call.Command).SequenceEqual(faces.SelectMany(_ => new[] { TrayCommand.Add, TrayCommand.SetVersion }))
-            && calls[0].Icon == new IntPtr(2) && created == 5, "Explorer restart re-adds the retained handles and versions");
+            && calls.Where(call => call.Command == TrayCommand.Add).Select(call => call.Uid).SequenceEqual(host.RegisteredIds)
+            && calls[0].Icon == new IntPtr(2) && created == 5, "Explorer restart re-adds the retained handles and versions in layout order");
         calls.Clear(); host.Update([plain]);
         Check(calls.Select(call => (call.Command, call.Uid)).SequenceEqual(faces.Skip(1).Select(icon => (TrayCommand.Delete, icon.Uid))
             .Append((TrayCommand.Modify, 1u))) && destroyed.OrderBy(handle => handle.ToInt64()).SequenceEqual(Enumerable.Range(1, 5).Select(i => new IntPtr(i))),

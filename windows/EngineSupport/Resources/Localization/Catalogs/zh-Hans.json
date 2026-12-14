@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "45cb8886f513519e00fb154d6e13195c3826fa19c46f0a320a61e1a55597eb01",
-    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "8b039ea159e1629bc4d85f6930f0537c00e91bcb4c66865e00246e013ef25c85"
+    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "99da2bcaffc6a7b4cbe187a2cca7d6728e6118e565db00f0aea62baf4a7bbc5e"
   },
   "strings": {
     "account.credit_balance": "\u5269\u4f59\u79ef\u5206\uff1a%@",
@@ -2036,7 +2036,8 @@
     "windows.taskbar_collapse_subtitle": "\u4efb\u52a1\u680f\u6a21\u5f0f\uff1a\u5355\u51fb\u56fe\u6807\u6253\u5f00\u9762\u677f\uff0c\u4e0d\u4f1a\u60ac\u505c\u5c55\u5f00\u3002",
     "windows.taskbar_detail": "\u6536\u8fdb\u4efb\u52a1\u680f\uff0c\u5355\u51fb\u56fe\u6807\u6253\u5f00\u9762\u677f\u3002",
     "windows.taskbar_hidden": "Pacer \u56fe\u6807\u5728\u4efb\u52a1\u680f\u7684\u9690\u85cf\u533a\u57df\u91cc\u3002\u5728\u4efb\u52a1\u680f\u8bbe\u7f6e\u7684\u300c\u5176\u4ed6\u7cfb\u7edf\u6258\u76d8\u56fe\u6807\u300d\u91cc\u6253\u5f00 Codex Pacer\uff0c\u56fe\u6807\u5c31\u4f1a\u4e00\u76f4\u663e\u793a\u3002",
-    "windows.taskbar_layout_hint": "\u70b9\u56fe\u6807\u67e5\u770b\u8bbe\u7f6e\u3002\u6709\u4efb\u52a1\u65f6\u56fe\u6807\u663e\u793a\u8fdb\u5ea6\uff0c\u7a7a\u95f2\u65f6\u663e\u793a\u7b2c\u4e00\u4e2a\u989d\u5ea6\uff0c\u591a\u51fa\u7684\u989d\u5ea6\u5404\u5360\u4e00\u4e2a\u56fe\u6807\u3002",
+    "windows.taskbar_icons_separate_detail": "\u6d3b\u52a8\u548c\u6bcf\u4e2a\u989d\u5ea6\u5404\u5360\u4e00\u4e2a\u6258\u76d8\u56fe\u6807\uff0c\u7a7a\u95f2\u65f6\u4e5f\u4e0d\u5207\u6362\u3002",
+    "windows.taskbar_layout_hint": "\u70b9\u56fe\u6807\u67e5\u770b\u8bbe\u7f6e\u3002",
     "windows.taskbar_layout_subtitle": "\u4efb\u52a1\u680f\u548c\u5c55\u5f00\u9762\u677f\u91cc\u663e\u793a\u4ec0\u4e48\u3001\u600e\u4e48\u6392\u3002",
     "windows.taskbar_link": "\u4efb\u52a1\u680f\u91cc\u663e\u793a\u4ec0\u4e48",
     "windows.updates.available": "\u6709\u53ef\u7528\u7684\u66f4\u65b0\uff0c\u8bf7\u5728\u66f4\u65b0\u7a97\u53e3\u4e2d\u5b89\u88c5\u3002",

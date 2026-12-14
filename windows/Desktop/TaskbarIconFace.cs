@@ -87,7 +87,8 @@ internal sealed class TaskbarIconFace : Grid
                 return FormattableString.Invariant($"{faded}:{exhausted}:{(exhausted ? 0 : ring.Remaining ?? 0)}:{(faded ? null : ring.Time)}:{fill}");
             })));
         }
-        return new(icon.Face, header, options, quota, icon.WarningDot, ink, size, content);
+        var kind = icon.Face == TaskbarFaceKind.Activity && header == null ? TaskbarFaceKind.Logo : icon.Face;
+        return new(kind, header, options, quota, icon.WarningDot, ink, size, content);
     }
 
     private static double? Fraction(double? value) => value is double fraction ? Math.Round(Math.Clamp(fraction, 0, 1), 3) : null;
@@ -95,10 +96,12 @@ internal sealed class TaskbarIconFace : Grid
     private static CompactQuotaDrawing? QuotaDrawing(TaskbarIcon icon, CompactProjection projection)
     {
         if (icon.Face != TaskbarFaceKind.Quota || icon.ComponentId is not { } id) return null;
-        var drawing = projection.TaskbarRingComponents?.FirstOrDefault(item => item.Id == id)?.Quota;
-        if (drawing is { Rings.Length: > 0 }) return drawing;
-        drawing = projection.Components.FirstOrDefault(item => item.Id == id)?.Quota;
-        if (drawing is { Rings.Length: > 0 }) return drawing;
+        if (projection.Components.FirstOrDefault(item => item.Id == id) is { Visible: true } component)
+        {
+            var drawing = projection.TaskbarRingComponents?.FirstOrDefault(item => item.Id == id)?.Quota;
+            if (drawing is { Rings.Length: > 0 }) return drawing;
+            if (component.Quota is { Rings.Length: > 0 }) return component.Quota;
+        }
         // A disabled provider or a balance without a budget has no Core ring reading.
         if (projection.Settings?.Quotas.GetValueOrDefault(id) is not { } quota) return null;
         var first = new CompactRing(quota.First.Provider, null, true);
@@ -125,6 +128,6 @@ internal sealed class TaskbarIconFace : Grid
         Children.Add(new Viewbox { Child = face, Stretch = Stretch.Uniform });
         if (warningDot)
             Children.Add(new Ellipse { Width = size * .34, Height = size * .34, Fill = ink.Attention,
-                Stroke = ink.Background, StrokeThickness = size / 16, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top });
+                Stroke = ink.Background, StrokeThickness = size / 16, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top });
     }
 }

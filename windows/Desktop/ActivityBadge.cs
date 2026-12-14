@@ -48,7 +48,7 @@ public sealed class ActivityBadge : Grid
     private Brush SoftCore => Taskbar?.Track ?? (PreviewLight is bool light ? (light ? PacerPalette.Ink(0, 0, 0, 18) : PacerPalette.Ink(255, 255, 255, 18)) : PacerPalette.Overlay(18));
     private string? estimateProvider;
     private bool estimateWhite, segmentsShown;
-    /// How the ring reads now: orbit, estimate, average, segments or none; read by the presentation checks.
+    /// The ring shown now, including the idle track in the tray.
     internal string RingMode { get; private set; } = "none";
     /// Codex's shade in the orbit now, which follows the accent and the island's tone; read by the presentation checks.
     internal Color OrbitCodexShade => paint.CodexShade;
@@ -233,7 +233,7 @@ public sealed class ActivityBadge : Grid
         }
         else ring = ("orbit", OrbitPaint.StaticSignature(shown.Orbit, ink));
         return (percent, symbol, count, attention, value.EndingIsCore, tint, several && (count != null || percent != null),
-            percent == null && value.CoreSymbol == null && value.ActiveCount >= 10, ring);
+            percent == null && value.CoreSymbol == null && value.ActiveCount >= 10, TaskbarLayout.Busy(value), ring);
     }
 
     internal void Update(EngineHeader value, bool? animations = null, BadgeOptions? options = null)
@@ -250,22 +250,28 @@ public sealed class ActivityBadge : Grid
         paint.Update(shown.Orbit, !reduce, Taskbar);
         estimateArc.PreviewTrack = PreviewLight is bool tone ? (tone ? Colors.Black : Colors.White) : null;
         estimateArc.Taskbar = Taskbar;
-        track.BorderBrush = Taskbar?.Track ?? PacerPalette.Overlay(26);
+        bool idleTrack = Taskbar != null && !TaskbarLayout.Busy(value);
         if (Taskbar != null)
         {
+            track.BorderBrush = idleTrack ? Taskbar.Neutral : Taskbar.Track;
+            track.Opacity = idleTrack ? .22 : 1;
+            track.BorderThickness = new Thickness(idleTrack ? 2 : 1.5);
             paint.CacheMode = null;
             ending.BorderBrush = Taskbar.Background;
             segments.Taskbar = segmentBreath.Taskbar = Taskbar;
         }
+        else track.BorderBrush = PacerPalette.Overlay(26);
         segments.Update(segmentsShown ? value.ProgressTasks : null); segmentBreath.Update(segmentsShown ? value.ProgressTasks : null);
         segments.Visibility = segmentBreath.Visibility = segmentHelpers.Visibility = segmentsShown ? Visibility.Visible : Visibility.Collapsed;
         segmentBreathWanted = segmentsShown && !reduce && value.ProgressTasks!.Any(task => task.Fraction == null);
         UpdateSegmentBreath();
         UpdateSegmentHelpers(segmentsShown ? value.ProgressTasks : null, !reduce);
         bool hasOrbit = shown.Orbit.Values.Any(count => count > 0) && shown.ProgressFraction == null && !segmentsShown;
-        track.Visibility = clipped.Visibility = hasOrbit ? Visibility.Visible : Visibility.Collapsed;
+        track.Visibility = hasOrbit || idleTrack ? Visibility.Visible : Visibility.Collapsed;
+        clipped.Visibility = hasOrbit ? Visibility.Visible : Visibility.Collapsed;
         UpdateEstimate(shown, !reduce);
-        RingMode = segmentsShown ? "segments" : average ? "average" : shown.ProgressFraction != null ? "estimate" : hasOrbit ? "orbit" : "none";
+        RingMode = segmentsShown ? "segments" : average ? "average" : shown.ProgressFraction != null ? "estimate"
+            : hasOrbit ? "orbit" : idleTrack ? "idle" : "none";
         // Everything ended: a solid disc in the ending's colour under a dark mark, as the rows draw it.
         Brush ink = value.Attention != null ? Taskbar?.Light == true ? Brushes.White : PacerPalette.Ink(66, 38, 5)
             : value.EndingIsCore ? Taskbar?.Light == true ? Brushes.White : EndingMarkInk

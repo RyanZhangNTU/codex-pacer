@@ -151,11 +151,14 @@ Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle
 
 One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
 
-The taskbar layout has its own Core projection and starts from Core's menu bar default, which uses the `trailing` lane. Pacer reads older layouts leading first, then trailing. The primary icon shows task progress when the activity badge is on and tasks are running. Otherwise it shows the first quota or, if there are no quotas, the Pacer logo. Warnings add a dot. Each extra quota gets its own icon.
+Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout.
 
-In Layout, click a preview icon or press Enter or Space to open its settings. The primary icon selects the activity badge if present, then the first quota if available, and finally warnings. Selecting any of these in the library highlights the primary icon. Use the inspector to remove a component that shares this icon.
+- **One Icon** (`single`, the default) shows the activity badge for running tasks, attention requests and unread endings if the badge is in the layout. Otherwise it shows the first visible quota, then the idle badge or the Pacer logo.
+- **Separate Icons** (`separate`) gives the activity badge its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
 
-Use the arrow keys (Left or Right) or the context menu on an extra quota to change the quota order. Move a quota into first place to show it on the primary icon when idle. To remove an extra quota, press Delete or Backspace, or choose Remove from its menu. Windows and the user control where icons sit on the actual taskbar.
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. If warnings are in the layout, an active warning adds a dot at the top left of the first icon.
+
+Click a preview icon or press Enter or Space to inspect it. One Icon shows the other quotas as faint placeholders. Use Left or Right to move any quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
 
 Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
 

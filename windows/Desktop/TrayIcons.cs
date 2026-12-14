@@ -139,14 +139,19 @@ internal sealed class TrayIcons : IDisposable
                     TrayIconBitmap.Create(new TaskbarIconFace(TaskbarFaceKind.Logo, null, BadgeOptions.Default, null, false, ink, pixelSize)))], force);
             else
             {
-                icons.Update(TaskbarLayout.Icons(shown.Settings, header, hasWarning).Select(icon =>
+                icons.Update(TaskbarLayout.Icons(shown.Settings, header, hasWarning, shown.VisibleQuotaIds).Select(icon =>
                 {
                     var face = TaskbarIconFace.Drawing(icon, shown, header, ink, pixelSize);
                     return new TrayImage(icon.Uid, face.Signature, () => TrayIconBitmap.Create(face.Create()));
                 }).ToArray(), force);
             }
         }
-        if (!before.SequenceEqual(icons.RegisteredIds)) IconsChanged?.Invoke();
+        var registered = icons.RegisteredIds;
+        if (!before.SequenceEqual(registered))
+        {
+            island.TaskbarIconsChanged(registered);
+            IconsChanged?.Invoke();
+        }
     }
 
     private static IntPtr PlainIcon()

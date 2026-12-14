@@ -39,6 +39,8 @@ internal sealed record CompactProjection(int Version, string[] Warnings,
     internal CompactChoices Choices => choices ??= Settings?.Choices ?? CompactChoices.Default;
     internal CompactMetrics Sizes => Metrics ?? CompactMetrics.Standard;
     internal string[] QuotaIds => EditorLeading.Concat(EditorTrailing).Where(id => id.StartsWith("quota:", StringComparison.Ordinal)).ToArray();
+    internal HashSet<string> VisibleQuotaIds => Components.Where(item => item.Visible && item.Id.StartsWith("quota:", StringComparison.Ordinal))
+        .Select(item => item.Id).ToHashSet();
     internal string? DeepSeekRing => QuotaIds.FirstOrDefault(id => Settings?.Quotas.GetValueOrDefault(id) is { Show: not "numberOnly" } quota
         && (quota.First.Provider == "deepseek" || quota.Second?.Provider == "deepseek"));
     internal DesktopPreferences Apply(DesktopPreferences p, bool taskbar = false) => taskbar

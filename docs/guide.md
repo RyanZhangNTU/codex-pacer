@@ -60,7 +60,7 @@ To move the island, choose **Free Move** in **Position**, then drag the bar by i
 
 On Mac, choose **Menu Bar** in **Settings → Position** to see task status, quota and warnings in a small menu bar item. Click the item to open or close the panel, or right-click for actions such as Mark All Read, Refresh and Settings. In **Settings → Layout → Menu Bar**, choose **One Icon** to show task progress while tasks run and the first quota when idle, with a dot for warnings, or **Separate Icons** to place more items side by side and drag them into order. If the item is hidden, reopen Pacer from Finder to get back to Settings.
 
-On Windows, choose **Taskbar** in **Settings → Position** to see the same information as icons in the taskbar's notification area, with one more icon for each extra quota. Click an icon to open or close the panel, or right-click for the same actions. Use **Settings → Layout → Taskbar** to choose what the icons show. If Windows puts the icon among the hidden icons, Pacer offers a shortcut to taskbar settings, where you can turn on Codex Pacer under **Other system tray icons**.
+On Windows, choose **Taskbar** in **Settings → Position** to see the same information in the taskbar's notification area. Click an icon to open or close the panel, or right-click for the same actions. In **Settings → Layout → Taskbar**, choose **One Icon** to show task progress and switch to the first quota when idle, or **Separate Icons** to give activity and each quota their own icon. If Windows hides an icon, Pacer offers a shortcut to taskbar settings, where you can turn on Codex Pacer under **Other system tray icons**.
 
 ## The expanded island
 
