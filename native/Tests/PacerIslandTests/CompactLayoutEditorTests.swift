@@ -156,7 +156,7 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertEqual(layout.quotas, settings)
     }
 
-    func testMenuBarEditorFitsInOneStripWhenTheItemIsNarrow() async throws {
+    func testMenuBarEditorMatchesIslandDesktopWhenTheItemIsNarrow() async throws {
         let (model, _, name, directory) = try fixture()
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         let providers = Set(model.enabledProviders)
@@ -166,9 +166,10 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertEqual(snapshot.output.trailing, [CompactBarConfiguration.Item.activity.rawValue])
         let editor = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers, snapshot: snapshot)
         let host = NSHostingView(rootView: editor.frame(width: 524))
-        let height = host.fittingSize.height
-        XCTAssertGreaterThanOrEqual(height, MenuBarMiniBar.height)
-        XCTAssertLessThanOrEqual(height, 24, "The menu bar preview and editing controls share one strip")
+        let island = CompactLayoutEditor(model: model, layout: .constant(draft), providers: providers,
+                                         snapshot: model.compactBarSnapshot(preview: draft))
+        XCTAssertEqual(host.fittingSize.height, 122)
+        XCTAssertEqual(host.fittingSize, NSHostingView(rootView: island.frame(width: 524)).fittingSize)
         await model.shutdown()
     }
 }

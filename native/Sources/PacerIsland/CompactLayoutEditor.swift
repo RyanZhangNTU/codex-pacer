@@ -28,15 +28,10 @@ struct CompactLayoutEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if snapshot.menuBar {
-                menuStrip
-                if statusWidth > 130 {
-                    Text(L10n.text("menu_bar.width_hint")).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                }
-            } else {
-                desk
-            }
-            if !snapshot.menuBar && model.sideDock != nil {
+            desk
+            if snapshot.menuBar && statusWidth > 130 {
+                Text(L10n.text("menu_bar.width_hint")).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            } else if !snapshot.menuBar && model.sideDock != nil {
                 Text(L10n.text("layout.strip_help")).font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -57,6 +52,29 @@ struct CompactLayoutEditor: View {
 
     private var menuStrip: some View {
         let palette = PacerPalette(isLight: menuBarLight)
+        return HStack(spacing: 8) {
+            Image(systemName: "apple.logo").font(.system(size: 12))
+                .foregroundStyle(palette.overlay(0.55))
+                .allowsHitTesting(false).accessibilityHidden(true)
+            menuBarItem
+            HStack(spacing: 10) {
+                Image(systemName: "switch.2")
+                TimelineView(.everyMinute) { context in
+                    Text(context.date, format: .dateTime.hour().minute()).monospacedDigit()
+                        .environment(\.locale, .autoupdatingCurrent)
+                }
+            }
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(palette.overlay(0.85))
+            .fixedSize().allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: Self.menuBarHeight)
+        .background(menuBarLight ? Color.white.opacity(0.62) : Color.black.opacity(0.55))
+        .environment(\.pacerPreviewPalette, palette)
+        .environment(\.colorScheme, menuBarLight ? .light : .dark)
+    }
+
+    private var menuBarItem: some View {
         let items = layout.editorItems(in: .trailing, enabled: providers)
         return GeometryReader { geometry in
             ScrollView(.horizontal) {
@@ -76,11 +94,6 @@ struct CompactLayoutEditor: View {
             .scrollIndicators(.hidden)
             .defaultScrollAnchor(.trailing)
         }
-        .frame(height: Self.menuBarHeight)
-        .background(menuBarLight ? Color(white: 0.88) : Color(white: 0.23))
-        .clipShape(RoundedRectangle(cornerRadius: 5))
-        .environment(\.pacerPreviewPalette, palette)
-        .environment(\.colorScheme, menuBarLight ? .light : .dark)
         .background(alignment: .trailing) {
             // Editor placeholders do not contribute to the real status item's width.
             MenuBarMiniBar(model: model, snapshot: snapshot, light: menuBarLight)
@@ -90,14 +103,17 @@ struct CompactLayoutEditor: View {
         }
     }
 
-    /// A strip of desktop under a menu bar, with the bar where the island
-    /// shows it: hanging from the top edge, or floating below the menu bar.
+    /// Both editors share the same desktop and drag feedback.
     private var desk: some View {
         ZStack(alignment: .top) {
             Wallpaper()
-            Rectangle().fill(Color.black.opacity(0.22)).frame(height: Self.menuBarHeight)
-                .frame(maxHeight: .infinity, alignment: .top)
-            bar.padding(.top, attached ? 0 : Self.menuBarHeight + 10)
+            if snapshot.menuBar {
+                menuStrip
+            } else {
+                Rectangle().fill(Color.black.opacity(0.22)).frame(height: Self.menuBarHeight)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                bar.padding(.top, attached ? 0 : Self.menuBarHeight + 10)
+            }
         }
         .frame(maxWidth: .infinity).frame(height: 122)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))

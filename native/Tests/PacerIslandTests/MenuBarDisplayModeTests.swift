@@ -1027,8 +1027,10 @@ final class MenuBarDisplayModeTests: XCTestCase {
     func testSettingsAndWelcomeShowRelevantRows() {
         XCTAssertEqual(PositionRow.shown(menuBar: true, attached: false, iconVisible: true),
                        [.position, .menuBarLayout, .fullscreen])
+        XCTAssertEqual(PositionRow.shown(menuBar: true, attached: false, iconVisible: nil),
+                       [.position, .menuBarLayout, .fullscreen])
         XCTAssertEqual(PositionRow.shown(menuBar: true, attached: false, iconVisible: false),
-                       [.position, .menuBarLayout, .fullscreen, .menuBarWarning])
+                       [.position, .menuBarWarning, .menuBarLayout, .fullscreen])
         XCTAssertEqual(PositionRow.shown(menuBar: false, attached: false, iconVisible: false),
                        [.position, .reset, .display, .memory, .fullscreen])
         XCTAssertEqual(PositionRow.shown(menuBar: false, attached: true, iconVisible: nil),

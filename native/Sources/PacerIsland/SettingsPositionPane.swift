@@ -13,7 +13,7 @@ enum PositionRow: String, CaseIterable {
 
     static func shown(menuBar: Bool, attached: Bool, iconVisible: Bool?) -> [Self] {
         if menuBar {
-            return [.position, .menuBarLayout, .fullscreen] + (iconVisible == false ? [.menuBarWarning] : [])
+            return [.position] + (iconVisible == false ? [.menuBarWarning] : []) + [.menuBarLayout, .fullscreen]
         }
         return allCases.filter { $0 != .menuBarLayout && $0 != .menuBarWarning && ($0 != .reset || !attached) }
     }
