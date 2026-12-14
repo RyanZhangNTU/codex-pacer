@@ -80,7 +80,7 @@ final class AntigravityRemoteProgressTests: XCTestCase {
         XCTAssertEqual(try run(true, home: home)?.configured, true)
         XCTAssertEqual(try run(false, home: home), .init(configured: false, conflict: false, connection: nil))
         XCTAssertFalse(FileManager.default.fileExists(atPath: plugin.path))
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: config.appendingPathComponent("pacer-progress").path), [])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: config.appendingPathComponent("pacer-progress").path))
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: config.appendingPathComponent("plugins").path), [])
 
         // Someone else's codex-pacer plugin is never touched.

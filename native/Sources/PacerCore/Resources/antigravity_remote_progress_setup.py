@@ -230,6 +230,11 @@ def install(payload):
             conflict = True
         if not conflict:
             remove(journal)
+            # Pacer's own folder goes too, unless Pacer on this computer keeps its files there.
+            try:
+                remove_folder(state)
+            except Failure:
+                pass
         return {'configured': False, 'conflict': conflict, 'connection': None}
 
     if conflict:
