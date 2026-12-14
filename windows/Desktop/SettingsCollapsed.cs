@@ -107,14 +107,12 @@ internal sealed partial class SettingsWindow
     // Each component choice's segments, by option and value.
     private readonly Dictionary<string, Dictionary<string, RadioButton>> compactSegments = new();
 
-    /// As on the Mac: the bar to click and drag, every component by group to add
-    /// or remove, and the settings of the one selected. What each component is
-    /// sits behind the inspector's info button.
+    /// The desktop preview and component library share one selection and inspector.
     private void BuildCollapsed()
     {
         bool taskbar = session.Current.TaskbarMode;
-        compactProjection = ReadCompact(taskbar);
-        if (compactProjection.Components.Length == 0)
+        var projection = ReadCompact(taskbar); compactProjection = projection;
+        if (projection.Components.Length == 0)
         {
             form.Children.Add(Detail(!LayoutBar.HasFailure ? "…" : ui.Text("windows.connection.refresh_failed")));
             return;
@@ -123,21 +121,26 @@ internal sealed partial class SettingsWindow
         var restore = new Button { Content = ui.Text("common.restore_defaults") };
         Identify(restore, "compact.restore", ui.Text("common.restore_defaults")); editors.Add(restore);
         restore.Click += async (_, _) => { if (CollapsedEditorOpen && restore.IsEnabled && restore.IsVisible) { await EditCompact(new("restore")); RefreshValues(); } };
-        AddEditorHint("main.collapsed.subtitle", restore);
+        AddEditorHint(taskbar ? "windows.taskbar_layout_hint" : "main.collapsed.subtitle", restore);
         form.Children.Add(compactEditor);
         compactEditor.ComponentSelected += SelectCompactComponent;
         var columns = new Grid();
         columns.ColumnDefinitions.Add(new ColumnDefinition()); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(14) }); columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(264) });
         var library = new StackPanel(); library.Children.Add(SectionTitle(ui.Text("main.collapsed.components")));
         var groups = new StackPanel { Margin = new Thickness(14) };
-        foreach (var group in compactProjection.Groups)
+        if (taskbar) AddTiles(projection.Groups.SelectMany(group => group.Components));
+        else foreach (var group in projection.Groups)
         {
             var heading = Label(group.Label, 11.5); heading.Margin = new Thickness(0, groups.Children.Count == 0 ? 0 : 14, 0, 7);
             heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary"); AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+            groups.Children.Add(heading); AddTiles(group.Components);
+        }
+        void AddTiles(IEnumerable<string> ids)
+        {
             var tiles = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(0, 0, -6, -6) };
-            groups.Children.Add(heading); groups.Children.Add(tiles);
-            foreach (string id in group.Components)
-                tiles.Children.Add(id == "quotaComponent" ? QuotaTile() : CompactTile(compactProjection.Components.Single(value => value.Id == id)));
+            groups.Children.Add(tiles);
+            foreach (string id in ids)
+                tiles.Children.Add(id == "quotaComponent" ? QuotaTile() : CompactTile(projection.Components.Single(value => value.Id == id)));
         }
         library.Children.Add(Card(groups)); columns.Children.Add(library);
         var inspector = new StackPanel(); inspector.Children.Add(SectionTitle(ui.Text("main.collapsed.selected")));

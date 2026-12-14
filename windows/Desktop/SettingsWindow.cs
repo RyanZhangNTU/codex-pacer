@@ -300,12 +300,12 @@ internal sealed partial class SettingsWindow : Window
         row.Children.Add(label); Grid.SetColumn(trailing, 1); row.Children.Add(trailing); return row;
     }
     /// A switch row; its explanation waits behind ⓘ, as on the Mac.
-    private Grid Toggle(string key, string? infoKey, string id, out CheckBox check, string? title = null)
+    private Grid Toggle(string key, string? infoKey, string id, out CheckBox check, string? title = null, TextBlock? detail = null)
     {
         check = new CheckBox { Style = (Style)FindResource("SettingsSwitch"), HorizontalAlignment = HorizontalAlignment.Right };
         string name = title ?? ui.Text(key);
         Identify(check, id, name);
-        return InfoRow(name, check, infoKey == null ? null : ui.Text(infoKey), id: id);
+        return InfoRow(name, check, infoKey == null ? null : ui.Text(infoKey), detail, id);
     }
     /// The installed version, where updates stand and its one action, then
     /// automatic checks, as on the Mac. Downloading and installing still run

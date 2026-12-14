@@ -151,7 +151,13 @@ Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle
 
 One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
 
-The taskbar layout has its own Core projection and starts from Core's menu bar default, which uses the `trailing` lane. The editor and tray show one row, with older layouts read leading first, then trailing. A drop with no chip to anchor to goes in `trailing`. Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
+The taskbar layout has its own Core projection and starts from Core's menu bar default, which uses the `trailing` lane. Pacer reads older layouts leading first, then trailing. The primary icon shows task progress when the activity badge is on and tasks are running. Otherwise it shows the first quota or, if there are no quotas, the Pacer logo. Warnings add a dot. Each extra quota gets its own icon.
+
+In Layout, click a preview icon or press Enter or Space to open its settings. The primary icon selects the activity badge if present, then the first quota if available, and finally warnings. Selecting any of these in the library highlights the primary icon. Use the inspector to remove a component that shares this icon.
+
+Use the arrow keys (Left or Right) or the context menu on an extra quota to change the quota order. Move a quota into first place to show it on the primary icon when idle. To remove an extra quota, press Delete or Backspace, or choose Remove from its menu. Windows and the user control where icons sit on the actual taskbar.
+
+Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
 
 The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`, which can be the overflow chevron. Alerts use icon 1. The shell places the HWND once in the anchor monitor's work area before showing the flyout. The surface rests 12 pixels from the taskbar. Height changes resize the surface and its region inside the fixed window. The glass backdrop follows the same outline, and clicks outside it pass through.
 

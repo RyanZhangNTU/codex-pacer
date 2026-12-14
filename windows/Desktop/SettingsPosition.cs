@@ -17,7 +17,7 @@ internal sealed partial class SettingsWindow
     private ComboBox? displayChoice;
     private CheckBox? fullscreenChoice, perDisplayChoice;
     private TextBlock? positionDisplayName;
-    private TextBlock? displayStatus;
+    private TextBlock? displayStatus, fullscreenDetail;
     private IReadOnlyList<DisplayMonitor>? displayItemsSource;
     private sealed record DisplayOption(string Mode, DisplayMonitor? Monitor);
 
@@ -26,7 +26,7 @@ internal sealed partial class SettingsWindow
         notchChoice = freeChoice = taskbarChoice = null; positionReset = null;
         positionRow = displayRow = perDisplayRow = taskbarLinkRow = null; taskbarHint = null;
         displayChoice = null; fullscreenChoice = perDisplayChoice = null;
-        positionDisplayName = displayStatus = null; displayItemsSource = null;
+        positionDisplayName = displayStatus = fullscreenDetail = null; displayItemsSource = null;
     }
     private void BuildPosition()
     {
@@ -60,20 +60,22 @@ internal sealed partial class SettingsWindow
         };
         var displayCaption = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; displayCaption.Children.Add(Label(ui.Text("settings.display_picker")));
         displayStatus = Detail(""); displayStatus.MaxWidth = 230; Identify(displayStatus, "settings.position.display.status", ui.Text("settings.display_picker")); displayCaption.Children.Add(displayStatus);
-        var fullscreen = Toggle("settings.fullscreen", null, "settings.position.fullscreen", out var full); fullscreenChoice = full;
+        fullscreenDetail = Detail(ui.Text("menu_bar.fullscreen_detail"));
+        var fullscreen = Toggle("settings.fullscreen", null, "settings.position.fullscreen", out var full, detail: fullscreenDetail); fullscreenChoice = full;
         BindToggle(full, (p, value) => p with { ShowInFullscreen = value }); editors.Add(full);
         // Each display can keep its own Island or Free Move place.
         var perDisplay = Toggle("appearance.position_per_display", "windows.appearance.position_per_display_info", "settings.position.memory", out var perDisplaySwitch);
         perDisplayChoice = perDisplaySwitch; BindToggle(perDisplaySwitch, (p, value) => p with { IslandPositionPerDisplay = value }); editors.Add(perDisplaySwitch);
-        string linkLabel = ui.Text("windows.taskbar_link");
-        var link = new Button { Style = (Style)FindResource("SettingsLink"), Content = "›", MinWidth = 32, VerticalAlignment = VerticalAlignment.Center };
-        Identify(link, "settings.position.taskbar_link", linkLabel); editors.Add(link);
+        string linkText = ui.Text("menu_bar.open_layout");
+        var link = new Button { Style = (Style)FindResource("SettingsLink"), Content = linkText, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+        link.SetResourceReference(ForegroundProperty, "SettingsAccentText");
+        Identify(link, "settings.position.taskbar_link", linkText); editors.Add(link);
         link.Click += async (_, _) => await NavigateAsync("layout", "collapsedBar");
-        taskbarLinkRow = Row(Label(linkLabel), link);
+        taskbarLinkRow = Row(Label(ui.Text("windows.taskbar_link")), link);
         taskbarHint = new(ui, "settings.position", taskbarPromotionSource);
         displayRow = Row(displayCaption, displayChoice); perDisplayRow = perDisplay;
         var positionCard = Card(ModeCards(10, new Thickness(14), notchChoice, freeChoice, taskbarChoice),
-            positionRow, displayRow, perDisplayRow, taskbarLinkRow, taskbarHint, fullscreen);
+            positionRow, displayRow, perDisplayRow, taskbarHint, taskbarLinkRow, fullscreen);
         form.Children.Add(positionCard);
     }
     private void RefreshPosition()
@@ -86,7 +88,7 @@ internal sealed partial class SettingsWindow
         notchChoice.IsChecked = !taskbar && attached; freeChoice.IsChecked = !taskbar && !attached; taskbarChoice.IsChecked = taskbar;
         positionRow.Visibility = attached || taskbar ? Visibility.Collapsed : Visibility.Visible;
         displayRow!.Visibility = perDisplayRow!.Visibility = taskbar ? Visibility.Collapsed : Visibility.Visible;
-        taskbarLinkRow!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
+        taskbarLinkRow!.Visibility = fullscreenDetail!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
         taskbarHint!.Refresh(session.Current);
         // Nothing to return when the island already sits at the top center, as on the Mac.
         if (positionReset != null) positionReset.IsEnabled = !busy && (session.Current.IslandPlacement != null || session.Current.Position != "center");
