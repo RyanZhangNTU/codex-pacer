@@ -25,6 +25,8 @@ public struct HarnessActivity: Equatable, Sendable {
     package var scope: String?
     package var conversationURLs: [String: URL] = [:]
     package var usage: HarnessUsage?
+    /// SSH hosts this module reads, by connection ID, for the Connections page.
+    package var remoteStatuses: [String: RuntimeStreamStatus] = [:]
 
     public init(activities: [SessionActivity] = [], requests: [PendingAttentionRequest] = [], status: HarnessSourceStatus? = nil) {
         self.activities = activities
@@ -191,11 +193,13 @@ package struct LocalHarnessIO: Sendable {
     /// The agy CLI's own data folder (`~/.gemini/antigravity-cli`). Hosts pass the
     /// user's; tests and demos pass an isolated one or none, which reads no CLI tasks.
     let antigravityCLIHome: URL?
+    /// SSH for Antigravity's App and CLI folders on hosts; nil reads none.
+    let antigravityRemote: AntigravityRemoteIO?
 
     package init(files: any PlatformFileSystem, events: any ActivityFileEvents, antigravity: (any AntigravityLocalHost)? = nil,
-                 antigravityCLIHome: URL? = nil, now: @escaping @Sendable () -> Date) {
+                 antigravityCLIHome: URL? = nil, antigravityRemote: AntigravityRemoteIO? = nil, now: @escaping @Sendable () -> Date) {
         self.files = files; self.events = events; self.now = now; self.antigravity = antigravity
-        self.antigravityCLIHome = antigravityCLIHome
+        self.antigravityCLIHome = antigravityCLIHome; self.antigravityRemote = antigravityRemote
     }
 }
 
@@ -204,6 +208,12 @@ package protocol LocalHarnessMonitor: Sendable {
     func refresh() async
     func updatePolicy(_ policy: ActivityRefreshPolicy) async
     func stop() async
+    /// SSH hosts to read as well, for modules that read hosts.
+    func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async
+}
+
+package extension LocalHarnessMonitor {
+    func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async {}
 }
 
 /// Converts complete local observations to ordered updates. A full projection
@@ -276,7 +286,7 @@ package struct LocalHarnessMonitors: Sendable {
         if let monitor = monitors[id] { return monitor }
         let events = HarnessWatchBudget.Events(provider: id, underlying: io.events, budget: budget)
         let monitor = definition.makeMonitor(.init(files: io.files, events: events, antigravity: io.antigravity,
-                                                   antigravityCLIHome: io.antigravityCLIHome, now: io.now))
+                                                   antigravityCLIHome: io.antigravityCLIHome, antigravityRemote: io.antigravityRemote, now: io.now))
         monitors[id] = monitor
         return monitor
     }

@@ -27,6 +27,7 @@
     "account.show_expiries": "Show reset expiry times",
     "account.unknown_expiry_count": "Resets with unknown expiry: %ld",
     "activity.antigravity_cli_host_missing": "Pacer doesn’t know which terminal is running this Antigravity CLI task. It can only see it while the task is running.",
+    "activity.antigravity_cli_remote": "This task runs in agy on an SSH host. Open the terminal connected to that host.",
     "activity.app_missing": "Codex could not be found. Check that the Codex app is installed.",
     "activity.background_wait": "Waiting for background work",
     "activity.background_wait_compact": "Background work",

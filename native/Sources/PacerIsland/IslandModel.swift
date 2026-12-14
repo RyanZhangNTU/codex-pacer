@@ -110,7 +110,10 @@ final class IslandModel: ObservableObject {
     var lifecycle = ApplicationLifecycleCoordinator()
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .macOS,
         io: .init(files: MacFileSystem(), events: MacActivityFileEvents(), antigravity: MacAntigravityLocalHost(),
-                  antigravityCLIHome: antigravityCLIHome, now: { Date() }))
+                  antigravityCLIHome: antigravityCLIHome,
+                  antigravityRemote: installationOverride == nil && !demo ? AntigravityRemoteIO(sshExecutable: URL(fileURLWithPath: "/usr/bin/ssh"),
+                      processes: MacHelperProcessLauncher(), sshArguments: { $0.sshArguments() }) : nil,
+                  now: { Date() }))
     /// agy's own data folder. The demo and a supplied installation read none.
     var antigravityCLIHome: URL? {
         guard installationOverride == nil, !demo else { return nil }
@@ -359,6 +362,7 @@ final class IslandModel: ObservableObject {
         case .codex: streamStatuses
         case .claude: claudeStreamStatuses
         case .deepseek: deepseekStreamStatuses
+        case .antigravity: antigravityRemoteHosts.visible(antigravityStreamStatuses)
         default: [:]
         }
     }
@@ -1678,11 +1682,41 @@ final class IslandModel: ObservableObject {
                 self.desktopApplications = found; self.onLayoutChange?()
             }
             self.refreshAntigravityBackgroundGuide()
+            self.refreshAntigravitySSHList()
         }
     }
 
     private let antigravityAppSettings: MacAntigravityAppSettings
     @Published private(set) var showsAntigravityBackgroundGuide = false
+
+    /// Antigravity's own SSH list, read again with its settings file.
+    private func refreshAntigravitySSHList() {
+        let key = ApplicationWorkRegistry.Key(.maintenance, provider: .antigravity, identifier: "ssh-list")
+        guard !demo, installationOverride == nil, !sleeping, !stopped, monitorsSSH, isModuleEnabled(.antigravity) else {
+            cancelOwnedWork(key); return
+        }
+        launchOwnedWork(key) { [weak self, antigravityAppSettings] ticket in
+            let destinations = await antigravityAppSettings.sshDestinations()
+            guard let self, self.lifecycle.owns(ticket), destinations != self.antigravitySSHDestinations else { return }
+            self.antigravitySSHDestinations = destinations
+            self.syncAntigravityRemoteHosts()
+        }
+    }
+
+    /// Hands the Antigravity monitor its hosts whenever the lists or switches change.
+    func syncAntigravityRemoteHosts() {
+        let reads = !demo && installationOverride == nil && monitorsSSH && isModuleEnabled(.antigravity)
+        let hosts = reads ? AntigravityRemoteHosts(destinations: antigravitySSHDestinations, pacer: discoveredCodexTargets + discoveredClaudeTargets,
+            monitoring: sshMonitoring, validDestination: { ClaudeSSHRouteResolver.validDestination($0) }) : AntigravityRemoteHosts()
+        guard hosts != antigravityRemoteHosts else { return }
+        antigravityRemoteHosts = hosts
+        guard localHarnesses[.antigravity] != nil else { return }
+        launchOwnedWork(.init(.discovery, provider: .antigravity, identifier: "ssh-hosts")) { [weak self] ticket in
+            // The latest hosts, whichever change ran last.
+            guard let self, self.lifecycle.owns(ticket), let monitor = self.localHarnesses[.antigravity] else { return }
+            await monitor.updateRemoteTargets(self.antigravityRemoteHosts.targets)
+        }
+    }
 
     private func refreshAntigravityBackgroundGuide() {
         let key = ApplicationWorkRegistry.Key(.maintenance, provider: .antigravity, identifier: "background-setting")
@@ -1862,8 +1896,16 @@ final class IslandModel: ObservableObject {
     private var claudeRemoteSetupTasks: [String: Task<ClaudeHookInstaller.Status, Error>] = [:]
     private var claudeRemoteSetupIDs: [String: UUID] = [:]
     @Published private(set) var sshMonitoring: SSHHostMonitoring
-    @Published private(set) var discoveredCodexTargets: [RemoteActivityTarget] = []
-    @Published private(set) var discoveredClaudeTargets: [RemoteActivityTarget] = []
+    @Published private(set) var discoveredCodexTargets: [RemoteActivityTarget] = [] {
+        didSet { if discoveredCodexTargets != oldValue { syncAntigravityRemoteHosts() } }
+    }
+    @Published private(set) var discoveredClaudeTargets: [RemoteActivityTarget] = [] {
+        didSet { if discoveredClaudeTargets != oldValue { syncAntigravityRemoteHosts() } }
+    }
+    /// The SSH hosts the Antigravity module reads: Antigravity's own SSH list, then Pacer's hosts.
+    @Published private(set) var antigravityRemoteHosts = AntigravityRemoteHosts()
+    @Published private(set) var antigravityStreamStatuses: [String: RuntimeStreamStatus] = [:]
+    private var antigravitySSHDestinations: [String] = []
     /// Read when needed, as before, so a replaced host home is bound before an open can acknowledge it.
     private var codexRemoteTargets: [RemoteActivityTarget] { monitorsSSH ? sshMonitoring.monitored(RemoteActivityTarget.configured(home: home)) : [] }
     @Published private(set) var claudeRemoteTargets: [RemoteActivityTarget] = []
@@ -2204,7 +2246,8 @@ final class IslandModel: ObservableObject {
     }
     var headerRateText: String? { rate == nil ? nil : compactComponent(.tps).text }
     var hasSSHConnectionIssue: Bool {
-        monitorsSSH && (!unavailableSSH.isEmpty || ConnectionSource.hasSSHFailure(in: [streamStatuses, claudeStreamStatuses]))
+        monitorsSSH && (!unavailableSSH.isEmpty ||
+            ConnectionSource.hasSSHFailure(in: [streamStatuses, claudeStreamStatuses, providerStreamStatuses(.antigravity)]))
     }
     func isUnreadCompletion(_ activity: SessionActivity) -> Bool { taskGroup(for: activity)?.isRunning != true && completionInbox.isUnread(activity) }
     private var readableCompletions: [SessionActivity] { taskPresentation.readableCompletions }
@@ -2248,6 +2291,8 @@ final class IslandModel: ObservableObject {
         codexReceivedRequests.removeAll { !permitsSSHHost($0.sourceHostID) }
         if !demo || demoArguments == nil { streamStatuses = streamStatuses.filter { permitsSSHHost($0.key) } }
         unavailableSSH.removeAll { !permitsSSHHost($0) }
+        antigravityStreamStatuses = antigravityStreamStatuses.filter { permitsSSHHost($0.key) }
+        syncAntigravityRemoteHosts()
         if demo, demoArguments != nil { applyDemoSnapshot() } else { refilterEmbeddedSessions() }
         guard monitorsSSH, !sleeping, !stopped, !demo else { return }
         launchOwnedWork(.init(.discovery, identifier: "ssh-host-switch")) { [weak self] ticket in
@@ -3344,6 +3389,11 @@ final class IslandModel: ObservableObject {
                     }
                 }
             }
+            if provider == .antigravity {
+                self.syncAntigravityRemoteHosts(); self.refreshAntigravitySSHList()
+                await monitor.updateRemoteTargets(self.antigravityRemoteHosts.targets)
+                guard self.lifecycle.owns(ticket) else { return }
+            }
             await monitor.start(home: home, policy: policy) { [weak self] snapshot in
                 await self?.receiveLocalHarness(provider, snapshot: snapshot, home: home, version: version)
             }
@@ -3373,8 +3423,9 @@ final class IslandModel: ObservableObject {
         }
     }
     private func receiveLocalHarness(_ provider: AgentProvider, snapshot: HarnessActivity, home: URL, version: UInt64) {
-        guard !sleeping, !stopped, isModuleEnabled(provider), lifecycle.version(provider) == version,
-              let update = localHarnessActivities.receive(provider, snapshot: snapshot) else { return }
+        guard !sleeping, !stopped, isModuleEnabled(provider), lifecycle.version(provider) == version else { return }
+        if provider == .antigravity, antigravityStreamStatuses != snapshot.remoteStatuses { antigravityStreamStatuses = snapshot.remoteStatuses }
+        guard let update = localHarnessActivities.receive(provider, snapshot: snapshot) else { return }
         if update.scopeChanged {
             navigation.cancel(provider: provider)
             activityState.removeHarness(provider)
@@ -3398,6 +3449,7 @@ final class IslandModel: ObservableObject {
         localHarnessActivities.remove(provider)
         activityState.removeHarness(provider)
         localHarnessRevision &+= 1
+        if provider == .antigravity { antigravityStreamStatuses = [:]; syncAntigravityRemoteHosts() }
         guard let monitor = localHarnesses.remove(provider), let stop = activityAdapters[provider]?.stop else {
             activityAdapters[provider]?.start(); return
         }
@@ -3412,6 +3464,7 @@ final class IslandModel: ObservableObject {
         for provider in localHistoryStores.keys { detachLocalQuota(provider) }
         localHarnessActivities.detachLocalBindings()
         localHarnessRevision &+= 1
+        antigravityStreamStatuses = [:]
         return localHarnesses.detach()
     }
     func localHarnessDestination(for activity: SessionActivity) -> (url: URL, application: URL)? {
@@ -3472,6 +3525,7 @@ final class IslandModel: ObservableObject {
             syncDurable()
         }
         scheduleClaudeRemoteSetup()
+        syncAntigravityRemoteHosts(); refreshAntigravitySSHList()
         onLayoutChange?()
     }
     private func resetCodexSource() {

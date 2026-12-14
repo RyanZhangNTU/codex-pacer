@@ -57,4 +57,4 @@ struct ActivityNavigationServices: Sendable {
     }
 }
 
-enum ActivityNavigationError: Error { case unavailable, missingClaudeHost, missingCodexHost, missingAntigravityCLIHost }
+enum ActivityNavigationError: Error { case unavailable, missingClaudeHost, missingCodexHost, missingAntigravityCLIHost, remoteAntigravityCLI }

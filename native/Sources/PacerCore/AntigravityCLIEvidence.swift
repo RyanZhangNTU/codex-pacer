@@ -21,6 +21,29 @@ extension AntigravityStore {
     private static let metadataLimit = 256 * 1024
     private static let payloadReads = 32
 
+    /// One step as its record reads: from this Mac's files or from a host's helper.
+    struct CLIStepFact: Equatable {
+        var step: Step
+        var metadata: CLIStepMetadata?
+        var payload: CLIStepPayload?
+    }
+
+    /// One model call's record: the step indices it names and what it measured.
+    struct CLICallFact: Equatable {
+        var indices: [Int]
+        var execution: String?
+        var call: AntigravityProjection.Call?
+        var used: Int?
+        var capacity: Int?
+    }
+
+    /// Steps whose payload is worth reading: a wait, or a finished MCP call that
+    /// may be a progress report. Earlier turns' steps are never read.
+    static func readsPayload(_ step: Step, metadata: CLIStepMetadata?, anchor: Int?) -> Bool {
+        guard let anchor, step.index > anchor else { return false }
+        return step.status == 9 || (step.status == 3 && ![14, 15, 101].contains(step.type) && metadata?.toolName == "call_mcp_tool")
+    }
+
     func cliEvidence(_ row: Summary, trajectory: Trajectory, root: String, readCalls: Bool, readChild: Bool) throws -> CLIEvidence {
         guard owner == .cli, Self.uuid(row.id) == row.id else { throw Failure.incompatible }
         return try snapshot(conversationURL(row.id)) { db in
@@ -49,41 +72,27 @@ extension AntigravityStore {
                   zip(tail, trajectory.tail).allSatisfy({ $0.step.index == $1.index && $0.step.type == $1.type }) else {
                 throw Failure.retrySoon
             }
-            var evidence = CLIEvidence()
-            var generators: [Int: Int] = [:]
+            var facts: [CLIStepFact] = []
             var payloads = 0
             for item in rows.reversed() {
-                var meta: CLIStepMetadata?
+                var fact = CLIStepFact(step: item.step)
                 if let data = item.metadata {
-                    meta = try Self.cliStepMetadata(AntigravityWire(data), step: item.step, cascade: row.id, trajectory: trajectory.id)
+                    fact.metadata = try Self.cliStepMetadata(AntigravityWire(data), step: item.step, cascade: row.id, trajectory: trajectory.id)
                 }
-                var payload = CLIStepPayload()
-                let after = anchor.map { item.step.index > $0 } ?? false
-                let candidate = item.step.status == 9 ||
-                    (item.step.status == 3 && ![14, 15, 101].contains(item.step.type) && meta?.toolName == "call_mcp_tool")
-                if after, candidate, payloads < Self.payloadReads,
+                if Self.readsPayload(item.step, metadata: fact.metadata, anchor: anchor), payloads < Self.payloadReads,
                    let blob = AntigravityWireBlob(db: db, table: "steps", column: "step_payload", row: item.rowid, maximumBytes: 64 << 20) {
                     payloads += 1
-                    payload = try Self.cliStepPayload(AntigravityWire(blob), step: item.step)
+                    fact.payload = try Self.cliStepPayload(AntigravityWire(blob), step: item.step)
                 }
-                let status = AntigravityProjection.Status(database: item.step.status, owner: .cli)
-                var percent: Int?
-                if payload.usesProgressServer, status == .done, after, let json = payload.progressArguments {
-                    percent = CodexProgressEvidence.percent(json)
-                }
-                evidence.steps.append(AntigravityProjection.TypedStep(
-                    index: item.step.index, type: item.step.type, status: status,
-                    created: meta?.created, transition: meta?.transition, viewable: meta?.viewable, finished: meta?.finished,
-                    execution: meta?.execution, wait: payload.wait, progress: percent,
-                    completed: meta?.completed ?? meta?.transition,
-                    requestsProgressApproval: after && item.step.status == 9 && payload.wait == .approval && payload.asksForProgress,
-                    usesProgressServer: payload.usesProgressServer, unidentifiedMCPTool: payload.unidentifiedMCPTool))
-                if item.step.type == 15, status?.settled == true, let meta { generators[item.step.index] = meta.generator }
+                facts.append(fact)
             }
-            evidence.steps.reverse()
-            let ordered = evidence.steps.filter { $0.index >= offset } + evidence.steps.filter { $0.index < offset }
-            evidence.steps = ordered
-            if readCalls { evidence.calls = try cliCalls(db, planners: evidence.steps, generators: generators) }
+            facts.reverse()
+            var evidence = CLIEvidence()
+            let generators: [Int: Int]
+            (evidence.steps, generators) = Self.assemble(facts, trajectory: trajectory, owner: .cli)
+            if readCalls {
+                evidence.calls = Self.matchCalls(try cliCallFacts(db, planners: evidence.steps, generators: generators), planners: evidence.steps)
+            }
             if readChild, let parent = row.parent {
                 (evidence.child, evidence.conflictingFamily) = try cliChild(db, parent: parent, root: root)
             }
@@ -91,7 +100,45 @@ extension AntigravityStore {
         }
     }
 
-    struct CLIStepMetadata {
+    /// The projection's typed steps from step records in index order: the tail
+    /// first, then the anchor and first planner when they lie before it. Also
+    /// each settled planner's generator, which names its model call.
+    static func assemble(_ facts: [CLIStepFact], trajectory: Trajectory, owner: Owner) -> (steps: [AntigravityProjection.TypedStep], generators: [Int: Int]) {
+        guard let offset = trajectory.tail.first?.index else { return ([], [:]) }
+        let anchor = trajectory.anchor?.index
+        var steps: [AntigravityProjection.TypedStep] = [], generators: [Int: Int] = [:]
+        for fact in facts {
+            let meta = fact.metadata, payload = fact.payload ?? CLIStepPayload()
+            let after = anchor.map { fact.step.index > $0 } ?? false
+            let status = AntigravityProjection.Status(database: fact.step.status, owner: owner)
+            var percent: Int?
+            if payload.usesProgressServer, status == .done, after, let json = payload.progressArguments {
+                percent = CodexProgressEvidence.percent(json)
+            }
+            steps.append(AntigravityProjection.TypedStep(
+                index: fact.step.index, type: fact.step.type, status: status,
+                created: meta?.created, transition: meta?.transition, viewable: meta?.viewable, finished: meta?.finished,
+                execution: meta?.execution, wait: payload.wait, progress: percent,
+                completed: meta?.completed ?? meta?.transition,
+                requestsProgressApproval: after && fact.step.status == 9 && payload.wait == .approval && payload.asksForProgress,
+                usesProgressServer: payload.usesProgressServer, unidentifiedMCPTool: payload.unidentifiedMCPTool))
+            if fact.step.type == 15, status?.settled == true, let meta { generators[fact.step.index] = meta.generator }
+        }
+        return (steps.filter { $0.index >= offset } + steps.filter { $0.index < offset }, generators)
+    }
+
+    /// Calls by the settled planner each answered; a planner two calls claim gets none.
+    static func matchCalls(_ facts: [CLICallFact], planners steps: [AntigravityProjection.TypedStep]) -> [Int: AntigravityProjection.Call] {
+        var matcher = AntigravityProjection.CallMatcher(planners: steps.filter { $0.type == 15 && $0.status?.settled == true })
+        for fact in facts {
+            let indices = matcher.ownedIndices(fact.indices, execution: fact.execution)
+            guard !indices.isEmpty, let call = fact.call else { continue }
+            matcher.add(indices, call: call, used: fact.used, capacity: fact.capacity)
+        }
+        return matcher.result
+    }
+
+    struct CLIStepMetadata: Equatable {
         var created, viewable, finished, completed, transition: Date?
         var execution: String?
         var generator = 0
@@ -117,7 +164,7 @@ extension AntigravityStore {
                                toolName: try wire.message(4)?.string(2, limit: 64))
     }
 
-    struct CLIStepPayload {
+    struct CLIStepPayload: Equatable {
         var wait: PendingAttentionRequest.Kind?
         var asksForProgress = false
         var usesProgressServer = false
@@ -177,41 +224,42 @@ extension AntigravityStore {
     /// (4 usage with 3 output, 9 thinking and 10 response tokens; 9.10 context with
     /// 1 used and 4 maximum; 11 time to first token; 12 streaming; 19 response model;
     /// 21 display name). Its prompts are skipped unread.
-    private func cliCalls(_ db: OpaquePointer, planners: [AntigravityProjection.TypedStep],
-                          generators: [Int: Int]) throws -> [Int: AntigravityProjection.Call] {
+    private func cliCallFacts(_ db: OpaquePointer, planners: [AntigravityProjection.TypedStep],
+                              generators: [Int: Int]) throws -> [CLICallFact] {
         let settled = planners.filter { $0.type == 15 && $0.status?.settled == true }
         let wanted = Set(settled.suffix(8).compactMap { generators[$0.index] })
-        guard !wanted.isEmpty else { return [:] }
+        guard !wanted.isEmpty else { return [] }
         let types = try query(db, "SELECT type FROM pragma_table_list WHERE schema='main' AND name='gen_metadata'") { text($0, 0) }
-        guard types == ["table"] else { return [:] }
+        guard types == ["table"] else { return [] }
         let rowids = try query(db, "SELECT rowid FROM gen_metadata WHERE idx IN (\(wanted.sorted().map(String.init).joined(separator: ","))) LIMIT 9") {
             sqlite3_column_int64($0, 0)
         }
-        var matcher = AntigravityProjection.CallMatcher(planners: settled)
+        var facts: [CLICallFact] = []
         for rowid in rowids {
             guard let blob = AntigravityWireBlob(db: db, table: "gen_metadata", column: "data", row: rowid, maximumBytes: 256 << 20) else { continue }
             let record = try AntigravityWire(blob)
-            let raw = try record.unsignedList(2, maximumCount: 128).compactMap { $0 <= UInt64(Int32.max) ? Int($0) : nil }
-            let indices = matcher.ownedIndices(raw, execution: try record.string(4, limit: 128))
-            guard !indices.isEmpty, let model = try record.message(1) else { continue }
-            let usage = try model.message(4)
-            func count(_ number: Int) throws -> Int? {
-                guard let value = try usage?.unsigned(number), value <= UInt64(Int32.max) else { return nil }
-                return Int(value)
+            var fact = CLICallFact(indices: try record.unsignedList(2, maximumCount: 128).compactMap { $0 <= UInt64(Int32.max) ? Int($0) : nil },
+                                   execution: try record.string(4, limit: 128))
+            if let model = try record.message(1) {
+                let usage = try model.message(4)
+                func count(_ number: Int) throws -> Int? {
+                    guard let value = try usage?.unsigned(number), value <= UInt64(Int32.max) else { return nil }
+                    return Int(value)
+                }
+                var tokens = try count(3)
+                if try usage?.unsigned(3) == nil, let thought = try count(9), let reply = try count(10) { tokens = thought + reply }
+                var duration: Double?
+                if let first = try model.duration(11), let streaming = try model.duration(12) { duration = first + streaming }
+                let window = try model.message(9)?.message(10)
+                fact.used = try window?.unsigned(1).flatMap { $0 <= UInt64(Int32.max) ? Int($0) : nil }
+                fact.capacity = try window?.unsigned(4).flatMap { $0 <= UInt64(Int32.max) ? Int($0) : nil }
+                // The CLI often omits the model's tool list, so its absence proves nothing.
+                fact.call = AntigravityProjection.Call(modelID: try model.string(19, limit: 128), displayName: try model.string(21, limit: 120),
+                                                       tokens: tokens, duration: duration, permitsMissedToolInference: false)
             }
-            var tokens = try count(3)
-            if try usage?.unsigned(3) == nil, let thought = try count(9), let reply = try count(10) { tokens = thought + reply }
-            var duration: Double?
-            if let first = try model.duration(11), let streaming = try model.duration(12) { duration = first + streaming }
-            let window = try model.message(9)?.message(10)
-            let used = try window?.unsigned(1).flatMap { $0 <= UInt64(Int32.max) ? Int($0) : nil }
-            let capacity = try window?.unsigned(4).flatMap { $0 <= UInt64(Int32.max) ? Int($0) : nil }
-            // The CLI often omits the model's tool list, so its absence proves nothing.
-            let call = AntigravityProjection.Call(modelID: try model.string(19, limit: 128), displayName: try model.string(21, limit: 120),
-                                                  tokens: tokens, duration: duration, permitsMissedToolInference: false)
-            matcher.add(indices, call: call, used: used, capacity: capacity)
+            facts.append(fact)
         }
-        return matcher.result
+        return facts
     }
 
     /// `CortexTrajectoryMetadata`: 5 parent, 6 root, 8 subagent spec (1 type name, 2 role).

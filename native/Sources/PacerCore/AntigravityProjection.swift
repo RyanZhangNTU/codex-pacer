@@ -43,7 +43,7 @@ struct AntigravityProjection {
         var unidentifiedMCPTool = false
     }
 
-    struct Call {
+    struct Call: Equatable {
         let modelID: String?
         let displayName: String?
         let tokens: Int?
@@ -314,14 +314,21 @@ struct AntigravityProjection {
         var needsRecheck = false
     }
 
+    /// An SSH host whose folders a conversation came from.
+    struct Source: Equatable {
+        let id: String
+        let name: String
+    }
+
     static func project(_ row: AntigravityStore.Summary, trajectory: AntigravityStore.Trajectory?,
                         transcript: AntigravityTranscript, live: Enrichment, dependent: Bool, unconfirmedDependent: Bool, watermark: Date?,
                         turnCache: inout Turn?, witnessed: String?, previous: SessionActivity?, dependentEnded: Date?, scope: String,
-                        owner: AntigravityStore.Owner = .app) -> Result {
+                        owner: AntigravityStore.Owner = .app, source: Source? = nil) -> Result {
         let updated = max(row.updated, live.updated ?? .distantPast)
         let thread = owner == .cli ? AntigravitySession.cli(row.id) : row.id
         func session(_ stage: ActivityStage) -> SessionActivity {
-            var task = SessionActivity.observedSession(provider: .antigravity, session: thread, stage: stage, at: updated)
+            var task = SessionActivity.observedSession(provider: .antigravity, session: thread, stage: stage, at: updated,
+                                                       sourceHostID: source?.id, sourceHost: source?.name)
             task.updateParent(row.parent.map { owner == .cli ? AntigravitySession.cli($0) : $0 })
             task.applyObservedTitle(row.parent == nil ? row.title : nil, project: nil)
             task.subagentDisplay = live.child
@@ -397,8 +404,8 @@ struct AntigravityProjection {
             if let waiting, let kind = waiting.wait {
                 at = waiting.transition ?? waiting.created ?? at
                 let identity = waiting.requestsProgressApproval ? [thread, String(waiting.index)] : [turn, String(waiting.index), kind.rawValue]
-                pending = PendingAttentionRequest(id: CompletionDismissalStore.digest(identity),
-                    threadID: thread, sourceHostID: nil, sourceName: AgentProvider.antigravity.displayName,
+                pending = PendingAttentionRequest(id: CompletionDismissalStore.digest((source.map { [$0.id] } ?? []) + identity),
+                    threadID: thread, sourceHostID: source?.id, sourceName: source?.name ?? AgentProvider.antigravity.displayName,
                     kind: kind, detectedAt: at, provider: .antigravity, suppressesNotice: watermark.map { at <= $0 } ?? true)
                 pending?.requestsProgressApproval = waiting.requestsProgressApproval
                 state = .waiting(kind)

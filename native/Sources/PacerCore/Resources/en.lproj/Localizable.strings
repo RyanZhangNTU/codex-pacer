@@ -796,6 +796,7 @@
 "codex.embedded_sessions_help" = "Sessions in apps that embed Codex, such as a Zotero plugin, show the app’s name and switch to it when clicked. When off, these sessions and their reminders are hidden; Codex app, Terminal and VS Code sessions are unaffected.";
 "activity.codex_host_missing" = "Pacer doesn’t know which app started this Codex task. It can only see the app while the task is running.";
 "activity.antigravity_cli_host_missing" = "Pacer doesn’t know which terminal is running this Antigravity CLI task. It can only see it while the task is running.";
+"activity.antigravity_cli_remote" = "This task runs in agy on an SSH host. Open the terminal connected to that host.";
 
 "appearance.expanded_quota" = "Expanded Quota";
 "appearance.quota_split" = "Split Ring";

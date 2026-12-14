@@ -49,23 +49,33 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     }
 
     private struct Cached {
-        let db: URL
-        let wal: URL
-        let shm: URL
-        let log: URL
+        /// The conversation's files on this Mac; nil for one on an SSH host.
+        struct Files {
+            let db: URL
+            let wal: URL
+            let shm: URL
+            let log: URL
+        }
+        let files: Files?
         var blockedLogDirectory: URL?
         var retryTrajectory = false
         var needsInspection = false
+        /// A host conversation: the record last applied, its file and whether its program holds it.
+        var record: UInt64 = 0
+        var identity: String?
+        var live: Bool?
         init(_ store: AntigravityStore, id: String) {
-            db = store.conversationURL(id)
-            wal = URL(fileURLWithPath: db.path + "-wal", isDirectory: false)
-            shm = URL(fileURLWithPath: db.path + "-shm", isDirectory: false)
-            log = store.transcriptURL(id)
+            let db = store.conversationURL(id)
+            files = Files(db: db, wal: URL(fileURLWithPath: db.path + "-wal", isDirectory: false),
+                          shm: URL(fileURLWithPath: db.path + "-shm", isDirectory: false), log: store.transcriptURL(id))
         }
+        init() { files = nil }
         func databaseStamps(_ files: any PlatformFileSystem) -> [PlatformFileMetadata?] {
-            [files.metadata(db), files.metadata(wal), files.metadata(shm)]
+            guard let paths = self.files else { return [] }
+            return [files.metadata(paths.db), files.metadata(paths.wal), files.metadata(paths.shm)]
         }
         mutating func updateTranscript(files: any PlatformFileSystem) -> Bool {
+            guard let log = self.files?.log else { return false }
             let before = transcript.stamp
             guard let stamp = files.metadata(log), stamp.isRegularFile else {
                 transcript = .init()
@@ -109,17 +119,58 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             scope = CompletionDismissalStore.digest(["antigravity-home", store.home.standardizedFileURL.path])
         }
         var owner: AntigravityStore.Owner { store.owner }
-        func thread(_ id: String) -> String { owner == .cli ? AntigravitySession.cli(id) : id }
-        func owns(_ activity: SessionActivity) -> Bool { AntigravitySession.isCLI(activity.threadID) == (owner == .cli) }
+        func owns(_ activity: SessionActivity) -> Bool {
+            activity.sourceHostID == nil && AntigravitySession.isCLI(activity.threadID) == (owner == .cli)
+        }
     }
 
     private struct Part {
-        var root: Root
         var status: HarnessSourceStatus
+        var root: Root?
         var activities: [SessionActivity] = []
         var requests: [PendingAttentionRequest] = []
         var missed: MissedProgressConversation?
         var watched: [URL] = []
+    }
+
+    /// One folder on an SSH host, as its helper last sent it, and the projection's state.
+    private struct HostRoot {
+        let owner: AntigravityStore.Owner
+        let scope: String
+        var status: HarnessSourceStatus?
+        var rows: [AntigravityStore.Summary] = []
+        var records: [String: (revision: UInt64, record: AntigravityRemoteFrame.Record?)] = [:]
+        /// The host's clock at its last frame; its times are compared with this.
+        var now: Date?
+        var connection: UUID?
+        var cache: [String: Cached] = [:]
+        var watermark: Date?
+
+        init(owner: AntigravityStore.Owner, host: String) {
+            self.owner = owner
+            scope = CompletionDismissalStore.digest(["antigravity-host", host, owner.label])
+        }
+        func owns(_ activity: SessionActivity, host: String) -> Bool {
+            activity.sourceHostID == host && AntigravitySession.isCLI(activity.threadID) == (owner == .cli)
+        }
+    }
+
+    /// An SSH host's helper: one ssh process that reads both folders there.
+    private struct Host {
+        let target: RemoteActivityTarget
+        var identity = UUID()
+        var process: (any ChildProcessConnection)?
+        var buffer = Data()
+        var startedAt: Date?
+        var lastFrame: Date?
+        var retryAt: Date?
+        var failures = 0
+        /// Whether the host has either folder; nil until its helper says.
+        var found: Bool?
+        var roots: [AntigravityStore.Owner: HostRoot] = [:]
+        init(target: RemoteActivityTarget) { self.target = target }
+        var answering: Bool { process != nil && lastFrame != nil }
+        var source: AntigravityProjection.Source { .init(id: target.id, name: target.name) }
     }
 
     private let io: LocalHarnessIO
@@ -140,6 +191,13 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     private var hubGeneration: UInt64?
     private var pass: UInt64 = 0
     private var previous: HarnessActivity?
+    /// SSH hosts the platform asked for, and their helpers while this monitor runs.
+    private var remoteTargets: [RemoteActivityTarget] = []
+    private var hosts: [String: Host] = [:]
+    private var revision: UInt64 = 0
+    private static let maximumHosts = 8
+    /// The feed's store takes at most this many tasks from one source.
+    static let maximumRows = 512
 
     init(io: LocalHarnessIO, schedule: @escaping ActivityLogWatcher.Schedule = ActivityLogWatcher.dispatchAfter) {
         self.io = io; self.schedule = schedule
@@ -170,16 +228,14 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         urls = baseURLs()
         watcher.update(urls, interval: policy.interval)
         _ = await watcher.activeWatchCount()
+        guard generation == current else { return }
+        syncHosts()
         await refresh(ifCurrent: current)
     }
 
+    /// Windows and the Mac's default volumes compare folder names without case.
     private static func sameFolder(_ a: URL, _ b: URL) -> Bool {
-        let left = a.standardizedFileURL.path, right = b.standardizedFileURL.path
-        #if os(Windows)
-        return left.lowercased() == right.lowercased()
-        #else
-        return left == right
-        #endif
+        a.standardizedFileURL.path.compare(b.standardizedFileURL.path, options: [.literal, .caseInsensitive]) == .orderedSame
     }
 
     private func baseURLs(_ store: AntigravityStore) -> [URL] {
@@ -209,6 +265,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         generation &+= 1; reading = false; dirty = false
         watcher?.stop(); watcher = nil
         app = nil; cli = nil; scope = nil; publish = nil; previous = nil; hubGeneration = nil
+        for id in Array(hosts.keys) { close(id, failed: false) }
+        hosts.removeAll()
         defer { client = nil }
         return client
     }
@@ -216,6 +274,11 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     func updatePolicy(_ policy: ActivityRefreshPolicy) async {
         guard policy != self.policy else { return }
         self.policy = policy
+        // Helpers read their hosts as often as this Mac reads its own folders.
+        if var data = try? JSONSerialization.data(withJSONObject: ["interval": policy.interval]) {
+            data.append(10)
+            for host in hosts.values { try? host.process?.write(data) }
+        }
         await refresh()
     }
     private func refresh(ifCurrent current: UInt64, discover: Bool = false) async {
@@ -227,6 +290,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     }
     func refresh() async {
         guard app != nil || cli != nil, let publish else { return }
+        maintainHosts()
         if reading {
             dirty = true
             if let client, let hubGeneration { _ = await client.isCurrent(hubGeneration) }
@@ -255,12 +319,16 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         } while true
         reading = false
         let cached = [app, cli].compactMap { $0 }.flatMap { $0.cache.values }
-        let active = previous?.activities.contains { [.running, .waitingForInput].contains($0.phase) } == true ||
+        let active = previous?.activities.contains { $0.sourceHostID == nil && [.running, .waitingForInput].contains($0.phase) } == true ||
             cached.contains { $0.summary?.running == true || $0.summary?.background == true }
+        var delay: TimeInterval?
+        if let retry = hosts.values.compactMap({ $0.process == nil ? $0.retryAt : nil }).min() {
+            delay = max(1, retry.timeIntervalSince(io.now()) + 1)
+        }
         if dirty || !disagreements.isEmpty || retryFiles || active {
-            watcher?.poll(after: policy.interval)
+            watcher?.poll(after: min(policy.interval, delay ?? .infinity))
         } else {
-            watcher?.poll(after: hubGeneration == nil ? 60 : 15, requiresDiscovery: true)
+            watcher?.poll(after: min(hubGeneration == nil ? 60 : 15, delay ?? .infinity), requiresDiscovery: true)
         }
     }
 
@@ -293,28 +361,82 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             parts.append(part)
         }
         guard !dirty, disagreements.isEmpty || !rechecking.isEmpty else { return nil }
+        let remote = reconcileHosts()
         let statuses = Set(parts.map(\.status))
-        var value = HarnessActivity(status: statuses.contains(.ready) ? .ready : statuses.contains(.incompatible) ? .incompatible
+        let ready = statuses.contains(.ready) || remote.parts.contains { $0.status == .ready }
+        var value = HarnessActivity(status: ready ? .ready : statuses.contains(.incompatible) ? .incompatible
                                     : statuses.contains(.unavailable) ? .unavailable : .missing)
         value.scope = scope
         for index in parts.indices {
             value.activities += parts[index].activities
             value.requests += parts[index].requests
             if let missed = parts[index].missed { value.missedProgressConversation = missed }
+            guard var root = parts[index].root else { continue }
             // A folder confirmed empty or absent is a baseline too, so the CLI's first
             // task can still announce its ending.
-            if parts[index].root.watermark == nil,
-               parts[index].status == .ready || (parts[index].status == .missing && parts[index].root.owner == .cli) {
-                parts[index].root.watermark = io.now()
+            if root.watermark == nil, parts[index].status == .ready || (parts[index].status == .missing && root.owner == .cli) {
+                root.watermark = io.now()
             }
-            if parts[index].root.owner == .app { app = parts[index].root } else { cli = parts[index].root }
+            if root.owner == .app { app = root } else { cli = root }
         }
-        let progressToolAt = parts.compactMap(\.root.lastProgressToolAt).max()
+        for part in remote.parts {
+            value.activities += part.activities
+            value.requests += part.requests
+        }
+        value.remoteStatuses = remote.statuses
+        let progressToolAt = [app, cli].compactMap { $0?.lastProgressToolAt }.max()
         if value.requestsProgressApproval || (value.missedProgressConversation?.firstInputAt ?? .distantPast) <= (progressToolAt ?? .distantPast) {
             value.missedProgressConversation = nil
         }
+        Self.cap(&value)
         urls = Self.unique(parts.flatMap(\.watched)); watcher?.update(urls, interval: policy.interval)
         return value
+    }
+
+    /// The feed's store refuses a source past its row limit, so keep live tasks first,
+    /// then the most recent, each with the parents it shows under.
+    static func cap(_ value: inout HarnessActivity, limit: Int = maximumRows) {
+        guard value.activities.count > limit || value.requests.count > limit else { return }
+        func key(_ host: String?, _ thread: String?) -> String { (host ?? "") + "\u{0}" + (thread ?? "") }
+        let byThread = Dictionary(value.activities.map { (key($0.sourceHostID, $0.threadID), $0) }, uniquingKeysWith: { first, _ in first })
+        func live(_ row: SessionActivity) -> Bool { [.running, .waitingForInput].contains(row.phase) }
+        let ranked = value.activities.sorted { a, b in
+            if live(a) != live(b) { return live(a) }
+            let left = a.lastObserved ?? a.phaseChangedAt ?? .distantPast, right = b.lastObserved ?? b.phaseChangedAt ?? .distantPast
+            return left == right ? a.id < b.id : left > right
+        }
+        var kept = Set<String>(), rows: [SessionActivity] = []
+        for activity in ranked {
+            var chain: [SessionActivity] = [], seen = Set<String>(), item: SessionActivity? = activity
+            while let current = item, !kept.contains(current.id), seen.insert(current.id).inserted, chain.count < 64 {
+                chain.append(current)
+                item = current.parentThreadID.flatMap { byThread[key(current.sourceHostID, $0)] }
+            }
+            guard rows.count + chain.count <= limit else { continue }
+            for row in chain { kept.insert(row.id); rows.append(row) }
+        }
+        value.activities = rows
+        let threads = Set(rows.map { key($0.sourceHostID, $0.threadID) })
+        value.requests = Array(value.requests.filter { threads.contains(key($0.sourceHostID, $0.threadID)) }.prefix(limit))
+    }
+
+    /// Conversations with their ancestors, deepest first. Orphans, cycles and paths
+    /// deeper than the grouping layer can resolve are parked.
+    private static func families(_ rows: [AntigravityStore.Summary]) -> [(AntigravityStore.Summary, [String])] {
+        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func ancestors(_ row: AntigravityStore.Summary) -> [String]? {
+            var path: [String] = [], item = row
+            while let parent = item.parent {
+                guard path.count < 63, parent != row.id, !path.contains(parent), let next = byID[parent] else { return nil }
+                path.append(parent); item = next
+            }
+            return item.depth == 0 ? path : nil
+        }
+        var family = [(AntigravityStore.Summary, [String])]()
+        for row in byID.values { if let parents = ancestors(row) { family.append((row, parents)) } }
+        // Read children first so an idle parent cannot end before its owned descendants.
+        family.sort { $0.1.count == $1.1.count ? $0.0.id < $1.0.id : $0.1.count > $1.1.count }
+        return family
     }
 
     /// One folder's pass. Nil abandons the whole pass: a newer generation, or files
@@ -333,7 +455,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         } catch {
             if error as? AntigravityStore.Failure == .retrySoon { retryFiles = true }
             root.watermark = nil; root.cache = [:]; root.summaryCache = nil
-            var part = Part(root: root, status: .unavailable)
+            var part = Part(status: .unavailable, root: root)
             if let failure = error as? AntigravityStore.Failure {
                 switch failure { case .missing: part.status = .missing; case .incompatible: part.status = .incompatible; default: break }
             }
@@ -345,21 +467,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             part.watched = baseURLs(store)
             return part
         }
-        let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        // Park orphans, cycles and paths deeper than the grouping layer can resolve.
-        func ancestors(_ row: AntigravityStore.Summary) -> [String]? {
-            var path: [String] = [], item = row
-            while let parent = item.parent {
-                guard path.count < 63, parent != row.id, !path.contains(parent), let next = byID[parent] else { return nil }
-                path.append(parent); item = next
-            }
-            return item.depth == 0 ? path : nil
-        }
-        var family = [(AntigravityStore.Summary, [String])]()
-        for row in byID.values { if let parents = ancestors(row) { family.append((row, parents)) } }
-        // Read children first so an idle parent cannot end before its owned descendants.
-        family.sort { $0.1.count == $1.1.count ? $0.0.id < $1.0.id : $0.1.count > $1.1.count }
-        var next: [String: Cached] = [:], activeParents = Set<String>(), watched = baseURLs(store)
+        var family = Self.families(rows)
+        var next: [String: Cached] = [:], watched = baseURLs(store)
         pass &+= 1
         var hot = [AntigravityStore.Summary]()
         for index in family.indices {
@@ -418,13 +527,9 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         }
         let selected = Set(hot.prefix(16).map(\.id))
         let holders = cliHolders(family: family, cache: next, store: store)
-        let prior = Dictionary((previous?.activities ?? []).map { ($0.threadID ?? $0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var childEnd: [String: Date] = [:], unconfirmedParents = Set<String>()
-        var part = Part(root: root, status: .ready)
-        var progressToolAt = root.lastProgressToolAt
         for (row, parents) in family {
             guard var item = next[row.id] else { continue }
-            if selected.contains(row.id) { watched += [item.db, item.wal, item.log] }
+            if selected.contains(row.id), let files = item.files { watched += [files.db, files.wal, files.log] }
             if selected.contains(row.id), let trajectory = item.trajectory {
                 if store.owner == .cli {
                     item.lastInspection = pass; item.needsInspection = false
@@ -445,35 +550,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
                 item.metadata.catalog = await client.modelCatalog(for: id, session: session)
                 guard current == generation else { return nil }
             }
-            if item.metadata.conflictingState { disagreements.insert(row.id) }
-            if item.metadata.conflictingFamily { next[row.id] = item; continue }
-            var result = AntigravityProjection.project(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata,
-                dependent: activeParents.contains(row.id), unconfirmedDependent: unconfirmedParents.contains(row.id),
-                watermark: item.gap ?? root.watermark, turnCache: &item.turn, witnessed: item.witnessed, previous: prior[root.thread(row.id)],
-                dependentEnded: childEnd[row.id], scope: root.scope, owner: store.owner)
-            // A CLI turn whose agy process is gone cannot still be running or waiting.
-            if let holders, holders.checked.contains(row.id), holders.live[row.id] == nil,
-               [.running, .waitingForInput].contains(result.activity.phase) {
-                result.activity.markSourceUnavailable(); result.request = nil
-            }
-            if result.needsRecheck { disagreements.insert(row.id) }
-            if [.running, .waitingForInput].contains(result.activity.phase) {
-                activeParents.formUnion(parents); item.witnessed = result.activity.turnID
-            } else if result.activity.phase == .unknown {
-                if row.running || row.background || unconfirmedParents.contains(row.id) { unconfirmedParents.formUnion(parents) }
-                item.witnessed = nil; item.gap = io.now()
-            } else if let ended = result.activity.phaseChangedAt {
-                for parent in parents { childEnd[parent] = max(childEnd[parent] ?? ended, ended) }
-            }
-            // Report and approval evidence counts from either folder. Only the App's
-            // history can show a missed report: the CLI often omits its model's tool list.
-            let miss = item.progressToolHistory.observe(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata)
-            if store.owner == .app, let miss, miss.firstInputAt > (part.missed?.firstInputAt ?? .distantPast) { part.missed = miss }
-            if let at = item.progressToolHistory.lastProgressToolAt { progressToolAt = max(progressToolAt ?? .distantPast, at) }
             next[row.id] = item
-            part.activities.append(result.activity)
-            if let request = result.request { part.requests.append(request) }
         }
+        let projected = project(family, cache: &next, owner: store.owner, scope: root.scope, source: nil, watermark: root.watermark,
+                                holders: holders, now: io.now())
         if let session, let client {
             guard await client.isCurrent(session, checkDirectory: true) else { if current == generation { dirty = true }; return nil }
             guard current == generation else { return nil }
@@ -483,18 +563,73 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         if summaryFiles.map({ io.files.metadata($0) }) != summaryStamps, (try? store.summaries(includeDatabaseDates: false)) != rows {
             dirty = true; return nil
         }
-        let visible = Set(part.activities.compactMap(\.threadID))
-        let orphans = Set(family.compactMap { row, parents in
-            parents.contains(where: { !visible.contains(root.thread($0)) }) ? root.thread(row.id) : nil
-        })
-        part.activities.removeAll { $0.threadID.map(orphans.contains) == true }
-        part.requests.removeAll { orphans.contains($0.threadID) }
-        root.lastProgressToolAt = progressToolAt
+        var part = Part(status: .ready)
+        part.activities = projected.activities; part.requests = projected.requests
+        // Only the App's history can show a missed report: the CLI often omits its model's tool list.
+        if store.owner == .app { part.missed = projected.missed }
+        if let at = projected.progressToolAt { root.lastProgressToolAt = max(root.lastProgressToolAt ?? .distantPast, at) }
         root.summaryCache = (summaryStamps, rows)
         root.cache = next
         part.root = root
         part.watched = watched
         return part
+    }
+
+    private struct Projected {
+        var activities: [SessionActivity] = []
+        var requests: [PendingAttentionRequest] = []
+        var missed: MissedProgressConversation?
+        var progressToolAt: Date?
+    }
+
+    /// Projects one folder's conversations, children before their parents, and drops
+    /// those whose parents are not shown. `now` is the clock of the folder's machine.
+    private func project(_ family: [(AntigravityStore.Summary, [String])], cache next: inout [String: Cached],
+                         owner: AntigravityStore.Owner, scope: String, source: AntigravityProjection.Source?, watermark: Date?,
+                         holders: (checked: Set<String>, live: [String: Int32])?, now: Date) -> Projected {
+        let prior = Dictionary((previous?.activities ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func thread(_ id: String) -> String { owner == .cli ? AntigravitySession.cli(id) : id }
+        var childEnd: [String: Date] = [:], unconfirmedParents = Set<String>(), activeParents = Set<String>()
+        var out = Projected()
+        for (row, parents) in family {
+            guard var item = next[row.id] else { continue }
+            // A host's records are rechecked by its helper.
+            if source == nil, item.metadata.conflictingState { disagreements.insert(row.id) }
+            if item.metadata.conflictingFamily { next[row.id] = item; continue }
+            var result = AntigravityProjection.project(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata,
+                dependent: activeParents.contains(row.id), unconfirmedDependent: unconfirmedParents.contains(row.id),
+                watermark: item.gap ?? watermark, turnCache: &item.turn, witnessed: item.witnessed,
+                previous: prior[AgentProvider.antigravity.activityID(sessionID: thread(row.id), sourceHostID: source?.id)],
+                dependentEnded: childEnd[row.id], scope: scope, owner: owner, source: source)
+            // A turn whose program no longer holds its files cannot still be running or waiting.
+            if let holders, holders.checked.contains(row.id), holders.live[row.id] == nil,
+               [.running, .waitingForInput].contains(result.activity.phase) {
+                result.activity.markSourceUnavailable(); result.request = nil
+            }
+            if source == nil, result.needsRecheck { disagreements.insert(row.id) }
+            if [.running, .waitingForInput].contains(result.activity.phase) {
+                activeParents.formUnion(parents); item.witnessed = result.activity.turnID
+            } else if result.activity.phase == .unknown {
+                if row.running || row.background || unconfirmedParents.contains(row.id) { unconfirmedParents.formUnion(parents) }
+                item.witnessed = nil; item.gap = now
+            } else if let ended = result.activity.phaseChangedAt {
+                for parent in parents { childEnd[parent] = max(childEnd[parent] ?? ended, ended) }
+            }
+            // Report and approval evidence counts from every folder.
+            let miss = item.progressToolHistory.observe(row, trajectory: item.trajectory, transcript: item.transcript, live: item.metadata)
+            if let miss, miss.firstInputAt > (out.missed?.firstInputAt ?? .distantPast) { out.missed = miss }
+            if let at = item.progressToolHistory.lastProgressToolAt { out.progressToolAt = max(out.progressToolAt ?? .distantPast, at) }
+            next[row.id] = item
+            out.activities.append(result.activity)
+            if let request = result.request { out.requests.append(request) }
+        }
+        let visible = Set(out.activities.compactMap(\.threadID))
+        let orphans = Set(family.compactMap { row, parents in
+            parents.contains(where: { !visible.contains(thread($0)) }) ? thread(row.id) : nil
+        })
+        out.activities.removeAll { $0.threadID.map(orphans.contains) == true }
+        out.requests.removeAll { orphans.contains($0.threadID) }
+        return out
     }
 
     /// The agy processes holding each open-looking CLI conversation: its root's presence
@@ -532,6 +667,12 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             // An unreadable record leaves the step statuses from SQL in charge.
             return
         }
+        Self.apply(evidence, to: &live, trajectory: trajectory, row: row)
+    }
+
+    /// What a conversation's own records say, read here or by a host's helper.
+    private static func apply(_ evidence: AntigravityStore.CLIEvidence, to live: inout AntigravityProjection.Enrichment,
+                              trajectory: AntigravityStore.Trajectory, row: AntigravityStore.Summary) {
         live.steps = Dictionary(evidence.steps.map { ($0.index, $0) }, uniquingKeysWith: { first, _ in first })
         live.conflictingState = false
         live.fresh = true
@@ -548,6 +689,209 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
             if evidence.conflictingFamily { live.conflictingFamily = true }
             else if let child = evidence.child { live.child = child; live.conflictingFamily = false }
         }
+    }
+
+    // MARK: SSH hosts
+
+    func updateRemoteTargets(_ targets: [RemoteActivityTarget]) async {
+        guard io.antigravityRemote != nil, targets != remoteTargets else { return }
+        remoteTargets = targets
+        guard publish != nil else { return }
+        syncHosts()
+        await refresh()
+    }
+
+    /// Starts helpers for new hosts and stops those no longer asked for, at most eight.
+    private func syncHosts() {
+        guard let remote = io.antigravityRemote, publish != nil else { return }
+        var wanted: [String: RemoteActivityTarget] = [:]
+        for target in remoteTargets where wanted.count < Self.maximumHosts && wanted[target.id] == nil && remote.sshArguments(target) != nil {
+            wanted[target.id] = target
+        }
+        for (id, host) in hosts where wanted[id] != host.target { close(id, failed: false); hosts[id] = nil }
+        for (id, target) in wanted where hosts[id] == nil { hosts[id] = Host(target: target) }
+        maintainHosts()
+    }
+
+    /// Restarts helpers that are due and stops those that went quiet: a helper writes
+    /// a status line every 15 seconds.
+    private func maintainHosts() {
+        guard publish != nil else { return }
+        let now = io.now()
+        for id in hosts.keys.sorted() {
+            guard let host = hosts[id] else { continue }
+            if host.process != nil, let last = host.lastFrame ?? host.startedAt, now.timeIntervalSince(last) > 45 { close(id, failed: true) }
+            if hosts[id]?.process == nil, (hosts[id]?.retryAt ?? .distantPast) <= now { connect(id) }
+        }
+    }
+
+    private func connect(_ id: String) {
+        guard var host = hosts[id], host.process == nil, let remote = io.antigravityRemote,
+              let arguments = remote.sshArguments(host.target), !AntigravityRemoteProbe.script.isEmpty else { return }
+        let identity = UUID()
+        do {
+            let process = try remote.processes.launch(ChildProcessRequest(executable: remote.sshExecutable,
+                arguments: arguments + [AntigravityRemoteProbe.command(interval: policy.interval)],
+                environment: ProcessInfo.processInfo.environment), output: { [weak self] bytes in
+                    await self?.receive(bytes, host: id, identity: identity)
+                }, ended: { [weak self] in await self?.ended(host: id, identity: identity) })
+            host.identity = identity; host.process = process; host.buffer = Data()
+            host.startedAt = io.now(); host.lastFrame = nil; host.retryAt = nil
+        } catch {
+            host.failures += 1
+            host.retryAt = io.now().addingTimeInterval(Self.backoff(host.failures))
+        }
+        hosts[id] = host
+    }
+
+    /// An unreachable host is a normal state: 30 seconds, doubling to 15 minutes.
+    private static func backoff(_ failures: Int) -> TimeInterval {
+        min(900, 30 * pow(2, Double(min(max(failures, 1) - 1, 10))))
+    }
+
+    private func close(_ id: String, failed: Bool) {
+        guard var host = hosts[id] else { return }
+        // The platform owns stdin EOF, which ends the helper, and termination.
+        host.process?.close()
+        host.process = nil; host.buffer = Data(); host.identity = UUID(); host.lastFrame = nil
+        if failed {
+            host.failures += 1
+            host.retryAt = io.now().addingTimeInterval(Self.backoff(host.failures))
+        }
+        hosts[id] = host
+    }
+
+    private func ended(host id: String, identity: UUID) async {
+        guard hosts[id]?.identity == identity, hosts[id]?.process != nil else { return }
+        close(id, failed: true)
+        await refresh()
+    }
+
+    private func receive(_ bytes: Data, host id: String, identity: UUID) async {
+        guard var host = hosts[id], host.identity == identity, host.process != nil else { return }
+        host.buffer.append(bytes)
+        guard host.buffer.count <= 16 << 20 else {
+            hosts[id] = host; close(id, failed: true); await refresh(); return
+        }
+        var changed = false
+        while let end = host.buffer.firstIndex(of: 10) {
+            let line = Data(host.buffer[host.buffer.startIndex..<end])
+            host.buffer.removeSubrange(host.buffer.startIndex...end)
+            guard let frame = AntigravityRemoteFrame.decode(line) else { continue }
+            if host.lastFrame == nil { changed = true }
+            host.lastFrame = io.now(); host.failures = 0
+            switch frame {
+            case .status(let app, let cli, _, _, _):
+                if host.found != (app || cli) { host.found = app || cli; changed = true }
+            case .root(let value):
+                revision &+= 1
+                var root = host.roots[value.owner] ?? HostRoot(owner: value.owner, host: id)
+                if root.connection != identity {
+                    // Changes made while no helper watched are history.
+                    root.connection = identity; root.watermark = nil
+                }
+                root.now = value.now ?? root.now
+                if !value.retrying {
+                    root.status = value.status
+                    var records: [String: (revision: UInt64, record: AntigravityRemoteFrame.Record?)] = [:]
+                    for row in value.rows {
+                        if let record = row.record { records[row.summary.id] = (revision, record) }
+                        else if let old = root.records[row.summary.id] { records[row.summary.id] = old }
+                    }
+                    root.rows = value.rows.map(\.summary); root.records = records
+                }
+                host.roots[value.owner] = root
+                changed = true
+            }
+        }
+        hosts[id] = host
+        // A host without either folder parks its helper and looks again in 30 minutes.
+        if host.found == false {
+            close(id, failed: false)
+            hosts[id]?.retryAt = io.now().addingTimeInterval(1800); hosts[id]?.roots = [:]
+            changed = true
+        }
+        if changed { await refresh() }
+    }
+
+    /// Each host folder's tasks, and each host's status for the Connections page.
+    private func reconcileHosts() -> (parts: [Part], statuses: [String: RuntimeStreamStatus]) {
+        var parts: [Part] = [], statuses: [String: RuntimeStreamStatus] = [:]
+        for id in hosts.keys.sorted() {
+            guard var host = hosts[id] else { continue }
+            var status = RuntimeStreamStatus()
+            status.sourceName = host.target.name
+            status.connected = host.answering
+            status.watchingLogs = host.answering
+            if host.answering || host.found == false { status.remoteHostOnline = true }
+            status.sourceAvailable = host.found
+            for owner in [AntigravityStore.Owner.app, .cli] {
+                guard let initial = host.roots[owner] else { continue }
+                let (part, root) = reconcile(host: host, root: initial)
+                host.roots[owner] = root
+                parts.append(part)
+                status.attachedThreads += part.activities.count
+            }
+            hosts[id] = host
+            statuses[id] = status
+        }
+        return (parts, statuses)
+    }
+
+    private func reconcile(host: Host, root initial: HostRoot) -> (Part, HostRoot) {
+        var root = initial
+        guard let status = root.status, status == .ready else {
+            root.watermark = nil; root.cache = [:]
+            var part = Part(status: root.status ?? .unavailable)
+            part.activities = previous?.activities.filter { root.owns($0, host: host.target.id) }.map { old in
+                var row = old
+                if [.running, .waitingForInput].contains(row.phase) { row.markSourceUnavailable() }
+                return row
+            } ?? []
+            return (part, root)
+        }
+        let now = root.now ?? io.now()
+        let family = Self.families(root.rows)
+        var next: [String: Cached] = [:]
+        for (row, _) in family {
+            var item = root.cache[row.id] ?? Cached()
+            if let entry = root.records[row.id], entry.revision != item.record {
+                item.record = entry.revision
+                let record = entry.record, trajectory = record?.trajectory
+                let replaced = item.trajectory?.id != trajectory?.id ||
+                    (trajectory?.last?.index ?? -1) < (item.trajectory?.last?.index ?? -1) || item.identity != record?.identity
+                if replaced { item.progressToolHistory = .init() }
+                if replaced || item.trajectory?.anchor?.index != trajectory?.anchor?.index ||
+                    item.trajectory?.anchor?.type != trajectory?.anchor?.type {
+                    item.metadata = .init(); item.witnessed = nil; item.turn = nil
+                }
+                item.trajectory = trajectory; item.identity = record?.identity; item.live = record?.live
+                item.metadata.fresh = false; item.metadata.runState = nil
+                if let trajectory, let evidence = record?.evidence {
+                    let assembled = AntigravityStore.assemble(evidence.steps, trajectory: trajectory, owner: root.owner)
+                    var value = AntigravityStore.CLIEvidence()
+                    value.steps = assembled.steps
+                    value.calls = AntigravityStore.matchCalls(evidence.calls, planners: assembled.steps)
+                    value.child = evidence.child; value.conflictingFamily = evidence.conflictingFamily
+                    Self.apply(value, to: &item.metadata, trajectory: trajectory, row: row)
+                }
+            }
+            item.summary = row
+            next[row.id] = item
+        }
+        // The helper says whether the program writing each open conversation still runs.
+        var holders: (checked: Set<String>, live: [String: Int32]) = ([], [:])
+        for (id, item) in next {
+            if !host.answering { holders.checked.insert(id) }
+            else if let live = item.live { holders.checked.insert(id); if live { holders.live[id] = 1 } }
+        }
+        if root.watermark == nil { root.watermark = now }
+        let projected = project(family, cache: &next, owner: root.owner, scope: root.scope, source: host.source,
+                                watermark: root.watermark, holders: holders, now: now)
+        root.cache = next
+        var part = Part(status: .ready)
+        part.activities = projected.activities; part.requests = projected.requests
+        return (part, root)
     }
 
     private func enrich(_ live: inout AntigravityProjection.Enrichment, row: AntigravityStore.Summary,

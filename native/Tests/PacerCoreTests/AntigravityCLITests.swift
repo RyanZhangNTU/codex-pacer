@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(PacerMacSupport)
+import PacerMacSupport
+#endif
 import SQLite3
 import XCTest
 @testable import PacerCore
@@ -190,9 +193,9 @@ private final class CLIFixture {
         try summary(id, in: cli, label: "antigravity", state: "IDLE", at: at, steps: 2, input: at - 5)
     }
 
-    func monitor(cliHome: Bool = true) throws -> any LocalHarnessMonitor {
+    func monitor(cliHome: Bool = true, remote: AntigravityRemoteIO? = nil) throws -> any LocalHarnessMonitor {
         var modules = LocalHarnessMonitors(platform: .macOS, io: .init(files: files, events: NoEvents(), antigravity: host,
-            antigravityCLIHome: cliHome ? cli : nil, now: { cliEpoch }))
+            antigravityCLIHome: cliHome ? cli : nil, antigravityRemote: remote, now: { cliEpoch }))
         return modules.monitor(for: try XCTUnwrap(modules.definition(for: .antigravity)))
     }
 }
@@ -369,5 +372,231 @@ final class AntigravityCLITests: XCTestCase {
         XCTAssertEqual(files?.map(\.path), ["/h/.gemini/antigravity-cli/presence/\(cliRoot).lock",
                                             "/h/.gemini/antigravity-cli/conversations/\(cliRoot).db"])
         XCTAssertEqual(AgentProvider.antigravity.validatedSessionID("cli-" + cliRoot), "cli-" + cliRoot)
+    }
+}
+
+/// A host's helper that sends what a test gives it.
+private final class ScriptedHost: ChildProcessConnection, @unchecked Sendable {
+    let output: @Sendable (Data) async -> Void
+    let ended: @Sendable () async -> Void
+    let exited = ShutdownSignal(), ioClosed = ShutdownSignal()
+    private let lock = NSLock()
+    private var running = true, closes = 0, lines: [Data] = []
+    init(output: @escaping @Sendable (Data) async -> Void, ended: @escaping @Sendable () async -> Void) {
+        self.output = output; self.ended = ended
+    }
+    var isRunning: Bool { lock.withLock { running } }
+    var terminationStatus: Int32? { isRunning ? nil : 0 }
+    var closeCount: Int { lock.withLock { closes } }
+    var written: [Data] { lock.withLock { lines } }
+    func errorMessage() -> String { "" }
+    func write(_ data: Data) throws { lock.withLock { lines.append(data) } }
+    func close() { lock.withLock { closes += 1; running = false }; exited.finish(); ioClosed.finish() }
+    func terminateImmediately() { close() }
+    func send(_ json: String) async { await output(Data((json + "\n").utf8)) }
+}
+
+private final class ScriptedLauncher: HelperProcessLauncher, @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [(command: String, host: ScriptedHost)] = []
+    func launch(_ request: ChildProcessRequest, output: @escaping @Sendable (Data) async -> Void,
+                ended: @escaping @Sendable () async -> Void) throws -> any ChildProcessConnection {
+        let child = ScriptedHost(output: output, ended: ended)
+        lock.withLock { values.append((request.arguments.last ?? "", child)) }
+        return child
+    }
+    var children: [ScriptedHost] { lock.withLock { values.map(\.host) } }
+    var commands: [String] { lock.withLock { values.map(\.command) } }
+}
+
+/// Runs the host helper on this Mac in place of ssh, with a fixture as its home.
+private final class HelperHereLauncher: HelperProcessLauncher, @unchecked Sendable {
+    let home: URL
+    init(home: URL) { self.home = home }
+    func launch(_ request: ChildProcessRequest, output: @escaping @Sendable (Data) async -> Void,
+                ended: @escaping @Sendable () async -> Void) throws -> any ChildProcessConnection {
+        // `python3 -I -u -c '<helper>' <interval> <names>` runs the bundled helper.
+        let command = request.arguments.last ?? ""
+        guard let quote = command.range(of: "' ", options: .backwards) else { throw CocoaError(.fileReadCorruptFile) }
+        let tail = command[quote.upperBound...].split(separator: " ").map(String.init)
+        var environment = ProcessInfo.processInfo.environment
+        environment["HOME"] = home.path
+        #if canImport(PacerMacSupport)
+        return try MacHelperProcessLauncher().launch(.init(executable: PythonFixture.executable,
+            arguments: ["-I", "-u", "-c", AntigravityRemoteProbe.script] + tail, environment: environment), output: output, ended: ended)
+        #else
+        throw CocoaError(.featureUnsupported)
+        #endif
+    }
+}
+
+final class AntigravityRemoteTests: XCTestCase {
+    private let gpu = RemoteActivityTarget(id: "remote-ssh-discovered:gpu", name: "GPU box", alias: "gpu", home: "~/.gemini/antigravity")
+    private func remote(_ launcher: any HelperProcessLauncher) -> AntigravityRemoteIO {
+        AntigravityRemoteIO(sshExecutable: URL(fileURLWithPath: "/fixture/ssh"), processes: launcher, sshArguments: { ["-T", "--", $0.alias] })
+    }
+    private func local() throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-agy-local-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+    private func until(_ updates: CLIUpdates, _ condition: (HarnessActivity) -> Bool) async throws -> HarnessActivity {
+        for _ in 0..<200 {
+            let value = await updates.last
+            if condition(value) { return value }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let value = await updates.last
+        XCTFail("no matching update: \(value.activities.map(\.id))")
+        return value
+    }
+
+    /// A running agy turn on the host: input, a planner, a report and a planner still writing.
+    private let running = #"""
+    {"kind":"root","owner":"cli","status":"ready","now":1800000000,"rows":[{"id":"44444444-4444-4444-8444-444444444444","title":"Synthetic CLI task",
+    "count":4,"updated":1800000009,"status":"CASCADE_RUN_STATUS_RUNNING","parent":null,"depth":0,"background":false,"inputTime":1800000001,"inputIndex":0,
+    "record":{"identity":"1:2","trajectory":{"id":"77777774-4444-4444-8444-444444444444","anchor":[0,14,3],"first":1,
+    "tail":[[0,14,3],[1,15,3],[2,132,3],[3,15,8]],"open":[[3,15,8]]},"error":null,"evidenceError":null,"live":true,
+    "evidence":{"steps":[{"i":0,"t":14,"s":3,"m":{"created":1800000001,"execution":"execution-1","generator":0},"p":null},
+    {"i":1,"t":15,"s":3,"m":{"created":1800000002,"viewable":1800000003,"finished":1800000005,"execution":"execution-1","generator":0},"p":null},
+    {"i":2,"t":132,"s":3,"m":{"created":1800000006,"completed":1800000007,"execution":"execution-1","generator":0,"tool":"call_mcp_tool"},
+    "p":{"wait":null,"asks":false,"server":true,"unidentified":false,"args":"{\"percent\":40}"}},
+    {"i":3,"t":15,"s":8,"m":{"created":1800000008,"execution":"execution-1","generator":1},"p":null}],
+    "calls":[{"indices":[1],"execution":"execution-1","model":"gemini-test-high","display":"Gemini Test","tokens":120,"duration":3.0,"used":20001,"capacity":512000}],
+    "child":null,"conflictingFamily":false}}}]}
+    """#.replacingOccurrences(of: "\n", with: "")
+
+    func testHostTasksCarryTheirHostUntilItsHelperGoes() async throws {
+        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates()
+        let m = try f.monitor(cliHome: false, remote: remote(launcher))
+        await m.start(home: try local(), policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let host = try XCTUnwrap(launcher.children.first)
+        XCTAssertTrue(try XCTUnwrap(launcher.commands.first).hasPrefix("python3 -I -u -c '"))
+        await host.send(#"{"kind":"status","roots":{"app":false,"cli":true},"now":1800000000}"#)
+        await host.send(running)
+        var snapshot = await updates.last
+        var task = try XCTUnwrap(snapshot.activities.first)
+        XCTAssertEqual(task.threadID, "cli-" + cliRoot)
+        XCTAssertEqual(task.sourceHostID, gpu.id); XCTAssertEqual(task.sourceHost, "GPU box")
+        XCTAssertEqual(task.id, AgentProvider.antigravity.activityID(sessionID: "cli-" + cliRoot, sourceHostID: gpu.id))
+        XCTAssertEqual(task.phase, .running)
+        XCTAssertEqual(task.currentProgress?.percent, 40)
+        var status = try XCTUnwrap(snapshot.remoteStatuses[gpu.id])
+        XCTAssertTrue(status.connected); XCTAssertEqual(status.sourceAvailable, true); XCTAssertEqual(status.sourceName, "GPU box")
+        // Rows repeat in every frame; an unchanged record is not sent again.
+        let cut = try XCTUnwrap(running.range(of: #","record":"#))
+        let unchanged = String(running[..<cut.lowerBound]) + "}]}"
+        XCTAssertFalse(unchanged.contains("record"))
+        await host.send(unchanged)
+        snapshot = await updates.last
+        XCTAssertEqual(snapshot.activities.first?.phase, .running)
+        XCTAssertEqual(snapshot.activities.first?.currentProgress?.percent, 40)
+        // The helper reads as often as this Mac does.
+        await m.updatePolicy(.expanded)
+        XCTAssertEqual(host.written.last.flatMap { String(data: $0, encoding: .utf8) }, "{\"interval\":1}\n")
+        // Without its helper nothing on the host can be shown running.
+        await host.ended()
+        snapshot = await updates.last
+        task = try XCTUnwrap(snapshot.activities.first)
+        XCTAssertEqual(task.phase, .unknown)
+        status = try XCTUnwrap(snapshot.remoteStatuses[gpu.id])
+        XCTAssertFalse(status.connected)
+        await m.updateRemoteTargets([])
+        snapshot = await updates.last
+        XCTAssertTrue(snapshot.activities.isEmpty); XCTAssertTrue(snapshot.remoteStatuses.isEmpty)
+        await m.stop()
+    }
+
+    func testHostThatStopsWritingIsNotRunningAndHostWithoutFoldersParks() async throws {
+        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates()
+        let m = try f.monitor(cliHome: false, remote: remote(launcher))
+        await m.start(home: try local(), policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let host = try XCTUnwrap(launcher.children.first)
+        await host.send(running.replacingOccurrences(of: #""live":true"#, with: #""live":false"#))
+        var snapshot = await updates.last
+        XCTAssertEqual(snapshot.activities.first?.phase, .unknown, "agy no longer holds the conversation")
+        XCTAssertTrue(snapshot.requests.isEmpty)
+        // A host without Antigravity releases its helper and is looked at again later.
+        await host.send(#"{"kind":"status","roots":{"app":false,"cli":false},"now":1800000000}"#)
+        snapshot = await updates.last
+        XCTAssertEqual(host.closeCount, 1)
+        XCTAssertTrue(snapshot.activities.isEmpty)
+        let status = try XCTUnwrap(snapshot.remoteStatuses[gpu.id])
+        XCTAssertEqual(status.sourceAvailable, false); XCTAssertEqual(status.remoteHostOnline, true); XCTAssertFalse(status.hasConnectionFailure)
+        await m.refresh()
+        XCTAssertEqual(launcher.children.count, 1)
+        await m.stop()
+    }
+
+    func testFramesRefuseMalformedRowsAndKeepRowsWhileRetrying() throws {
+        let frame = #"""
+        {"kind":"root","owner":"app","status":"ready","rows":[{"id":"../x","count":1,"status":"S","depth":0,"inputIndex":-1},
+        {"id":"66666666-6666-4666-8666-666666666666","title":null,"count":2,"updated":1800000000,"status":"CASCADE_RUN_STATUS_IDLE",
+        "parent":null,"depth":0,"background":false,"inputTime":null,"inputIndex":-1,"record":{"trajectory":null,"error":"retry"}}]}
+        """#.replacingOccurrences(of: "\n", with: "")
+        guard case .root(let root) = try XCTUnwrap(AntigravityRemoteFrame.decode(Data(frame.utf8))) else { return XCTFail() }
+        XCTAssertEqual(root.owner, .app); XCTAssertEqual(root.rows.map(\.summary.id), [appTask])
+        XCTAssertEqual(root.rows.first?.record??.error, .retrySoon)
+        let retry = #"{"kind":"root","owner":"cli","status":"retry","rows":[]}"#
+        guard case .root(let waiting) = try XCTUnwrap(AntigravityRemoteFrame.decode(Data(retry.utf8))) else { return XCTFail() }
+        XCTAssertTrue(waiting.retrying)
+        XCTAssertNil(AntigravityRemoteFrame.decode(Data(#"{"kind":"root","owner":"other","status":"ready","rows":[]}"#.utf8)))
+        XCTAssertNil(AntigravityRemoteFrame.decode(Data("not json".utf8)))
+        // An evidence tail that does not match its trajectory is dropped.
+        let mismatched = running.replacingOccurrences(of: #"{"i":3,"t":15"#, with: #"{"i":4,"t":15"#)
+        guard case .root(let value) = try XCTUnwrap(AntigravityRemoteFrame.decode(Data(mismatched.utf8))) else { return XCTFail() }
+        XCTAssertNotNil(value.rows.first?.record??.trajectory)
+        XCTAssertNil(value.rows.first?.record??.evidence)
+    }
+
+    func testCapKeepsLiveTasksAndTheParentsTheyShowUnder() {
+        var value = HarnessActivity()
+        let at = Date(timeIntervalSince1970: 1_800_000_000)
+        for index in 0..<600 {
+            var row = SessionActivity.observedSession(provider: .antigravity, session: String(format: "%08d-0000-4000-8000-000000000000", index),
+                                                      stage: .thinking, at: at.addingTimeInterval(Double(index)))
+            if index != 0 && index != 1 { row.applyObservedTurn(.finished, id: "t\(index)", started: at, at: at.addingTimeInterval(Double(index)), live: false) }
+            if index == 1 { row.updateParent(String(format: "%08d-0000-4000-8000-000000000000", 2)) }
+            value.activities.append(row)
+        }
+        AntigravityMonitor.cap(&value)
+        XCTAssertEqual(value.activities.count, AntigravityMonitor.maximumRows)
+        let kept = Set(value.activities.compactMap(\.threadID))
+        // The oldest rows are live, so they stay, and so does the parent a live child shows under.
+        XCTAssertTrue(kept.contains(String(format: "%08d-0000-4000-8000-000000000000", 0)))
+        XCTAssertTrue(kept.contains(String(format: "%08d-0000-4000-8000-000000000000", 1)))
+        XCTAssertTrue(kept.contains(String(format: "%08d-0000-4000-8000-000000000000", 2)))
+        XCTAssertTrue(kept.contains(String(format: "%08d-0000-4000-8000-000000000000", 599)))
+        XCTAssertFalse(kept.contains(String(format: "%08d-0000-4000-8000-000000000000", 3)))
+    }
+
+    /// The bundled helper itself, run here against a synthetic host home.
+    func testHelperReadsAHostsAppAndAgyFolders() async throws {
+        #if !canImport(PacerMacSupport)
+        throw XCTSkip("SSH hosts run the helper; Windows pipes cannot be polled by it.")
+        #else
+        let f = try CLIFixture(appFolder: true), updates = CLIUpdates()
+        try f.write([.input(1), .planner(2), .report(#"{"percent":40}"#, at: 6), .waiting(8, interaction: PB().message(21,
+            PB().message(1, PB().string(1, "mcp").string(2, "codex-pacer_pacer_progress/report_progress"))))], at: 9)
+        try f.writeApp(appTask, at: 11)
+        let home = try local()
+        try FileManager.default.createSymbolicLink(at: home.appendingPathComponent(".gemini"), withDestinationURL: f.root)
+        let m = try f.monitor(cliHome: false, remote: remote(HelperHereLauncher(home: home)))
+        await m.start(home: try local(), policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let snapshot = try await until(updates) { $0.activities.filter { $0.sourceHostID == self.gpu.id }.count == 2 }
+        let agy = try XCTUnwrap(snapshot.activities.first { $0.threadID == "cli-" + cliRoot })
+        XCTAssertEqual(agy.sourceHost, "GPU box"); XCTAssertEqual(agy.phase, .waitingForInput)
+        XCTAssertEqual(agy.currentProgress?.percent, 40)
+        let request = try XCTUnwrap(snapshot.requests.first)
+        XCTAssertEqual(request.kind, .approval); XCTAssertTrue(request.requestsProgressApproval); XCTAssertEqual(request.sourceHostID, gpu.id)
+        let app = try XCTUnwrap(snapshot.activities.first { $0.threadID == appTask })
+        XCTAssertEqual(app.phase, .completed); XCTAssertEqual(app.sourceHostID, gpu.id)
+        XCTAssertEqual(snapshot.remoteStatuses[gpu.id]?.connected, true)
+        await m.stop()
+        #endif
     }
 }

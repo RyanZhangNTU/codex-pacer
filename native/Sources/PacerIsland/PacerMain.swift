@@ -447,6 +447,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if activity.provider == .antigravity, let session = activity.threadID, AntigravitySession.isCLI(session) {
             // A CLI task opens in the terminal running agy, never in the app.
             guard activity.sourceHostID == nil, let cliHome = model.antigravityCLIHome else {
+                if activity.sourceHostID != nil { return .failed(L10n.text("activity.antigravity_cli_remote")) }
                 return .failed(L10n.text("activity.antigravity_cli_host_missing"))
             }
             let current = await Task.detached(priority: .userInitiated) {
