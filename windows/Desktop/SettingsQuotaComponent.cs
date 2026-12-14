@@ -127,7 +127,7 @@ internal sealed partial class SettingsWindow
         }
         if (!session.Current.TaskbarMode)
             Segments("show", Q("show"), quota.Show, new[] { "ringAndNumber", "ringOnly", "numberOnly" }.Select(key => (key, Q("show." + key))).ToArray());
-        if (quota.Show != "ringOnly")
+        if (!session.Current.TaskbarMode && quota.Show != "ringOnly")
         {
             if (selections.Select(Service).Any(s => s.Windowed))
                 Segments("number", Q("number"), quota.Number, [("remaining", ui.Text("settings.remaining_quota")), ("pace", ui.Text("quota.pace"))]);

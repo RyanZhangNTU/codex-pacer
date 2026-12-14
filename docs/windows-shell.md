@@ -149,20 +149,22 @@ Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle
 
 ## Taskbar mode
 
-One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons when Explorer broadcasts `TaskbarCreated`.
+One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons on `TaskbarCreated`. If Explorer rejects an add because it still has the ID, the host tries to modify it and sets the callback version on success.
 
-Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout.
+Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout. Search finds Layout by either icon choice and both Layout and Position by Taskbar.
 
 - **One Icon** (`single`, the default) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
 - **Separate Icons** (`separate`) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
 
-In One Icon the Quota tile works like the other two: a plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota. You can choose which warnings to show. One Icon always uses a dot, so it hides the style and limit controls.
+In One Icon the Quota tile works like the other two. A plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota.
 
-Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. An active warning adds a dot at the top left of the first icon if warnings are in the layout.
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings. An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
+
+The DeepSeek ring link and Notifications page use the active layout. The engine uses that layout's warning kinds and placement for reminders.
 
 Click a preview icon or press Enter or Space to inspect it. In Separate Icons, use Left or Right to move a quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
 
-Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
+Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on theme, high contrast, system color, DPI and display changes, and frees replaced handles. In high contrast the window background determines light or dark ink. A pending projection keeps the last face. A failed projection or stopped engine falls back to the logo.
 
 The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`, which can be the overflow chevron. Alerts use icon 1. The shell places the HWND once in the anchor monitor's work area before showing the flyout. The surface rests 12 pixels from the taskbar. Height changes resize the surface and its region inside the fixed window. The glass backdrop follows the same outline, and clicks outside it pass through.
 
@@ -214,7 +216,7 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 ## Displays and fullscreen
 
-- In Settings → Position, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint.
+- In Settings → Position, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
 - The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
@@ -252,6 +254,7 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
 | Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
+| Taskbar | `taskbarMode`, `taskbarConfiguration` | off, Core's menu bar layout for the enabled services |
 | Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
 | Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
 | Legacy quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
@@ -266,13 +269,14 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
 | Welcome and What's New | `welcomeGuideVersion`, `whatsNewVersion` | `0`, unset |
 
-Windows stores `compactBarConfiguration` as base64-encoded UTF-8 JSON in schema 2, with a 32,768-byte limit on the decoded data. It holds the lanes, warnings, quota instances, shared ring choices and other component settings. On first use, Core imports the 4.10.0 layout, component options, ring choices and quota window IDs. The shell saves the result under the new key and preserves the old settings for downgrade. A fresh profile starts with Core’s standard layout. The wallet still reads `deepseekRingPeriod` for its budget ring.
+Windows stores `compactBarConfiguration` and `taskbarConfiguration` as base64-encoded UTF-8 JSON in schema 2, each limited to 32,768 decoded bytes. Both hold lanes, warnings, quota instances, shared ring choices and other component settings. The wallet still reads `deepseekRingPeriod` for its budget ring.
 
 In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. If you turn off one of two services, the bar shows the other one. The component hides only when all its services are off. It keeps its settings and position.
 
 Encoding rules:
 
-- The compact and expanded layouts, their options and `islandDisplayPlaces` use base64 for the Mac's UTF-8 JSON Data. A damaged `compactBarConfiguration` reads as absent. An explicitly empty layout stays empty. Damaged panel data and places fall back independently.
+- Each default follows the enabled services until the user edits that layout. Reads and unrelated preference changes leave its key absent. When Core imports 4.10.0 layout, component, ring or quota window settings, the shell saves the result under `compactBarConfiguration` and keeps the old keys for downgrade.
+- A damaged island or taskbar configuration reads as absent. An explicitly empty layout stays empty. The expanded layout, its options and `islandDisplayPlaces` also use base64 for the Mac's UTF-8 JSON Data and fall back independently on damage.
 - During migration, an empty or unknown legacy ring value means no ring. An absent key selects the automatic ring.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.

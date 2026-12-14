@@ -26,9 +26,17 @@ internal sealed class TrayIcons : IDisposable
     private int pixelSize;
     private int refreshPending;
     private bool light, disposed, environmentPending;
-    private CompactProjection? projection;
-    private EngineHeader? header;
-    private bool hasWarning;
+    private Frame frame;
+
+    internal readonly record struct Frame(CompactProjection? Projection, EngineHeader? Header, bool HasWarning)
+    {
+        internal Frame Update(CompactProjection next, EngineSnapshot? latest, bool pending, bool unavailable)
+        {
+            if (unavailable) return default;
+            if (pending) return this;
+            return next.Settings == null ? default : new(next, latest?.Presentation?.Header, latest?.CompactWarnings is { Count: > 0 });
+        }
+    }
 
     internal TrayIcons(UiText ui, IslandWindow island, EngineClient engine, DesktopPreferences preferences, Action settings, Action quit)
     {
@@ -121,7 +129,7 @@ internal sealed class TrayIcons : IDisposable
         var before = icons.RegisteredIds;
         if (!preferences.TaskbarMode)
         {
-            projection = null; header = null; hasWarning = false;
+            frame = default;
             icons.Update([new(TaskbarLayout.PrimaryUid, "plain", PlainIcon)]);
         }
         else
@@ -129,17 +137,14 @@ internal sealed class TrayIcons : IDisposable
             var ink = new TaskbarInk(light, preferences.AccentColor);
             var latest = engine.LatestSnapshot;
             var next = NativeCompactBar.Taskbar.Read(preferences, ui.Language, NativeCompactBar.Providers(preferences, latest), latest?.CompactContext);
-            if (next.Settings != null && !NativeCompactBar.Taskbar.LastPending)
-            {
-                projection = next; header = latest?.Presentation?.Header;
-                hasWarning = latest?.CompactWarnings is { Count: > 0 };
-            }
-            if (projection is not { } shown)
+            frame = frame.Update(next, latest, NativeCompactBar.Taskbar.LastPending, engine.IsConnectionClosed || ShellProjection.LastFailure == "unavailable");
+            if (frame.Projection is not { } shown)
                 icons.Update([new(TaskbarLayout.PrimaryUid, ("fallback", pixelSize), () =>
                     TrayIconBitmap.Create(new TaskbarIconFace(TaskbarFaceKind.Logo, null, BadgeOptions.Default, null, false, ink, pixelSize)))], force);
             else
             {
-                icons.Update(TaskbarLayout.Icons(shown.Settings, header, hasWarning, shown.VisibleQuotaIds).Select(icon =>
+                var header = frame.Header;
+                icons.Update(TaskbarLayout.Icons(shown.Settings, header, frame.HasWarning, shown.VisibleQuotaIds).Select(icon =>
                 {
                     var face = TaskbarIconFace.Drawing(icon, shown, header, ink, pixelSize);
                     return new TrayImage(icon.Uid, face.Signature, () => TrayIconBitmap.Create(face.Create()));
@@ -187,6 +192,10 @@ internal sealed class TrayIcons : IDisposable
         current.Show(new System.Drawing.Point((int)point.X, (int)point.Y));
     }
 
+    internal static bool EnvironmentChanged(int message, IntPtr wParam, IntPtr lParam) =>
+        message is 0x0015 or 0x007e or 0x02e0 || message == 0x001a &&
+        (wParam.ToInt64() is 47 or 0x0043 || lParam != IntPtr.Zero && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet");
+
     private IntPtr Receive(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         if (disposed) return IntPtr.Zero;
@@ -194,9 +203,7 @@ internal sealed class TrayIcons : IDisposable
         {
             icons.ExplorerRestarted(); IconsChanged?.Invoke(); QueueEnvironmentChange();
         }
-        else if (message is 0x007e or 0x02e0 ||
-            message == 0x001a && (wParam.ToInt64() == 47 || lParam != IntPtr.Zero && Marshal.PtrToStringUni(lParam) == "ImmersiveColorSet"))
-            QueueEnvironmentChange();
+        else if (EnvironmentChanged(message, wParam, lParam)) QueueEnvironmentChange();
         else if (message == Callback)
         {
             uint packed = unchecked((uint)lParam.ToInt64()), uid = packed >> 16;

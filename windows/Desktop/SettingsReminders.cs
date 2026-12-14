@@ -66,7 +66,8 @@ internal sealed partial class SettingsWindow
     {
         var check = new CheckBox { Style = (Style)FindResource("SettingsCheck") };
         Identify(check, "settings.reminders." + kind, title + " · " + ui.Text("main.notify.bar")); editors.Add(check); reminderKinds[kind] = check;
-        BindToggle(check, (p, value) => NativeCompactBar.Shared.EditAsync(p, ui.Language, NativeCompactBar.Providers(p, engine?.LatestSnapshot), new(value ? "warning" : "warningOff", kind)));
+        BindToggle(check, (p, value) => (p.TaskbarMode ? NativeCompactBar.Taskbar : NativeCompactBar.Shared)
+            .EditAsync(p, ui.Language, NativeCompactBar.Providers(p, engine?.LatestSnapshot), new(value ? "warning" : "warningOff", kind)));
         return check;
     }
     /// System notifications still follow their one switch (DeepSeek's also its
@@ -344,8 +345,9 @@ internal sealed partial class SettingsWindow
         AutomationProperties.SetName(soundPicker, ui.Text("main.notify.sound") + " " + soundPicker.Content);
         bool Module(string provider) => snapshot?.Modules?.FirstOrDefault(value => value.Provider == provider)?.Enabled
             ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == provider) ?? preferences.ProviderModes[provider] != "disabled";
-        var warnings = NativeCompactBar.Shared.Read(preferences, ui.Language, NativeCompactBar.Providers(preferences, snapshot), snapshot?.CompactContext, session: session).Components.FirstOrDefault(value => value.Id == "warnings");
-        foreach (var pair in reminderKinds) { pair.Value.IsChecked = warnings?.Shown == true && preferences.WarningKinds.Contains(pair.Key); pair.Value.IsEnabled = enabled && connected && warnings != null; }
+        var layout = ReadCompact(preferences.TaskbarMode);
+        var warnings = layout.Components.FirstOrDefault(value => value.Id == "warnings");
+        foreach (var pair in reminderKinds) { pair.Value.IsChecked = warnings?.Shown == true && layout.Warnings.Contains(pair.Key); pair.Value.IsEnabled = enabled && connected && warnings != null; }
         reminderQuotaRows!.Visibility = Module("codex") || Module("claude") ? Visibility.Visible : Visibility.Collapsed;
         reminderWalletRows!.Visibility = Module("deepseek") ? Visibility.Visible : Visibility.Collapsed;
         reminderResetRows!.Visibility = Module("codex") ? Visibility.Visible : Visibility.Collapsed;

@@ -107,8 +107,14 @@ internal static class DeepSeekSettingsChecks
                 AutomationProperties.GetAutomationId(menu) == "compact.quota.service.0" && Equals(menu.SelectedValue, "deepseek")));
             Check(!Descendants(window).OfType<ComboBox>().Any(menu => menu.IsVisible && AutomationProperties.GetAutomationId(menu).StartsWith("compact.quota.period."))
                 && store.Load().Value.DeepSeekRingPeriod == "week", "The wallet card keeps the saved weekly budget period");
+            var trayRing = TaskbarLayout.FilterConfiguration(session.Current.CompactBarConfiguration!);
             await session.ChangeAsync(p => p with { CompactBarConfiguration = original.CompactBarConfiguration });
             await window.NavigateAsync("deepseek"); await Pump();
+            await session.ChangeAsync(p => p with { TaskbarMode = true, TaskbarConfiguration = trayRing });
+            await Until(() => (string)Find<Button>(window, "settings.deepseek.ring_link").Content == ui.Text("deepseek.ring_hint.change"));
+            Check(session.Current.TaskbarMode && session.Current.CompactBarConfiguration == original.CompactBarConfiguration,
+                "The ring link offers Change for the Taskbar ring while the island keeps a number-only wallet");
+            await session.ChangeAsync(p => p with { TaskbarMode = false, TaskbarConfiguration = null });
             daily = Find<TextBox>(window, "settings.deepseek.budget.daily"); weekly = Find<TextBox>(window, "settings.deepseek.budget.weekly");
             budget = Find<RadioButton>(window, "settings.deepseek.mode.budget"); balance = Find<RadioButton>(window, "settings.deepseek.mode.balance");
             // Where the money went and the week are blocks on the Expanded Panel page, as on the Mac.

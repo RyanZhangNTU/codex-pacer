@@ -307,7 +307,7 @@ internal sealed partial class SettingsWindow
         clock.Children.Add(Choice("clockShow", "layout.option.clock_show", CompactOptionSegments("clockShow", "layout.option.clock_show",
             [("always", "layout.option.clock_show.always"), ("peak", "layout.option.clock_show.peak")], value => Choose("clockShow", value))));
         compactInspectorPanels["priceClock"] = clock; body.Children.Add(clock);
-        // One Icon always uses a dot. All modes link to Notifications for the warning choices.
+        // Both taskbar modes use a dot. All modes link to Notifications for the warning choices.
         var warnings = new StackPanel(); warnings.Children.Add(Hair());
         var chooseRow = new Grid();
         chooseRow.ColumnDefinitions.Add(new ColumnDefinition()); chooseRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -389,7 +389,7 @@ internal sealed partial class SettingsWindow
         compactProjection = projection;
         bool single = SingleTaskbarIcon;
         if (single != wasSingle) ArrangeCompactGroups(compactGroups!, projection);
-        compactWarningOptions!.Visibility = single ? Visibility.Collapsed : Visibility.Visible;
+        compactWarningOptions!.Visibility = taskbar ? Visibility.Collapsed : Visibility.Visible;
         bool docked = session.Current.DisplayMode != "notch" &&
             (session.Current.IslandPlacement?.Vertical ?? session.Current.Position != "center");
         compactEditor.Update(projection, !taskbar && docked, !taskbar && session.Current.DisplayMode == "notch",

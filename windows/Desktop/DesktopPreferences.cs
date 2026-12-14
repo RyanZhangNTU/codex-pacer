@@ -357,6 +357,9 @@ internal sealed record DesktopPreferences
     internal object EngineConfiguration()
     {
         if (!IsValid) throw new ArgumentException("Invalid Windows settings.");
+        var taskbar = TaskbarMode ? CompactBarSettings.Read(TaskbarConfiguration) : null;
+        var warnings = TaskbarMode ? WarningChoices : WarningKinds;
+        if (taskbar != null) warnings = WarningChoices.Intersect(taskbar.Warnings).ToArray();
         return new
         {
             providerModes = ProviderModes, hideProjects = HideProjects, retentionMinutes = RetentionMinutes,
@@ -393,10 +396,10 @@ internal sealed record DesktopPreferences
             taskAlertSound = TaskAlertSound,
             deepseekSettings = new { mode = DeepSeekMode, daily = DeepSeekDailyBudget, weekly = DeepSeekWeeklyBudget,
                 ringPeriod = DeepSeekRingPeriod, speedSource = DeepSeekSpeedSource, showsTurnCost = DeepSeekShowsTurnCost, balanceSource = DeepSeekBalanceSource },
-            // The reminders that follow the bar's warnings notify only while it shows them. Only this
-            // flag reaches the engine, so reordering the bar stays a presentation edit.
-            reminderSettings = new { warnings = WarningKinds, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
-                warningsOnBar = WarningsOnBar(CompactBarConfiguration ?? CompactLayout) },
+            // Reminders follow the active bar. Its component order stays local.
+            reminderSettings = new { warnings, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
+                warningsOnBar = TaskbarMode ? taskbar == null || taskbar.Leading.Contains("warnings") || taskbar.Trailing.Contains("warnings")
+                    : WarningsOnBar(CompactBarConfiguration ?? CompactLayout) },
             expandedPanel = new { layout = ExpandedPanelLayout, options = ExpandedPanelOptions, deepseekDetailed = DeepSeekPanelStyle != "simple" },
             codexExecutable = CodexExecutable,
             codexHome = CodexHome,

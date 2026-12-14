@@ -380,7 +380,7 @@ public partial class IslandWindow : Window
         if (expandModeChanged || placementChanged || screenChanged) CancelHiddenHover();
         UpdateCollapsedVisibility();
         if (expandModeChanged) { foregroundBeforeBarClick = null; UpdateMainAction(); }
-        if (!InTaskbarMode) RememberDisplayPlace(preferences);
+        if (!InTaskbarMode) RememberDisplayPlace(preferences, leavingTaskbar: taskbarChanged);
         // Light Liquid Glass turns the whole island light before its surface changes.
         bool toneChanged = PacerPalette.ApplyTone(preferences.IslandAppearance == "liquidGlassLight");
         PreferSurface(preferences.IslandAppearance);

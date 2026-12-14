@@ -12,7 +12,7 @@ internal static class TaskbarChecks
 
     internal static void Run()
     {
-        Codec(); Icons(); Promotion(); Placement(); ClickRace(); IconHost();
+        Codec(); Reminders(); Icons(); Promotion(); Placement(); ClickRace(); IconHost(); RegistrationRecovery();
     }
 
     private static void Codec()
@@ -49,6 +49,24 @@ internal static class TaskbarChecks
         Check(oldView.IsValid && !oldView.TaskbarMode && oldView.TaskbarConfiguration == null && oldView.DisplayMode == "floating"
             && JsonNode.DeepEquals(root["future.mode"], rewritten["future.mode"]) && JsonNode.DeepEquals(root["future.configuration"], rewritten["future.configuration"]),
             "The schema-2 known-property decode and original-object encode preserve unknown settings through an edit");
+    }
+
+    private static void Reminders()
+    {
+        static void Expect(DesktopPreferences preferences, bool placed, string[] kinds)
+        {
+            var reminders = JsonSerializer.SerializeToElement(preferences.EngineConfiguration()).GetProperty("reminderSettings");
+            Check(reminders.GetProperty("warningsOnBar").GetBoolean() == placed
+                && reminders.GetProperty("warnings").EnumerateArray().Select(kind => kind.GetString()).SequenceEqual(kinds),
+                "The engine receives warning placement and kinds from the active layout");
+        }
+        const string hidden = """{"version":1,"leading":["activity"],"trailing":[],"quotas":{},"warnings":["budget"]}""";
+        var island = new DesktopPreferences { CompactBarConfiguration = hidden, WarningKinds = ["budget"], TaskbarConfiguration = Layout };
+        Expect(new(), true, DesktopPreferences.WarningChoices);
+        Expect(island, false, ["budget"]);
+        Expect(island with { TaskbarMode = true }, true, ["ssh"]);
+        Expect(island with { TaskbarMode = true, TaskbarConfiguration = null }, true, DesktopPreferences.WarningChoices);
+        Expect(new() { TaskbarMode = true, TaskbarConfiguration = hidden }, false, ["budget"]);
     }
 
     private static void Icons()
@@ -223,6 +241,33 @@ internal static class TaskbarChecks
         calls.Clear(); host.Dispose();
         Check(calls.SequenceEqual([(TrayCommand.Delete, 1u, IntPtr.Zero)]) && destroyed[^1] == new IntPtr(6),
             "Exit deletes the remaining icon and frees its handle");
+    }
+
+    private static void RegistrationRecovery()
+    {
+        var calls = new List<(TrayCommand Command, IntPtr Handle)>();
+        bool present = false;
+        using var host = new TrayIconSet((command, _, handle) =>
+        {
+            calls.Add((command, handle));
+            if (command == TrayCommand.Add && !present) { present = true; return true; }
+            return present && command is TrayCommand.Modify or TrayCommand.SetVersion;
+        }, _ => { });
+        void Recovered(int handle)
+        {
+            Check(host.Contains(1) && host.RegisteredIds.SequenceEqual([1u]) && calls.SequenceEqual([
+                (TrayCommand.Add, new IntPtr(handle)), (TrayCommand.Modify, new IntPtr(handle)), (TrayCommand.SetVersion, IntPtr.Zero)]),
+                "An ID still owned by Explorer accepts the same handle via MODIFY and keeps version 4 callbacks");
+        }
+        var first = new TrayImage(1, "first", () => new IntPtr(1));
+        host.Update([first]);
+        calls.Clear(); host.ExplorerRestarted(); Recovered(1);
+        calls.Clear(); host.Update([first]);
+        Check(calls.Count == 0, "A recovered registration does not keep retrying ADD");
+        host.Update([]);
+        Check(calls.SequenceEqual([(TrayCommand.Delete, IntPtr.Zero)]) && !host.Contains(1) && present,
+            "A rejected delete leaves the ID in Explorer");
+        calls.Clear(); host.Update([new(1, "second", () => new IntPtr(2))]); Recovered(2);
     }
 
     private static void Promotion()

@@ -118,7 +118,9 @@ internal static class CollapsedLayoutChecks
             }
             window.CapturePreview(Path.Combine(output, "settings-collapsed-" + name + "-initial.png"));
             var tps = Find<FrameworkElement>(window, "compact.chip.tps");
-            await Until(() => session.Current.CompactBarConfiguration != null && editor.IsEnabled);
+            await Until(() => editor.IsEnabled);
+            await session.WaitForChangesAsync();
+            Check(session.Current.CompactBarConfiguration == null, "Reading the standard island with a context leaves it unsaved");
             int beforeClick = saves;
             Point start = Centre(tps, editor); string? unchanged = session.Current.CompactBarConfiguration;
             Check(editor.BeginPointer("tps", start), "A visible chip must accept its pointer");
@@ -129,7 +131,8 @@ internal static class CollapsedLayoutChecks
             ulong before = engine.LatestSnapshot!.Sequence;
             Check(editor.BeginPointer("tps", start), "The source chip must remain usable"); editor.MovePointer(end, true); await editor.EndPointer(end); await Pump();
             var state = await NativeCompactBar.Shared.ReadAsync(session.Current, language, ["codex", "claude", "deepseek"]);
-            Check(state.EditorTrailing.Last() == "tps" && !state.EditorLeading.Contains("tps"), "Dropping at the lane end must move the actual shared component");
+            Check(session.Current.CompactBarConfiguration != null && state.EditorTrailing.Last() == "tps" && !state.EditorLeading.Contains("tps"),
+                "The first drag saves the layout with the shared component at the lane end");
             Check(configurations == 0 && engine.LatestSnapshot.Sequence == before, "Layout edits cannot configure the engine or request another snapshot");
             await Until(() => ((StackPanel)island.FindName("HeaderTrailing")).Children.Cast<Button>().Any(value => AutomationProperties.GetAutomationId(value) == "compact.row.tps"));
             await island.WaitForPresentationAsync();
@@ -300,6 +303,11 @@ internal static class CollapsedLayoutChecks
             CompactComponentOptions = """{"paceTick":false,"statusWidth":"long"}"""
         };
         var migrated = await engine.ReadAsync(legacy, language, providers, context);
+        var migration = new PreferencesSession(legacy, _ => Task.CompletedTask, _ => true);
+        engine.Read(legacy, language, providers, context, session: migration);
+        await migration.WaitForChangesAsync();
+        Check(migration.Current.CompactBarConfiguration == migrated.ConfigurationJSON && migration.Current.CompactLayout == legacy.CompactLayout,
+            "A context saves the imported layout and keeps the released settings");
         var imported = migrated.Settings!.Quotas.Single();
         Check(migrated.EditorLeading.SequenceEqual([imported.Key]) && migrated.EditorTrailing.Length == 0 &&
             imported.Value is { Show: "ringAndNumber", Number: "pace", NumberFrom: "first" } &&
