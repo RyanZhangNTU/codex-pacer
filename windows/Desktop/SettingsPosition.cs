@@ -10,23 +10,23 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     private RadioButton? notchChoice, freeChoice, taskbarChoice;
-    private FrameworkElement? positionRow, displayRow, perDisplayRow, taskbarLinkRow;
+    private FrameworkElement? positionRow, displayRow, perDisplayRow;
     private TaskbarPromotionHint? taskbarHint;
     private readonly ITrayIconPromotionSource? taskbarPromotionSource;
     private Button? positionReset;
     private ComboBox? displayChoice;
     private CheckBox? fullscreenChoice, perDisplayChoice;
     private TextBlock? positionDisplayName;
-    private TextBlock? displayStatus, fullscreenDetail;
+    private TextBlock? displayStatus, positionLayoutLabel, fullscreenDetail;
     private IReadOnlyList<DisplayMonitor>? displayItemsSource;
     private sealed record DisplayOption(string Mode, DisplayMonitor? Monitor);
 
     private void ClearPosition()
     {
         notchChoice = freeChoice = taskbarChoice = null; positionReset = null;
-        positionRow = displayRow = perDisplayRow = taskbarLinkRow = null; taskbarHint = null;
+        positionRow = displayRow = perDisplayRow = null; taskbarHint = null;
         displayChoice = null; fullscreenChoice = perDisplayChoice = null;
-        positionDisplayName = displayStatus = fullscreenDetail = null; displayItemsSource = null;
+        positionDisplayName = displayStatus = positionLayoutLabel = fullscreenDetail = null; displayItemsSource = null;
     }
     private void BuildPosition()
     {
@@ -69,13 +69,14 @@ internal sealed partial class SettingsWindow
         string linkText = ui.Text("menu_bar.open_layout");
         var link = new Button { Style = (Style)FindResource("SettingsLink"), Content = linkText, FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
         link.SetResourceReference(ForegroundProperty, "SettingsAccentText");
-        Identify(link, "settings.position.taskbar_link", linkText); editors.Add(link);
+        Identify(link, "settings.position.layout_link", linkText); editors.Add(link);
         link.Click += async (_, _) => await NavigateAsync("layout", "collapsedBar");
-        taskbarLinkRow = Row(Label(ui.Text("windows.taskbar_link")), link);
+        var layoutLinkRow = Row(positionLayoutLabel = Label(""), link);
         taskbarHint = new(ui, "settings.position", taskbarPromotionSource);
         displayRow = Row(displayCaption, displayChoice); perDisplayRow = perDisplay;
+        // As on the Mac: the layout link sits under the choices, after the hidden-icon hint in taskbar mode.
         var positionCard = Card(ModeCards(10, new Thickness(14), notchChoice, freeChoice, taskbarChoice),
-            positionRow, displayRow, perDisplayRow, taskbarHint, taskbarLinkRow, fullscreen);
+            taskbarHint, layoutLinkRow, positionRow, displayRow, perDisplayRow, fullscreen);
         form.Children.Add(positionCard);
     }
     private void RefreshPosition()
@@ -88,7 +89,8 @@ internal sealed partial class SettingsWindow
         notchChoice.IsChecked = !taskbar && attached; freeChoice.IsChecked = !taskbar && !attached; taskbarChoice.IsChecked = taskbar;
         positionRow.Visibility = attached || taskbar ? Visibility.Collapsed : Visibility.Visible;
         displayRow!.Visibility = perDisplayRow!.Visibility = taskbar ? Visibility.Collapsed : Visibility.Visible;
-        taskbarLinkRow!.Visibility = fullscreenDetail!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
+        positionLayoutLabel!.Text = ui.Text(taskbar ? "windows.taskbar_link" : "layout.collapsed_link");
+        fullscreenDetail!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
         taskbarHint!.Refresh(session.Current);
         // Nothing to return when the island already sits at the top center, as on the Mac.
         if (positionReset != null) positionReset.IsEnabled = !busy && (session.Current.IslandPlacement != null || session.Current.Position != "center");

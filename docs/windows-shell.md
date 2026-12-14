@@ -153,12 +153,14 @@ One hidden window owns the notification-area icons through `Shell_NotifyIconW`. 
 
 Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout.
 
-- **One Icon** (`single`, the default) shows the activity badge for running tasks, attention requests and unread endings if the badge is in the layout. Otherwise it shows the first visible quota, then the idle badge or the Pacer logo.
-- **Separate Icons** (`separate`) gives the activity badge its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
+- **One Icon** (`single`, the default) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
+- **Separate Icons** (`separate`) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
 
-Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. If warnings are in the layout, an active warning adds a dot at the top left of the first icon.
+In One Icon the Quota tile works like the other two: a plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota. You can choose which warnings to show. One Icon always uses a dot, so it hides the style and limit controls.
 
-Click a preview icon or press Enter or Space to inspect it. One Icon shows the other quotas as faint placeholders. Use Left or Right to move any quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. An active warning adds a dot at the top left of the first icon if warnings are in the layout.
+
+Click a preview icon or press Enter or Space to inspect it. In Separate Icons, use Left or Right to move a quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
 
 Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on taskbar theme, DPI and display messages, and frees replaced handles. Pending projections leave the last face on screen.
 
@@ -212,6 +214,7 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 ## Displays and fullscreen
 
+- In Settings → Position, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint.
 - The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.

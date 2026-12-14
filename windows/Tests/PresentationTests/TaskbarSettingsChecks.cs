@@ -49,26 +49,36 @@ internal static class TaskbarSettingsChecks
             var reset = Find<Button>(window, "settings.position.reset");
             var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
             var detail = Descendants(window).OfType<TextBlock>().Single(text => text.Text == ui.Text("menu_bar.fullscreen_detail"));
-            var link = Find<Button>(window, "settings.position.taskbar_link");
+            double Top(FrameworkElement control) => control.TranslatePoint(new Point(), window).Y;
+            Button LayoutLink(string labelKey)
+            {
+                window.UpdateLayout();
+                var button = Find<Button>(window, "settings.position.layout_link");
+                Check(button.IsVisible && Equals(button.Content, ui.Text("menu_bar.open_layout"))
+                    && button.Foreground is SolidColorBrush ink && ink.Color == ((SolidColorBrush)window.Resources["SettingsAccentText"]).Color
+                    && button.Parent is Grid row && row.Children.OfType<TextBlock>().Single() is { IsVisible: true } label && label.Text == ui.Text(labelKey)
+                    && Top(button) < Top(Find<CheckBox>(window, "settings.position.fullscreen")),
+                    "Position labels the Layout link above Full Screen for " + labelKey);
+                return button;
+            }
+            var link = LayoutLink("layout.collapsed_link");
             var hint = Find<TaskbarPromotionHint>(window, "settings.position.taskbar_hidden");
-            Check(display.IsVisible && memory.IsVisible && reset.IsVisible && fullscreen.IsVisible && !detail.IsVisible && !link.IsVisible && registry.Signal == null,
-                "Island mode shows the position controls without a fullscreen subtitle and leaves the registry watcher off");
+            Check(cards[1].IsChecked == true && display.IsVisible && memory.IsVisible && reset.IsVisible && fullscreen.IsVisible
+                && !detail.IsVisible && Top(link) < Top(reset) && Top(reset) < Top(memory) && registry.Signal == null,
+                "Free Move puts the link under the choices, then the position controls, without a fullscreen subtitle or registry watcher");
             Check(Descendants(taskbar).OfType<CompactQuotaGlyph>().Any(glyph => glyph.Taskbar != null && glyph.RingCount == 1),
                 "The Taskbar choice illustrates the tray with a quota ring");
             Check(Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.position_subtitle"), "Position's subtitle names the taskbar");
-            ((ISelectionItemProvider)new RadioButtonAutomationPeer(taskbar).GetPattern(PatternInterface.SelectionItem)).Select();
+            Select(taskbar);
             await Wait(() => session.Current.TaskbarMode && link.IsEnabled, "Selecting Taskbar saves the mode");
             Check(taskbar.IsChecked == true && !display.IsVisible && !memory.IsVisible && !reset.IsVisible && fullscreen.IsVisible && detail.IsVisible
-                && link.IsVisible && Equals(link.Content, ui.Text("menu_bar.open_layout")) && link.Foreground is SolidColorBrush linkInk
-                && linkInk.Color == ((SolidColorBrush)window.Resources["SettingsAccentText"]).Color
-                && Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text("windows.taskbar_link")),
-                "Taskbar replaces the three position rows with the labeled Layout link and explains fullscreen alerts");
+                && LayoutLink("windows.taskbar_link") == link,
+                "Taskbar updates the same link, hides the position rows and explains fullscreen alerts");
             Check(session.Current.DisplayMode == "floating" && session.Current.IslandPlacement == savedPlace
                 && session.Current.IslandHideMode == "idle" && session.Current.IslandExpandMode == "click", "Entering Taskbar preserves the island preferences");
             registry.Set(0);
             await Wait(() => hint.IsVisible, "A hidden notification-area icon shows the promotion hint");
             window.UpdateLayout();
-            double Top(FrameworkElement control) => control.TranslatePoint(new Point(), window).Y;
             Check(Top(taskbar) < Top(hint) && Top(hint) < Top(link) && Top(link) < Top(fullscreen),
                 "The hidden-icon hint comes between the mode cards and the link, with fullscreen last");
             Check(Find<Button>(window, "settings.position.taskbar_settings").IsVisible, "The hint includes the taskbar settings button");
@@ -79,7 +89,8 @@ internal static class TaskbarSettingsChecks
             try
             {
                 await Wait(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
-                    && session.Current.TaskbarConfiguration != null && FindOrNull<Button>(window, "compact.component.quotaComponent.toggle")?.IsEnabled == true,
+                    && session.Current.TaskbarConfiguration != null && FindOrNull<Button>(window, "compact.restore")?.IsEnabled == true
+                    && Descendants(window).OfType<CompactLayoutEditorView>().Any(view => view.IsEnabled),
                     "The link opens the Taskbar editor and saves its fresh projection");
             }
             catch (TimeoutException error)
@@ -95,14 +106,7 @@ internal static class TaskbarSettingsChecks
             Check(Equals(tab.Content, ui.Text("windows.taskbar")) && tab.IsChecked == true
                 && AutomationProperties.GetName(tab) == ui.Text("settings.pane.collapsed")
                 && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.taskbar_layout_subtitle"), "The Layout tab and subtitle describe Taskbar");
-            var tiles = Descendants(window).OfType<Button>().Select(AutomationProperties.GetAutomationId)
-                .Where(id => id.StartsWith("compact.component.", StringComparison.Ordinal) && id.EndsWith(".toggle", StringComparison.Ordinal)).ToHashSet();
-            Check(tiles.SetEquals(["compact.component.activity.toggle", "compact.component.quotaComponent.toggle", "compact.component.warnings.toggle"]),
-                "The Taskbar library contains only activity, quota and warnings");
-            var library = Descendants(window).OfType<UniformGrid>().Single(grid => FindOrNull<Button>(grid, "compact.component.activity") != null);
-            Check(library.Columns == 2 && library.Children.Count == 3 && library.Parent is StackPanel { Children.Count: 1 }
-                && !Descendants(library).OfType<TextBlock>().Any(text => AutomationProperties.GetHeadingLevel(text) == AutomationHeadingLevel.Level3),
-                "All three Taskbar tiles share one two-column grid without category headings");
+            CheckLibrary(window, ui, single: true);
             bool Shows(string key) => Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key));
             Check(Shows("windows.taskbar_layout_hint") && !Shows("main.collapsed.subtitle")
                 && ui.Text("windows.taskbar_layout_hint") == (language == "zh-Hans" ? "点图标查看设置。" : "Click an icon to see its settings."),
@@ -124,63 +128,116 @@ internal static class TaskbarSettingsChecks
                 "Activity, quota and warnings share one preview icon without a pill, chips or lanes");
             Check(Descendants(editor).OfType<TaskbarIconFace>().Single().Width == 2 * TaskbarIconFace.LogicalSize,
                 "The preview draws the primary icon at twice tray size");
-            Invoke(Find<Button>(window, "compact.component.quotaComponent.toggle"));
-            await Wait(() => CompactBarSettings.Read(session.Current.TaskbarConfiguration)?.Quotas.Count == 2
-                && editor.IsEnabled && Descendants(editor).OfType<TaskbarIconFace>().Count() == 2, "Adding a quota adds a preview placeholder");
-            Check(session.Current.CompactBarConfiguration == island, "The default projection and editor write preserve the island configuration byte for byte");
-            var after = CompactBarSettings.Read(session.Current.TaskbarConfiguration)!;
-            string[] quotas = after.Leading.Concat(after.Trailing).Where(after.Quotas.ContainsKey).ToArray();
-            var primary = Find<Border>(editor, Primary);
-            var extra = Find<Border>(editor, "compact.tray." + quotas[1]);
+            var tile = Find<Button>(window, "compact.component.quotaComponent");
+            var add = Find<Button>(window, "compact.component.quotaComponent.toggle");
             var title = Find<TextBlock>(window, "compact.inspector.title");
             string QuotaTitle(int index) => ui.Text("layout.quota_component.numbered").Replace("%ld", index.ToString());
-            Check(primary.Opacity == 1 && extra.Opacity == .4 && Equals(extra.ToolTip, QuotaTitle(2))
-                && AutomationProperties.GetName(extra) == QuotaTitle(2) && TaskbarLayout.Icons(after).Length == 1,
-                "The additional quota is faint with just its name and no extra tray icon");
+            CompactBarSettings Saved() => CompactBarSettings.Read(session.Current.TaskbarConfiguration)!;
             bool Selected(Border icon) => icon.BorderBrush is SolidColorBrush border && border.Color == ((SolidColorBrush)window.Resources["SettingsAccent"]).Color
                 && icon.Background is SolidColorBrush { Color.A: 77 };
+            async Task SwitchIcons(bool one)
+            {
+                var choice = one ? single : separate;
+                var saved = Saved();
+                var ids = saved.Leading.Concat(saved.Trailing).Where(saved.Quotas.ContainsKey).ToArray();
+                Select(choice);
+                await Wait(() => Saved().Icons == (one ? "single" : "separate") && editor.IsEnabled && choice.IsChecked == true
+                    && footer.Text == ui.Text(one ? "layout.icons.single_detail" : "windows.taskbar_icons_separate_detail"),
+                    "The icon choice saves and updates the footer and preview");
+                var current = Saved();
+                Check(current.Leading.SequenceEqual(saved.Leading) && current.Trailing.SequenceEqual(saved.Trailing)
+                    && ids.All(id => current.Quotas[id] == saved.Quotas[id]) && session.Current.CompactBarConfiguration == island,
+                    "Switching icons preserves every quota, both lanes and the island layout");
+                CheckLibrary(window, ui, single: one);
+                string? tileName = tile.Content is Grid tileRow ? tileRow.Children.OfType<TextBlock>().First().Text : null;
+                Check(add.IsEnabled && Equals(add.Tag, one ? "added" : "add")
+                    && tileName ==(one ? ui.Text("layout.quota_component") : ui.Text("layout.quota_component") + "  " + ids.Length)
+                    && (one || AutomationProperties.GetItemStatus(tile) == ids.Length.ToString())
+                    && Ids(editor, "compact.tray.").SequenceEqual(one ? [Primary] : ids.Select(id => "compact.tray." + id).Prepend(Primary)),
+                    "One Icon checks its one quota like the other tiles; Separate Icons restores the count, every quota and the add button");
+            }
+            void CheckWarnings(bool options)
+            {
+                Check(Selected(Find<Border>(editor, Primary)) && Find<Button>(window, "compact.warnings.choose").IsVisible
+                    && Find<Border>(window, "compact.option.warningStyle").IsVisible == options
+                    && Find<Border>(window, "compact.option.warningLimit").IsVisible == options
+                    && Shows("layout.option.warning_style") == options && Shows("layout.option.warning_limit") == options,
+                    "Warnings keep their selection and choices, with style and limit only in Separate Icons");
+            }
+
+            var primary = Find<Border>(editor, Primary);
+            Check(add.IsEnabled && Equals(add.Tag, "added"), "One Icon shows its placed quota with a check, like activity and warnings");
             InvokeIcon(primary);
             await Wait(() => Find<ComboBox>(window, "compact.singleTask").IsVisible && Selected(primary), "The primary icon selects activity");
             Check(Find<ComboBox>(window, "compact.multiRing").IsVisible && Find<RadioButton>(window, "compact.option.multiCore.count").IsVisible
                 && Find<RadioButton>(window, "compact.option.endMark.on").IsVisible, "All four activity choices remain available");
-            InvokeIcon(extra);
-            await Wait(() => title.Text == QuotaTitle(2) && Selected(extra) && !Selected(primary), "The extra icon selects its own quota");
-            Check(Find<RadioButton>(window, "compact.quota.track.one").IsVisible && !Ids(window, "compact.quota.show.").Any(),
-                "The Taskbar quota inspector keeps tracking choices and omits Show");
-            Invoke(Find<Button>(window, "compact.component.quotaComponent"));
-            await Wait(() => title.Text == QuotaTitle(1) && Selected(primary) && !Selected(extra), "Quota 1 in the library highlights the primary icon");
-            void Select(RadioButton choice) =>
-                ((ISelectionItemProvider)new RadioButtonAutomationPeer(choice).GetPattern(PatternInterface.SelectionItem)).Select();
-            Select(separate);
-            await Wait(() => CompactBarSettings.Read(session.Current.TaskbarConfiguration)?.Icons == "separate" && editor.IsEnabled
-                && separate.IsChecked == true && footer.Text == ui.Text("windows.taskbar_icons_separate_detail")
-                && Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + quotas[0], "compact.tray." + quotas[1]]),
-                "Selecting Separate Icons saves the edit, updates the footer and creates a chip for each quota");
+            Invoke(tile);
+            await Wait(() => FindOrNull<RadioButton>(window, "compact.quota.track.one")?.IsVisible == true && Selected(primary),
+                "The quota tile selects the idle quota on the primary icon");
+            Check(!Ids(window, "compact.quota.show.").Any(), "The Taskbar quota inspector keeps tracking choices and omits Show");
+            Invoke(Find<Button>(window, "compact.inspector.toggle"));
+            await Wait(() => Saved().Quotas.Count == 0 && editor.IsEnabled && add.IsEnabled && Equals(add.Tag, "add")
+                && Find<ComboBox>(window, "compact.singleTask").IsVisible, "Removing the only quota selects activity and shows the plus");
+            var activityToggle = Find<Button>(window, "compact.component.activity.toggle");
+            Invoke(activityToggle);
+            await Wait(() => editor.IsEnabled && Equals(activityToggle.Tag, "add"), "The layout now contains only warnings");
+            window.SelectCompactComponent(before.Quotas.Keys.Single());
+            CheckWarnings(options: false);
+            Invoke(activityToggle);
+            await Wait(() => editor.IsEnabled && Equals(activityToggle.Tag, "added"), "Activity can return without a quota");
+            Invoke(add);
+            await Wait(() => Saved().Quotas.Count == 1 && editor.IsEnabled && Equals(add.Tag, "added")
+                && Find<RadioButton>(window, "compact.quota.track.one").IsVisible, "One Icon adds and selects one quota, then shows its check");
+
+            var scroller = Find<ScrollViewer>(window, "settings.content");
+            window.Height = window.MinHeight;
+            scroller.ScrollToVerticalOffset(16);
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            double offset = scroller.VerticalOffset;
+            await SwitchIcons(one: false);
+            Check(offset > 0 && scroller.VerticalOffset == offset && Selected(Find<Border>(editor, "compact.tray." + Saved().Quotas.Keys.Single())),
+                "The quota selection and scroll offset survive the switch to Separate Icons");
+            Invoke(add);
+            await Wait(() => Saved().Quotas.Count == 2 && editor.IsEnabled && Descendants(editor).OfType<TaskbarIconFace>().Count() == 3,
+                "Adding another quota gives it a separate icon");
             string? separateJson = session.Current.TaskbarConfiguration;
+            var after = Saved();
+            string[] quotas = after.Leading.Concat(after.Trailing).Where(after.Quotas.ContainsKey).ToArray();
             var own = Find<Border>(editor, "compact.tray." + quotas[0]);
+            var extra = Find<Border>(editor, "compact.tray." + quotas[1]);
             var badge = Find<Border>(editor, Primary);
-            Check(Selected(own) && !Selected(badge) && own.ContextMenu != null && badge.ContextMenu == null
-                && own.Opacity == 1 && Find<Border>(editor, "compact.tray." + quotas[1]).Opacity == 1,
-                "The selected first quota follows its own full-strength icon");
+            Check(own.ContextMenu != null && extra.ContextMenu != null && badge.ContextMenu == null && own.Opacity == 1 && extra.Opacity == 1
+                && Equals(extra.ToolTip, QuotaTitle(2)) && AutomationProperties.GetName(extra) == QuotaTitle(2),
+                "Separate quota icons have their own names and menus");
             InvokeIcon(badge);
             await Wait(() => Selected(badge) && Find<ComboBox>(window, "compact.singleTask").IsVisible, "Activity selects its own icon");
-            Invoke(Find<Button>(window, "compact.component.warnings"));
-            await Wait(() => Selected(badge) && Find<Button>(window, "compact.warnings.choose").IsVisible, "Warnings select the first separate icon");
             InvokeIcon(own);
-            await Wait(() => Selected(own) && title.Text == QuotaTitle(1), "The first separate quota opens its inspector");
-            Select(single);
-            await Wait(() => CompactBarSettings.Read(session.Current.TaskbarConfiguration)?.Icons == "single" && editor.IsEnabled
-                && single.IsChecked == true && footer.Text == ui.Text("layout.icons.single_detail")
-                && Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + quotas[1]]),
-                "Switching back saves One Icon and restores the footer and placeholder");
-            primary = Find<Border>(editor, Primary);
-            extra = Find<Border>(editor, "compact.tray." + quotas[1]);
-            Check(Selected(primary) && title.Text == QuotaTitle(1) && extra.Opacity == .4 && session.Current.CompactBarConfiguration == island,
-                "The selected quota returns to the primary chip and the island layout stays unchanged");
+            await Wait(() => title.Text == QuotaTitle(1) && Selected(own) && !Selected(badge), "The first separate quota opens its inspector");
             InvokeIcon(extra);
+            await Wait(() => title.Text == QuotaTitle(2) && Selected(extra) && !Selected(badge), "The extra icon selects its own quota");
+            Invoke(tile);
+            await Wait(() => title.Text == QuotaTitle(1) && Selected(own) && !Selected(extra), "Separate Icons cycles back to the first quota");
+            Invoke(tile);
+            await Wait(() => title.Text == QuotaTitle(2) && Selected(extra), "Separate Icons cycles to the next quota");
+            await SwitchIcons(one: true);
+            primary = Find<Border>(editor, Primary);
+            await Wait(() => title.Text == ui.Text("layout.quota_component") && window.CompactSelected == quotas[0] && Selected(primary),
+                "A selected extra quota falls back to the shown quota");
             Invoke(Find<Button>(window, "compact.component.warnings"));
-            await Wait(() => Find<Button>(window, "compact.warnings.choose").IsVisible && Selected(primary) && !Selected(extra),
-                "Warnings in the library highlight the primary icon");
+            await Wait(() => Find<Button>(window, "compact.warnings.choose").IsVisible, "Warnings open their inspector");
+            CheckWarnings(options: false);
+            await SwitchIcons(one: false);
+            CheckWarnings(options: true);
+            await SwitchIcons(one: true);
+            CheckWarnings(options: false);
+            Invoke(tile);
+            string shownQuota = Saved().Leading.Concat(Saved().Trailing).First(Saved().Quotas.ContainsKey);
+            await Wait(() => title.Text == ui.Text("layout.quota_component") && window.CompactSelected == shownQuota
+                && Selected(Find<Border>(editor, Primary)), "The quota tile selects the shown quota under an unnumbered title");
+            Invoke(tile);
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(title.Text == ui.Text("layout.quota_component") && window.CompactSelected == shownQuota,
+                "Repeated clicks in One Icon never cycle to the extra quota");
 
             // Saved number-only quotas still need rings in the tray.
             var snapshot = engine.LatestSnapshot!;
@@ -191,6 +248,28 @@ internal static class TaskbarSettingsChecks
             Check(projected.Settings!.Quotas[quotas[0]].Show == "numberOnly" && projected.Components.Single(component => component.Id == quotas[0]).Quota?.Rings.Length == 0
                 && projected.TaskbarRingComponents?.Single(component => component.Id == quotas[0]).Quota?.Rings.Length > 0
                 && session.Current.CompactBarConfiguration == island, "Tray faces receive rings for number-only quotas without changing either saved layout");
+
+            string disabled = projected.QuotaServices.First(service => !service.Enabled).Provider;
+            Find<ComboBox>(window, "compact.quota.service.0").SelectedValue = disabled;
+            // One Icon names its only quota without a number.
+            bool ShowsQuota(string id) => title.Text == ui.Text("layout.quota_component") && window.CompactSelected == id;
+            await Wait(() => Saved().Quotas[quotas[0]].First.Provider == disabled && editor.IsEnabled && ShowsQuota(quotas[1])
+                && Selected(Find<Border>(editor, Primary)), "When the first quota loses its reading the inspector follows the second");
+            window.SelectCompactComponent(quotas[0]);
+            Check(ShowsQuota(quotas[1]) && Selected(Find<Border>(editor, Primary)), "A hidden first quota cannot be selected directly");
+            InvokeIcon(Find<Border>(editor, Primary));
+            await Wait(() => Find<ComboBox>(window, "compact.singleTask").IsVisible, "The primary still selects activity");
+            Invoke(tile);
+            await Wait(() => ShowsQuota(quotas[1]), "The tile skips the first quota when only the second is visible");
+            Invoke(tile);
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(ShowsQuota(quotas[1]) && Equals(add.Tag, "added"), "The tile stays on the second quota while the first is hidden");
+            Find<ComboBox>(window, "compact.quota.service.0").SelectedValue = disabled;
+            await Wait(() => Saved().Quotas[quotas[1]].First.Provider == disabled && editor.IsEnabled && ShowsQuota(quotas[0])
+                && Selected(Find<Border>(editor, Primary)) && Equals(add.Tag, "added"), "With no readings the first placed quota stays editable");
+            Invoke(add);
+            await Wait(() => Saved().Quotas.Keys.SequenceEqual([quotas[1]]) && editor.IsEnabled && ShowsQuota(quotas[1]) && Equals(add.Tag, "added"),
+                "The check removes the quota the icon shows, and the next saved quota takes its place");
 
             await window.NavigateAsync("position");
             hint = Find<TaskbarPromotionHint>(window, "settings.position.taskbar_hidden");
@@ -212,13 +291,25 @@ internal static class TaskbarSettingsChecks
                 && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Taskbar keeps alerts and retention and removes island interactions from the page");
 
             string? taskbarLayout = session.Current.TaskbarConfiguration;
-            await session.ChangeAsync(p => p with { TaskbarMode = false });
-            await window.NavigateAsync("layout", "collapsedBar");
+            foreach (var (mode, displayMode) in new[] { ("free", "floating"), ("island", "notch") })
+            {
+                await window.NavigateAsync("position", "expandedPanel");
+                var choice = Find<RadioButton>(window, "settings.position." + mode);
+                Select(choice);
+                await Wait(() => !session.Current.TaskbarMode && session.Current.DisplayMode == displayMode && choice.IsEnabled,
+                    "Position saves " + mode);
+                var islandLink = LayoutLink("layout.collapsed_link");
+                Check(!Shows("menu_bar.fullscreen_detail") && Top(choice) < Top(islandLink)
+                    && Top(islandLink) < Top(Find<ComboBox>(window, "settings.position.display")),
+                    "The island layout link sits under the choices, above the display controls, without a fullscreen subtitle");
+                Invoke(islandLink);
+                await Wait(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
+                    && FindOrNull<StackPanel>(window, "compact.lane.leading")?.IsVisible == true,
+                    "The " + mode + " link opens the island editor even when Expanded Panel was saved");
+            }
             Check(Equals(Find<RadioButton>(window, "settings.layout.tab.collapsedBar").Content, ui.Text("settings.pane.collapsed"))
                 && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("layout.subtitle")
                 && session.Current.TaskbarConfiguration == taskbarLayout, "Leaving Taskbar restores the collapsed-bar tab and keeps the Taskbar layout");
-            // The page shows a placeholder until Core projects the island layout, then rebuilds with the editor.
-            await Wait(() => FindOrNull<StackPanel>(window, "compact.lane.leading") != null, "The island editor appears once Core projects the collapsed bar");
             Check(Find<StackPanel>(window, "compact.lane.leading") != Find<StackPanel>(window, "compact.lane.trailing")
                 && FindOrNull<StackPanel>(window, "compact.taskbar.row") == null && !Ids(window, "compact.tray.").Any()
                 && !Ids(window, "compact.icons").Any() && !Shows("layout.icons.single_detail") && !Shows("windows.taskbar_icons_separate_detail")
@@ -229,11 +320,37 @@ internal static class TaskbarSettingsChecks
             await Wait(() => FindOrNull<RadioButton>(window, "compact.quota.show.numberOnly") is { IsEnabled: true, IsVisible: true },
                 "The island quota inspector offers its Show choices");
             var numberOnly = Find<RadioButton>(window, "compact.quota.show.numberOnly");
-            ((ISelectionItemProvider)new RadioButtonAutomationPeer(numberOnly).GetPattern(PatternInterface.SelectionItem)).Select();
+            Select(numberOnly);
             await Wait(() => CompactBarSettings.Read(session.Current.CompactBarConfiguration)?.Quotas.Values.Single().Show == "numberOnly"
                 && session.Current.TaskbarConfiguration == taskbarLayout, "The island saves Number without changing the Taskbar layout");
         }
         finally { window.AllowClose = true; window.Close(); }
+    }
+
+    private static void CheckLibrary(SettingsWindow window, UiText ui, bool single)
+    {
+        string[] headings = ["layout.icons.when_busy", "layout.icons.when_idle", "layout.icons.when_warning"];
+        string[] tiles = ["compact.component.activity", "compact.component.quotaComponent", "compact.component.warnings"];
+        var buttons = Ids(window, "compact.component.").ToArray();
+        Check(buttons.Length == 6 && buttons.ToHashSet().SetEquals(tiles.Concat(tiles.Select(id => id + ".toggle"))),
+            "The taskbar library contains only activity, quota and warnings with one toggle each");
+        var grid = Descendants(window).OfType<UniformGrid>().Single(panel => FindOrNull<Button>(panel, tiles[0]) != null);
+        var groups = (StackPanel)grid.Parent;
+        if (!single)
+        {
+            Check(groups.Children.Count == 1 && grid.Columns == 2 && grid.Children.Count == 3
+                && !Descendants(groups).OfType<TextBlock>().Any(text => AutomationProperties.GetHeadingLevel(text) == AutomationHeadingLevel.Level3),
+                "Separate Icons uses a flat two-column grid without headings");
+            return;
+        }
+        Check(groups.Children.Count == 6, "One Icon has three headings and three grids");
+        for (int i = 0; i < headings.Length; i++)
+        {
+            Check(groups.Children[2 * i] is TextBlock { IsVisible: true, FontSize: 11.5 } heading && heading.Text == ui.Text(headings[i])
+                && AutomationProperties.GetHeadingLevel(heading) == AutomationHeadingLevel.Level3
+                && groups.Children[2 * i + 1] is UniformGrid { Columns: 2, Children.Count: 1 } row
+                && FindOrNull<Button>(row, tiles[i])?.IsVisible == true, headings[i] + " groups just " + tiles[i]);
+        }
     }
 
     private static async Task CheckTrayEdits(UiText ui, ResourceDictionary resources, EngineSnapshot snapshot)
@@ -289,33 +406,62 @@ internal static class TaskbarSettingsChecks
 
             var layout = await Show([first, "warnings"], [second, "activity", third]);
             var primary = Find<Border>(editor, Primary);
-            var extra = Find<Border>(editor, "compact.tray." + second);
-            var last = Find<Border>(editor, "compact.tray." + third);
-            Check(Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + second, "compact.tray." + third])
-                && primary.Parent is StackPanel tray && tray.Orientation == Orientation.Horizontal
-                && UIElementAutomationPeer.CreatePeerForElement(tray)!.GetName() == ui.Text("windows.taskbar")
-                && tray.Children.OfType<Border>().All(icon => icon.Focusable && icon.Child is TaskbarIconFace && AutomationProperties.GetName(icon).Length > 0),
-                "Both lanes contribute named, focusable buttons in quota order");
-            Check(new[] { extra, last }.All(chip => chip.Opacity == .4 && Equals(chip.ToolTip, AutomationProperties.GetName(chip))
-                && Descendants(chip).OfType<CompactQuotaGlyph>().Any()), "Faint placeholders draw their rings with name-only tooltips");
-            Check(!editor.BeginPointer("activity", new Point()) && !editor.BeginPointer(second, new Point()),
-                "Neither primary nor extra icons start a drag");
+            Check(Ids(editor, "compact.tray.").SequenceEqual([Primary]) && primary.Focusable && primary.ContextMenu == null
+                && Descendants(primary).OfType<CompactQuotaGlyph>().Any(), "One Icon draws only the idle quota for both lanes");
             void Click(Border icon)
             {
                 foreach (var route in new[] { UIElement.MouseLeftButtonDownEvent, UIElement.MouseLeftButtonUpEvent })
                     icon.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = route });
             }
-            Click(primary); Click(extra);
-            PresentationInput.KeyDown(primary, Key.Enter); PresentationInput.KeyDown(extra, Key.Space);
-            Check(selections.SequenceEqual(["activity", second, "activity", second]), "Clicks and keyboard activation select the same components even when idle");
-            Check(Descendants(primary).OfType<CompactQuotaGlyph>().Any(), "The idle primary draws the first quota");
-            Preview(layout, running);
-            Check(Find<Border>(editor, Primary) == primary && Descendants(primary).OfType<ActivityBadge>().Any()
-                && Find<Border>(editor, "compact.tray." + second) == extra, "Activity changes the face without replacing the buttons");
-
+            Click(primary);
+            PresentationInput.KeyDown(primary, Key.Enter);
             foreach (var key in new[] { Key.Left, Key.Right, Key.Delete, Key.Back }) PresentationInput.KeyDown(primary, key);
+            Check(selections.SequenceEqual(["activity", "activity"]) && edits.Count == 0, "The idle primary selects activity and has no keyboard edits");
+            Preview(layout, running);
+            Check(Find<Border>(editor, Primary) == primary && Descendants(primary).OfType<ActivityBadge>().Any(),
+                "Activity changes the face without replacing the button");
+
+            CompactProjection MissingFirst(CompactProjection value) => value with
+            {
+                Components = value.Components.Select(item => item.Id == first ? item with { Visible = false }
+                    : item.Id == "warnings" ? item with { Visible = true } : item).ToArray()
+            };
+            var missing = MissingFirst(layout);
+            Preview(missing, idle);
+            editor.SetSelected(second);
+            bool Highlighted() => Find<Border>(editor, Primary).Background is SolidColorBrush { Color.A: 77 };
+            Check(editor.PrimaryQuota == second && Highlighted() && Ids(editor, "compact.tray.").SequenceEqual([Primary]),
+                "When the leading reading disappears the next quota shares the primary chip and its selection");
+            Preview(missing, running);
+            Check(Highlighted(), "The idle quota stays mapped to the primary chip while tasks run");
+
+            var separate = MissingFirst(await NativeCompactBar.Taskbar.ReadAsync(layout.Apply(new(), taskbar: true), ui.Language,
+                ["codex"], snapshot.CompactContext, action: new("icons", Value: "separate")));
+            bool checkFocus = !PresentationInput.SkipForeground("TaskbarSettingsChecks.TrayFocus");
+            if (checkFocus) { host.Activate(); Find<Border>(editor, Primary).Focus(); }
+            Preview(separate, idle);
+            var badge = Find<Border>(editor, Primary);
+            var own = Find<Border>(editor, "compact.tray." + first);
+            var extra = Find<Border>(editor, "compact.tray." + second);
+            var last = Find<Border>(editor, "compact.tray." + third);
+            Check(Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + first, "compact.tray." + second, "compact.tray." + third])
+                && badge.Parent is StackPanel tray && tray.Orientation == Orientation.Horizontal
+                && UIElementAutomationPeer.CreatePeerForElement(tray)!.GetName() == ui.Text("windows.taskbar")
+                && tray.Children.OfType<Border>().All(icon => icon.Focusable && icon.Child is TaskbarIconFace && AutomationProperties.GetName(icon).Length > 0),
+                "Both lanes contribute named, focusable buttons in quota order");
+            Check(extra.Background is SolidColorBrush { Color.A: 77 } && (!checkFocus || extra.IsKeyboardFocused)
+                && own.ContextMenu != null && badge.ContextMenu == null, "The selected idle quota keeps focus on its separate chip");
+            CheckIdleBadge(badge, separate, idle, running);
+            var firstIcon = TaskbarLayout.Icons(separate.Settings)[1];
+            Check(TaskbarIconFace.Drawing(firstIcon, separate, idle, new(false, "multicolor"), 16).Quota?.Rings
+                is [{ Dimmed: true, Remaining: null }], "A separate quota without a reading keeps a faint ring");
+            Check(!editor.BeginPointer("activity", new Point()) && !editor.BeginPointer(second, new Point()),
+                "Neither primary nor extra icons start a drag");
+            Click(extra);
+            PresentationInput.KeyDown(extra, Key.Space);
+            Check(selections.SequenceEqual(["activity", "activity", second, second]), "Clicks and keyboard activation select the same components");
             PresentationInput.KeyDown(last, Key.Right);
-            Check(primary.ContextMenu == null && edits.Count == 0, "The primary has no edits and the last quota cannot move later");
+            Check(edits.Count == 0, "The last quota cannot move later");
             var menu = extra.ContextMenu ?? throw new InvalidOperationException("Missing extra quota context menu");
             Check(menu.Items.Cast<object>().Select(item => (item as MenuItem)?.Header).SequenceEqual(
                 new object?[] { ui.Text("layout.earlier"), ui.Text("layout.later"), null, ui.Text("main.collapsed.remove") }),
@@ -328,49 +474,7 @@ internal static class TaskbarSettingsChecks
             var later = new CompactEdit("move", second, "trailing");
             var remove = new CompactEdit("hide", second);
             Check(edits.SequenceEqual([earlier, later, earlier, later, remove, remove, remove]),
-                "Keys and menu skip activity and warnings, cross lanes and hide the placeholder");
-            var moved = await NativeCompactBar.Taskbar.ReadAsync(layout.Apply(new(), taskbar: true), ui.Language, ["codex"], snapshot.CompactContext, action: earlier);
-            editor.SetSelected(second); Preview(moved, idle);
-            Check(TaskbarLayout.Icons(moved.Settings)[0].ComponentId == second
-                && Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + first, "compact.tray." + third])
-                && Find<Border>(editor, Primary).Background is SolidColorBrush { Color.A: 77 },
-                "Moving the second quota ahead of the first promotes it and its selection to the idle primary");
-
-            CompactProjection MissingFirst(CompactProjection value) => value with
-            {
-                Components = value.Components.Select(item => item.Id == first ? item with { Visible = false }
-                    : item.Id == "warnings" ? item with { Visible = true } : item).ToArray()
-            };
-            var missing = MissingFirst(layout);
-            Preview(layout, idle);
-            Preview(missing, idle);
-            var faintFirst = Find<Border>(editor, "compact.tray." + first);
-            Check(faintFirst.Opacity == .4 && Find<Border>(editor, Primary).Background is SolidColorBrush { Color.A: 77 }
-                && !Ids(editor, "compact.tray.").Contains("compact.tray." + second),
-                "When the leading reading disappears the next quota shares the primary chip and its selection");
-            Preview(missing, running);
-            Check(Find<Border>(editor, Primary).Background is SolidColorBrush { Color.A: 77 },
-                "The idle quota stays mapped to the primary chip while tasks run");
-            edits.Clear();
-            PresentationInput.KeyDown(faintFirst, Key.Right);
-            Check(edits.SequenceEqual([new CompactEdit("move", first, "trailing", "activity")]),
-                "Even a placeholder at the start of the layout can move right");
-
-            var separate = MissingFirst(await NativeCompactBar.Taskbar.ReadAsync(layout.Apply(new(), taskbar: true), ui.Language,
-                ["codex"], snapshot.CompactContext, action: new("icons", Value: "separate")));
-            editor.SetSelected(first);
-            bool checkFocus = !PresentationInput.SkipForeground("TaskbarSettingsChecks.TrayFocus");
-            if (checkFocus) { host.Activate(); faintFirst.Focus(); }
-            Preview(separate, idle);
-            var own = Find<Border>(editor, "compact.tray." + first);
-            var badge = Find<Border>(editor, Primary);
-            Check(own != faintFirst && own.Opacity == 1 && own.Background is SolidColorBrush { Color.A: 77 }
-                && (!checkFocus || own.IsKeyboardFocused) && own.ContextMenu != null && badge.ContextMenu == null,
-                "Separate Icons keeps focus and selection on the first quota and gives it a menu");
-            CheckIdleBadge(badge, separate, idle, running);
-            var firstIcon = TaskbarLayout.Icons(separate.Settings)[1];
-            Check(TaskbarIconFace.Drawing(firstIcon, separate, idle, new(false, "multicolor"), 16).Quota?.Rings
-                is [{ Dimmed: true, Remaining: null }], "A separate quota without a reading keeps a faint ring");
+                "Keys and menu skip activity and warnings, cross lanes and hide the extra quota");
             edits.Clear();
             PresentationInput.KeyDown(own, Key.Right);
             PresentationInput.KeyDown(own, Key.Delete);
@@ -383,12 +487,27 @@ internal static class TaskbarSettingsChecks
             editor.SetSelected("warnings");
             Check(badge.Background is SolidColorBrush { Color.A: 77 }, "Warnings use the first separate chip");
 
+            var moved = await NativeCompactBar.Taskbar.ReadAsync(separate.Apply(new(), taskbar: true), ui.Language, ["codex"], snapshot.CompactContext, action: earlier);
+            editor.SetSelected(second); Preview(moved, idle);
+            Check(Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + second, "compact.tray." + first, "compact.tray." + third])
+                && Find<Border>(editor, "compact.tray." + second).Background is SolidColorBrush { Color.A: 77 },
+                "Moving the second quota ahead of the first preserves its selection");
+            Preview(await NativeCompactBar.Taskbar.ReadAsync(moved.Apply(new(), taskbar: true), ui.Language, ["codex"],
+                snapshot.CompactContext, action: new("icons", Value: "single")), idle);
+            Check(editor.PrimaryQuota == second && Highlighted(), "The reordered quota becomes the idle primary in One Icon");
             edits.Clear();
+            extra.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(host), Environment.TickCount, Key.Delete)
+                { RoutedEvent = Keyboard.KeyDownEvent });
+            Choose(3);
+            Check(!extra.IsEnabled && edits.Count == 0, "Retired quota chips cannot edit One Icon by key or menu");
+
             var quotas = await Show([first, second], [third, "warnings"]);
+            Preview(await NativeCompactBar.Taskbar.ReadAsync(quotas.Apply(new(), taskbar: true), ui.Language, ["codex"],
+                snapshot.CompactContext, action: new("icons", Value: "separate")), idle);
             PresentationInput.KeyDown(Find<Border>(editor, "compact.tray." + second), Key.Right);
             Check(edits.SequenceEqual([new CompactEdit("move", second, "trailing", "warnings")]),
                 "A later move across lanes lands just after the next quota and before the following warning");
-            bool Highlighted() => Find<Border>(editor, Primary).Background is SolidColorBrush { Color.A: 77 };
+            Preview(quotas, idle);
             editor.SetSelected("activity");
             Check(!Highlighted(), "Activity that is not on the taskbar leaves the primary icon unhighlighted");
             editor.SetSelected("warnings");
@@ -397,8 +516,8 @@ internal static class TaskbarSettingsChecks
             Preview(unreadable, idle);
             editor.SetSelected(first);
             Check(Highlighted() && Descendants(Find<Border>(editor, Primary)).OfType<Image>().Any()
-                && Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + second, "compact.tray." + third]),
-                "With no visible quota the first quota stays on the logo chip and the rest remain placeholders");
+                && editor.PrimaryQuota == first && Ids(editor, "compact.tray.").SequenceEqual([Primary]),
+                "With no visible quota the first quota stays selectable on the only logo chip");
             var onlyQuotas = await Show([first], [second]);
             Preview(await NativeCompactBar.Taskbar.ReadAsync(onlyQuotas.Apply(new(), taskbar: true), ui.Language, ["codex"],
                 snapshot.CompactContext, action: new("icons", Value: "separate")), idle);
@@ -415,9 +534,9 @@ internal static class TaskbarSettingsChecks
         bool warning = projection.Components.Any(item => item.Id == "warnings" && item.Visible);
         var icons = TaskbarLayout.Icons(projection.Settings, header, warning, projection.VisibleQuotaIds);
         var chips = ((StackPanel)Find<Border>(editor, Primary).Parent).Children.OfType<Border>().ToArray();
-        Check(chips.Take(icons.Length).All(chip => chip.Opacity == 1) && chips.Skip(icons.Length).All(chip => chip.Opacity == .4)
-            && (projection.Settings?.SeparateIcons != true || chips.Length == icons.Length),
-            "Only real tray icons appear at full opacity before any placeholders");
+        Check(chips.Length == icons.Length && chips.All(chip => chip.Opacity == 1)
+            && (projection.Settings?.SeparateIcons == true || chips.Length == 1),
+            "The preview contains exactly the tray icons at full opacity");
         for (int index = 0; index < icons.Length; index++)
         {
             var icon = icons[index];
@@ -460,6 +579,8 @@ internal static class TaskbarSettingsChecks
     private static T Find<T>(DependencyObject root, string id) where T : FrameworkElement =>
         FindOrNull<T>(root, id) ?? throw new InvalidOperationException("Missing control " + id);
     private static void Invoke(Button value) => ((IInvokeProvider)new ButtonAutomationPeer(value).GetPattern(PatternInterface.Invoke)).Invoke();
+    private static void Select(RadioButton choice) =>
+        ((ISelectionItemProvider)new RadioButtonAutomationPeer(choice).GetPattern(PatternInterface.SelectionItem)).Select();
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private sealed class RegistryFixture : ITrayIconPromotionSource, IDisposable
     {
