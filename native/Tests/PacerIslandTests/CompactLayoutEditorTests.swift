@@ -210,12 +210,17 @@ final class CompactLayoutEditorTests: XCTestCase {
         var menu: SettingsCollapsedBarPane.LibraryState { library() }
         XCTAssertEqual(menu.selected, .activity)
         XCTAssertFalse(menu.quotaTile.locked)
-        XCTAssertEqual(menu.quotaTile.count, 0)
+        XCTAssertFalse(menu.quotaTile.placed)
+        XCTAssertNil(menu.quotaTile.count, "One Icon's quota tile is a check like the others")
+        menu.quotaTile.toggle()
+        let removed = try XCTUnwrap(draft.quotaItems.first)
+        XCTAssertEqual(menu.selected, removed)
+        XCTAssertTrue(menu.quotaTile.placed)
+        XCTAssertFalse(menu.quotaTile.locked)
+        menu.quotaTile.toggle()
+        XCTAssertTrue(draft.quotaItems.isEmpty, "The check removes the quota the icon draws")
         menu.quotaTile.toggle()
         let first = try XCTUnwrap(draft.quotaItems.first)
-        XCTAssertEqual(menu.selected, first)
-        XCTAssertTrue(menu.quotaTile.locked)
-        menu.quotaTile.toggle()
         XCTAssertEqual(draft.quotaItems, [first])
 
         draft.icons = .separate
@@ -235,8 +240,9 @@ final class CompactLayoutEditorTests: XCTestCase {
         }
         selection = .warnings
         XCTAssertEqual(menu.selected, .warnings)
-        XCTAssertTrue(menu.quotaTile.locked)
-        XCTAssertEqual(menu.quotaTile.count, 1)
+        XCTAssertFalse(menu.quotaTile.locked)
+        XCTAssertTrue(menu.quotaTile.placed)
+        XCTAssertNil(menu.quotaTile.count)
         menu.quotaTile.select()
         menu.quotaTile.select()
         XCTAssertEqual(selection, first)

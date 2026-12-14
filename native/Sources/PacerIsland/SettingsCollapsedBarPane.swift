@@ -133,14 +133,19 @@ struct SettingsCollapsedBarPane: View {
     func libraryState(visible: [String]) -> LibraryState {
         let selected = selected(visible: visible)
         let label = L10n.text("layout.quota_component")
-        let limit = singleIcon ? 1 : CompactBarConfiguration.maximumQuotas
         let count = layout.quotaItems.count
+        // One Icon uses one quota, so its tile works like the others: a check
+        // removes the quota the icon draws, and a plus adds one.
+        let slot = singleIcon ? layout.singleIconQuota(visible: visible) : nil
         let quotaTile = LibraryTile(label: label, symbol: "circle.circle", placed: count > 0,
-            selected: selected?.quotaID != nil, locked: enabled.intersection(supported).isEmpty || count >= limit,
-            count: min(count, limit), addLabel: L10n.text("main.library.add_to_bar", label),
-            select: { selection = singleIcon ? layout.singleIconQuota(visible: visible) : layout.nextQuota(after: selected) },
+            selected: selected?.quotaID != nil,
+            locked: enabled.intersection(supported).isEmpty || (!singleIcon && count >= CompactBarConfiguration.maximumQuotas),
+            count: singleIcon ? nil : count, addLabel: L10n.text("main.library.add_to_bar", label),
+            removeLabel: L10n.text("main.library.remove_from_bar", label),
+            select: { selection = singleIcon ? slot : layout.nextQuota(after: selected) },
             toggle: {
-                guard layout.quotaItems.count < limit else { return }
+                if let slot { toggle(slot); return }
+                guard layout.quotaItems.count < CompactBarConfiguration.maximumQuotas else { return }
                 if let item = layout.addQuota(enabled: enabled) { selection = item }
             })
         return LibraryState(selected: selected, quotaTile: quotaTile)
