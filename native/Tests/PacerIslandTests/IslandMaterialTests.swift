@@ -272,6 +272,29 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertEqual(QuotaRingsGlyph(rings: [rings[0]], layout: .split).arrangement, .single)
     }
 
+    func testPaceTickRedrawsOnlyWhenItsEndMovesAPixel() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 19, height: 19))
+        window.contentView?.addSubview(view)
+        // A week's window with 30% of its time left, drawn as the menu bar draws it.
+        let week = 7 * 24 * 3600.0
+        func draw(after seconds: TimeInterval) -> [CALayer] {
+            let ring = QuotaRingsView.Ring(tint: .systemTeal, remaining: 60, stale: false, time: 0.3 - seconds / week,
+                                           low: false, exhausted: false, reading: nil)
+            view.update(.init(rings: [ring], arrangement: .single, vertical: false, size: CGSize(width: 19, height: 19),
+                unit: 19.0 / 20, tick: .white, attention: .systemOrange, danger: .systemRed, link: nil))
+            return view.layer?.sublayers ?? []
+        }
+        let drawn = draw(after: 0)
+        XCTAssertEqual(drawn.count, 1)
+        for seconds in [1.0, 30, 600] {
+            XCTAssertTrue(draw(after: seconds).elementsEqual(drawn, by: ===), "After \(seconds) s the tick has not moved a pixel")
+        }
+        XCTAssertFalse(draw(after: 2 * 3600).elementsEqual(drawn, by: ===), "After two hours it has")
+    }
+
     func testSplitAndConcentricRingsDimInStepWithTheValue() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
         let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))

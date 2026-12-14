@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "854ad90953c168a9fda35a391e551f8fcdf7e05f08c8a24d3e99f05f94956295",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "b6487a8a78235a657d35d675a2acc81bfe39aa1aee71777a0e4a4da7b94f927b",
     "windows/EngineSupport/Resources/Localization/en.json": "1913f8171dbd401a3e9728b69478907abf69463df526858919cc93e6a88d65d6"
   },
   "strings": {
@@ -30,6 +30,8 @@
     "account.resets_unknown": "Resets \u2014",
     "account.show_expiries": "Show reset expiry times",
     "account.unknown_expiry_count": "Resets with unknown expiry: %ld",
+    "activity.antigravity_cli_host_missing": "Pacer doesn\u2019t know which terminal is running this Antigravity CLI task. It can only see it while the task is running.",
+    "activity.antigravity_cli_remote": "This task runs in agy on an SSH host. Open the terminal connected to that host.",
     "activity.app_missing": "Codex could not be found. Check that the Codex app is installed.",
     "activity.background_wait": "Waiting for background work",
     "activity.background_wait_compact": "Background work",
@@ -1467,6 +1469,8 @@
     "progress_guide.onboarding.separator": " and ",
     "progress_guide.plugin.allow": "When Antigravity asks \u201c%1$@\u201d for Pacer\u2019s progress tool, click option 3, \u201c%2$@\u201d, then click \u201c%3$@\u201d or press Enter.",
     "progress_guide.plugin.allow_hint": "Allow Pacer\u2019s progress tool in Antigravity.",
+    "progress_guide.plugin.allow_hint_terminal": "Allow Pacer\u2019s progress tool in your terminal.",
+    "progress_guide.plugin.allow_terminal": "When Antigravity CLI asks for permission to use Pacer\u2019s progress tool, choose option 3 to always allow it.",
     "progress_guide.plugin.choose": "Click option 3, \u201c%1$@\u201d, then click \u201c%2$@\u201d or press Enter.",
     "progress_guide.plugin.conflict": "Move the files you want to keep out of the codex-pacer plugin folder before trying again.",
     "progress_guide.plugin.conversation": "Open Antigravity, start a new conversation, and paste this prompt.",

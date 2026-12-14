@@ -795,6 +795,8 @@
 "activity.progress_paused" = "Goal paused at an estimated %ld%%";
 "codex.embedded_sessions_help" = "Sessions in apps that embed Codex, such as a Zotero plugin, show the app’s name and switch to it when clicked. When off, these sessions and their reminders are hidden; Codex app, Terminal and VS Code sessions are unaffected.";
 "activity.codex_host_missing" = "Pacer doesn’t know which app started this Codex task. It can only see the app while the task is running.";
+"activity.antigravity_cli_host_missing" = "Pacer doesn’t know which terminal is running this Antigravity CLI task. It can only see it while the task is running.";
+"activity.antigravity_cli_remote" = "This task runs in agy on an SSH host. Open the terminal connected to that host.";
 
 "appearance.expanded_quota" = "Expanded Quota";
 "appearance.quota_split" = "Split Ring";
@@ -1913,6 +1915,7 @@
 "progress_guide.plugin.restarting" = "Restarting %@…";
 "progress_guide.plugin.allow" = "When Antigravity asks “%1$@” for Pacer’s progress tool, click option 3, “%2$@”, then click “%3$@” or press Enter.";
 "progress_guide.plugin.choose" = "Click option 3, “%1$@”, then click “%2$@” or press Enter.";
+"progress_guide.plugin.allow_terminal" = "When Antigravity CLI asks for permission to use Pacer’s progress tool, choose option 3 to always allow it.";
 "progress_guide.plugin.reason" = "Antigravity asks before it uses an outside tool.";
 "progress_guide.plugin.scopes" = "Only option 3 lasts: option 1 asks again next time, and option 2 asks again in a new conversation.";
 "progress_guide.plugin.report" = "The ring now shows how much of each task is done.";
@@ -1927,6 +1930,7 @@
 "demo.antigravity_reviewer" = "Design reviewer";
 "harness.weekly_remaining" = "%ld%% of weekly quota left";
 "progress_guide.plugin.allow_hint" = "Allow Pacer’s progress tool in Antigravity.";
+"progress_guide.plugin.allow_hint_terminal" = "Allow Pacer’s progress tool in your terminal.";
 "progress_guide.plugin.conversation_hint" = "Start a new conversation in Antigravity.";
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";

@@ -585,9 +585,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
 
     /// A session store can establish activity without identifying a turn.
-    package static func observedSession(provider: AgentProvider, session: String, stage: ActivityStage, at date: Date) -> Self {
-        var activity = Self(id: provider.activityID(sessionID: session), project: provider.displayName,
-            provider: provider, sessionID: session)
+    package static func observedSession(provider: AgentProvider, session: String, stage: ActivityStage, at date: Date,
+                                        sourceHostID: String? = nil, sourceHost: String? = nil) -> Self {
+        var activity = Self(id: provider.activityID(sessionID: session, sourceHostID: sourceHostID), project: provider.displayName,
+            sourceHost: sourceHost, sourceHostID: sourceHostID, provider: provider, sessionID: session)
         activity.observedSessionLabel = provider.displayName
         activity.phase = .running
         activity.stage = stage

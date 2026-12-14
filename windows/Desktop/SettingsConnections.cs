@@ -94,10 +94,11 @@ internal sealed partial class SettingsWindow
         bool available = !sourceClosed && !providerConnectionClosed && !busy && !connectionBusy && !session.RequiresRestart && engine != null;
         bool codex = snapshot?.Modules?.FirstOrDefault(value => value.Provider == "codex")?.Enabled ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == "codex") == true;
         bool claude = snapshot?.Modules?.FirstOrDefault(value => value.Provider == "claude")?.Enabled ?? snapshot?.QuotaDashboard?.Providers.Any(value => value.Provider == "claude") == true;
+        bool antigravity = snapshot?.Modules?.FirstOrDefault(value => value.Provider == "antigravity")?.Enabled == true;
         bool previous = synchronizing; synchronizing = true;
         try
         {
-            connectionsSSH!.IsChecked = session.Current.MonitorSSH; connectionsSSH.IsEnabled = available && (codex || claude);
+            connectionsSSH!.IsChecked = session.Current.MonitorSSH; connectionsSSH.IsEnabled = available && (codex || claude || antigravity);
             connectionsWSL!.IsChecked = session.Current.MonitorWSL && snapshot?.WslAvailability != "unavailable";
             connectionsWSL.IsEnabled = available && (codex || claude) &&
                 (connectionsWSL.IsChecked == true || snapshot?.WslAvailability == "available");
@@ -128,6 +129,8 @@ internal sealed partial class SettingsWindow
         connectionContent = content; connectionActions.Clear();
         connectionHosts.Children.Clear(); connectionWslHosts.Children.Clear();
         if (page == null) return;
+        // Rows keep their names aligned however many modules a host has.
+        int columns = Math.Max(2, page.Hosts.Select(host => host.Modules.Select(module => module.Provider).Distinct().Count()).DefaultIfEmpty(0).Max());
         foreach (var host in page.Hosts)
         {
             bool ssh = host.Kind == "SSH";
@@ -167,7 +170,7 @@ internal sealed partial class SettingsWindow
                 BindToggle(toggle, (p, value) => p.SetSSHHost(host.Id, value));
                 actions.Children.Add(toggle);
             }
-            var tiles = new StackPanel { Orientation = Orientation.Horizontal, Width = 42 };
+            var tiles = new StackPanel { Orientation = Orientation.Horizontal, Width = columns * 21 - 3 };
             foreach (var module in host.Modules.DistinctBy(value => value.Provider))
             { var tile = ProviderTile(module.Provider, 18); tile.Margin = new Thickness(0, 0, 3, 0); tiles.Children.Add(tile); }
             var holder = new Border { Child = tiles };

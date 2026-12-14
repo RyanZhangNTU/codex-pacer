@@ -775,12 +775,15 @@ final class PanelController: NSObject {
         if model.opensUp { model.opensUp = false }
         if model.dockedEdge != nil { model.dockedEdge = nil }
         panel.becomesKeyOnlyIfNeeded = false
-        let dropdownWidth = IslandWidth.sidePanel(contentWidth: model.measuredContentWidth)
         let buttonFrame = visibleFrame.flatMap {
             self.screen(containing: $0) == screen ? $0 : nil
         } ?? (menuBarClick?.screen == screen ? menuBarClick?.frame : nil)
-        let expandedFrame = IslandGeometry.menuBarDropdownFrame(anchor: buttonFrame, visible: screen.visibleFrame,
-            width: dropdownWidth, contentHeight: model.panelContentHeight)
+        let workArea = screen.visibleFrame
+        let dropdownFrame = { [model] in
+            IslandGeometry.menuBarDropdownFrame(anchor: buttonFrame, visible: workArea,
+                width: IslandWidth.sidePanel(contentWidth: model.measuredContentWidth), contentHeight: model.panelContentHeight)
+        }
+        let expandedFrame = dropdownFrame()
         let alertSize = IslandAlertMotion.size(summary: model.alert?.summary.isEmpty == false)
         let alertPlacement = model.alert.flatMap { _ in
             IslandAlertPlacement.menuBar(anchor: buttonFrame, size: alertSize, visible: screen.visibleFrame,
@@ -812,7 +815,10 @@ final class PanelController: NSObject {
         let frame = alertPlacement?.frame ?? (model.expanded ? expandedFrame : nil)
         if model.expanded { updateStatusHighlight() }
         menuBarPopup?.update(frame: frame, item: buttonFrame, alert: model.alert, animated: animated,
-                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+                             reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [model] measured in
+            model.settleMeasuredContent(height: measured.height, width: measured.width)
+            return dropdownFrame()
+        }
         if menuBarPopup?.isAnimating == true {
             startDisplayLink(on: screen)
         } else if displayLink != nil {

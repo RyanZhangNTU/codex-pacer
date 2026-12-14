@@ -38,13 +38,19 @@ def check(scratch):
     # combined target, WindowsFileSystem would be visible and this probe would pass.
     probe = scratch / "core-boundary-contract.swift"
     probe.write_text("let forbiddenHostReference = WindowsFileSystem()\n", encoding="utf-8")
+    # The whole Core target outgrows Windows' 32,767-character command line, so
+    # the driver reads its arguments from a file, quoted by the same rules.
+    response = scratch / "core-boundary-contract.rsp"
+    response.write_text("".join(subprocess.list2cmdline([argument]) + "\n" for argument in [
+        "-typecheck", "-module-name", "PacerCore", "-I", command["importPath"],
+        *compiler_arguments(command), *map(str, sources), str(probe)]), encoding="utf-8")
     try:
-        result = subprocess.run([command["executable"], "-typecheck", "-module-name", "PacerCore", "-I", command["importPath"],
-                                 *compiler_arguments(command), *map(str, sources), str(probe)], capture_output=True, text=True, encoding="utf-8")
+        result = subprocess.run([command["executable"], f"@{response}"], capture_output=True, text=True, encoding="utf-8")
         if result.returncode == 0 or "cannot find 'WindowsFileSystem' in scope" not in result.stderr:
             raise RuntimeError("Core/host boundary probe did not reject the Windows type: " + result.stderr[-4000:])
     finally:
         probe.unlink(missing_ok=True)
+        response.unlink(missing_ok=True)
     print(f"Whole Core target compiled: {len(expected)} source files; separate EngineSupport target; forbidden Windows type rejected", flush=True)
 
 

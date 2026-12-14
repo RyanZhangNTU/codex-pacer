@@ -65,7 +65,7 @@ public struct HostApplicationTrackingState<Application: Equatable & Sendable>: S
     }
     private static func target(for activity: SessionActivity, activities: [SessionActivity], inbox: CompletionInbox,
                                remoteSourceIDs: Set<String>) -> SessionActivity? {
-        guard activity.sourceHostID == nil, activity.provider == .claude || activity.launchedByEmbeddingApp else { return nil }
+        guard activity.sourceHostID == nil, activity.tracksHostApplication else { return nil }
         return ActivityNavigationTarget.resolve(activity, activities: activities, inbox: inbox, remoteSourceIDs: remoteSourceIDs)
     }
     public func application(for activity: SessionActivity, activities: [SessionActivity], inbox: CompletionInbox, remoteSourceIDs: Set<String> = []) -> Application? {

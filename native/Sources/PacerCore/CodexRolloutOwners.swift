@@ -7,17 +7,29 @@ public enum CodexRolloutOwners {
     public static func holders(rollouts: [String: URL], currentProcess: Int32, processes: () -> [Int32],
                                files: (Int32) -> [URL],
                                processStart: (Int32) -> Date?) -> [String: Int32] {
-        let paths = Dictionary(rollouts.filter { $0.value.isFileURL }.map {
-            ($0.value.standardizedFileURL.resolvingSymlinksInPath().path, $0.key)
-        }, uniquingKeysWith: { first, _ in first })
-        guard !paths.isEmpty else { return [:] }
+        holders(files: rollouts.mapValues { [$0] }, currentProcess: currentProcess, processes: processes,
+                files: files, processStart: processStart)
+    }
+    /// The first process found holding any of a key's files, by key.
+    public static func holders(files keyed: [String: [URL]], currentProcess: Int32, processes: () -> [Int32],
+                               files: (Int32) -> [URL],
+                               processStart: (Int32) -> Date?) -> [String: Int32] {
+        var paths: [String: String] = [:]
+        for key in keyed.keys.sorted() {
+            for url in keyed[key] ?? [] where url.isFileURL {
+                let path = url.standardizedFileURL.resolvingSymlinksInPath().path
+                if paths[path] == nil { paths[path] = key }
+            }
+        }
+        let wanted = Set(paths.values).count
+        guard wanted > 0 else { return [:] }
         var result: [String: Int32] = [:]
         for pid in processes().prefix(2048) where pid > 1 && pid != currentProcess {
             guard let started = processStart(pid) else { continue }
             let matching = files(pid).prefix(4096).compactMap { paths[$0.standardizedFileURL.path] }
             guard processStart(pid) == started else { continue }
-            for session in matching where result[session] == nil { result[session] = pid }
-            if result.count == paths.count { break }
+            for key in matching where result[key] == nil { result[key] = pid }
+            if result.count == wanted { break }
         }
         return result
     }
