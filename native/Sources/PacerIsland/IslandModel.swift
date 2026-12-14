@@ -1813,6 +1813,12 @@ final class IslandModel: ObservableObject {
         measuredContentHeight = rounded
         onLayoutChange?()
     }
+    /// The menu bar dropdown takes its size while it opens, inside the layout
+    /// that uses it, so these values request no further layout.
+    func settleMeasuredContent(height: CGFloat?, width: CGFloat?) {
+        if let height, height.isFinite, height > 0 { measuredContentHeight = ceil(height) }
+        if let width, width.isFinite, width >= 0 { measuredContentWidth = ceil(width) }
+    }
     private var codexQuotaCoordinator: CodexQuotaCoordinator?
     private var codexQuotaState: CodexQuotaState?
     private var codexQuotaOwnerID = UUID()
