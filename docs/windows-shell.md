@@ -271,7 +271,7 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 
 Windows stores `compactBarConfiguration` and `taskbarConfiguration` as base64-encoded UTF-8 JSON in schema 2, each limited to 32,768 decoded bytes. Both hold lanes, warnings, quota instances, shared ring choices and other component settings. The wallet still reads `deepseekRingPeriod` for its budget ring.
 
-In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. If you turn off one of two services, the bar shows the other one. The component hides only when all its services are off. It keeps its settings and position.
+In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. If you turn off one of two services, the bar shows the other one, and so does the card's summary. The component hides only when all its services are off, and only then does the card explain why. It keeps its settings and position. A credits service such as WorkBuddy adds a menu for the figure the bar shows.
 
 Encoding rules:
 

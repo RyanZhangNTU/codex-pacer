@@ -167,8 +167,9 @@ internal static class CollapsedLayoutChecks
             Check(Find<TextBlock>(window, "compact.inspector.title").Text == state.Components.Single(value => value.Id == "activity").Label && Find<ComboBox>(window, "compact.singleTask").IsVisible, "The activity card shows its single-task setting");
             Select(Find<ComboBox>(window, "compact.singleTask"), "count");
             await Until(() => CompactBarSettings.Read(session.Current.CompactBarConfiguration)?.SingleTask == "count" && editor.IsEnabled);
-            await CheckQuotaSettings(window, island, session, language, everyProvider, context, Path.Combine(output, "settings-quota-card-" + name));
-            Check(configurations == 0, "Readout and ring choices cannot restart sources");
+            int creditEdits = await CheckQuotaSettings(window, island, session, language, everyProvider, context, Path.Combine(output, "settings-quota-card-" + name));
+            Check(configurations == creditEdits, "Readout and ring choices cannot restart sources");
+            configurations = 0;
             island.Reveal(); await island.WaitForPresentationAsync();
             var header = ((StackPanel)island.FindName("HeaderLeading")).Children.Cast<Button>()
                 .Concat(((StackPanel)island.FindName("HeaderTrailing")).Children.Cast<Button>()).ToArray();
@@ -291,7 +292,8 @@ internal static class CollapsedLayoutChecks
             PacerPalette.ApplyTone(false);
         }
     }
-    private static async Task CheckQuotaSettings(SettingsWindow window, IslandWindow island, PreferencesSession session,
+    /// Returns the credit figure edits it made; the engine formats that figure, so only they configure it.
+    private static async Task<int> CheckQuotaSettings(SettingsWindow window, IslandWindow island, PreferencesSession session,
         string language, string[] providers, JsonElement context, string capture)
     {
         var ui = UiText.For(language == "zh-Hans");
@@ -420,12 +422,28 @@ internal static class CollapsedLayoutChecks
         string offLabel = ui.Text("layout.quota_component.disabled_name").Replace("%@", off.Name);
         Check(Visible<ComboBox>("service.1")!.Items.Cast<ComboBoxItem>().Any(item => Equals(item.Content, offLabel)), "Menus mark disabled services");
         await Service(1, off.Provider);
+        string Disabled(CompactQuotaService service) => Q("disabled").Replace("%1$@", service.Name).Replace("%2$@", service.Name);
+        var partial = await engine.ReadAsync(session.Current, language, providers, context);
+        var kept = partial.QuotaServices.Single(service => service.Provider == Saved().Quotas[id].First.Provider);
+        Check(partial.Leading.Concat(partial.Trailing).Contains(id) && partial.Components.Single(c => c.Id == id) is { Available: true, Visible: true }
+            && kept is { Enabled: true, Windowed: true } && !Shows(Disabled(off))
+            && Shows(kept.Periods.Length == 0 ? kept.Name : kept.Name + " · " + string.Join(" + ", kept.Periods.Select(Period))),
+            "With one of two services off, the bar and the card's summary show the other one alone");
+        var alsoOff = partial.QuotaServices.First(service => !service.Enabled && service.Provider != off.Provider);
+        await Service(0, alsoOff.Provider);
         var hidden = await engine.ReadAsync(session.Current, language, providers, context);
-        Check(!hidden.Leading.Concat(hidden.Trailing).Contains(id) && hidden.QuotaIds.Contains(id)
-            && SelfAndDescendants(window).OfType<TextBlock>().Any(t => t.IsVisible && t.Text == ui.Text("layout.quota_component.disabled")
-                .Replace("%1$@", off.Name).Replace("%2$@", off.Name)), "The off service stays selected and its card explains why the bar hides it");
+        Check(!hidden.Leading.Concat(hidden.Trailing).Contains(id) && hidden.QuotaIds.Contains(id) && Shows(Disabled(off)) && Shows(Disabled(alsoOff)),
+            "With both services off, the services stay selected and the card explains why the bar hides the component");
         await Pick("track", "one", () => Saved().Quotas[id].Second == null);
+        await Service(0, "workbuddy");
+        var creditBar = Visible<ComboBox>("creditBar.workbuddy");
+        Check(creditBar != null && Equals(creditBar.SelectedValue, session.Current.Credits("workbuddy").Bar)
+            && Shows(Name("workbuddy") + " · " + ui.Text("credits.option.bar")), "A credits service offers its bar figure in the quota card");
+        Select(creditBar!, "monthlyRemaining");
+        await Until(() => Ready() && session.Current.Credits("workbuddy").Bar == "monthlyRemaining"
+            && Equals(Visible<ComboBox>("creditBar.workbuddy")?.SelectedValue, "monthlyRemaining"));
         await Service(0, "deepseek");
+        Check(Visible<ComboBox>("creditBar.workbuddy") == null, "Only credits services offer a bar figure");
         Check(Visible<RadioButton>("number.pace") == null && Visible<RadioButton>("numberFrom.first") == null, "A wallet number has no metric or period picker");
         Check(Saved().Quotas[id].Show == "numberOnly" && Visible<TextBlock>("hint")?.Text == Q("hint.budget")
             && Shows(Name("deepseek") + " · " + ui.Text("deepseek.mode.balance")),
@@ -436,6 +454,7 @@ internal static class CollapsedLayoutChecks
         await Until(() => Ready() && !Saved().Quotas.ContainsKey(id));
         Check(Visible<RadioButton>("paceTick.false")?.IsChecked == true && Visible<RadioButton>("lowColor.false")?.IsChecked == true,
             "Removing the selected quota opens the surviving instance with the same shared choices");
+        return 1;
     }
 
     private static void CheckRingLink(CompactQuotaDrawing drawing)

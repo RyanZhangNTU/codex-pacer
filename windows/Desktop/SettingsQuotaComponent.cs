@@ -15,10 +15,15 @@ internal sealed partial class SettingsWindow
     private readonly List<ComboBox> quotaMenus = [];
     private sealed record QuotaCardState(string Id, CompactQuotaSettings Quota, CompactSharedSettings Shared, CompactQuotaService[] Services);
     private QuotaCardState? quotaCardState;
+    private readonly List<(ComboBox Menu, string Provider)> creditBarMenus = [];
 
     private void RefreshQuotaCard(CompactProjection projection, string id)
     {
         if (quotaPanel == null || projection.Settings is not { } settings || !settings.Quotas.TryGetValue(id, out var quota)) return;
+        // Credit figures live in preferences, not the layout, so a rollback resets them here.
+        bool wasSynchronizing = synchronizing; synchronizing = true;
+        try { foreach (var (menu, provider) in creditBarMenus) menu.SelectedValue = session.Current.Credits(provider).Bar; }
+        finally { synchronizing = wasSynchronizing; }
         var services = projection.QuotaServices;
         var shared = settings.Shared ?? new(true, true);
         if (quotaCardState is { } old && old.Id == id && old.Quota == quota && old.Shared == shared &&
@@ -28,7 +33,7 @@ internal sealed partial class SettingsWindow
         quotaCardState = new(id, quota, shared, services);
         foreach (var menu in quotaMenus) editors.Remove(menu);
         var rows = quotaPanel;
-        quotaMenus.Clear(); rows.Children.Clear();
+        quotaMenus.Clear(); creditBarMenus.Clear(); rows.Children.Clear();
         void Row(FrameworkElement content)
         { rows.Children.Add(Hairline(14)); rows.Children.Add(CompactInspectorRow(content)); }
         bool dual = quota.Second != null, ring = quota.Show != "numberOnly";
@@ -39,16 +44,20 @@ internal sealed partial class SettingsWindow
         string BalanceLabel(CompactQuotaService service) => ui.Text(service.Provider == "deepseek"
             ? (ring ? "deepseek.mode.budget" : "deepseek.mode.balance") : "harness.credits");
         // One service: "Codex · 5 hours + 7 days"; two: "Codex 7 days · DeepSeek Budget".
+        // With one of two services off, the bar draws the other alone, and so does the summary.
+        var shown = selections.Where(row => Service(row).Enabled).ToArray();
+        if (shown.Length == 0) shown = selections;
         string Summary(CompactServiceSelection row)
         {
             var service = Service(row);
+            bool pair = shown.Length == 2;
             string content = !service.Windowed ? BalanceLabel(service)
-                : dual ? (service.Periods.Length > 0 ? Period(service.Periods.Length == 1 ? service.Periods[0] : row.Period) : "")
+                : pair ? (service.Periods.Length > 0 ? Period(service.Periods.Length == 1 ? service.Periods[0] : row.Period) : "")
                 : string.Join(" + ", service.Periods.Select(Period));
             if (content.Length == 0) return service.Name;
-            return dual ? service.Name + " " + content : service.Name + " · " + content;
+            return pair ? service.Name + " " + content : service.Name + " · " + content;
         }
-        quotaSummary!.Text = string.Join(" · ", selections.Select(Summary));
+        quotaSummary!.Text = string.Join(" · ", shown.Select(Summary));
         // One service explains what its ring and number show; two services do not.
         string? Hint(CompactQuotaService service)
         {
@@ -100,8 +109,10 @@ internal sealed partial class SettingsWindow
             return menu;
         }
 
-        foreach (var service in selections.Select(Service).Where(service => !service.Enabled))
-            Note(Q("disabled").Replace("%1$@", service.Name).Replace("%2$@", service.Name));
+        // The bar hides the component only when all its services are off.
+        if (!selections.Any(row => Service(row).Enabled))
+            foreach (var service in selections.Select(Service))
+                Note(Q("disabled").Replace("%1$@", service.Name).Replace("%2$@", service.Name));
         Segments("track", Q("track"), dual ? "two" : "one", [("one", Q("one")), ("two", Q("two"))]);
         for (int index = 0; index < selections.Length; index++)
         {
@@ -131,7 +142,24 @@ internal sealed partial class SettingsWindow
         {
             if (selections.Select(Service).Any(s => s.Windowed))
                 Segments("number", Q("number"), quota.Number, [("remaining", ui.Text("settings.remaining_quota")), ("pace", ui.Text("quota.pace"))]);
-            else if (dual) Row(Label(Q("number"), 13));
+            var creditModules = CreditModules();
+            foreach (var service in selections.Select(Service).Where(s => creditModules.Contains(s.Provider)))
+            {
+                string provider = service.Provider, title = service.Name + " · " + ui.Text("credits.option.bar");
+                var figure = new ComboBox { SelectedValuePath = "Tag", Margin = new Thickness(0, 6, 0, 0) };
+                quotaMenus.Add(figure); editors.Add(figure); creditBarMenus.Add((figure, provider));
+                IdentifyControl(figure, "creditBar." + provider, title);
+                foreach (string value in HarnessCreditsChoice.Figures)
+                    figure.Items.Add(new ComboBoxItem { Tag = value, Content = ui.Text("credits.figure." + value) });
+                figure.SelectedValue = session.Current.Credits(provider).Bar;
+                figure.SelectionChanged += async (_, _) =>
+                {
+                    if (!synchronizing && figure.IsVisible && figure.IsEnabled && compactSelected == id && figure.SelectedValue is string value)
+                        await ChangeCredits(provider, choice => choice with { Bar = value });
+                };
+                var stack = new StackPanel(); stack.Children.Add(Label(title, 13)); stack.Children.Add(figure); Row(stack);
+            }
+            if (!selections.Select(Service).Any(s => s.Windowed) && dual) Row(Label(Q("number"), 13));
             if (dual) foreach (var service in selections.Select(Service).Where(s => !s.Windowed)) Note(Q("balance").Replace("%@", service.Name));
             if (dual || Service(quota.First).Periods.Length == 2)
             {

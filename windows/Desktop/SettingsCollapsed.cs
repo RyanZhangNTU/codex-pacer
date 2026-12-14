@@ -43,7 +43,7 @@ internal sealed partial class SettingsWindow
         compactEditor?.CancelGesture(); if (compactEditor != null) compactEditor.IsEnabled = false;
         compactEditor = null; compactIconsDetail = null; compactChoices.Clear(); compactProjection = null;
         compactGroups = compactWarningOptions = null;
-        quotaMenus.Clear(); quotaPanel = null; quotaCardState = null; quotaSummary = null;
+        quotaMenus.Clear(); creditBarMenus.Clear(); quotaPanel = null; quotaCardState = null; quotaSummary = null;
         compactTiles.Clear(); compactInspector = null; compactInspectorTitle = null; compactInspectorToggle = null; compactInspectorIcon = null; compactNotice = null;
         compactInspectorPanels.Clear();
         compactSegments.Clear();
