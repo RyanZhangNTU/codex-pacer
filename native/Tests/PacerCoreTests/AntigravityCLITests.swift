@@ -178,8 +178,9 @@ private final class CLIFixture {
         }
     }
 
-    /// An App conversation the App's service has gone quiet about, and agy's index row for it.
-    func writeApp(_ id: String, at: Int) throws {
+    /// An App conversation the App's service has gone quiet about, and agy's index row for it;
+    /// `waiting` leaves it on a tool call that waits for approval.
+    func writeApp(_ id: String, at: Int, waiting: Bool = false) throws {
         let db = app.appendingPathComponent("conversations/\(id).db")
         try sql("""
             PRAGMA journal_mode=WAL;
@@ -188,9 +189,11 @@ private final class CLIFixture {
             DELETE FROM trajectory_meta; DELETE FROM steps;
             INSERT INTO trajectory_meta VALUES('\(trajectoryID(id))','\(id)');
             INSERT INTO steps VALUES(0,14,3,x'ffff'); INSERT INTO steps VALUES(1,15,3,x'ffff');
+            \(waiting ? "INSERT INTO steps VALUES(2,132,9,x'ffff');" : "")
             """, at: db)
-        try summary(id, in: app, label: "antigravity", state: "IDLE", at: at, steps: 2, input: at - 5)
-        try summary(id, in: cli, label: "antigravity", state: "IDLE", at: at, steps: 2, input: at - 5)
+        let state = waiting ? "RUNNING" : "IDLE", steps = waiting ? 3 : 2
+        try summary(id, in: app, label: "antigravity", state: state, at: at, steps: steps, input: at - 5)
+        try summary(id, in: cli, label: "antigravity", state: state, at: at, steps: steps, input: at - 5)
     }
 
     func monitor(cliHome: Bool = true, remote: AntigravityRemoteIO? = nil,
@@ -648,6 +651,44 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(app.phase, .completed); XCTAssertEqual(app.sourceHostID, gpu.id)
         XCTAssertEqual(snapshot.remoteStatuses[gpu.id]?.connected, true)
         await m.stop()
+        #endif
+    }
+
+    /// While an App turn waits for approval, the host's Antigravity server holds only the
+    /// conversation's presence lock, so that lock alone keeps the turn running.
+    func testHelperCountsTheAppServersPresenceLock() throws {
+        #if !canImport(PacerMacSupport)
+        throw XCTSkip("SSH hosts run the helper; it is checked on the Mac.")
+        #else
+        let f = try CLIFixture(appFolder: true)
+        try f.writeApp(appTask, at: 11, waiting: true)
+        // The helper's own pass, with the server's open files given instead of read from /proc.
+        let driver = """
+        import json, sys
+        helper = {'__name__': 'antigravity_activity'}
+        exec(sys.stdin.read(), helper)
+        class Server(object):
+            def __init__(self, paths): self.paths = paths
+            def scan(self, names): return dict((path, 7) for path in self.paths) if names == ('language_server*',) else {}
+        live = []
+        for held in ('presence', 'database', 'nothing'):
+            root = helper['Root']('app', sys.argv[1])
+            paths = {'presence': [root.presence(sys.argv[2])], 'database': [root.conversation(sys.argv[2])], 'nothing': []}[held]
+            root.poll(Server(paths))
+            live.append(root.records[sys.argv[2]]['live'])
+        print(json.dumps(live))
+        """
+        let process = Process(), input = Pipe(), output = Pipe()
+        process.executableURL = PythonFixture.executable
+        process.arguments = ["-I", "-c", driver, f.app.path, appTask]
+        process.standardInput = input; process.standardOutput = output
+        try process.run()
+        input.fileHandleForWriting.write(Data(AntigravityRemoteProbe.script.utf8))
+        try input.fileHandleForWriting.close()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(try JSONDecoder().decode([Bool?].self, from: data), [true, true, false])
         #endif
     }
 }

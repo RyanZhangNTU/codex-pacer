@@ -734,10 +734,9 @@ class Root(object):
                 while item['parent'] and item['parent'] in by_id and depth < 64:
                     item, depth = by_id[item['parent']], depth + 1
                 root_id = item['id']
-                names = [self.conversation(row['id'])]
-                if self.owner == 'cli':
-                    names.insert(0, self.presence(root_id))
-                opened[row['id']] = names
+                # agy and the App's server both keep the root's presence lock while a turn
+                # is open; waiting for approval, the server holds nothing else.
+                opened[row['id']] = [self.presence(root_id), self.conversation(row['id'])]
             else:
                 record['live'] = None
         if opened:
