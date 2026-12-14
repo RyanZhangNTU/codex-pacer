@@ -118,8 +118,12 @@ internal static class IdleSchedulingChecks
             Check(turns.Scheduling == resting, "The hidden strip stays asleep through a full quota slot");
             window.ApplyPreferences(side);
             Check(window.Strip.IsVisible, "The strip returns as soon as reveal begins");
+            // Showing the strip may settle the current slot at once, without a deadline wake.
+            // Wait for the deadline timer itself, then for the switch it starts to settle.
+            await PresentationWait.UntilAsync(() => turns.Scheduling.Wakes > resting.Wakes,
+                "The revealed strip wakes for its next quota switch");
             await turns.WaitForNextCycleAsync(PresentationWait.Limit);
-            Check(turns.Scheduling.Wakes > resting.Wakes, "The revealed strip completes its next quota switch");
+            Check(turns.IsVisible, "The revealed strip completes its next quota switch");
             Console.WriteLine("PASS idle clocks, deadline-only quota switching, no-op snapshots, hidden scheduling, and composition fallback/recovery");
         }
         finally
