@@ -19,6 +19,11 @@ public enum PreferencesMigration {
         let fresh = saved.isEmpty && preview.isEmpty && !hasPriorData
         let mode = fresh ? IslandDisplayMode.menuBar : IslandDisplayMode.load(from: defaults)
         mode.save(to: defaults)
+        // A new install starts with pop-up alerts and the alert sound on; an upgrade keeps its own.
+        if fresh {
+            defaults.set(true, forKey: "islandAlertPopups")
+            defaults.set(true, forKey: TaskAlertSoundPreferences.enabledKey)
+        }
     }
 
     public static func migrate(to defaults: UserDefaults, from legacy: [String: Any]) {

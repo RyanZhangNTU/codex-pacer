@@ -14,7 +14,7 @@ enum WelcomeMotion {
 struct WelcomeView: View {
     @Environment(\.pacerAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    static let size = CGSize(width: 720, height: 560)
+    static let size = CGSize(width: 720, height: 580)
     enum Step: Int, CaseIterable { case welcome, readTask, mode, services, finish }
 
     @ObservedObject var model: IslandModel
@@ -82,6 +82,8 @@ struct WelcomeView: View {
                     ForEach(CollapseExpandRow.shown(menuBar: isMenuBarNow, welcome: true), id: \.self) {
                         CollapseExpandControl(model: model, row: $0, canHide: canHide)
                     }
+                    CardToggle(title: L10n.text("main.notify.alert_sound"), info: L10n.text("main.notify.alert_sound_info"),
+                               isOn: $model.taskAlertSound)
                     if isMenuBarNow && model.menuBarItemVisible == false { MenuBarVisibilityWarning() }
                 }
                 .padding(.top, 14)

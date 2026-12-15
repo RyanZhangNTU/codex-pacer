@@ -360,6 +360,38 @@ final class SettingsWindowTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testFreshWelcomePlacementShowsBothAlertSwitchesOnAndFitsInEveryMode() async throws {
+        for mode in [IslandDisplayMode.notch, .floating, .menuBar] {
+            let suite = testDefaultsName("SettingsWindowTests.welcomeAlerts")
+            defer { removeTestDefaults(suite) }
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: [:], preview: [:], hasPriorData: false)
+            mode.save(to: defaults)
+            let model = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+            XCTAssertTrue(model.islandAlertPopups, mode.rawValue)
+            XCTAssertTrue(model.taskAlertSound, "A new install starts with the alert sound on")
+            let welcome = WelcomeView(model: model, notificationPreference: .init(defaults: defaults),
+                launchAtLogin: .init(demo: true), onOpenSettings: { _ in }, onDone: {}, startStep: .mode)
+            let window = try await settingsWindow(welcome.defaultAppStorage(defaults), size: WelcomeView.size)
+            let host = try XCTUnwrap(window.contentView)
+            try saveGuideRender(host, "welcome-alerts-" + mode.rawValue)
+            let scroll = try XCTUnwrap(guideScrollView(in: host))
+            let document = try XCTUnwrap(scroll.documentView)
+            // SwiftUI exposes the switches inside the scroll area through hit testing.
+            let switches = Set(stride(from: 0, to: document.bounds.height, by: 6).compactMap { y -> String? in
+                let point = document.convert(CGPoint(x: document.bounds.width - 60, y: y), to: nil)
+                let node = host.accessibilityHitTest(window.convertPoint(toScreen: point)) as AnyObject?
+                return node?.accessibilityRole?() == .checkBox ? node?.accessibilityLabel?() : nil
+            })
+            for key in ["show_expand.popups", "main.notify.alert_sound"] {
+                XCTAssertTrue(switches.contains(L10n.text(key)), "\(key) in \(mode.rawValue): \(switches)")
+            }
+            XCTAssertLessThanOrEqual(document.frame.height, scroll.contentView.bounds.height + 0.5, mode.rawValue)
+            window.close()
+            await model.shutdown()
+        }
+    }
+
     private func guideScrollView(in view: NSView) -> NSScrollView? {
         if let scroll = view as? NSScrollView { return scroll }
         return view.subviews.lazy.compactMap { self.guideScrollView(in: $0) }.first

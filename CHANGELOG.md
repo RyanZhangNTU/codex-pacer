@@ -14,6 +14,7 @@
 - Mac and Windows: Pacer uses less CPU in the background when tasks and quota stay the same.
 - Mac and Windows: Upgrading keeps quota rings for services you’ve turned off. If you turn off one service in a pair, the other stays visible. Turn it back on to see both again.
 - Mac and Windows: On a new install, the default layout follows the services you choose until you edit it. Updates keep your display mode.
+- Mac and Windows: New installs start with pop-up alerts and the alert sound on, and the welcome guide shows both switches. Updates keep your settings.
 - Mac: New installs start in **Menu Bar**. The default row shows the task badge, quota, warnings and output speed. Pacer uses less CPU while the dropdown is closed.
 - Mac: Menu bar icons dim on inactive displays. If a conversation fails to open, the dropdown reopens to show what went wrong. VoiceOver names the quota periods and the value shown.
 - Mac: Pacer remembers the island’s position when you switch displays or leave **Menu Bar** after a restart. You can again choose which WorkBuddy credit figure to show.

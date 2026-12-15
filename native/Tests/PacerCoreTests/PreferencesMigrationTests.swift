@@ -12,6 +12,10 @@ final class PreferencesMigrationTests: XCTestCase {
             for (key, value) in saved { defaults.set(value, forKey: key) }
             PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: saved, preview: preview, hasPriorData: priorData)
             XCTAssertEqual(defaults.string(forKey: "islandDisplayMode"), expected.rawValue, file: file, line: line)
+            let fresh = saved.isEmpty && preview.isEmpty && !priorData
+            XCTAssertEqual(TaskAlertSoundPreferences.enabled(in: defaults), fresh, "Only a new install starts with the sound on",
+                           file: file, line: line)
+            XCTAssertEqual(defaults.object(forKey: "islandAlertPopups") as? Bool, fresh ? true : nil, file: file, line: line)
             WelcomeGuide.markShown(defaults: defaults)
             WhatsNew.markSeen("4.11.0", defaults: defaults)
             PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: defaults.persistentDomain(forName: name) ?? [:],
