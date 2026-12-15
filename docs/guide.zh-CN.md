@@ -112,7 +112,7 @@ Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 都会报告�
 
 估计来自代理自己的判断，所以圆环偶尔会往回走。圆环默认开启；可以在主窗口各服务页面的“任务进度圆环”中分别关闭。打开圆环后，新开的会话才会开始报告。
 
-如果 Codex 的 **Report progress** 显示 `Transport closed`，任务仍可继续，圆环会保留上次成功上报的进度。受影响的本地对话运行期间，Pacer 会在 **Codex → 任务进度圆环** 下显示提示。等任务结束后，重启 Codex 即可重新连接。
+如果 Codex 的 **Report progress** 显示 `Transport closed`，任务仍可继续，圆环会保留上次成功上报的进度。受影响的本地对话运行期间，Pacer 会在 **Codex → 任务进度圆环** 下显示提示。恢复上报后，提示会自动消失。如果一直没有恢复，请等任务结束后重启 Codex。
 
 在 Pacer 的 Antigravity 页面打开“任务进度圆环”。设置期间，这里会显示 Antigravity 授权卡片的示意图。如果使用 Windows，先重启 Antigravity，让它载入进度工具。
 

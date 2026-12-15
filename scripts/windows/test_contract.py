@@ -541,6 +541,7 @@ class CodexRemoteProgressTests(unittest.TestCase):
                     self.assertEqual(request("tools/list")["tools"][0]["description"], guidance)
                     self.assertEqual("Transport closed" in guidance, codex)
                     self.assertEqual("skip further progress reports for this turn" in guidance, codex)
+                    self.assertEqual("unless Codex reloads the tool" in guidance, codex)
 
     @contextmanager
     def running_reporter(self, command):

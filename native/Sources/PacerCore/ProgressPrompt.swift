@@ -30,5 +30,5 @@ package enum ProgressPrompt {
     package static let toolDescription = ask(tool: "this tool", deferred: false)
 
     /// Codex caches a closed MCP connection for a loaded conversation.
-    package static let codexTransportHint = " If this tool returns 'Transport closed', skip further progress reports for this turn and continue the task."
+    package static let codexTransportHint = " If this tool returns 'Transport closed', continue the task and skip further progress reports for this turn unless Codex reloads the tool."
 }

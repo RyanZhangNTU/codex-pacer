@@ -20,7 +20,7 @@ TOOL = "report_progress"
 # PacerCore's ProgressPrompt.toolDescription, shared by every module.
 GUIDANCE = "The user turned on Pacer's progress ring and asks you to report your best estimate of how much of their current request is done with this tool: first, before or with your first other tool call, even if the estimate is still low; again whenever you make progress; and before you stop to wait for background work or for the user. Send each report in the same batch as your other tool calls. Always give a whole number from 0 to 100, and lower it if the work turns out larger. Skip replies that need no tools."
 # Codex retains a closed connection. Other harnesses keep the shared guidance.
-CODEX_GUIDANCE = GUIDANCE + " If this tool returns 'Transport closed', skip further progress reports for this turn and continue the task."
+CODEX_GUIDANCE = GUIDANCE + " If this tool returns 'Transport closed', continue the task and skip further progress reports for this turn unless Codex reloads the tool."
 # PacerCore's ProgressPrompt.acknowledgement: the receipt Pacer reads, and a nudge for the next report.
 ACCEPTED = "pacer-progress:accepted. Report again as soon as you make more progress."
 DEFINITION = {
