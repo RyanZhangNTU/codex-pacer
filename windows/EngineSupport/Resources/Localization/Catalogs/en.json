@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f8155ab39fd8da8f140580f90c3b350855f8ba2e798a7d8b1f21e68144b3966c",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f827cb46d4cc3086772768c0b31ba2ffc59fc458f44bbe4bfb42d99424f423c0",
     "windows/EngineSupport/Resources/Localization/en.json": "8c13ea570192ba2ed0a9ce5f6c62f170214c585f016eccd6b46f8ada4a655a4f"
   },
   "strings": {
@@ -1771,7 +1771,8 @@
     "welcome.codex_setup.title": "Let Pacer see Codex tasks",
     "welcome.customize.appearance": "Black, graphite or glass, in any color and size.",
     "welcome.customize.content": "What It Shows",
-    "welcome.customize.position": "Top center, docked to a screen edge, or anywhere you drag it.",
+    "welcome.customize.position": "Island, Free Move or Menu Bar.",
+    "welcome.customize.position_windows": "Island, Free Move or Taskbar.",
     "welcome.customize.title": "Make It Yours",
     "welcome.done": "Start Using Pacer",
     "welcome.go": "Go",
@@ -1938,7 +1939,7 @@
     "whats_new.third_party_claude": "Claude and Codex tasks from third-party apps",
     "whats_new.third_party_claude_detail": "Pacer now recognizes Claude and Codex tasks started by third-party apps, such as a Zotero plugin. Click one to jump straight to its app.",
     "whats_new.title": "What\u2019s New in Codex Pacer",
-    "whats_new.use_menu_bar": "Use the Menu Bar",
+    "whats_new.use_menu_bar": "Show in Menu Bar",
     "whats_new.version": "Version %@",
     "whats_new.window_title": "What\u2019s New",
     "whats_new.workbuddy": "WorkBuddy and WorkBuddy AI",

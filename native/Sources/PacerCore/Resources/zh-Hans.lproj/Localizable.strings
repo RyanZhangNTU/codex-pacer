@@ -685,7 +685,8 @@
 "welcome.quota.fast" = "弧没到刻度：用得偏快";
 "welcome.customize.title" = "都可以自定义";
 "welcome.customize.appearance" = "黑色、石墨或玻璃，还能换颜色和大小。";
-"welcome.customize.position" = "顶部中央、贴在屏幕边，或拖到任意位置。";
+"welcome.customize.position" = "灵动岛、自由拖动或菜单栏。";
+"welcome.customize.position_windows" = "灵动岛、自由拖动或任务栏。";
 "welcome.customize.content" = "显示内容";
 "welcome.task.title" = "读懂一个任务";
 "welcome.task.progress" = "进度环";
@@ -1939,7 +1940,7 @@
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
 "whats_new.menu_bar" = "Pacer 支持在菜单栏中显示";
 "whats_new.menu_bar_detail" = "可以在“布局”里自定义菜单栏中的显示内容，比如换成单图标节省空间。";
-"whats_new.use_menu_bar" = "改用菜单栏";
+"whats_new.use_menu_bar" = "在菜单栏中显示";
 "whats_new.customize_menu_bar" = "自定义菜单栏";
 "whats_new.menu_bar_windows" = "Pacer 支持在任务栏中显示";
 "whats_new.menu_bar_windows_detail" = "可以在“布局”里自定义任务栏中的显示内容，比如换成单图标节省空间。";

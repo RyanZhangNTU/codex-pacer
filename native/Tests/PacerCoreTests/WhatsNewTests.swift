@@ -101,7 +101,7 @@ final class WhatsNewTests: XCTestCase {
         XCTAssertEqual(pending.map(\.version), ["4.11.0"])
         XCTAssertEqual(pending.first?.items.map(\.control), [.useMenuBar, .openCollapsedBar, .openNotifications])
         for key in ["whats_new.use_menu_bar", "whats_new.customize_menu_bar", "whats_new.menu_bar_windows",
-                    "whats_new.menu_bar_windows_detail", "welcome.placement.menu_bar_layout"] {
+                    "whats_new.menu_bar_windows_detail", "welcome.placement.menu_bar_layout", "welcome.customize.position_windows"] {
             for language in AppLanguage.allCases { XCTAssertNotEqual(L10n.text(key, language: language), key) }
         }
     }

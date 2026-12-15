@@ -685,7 +685,8 @@
 "welcome.quota.fast" = "Arc short of the tick: going fast";
 "welcome.customize.title" = "Make It Yours";
 "welcome.customize.appearance" = "Black, graphite or glass, in any color and size.";
-"welcome.customize.position" = "Top center, docked to a screen edge, or anywhere you drag it.";
+"welcome.customize.position" = "Island, Free Move or Menu Bar.";
+"welcome.customize.position_windows" = "Island, Free Move or Taskbar.";
 "welcome.customize.content" = "What It Shows";
 "welcome.task.title" = "Reading a Task";
 "welcome.task.progress" = "Progress ring";
@@ -1939,7 +1940,7 @@
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
 "whats_new.menu_bar" = "Pacer can show in the menu bar";
 "whats_new.menu_bar_detail" = "Customize what the menu bar shows in Layout, for example One Icon to save space.";
-"whats_new.use_menu_bar" = "Use the Menu Bar";
+"whats_new.use_menu_bar" = "Show in Menu Bar";
 "whats_new.customize_menu_bar" = "Customize the Menu Bar";
 "whats_new.menu_bar_windows" = "Pacer can show in the taskbar";
 "whats_new.menu_bar_windows_detail" = "Customize what the taskbar shows in Layout, for example One Icon to save space.";

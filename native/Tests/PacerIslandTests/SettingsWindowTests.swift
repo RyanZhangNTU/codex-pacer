@@ -292,9 +292,10 @@ final class SettingsWindowTests: XCTestCase {
         XCTAssertTrue(model.isMenuBar)
         XCTAssertEqual(model.displayMode, .menuBar)
         XCTAssertNil(destination)
-        try await press(L10n.text("whats_new.customize_menu_bar"))
-        XCTAssertEqual(destination, .editor(.collapsedBar))
-        destination = nil
+        // One button for everyone; after the switch it stays, resting.
+        let chosen = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == L10n.text("whats_new.use_menu_bar") })
+        XCTAssertEqual(chosen.isAccessibilityEnabled?(), false)
+        XCTAssertFalse(accessibilityElements(in: host).contains { $0.accessibilityLabel?() == L10n.text("whats_new.customize_menu_bar") })
         try await press(L10n.text("whats_new.open_settings_label", L10n.text("whats_new.quota_components")))
         XCTAssertEqual(destination, .editor(.collapsedBar))
         for item in releases.flatMap(\.items) {
@@ -321,12 +322,11 @@ final class SettingsWindowTests: XCTestCase {
             let window = try await settingsWindow(row.defaultAppStorage(defaults))
             defer { window.close() }
             let buttons = accessibilityElements(in: try XCTUnwrap(window.contentView))
-            let label = mode.isMenuBar ? L10n.text("whats_new.customize_menu_bar")
-                                      : L10n.text("whats_new.open_settings_label", L10n.text(item.titleKey))
+            let label = L10n.text("whats_new.open_settings_label", L10n.text(item.titleKey))
             XCTAssertFalse(buttons.contains { $0.accessibilityLabel?() == L10n.text("whats_new.use_menu_bar") })
             let link = try XCTUnwrap(buttons.first { $0.accessibilityLabel?() == label })
             XCTAssertEqual(link.accessibilityPerformPress?(), true)
-            XCTAssertEqual(destination, mode.isMenuBar ? .editor(.collapsedBar) : .page(.position))
+            XCTAssertEqual(destination, .page(.position))
             XCTAssertEqual(IslandDisplayMode.load(from: defaults), mode)
         }
     }

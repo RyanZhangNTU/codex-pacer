@@ -198,10 +198,10 @@ struct WhatsNewItemRow: View {
         case .showAppButtons:
             Toggle(L10n.text(item.titleKey), isOn: $showsAppButtons).labelsHidden().toggleStyle(.switch)
         case .useMenuBar:
-            if displayMode == IslandDisplayMode.menuBar.rawValue {
-                pageLink(.editor(.collapsedBar), label: L10n.text("whats_new.customize_menu_bar"))
-            } else if let useMenuBar {
+            // Everyone updating from 4.10 meets the menu bar here first; once chosen, the button rests.
+            if let useMenuBar {
                 Button(L10n.text("whats_new.use_menu_bar"), action: useMenuBar).buttonStyle(.main).fixedSize()
+                    .disabled(displayMode == IslandDisplayMode.menuBar.rawValue)
             } else if let destination = item.settingsDestination {
                 pageLink(destination)
             }

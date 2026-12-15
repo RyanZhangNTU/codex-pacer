@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "43da7cac7039f26785f235b208b54acea4076f40c58db52498126c2aeec05e27",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "37653a0e1e07f501ff7cb109ed9412fb40463ac7e81faca4de5d18c82b42cc56",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "c2b125ac20714c903c593d338ee825ec32c3412d3eb25ab8d50e8d693a6326f5"
   },
   "strings": {
@@ -1771,7 +1771,8 @@
     "welcome.codex_setup.title": "\u8ba9 Pacer \u770b\u5230 Codex \u4efb\u52a1",
     "welcome.customize.appearance": "\u9ed1\u8272\u3001\u77f3\u58a8\u6216\u73bb\u7483\uff0c\u8fd8\u80fd\u6362\u989c\u8272\u548c\u5927\u5c0f\u3002",
     "welcome.customize.content": "\u663e\u793a\u5185\u5bb9",
-    "welcome.customize.position": "\u9876\u90e8\u4e2d\u592e\u3001\u8d34\u5728\u5c4f\u5e55\u8fb9\uff0c\u6216\u62d6\u5230\u4efb\u610f\u4f4d\u7f6e\u3002",
+    "welcome.customize.position": "\u7075\u52a8\u5c9b\u3001\u81ea\u7531\u62d6\u52a8\u6216\u83dc\u5355\u680f\u3002",
+    "welcome.customize.position_windows": "\u7075\u52a8\u5c9b\u3001\u81ea\u7531\u62d6\u52a8\u6216\u4efb\u52a1\u680f\u3002",
     "welcome.customize.title": "\u90fd\u53ef\u4ee5\u81ea\u5b9a\u4e49",
     "welcome.done": "\u5f00\u59cb\u4f7f\u7528",
     "welcome.go": "\u524d\u5f80",
@@ -1938,7 +1939,7 @@
     "whats_new.third_party_claude": "\u8bc6\u522b\u7b2c\u4e09\u65b9\u5e94\u7528\u4e2d\u7684 Claude \u548c Codex \u4efb\u52a1",
     "whats_new.third_party_claude_detail": "\u5df2\u652f\u6301\u8bc6\u522b\u7b2c\u4e09\u65b9\u5e94\u7528\uff08\u5982 Zotero \u63d2\u4ef6\uff09\u542f\u52a8\u7684 Claude \u548c Codex \u4efb\u52a1\uff0c\u70b9\u51fb\u4efb\u52a1\u5373\u53ef\u81ea\u52a8\u8df3\u8f6c\u5230\u5bf9\u5e94\u5e94\u7528\u3002",
     "whats_new.title": "Codex Pacer \u66f4\u65b0\u5185\u5bb9",
-    "whats_new.use_menu_bar": "\u6539\u7528\u83dc\u5355\u680f",
+    "whats_new.use_menu_bar": "\u5728\u83dc\u5355\u680f\u4e2d\u663e\u793a",
     "whats_new.version": "\u7248\u672c %@",
     "whats_new.window_title": "\u66f4\u65b0\u5185\u5bb9",
     "whats_new.workbuddy": "\u652f\u6301 WorkBuddy \u548c WorkBuddy AI",
