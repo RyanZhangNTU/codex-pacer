@@ -22,16 +22,14 @@ internal static class TaskbarSettingsChecks
 
     internal static async Task Run(string language, bool dark)
     {
-        const string island = """{ "version":1, "leading":["tps"], "trailing":["warnings"], "quotas":{}, "warnings":["ssh"] }""";
+        const string island = """{ "version":1, "leading":["tps"], "trailing":[], "quotas":{}, "warnings":["ssh"] }""";
         var savedPlace = new IslandPlacement(IslandEdge.Left, 0, .6);
         var starting = new DesktopPreferences { LastSettingsPane = "position", SettingsLayoutTab = "expandedPanel", DisplayMode = "floating",
             IslandPlacement = savedPlace, IslandHideMode = "idle", IslandExpandMode = "click", CompactBarConfiguration = island, WarningKinds = ["ssh"] };
         await using var engine = new EngineClient();
         await engine.StartAsync(Path.Combine(AppContext.BaseDirectory, "Engine/PacerEngine.exe"), true, language, referenceFixture: true, demoCodexWindows: true);
         await Wait(() => engine.LatestSnapshot?.CompactContext != null, "The reference fixture publishes compact context");
-        var noProviders = await NativeCompactBar.Taskbar.ReadAsync(new(), language, []);
-        Check(noProviders.Settings is { Quotas.Count: 0 } none && none.Leading.Concat(none.Trailing).SequenceEqual(["activity", "warnings"]),
-            "With no service on, Core's menu bar default keeps the activity badge and warnings without a quota");
+        await CheckDefaultLayouts(engine, language);
         var session = new PreferencesSession(starting, _ => Task.CompletedTask, _ => true, p => PreferencesAcknowledgement.ValidateAsync(engine, p));
         var ui = UiText.For(language == "zh-Hans");
         var registry = new RegistryFixture();
@@ -40,6 +38,15 @@ internal static class TaskbarSettingsChecks
         {
             await CheckTrayEdits(ui, window.Resources, engine.LatestSnapshot!);
             window.Show(); await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            var search = Find<TextBox>(window, "settings.search");
+            foreach (string key in new[] { "layout.icons", "layout.icons.single", "layout.icons.separate", "windows.taskbar" })
+            {
+                search.Text = ui.Text(key);
+                var matches = window.SearchMatches();
+                Check(matches.Contains("collapsedBar") && (key != "windows.taskbar" || matches.Contains("position")),
+                    "Settings search finds the Taskbar pages for " + search.Text);
+            }
+            search.Clear();
             var cards = Descendants(window).OfType<RadioButton>().Where(card => card.GroupName == "settings.position.modes").ToArray();
             Check(cards.Select(AutomationProperties.GetAutomationId).SequenceEqual(["settings.position.island", "settings.position.free", "settings.position.taskbar"]),
                 "Position presents Island, Free Move and Taskbar in order");
@@ -89,9 +96,9 @@ internal static class TaskbarSettingsChecks
             try
             {
                 await Wait(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
-                    && session.Current.TaskbarConfiguration != null && FindOrNull<Button>(window, "compact.restore")?.IsEnabled == true
+                    && FindOrNull<Button>(window, "compact.restore")?.IsEnabled == true
                     && Descendants(window).OfType<CompactLayoutEditorView>().Any(view => view.IsEnabled),
-                    "The link opens the Taskbar editor and saves its fresh projection");
+                    "The link opens the Taskbar editor with its fresh projection");
             }
             catch (TimeoutException error)
             {
@@ -111,7 +118,11 @@ internal static class TaskbarSettingsChecks
             Check(Shows("windows.taskbar_layout_hint") && !Shows("main.collapsed.subtitle")
                 && ui.Text("windows.taskbar_layout_hint") == (language == "zh-Hans" ? "点图标查看设置。" : "Click an icon to see its settings."),
                 "The hint only explains how to inspect an icon");
-            var before = CompactBarSettings.Read(session.Current.TaskbarConfiguration)!;
+            await session.WaitForChangesAsync();
+            Check(session.Current.TaskbarConfiguration == null, "Opening the Taskbar editor leaves its default unsaved");
+            var initial = engine.LatestSnapshot!;
+            var before = (await NativeCompactBar.Taskbar.ReadAsync(session.Current, language,
+                NativeCompactBar.Providers(session.Current, initial), initial.CompactContext)).Settings!;
             string[] rowIds = before.Leading.Concat(before.Trailing).ToArray();
             Check(before.Quotas.Count == 1 && rowIds.SequenceEqual(new[] { "activity" }.Concat(before.Quotas.Keys).Append("warnings")),
                 "The editor starts from the filtered Core defaults");
@@ -158,11 +169,11 @@ internal static class TaskbarSettingsChecks
             }
             void CheckWarnings(bool options)
             {
-                Check(Selected(Find<Border>(editor, Primary)) && Find<Button>(window, "compact.warnings.choose").IsVisible
+                Check((!session.Current.TaskbarMode || Selected(Find<Border>(editor, Primary))) && Find<Button>(window, "compact.warnings.choose").IsVisible
                     && Find<Border>(window, "compact.option.warningStyle").IsVisible == options
                     && Find<Border>(window, "compact.option.warningLimit").IsVisible == options
                     && Shows("layout.option.warning_style") == options && Shows("layout.option.warning_limit") == options,
-                    "Warnings keep their selection and choices, with style and limit only in Separate Icons");
+                    "The warning link stays available and only the island offers style and limit");
             }
 
             var primary = Find<Border>(editor, Primary);
@@ -174,9 +185,11 @@ internal static class TaskbarSettingsChecks
             Invoke(tile);
             await Wait(() => FindOrNull<RadioButton>(window, "compact.quota.track.one")?.IsVisible == true && Selected(primary),
                 "The quota tile selects the idle quota on the primary icon");
-            Check(!Ids(window, "compact.quota.show.").Any(), "The Taskbar quota inspector keeps tracking choices and omits Show");
+            Check(!Ids(window, "compact.quota.show.").Any() && !Ids(window, "compact.quota.number.").Any()
+                && !Ids(window, "compact.quota.numberFrom.").Any() && !Shows("layout.quota_component.dim_ring") && !Shows("layout.quota_component.dim_arc"),
+                "The Taskbar quota inspector keeps tracking choices and omits Show, numbers and the alternate hint");
             Invoke(Find<Button>(window, "compact.inspector.toggle"));
-            await Wait(() => Saved().Quotas.Count == 0 && editor.IsEnabled && add.IsEnabled && Equals(add.Tag, "add")
+            await Wait(() => session.Current.TaskbarConfiguration != null && Saved().Quotas.Count == 0 && editor.IsEnabled && add.IsEnabled && Equals(add.Tag, "add")
                 && Find<ComboBox>(window, "compact.singleTask").IsVisible, "Removing the only quota selects activity and shows the plus");
             var activityToggle = Find<Button>(window, "compact.component.activity.toggle");
             Invoke(activityToggle);
@@ -227,7 +240,7 @@ internal static class TaskbarSettingsChecks
             await Wait(() => Find<Button>(window, "compact.warnings.choose").IsVisible, "Warnings open their inspector");
             CheckWarnings(options: false);
             await SwitchIcons(one: false);
-            CheckWarnings(options: true);
+            CheckWarnings(options: false);
             await SwitchIcons(one: true);
             CheckWarnings(options: false);
             Invoke(tile);
@@ -270,6 +283,25 @@ internal static class TaskbarSettingsChecks
             Invoke(add);
             await Wait(() => Saved().Quotas.Keys.SequenceEqual([quotas[1]]) && editor.IsEnabled && ShowsQuota(quotas[1]) && Equals(add.Tag, "added"),
                 "The check removes the quota the icon shows, and the next saved quota takes its place");
+
+            window.SelectCompactComponent("warnings");
+            Invoke(Find<Button>(window, "compact.warnings.choose"));
+            await Wait(() => FindOrNull<CheckBox>(window, "settings.reminders.fiveHour") is { IsVisible: true, IsEnabled: true },
+                "The warning link opens Notifications with the Taskbar projection");
+            var fiveHour = Find<CheckBox>(window, "settings.reminders.fiveHour");
+            Check(fiveHour.IsChecked == true && Find<CheckBox>(window, "settings.reminders.ssh").IsChecked == true,
+                "Notifications shows the Taskbar kinds even with warnings off the island");
+            void ToggleWarning() => ((IToggleProvider)new CheckBoxAutomationPeer(fiveHour).GetPattern(PatternInterface.Toggle)).Toggle();
+            ToggleWarning();
+            await Wait(() => !Saved().Warnings.Contains("fiveHour") && fiveHour.IsEnabled && fiveHour.IsChecked == false,
+                "Turning off a kind removes it from the Taskbar configuration");
+            Check(session.Current.CompactBarConfiguration == island && session.Current.WarningKinds.SequenceEqual(["ssh"]) && Saved().Warnings.Contains("ssh"),
+                "Changing a Taskbar warning preserves the island and other kinds");
+            ToggleWarning();
+            await Wait(() => Saved().Warnings.Contains("fiveHour") && fiveHour.IsEnabled && fiveHour.IsChecked == true,
+                "Turning a kind back on restores it to the Taskbar");
+            Check(session.Current.CompactBarConfiguration == island && session.Current.WarningKinds.SequenceEqual(["ssh"]),
+                "Enabling a Taskbar warning leaves the island's warnings component off");
 
             await window.NavigateAsync("position");
             hint = Find<TaskbarPromotionHint>(window, "settings.position.taskbar_hidden");
@@ -316,6 +348,8 @@ internal static class TaskbarSettingsChecks
                 && Shows("main.collapsed.subtitle") && Descendants(window).OfType<TextBlock>().Any(text => AutomationProperties.GetHeadingLevel(text) == AutomationHeadingLevel.Level3),
                 "The island editor keeps two lanes, the drag hint and library headings");
             await Wait(() => Find<Button>(window, "compact.component.quotaComponent.toggle").IsEnabled, "The island can add a quota");
+            window.SelectCompactComponent("warnings");
+            CheckWarnings(options: true);
             Invoke(Find<Button>(window, "compact.component.quotaComponent.toggle"));
             await Wait(() => FindOrNull<RadioButton>(window, "compact.quota.show.numberOnly") is { IsEnabled: true, IsVisible: true },
                 "The island quota inspector offers its Show choices");
@@ -325,6 +359,32 @@ internal static class TaskbarSettingsChecks
                 && session.Current.TaskbarConfiguration == taskbarLayout, "The island saves Number without changing the Taskbar layout");
         }
         finally { window.AllowClose = true; window.Close(); }
+    }
+
+    private static async Task CheckDefaultLayouts(EngineClient engine, string language)
+    {
+        var context = engine.LatestSnapshot!.CompactContext;
+        foreach (bool taskbar in new[] { false, true })
+        {
+            var bar = taskbar ? NativeCompactBar.Taskbar : NativeCompactBar.Shared;
+            var session = new PreferencesSession(new() { TaskbarMode = taskbar }, _ => Task.CompletedTask, _ => true,
+                p => PreferencesAcknowledgement.ValidateAsync(engine, p));
+            await bar.ReadAsync(session.Current, language, [], context);
+            var empty = bar.Read(session.Current, language, [], context, session: session);
+            await session.WaitForChangesAsync();
+            Check(empty.Settings is { Quotas.Count: 0 } none && (!taskbar || none.Leading.Concat(none.Trailing).SequenceEqual(["activity", "warnings"]))
+                && session.Current is { CompactBarConfiguration: null, TaskbarConfiguration: null },
+                "With no service on, the default stays unsaved and the taskbar has only activity and warnings");
+            Check(await session.ChangeAsync(p => p with { LastSettingsPane = "layout" }) == PreferencesApplyResult.Applied
+                && PreferencesCodec.Decode(PreferencesCodec.Encode(session.Current)) is { CompactBarConfiguration: null, TaskbarConfiguration: null, HasLegacyCompactSettings: false },
+                "An unrelated edit after the first snapshot leaves both defaults automatic across launches");
+            var enabled = await bar.ReadAsync(session.Current, language, ["codex"], context);
+            Check(enabled.Settings!.Quotas.Values.Single().First.Provider == "codex", "The default picks up a newly enabled service");
+        }
+        var legacy = PreferencesCodec.Decode("""{"schemaVersion":2,"compactSingleTask":"count"}"""u8);
+        var acknowledged = await PreferencesAcknowledgement.ValidateAsync(engine, legacy with { LastSettingsPane = "layout" });
+        Check(CompactBarSettings.Read(acknowledged.CompactBarConfiguration)?.SingleTask == "count" && acknowledged.TaskbarConfiguration == null,
+            "An unrelated edit still adopts Core's import of a 4.10.0 profile");
     }
 
     private static void CheckLibrary(SettingsWindow window, UiText ui, bool single)
@@ -406,6 +466,7 @@ internal static class TaskbarSettingsChecks
             Check(Descendants(Find<Border>(editor, Primary)).OfType<Image>().Any(), "Activity waits for a header behind the logo");
 
             var layout = await Show([first, "warnings"], [second, "activity", third]);
+            CheckTrayFrame(layout, snapshot, running);
             var primary = Find<Border>(editor, Primary);
             Check(Ids(editor, "compact.tray.").SequenceEqual([Primary]) && primary.Focusable && primary.ContextMenu == null
                 && Descendants(primary).OfType<CompactQuotaGlyph>().Any(), "One Icon draws only the idle quota for both lanes");
@@ -528,6 +589,20 @@ internal static class TaskbarSettingsChecks
             Check(Highlighted(), "Without activity the first separate quota owns the primary chip");
         }
         finally { host.Close(); }
+    }
+
+    private static void CheckTrayFrame(CompactProjection layout, EngineSnapshot snapshot, EngineHeader running)
+    {
+        var live = snapshot with { Presentation = new([], 1, 1, 1, running), CompactWarnings = [new("ssh", null, true, null, null, "")] };
+        var frame = new TrayIcons.Frame().Update(layout, live, pending: false, unavailable: false);
+        var empty = new CompactProjection(1, [], [], [], [], [], [], [], false, null, null, null, null, null, []);
+        Check(frame.Projection == layout && frame.Header == running && frame.HasWarning
+            && frame.Update(empty, null, pending: true, unavailable: false) == frame,
+            "A pending tray projection keeps the last drawing, task header and warning together");
+        Check(frame.Update(empty, live, pending: false, unavailable: false) == default
+            && frame.Update(empty, live, pending: true, unavailable: true) == default
+            && frame.Update(layout, live, pending: false, unavailable: true) == default,
+            "A failed request or stopped engine clears the whole frame for the fallback logo");
     }
 
     private static void CheckPreview(CompactLayoutEditorView editor, CompactProjection projection, EngineHeader header)

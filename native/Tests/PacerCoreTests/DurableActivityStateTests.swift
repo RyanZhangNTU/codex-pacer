@@ -71,6 +71,7 @@ final class DurableActivityStateTests: XCTestCase {
         let reader = DurableCatalogReader(socket: socket, scope: "synthetic", environmentID: "mine")
         let time = Date(timeIntervalSince1970: 1_800_000_000)
         let first = try await reader.read(retaining: nil, now: { time })
+        XCTAssertEqual(first.catalog.pollStartedAt, time)
         XCTAssertEqual(first.catalog.activeThreadIDs, [thread])
         XCTAssertEqual(first.catalog.threadIDs.count, 2)
         let second = try await reader.read(retaining: first.catalog, now: { time.addingTimeInterval(120) })

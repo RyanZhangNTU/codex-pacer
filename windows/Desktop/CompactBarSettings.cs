@@ -52,6 +52,12 @@ internal sealed record CompactBarSettings(int Version, string[] Leading, string[
         catch (JsonException) { return null; }
     }
 
+    internal static bool HasLegacy(DesktopPreferences p) =>
+        p.HasLegacyCompactSettings || p.CompactLayout != null || p.CompactComponentOptions != null ||
+        p.CompactSingleTask != "stage" || p.CompactMetric != "remaining" || p.CodexQuotaWindow != "auto" ||
+        p.ClaudeQuotaWindow != "auto" || p.ModuleWindows.Count != 0 || p.QuotaRingOuter != "" || p.QuotaRingInner != "" ||
+        !p.WarningKinds.ToHashSet().SetEquals(DesktopPreferences.WarningChoices);
+
     internal static object Request(DesktopPreferences p, string language, string[] providers, JsonElement? context = null,
         bool attached = false, bool strip = false, object? action = null)
     {
@@ -60,10 +66,7 @@ internal sealed record CompactBarSettings(int Version, string[] Leading, string[
         if (action != null) input["action"] = JsonSerializer.SerializeToElement(action, PreferencesCodec.Json);
         if (context.HasValue) input["context"] = context;
         if (p.CompactBarConfiguration != null) input["configuration"] = p.CompactBarConfiguration;
-        else if (p.HasLegacyCompactSettings || p.CompactLayout != null || p.CompactComponentOptions != null ||
-            p.CompactSingleTask != "stage" || p.CompactMetric != "remaining" || p.CodexQuotaWindow != "auto" ||
-            p.ClaudeQuotaWindow != "auto" || p.ModuleWindows.Count != 0 || p.QuotaRingOuter != "" || p.QuotaRingInner != "" ||
-            !p.WarningKinds.ToHashSet().SetEquals(DesktopPreferences.WarningChoices))
+        else if (HasLegacy(p))
         {
             input["layout"] = p.CompactLayout;
             input["componentOptions"] = p.CompactComponentOptions;

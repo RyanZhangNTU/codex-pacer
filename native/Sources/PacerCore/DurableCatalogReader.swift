@@ -94,7 +94,8 @@ package final class DurableCatalogReader {
         let entries = pinned + ranked.lazy.filter { !tracked.contains($0.id) }.prefix(max(0, Self.maximumRecentThreads - pinned.count))
         recent = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
         let active = Set(entries.lazy.filter(\.active).map(\.id))
-        return Result(catalog: .init(scope: scope, threadIDs: entries.map(\.id), activeThreadIDs: active), entries: entries)
+        return Result(catalog: .init(scope: scope, threadIDs: entries.map(\.id), activeThreadIDs: active,
+                                     pollStartedAt: started), entries: entries)
     }
 
     package func latestTurn(_ thread: DurableActivityCatalog.Entry) async throws -> DurableTurnHistory? {

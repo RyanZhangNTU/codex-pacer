@@ -17,6 +17,13 @@ internal static class TaskbarPresentationChecks
 {
     internal static async Task Run()
     {
+        Check(TaskbarInk.IsLight(Colors.White) && TaskbarInk.IsLight(Colors.Yellow)
+            && !TaskbarInk.IsLight(Colors.Black) && !TaskbarInk.IsLight(Colors.Navy),
+            "High contrast chooses the tray ink against the theme background");
+        Check(TrayIcons.EnvironmentChanged(0x0015, IntPtr.Zero, IntPtr.Zero)
+            && TrayIcons.EnvironmentChanged(0x001a, new IntPtr(0x0043), IntPtr.Zero)
+            && !TrayIcons.EnvironmentChanged(0x001a, IntPtr.Zero, IntPtr.Zero),
+            "System color changes and SPI_SETHIGHCONTRAST refresh the tray without a setting name");
         await using var engine = new EngineClient();
         await engine.StartAsync(Environment.ProcessPath!, true, "alert");
         using var presence = new DisplayPresence(observe: false);

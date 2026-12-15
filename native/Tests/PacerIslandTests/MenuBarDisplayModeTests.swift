@@ -39,6 +39,78 @@ final class MenuBarDisplayModeTests: XCTestCase {
         override var hash: Int { ObjectIdentifier(self).hashValue }
     }
 
+    func testFailedConversationOpenReopensTheDropdownWithTheError() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let screen = TestScreen()
+        let controller = PanelController(model: model, screens: { [screen] },
+            makeDisplayLink: { _, _, _ in nil }, statusBar: nil)
+        defer { controller.stop() }
+        model.setDemoStage(.completed)
+        let task = try XCTUnwrap(model.activities.first { $0.phase == .completed })
+        let failed = expectation(description: "conversation open attempted")
+        model.onOpenActivity = { _ in failed.fulfill(); return .failed("Synthetic open failure") }
+        controller.show()
+        model.open(task)
+        XCTAssertFalse(model.expanded)
+        await fulfillment(of: [failed], timeout: TestWait.limit)
+        await Task.yield()
+        XCTAssertEqual(model.navigationError, "Synthetic open failure")
+        XCTAssertTrue(model.expanded)
+        XCTAssertFalse(model.pinned)
+        let panel = try XCTUnwrap(NSApplication.shared.windows.first { $0.title == "Codex Pacer" })
+        XCTAssertNotNil((panel.contentView as? MenuBarPopup)?.targetFrame)
+        XCTAssertTrue(model.isUnreadCompletion(task))
+        await model.shutdown()
+    }
+
+    func testDisplayArrivalUsesRememberedModeOnTheFirstLayoutPass() async throws {
+        let (model, defaults, name, directory) = try fixture()
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let screen = TestScreen()
+        IslandDisplayMode.floating.save(to: defaults)
+        _ = model.arrive(onDisplay: "previous", name: "Previous", hasNotch: false)
+        let controller = PanelController(model: model, screens: { [screen] }, makeDisplayLink: { _, _, _ in nil },
+            hardwareCameraFrame: { _ in CGRect(x: 630, y: 868, width: 180, height: 32) }, statusBar: nil)
+        defer { controller.stop() }
+        XCTAssertEqual(model.displayMode, .notch)
+        XCTAssertTrue(model.isAttached)
+        XCTAssertEqual(model.notchWidth, 180)
+
+        _ = model.arrive(onDisplay: "previous", name: "Previous", hasNotch: false)
+        var memory = IslandScreenMemory.load(from: defaults)
+        memory.remember(.init(mode: .menuBar), for: DisplayIdentity.key(screen), name: screen.localizedName, at: Date())
+        memory.save(to: defaults)
+        controller.layout(animated: false)
+        XCTAssertEqual(model.displayMode, .menuBar)
+        XCTAssertTrue(model.isMenuBar)
+        XCTAssertFalse(model.isAttached)
+        await model.shutdown()
+    }
+
+    func testLeavingMenuBarAfterRelaunchRemembersTheExplicitPlace() async throws {
+        let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let screen = TestScreen(), key = DisplayIdentity.key(screen)
+        var memory = IslandScreenMemory()
+        // A whole second survives the saved round trip exactly.
+        memory.remember(.init(mode: .notch), for: key, name: screen.localizedName, at: Date(timeIntervalSince1970: 1_800_000_000))
+        memory.save(to: defaults)
+        let controller = PanelController(model: model, screens: { [screen] },
+            makeDisplayLink: { _, _, _ in nil }, statusBar: nil)
+        defer { controller.stop() }
+        XCTAssertEqual(IslandScreenMemory.load(from: defaults), memory)
+        let chosen = IslandScreenMemory.Place(mode: .floating, position: .bottomRight)
+        chosen.apply(to: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(IslandScreenMemory.Place.current(in: defaults), chosen)
+        XCTAssertEqual(IslandScreenMemory.load(from: defaults).place(for: key), chosen)
+        XCTAssertEqual(model.currentDisplayName, screen.localizedName)
+        controller.layout(animated: false)
+        XCTAssertEqual(model.sideDock, .bottomRight)
+        await model.shutdown()
+    }
+
     func testMenuBarModeHidesIslandUntilExpandedAndPositionsDropdownBelowMenuBar() async throws {
         let (model, defaults, name, directory) = try fixture(menuBarAtLaunch: true)
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
@@ -453,6 +525,9 @@ final class MenuBarDisplayModeTests: XCTestCase {
         let delegateKey = "expandedInterfaceDelegate"
         let delegate = try XCTUnwrap(item.value(forKey: delegateKey) as? NSObject)
         XCTAssertTrue(delegate.conforms(to: try XCTUnwrap(objc_getProtocol("NSStatusItemExpandedInterfaceDelegate"))))
+        let image = try XCTUnwrap(item.button?.image, "AppKit dims the custom view on inactive menu bars only with an image")
+        XCTAssertFalse(image.isTemplate)
+        XCTAssertEqual(image.size, .zero)
         let beginSelector = NSSelectorFromString("statusItem:didBeginExpandedInterfaceSession:")
         let endSelector = NSSelectorFromString("statusItemDidEndExpandedInterfaceSession:animated:")
         XCTAssertTrue(delegate.responds(to: beginSelector))
@@ -1353,12 +1428,46 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(IslandAlertPlacement.menuBar(anchor: nil, size: size, visible: visible, fullScreen: true, showsInFullscreen: true), hidden)
     }
 
+    func testAccessibilityNamesBothPeriodsAndAnnouncesTheDisplayedPaceOnce() async throws {
+        let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
+        defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        model.now = now
+        let data = try JSONSerialization.data(withJSONObject: ["rateLimits": [
+            "primary": ["usedPercent": 20, "windowDurationMins": 300, "resetsAt": now.timeIntervalSince1970 + 9000],
+            "secondary": ["usedPercent": 70, "windowDurationMins": 10080, "resetsAt": now.timeIntervalSince1970 + 302400]]])
+        model.quota = try QuotaSnapshot.decode(data, capturedAt: now)
+        var layout = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        func label() -> String {
+            model.saveMenuBarLayout(layout)
+            return MenuBarStatusLabel.text(model: model, snapshot: model.compactBarSnapshot(menuBar: true))
+        }
+        layout.quotas[item.rawValue]?.show = .ringOnly
+        let rings = label()
+        XCTAssertTrue(rings.contains("Codex 5 hours 80% left"), rings)
+        XCTAssertTrue(rings.contains("Codex 7 days 30% left"), rings)
+        layout.quotas[item.rawValue]?.show = .ringAndNumber
+        layout.quotas[item.rawValue]?.number = .pace
+        let pace = label()
+        XCTAssertTrue(pace.contains("Codex 7 days: Pace 60%"), pace)
+        XCTAssertTrue(pace.contains("Codex 5 hours 80% left"), pace)
+        XCTAssertEqual(pace.components(separatedBy: "7 days").count, 2)
+        layout.quotas[item.rawValue]?.show = .numberOnly
+        let number = label()
+        XCTAssertTrue(number.contains("Codex 7 days: Pace 60%"), number)
+        XCTAssertFalse(number.contains("5 hours"))
+        await model.shutdown()
+    }
+
     func testAccessibilitySummarizesActivityAndQuotaInBothLanguages() {
-        for (language, expected) in [(AppLanguage.english, "Codex Pacer, 2 tasks running, 1 needs you, Codex 43% left"),
-                                     (.simplifiedChinese, "Codex Pacer，2 个任务运行中，1 个等你处理，Codex 额度剩 43%")] {
-            let quota = MenuBarStatusLabel.quotaText(.codex, 42.8, language: language)
+        let reading = CompactRingReading.ID(provider: .codex, measure: "5h")
+        for (language, expected) in [(AppLanguage.english, "Codex Pacer, 2 tasks running, 1 needs you, Codex 5 hours 43% left"),
+                                     (.simplifiedChinese, "Codex Pacer，2 个任务运行中，1 个等你处理，Codex 5 小时 额度剩 43%")] {
+            let quota = MenuBarStatusLabel.quotaText(reading, 42.8, language: language)
             XCTAssertEqual(MenuBarStatusLabel.text(running: 2, needsYou: 1, ended: 0, quotas: [quota], language: language), expected)
         }
+        XCTAssertEqual(MenuBarStatusLabel.quotaText(reading, 60, metric: .pace, language: .simplifiedChinese), "Codex 5 小时：配速 60%")
         XCTAssertEqual(MenuBarStatusLabel.text(running: 0, needsYou: 0, ended: 0, quotas: [], language: .english), "Codex Pacer, Idle")
         XCTAssertEqual(MenuBarStatusLabel.text(running: 1, needsYou: 2, ended: 0, quotas: [], language: .english),
                        "Codex Pacer, 1 task running, 2 need you")

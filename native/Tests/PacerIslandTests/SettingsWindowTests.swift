@@ -84,6 +84,53 @@ final class SettingsWindowTests: XCTestCase {
         await model.shutdown()
     }
 
+    func testPartlyEnabledQuotaPreviewsTheActivePeriodsAndKeepsBothServiceRows() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.partlyEnabledQuota")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        ProviderModules(codexMode: .disabled, claudeMode: .enabled).save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        let layout = CompactBarConfiguration.standard(enabled: [.codex, .claude])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+            providers: [.claude], openNotifications: {})
+        let window = try await settingsWindow(pane)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        let labels = accessibilityValues(.staticText, in: host)
+        XCTAssertTrue(labels.contains("Claude · " + L10n.text("settings.window_five_hour") + " + " + L10n.text("settings.window_weekly")))
+        XCTAssertFalse(labels.contains(L10n.text("layout.quota_component.disabled", "Codex", "Codex")))
+        let menus = accessibilityValues(.menuButton, in: host)
+        XCTAssertTrue(menus.contains(L10n.text("layout.quota_component.disabled_name", "Codex")))
+        XCTAssertTrue(menus.contains("Claude"))
+        await model.shutdown()
+    }
+
+    func testQuotaInspectorShowsTheBarFigureOnlyForAssignedCreditServices() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.creditFigure")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        model.setCreditSettings(.workbuddy, .init(center: .available, bar: .monthlyRemaining))
+        var layout = CompactBarConfiguration.standard(enabled: [.codex])
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        for (provider, show) in [(AgentProvider.workbuddy, CompactBarConfiguration.Quota.Show.ringAndNumber), (.claude, .ringAndNumber),
+                                 (.workbuddy, .ringOnly)] {
+            layout.quotas[item.rawValue]?.second = .init(provider)
+            layout.quotas[item.rawValue]?.show = show
+            let pane = SettingsCollapsedBarPane(model: model, layout: .constant(layout), selection: .constant(item),
+                providers: [.codex, .claude, .workbuddy], openNotifications: {})
+            let window = try await settingsWindow(pane)
+            defer { window.close() }
+            let host = try XCTUnwrap(window.contentView)
+            let title = AgentProvider.workbuddy.settingsTitle + " · " + L10n.text("credits.option.bar")
+            let shown = provider == .workbuddy && show != .ringOnly
+            XCTAssertEqual(accessibilityValues(.staticText, in: host).contains(title), shown)
+            XCTAssertEqual(accessibilityValues(.menuButton, in: host).contains(L10n.text("credits.figure.monthlyRemaining")), shown)
+        }
+        await model.shutdown()
+    }
+
     func testQuotaInspectorUsesServiceRowsAndHidesRingHintsForNumberOnly() async throws {
         let suite = testDefaultsName("SettingsWindowTests.rings")
         defer { removeTestDefaults(suite) }

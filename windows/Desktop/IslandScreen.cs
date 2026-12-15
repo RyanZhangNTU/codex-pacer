@@ -71,9 +71,12 @@ public partial class IslandWindow
         _ = save(previous => previous.IslandPositionPerDisplay ? IslandScreenMemory.Arrive(previous, key, name, now) : previous);
     }
     /// A place chosen in Settings belongs to the display the island is on.
-    private void RememberDisplayPlace(DesktopPreferences preferences)
+    private void RememberDisplayPlace(DesktopPreferences preferences, bool leavingTaskbar)
     {
         if (!preferences.IslandPositionPerDisplay) { placeDisplay = null; return; }
+        // An explicit choice on leaving Taskbar wins over the place this display remembers.
+        if (leavingTaskbar)
+            placeDisplay = SelectedDisplay.Display is { } display ? (DisplaySelection.PlaceKey(display, displays.Current), display.Name) : null;
         if (placeDisplay is not { } shown || SaveIslandPlacement is not { } save || displayedPlacement != null) return;
         var now = DateTimeOffset.UtcNow;
         if (IslandScreenMemory.RememberCurrent(preferences, shown.Key, shown.Name, now) == preferences) return;

@@ -222,7 +222,7 @@ struct CompactLayoutEditor: View {
     }
 
     func liveItem(for component: CompactBarConfiguration.Item) -> CompactBarConfiguration.Item? {
-        guard layout.quota(component)?.disabledServices(enabled: providers).isEmpty ?? true else { return nil }
+        if let quota = layout.quota(component), quota.displayed(enabled: providers) == nil { return nil }
         let visible = snapshot.menuBarFace?.items.contains(component)
             ?? CompactIslandComponent.isVisible(component, model: model, showsStatus: layout.components.contains(.status), snapshot: snapshot)
         return visible ? component : nil

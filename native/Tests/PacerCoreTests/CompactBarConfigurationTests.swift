@@ -235,6 +235,50 @@ final class CompactBarConfigurationTests: XCTestCase {
         }
     }
 
+    func testMigrationKeepsExplicitRingsEvenWhenTheirServicesAreOff() throws {
+        let options = CompactBarPresentation.Options(claudeWindow: "5h",
+            rings: [.init(provider: .claude), .init(provider: .codex)])
+        for providers: Set<AgentProvider> in [[], [.codex], [.deepseek]] {
+            let config = Configuration.migrate(layout: .init(leading: [.quotaGauge, .quota], trailing: [.activity]),
+                options: options, choices: .init(), enabled: providers)
+            XCTAssertEqual(config.leading, config.quotaItems)
+            XCTAssertEqual(config.quotaItems.compactMap(config.quota), [
+                Quota(first: .init(.claude, period: .fiveHour), second: .init(.codex),
+                      show: .ringAndNumber, numberFrom: .alternate)
+            ])
+        }
+    }
+
+    func testUnknownServiceDropsOnlyItsInstanceAndLaneReferences() throws {
+        var layout = Configuration.standard(enabled: [.claude])
+        layout.icons = .separate
+        layout.shared.lowColor = false
+        layout.warnings = [.ssh]
+        let expected = layout
+        let unknown = try XCTUnwrap(layout.addQuota(enabled: [.codex]))
+        layout.move(unknown, to: .leading, before: .tps)
+        let future = layout.json.replacingOccurrences(of: #""codex""#, with: #""future-module""#)
+        let read = try XCTUnwrap(CompactBarPresentation.project(.init(providers: [.claude], configuration: future)))
+        XCTAssertEqual(read.configurationJSON, future, "A passive projection must not trigger a preference write")
+        XCTAssertEqual(read.editorLeading, expected.leading.map(\.rawValue))
+        XCTAssertEqual(read.editorTrailing, expected.trailing.map(\.rawValue))
+        XCTAssertNil(read.item(unknown.rawValue))
+
+        let malformed = try XCTUnwrap(layout.addQuota(enabled: [.workbuddy]))
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(layout.json.utf8)) as? [String: Any])
+        var quotas = try XCTUnwrap(object["quotas"] as? [String: Any])
+        quotas[malformed.rawValue] = 123
+        object["quotas"] = quotas
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: object), as: UTF8.self)
+            .replacingOccurrences(of: #""codex""#, with: #""future-module""#)
+        XCTAssertEqual(Configuration.decode(json), expected)
+        let request = CompactBarPresentation.Request(providers: [.claude], action: .init(kind: "icons", value: "single"),
+                                                     configuration: json)
+        var edited = expected
+        edited.icons = .single
+        XCTAssertEqual(CompactBarPresentation.project(request)?.configurationJSON, edited.json)
+    }
+
     func testMigrationWithOneRingNoRingsOrNoServices() throws {
         let layout = CompactIslandLayout(leading: [.quotaGauge, .quota, .timeRemaining], trailing: [.status])
         let only = Configuration.migrate(layout: layout, options: .init(claudeWindow: "5h",

@@ -86,9 +86,29 @@ final class CompactQuotaPresentationTests: XCTestCase {
         XCTAssertTrue(rings.entries.isEmpty)
     }
 
-    func testDisabledServiceKeepsTheInstanceInTheEditorAndHidesTheWholeRuntimeItem() throws {
+    func testEitherServiceAloneDrawsLikeASingleServiceWithoutChangingTheSavedPair() throws {
+        let sources = [source(.codex, five: 80, week: 25), source(.claude, five: 60, week: 40)]
+        let pair = Quota(first: .init(.codex), second: .init(.claude, period: .fiveHour),
+                         show: .ringAndNumber, number: .pace, numberFrom: .alternate)
+        for service in pair.services {
+            let (projection, id) = try output(pair, enabled: [service.provider], sources: sources)
+            let single = Quota(first: service, show: pair.show, number: pair.number, numberFrom: pair.numberFrom)
+            let expected = try project(single, enabled: [service.provider], sources: sources)
+            XCTAssertEqual(projection.item(id), expected)
+            XCTAssertEqual(projection.trailing.last, id)
+            XCTAssertEqual(projection.stripLanes?.trailing.last, id)
+            XCTAssertEqual(projection.editorTrailing.last, id)
+            let saved = try XCTUnwrap(projection.configurationJSON.flatMap(Configuration.decode))
+            XCTAssertEqual(saved.quotas[id], pair)
+            let restored = try project(try XCTUnwrap(saved.quotas[id]), sources: sources)
+            XCTAssertEqual(restored.quota?.ringStyle, .concentric)
+            XCTAssertEqual(restored.quota?.rings.map(\.remaining), [25, 60])
+        }
+    }
+
+    func testAllServicesOffKeepTheInstanceInTheEditorOnly() throws {
         let quota = Quota(first: .init(.codex), second: .init(.claude), show: .ringAndNumber, numberFrom: .alternate)
-        let (output, id) = try output(quota, enabled: [.codex], sources: [source(.codex, week: 30)])
+        let (output, id) = try output(quota, enabled: [.deepseek], sources: [source(.codex, week: 30)])
         XCTAssertEqual(output.editorTrailing.last, id)
         XCTAssertFalse(output.trailing.contains(id))
         XCTAssertFalse(output.stripLanes?.trailing.contains(id) == true)

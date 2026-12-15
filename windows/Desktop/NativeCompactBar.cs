@@ -94,7 +94,9 @@ internal sealed class NativeCompactBar
         }
         var value = ReadProjection(Input(preferences, language, providers, context, attached, strip, null));
         if (ReferenceEquals(value, Empty)) return Empty;
-        if (session != null && context.HasValue && value.ConfigurationJSON is { } projected && saved != projected)
+        // Unsaved defaults follow the services enabled during welcome. Only the island imports 4.10.0 settings.
+        if (session != null && context.HasValue && value.ConfigurationJSON is { } projected && saved != projected
+            && (saved != null || !taskbar && CompactBarSettings.HasLegacy(preferences)))
             _ = session.SaveCompactProjectionAsync(saved, projected, value.Warnings, taskbar);
         if (!taskbar) return value;
         CompactComponent[]? ringComponents = null;

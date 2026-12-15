@@ -73,6 +73,7 @@ internal static class DisplayWindowChecks
         await CheckTopmost(main);
         await CheckTopology(main);
         await CheckPlacesPerDisplay(main);
+        await CheckTaskbarPlace(main);
         await CheckExpansionAnchor();
         File.WriteAllText(Path.Combine(output, "display-acceptance.json"), JsonSerializer.Serialize(new
         { syntheticOnly = true, physicalMonitorCount = PresentationTestDisplay.Current == null ? native.Current.Count : System.Windows.Forms.Screen.AllScreens.Length,
@@ -426,6 +427,30 @@ internal static class DisplayWindowChecks
                 "Turned off, the displays share one place and keep their records");
         }
         finally { window.AllowClose = true; window.Close(); }
+    }
+    private static async Task CheckTaskbarPlace(DisplayMonitor physical)
+    {
+        var display = physical with { DevicePath = "qa-taskbar", Name = "QA Taskbar", Primary = true };
+        var topology = new MutableDisplayTopology(display);
+        var saved = display.Choose(new() { TaskbarMode = true, DisplayMode = "floating", IslandAppearance = "classic", ShowInFullscreen = true });
+        var current = IslandScreenMemory.RememberCurrent(saved, display.DevicePath, display.Name, DateTimeOffset.UnixEpoch);
+        await using var engine = new EngineClient();
+        var window = new IslandWindow(engine, true, false, animationOverride: false, displayTopologyFactory: () => topology)
+            { IsHitTestVisible = false, ShowActivated = false, AllowClose = true };
+        window.SaveIslandPlacement = edit => { current = edit(current); window.ApplyPreferences(current); return Task.FromResult(PreferencesApplyResult.Applied); };
+        try
+        {
+            window.ApplyPreferences(current); window.StartTaskbarPresentation();
+            await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+            Check(window.PlaceDisplayKey == null, "Starting in Taskbar leaves the island's display unresolved");
+            current = current with { TaskbarMode = false, DisplayMode = "notch" };
+            window.ApplyPreferences(current);
+            await Until(() => window.IsVisible && window.PlaceDisplayKey == display.DevicePath, "Leaving Taskbar resolves the island's display");
+            await Dispatcher.Yield(DispatcherPriority.SystemIdle);
+            Check(current.DisplayMode == "notch" && IslandScreenMemory.Load(current.IslandDisplayPlaces)[display.DevicePath].Place.Mode == "notch",
+                "Choosing Island after starting in Taskbar replaces the remembered Free Move place and survives display refresh");
+        }
+        finally { window.Close(); }
     }
     private static IntPtr[] Surfaces(IslandWindow window) => [new WindowInteropHelper(window).Handle, window.BackdropWindowHandle,
         ((ActivityBadge)window.FindName("Badge")).RotationScheduling.Window, ((ActivityBadge)window.FindName("StripBadge")).RotationScheduling.Window];

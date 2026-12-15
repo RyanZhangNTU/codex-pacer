@@ -209,7 +209,7 @@ internal sealed partial class SettingsWindow
         deepseekBudgetRows!.Visibility = budget ? Visibility.Visible : Visibility.Collapsed;
         deepseekModeNote!.Text = ui.Text(budget ? "main.deepseek.budget_note" : "main.deepseek.balance_note");
         deepseekBalanceRow!.Visibility = deepseekBalance.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        var compact = ReadCompact();
+        var compact = ReadCompact(session.Current.TaskbarMode);
         deepseekRingHint!.Text = ui.Text("layout.quota_component");
         deepseekRingLink!.Content = ui.Text(compact.DeepSeekRing == null ? "deepseek.ring_hint.choose" : "deepseek.ring_hint.change");
         AutomationProperties.SetName(deepseekRingLink, (string)deepseekRingLink.Content);

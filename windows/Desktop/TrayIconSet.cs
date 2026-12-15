@@ -50,7 +50,8 @@ internal sealed class TrayIconSet(Func<TrayCommand, uint, IntPtr, bool> notify, 
 
     private void Add(uint uid, Entry entry)
     {
-        bool registered = notify(TrayCommand.Add, uid, entry.Handle);
+        // Explorer may still own the ID after TaskbarCreated or a rejected delete.
+        bool registered = notify(TrayCommand.Add, uid, entry.Handle) || notify(TrayCommand.Modify, uid, entry.Handle);
         if (registered && !notify(TrayCommand.SetVersion, uid, IntPtr.Zero))
         {
             notify(TrayCommand.Delete, uid, IntPtr.Zero);

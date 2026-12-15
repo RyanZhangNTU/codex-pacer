@@ -90,6 +90,16 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
 
         public var services: [Service] { [first] + (second.map { [$0] } ?? []) }
 
+        /// Project the enabled services without changing the saved rows or number choices.
+        package func displayed(enabled: Set<AgentProvider>) -> Self? {
+            let active = services.filter { enabled.contains($0.provider) }
+            guard let first = active.first else { return nil }
+            var quota = self
+            quota.first = first
+            quota.second = active.dropFirst().first
+            return quota
+        }
+
         public mutating func selectPeriod(_ period: QuotaDashboardPresentation.Period, row: Int) {
             if row == 0 {
                 first.period = period; first.migrationWindowID = nil
@@ -167,7 +177,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
     public static let defaultsKey = "compactBarConfiguration"
     public static let byteLimit = 32_768
     public static let maximumQuotas = 64
-    public let version = 1
+    public var version: Int { 1 }
     public var leading: [Item] = []
     public var trailing: [Item] = []
     public var warnings = Warning.defaults
@@ -293,7 +303,7 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         let ordered = Quota.orderedServices(enabled)
         let automatic = legacyAutomatic(ordered: ordered, context: context)
         let specified = options.rings.allSatisfy { $0 == .automatic }
-            ? automatic : options.rings.compactMap(\.provider).filter(enabled.contains)
+            ? automatic : options.rings.compactMap(\.provider).filter { HarnessRegistry.descriptor(for: $0)?.balance != nil }
         var seen = Set<AgentProvider>()
         let picked = specified.filter { seen.insert($0).inserted }.prefix(2)
         func source(_ provider: AgentProvider) -> CompactBarContext.Source? {
@@ -388,14 +398,35 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey { case version, leading, trailing, warnings, quotas, shared, options, singleTask, icons }
 
+    /// A newer build may have saved a service this build cannot decode.
+    private struct SavedQuota: Decodable {
+        let value: Quota?
+        init(from decoder: Decoder) { value = try? Quota(from: decoder) }
+    }
+
+    struct Decoded: Decodable {
+        let configuration: CompactBarConfiguration
+        let skippedQuota: Bool
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let saved = try values.decode([String: SavedQuota].self, forKey: .quotas)
+            guard saved.count <= maximumQuotas else {
+                throw DecodingError.dataCorruptedError(forKey: .quotas, in: values, debugDescription: "Too many quota components")
+            }
+            let quotas = saved.compactMapValues(\.value)
+            skippedQuota = quotas.count != saved.count
+            configuration = try CompactBarConfiguration(values, saved: quotas)
+        }
+    }
+
     public init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
+        self = try Decoded(from: decoder).configuration
+    }
+
+    private init(_ values: KeyedDecodingContainer<CodingKeys>, saved: [String: Quota]) throws {
         guard try values.decode(Int.self, forKey: .version) == version else {
             throw DecodingError.dataCorruptedError(forKey: .version, in: values, debugDescription: "Unsupported collapsed bar configuration")
-        }
-        let saved = try values.decode([String: Quota].self, forKey: .quotas)
-        guard saved.count <= Self.maximumQuotas else {
-            throw DecodingError.dataCorruptedError(forKey: .quotas, in: values, debugDescription: "Too many quota components")
         }
         var seen = Set<Item>()
         func lane(_ key: CodingKeys) throws -> [Item] {
@@ -433,8 +464,12 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
     }
 
     public static func decode(_ json: String) -> Self? {
+        read(json)?.configuration
+    }
+
+    static func read(_ json: String) -> Decoded? {
         guard json.utf8.count <= byteLimit else { return nil }
-        return try? JSONDecoder().decode(Self.self, from: Data(json.utf8))
+        return try? JSONDecoder().decode(Decoded.self, from: Data(json.utf8))
     }
 
     public var json: String {

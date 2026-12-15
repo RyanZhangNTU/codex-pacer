@@ -24,8 +24,12 @@ internal sealed record TaskbarInk(bool Light, string Accent)
     private static readonly Brush LightNeutral = PacerPalette.Ink(27, 27, 27);
     private static readonly Brush LightTrack = PacerPalette.Ink(0, 0, 0, 46), DarkTrack = PacerPalette.Ink(255, 255, 255, 46);
 
+    internal static bool IsLight(Color background) =>
+        SettingsPalette.Contrast(background, Colors.Black) > SettingsPalette.Contrast(background, Colors.White);
+
     internal static bool SystemLight()
     {
+        if (SystemParameters.HighContrast) return IsLight(SystemColors.WindowColor);
         try
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");

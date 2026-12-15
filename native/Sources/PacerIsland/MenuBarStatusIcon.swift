@@ -137,22 +137,22 @@ struct MenuBarMiniBar: View {
 enum MenuBarStatusLabel {
     @MainActor static func text(model: IslandModel, snapshot: CompactBarSnapshot) -> String {
         let tasks = model.taskPresentation
-        var seen = Set<AgentProvider>()
+        var seen = Set<CompactRingReading.ID>()
         var quotas: [String] = []
         for item in snapshot.menuBarFace?.items ?? [] {
             guard let quota = model.menuBarLayout.quota(item),
                   let drawing = snapshot.output.item(item.rawValue) else { continue }
-            let rings = drawing.quota?.rings ?? []
             for entry in drawing.entries where !entry.dimmed {
-                let remaining = rings.first { $0.reading == entry.reading }?.remaining
-                    ?? (quota.number == .remaining && entry.stripUnit == "%" ? entry.value : nil)
-                guard seen.insert(entry.provider).inserted else { continue }
-                quotas.append(remaining.map { quotaText(entry.provider, $0) }
-                    ?? L10n.text("provider.compact_quota", entry.provider.displayName, entry.text))
+                guard let reading = entry.reading, seen.insert(reading).inserted else { continue }
+                if QuotaDashboardPresentation.Period(rawValue: reading.measure) != nil, let value = entry.value {
+                    quotas.append(quotaText(reading, value, metric: quota.number))
+                } else {
+                    quotas.append(L10n.text("provider.compact_quota", entry.provider.displayName, entry.text))
+                }
             }
-            for ring in rings where !ring.dimmed {
-                if let remaining = ring.remaining, seen.insert(ring.provider).inserted {
-                    quotas.append(quotaText(ring.provider, remaining))
+            for ring in drawing.quota?.rings ?? [] where !ring.dimmed {
+                if let reading = ring.reading, let remaining = ring.remaining, seen.insert(reading).inserted {
+                    quotas.append(quotaText(reading, remaining))
                 }
             }
         }
@@ -160,8 +160,18 @@ enum MenuBarStatusLabel {
                     ended: tasks.pendingCompletions.count, quotas: quotas)
     }
 
-    static func quotaText(_ provider: AgentProvider, _ remaining: Double, language: AppLanguage = L10n.language) -> String {
-        L10n.text("menu_bar.accessibility_quota", provider.displayName, Int(remaining.rounded()), language: language)
+    static func quotaText(_ reading: CompactRingReading.ID, _ value: Double, metric: CompactBarPresentation.Metric = .remaining,
+                          language: AppLanguage = L10n.language) -> String {
+        var name = reading.provider.displayName
+        if QuotaDashboardPresentation.Period(rawValue: reading.measure) != nil {
+            name += " " + CompactRingReading.label(for: reading, language: language)
+        }
+        let percent = Int(value.rounded())
+        if metric == .pace {
+            let pace = L10n.text("quota.pace_value", percent, language: language)
+            return L10n.text("provider.compact_quota", name, pace, language: language)
+        }
+        return L10n.text("menu_bar.accessibility_quota", name, percent, language: language)
     }
 
     static func text(running: Int, needsYou: Int, ended: Int, quotas: [String], language: AppLanguage = L10n.language) -> String {

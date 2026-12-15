@@ -144,26 +144,25 @@ extension IslandModel {
         }
         // Read these once. Keeping the released keys intact lets a downgrade
         // reopen the exact layout and preferences it previously stored.
-        let windows = Dictionary(uniqueKeysWithValues: quotaProviders.compactMap { provider in
+        let windows = Dictionary(uniqueKeysWithValues: HarnessRegistry.ids(where: \.hasQuotaWindows).compactMap { provider in
             defaults.string(forKey: QuotaWindowSelection.defaultsKey(for: provider)).map { (provider.rawValue, $0) }
         })
         let legacyKeys = [CompactIslandLayout.defaultsKey, CompactComponentOptions.defaultsKey, "compactMetric",
             "quotaRingOuter", "quotaRingInner", ActivityBadgeSingleTask.defaultsKey]
-        let result: CompactBarConfiguration
-        if legacyKeys.contains(where: { defaults.object(forKey: $0) != nil }) || !windows.isEmpty {
-            let options = CompactBarPresentation.Options(singleTask: ActivityBadgeSingleTask(defaults: defaults),
-                metric: defaults.string(forKey: "compactMetric").flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining,
-                codexWindow: windows[AgentProvider.codex.rawValue] ?? "auto",
-                claudeWindow: windows[AgentProvider.claude.rawValue] ?? "auto", moduleWindows: windows,
-                rings: ["quotaRingOuter", "quotaRingInner"].map { key in
-                    guard let saved = defaults.string(forKey: key) else { return .automatic }
-                    if saved == "automatic" { return .automatic }
-                    return AgentProvider(rawValue: saved).map(CompactBarPresentation.RingChoice.init(provider:)) ?? .none
-                })
-            result = .migrate(layout: .load(from: defaults), options: options, choices: .load(from: defaults),
-                enabled: enabled, context: compactInputs(layout: fallback).context)
-        } else { result = fallback }
-        if !isMenuBar { saveCompactConfiguration(result) }
+        // Before the first edit the default follows module choices, including the welcome guide.
+        guard legacyKeys.contains(where: { defaults.object(forKey: $0) != nil }) || !windows.isEmpty else { return fallback }
+        let options = CompactBarPresentation.Options(singleTask: ActivityBadgeSingleTask(defaults: defaults),
+            metric: defaults.string(forKey: "compactMetric").flatMap(CompactBarPresentation.Metric.init(rawValue:)) ?? .remaining,
+            codexWindow: windows[AgentProvider.codex.rawValue] ?? "auto",
+            claudeWindow: windows[AgentProvider.claude.rawValue] ?? "auto", moduleWindows: windows,
+            rings: ["quotaRingOuter", "quotaRingInner"].map { key in
+                guard let saved = defaults.string(forKey: key) else { return .automatic }
+                if saved == "automatic" { return .automatic }
+                return AgentProvider(rawValue: saved).map(CompactBarPresentation.RingChoice.init(provider:)) ?? .none
+            })
+        let result = CompactBarConfiguration.migrate(layout: .load(from: defaults), options: options, choices: .load(from: defaults),
+            enabled: enabled, context: compactInputs(layout: fallback).context)
+        if canMigrateCompactLayout { saveCompactConfiguration(result) }
         return result
     }
 

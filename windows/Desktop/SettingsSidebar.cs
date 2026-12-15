@@ -194,6 +194,7 @@ internal sealed partial class SettingsWindow
         string[] keys = pane switch
         {
             "collapsedBar" => ["main.search.collapsedBar", "common.restore_defaults", "main.collapsed.components",
+                "windows.taskbar", "layout.icons", "layout.icons.single", "layout.icons.separate",
                 "main.collapsed.selected", "layout.option.single_core", "layout.option.multi_ring",
                 "layout.option.multi_core", "layout.option.end_mark", "layout.option.status_show",
                 "layout.option.status_width", "layout.option.rate_measure", "layout.option.first_output",
@@ -223,7 +224,7 @@ internal sealed partial class SettingsWindow
             "appearance" => ["main.search.appearance_look", "appearance.theme", "appearance.material", "appearance.glass_transparency",
                 "appearance.accent", "appearance.bar_size"],
             "position" => ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display",
-                "settings.notch", "appearance.position_reset", "settings.display_picker",
+                "settings.notch", "windows.taskbar", "appearance.position_reset", "settings.display_picker",
                 "appearance.position_per_display", "settings.fullscreen"],
             "collapseExpand" => ["main.search.collapseExpand", "show_expand.never", "show_expand.idle", "show_expand.always",
                 "main.panel.expand.hover", "main.panel.expand.click", "show_expand.hide", "main.panel.expand",

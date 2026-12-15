@@ -42,7 +42,7 @@ internal static class PreferencesAcknowledgement
         string expected = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
         if (reply.Digest != expected || reply.ConfigurationJSON == null || reply.Warnings == null
             || !reply.Warnings.Order().SequenceEqual(value.WarningKinds.Order())) throw new IOException("Incompatible preference acknowledgement.");
-        if (snapshot == null && value.CompactBarConfiguration == null) return value;
+        if (value.CompactBarConfiguration == null && (snapshot == null || !CompactBarSettings.HasLegacy(value))) return value;
         return value.CompactBarConfiguration == reply.ConfigurationJSON ? value :
             value with { CompactBarConfiguration = reply.ConfigurationJSON, WarningKinds = reply.Warnings };
     }
