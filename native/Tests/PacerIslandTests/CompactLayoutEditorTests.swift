@@ -183,11 +183,11 @@ final class CompactLayoutEditorTests: XCTestCase {
         XCTAssertEqual(picker.label, L10n.text("layout.icons"))
         XCTAssertEqual(picker.options.map(\.value), [.single, .separate])
         XCTAssertEqual(picker.options.map(\.title), [L10n.text("layout.icons.single"), L10n.text("layout.icons.separate")])
-        XCTAssertEqual(picker.selection, .single)
+        XCTAssertEqual(picker.selection, .separate)
         let menuSize = NSHostingView(rootView: editor().frame(width: 524)).fittingSize
         XCTAssertGreaterThan(menuSize.height, islandSize.height)
         XCTAssertEqual(menuSize.width, islandSize.width)
-        for mode in [CompactBarConfiguration.Icons.separate, .single] {
+        for mode in [CompactBarConfiguration.Icons.single, .separate] {
             picker.selection = mode
             draft.icons = mode
             XCTAssertEqual(editor().iconPicker?.selection, mode)
@@ -267,6 +267,7 @@ final class CompactLayoutEditorTests: XCTestCase {
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         let providers = Set(model.enabledProviders)
         var draft = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        draft.icons = .single
         let first = try XCTUnwrap(draft.quotaItems.first)
         let second = try XCTUnwrap(draft.addQuota(enabled: [.claude]))
         draft.hide(.warnings)

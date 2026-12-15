@@ -7,9 +7,9 @@ import PacerTestSupport
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
-    private func settingsWindow<Pane: View>(_ pane: Pane) async throws -> NSWindow {
-        let host = NSHostingView(rootView: VStack { pane }.frame(width: 720, height: 850).environment(\.accessibilityEnabled, true))
-        let window = NSWindow(contentRect: CGRect(x: -3000, y: 0, width: 720, height: 850), styleMask: .borderless,
+    private func settingsWindow<Pane: View>(_ pane: Pane, size: CGSize = CGSize(width: 720, height: 850)) async throws -> NSWindow {
+        let host = NSHostingView(rootView: VStack { pane }.frame(width: size.width, height: size.height).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -246,6 +246,157 @@ final class SettingsWindowTests: XCTestCase {
         [node] + (node.accessibilityChildren?() ?? []).flatMap { accessibilityElements(in: $0 as AnyObject) }
     }
 
+    private func saveGuideRender(_ view: NSView, _ name: String) throws {
+        guard let path = ProcessInfo.processInfo.environment["PACER_GUIDE_QA_OUTPUT"] else { return }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let file = directory.appendingPathComponent("\(L10n.language.rawValue)-\(name).png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: file)
+    }
+
+    func testWhatsNewSwitchesInPlaceThenLinksToMenuBarLayout() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.whatsNew")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        IslandDisplayMode.automatic.save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+        let login = LaunchAtLoginPreference(demo: true)
+        let releases = WhatsNew.pending(current: "4.11.0", seen: "4.10.0")
+        var destination: SettingsDestination?
+        let note = WhatsNewView(version: "4.11.0", releases: releases, launchAtLogin: login, model: model,
+                                onOpenPane: { destination = $0 }, onDone: {})
+        let host = NSHostingView(rootView: note.defaultAppStorage(defaults).environment(\.accessibilityEnabled, true))
+        let size = host.fittingSize
+        XCTAssertEqual(size.width, WhatsNewView.width)
+        XCTAssertLessThanOrEqual(size.height, 640)
+        let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -3000, y: 0), size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        func press(_ title: String) async throws {
+            let button = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == title }, title)
+            XCTAssertEqual(button.accessibilityPerformPress?(), true)
+            try await Task.sleep(for: .milliseconds(200))
+            host.layoutSubtreeIfNeeded()
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        host.layoutSubtreeIfNeeded()
+        for item in releases.flatMap(\.items) {
+            XCTAssertTrue(accessibilityValues(.staticText, in: host).contains(L10n.text(item.titleKey)))
+        }
+        try saveGuideRender(host, "note")
+        try await press(L10n.text("whats_new.use_menu_bar"))
+        XCTAssertTrue(model.isMenuBar)
+        XCTAssertEqual(model.displayMode, .menuBar)
+        XCTAssertNil(destination)
+        // One button for everyone; after the switch it stays, resting.
+        let chosen = try XCTUnwrap(accessibilityElements(in: host).first { $0.accessibilityLabel?() == L10n.text("whats_new.use_menu_bar") })
+        XCTAssertEqual(chosen.isAccessibilityEnabled?(), false)
+        XCTAssertFalse(accessibilityElements(in: host).contains { $0.accessibilityLabel?() == L10n.text("whats_new.customize_menu_bar") })
+        try await press(L10n.text("whats_new.open_settings_label", L10n.text("whats_new.quota_components")))
+        XCTAssertEqual(destination, .editor(.collapsedBar))
+        for item in releases.flatMap(\.items) {
+            try await press(L10n.text("main.info", L10n.text(item.titleKey)))
+            XCTAssertTrue(accessibilityValues(.staticText, in: host).contains(L10n.text(item.detailKey)))
+        }
+        XCTAssertLessThanOrEqual(host.fittingSize.height, 640)
+        try saveGuideRender(host, "note-info")
+        try await press(L10n.text("whats_new.open_settings_label", L10n.text("whats_new.alert_sound")))
+        XCTAssertEqual(destination, .page(.notifications))
+        await model.shutdown()
+    }
+
+    func testMenuBarHighlightInHelpOnlyLinksToSettings() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.menuBarHistory")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let item = try XCTUnwrap(WhatsNew.history(upTo: "4.11.0").first?.items.first)
+        for mode in [IslandDisplayMode.floating, .menuBar] {
+            mode.save(to: defaults)
+            var destination: SettingsDestination?
+            let row = WhatsNewItemRow(item: item, launchAtLogin: .init(demo: true), large: true, detailInInfo: true,
+                                      openPane: { destination = $0 })
+            let window = try await settingsWindow(row.defaultAppStorage(defaults))
+            defer { window.close() }
+            let buttons = accessibilityElements(in: try XCTUnwrap(window.contentView))
+            let label = L10n.text("whats_new.open_settings_label", L10n.text(item.titleKey))
+            XCTAssertFalse(buttons.contains { $0.accessibilityLabel?() == L10n.text("whats_new.use_menu_bar") })
+            let link = try XCTUnwrap(buttons.first { $0.accessibilityLabel?() == label })
+            XCTAssertEqual(link.accessibilityPerformPress?(), true)
+            XCTAssertEqual(destination, .page(.position))
+            XCTAssertEqual(IslandDisplayMode.load(from: defaults), mode)
+        }
+    }
+
+    func testFreshWelcomeSelectsMenuBarAndFitsWithTheVisibilityWarning() async throws {
+        let suite = testDefaultsName("SettingsWindowTests.welcome")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: [:], preview: [:], hasPriorData: false)
+        let model = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+        model.menuBarItemVisible = false
+        let welcome = WelcomeView(model: model, notificationPreference: .init(defaults: defaults),
+            launchAtLogin: .init(demo: true), onOpenSettings: { _ in }, onDone: {}, startStep: .mode)
+        let window = try await settingsWindow(welcome.defaultAppStorage(defaults), size: WelcomeView.size)
+        defer { window.close() }
+        let host = try XCTUnwrap(window.contentView)
+        try saveGuideRender(host, "welcome")
+        XCTAssertTrue(model.isMenuBar)
+        let scroll = try XCTUnwrap(guideScrollView(in: host))
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertLessThanOrEqual(document.frame.height, scroll.contentView.bounds.height + 0.5)
+        // SwiftUI exposes the cards inside the scroll area through hit testing.
+        let point = CGPoint(x: document.bounds.width * 5 / 6, y: document.bounds.midY)
+        let card = try XCTUnwrap(host.accessibilityHitTest(window.convertPoint(toScreen: document.convert(point, to: nil)))) as AnyObject
+        XCTAssertEqual(card.accessibilityLabel?()?.contains(L10n.text("appearance.menu_bar")), true)
+        XCTAssertEqual(card.isAccessibilitySelected?(), true)
+        let frame = try XCTUnwrap(card.accessibilityFrame?())
+        let hint = try XCTUnwrap(host.accessibilityHitTest(CGPoint(x: window.frame.midX, y: frame.minY - 18))) as AnyObject
+        let value: String? = hint.accessibilityValue?()
+        XCTAssertEqual(value, L10n.text("welcome.placement.menu_bar_layout"))
+        await model.shutdown()
+    }
+
+    func testFreshWelcomePlacementShowsBothAlertSwitchesOnAndFitsInEveryMode() async throws {
+        for mode in [IslandDisplayMode.notch, .floating, .menuBar] {
+            let suite = testDefaultsName("SettingsWindowTests.welcomeAlerts")
+            defer { removeTestDefaults(suite) }
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: [:], preview: [:], hasPriorData: false)
+            mode.save(to: defaults)
+            let model = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+            XCTAssertTrue(model.islandAlertPopups, mode.rawValue)
+            XCTAssertTrue(model.taskAlertSound, "A new install starts with the alert sound on")
+            let welcome = WelcomeView(model: model, notificationPreference: .init(defaults: defaults),
+                launchAtLogin: .init(demo: true), onOpenSettings: { _ in }, onDone: {}, startStep: .mode)
+            let window = try await settingsWindow(welcome.defaultAppStorage(defaults), size: WelcomeView.size)
+            let host = try XCTUnwrap(window.contentView)
+            try saveGuideRender(host, "welcome-alerts-" + mode.rawValue)
+            let scroll = try XCTUnwrap(guideScrollView(in: host))
+            let document = try XCTUnwrap(scroll.documentView)
+            // SwiftUI exposes the switches inside the scroll area through hit testing.
+            let switches = Set(stride(from: 0, to: document.bounds.height, by: 6).compactMap { y -> String? in
+                let point = document.convert(CGPoint(x: document.bounds.width - 60, y: y), to: nil)
+                let node = host.accessibilityHitTest(window.convertPoint(toScreen: point)) as AnyObject?
+                return node?.accessibilityRole?() == .checkBox ? node?.accessibilityLabel?() : nil
+            })
+            for key in ["show_expand.popups", "main.notify.alert_sound"] {
+                XCTAssertTrue(switches.contains(L10n.text(key)), "\(key) in \(mode.rawValue): \(switches)")
+            }
+            XCTAssertLessThanOrEqual(document.frame.height, scroll.contentView.bounds.height + 0.5, mode.rawValue)
+            window.close()
+            await model.shutdown()
+        }
+    }
+
+    private func guideScrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        return view.subviews.lazy.compactMap { self.guideScrollView(in: $0) }.first
+    }
+
     func testGeneralIsFullyVisibleAboveTheFooterAtDefaultWindowSize() throws {
         _ = NSApplication.shared
         let services: [AgentProvider] = [.codex, .claude, .deepseek]
@@ -292,13 +443,16 @@ final class SettingsWindowTests: XCTestCase {
     /// minimum height is the control that shows the measurement sees content.
     func testEveryHelpTabFitsTheDefaultWindowWithoutScrolling() throws {
         _ = NSApplication.shared
+        let suite = testDefaultsName("SettingsWindowTests.help")
+        defer { removeTestDefaults(suite) }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let width = SettingsWindow.defaultContentSize.width - MainWindowSidebar.width - 1
         func overflow(_ tab: HelpTab, height: CGFloat) throws -> CGFloat {
             let page = MainPage {
                 PageHeader(title: SettingsPane.about.title)
                 MainSegmented(options: AboutTab.allCases.map { ($0, $0.title) }, selection: .constant(AboutTab.help),
                               label: SettingsPane.about.title)
-                SettingsHelpPane(onShowWelcome: {}, openPane: { _ in }, tab: tab)
+                SettingsHelpPane(onShowWelcome: {}, openPane: { _ in }, tab: tab).defaultAppStorage(defaults)
             }
             let size = CGSize(width: width, height: height)
             let host = NSHostingView(rootView: page.frame(width: size.width, height: size.height))
@@ -313,11 +467,8 @@ final class SettingsWindowTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.1))
             host.layoutSubtreeIfNeeded()
 
-            func scrollView(in view: NSView) -> NSScrollView? {
-                if let scroll = view as? NSScrollView { return scroll }
-                return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
-            }
-            let scroll = try XCTUnwrap(scrollView(in: host))
+            if IslandDisplayMode.load(from: defaults).isMenuBar { try saveGuideRender(host, "help-\(tab)") }
+            let scroll = try XCTUnwrap(guideScrollView(in: host))
             let document = try XCTUnwrap(scroll.documentView)
             return document.frame.height - scroll.contentView.bounds.height
         }
@@ -325,12 +476,15 @@ final class SettingsWindowTests: XCTestCase {
             let spare = try overflow(tab, height: SettingsWindow.defaultContentSize.height)
             XCTAssertLessThanOrEqual(spare, 0.5, "\(tab) in \(L10n.language) must fit the default window without scrolling")
         }
-        let key = IslandExpandMode.defaultsKey, saved = UserDefaults.standard.object(forKey: key)
-        UserDefaults.standard.set(IslandExpandMode.click.rawValue, forKey: key)
-        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        defaults.set(IslandExpandMode.click.rawValue, forKey: IslandExpandMode.defaultsKey)
         XCTAssertLessThanOrEqual(try overflow(.everyday, height: SettingsWindow.defaultContentSize.height), 0.5,
                                  "The click wording fits too")
         XCTAssertGreaterThan(try overflow(.bar, height: 560), 0, "At the minimum height the page scrolls")
+        defaults.removeObject(forKey: IslandExpandMode.defaultsKey)
+        IslandDisplayMode.menuBar.save(to: defaults)
+        for tab in [HelpTab.bar, .everyday] {
+            XCTAssertLessThanOrEqual(try overflow(tab, height: SettingsWindow.defaultContentSize.height), 0.5, "\(tab) in Menu Bar mode")
+        }
     }
 
     private final class ConsumingContentView: NSView {

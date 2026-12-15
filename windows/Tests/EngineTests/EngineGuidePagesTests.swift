@@ -61,6 +61,26 @@ final class EngineGuidePagesTests: XCTestCase {
             XCTAssertEqual(WhatsNew.history(upTo: "4.2.4").first?.version, "4.2.4", "Mac and Windows share one release list")
         }
     }
+    func test4110NoteAndHistoryUseTaskbarCopyAndSettingsDestinations() throws {
+        for language in AppLanguage.allCases {
+            let value = try plan("4.11.0", seen: "4.10.0", language: language.rawValue)
+            XCTAssertEqual(value.page, "whatsNew")
+            XCTAssertEqual(value.releases.map(\.version), ["4.11.0"])
+            let earlier = try XCTUnwrap(value.history.first { $0.version == "4.10.0" })
+            XCTAssertEqual(earlier.items.map(\.control), ["openCollapseExpand", "openNotifications"])
+            for release in [try XCTUnwrap(value.releases.first), try XCTUnwrap(value.history.first)] {
+                XCTAssertEqual(release.version, "4.11.0")
+                XCTAssertEqual(release.items.map(\.symbol), ["menubar.rectangle", "chart.pie", "bell.badge"])
+                XCTAssertEqual(release.items.map(\.control), ["useMenuBar", "openCollapsedBar", "openNotifications"])
+                for (item, key) in zip(release.items, ["menu_bar_windows", "quota_components", "alert_sound"]) {
+                    XCTAssertEqual(item.title, L10n.text("whats_new." + key, language: language))
+                    XCTAssertEqual(item.detail, L10n.text("whats_new." + key + "_detail", language: language))
+                    let copy = (item.title + " " + item.detail).lowercased()
+                    XCTAssertFalse(copy.contains("menu bar") || copy.contains("菜单栏") || copy.contains("whats_new."))
+                }
+            }
+        }
+    }
     /// 4.6.1's note is the Codex setup: it opens only with the Codex module on, and
     /// with Codex off the version updates quietly and is recorded as seen at launch.
     func test461NoteOpensOnlyWithCodexOnAndCarriesItsSetup() throws {

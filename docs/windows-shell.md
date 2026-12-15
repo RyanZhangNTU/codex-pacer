@@ -72,8 +72,9 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
-- The open page is saved in `settingsPane`. An unknown value opens Overview; old values open where their content moved: `reminders` opens Notifications, `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
-- Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab. `showExpand` opens Collapse & Expand, and `appearance.position` opens Position.
+- The open page is saved in `settingsPane`. An unknown value opens Overview. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
+- Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab.
+- Alerts & Notifications opens with pop-up alerts, task alert sound, system notifications and ended-task retention in one card. The first visible warning card (quota, DeepSeek or low credits) carries the two column labels.
 - Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
@@ -151,16 +152,16 @@ Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle
 
 One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons on `TaskbarCreated`. If Explorer rejects an add because it still has the ID, the host tries to modify it and sets the callback version on success.
 
-Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout. Search finds Layout by either icon choice and both Layout and Position by Taskbar.
+Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. Until the first edit, the engine uses Core's `menuBarStandard(enabled:)` with Separate Icons, the activity badge, the first available default quota and warnings. Windows omits output speed. The default follows the enabled services and includes no quota when none is available. Saved layouts keep their icon choice. The taskbar reads quotas from the leading lane, then the trailing lane. The island keeps its own layout. Search finds Layout by either icon choice and both Layout and Position & Expand by Taskbar.
 
-- **One Icon** (`single`, the default) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
-- **Separate Icons** (`separate`) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
+- **One Icon** (`single`, also used for saved layouts without `icons`) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
+- **Separate Icons** (`separate`, the default for unsaved layouts) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
 
 In One Icon the Quota tile works like the other two. A plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota.
 
-Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings. An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings, with `CompactQuotaGlyph` as on the collapsed bar; its split ring follows the Mac's compact split ring geometry in [development](development.md). An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
 
-The DeepSeek ring link and Notifications page use the active layout. The engine uses that layout's warning kinds and placement for reminders.
+The DeepSeek ring link and the Alerts & Notifications page use the active layout. The engine uses that layout's warning kinds and placement for reminders.
 
 Click a preview icon or press Enter or Space to inspect it. In Separate Icons, use Left or Right to move a quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
 
@@ -216,7 +217,8 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 ## Displays and fullscreen
 
-- In Settings → Position, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
+- In Settings → Position & Expand, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
+- Island and Free Move show the hide and expand choices below the position card, followed by a preview. Switching to Taskbar hides both and stops the preview.
 - The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
@@ -229,21 +231,29 @@ Checks: `-Group display` (synthetic fullscreen windows and injected two-screen t
 
 ## Welcome, What's New, Help and Support
 
-- Welcome opens with a sample collapsed bar. Its magnifiers show how to read the task count, average progress and quota pace. On the second page, choose any of the six numbered parts of a task to see what it means. Choosing a part stops the cycling. With Windows animations off, the examples stay still.
-- The third page lets you choose Island or Free Move, when the bar hides, how it opens and whether alerts pop up. The fourth lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
+- Welcome opens with a sample collapsed bar. Its magnifiers show how to read the task count, average progress and quota pace. The Position & Expand card cycles through an attached island, a side strip, a floating bar and a taskbar with separate icons for the task badge and the Codex quota ring. On the second page, choose any of the six numbered parts of a task to see what it means. Choosing a part stops the cycling. With Windows animations off, the examples stay still.
+- The third page covers placement and follows changes in Settings. Island and Free Move show the hide and expand controls. Taskbar uses the same space for a Layout hint about One Icon and, when needed, the hidden-icon instructions. The Pop-up alerts and Alert sound switches stay in place in all three modes. The fourth page lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
 - In Help & Updates, What's New shows the installed version and update controls above the release notes. It opens first when an update is available or the last check failed.
+- For the 4.11.0 taskbar highlight (`useMenuBar`), the engine reads Core's `whats_new.menu_bar_windows` and `whats_new.menu_bar_windows_detail`. In both views, `IconGlyph` draws `menubar.rectangle` as a screen with the taskbar along its bottom edge.
+- The update note has one **Show in Taskbar** button. It sets only `taskbarMode` and leaves the note open. The button stays visible but disabled in Taskbar mode and turns back on when you switch to either island mode. In Help & Updates history, **Settings ›** always opens Position & Expand (`position`). The quota highlight (`openCollapsedBar`) opens the Collapsed Bar or Taskbar tab of Layout (`collapsedBar`), depending on the mode.
+- The alert sound and pop-up alerts highlights (`openNotifications`) open Alerts & Notifications. Hide the Island (`openCollapseExpand`) and the click-to-open highlight open Position & Expand.
 - Help has shortcuts to Welcome, the user guide and the issue tracker. Its four tabs fit the default Settings window. In Reading the Bar and Reading a Task, the numbered parts light up every 2.4 seconds until you choose one. The card keeps the height of the tallest tab you've opened.
-- Everyday Use demonstrates expanding the bar, opening a conversation, clearing ended tasks and dragging the bar. Choose a step number or a dot to jump there. The first and last steps open Collapse & Expand and Position. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
+- Reading the Bar and Everyday Use follow `taskbarMode` on the open tab. Reading the Bar shows the island and its magnifiers or two dark taskbar strips comparing Separate Icons and One Icon. Both use `TaskbarIconFace` and show warnings as a dot on the first icon. Picking Quota shows the idle ring in One Icon. Picking Speed leaves the taskbar examples dim.
+- Everyday Use demonstrates opening the panel, returning to a conversation and clearing ended tasks. With the island, the last step shows dragging the bar, and both the first and last buttons open Position & Expand. With Taskbar, the demo clicks an icon to open and close the panel, then switches to One Icon. Only the last step has a settings button, **Customize the Taskbar**. Choose a step number or a dot to jump there. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
 - The engine's read-only `guidePages` query supplies the sample task rows and badges, the five-hour warning, release notes, version records and project links from Core.
 - Welcome shows on first launch or a new major version and records `welcomeGuideVersion` on close. What's New shows unseen entries within a major version and records `whatsNewVersion`. Running an older version never lowers a record.
 - Demo and `--settings` launches never open these windows on their own. Records use the normal preference transaction; a failed save keeps the old record, and an unreadable production file is never overwritten.
 - The pages make no network requests. QR codes are bundled images; the share sheet and Copy pass only the fixed public project link or the QQ group number; HTTPS links open in the default browser. Help and Support navigation is not saved.
 
-The `pages` group covers both languages and themes with injected browser and clipboard services. Not covered: the system share sheet, scanning a QR code and real sign-in.
+The `pages` group covers both languages and themes with injected browser and clipboard services. It checks the placement page height, Help in both modes and the engine's 4.11.0 highlights in the update note and Settings history. The system share sheet, scanning a QR code and real sign-in need manual checks.
 
 ## Preferences file
 
-Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful edit. Loading never rewrites the file, and unknown root keys survive edits.
+Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`. Keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful write. Ordinary reads leave valid files untouched, and unknown root keys survive edits.
+
+When the file is missing, `PreferencesStore.Load` uses the same profile check for Position, alerts and Claude cloud projects. The [install registration](windows-installation.md#upgrade-and-repair) takes precedence. Without a registration, a missing or empty data folder means a fresh profile and any entry means an existing one. Production startup calls `Load(migrateOptIns: true)` to persist the initial choices and any pending opt-in migrations.
+
+Fresh profiles start in Free Move (`islandDisplayMode = floating`) with cloud projects off. Pop-up alerts and the alert sound both start on. Upgrades keep existing choices. Older files use the defaults below for missing keys, including `automatic` for the display mode and off for the alert sound. **Back Up and Use Defaults** restores a new profile's settings (`DesktopPreferences.NewProfile`). Automatic damaged-file recovery keeps the `DesktopPreferences` display default of `automatic`, as for an existing profile.
 
 | Choices | Keys | Default when missing |
 | --- | --- | --- |
@@ -254,9 +264,10 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
 | Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
-| Taskbar | `taskbarMode`, `taskbarConfiguration` | off, Core's menu bar layout for the enabled services |
+| Taskbar | `taskbarMode`, `taskbarConfiguration` | off, Separate Icons for an unsaved layout, One Icon for a saved layout missing `icons` |
 | Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
-| Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
+| Position & Expand | `islandHideMode`, `islandExpandMode` | `never`, `hover` |
+| Alerts & Notifications | `islandAlertPopups`, `taskAlertSound`, `taskAlertSoundName`, `systemNotifications`, `completedRetentionMinutes` | on, off, Windows Notify System Generic or the first available sound, off, `30` (`0` until clicked) |
 | Legacy quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
 | DeepSeek | `deepseekPanelStyle`, `deepseekMode`, `deepseekBalanceSource`, `deepseekDailyBudget`, `deepseekWeeklyBudget`, `deepseekRingPeriod`, `deepseekSpeedSource`, `deepseekShowsTurnCost`, `deepseekLowBalanceLine`, `deepseekSpikeLimit` | `detailed`, `balance`, `automatic`, no amounts, `day`, `local`, turn cost on |
 | Task progress rings | `codexProgressRing`, `claudeProgressRing`, `deepseekProgressRing` | on |
@@ -266,7 +277,7 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Settings page and Layout tab | `settingsPane`, `settingsLayoutTab` | `overview`, `collapsedBar` |
 | Source overrides | `codexExecutable`, `codexHome`, `claudeHome`, `deepseekHome`, `claudeWebOrganizationID` | empty |
 | Modules | `providerModule.codex`, `providerModule.claude`, `providerModule.deepseek` | `automatic` |
-| Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
+| Updates | `SUEnableAutomaticChecks` | on |
 | Welcome and What's New | `welcomeGuideVersion`, `whatsNewVersion` | `0`, unset |
 
 Windows stores `compactBarConfiguration` and `taskbarConfiguration` as base64-encoded UTF-8 JSON in schema 2, each limited to 32,768 decoded bytes. Both hold lanes, warnings, quota instances, shared ring choices and other component settings. The wallet still reads `deepseekRingPeriod` for its budget ring.

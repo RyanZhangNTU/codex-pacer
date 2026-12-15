@@ -47,7 +47,7 @@ internal sealed class PreferencesSession
     internal Task<PreferencesApplyResult> ChangeAsync(Func<DesktopPreferences, DesktopPreferences> edit)
         => ChangeAsync(value => Task.FromResult(edit(value)));
     internal Task<PreferencesApplyResult> RecoverDefaultsAsync(Func<DesktopPreferences, bool> confirmedSave)
-        => ChangeAsync(_ => Task.FromResult(new DesktopPreferences()), confirmedSave);
+        => ChangeAsync(_ => Task.FromResult(DesktopPreferences.NewProfile), confirmedSave);
     internal async Task<PreferencesApplyResult> ChangeAsync(Func<DesktopPreferences, Task<DesktopPreferences>> edit, Func<DesktopPreferences, bool>? confirmedSave = null)
     {
         await changes.WaitAsync();

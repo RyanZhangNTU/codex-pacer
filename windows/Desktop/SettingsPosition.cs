@@ -23,6 +23,7 @@ internal sealed partial class SettingsWindow
 
     private void ClearPosition()
     {
+        ClearCollapseExpand();
         notchChoice = freeChoice = taskbarChoice = null; positionReset = null;
         positionRow = displayRow = perDisplayRow = null; taskbarHint = null;
         displayChoice = null; fullscreenChoice = perDisplayChoice = null;
@@ -43,7 +44,7 @@ internal sealed partial class SettingsWindow
         taskbarChoice = ArtChoice("settings.position.taskbar", ui.Text("windows.taskbar"), "settings.position.modes", ModeScene(GuideArt.TaskbarScene(tall: true)), artHeight: double.NaN);
         notchChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "notch", TaskbarMode = false }); };
         freeChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "floating", TaskbarMode = false }); };
-        taskbarChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { TaskbarMode = true }); };
+        taskbarChoice.Checked += async (_, _) => { if (!synchronizing) await Change(GuideControls.UseTaskbar); };
         editors.Add(notchChoice); editors.Add(freeChoice); editors.Add(taskbarChoice);
         var reset = positionReset = new Button { Content = ui.Text("appearance.position_reset"), VerticalAlignment = VerticalAlignment.Center };
         Identify(reset, "settings.position.reset", ui.Text("appearance.position_reset"));
@@ -78,6 +79,7 @@ internal sealed partial class SettingsWindow
         var positionCard = Card(ModeCards(10, new Thickness(14), notchChoice, freeChoice, taskbarChoice),
             taskbarHint, layoutLinkRow, positionRow, displayRow, perDisplayRow, fullscreen);
         form.Children.Add(positionCard);
+        BuildCollapseExpand();
     }
     private void RefreshPosition()
     {
@@ -92,6 +94,7 @@ internal sealed partial class SettingsWindow
         positionLayoutLabel!.Text = ui.Text(taskbar ? "windows.taskbar_link" : "layout.collapsed_link");
         fullscreenDetail!.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
         taskbarHint!.Refresh(session.Current);
+        RefreshCollapseExpand();
         // Nothing to return when the island already sits at the top center, as on the Mac.
         if (positionReset != null) positionReset.IsEnabled = !busy && (session.Current.IslandPlacement != null || session.Current.Position != "center");
     }

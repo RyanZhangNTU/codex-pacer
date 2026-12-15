@@ -28,7 +28,13 @@ internal sealed record DesktopPreferences
     public string Position { get; init; } = "center";
     internal int PositionIndex => Position switch { "topLeft" => 1, "bottomLeft" => 2, "topRight" => 3, "bottomRight" => 4, _ => 0 };
     public IslandPlacement? IslandPlacement { get; init; }
+    // Profiles that never chose a mode keep "automatic"; a new profile starts in Free Move (NewProfile).
     public string DisplayMode { get; init; } = "automatic";
+    /// The settings a new install starts with, and what explicit recovery restores.
+    internal static DesktopPreferences NewProfile => new()
+    {
+        DisplayMode = "floating", IslandAlertPopups = true, TaskAlertSound = true
+    };
     public bool TaskbarMode { get; init; }
     public string DisplaySelection { get; init; } = "automatic";
     public string DisplayID { get; init; } = "";
@@ -237,8 +243,7 @@ internal sealed record DesktopPreferences
     internal static string SettingsPage(string destination) => destination switch
     {
         "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
-        "appearance.position" => "position",
-        "showExpand" => "collapseExpand",
+        "appearance.position" or "showExpand" or "collapseExpand" => "position",
         _ => destination
     };
     internal static string? EditorTab(string pane) => pane switch

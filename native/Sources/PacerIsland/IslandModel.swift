@@ -1555,6 +1555,11 @@ final class IslandModel: ObservableObject {
         }
     }
     func islandPlacementSaved() { placementRevision += 1 }
+    func useMenuBar() {
+        IslandDisplayMode.menuBar.save(to: defaults)
+        applySettings(sourceChanged: false)
+        islandPlacementSaved()
+    }
     /// Return to Top Center has somewhere to leave: a dragged place, or a
     /// corner other than the top center. Settings and the panel's button share it.
     var canResetIslandPlacement: Bool {

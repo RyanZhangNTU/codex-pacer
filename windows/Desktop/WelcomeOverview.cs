@@ -105,16 +105,23 @@ internal sealed partial class GuideContent
         var cards = new UniformGrid { Columns = 3 }; Children.Add(cards);
         var borders = new Border[3];
         var previews = new Grid[3];
-        string[] keys = ["settings.pane.appearance", "appearance.position", "welcome.customize.content"];
-        string[] details = ["welcome.customize.appearance", "welcome.customize.position", "layout.quota_component.detail"];
+        string[] keys = ["settings.pane.appearance", "main.pane.position_expand", "welcome.customize.content"];
+        string[] details = ["welcome.customize.appearance", "welcome.customize.position_windows", "layout.quota_component.detail"];
         for (int index = 0; index < keys.Length; index++)
         {
             var preview = previews[index] = new Grid { Height = 70 };
-            int variants = index == 1 ? 3 : 4;
-            for (int variant = 0; variant < variants; variant++)
+            for (int variant = 0; variant < 4; variant++)
             {
-                var screen = GuideArt.Desktop(184, 70, 14);
-                if (index == 1 && variant == 1) GuideArt.Place(screen, GuideArt.Strip(12, 40), 173, 22);
+                bool taskbar = index == 1 && variant == 3;
+                var screen = GuideArt.Desktop(184, 70, taskbar ? 0 : 14);
+                if (taskbar)
+                {
+                    var strip = new Canvas { Width = screen.Width, Height = 20, Background = GuideArt.DarkTaskbar.Background };
+                    GuideArt.Place(strip, GuideArt.TaskbarBadge(samples.Badge, 14), strip.Width - 42, 3);
+                    GuideArt.Place(strip, GuideArt.TaskbarQuota(14, new("codex", 58, false)), strip.Width - 22, 3);
+                    GuideArt.Place(screen, strip, 0, screen.Height - strip.Height);
+                }
+                else if (index == 1 && variant == 1) GuideArt.Place(screen, GuideArt.Strip(12, 40), 173, 22);
                 else
                 {
                     var bar = GuideArt.MiniBar(samples.Badge, material: index == 0 ? variant : 0, content: index == 2 ? variant : 0,

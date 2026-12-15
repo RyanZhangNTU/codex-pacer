@@ -6,7 +6,7 @@ enum MenuBarLayout {
     static let defaultsKey = "menuBarConfiguration"
 
     static func standard(enabled: Set<AgentProvider>) -> CompactBarConfiguration {
-        CompactBarConfiguration.menuBarStandard(enabled: enabled)
+        CompactBarConfiguration.menuBarStandard(enabled: enabled, includeTPS: true)
     }
 
     static func load(from defaults: UserDefaults, enabled: Set<AgentProvider>) -> CompactBarConfiguration {

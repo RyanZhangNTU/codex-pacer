@@ -217,7 +217,12 @@ public partial class App : Application
             (preferences, preferencesUnavailable) = preferencesStore.Load(migrateOptIns: !demo);
             if (positionIndex < 0) position = Array.IndexOf(positions, preferences.Position);
         }
-        if (paneIndex >= 0) preferences = preferences with { LastSettingsPane = e.Args[paneIndex + 1] };
+        if (paneIndex >= 0)
+        {
+            string destination = e.Args[paneIndex + 1];
+            preferences = preferences with { LastSettingsPane = DesktopPreferences.SettingsPage(destination),
+                SettingsLayoutTab = DesktopPreferences.EditorTab(destination) ?? preferences.SettingsLayoutTab };
+        }
         string language = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh" ? "zh-Hans" : "en";
         if (preferencesStore != null && preferences.Language != "system") language = preferences.Language;
         int languageIndex = Array.IndexOf(e.Args, "--language");

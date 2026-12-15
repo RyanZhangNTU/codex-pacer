@@ -48,7 +48,7 @@ enum SettingsDestination: Hashable {
             return
         }
         switch value {
-        case "showExpand": self = .page(.collapseExpand)
+        case "showExpand", "collapseExpand": self = .page(.position)
         case "appearance.position": self = .page(.position)
         case "connections": self = .page(.remote)
         case "reminders": self = .page(.notifications)
@@ -109,15 +109,15 @@ enum SettingsDestination: Hashable {
                     "appearance.accent", "appearance.bar_size"]
         case .page(.position):
             keys = PositionRow.allCases.map(\.rawValue) + ["main.search.position", "appearance.free_move", "appearance.free_move_detail",
-                                                          "appearance.menu_bar", "appearance.menu_bar_detail", "settings.main_display"]
-        case .page(.collapseExpand):
-            keys = CollapseExpandRow.allCases.map(\.rawValue) + ["main.search.collapseExpand", "show_expand.never", "show_expand.idle",
-                    "show_expand.always", "main.panel.expand.hover", "main.panel.expand.click"]
+                                                          "appearance.menu_bar", "appearance.menu_bar_detail", "settings.main_display",
+                                                          "show_expand.collapse_expand", "show_expand.hide", "main.panel.expand",
+                                                          "show_expand.never", "show_expand.idle", "show_expand.always",
+                                                          "main.panel.expand.hover", "main.panel.expand.click"]
         case .page(.layout):
             keys = ["appearance.menu_bar"]
         case .page(.notifications):
-            keys = ["main.search.notifications", "settings.system_notifications", "main.notify.alert_sound", "main.notify.sound",
-                    "main.notify.reply", "main.notify.end",
+            keys = ["main.search.notifications", "main.notify.group.task_events", "show_expand.popups", "settings.system_notifications",
+                    "main.notify.alert_sound", "main.notify.sound", "reminders.retention",
                     "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike", "main.notify.budget",
                     "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits"]
             labels += [CompactIslandLayout.Warning.fiveHour, .quotaDelay, .ssh].map(\.label)

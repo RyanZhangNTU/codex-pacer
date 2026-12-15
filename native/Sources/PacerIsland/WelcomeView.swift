@@ -14,7 +14,7 @@ enum WelcomeMotion {
 struct WelcomeView: View {
     @Environment(\.pacerAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    static let size = CGSize(width: 720, height: 560)
+    static let size = CGSize(width: 720, height: 580)
     enum Step: Int, CaseIterable { case welcome, readTask, mode, services, finish }
 
     @ObservedObject var model: IslandModel
@@ -72,10 +72,18 @@ struct WelcomeView: View {
                 }
                 .fixedSize(horizontal: false, vertical: true).padding(.top, 18)
 
+                if isMenuBarNow {
+                    Text(L10n.text("welcome.placement.menu_bar_layout"))
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 12)
+                }
+
                 MainCard {
                     ForEach(CollapseExpandRow.shown(menuBar: isMenuBarNow, welcome: true), id: \.self) {
                         CollapseExpandControl(model: model, row: $0, canHide: canHide)
                     }
+                    CardToggle(title: L10n.text("main.notify.alert_sound"), info: L10n.text("main.notify.alert_sound_info"),
+                               isOn: $model.taskAlertSound)
                     if isMenuBarNow && model.menuBarItemVisible == false { MenuBarVisibilityWarning() }
                 }
                 .padding(.top, 14)
@@ -96,13 +104,13 @@ struct WelcomeView: View {
     /// a notched display before any choice.
     private var attachesNow: Bool {
         _ = displayModeValue
-        return IslandDisplayMode.load().layout(safeAreaTop: model.screenNotchSize.height,
-                                               hardwareNotchWidth: model.screenNotchSize.width, size: CompactBarSize.load()).attached
+        return model.displayMode.layout(safeAreaTop: model.screenNotchSize.height,
+                                        hardwareNotchWidth: model.screenNotchSize.width, size: CompactBarSize.load(from: model.defaults)).attached
     }
 
     private var isMenuBarNow: Bool {
         _ = displayModeValue
-        return IslandDisplayMode.load() == .menuBar
+        return model.displayMode == .menuBar
     }
 
     private var currentPlacementMode: WelcomePlacementPreview.Mode {
@@ -115,14 +123,15 @@ struct WelcomeView: View {
     private func chooseMode(_ mode: WelcomePlacementPreview.Mode) {
         switch mode {
         case .notch:
-            IslandDisplayMode.notch.save()
+            IslandDisplayMode.notch.save(to: model.defaults)
         case .floating:
             // Free Move starts where Appearance would: the saved spot, or a
             // corner when the island leaves the notch.
-            IslandPosition.custom(saved: IslandPosition.saved(), attached: attachesNow).save()
-            IslandDisplayMode.floating.save()
+            IslandPosition.custom(saved: IslandPosition.saved(in: model.defaults), attached: attachesNow).save(to: model.defaults)
+            IslandDisplayMode.floating.save(to: model.defaults)
         case .menuBar:
-            IslandDisplayMode.menuBar.save()
+            model.useMenuBar()
+            return
         }
         model.applySettings(sourceChanged: false)
     }

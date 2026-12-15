@@ -160,7 +160,6 @@ internal sealed partial class SettingsWindow : Window
             guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
             UpdateCollapseExpandMotion();
         };
-        IsVisibleChanged += (_, _) => UpdateCollapseExpandMotion();
         appearance.Changed += OnAppearanceChanged;
         session.Changed += OnPreferencesChanged;
         if (notifications != null) notifications.Changed += OnNotificationsChanged;
@@ -458,7 +457,14 @@ internal sealed partial class SettingsWindow : Window
     }
     private void SetEditors(bool enabled)
     {
-        foreach (var editor in editors) editor.IsEnabled = enabled;
+        foreach (var editor in editors)
+        {
+            // Disabling the focused mode would move keyboard focus during the save.
+            // The selected radio cannot reselect itself, and the other choices stay disabled.
+            if (busy && editor.IsKeyboardFocused && editor is RadioButton { IsChecked: true }
+                && (editor == notchChoice || editor == freeChoice || editor == taskbarChoice)) continue;
+            editor.IsEnabled = enabled;
+        }
         RefreshUpdates();
         RefreshBanner();
         codexHistory?.SetInteractionEnabled(enabled);
@@ -473,7 +479,7 @@ internal sealed partial class SettingsWindow : Window
         if (look != appliedLook) { appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = historyKey = null; }
         if (!ReadOnlyGuidePane(activePane) && (ResolvePane(value.LastSettingsPane) != activePane
             || activePane == "layout" && layoutTab != value.SelectedLayoutTab
-            || (CollapsedEditorOpen || activePane == "collapseExpand") && paneTaskbar != value.TaskbarMode))
+            || CollapsedEditorOpen && paneTaskbar != value.TaskbarMode))
             RebuildPane(value.LastSettingsPane);
         RefreshValues();
     }
@@ -485,7 +491,7 @@ internal sealed partial class SettingsWindow : Window
             return HarnessPane(provider) ? provider : engine == null ? "general" : "overview";
         }
         value = CanonicalPane(value);
-        return value is "general" or "appearance" or "position" or "collapseExpand" or "layout" or "about" or "support"
+        return value is "general" or "appearance" or "position" or "layout" or "about" or "support"
             || (EnginePane(value) || HarnessPane(value)) && engine != null ? value : "general";
     }
     /// Opens a page; What's New and Help open as tabs of Help & Updates.
@@ -529,7 +535,7 @@ internal sealed partial class SettingsWindow : Window
             quotaRows.Clear(); ClearOverview(); form.MaxWidth = headerColumn.MaxWidth = ColumnWidth; language = null; restart = null; restartHint = null;
             updateRecovery = null;
             automaticUpdates = null; updateCheck = updateNotesButton = updateInstall = updateCancel = updateDownloadPage = null; updateStatus = null; updateProgress = null;
-            ClearAppearance(); ClearPosition(); ClearCollapseExpand();
+            ClearAppearance(); ClearPosition();
             ClearCodex();
             ClearClaude();
             ClearCollaboration();
@@ -556,7 +562,6 @@ internal sealed partial class SettingsWindow : Window
                 case "deepseek": BuildDeepSeek(); break;
                 case "notifications": BuildReminders(); break;
                 case "position": BuildPosition(); break;
-                case "collapseExpand": BuildCollapseExpand(); break;
                 case "layout": BuildLayout(); break;
                 case "remote": BuildConnections(); break;
                 case "modules": BuildModules(); break;
@@ -616,7 +621,7 @@ internal sealed partial class SettingsWindow : Window
                 if (restartHint != null) restartHint.Text = ui.Text(session.RequiresRestart ? "windows.settings.recovery_required" : "language.restart_hint");
                 if (session.RequiresRestart && restart.Child is Grid row) row.Children[1].IsEnabled = true;
             }
-            RefreshAppearance(); RefreshPosition(); RefreshCollapseExpand(); RefreshLayoutTabs();
+            RefreshAppearance(); RefreshPosition(); RefreshLayoutTabs();
             RefreshCodex();
             RefreshClaude();
             RefreshCollaboration();

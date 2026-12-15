@@ -249,7 +249,8 @@ final class AlternatingQuotaView: NSView {
     }
 }
 
-/// Remaining quota as open rings with a gap at the bottom. The track takes the service's color, the arc turns amber when low
+/// Remaining quota as bottom-opening gauges or two arcs split above the center.
+/// The track takes the service's color, the arc turns amber when low
 /// and the track red when nothing is left; a white tick marks the share of
 /// the window's time still left. An old or missing reading dashes the track
 /// and fades. While the quota value takes turns, the ring it is not naming
@@ -358,8 +359,16 @@ final class QuotaRingsView: NSView {
     fileprivate static func geometry(_ arrangement: Arrangement, ring index: Int, vertical: Bool) -> Geometry {
         switch arrangement {
         case .split:
-            let (from, span) = index == 0 ? (204.0, 132.0) : (348.0, 204.0)
-            return .init(center: CGPoint(x: 10, y: 10), radius: 8, stroke: 2.1, from: from, span: span, tick: (5.9, 10.1))
+            // Keep the panel's break centers. The chord between endpoints must
+            // fit two round caps (one stroke width) plus the visible clearance.
+            let radius = 8.0, stroke = 2.1, clearance = 2.0
+            let halfGap = asin((stroke + clearance) / (2 * radius)) * 180 / .pi
+            let top = QuotaRingGeometry.fiveHour, bottom = QuotaRingGeometry.weekly
+            let inset = halfGap - (bottom.startDegrees - top.angle(at: 1)) / 2
+            let arc = index == 0 ? top : bottom
+            // The tick's 0.6 pt round cap ends at the edge of the square.
+            return .init(center: CGPoint(x: 10, y: 10), radius: radius, stroke: stroke,
+                         from: arc.startDegrees + inset, span: arc.sweepDegrees - 2 * inset, tick: (6.6, 9.4))
         case .side:
             let center = vertical ? CGPoint(x: 10, y: index == 0 ? 8 : 28) : CGPoint(x: index == 0 ? 8 : 28, y: 10)
             return .init(center: center, radius: 6.3, stroke: 2.1, from: start, span: sweep, tick: (6.3 - 2, 6.3 + 2))

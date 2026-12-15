@@ -29,7 +29,7 @@ public sealed class IconGlyph : FrameworkElement
         drawing.PushTransform(new ScaleTransform(width / 24, height / 24));
         var pen = new Pen(ink, 1.55) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round };
         if (symbol.EndsWith(".circle", StringComparison.Ordinal)) drawing.DrawEllipse(null, pen, new Point(12, 12), 9.3, 9.3);
-        bool filled = symbol is "hand.raised.fill" or "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill";
+        bool filled = symbol is "hand.raised.fill" or "pin.fill" or "sparkle" or "flame.fill" or "smallcircle.filled.circle" or "circle.bottomhalf.filled" or "star.fill" or "menubar.rectangle";
         if (Paths.TryGetValue(symbol, out Geometry? path)) drawing.DrawGeometry(filled ? ink : null, filled ? null : pen, path);
         // A filled circle with the mark cut out, as the system's clear button.
         if (symbol == "xmark.circle.fill")
@@ -117,6 +117,8 @@ public sealed class IconGlyph : FrameworkElement
             ["heart"] = "M12,21 C7,17 2,13 2,8 C2,2 9,1 12,6 C15,1 22,2 22,8 C22,13 17,17 12,21 Z",
             ["paintpalette"] = "M21,12 C23,4 15,1 9,3 C2,5 0,12 5,18 C8,22 13,23 15,20 C17,17 10,15 15,13 C17,12 20,15 21,12 Z M8,7 V7.5 M13,6 V6.5 M17,8 V8.5 M5,12 V12.5",
             ["macwindow.and.cursorarrow"] = "M11,18 H4 Q2,18 2,16 V5 Q2,3 4,3 H19 Q21,3 21,5 V11 M2,7 H21 M13,10 L22,15 L18,16 L20,20 L17.5,21 L15.5,17 L13,20 Z",
+            // Core's menu bar symbol represents the Windows taskbar along the bottom of the screen.
+            ["menubar.rectangle"] = "M4,3 H20 Q22.5,3 22.5,5.5 V18.5 Q22.5,21 20,21 H4 Q1.5,21 1.5,18.5 V5.5 Q1.5,3 4,3 Z M4,4.6 Q3.1,4.6 3.1,5.5 V16 H20.9 V5.5 Q20.9,4.6 20,4.6 Z",
             ["menubar.arrow.down.rectangle"] = "M4,3 H20 Q22,3 22,5 V18.5 Q22,21 20,21 H4 Q2,21 2,19 V5 Q2,3 4,3 Z M2,7 H22 M12,10 V17 M8.5,13.5 L12,17 L15.5,13.5",
             ["rectangle.split.1x2"] = "M5,3.5 H19 Q21,3.5 21,5.5 V18.5 Q21,20.5 19,20.5 H5 Q3,20.5 3,18.5 V5.5 Q3,3.5 5,3.5 Z M3,12 H21",
             ["rectangle.tophalf.inset.filled"] = "M4,4 H20 Q22,4 22,6 V18 Q22,20 20,20 H4 Q2,20 2,18 V6 Q2,4 4,4 Z M5.5,7.5 H18.5 V12 H5.5 Z M6,9.7 H18",

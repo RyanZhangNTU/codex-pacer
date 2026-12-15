@@ -220,8 +220,11 @@ internal static class PreferencesChecks
             Check(store.Save(original), "Restore the original settings after Collaboration");
             // Every main-window page reopens where it was; older names are kept for the window to map.
             // Former editor pages read as Layout (PreferencesPersistenceChecks covers their tabs).
-            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "collapseExpand", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
+            foreach (string pane in new[] { "overview", "history", "general", "appearance", "position", "layout", "notifications", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "about", "support", "reminders", "connections", "help", "whatsNew" })
                 Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == pane, "The settings page survives a save: " + pane);
+            foreach (string pane in new[] { "collapseExpand", "showExpand" })
+                Check(store.Save(original with { LastSettingsPane = pane }) && store.Load().Value.LastSettingsPane == "position",
+                    "An earlier settings page reopens Position & Expand: " + pane);
             Check(store.Save(original with { LastSettingsPane = "future-page" }) && store.Load().Value.LastSettingsPane == "overview", "An unknown page opens Overview, as on the Mac");
             Check(store.Save(original with { LastSettingsPane = "harness.workbuddy", DisabledHarnessProgress = ["workbuddy"],
                     HiddenTurnCredits = ["workbuddy"], HarnessHomes = new() { ["workbuddy"] = @"D:\WorkBuddyData" } })

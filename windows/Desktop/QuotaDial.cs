@@ -413,12 +413,18 @@ public sealed class CompactQuotaGlyph : FrameworkElement
                 Gauge(drawing, rings[1], centre, 5.45, 2.1);
                 break;
             case "split":
-                Gauge(drawing, rings[0], centre, 8, 2.1, 204, 132, 2.1);
-                Gauge(drawing, rings[1], centre, 8, 2.1, 348, 204, 2.1);
+                // As on the Mac: keep the panel's break centers (198° and 342°), and leave 2 of clear space between the
+                // round caps, so the endpoint chord is one stroke plus 2. The tick ends at the square's edge.
+                const double radius = 8, stroke = 2.1;
+                double inset = SplitHalfGap(radius, stroke) - (348 - (204 + 132)) / 2.0;
+                Gauge(drawing, rings[0], centre, radius, stroke, 204 + inset, 132 - 2 * inset, 1.4);
+                Gauge(drawing, rings[1], centre, radius, stroke, 348 + inset, 204 - 2 * inset, 1.4);
                 break;
         }
         drawing.Pop();
     }
+    /// Half of each break in the compact split ring, in degrees, for 2 of clear space between round caps.
+    internal static double SplitHalfGap(double radius, double stroke) => Math.Asin((stroke + 2) / (2 * radius)) * 180 / Math.PI;
     [ThreadStatic] private static System.Collections.Generic.Dictionary<(Brush, double), Brush>? tracks;
     private Brush Track(CompactRing ring)
         => ring.Exhausted == true ? Faded(Taskbar?.Danger ?? PacerPalette.Danger, 0.4) : Taskbar?.Track ?? Faded(Shade(ring.Provider), 0.26);

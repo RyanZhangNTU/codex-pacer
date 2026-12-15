@@ -93,7 +93,7 @@ final class MacTaskAlertSoundTests: XCTestCase {
         let model = model()
         let page = SettingsNotificationsPane(model: model, notificationPreference: .init(defaults: defaults),
             layout: .constant(model.compactLayout), lowBalance: .constant(nil), spikeLimit: .constant(nil),
-            providers: [], openDeepSeek: {}, openCollapseExpand: {})
+            providers: [], openDeepSeek: {}, retention: .constant(15))
         let host = NSHostingView(rootView: VStack { page }.frame(width: 520).environment(\.accessibilityEnabled, true))
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: -2000, y: 0), size: host.fittingSize),
                               styleMask: .borderless, backing: .buffered, defer: false)
@@ -118,6 +118,12 @@ final class MacTaskAlertSoundTests: XCTestCase {
         let title = L10n.text("main.notify.alert_sound")
         let info = L10n.text("main.notify.alert_sound_info")
         let toggle = try XCTUnwrap(element(title, in: host, role: .checkBox))
+        // Pop-ups, the sound and system notifications answer the same task events, so they share one card.
+        for key in ["show_expand.popups", "settings.system_notifications"] {
+            XCTAssertNotNil(element(L10n.text(key), in: host, role: .checkBox), key)
+        }
+        XCTAssertNotNil(element(L10n.text("main.notify.group.task_events"), in: host))
+        XCTAssertNotNil(element(L10n.text("reminders.retention"), in: host))
         let sound = L10n.text("main.notify.sound")
         XCTAssertNil(element(sound, in: host))
         XCTAssertEqual(toggle.accessibilityPerformPress?(), true)

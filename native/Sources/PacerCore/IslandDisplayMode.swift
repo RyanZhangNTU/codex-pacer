@@ -14,7 +14,7 @@ public enum IslandHideMode: String, CaseIterable, Sendable {
 }
 
 /// Settings offers Notch, Custom (`floating`, placed by `IslandPosition`), and Menu Bar.
-/// `automatic` remains only as the state before either is chosen: it attaches
+/// `automatic` preserves the original default on upgrade. It attaches
 /// on a display with a notch and floats elsewhere, as it always has.
 public enum IslandDisplayMode: String, CaseIterable, Sendable {
     case automatic, notch, floating, menuBar

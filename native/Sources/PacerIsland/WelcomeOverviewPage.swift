@@ -31,11 +31,11 @@ struct WelcomeOverviewPage: View {
                             .position(x: size.width / 2, y: 9)
                         }
                     }
-                    customizationCard("appearance.position", detail: "welcome.customize.position") {
+                    customizationCard("main.pane.position_expand", detail: "welcome.customize.position") {
                         WelcomeScreenPreview(menuBarHeight: 14) { size in
                             ZStack(alignment: .topLeading) {
-                                positionPreview(cycle % 3, size: size)
-                                    .id(cycle % 3).transition(.opacity)
+                                positionPreview(cycle % 4, size: size)
+                                    .id(cycle % 4).transition(.opacity)
                             }
                         }
                     }
@@ -202,7 +202,10 @@ struct WelcomeOverviewPage: View {
         switch position {
         case 0: WelcomeMiniBar().position(x: size.width / 2, y: 9)
         case 1: WelcomeDockedStrip().frame(width: 12, height: 40).position(x: size.width - 5, y: 42)
-        default: WelcomeMiniBar(attached: false, width: 112).position(x: size.width * 0.42, y: 47)
+        case 2: WelcomeMiniBar(attached: false, width: 112).position(x: size.width * 0.42, y: 47)
+        default:
+            WelcomeMenuBarItems().frame(width: size.width - 12, height: 14, alignment: .trailing)
+                .position(x: (size.width - 12) / 2, y: 7)
         }
     }
 }
@@ -278,6 +281,22 @@ private struct WelcomeMiniBar: View {
     private func rings(_ rings: [QuotaRingsGlyph.Ring]) -> some View {
         let glyph = QuotaRingsGlyph(rings: rings, layout: .sideBySide, size: 10)
         return glyph.frame(width: glyph.frameSize.width, height: glyph.frameSize.height)
+    }
+}
+
+/// Separate menu bar icons: the task badge and one quota, with no island around them.
+private struct WelcomeMenuBarItems: View {
+    var body: some View {
+        let glyph = QuotaRingsGlyph(rings: [WelcomeBarSample.ring(.codex, remaining: 58)], layout: .sideBySide, size: 9)
+        HStack(spacing: 7) {
+            ActivityBadge(activity: WelcomeBarSample.tasks, size: 10)
+            HStack(spacing: 3) {
+                glyph.frame(width: glyph.frameSize.width, height: glyph.frameSize.height)
+                WelcomeBarValue(number: "58", unit: "%", scale: 0.6, color: AgentProvider.codex.shade(light: false))
+            }
+        }
+        .foregroundStyle(PacerPalette(isLight: false).primary)
+        .environment(\.pacerPreviewPalette, .init(isLight: false))
     }
 }
 

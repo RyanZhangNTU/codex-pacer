@@ -77,7 +77,10 @@ internal sealed class PreferencesStore
                         string directory = Path.GetDirectoryName(file)!;
                         bool existing = (registeredCloudDefault ?? RegisteredCloudDefault)() ??
                             (Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any());
-                        var settings = new DesktopPreferences { ShowClaudeCloudProjects = existing };
+                        // Only a new profile opts into Free Move. Older files can omit islandDisplayMode.
+                        var settings = existing
+                            ? new DesktopPreferences { ShowClaudeCloudProjects = true }
+                            : DesktopPreferences.NewProfile;
                         if (migrateOptIns) CommitMigration(settings);
                         return (settings, false);
                     }
