@@ -6,8 +6,6 @@
 
 设置更好找：弹出提醒、提示音和系统通知都在“提醒与通知”里，位置和收起展开合并为“位置与展开”。
 
-Mac 新安装默认收进菜单栏，Windows 新安装默认自由拖动。
-
 后台占用更低，稳定性提升和错误修复。
 
 更多信息见[使用说明](https://github.com/RyanZhangNTU/codex-pacer/blob/main/docs/guide.zh-CN.md)和[完整更新记录](https://github.com/RyanZhangNTU/codex-pacer/blob/main/CHANGELOG.md)。
