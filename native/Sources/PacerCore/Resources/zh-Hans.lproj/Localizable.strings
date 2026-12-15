@@ -307,7 +307,6 @@
 "settings.hide_projects" = "隐藏项目名称";
 "appearance.style" = "样式";
 "position.subtitle" = "灵动岛放在哪里、怎么收起和展开，或者收进菜单栏。";
-"collapse_expand.subtitle" = "什么时候出现、怎么打开、怎么提醒你。";
 "layout.subtitle" = "折叠栏和展开面板里显示什么、怎么排。";
 "show_expand.collapse_expand" = "收起与展开";
 "show_expand.hide" = "收起后隐藏";
@@ -317,9 +316,8 @@
 "show_expand.always" = "始终";
 "show_expand.island_only" = "只在顶部中央或贴着屏幕边时可用";
 "show_expand.popups" = "弹出提醒";
-"show_expand.popups_info" = "任务结束，或有任务等你批准、回复时，灵动岛会短暂弹出一条提醒，约 5 秒后收回。鼠标移上去会停住，再停一下就展开完整面板；点一下打开那个对话。系统通知在「通知」里另外设置。";
+"show_expand.popups_info" = "任务结束，或有任务等你批准、回复时，灵动岛会短暂弹出一条提醒，约 5 秒后收回。鼠标移上去会停住，再停一下就展开完整面板；点一下打开那个对话。";
 "main.search.position" = "屏幕 全屏 显示器 屏幕记忆 刘海 位置 菜单栏 任务栏 图标 下拉 隐藏 收起 展开 悬停 点击";
-"main.search.collapseExpand" = "隐藏 保留 结束任务 展开 提醒 悬停 点击";
 "main.search.appearance_look" = "主题 材质 玻璃 透明度 强调色 折叠栏大小 样式";
 "appearance.position" = "位置";
 "appearance.theme" = "主题";
@@ -718,7 +716,6 @@
 "menu_bar.close_panel" = "收起面板";
 "menu_bar.layout_subtitle" = "菜单栏和展开面板里显示什么、怎么排。";
 "menu_bar.icons.separate_detail" = "每个组件各占一处，空闲时也不切换。";
-"menu_bar.collapse_subtitle" = "菜单栏模式：点图标打开面板，不会悬停展开。";
 "menu_bar.width_hint" = "菜单栏放不下时，系统会把图标藏到刘海后面。";
 "menu_bar.hidden" = "菜单栏里看不到 Pacer 图标。可能被刘海挡住了，按住 Command 把它拖到右边；或在系统设置的「菜单栏」里允许 Codex Pacer。";
 "layout.collapsed_link" = "折叠栏里显示什么";
@@ -1090,13 +1087,9 @@
 "main.notify.alert_sound" = "提示音";
 "main.notify.alert_sound_info" = "任务完成或需要你时播放。";
 "main.notify.sound" = "声音";
-"main.notify.reply" = "需要你回复或审批";
-"main.notify.end" = "任务结束或中断";
-"main.notify.group.tasks" = "任务";
 "main.notify.group.quota" = "额度";
 "main.notify.low_quota_note" = "折叠栏低于 20%，通知在 15%";
 "main.notify.bar" = "折叠栏";
-"main.notify.always" = "始终";
 "main.notify.unavailable" = "不支持";
 "main.notify.follows" = "暂时跟随系统通知开关";
 "main.notify.low_balance" = "余额偏低";
