@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "37653a0e1e07f501ff7cb109ed9412fb40463ac7e81faca4de5d18c82b42cc56",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "9f39e410d633c13a80e8a6d258792ce9275a6d100f2f00a42aa19d1c596be202",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -315,6 +315,7 @@
     "codex.progress_ring": "\u663e\u793a Codex \u4efb\u52a1\u8fdb\u5ea6",
     "codex.progress_ring_help": "Pacer \u4f1a\u81ea\u52a8\u4e3a\u672c\u5730 Codex \u4f1a\u8bdd\u914d\u7f6e\u8fdb\u5ea6\u4e0a\u62a5\u3002\u865a\u7ebf\u73af\u8868\u793a\u8fd8\u5728\u7b49 Codex \u7ed9\u51fa\u4f30\u8ba1\u3002",
     "codex.progress_setup.conflict": "Codex \u7684 MCP \u914d\u7f6e\u91cc\u5df2\u6709\u540d\u4e3a pacer_progress \u7684\u6761\u76ee\u3002",
+    "codex.progress_setup.disconnected": "\u6709\u5bf9\u8bdd\u7684\u8fdb\u5ea6\u4e0a\u62a5\u5df2\u65ad\u5f00\u3002\u8bf7\u7b49\u4efb\u52a1\u7ed3\u675f\u540e\u91cd\u542f Codex\u3002",
     "codex.progress_setup.failed": "\u65e0\u6cd5\u914d\u7f6e\u8fdb\u5ea6\u4e0a\u62a5\u5de5\u5177\u3002",
     "codex.progress_setup.missingCLI": "\u627e\u4e0d\u5230 Codex\u3002\u8bf7\u68c0\u67e5\u4e0b\u65b9\u7684\u53ef\u6267\u884c\u6587\u4ef6\u4f4d\u7f6e\u3002",
     "codex.progress_setup.ready": "\u5df2\u5c31\u7eea\uff0cDot \u76d1\u6d4b\u9700\u91cd\u542f Codex",

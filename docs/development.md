@@ -478,7 +478,7 @@ Rows expose `ActivityTaskRowPresentation.contextLevel`, `compactingSince`, `isCo
 
 Every ring is on by default (WorkBuddy's unless listed in `disabledHarnessProgress`); WorkBuddy's adds Pacer’s tool there. Each provider reports through a tool that accepts one integer from 0 to 100. Pacer reads the successful call from the provider’s own records and keeps only the estimate, bounded identifiers and timestamps.
 
-Every module asks in the same words, `ProgressPrompt` in Core. The same text appears in three places:
+The reporting instructions in Core's `ProgressPrompt` appear in three places.
 - Claude's per-request line, which names the tool and adds how to find a deferred one;
 - each reporter's tool description and server instructions, which say "this tool";
 - WorkBuddy's rule.
@@ -490,7 +490,11 @@ It asks only for the number, in a concrete rhythm:
 
 Each report goes in the same batch as the other calls, and every reporter answers an accepted one with `ProgressPrompt.acknowledgement`, which asks for the next report as soon as there is more progress. Wording such as "at milestones" got WorkBuddy one report at the start and one at the end, "with your first tool calls" let the first report come late, and "at least every 5 tool calls" read as the only reason to report, so gaps of 16 and 31 calls followed. Pacer finds a report in an agent's records by its exact reply, the acknowledgement or the older `pacer-progress:accepted`; nothing else counts. The Python and JavaScript copies are checked word for word by `ProgressPromptTests`, and the Windows reporter stays byte for byte the shared one. Each update reaches users silently: Claude's line from the next message, the tool descriptions and replies in new sessions. Claude's switch file has one mode; older contents (`on`, which asked for a leading `⟦NN%⟧` marker, and `tool N`, which asked for a report after N points) are rewritten to `tool`.
 
-The Python Codex reporter, the Mac app's built-in reporter (Codex and the local harnesses) and the DeepSeek reporter read at most 1 MiB of one request line. A longer line is discarded in bounded chunks and the reporter keeps serving: Codex does not restart a closed stdio server for a conversation it has already loaded, so exiting broke every later report in that conversation (`Transport closed`). When the line's first 4,096 bytes hold the top-level `id`, ahead of any nested value, the reporter answers that request with a JSON-RPC error (`-32600`, "Request too large"); otherwise it skips the line silently. Claude's reporter skips a longer line as well.
+The Python Codex reporter, the Mac app's built-in reporter (Codex and the local harnesses) and the DeepSeek reporter read at most 1 MiB of one request line. A longer line is discarded in bounded chunks and the reporter keeps serving. When the line's first 4,096 bytes hold the top-level `id`, ahead of any nested value, the reporter answers that request with a JSON-RPC error (`-32600`, "Request too large"). Otherwise it skips the line silently. Claude's reporter skips a longer line as well.
+
+Codex can keep using a closed stdio connection in a loaded conversation, even after Pacer updates the reporter registration. A reload in Pacer's separate app-server cannot replace that connection. Only Codex receives `ProgressPrompt.codexTransportHint` in the server instructions and tool description. It asks the agent to stop reporting for the rest of the turn on `Transport closed` and continue its work. This guidance takes effect when Codex loads the updated tool.
+
+For a local `item_completed` matching the thread, turn and Pacer tool, a failed call ending in that error records only the time of the disconnect. While the turn is active, Settings shows recovery guidance in place of Ready. A later accepted report on the same turn clears the warning. Failed calls leave the last accepted percentage and task lifecycle alone. A new turn starts without a warning. Pacer never restarts Codex or reloads other MCP servers.
 
 | Provider | Reporting tool | Setup Pacer owns |
 | --- | --- | --- |
@@ -574,7 +578,7 @@ Both renderers share these values; keep them in step (`TaskStatusIconView.swift`
 
 ### Checks
 
-`scripts/diagnostics/test-codex-progress.py` runs the real Codex executable against a loopback model with a disposable profile and the built Mac app (`--mac-app`) or Windows engine (`--engine`). It checks registration, guidance, a lowered estimate, the terminal outcome, disable, same-name conflicts and upgrading an older entry; `--model` picks the model metadata Codex applies. The Mac run drives the Settings switch through accessibility under its own preferences domain; quit Pacer first. `TaskStatusIconViewTests` cover the Mac icon; the Windows `progress` and `settings` presentation groups cover WPF.
+`scripts/diagnostics/test-codex-progress.py` runs the real Codex executable against a loopback model with a disposable profile and the built Mac app (`--mac-app`) or Windows engine (`--engine`). It checks registration, guidance, a lowered estimate, the terminal outcome, disable, same-name conflicts and upgrading an older entry. `--model` picks the model metadata Codex applies. With plugins disabled in the fixture, the Windows check supplies a synthetic discovery hook pointing to the real rollout. Codex supplies all reports and the turn ending. The Mac run drives the Settings switch through accessibility under its own preferences domain. Quit Pacer first on Mac. `TaskStatusIconViewTests` cover the Mac icon. The Windows `progress` and `settings` presentation groups cover WPF.
 
 ## Tasks, completions and notifications
 

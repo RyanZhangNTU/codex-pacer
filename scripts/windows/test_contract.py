@@ -526,6 +526,22 @@ class CodexRemoteProgressTests(unittest.TestCase):
         windows = contract.ROOT / "windows/InstallerSupport/Resources/pacer-codex-progress.py"
         self.assertEqual(self.reporter.read_bytes(), windows.read_bytes())
 
+    def test_only_codex_gets_the_closed_transport_instruction(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder).resolve()
+            flag = home / "pacer/codex-progress/native/enabled"
+            flag.parent.mkdir(parents=True)
+            flag.write_bytes(b"on\n")
+            for args, codex in (([home], True), ([home, "--durable"], True), (["--pacer-progress-flag", flag], False)):
+                with self.subTest(args=args), self.running_reporter([sys.executable, self.reporter, *args]) as (send, reply):
+                    def request(method):
+                        send(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method}).encode() + b"\n")
+                        return reply()["result"]
+                    guidance = request("initialize")["instructions"]
+                    self.assertEqual(request("tools/list")["tools"][0]["description"], guidance)
+                    self.assertEqual("Transport closed" in guidance, codex)
+                    self.assertEqual("skip further progress reports for this turn" in guidance, codex)
+
     @contextmanager
     def running_reporter(self, command):
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:

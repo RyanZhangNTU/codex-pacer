@@ -20,6 +20,7 @@ final class ProgressPromptTests: XCTestCase {
             let source = try resource(name)
             XCTAssertTrue(source.contains(description), name)
             XCTAssertTrue(source.contains(accepted), name)
+            XCTAssertEqual(source.contains(quoted(ProgressPrompt.codexTransportHint)), name == "codex_progress_mcp.py")
         }
         // Claude's hook builds its line from the same parts.
         let hook = try resource("claude_hook.py")

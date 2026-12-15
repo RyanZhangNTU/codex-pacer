@@ -591,7 +591,7 @@ struct EngineSnapshot: Codable, Equatable {
         self.claudeCloudConnection = claudeCloudConnection
         self.activityLinks = activityLinks
         self.claudeSetup = claudeSetup
-        self.codexProgressSetup = codexProgressSetup
+        self.codexProgressSetup = codexProgressSetup?.displayed(for: activities)
         self.deepseekProgressSetup = deepseekProgressSetup
         self.claudeRemoteSetups = claudeRemoteSetups
         self.connections = connections

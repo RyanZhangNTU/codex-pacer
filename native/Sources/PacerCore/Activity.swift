@@ -275,6 +275,11 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         return selfReportedProgress
     }
     private var codexSteps = CodexTurnSteps()
+    var codexProgressDisconnected: Bool {
+        guard let closed = codexSteps.progressClosedAt, sourceHostID == nil, provider == .codex,
+              phase == .running || phase == .waitingForInput else { return false }
+        return closed > (currentProgress?.reportedAt ?? .distantPast)
+    }
     private var codexRootTurnID: String?
     private var codexGoal: CodexGoalEvidence?
     /// A physical turn ended, but the request's verified goal remains open.
@@ -739,6 +744,9 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         if let estimate = other.currentProgress {
             reportProgress(estimate.percent, at: estimate.reportedAt, turnID: turnID)
         }
+        if let closed = other.codexSteps.progressClosedAt {
+            codexSteps.progressClosedAt = max(closed, codexSteps.progressClosedAt ?? .distantPast)
+        }
         if let goal = other.codexGoal, codexGoal.map({
             goal.createdAt > $0.createdAt || goal.createdAt == $0.createdAt &&
                 (goal.updatedAt > $0.updatedAt || goal.updatedAt == $0.updatedAt && goal.observedAt > $0.observedAt)
@@ -820,6 +828,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         if parentThreadID != nil, !isCodexReviewRun, !reportItem, kind != "pacer_progress", !ownsRolloutSegment { return true }
         if reportItem || kind == "pacer_progress" {
             guard payload["turn_id"] as? String == turnID, (payload["thread_id"] as? String)?.lowercased() == threadID else { return true }
+            if let item, CodexProgressEvidence.transportClosed(item) {
+                codexSteps.progressClosedAt = max(stamp, codexSteps.progressClosedAt ?? .distantPast)
+                return true
+            }
             let percent = item.flatMap(CodexProgressEvidence.itemPercent) ?? (kind == "pacer_progress" ? CodexProgressEvidence.integer(payload["percent"]) : nil)
             acceptCodexProgress(percent, turn: turnID, at: stamp)
         } else if let id, call || kind == "pacer_progress_call" {

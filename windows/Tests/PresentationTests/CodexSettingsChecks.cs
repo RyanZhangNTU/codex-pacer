@@ -222,16 +222,37 @@ internal static class CodexSettingsChecks
         int guideLinks = 0;
         var window = new SettingsWindow(ui, session, new Startup(), true, dark, engine, guideLinkLauncher: _ => { guideLinks++; return true; })
             { ShowActivated = false, ShowInTaskbar = false };
-        Task Publish(object hooks) => PresentationWait.CommandSnapshotAsync(engine, "setHooks", new
+        Task Publish(object hooks, string? progress = null) => PresentationWait.CommandSnapshotAsync(engine, "setHooks", new
         {
             modules = new[] { new EngineModule("codex", "enabled", true, true, Monitoring: new("on", "success", ui.Text("monitoring.on"))) },
-            hooks
+            hooks, progress
         });
         TextBlock? Hint() => Descendants(window).OfType<TextBlock>().SingleOrDefault(text => text.IsVisible && AutomationProperties.GetAutomationId(text) == "settings.codex.compaction.hint");
         Button UpdateButton() => Find<Button>(window, "settings.codex.hooks.update");
         var available = new { state = "running", updateAvailable = true };
         try
         {
+            // Demo hides the setup row. Use the normal window with the same offline engine and in-memory preferences.
+            if (!dark)
+            {
+                var settings = new SettingsWindow(ui, session, new Startup(), false, engine: engine)
+                    { ShowActivated = false, ShowInTaskbar = false };
+                try
+                {
+                    settings.Show();
+                    await settings.NavigateAsync("codex");
+                    foreach (string status in new[] { "failed", "disconnected", "ready" })
+                    {
+                        await Publish(new { state = "running" }, status);
+                        await Until(() => Find<TextBlock>(settings, "settings.codex.progress_state") is { IsVisible: true } label
+                            && label.Text == ui.Text("codex.progress_setup." + status), "Progress reporting state " + status);
+                        Check(Find<Button>(settings, "settings.codex.progress_retry").IsVisible == (status == "failed"),
+                            "Retry can fix registration, but cannot reconnect a loaded Codex conversation");
+                    }
+                    await settings.NavigateAsync("overview");
+                }
+                finally { settings.AllowClose = true; settings.Close(); }
+            }
             window.Show();
             foreach (string pane in new[] { "overview", "codex" })
             {

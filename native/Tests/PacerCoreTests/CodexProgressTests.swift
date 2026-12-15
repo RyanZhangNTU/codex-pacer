@@ -103,6 +103,56 @@ final class CodexProgressTests: XCTestCase {
         XCTAssertEqual(ring(value, at: 12)?.state, .pending)
     }
 
+    func testClosedTransportIsLocalToTheActiveTurnAndNeverCountsAsProgress() {
+        let ready = CodexProgressSetupStatus.ready
+        let message = "tool call error: tool call failed for `pacer_progress/report_progress`\n\nCaused by:\n    Transport closed"
+        func failed(_ text: String, server: String = "pacer_progress") -> [String: Any] {
+            ["type": "McpToolCall", "server": server, "tool": "report_progress", "arguments": ["percent": 99],
+             "status": "failed", "error": ["message": text]]
+        }
+        func item(_ value: inout SessionActivity, _ item: [String: Any], at time: Double,
+                  owner: String? = nil, turn: String = "turn-1") {
+            log(&value, "item_completed", at: time, fields: ["thread_id": owner ?? thread, "turn_id": turn, "item": item])
+        }
+        var value = activity()
+        log(&value, "task_started", at: 0, fields: ["turn_id": "turn-1"])
+        item(&value, report(41), at: 1)
+        log(&value, "", at: 2, outer: "compacted")
+        item(&value, failed(message), at: 3, owner: "another-thread")
+        item(&value, failed(message), at: 3, turn: "turn-0")
+        item(&value, failed(message, server: "another-server"), at: 3)
+        item(&value, failed("Transport closed temporarily"), at: 3)
+        item(&value, failed("Request too large"), at: 3)
+        XCTAssertEqual(ready.displayed(for: [value]), .ready)
+        item(&value, failed(message), at: 5)
+        let disconnected = value
+        item(&value, report(39), at: 4)
+        XCTAssertEqual(ready.displayed(for: [value]), .disconnected)
+        XCTAssertEqual(CodexProgressSetupStatus.conflict.displayed(for: [value]), .conflict)
+        XCTAssertEqual(value.currentProgress?.percent, 39)
+        XCTAssertEqual(value.phase, .running)
+        XCTAssertEqual(value.lastObserved, start)
+        XCTAssertEqual(ring(value, at: 6)?.fraction, 0.39)
+
+        var other = SessionActivity(id: "local:22222222-2222-4222-8222-222222222222")
+        log(&other, "task_started", at: 0, fields: ["turn_id": "turn-1"])
+        item(&other, report(77), at: 6, owner: other.threadID)
+        XCTAssertEqual(ready.displayed(for: [value, other]), .disconnected)
+        item(&value, report(32), at: 7)
+        value.mergeCodexRequestEvidence(from: disconnected)
+        XCTAssertEqual(ready.displayed(for: [value, other]), .ready)
+        XCTAssertEqual(value.currentProgress?.percent, 32)
+
+        value = disconnected
+        log(&value, "task_complete", at: 8, fields: ["turn_id": "turn-1"])
+        XCTAssertEqual(ready.displayed(for: [value]), .ready)
+        XCTAssertEqual(ring(value, at: 8)?.mode, .done)
+        value = disconnected
+        log(&value, "task_started", at: 9, fields: ["turn_id": "turn-2"])
+        XCTAssertEqual(ready.displayed(for: [value]), .ready)
+        XCTAssertNil(value.currentProgress)
+    }
+
     func testChildReadingsFollowItsOwnedTurnAcrossForksAndCompaction() throws {
         let parentID = "22222222-2222-4222-8222-222222222222"
         var child = activity()
@@ -291,19 +341,25 @@ final class CodexProgressTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: home) }
         try CodexProgressSetup.on.write(to: flag)
         var reporter = CodexProgressReporter(home: home)
-        func report(_ percent: String) throws -> [String: Any] {
-            let request = """
-            {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"report_progress","arguments":{"percent":\(percent)}}}
-            """
-            let frame = try XCTUnwrap(reporter.receive(Data((request + "\n").utf8)).first)
+        func result(_ method: String, params: String = "{}") throws -> [String: Any] {
+            let request = #"{"jsonrpc":"2.0","id":1,"method":"\#(method)","params":\#(params)}"# + "\n"
+            let frame = try XCTUnwrap(reporter.receive(Data(request.utf8)).first)
             let reply = try XCTUnwrap(JSONSerialization.jsonObject(with: frame) as? [String: Any])
             return try XCTUnwrap(reply["result"] as? [String: Any])
+        }
+        let guidance = ProgressPrompt.toolDescription + ProgressPrompt.codexTransportHint
+        XCTAssertEqual(try result("initialize")["instructions"] as? String, guidance)
+        XCTAssertEqual((try result("tools/list")["tools"] as? [[String: Any]])?.first?["description"] as? String, guidance)
+        func report(_ percent: String) throws -> [String: Any] {
+            try result("tools/call", params: #"{"name":"report_progress","arguments":{"percent":\#(percent)}}"#)
         }
         XCTAssertEqual(try report("41")["isError"] as? Bool, false)
         XCTAssertEqual(try report("true")["isError"] as? Bool, true)
         XCTAssertEqual(try report("101")["isError"] as? Bool, true)
         try FileManager.default.removeItem(at: flag)
         XCTAssertEqual(try report("63")["isError"] as? Bool, true)
+        XCTAssertNil(try result("initialize")["instructions"])
+        XCTAssertEqual((try result("tools/list")["tools"] as? [Any])?.count, 0)
     }
 
     func testCachedMCPConnectionSurvivesOversizedRequests() throws {

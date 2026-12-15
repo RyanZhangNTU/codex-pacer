@@ -10,7 +10,7 @@ public struct TaskProgressReporter {
     private static let requestPrefix = try! NSRegularExpression(pattern:
         #"^[ \t\r]*\{[ \t\r]*(?:"(?:jsonrpc|method)"[ \t\r]*:[ \t\r]*"[^"\\\x00-\x1f]{0,64}"[ \t\r]*,[ \t\r]*)*"# +
         #""id"[ \t\r]*:[ \t\r]*(?:-?(?:0|[1-9][0-9]{0,14})|"[A-Za-z0-9._:-]{1,256}")[ \t\r]*,"#)
-    private static let instructions = ProgressPrompt.toolDescription
+    private let instructions: String
     private let flag: URL?
     private var localFlagEnabled: ((URL) -> Bool)?
     private let capturesDurableReceipts: Bool
@@ -21,11 +21,13 @@ public struct TaskProgressReporter {
     public init(home: URL) { self.init(home: home, capturesDurableReceipts: false) }
     package init(home: URL, capturesDurableReceipts: Bool) {
         flag = CodexProgressSetup.flag(home)
+        instructions = ProgressPrompt.toolDescription + ProgressPrompt.codexTransportHint
         self.capturesDurableReceipts = capturesDurableReceipts
     }
 
     private init(localHarnessFlag: URL?) {
         flag = localHarnessFlag
+        instructions = ProgressPrompt.toolDescription
         capturesDurableReceipts = false
     }
 
@@ -109,11 +111,11 @@ public struct TaskProgressReporter {
             var result: [String: Any] = ["protocolVersion": supported.contains(protocolVersion) ? protocolVersion : "2025-06-18",
                 "capabilities": ["tools": [String: String]()],
                 "serverInfo": ["name": CodexProgressEvidence.server, "version": "2.0.0"]]
-            if enabled { result["instructions"] = Self.instructions }
+            if enabled { result["instructions"] = instructions }
             reply["result"] = result
         case "ping": reply["result"] = [String: String]()
         case "tools/list":
-            let tool: [String: Any] = ["name": CodexProgressEvidence.tool, "description": Self.instructions,
+            let tool: [String: Any] = ["name": CodexProgressEvidence.tool, "description": instructions,
                 "inputSchema": ["type": "object", "properties": ["percent": ["type": "integer", "minimum": 0, "maximum": 100]],
                                 "required": ["percent"], "additionalProperties": false],
                 "annotations": ["readOnlyHint": true, "openWorldHint": false]]
@@ -138,6 +140,13 @@ public typealias CodexProgressReporter = TaskProgressReporter
 
 public enum CodexProgressSetupStatus: String, Codable, Sendable {
     case settingUp, ready, missingCLI, conflict, failed
+    case disconnected
+
+    /// Registration can be healthy while a loaded thread still has a closed pipe.
+    /// Only the client that owns that connection can reload it.
+    public func displayed(for activities: [SessionActivity]) -> Self {
+        self == .ready && activities.contains(where: { $0.codexProgressDisconnected }) ? .disconnected : self
+    }
 }
 
 /// Orders the enabled flag between a switch that was turned off and a setup

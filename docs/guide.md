@@ -112,6 +112,8 @@ Codex, Claude Code and Antigravity subagents show their own progress ring and co
 
 Estimates are the agent's own guess, so a ring can move back. Rings are on by default; turn them off for each service with **Progress Ring** on its page in the main window. Start a new session after turning a ring on.
 
+If Codex shows `Transport closed` for **Report progress**, the task can keep running. The ring keeps the last estimate it received. Pacer shows a warning under **Codex → Progress Ring** while a local chat is affected. Wait for your tasks to finish, then restart Codex to reconnect.
+
 Open **Progress Ring** on Pacer’s Antigravity page. During setup, Settings shows the permission card to look for. On Windows, restart Antigravity so it loads the tool.
 
 1. Click **Copy** beside the example in Settings or the floating guide. Open Antigravity, start a new conversation, and paste the prompt. It asks for today’s date and your computer’s name. If Pacer sees that the conversation missed its progress tool, its floating guide will ask you to start one more conversation and paste the same prompt.

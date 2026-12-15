@@ -202,7 +202,7 @@ internal sealed partial class SettingsWindow
         {
             var setup = engine.LatestSnapshot?.CodexProgressSetup;
             codexProgressStatus.Visibility = !demo && enabled && session.Current.CodexProgressRing && setup != null ? Visibility.Visible : Visibility.Collapsed;
-            if (setup is "failed" or "missingCLI" or "conflict") codexProgressState.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarning");
+            if (setup is "failed" or "missingCLI" or "conflict" or "disconnected") codexProgressState.SetResourceReference(TextBlock.ForegroundProperty, "SettingsWarning");
             else codexProgressState.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
             codexProgressState.Text = setup == null ? "" : ui.Text("codex.progress_setup." + setup);
             codexProgressRetry.Visibility = setup is "failed" or "missingCLI" or "conflict" ? Visibility.Visible : Visibility.Collapsed;

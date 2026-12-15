@@ -32,9 +32,9 @@ internal static class SlowEngineChecks
         int hookUpdates = 0;
         string? pendingHookUpdate = null;
         JsonElement hookModules = default;
-        void PublishHooks(object hooks) => Reply(new { protocolVersion = 1, type = "snapshot", sequence = ++sequence, demo = true,
+        void PublishHooks(object hooks, string? codexProgressSetup = null) => Reply(new { protocolVersion = 1, type = "snapshot", sequence = ++sequence, demo = true,
             tasks = Array.Empty<object>(), requests = Array.Empty<object>(), sources = Array.Empty<object>(),
-            quota = Array.Empty<object>(), notices = Array.Empty<object>(), modules = hookModules, codexHooks = hooks });
+            quota = Array.Empty<object>(), notices = Array.Empty<object>(), modules = hookModules, codexHooks = hooks, codexProgressSetup });
         while (Console.ReadLine() is { } line)
         {
             using var json = JsonDocument.Parse(line); string id = json.RootElement.GetProperty("id").GetString()!;
@@ -82,7 +82,7 @@ internal static class SlowEngineChecks
             {
                 var data = json.RootElement.GetProperty("params");
                 hookModules = data.GetProperty("modules").Clone();
-                PublishHooks(data.GetProperty("hooks"));
+                PublishHooks(data.GetProperty("hooks"), data.TryGetProperty("progress", out var progress) ? progress.GetString() : null);
                 ReplyCounts(id);
             }
             else if (mode == "compactionHints" && method == "updateCodexHooks")

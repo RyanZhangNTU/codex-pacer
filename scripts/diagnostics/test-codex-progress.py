@@ -191,6 +191,9 @@ def configure_from_engine(executable, codex_executable, profile, work, env):
         return tomllib.loads(config.read_text(encoding="utf-8"))["mcp_servers"]
     with Lines([str(executable)], work, env) as engine:
         engine.rpc("initialize", configuration(codex_executable, profile, False), engine=True)
+        # Hook setup also writes config.toml. Let it finish before testing that
+        # retrying the progress registration preserves the entire file.
+        wait_setup(engine, lambda _: ((engine.snapshot or {}).get("codexHooks") or {}).get("state") != "settingUp")
         engine.rpc("configure", {"codexProgressRing": True}, engine=True)
         wait_setup(engine, lambda status: status == "ready")
         if (profile / "hooks.json").exists() or flag.read_bytes() != b"on\n":
@@ -287,7 +290,8 @@ class Fixture:
                 fixture.requests += 1
                 index = fixture.requests
                 if index == 1:
-                    fixture.guidance_seen = "again whenever you make progress" in json.dumps(offered_tools(request))
+                    tools = json.dumps(offered_tools(request))
+                    fixture.guidance_seen = "again whenever you make progress" in tools and "Transport closed" in tools
                 if 2 <= index <= 3:
                     fixture.received[index - 2].set()
                     if not fixture.resume[index - 2].wait(90):
@@ -334,11 +338,19 @@ class Fixture:
 def check_ring(engine, profile, mode, fraction):
     deadline = time.monotonic() + 12
     last = []
+    spool = profile / "pacer/hooks/events.jsonl"
     while time.monotonic() < deadline:
-        engine.rpc("refresh", {"discover": True}, engine=True)
         files = list((profile / "sessions").glob("**/rollout-*.jsonl"))
         if len(files) == 1:
-            expected = "local:" + files[0].stem[-36:].lower()
+            thread = files[0].stem[-36:].lower()
+            # Plugins are disabled in this disposable profile. Supply only the
+            # discovery hook. All progress and terminal events come from Codex.
+            if not spool.exists():
+                spool.parent.mkdir(parents=True, exist_ok=True)
+                row = dict(v=1, hook=1, at=time.time(), event="UserPromptSubmit", thread=thread, transcript=str(files[0]))
+                spool.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            engine.rpc("refresh", {"discover": True}, engine=True)
+            expected = "local:" + thread
             rows = ((engine.snapshot or {}).get("presentation") or {}).get("rows", [])
             last = [(row.get("progressMode"), row.get("progressFraction")) for row in rows if row.get("id") == expected]
             if (mode, fraction) in last:

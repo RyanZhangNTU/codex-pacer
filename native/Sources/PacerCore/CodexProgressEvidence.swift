@@ -72,6 +72,13 @@ enum CodexProgressEvidence {
         return percent(item["arguments"])
     }
 
+    static func transportClosed(_ item: [String: Any]) -> Bool {
+        guard isReportItem(item), ["failed", "Failed"].contains(item["status"] as? String ?? ""),
+              let error = item["error"] as? [String: Any], let message = error["message"] as? String,
+              message.utf8.count <= 512 else { return false }
+        return message.split(whereSeparator: \.isNewline).last?.trimmingCharacters(in: .whitespaces) == "Transport closed"
+    }
+
     static func resultAccepted(_ view: JSONFieldView?) -> Bool {
         guard let view, view.isObject, let fields = try? view.fields(["content", "isError", "is_error"]),
               fields["isError"]?.boolean() != true, fields["is_error"]?.boolean() != true,
@@ -99,6 +106,7 @@ enum CodexProgressEvidence {
 struct CodexTurnSteps: Equatable, Sendable {
     struct Report: Equatable, Sendable { let percent: Int; let at: Date }
     var reports: [String: Report] = [:]
+    var progressClosedAt: Date?
     var tools: [String: Date] = [:]
     var waits: [String: Date] = [:]
     var foregroundItems: Set<String> = []

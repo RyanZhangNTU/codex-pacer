@@ -473,7 +473,7 @@ struct SettingsView: View {
             }
             MainCard(title: L10n.text("main.section.display")) {
                 if provider == .codex {
-                    let setup = codexProgressRing ? model.codexProgressSetup : nil
+                    let setup = codexProgressRing ? model.codexProgressSetup?.displayed(for: model.visibleActivities) : nil
                     ProgressRingToggle(info: L10n.text("codex.progress_ring_help"), isOn: Binding(get: { codexProgressRing }, set: { value in
                             codexProgressRing = value
                             model.syncCodexProgressSwitch()

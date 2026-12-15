@@ -311,6 +311,7 @@
     "codex.progress_ring": "显示 Codex 任务进度",
     "codex.progress_ring_help": "Pacer 会自动为本地 Codex 会话配置进度上报。虚线环表示还在等 Codex 给出估计。",
     "codex.progress_setup.conflict": "Codex 的 MCP 配置里已有名为 pacer_progress 的条目。",
+    "codex.progress_setup.disconnected": "有对话的进度上报已断开。请等任务结束后重启 Codex。",
     "codex.progress_setup.failed": "无法配置进度上报工具。",
     "codex.progress_setup.missingCLI": "找不到 Codex。请检查下方的可执行文件位置。",
     "codex.progress_setup.ready": "已就绪，Dot 监测需重启 Codex",
