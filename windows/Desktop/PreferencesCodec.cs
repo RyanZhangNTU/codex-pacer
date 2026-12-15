@@ -217,7 +217,7 @@ internal static class PreferencesCodec
         LastSettingsPane = ReadPane(DesktopPreferences.SettingsPage(value.LastSettingsPane))
     };
     private static string ReadPane(string pane) => pane is "overview" or "history" or "general" or "appearance" or "layout" or "position"
-        or "collapseExpand" or "notifications" or "codex" or "claude" or "deepseek" or "modules" or "collaboration" or "remote"
+        or "notifications" or "codex" or "claude" or "deepseek" or "modules" or "collaboration" or "remote"
         or "about" or "support" or "reminders" or "connections" or "help" or "whatsNew" || DesktopPreferences.IsStoredHarnessPane(pane) ? pane : "overview";
 
     internal static byte[] Encode(DesktopPreferences value, ReadOnlySpan<byte> original = default)

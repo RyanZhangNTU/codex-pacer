@@ -59,7 +59,7 @@ internal sealed partial class GuideContent
             detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
             if (i == 3 || i == 0 && !taskbar)
             {
-                string destination = taskbar ? "collapsedBar" : i == 0 ? "collapseExpand" : "position";
+                string destination = taskbar ? "collapsedBar" : "position";
                 var go = Button(ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : key + ".button"), key + ".button", () => settings(destination));
                 go.HorizontalAlignment = HorizontalAlignment.Left; go.Margin = new Thickness(0, 5, 0, 0); words.Children.Add(go);
             }

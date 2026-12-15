@@ -240,8 +240,7 @@ internal sealed record DesktopPreferences
     internal static string SettingsPage(string destination) => destination switch
     {
         "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
-        "appearance.position" => "position",
-        "showExpand" => "collapseExpand",
+        "appearance.position" or "showExpand" or "collapseExpand" => "position",
         _ => destination
     };
     internal static string? EditorTab(string pane) => pane switch

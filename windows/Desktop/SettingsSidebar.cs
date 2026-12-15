@@ -17,8 +17,8 @@ namespace CodexPacer.Windows;
 internal sealed partial class SettingsWindow
 {
     /// Every page in the Mac's order; search lists matches in this order.
-    internal static readonly string[] Panes = ["overview", "history", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "position", "collapseExpand", "layout", "notifications", "general", "about", "support"];
-    private static readonly string[][] PaneGroups = [["overview", "history"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "position", "collapseExpand", "layout", "notifications", "general"]];
+    internal static readonly string[] Panes = ["overview", "history", "codex", "claude", "deepseek", "modules", "collaboration", "remote", "appearance", "position", "layout", "notifications", "general", "about", "support"];
+    private static readonly string[][] PaneGroups = [["overview", "history"], ["codex", "claude", "deepseek", "modules", "collaboration", "remote"], ["appearance", "position", "layout", "notifications", "general"]];
     private TextBlock? modulesMoreCount;
     private readonly Dictionary<string, TextBlock> moduleOff = new();
     private readonly Dictionary<string, Ellipse> attentionDots = new();
@@ -78,8 +78,7 @@ internal sealed partial class SettingsWindow
         "claude" => "Claude",
         "deepseek" => "DeepSeek",
         "overview" or "history" or "remote" or "notifications" or "about" or "support" or "modules" or "collaboration" => ui.Text("main.pane." + pane),
-        "position" => ui.Text("appearance.position"),
-        "collapseExpand" => ui.Text("show_expand.collapse_expand"),
+        "position" => ui.Text("main.pane.position_expand"),
         "layout" => ui.Text("layout.arrangement"),
         "collapsedBar" => ui.Text("settings.pane.collapsed"),
         "expandedPanel" => ui.Text("settings.pane.expanded_panel"),
@@ -99,7 +98,6 @@ internal sealed partial class SettingsWindow
         "collaboration" => "arrow.triangle.branch",
         "appearance" => "circle.lefthalf.filled",
         "position" => "macwindow.and.cursorarrow",
-        "collapseExpand" => "menubar.arrow.down.rectangle",
         "layout" => "rectangle.split.1x2",
         "collapsedBar" => "rectangle.topthird.inset.filled",
         "expandedPanel" => "rectangle.tophalf.inset.filled",
@@ -225,12 +223,11 @@ internal sealed partial class SettingsWindow
                 "appearance.accent", "appearance.bar_size"],
             "position" => ["main.search.position", "appearance.free_move", "appearance.free_move_detail", "settings.main_display",
                 "settings.notch", "windows.taskbar", "appearance.position_reset", "settings.display_picker",
-                "appearance.position_per_display", "settings.fullscreen"],
-            "collapseExpand" => ["main.search.collapseExpand", "show_expand.never", "show_expand.idle", "show_expand.always",
-                "main.panel.expand.hover", "main.panel.expand.click", "show_expand.hide", "main.panel.expand",
-                "show_expand.popups", "reminders.retention"],
-            "notifications" => ["main.search.notifications", "settings.system_notifications", "main.notify.reply", "main.notify.end",
-                "main.notify.alert_sound", "main.notify.sound",
+                "appearance.position_per_display", "settings.fullscreen", "show_expand.collapse_expand", "show_expand.hide",
+                "main.panel.expand", "show_expand.never", "show_expand.idle", "show_expand.always",
+                "main.panel.expand.hover", "main.panel.expand.click"],
+            "notifications" => ["main.search.notifications", "main.notify.group.task_events", "show_expand.popups",
+                "settings.system_notifications", "main.notify.alert_sound", "main.notify.sound", "reminders.retention",
                 "main.notify.reset_expiry", "main.notify.reset_lead", "main.notify.low_balance", "main.notify.spike",
                 "main.notify.budget", "credits.reminder.low", "credits.reminder.expiry_title", "main.notify.low_credits",
                 "warning.fiveHour", "warning.quotaDelay", "warning.ssh"],

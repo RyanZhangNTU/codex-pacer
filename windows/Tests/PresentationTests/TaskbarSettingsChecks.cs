@@ -76,12 +76,19 @@ internal static class TaskbarSettingsChecks
             Check(Descendants(taskbar).OfType<TaskbarIconFace>().ToArray() is [{ Badge.CoreText: "2" }, { Badge: null }]
                 && Descendants(taskbar).OfType<CompactQuotaGlyph>().Any(glyph => glyph.Taskbar != null && glyph.RingCount == 1),
                 "The Taskbar choice illustrates the default activity and quota icons");
-            Check(Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.position_subtitle"), "Position's subtitle names the taskbar");
+            var subtitle = Find<TextBlock>(window, "settings.subtitle");
+            var collapse = Find<Border>(window, "settings.position.collapseExpand");
+            var preview = Find<CollapseExpandPreview>(window, "settings.position.preview");
+            Check(subtitle.Text == ui.Text("windows.position_subtitle") && collapse.IsVisible && preview.IsVisible
+                && Top(fullscreen) < Top(collapse) && Top(collapse) < Top(preview), "Free Move shows the island controls and preview below the position choices");
             Select(taskbar);
             await Wait(() => session.Current.TaskbarMode && link.IsEnabled, "Selecting Taskbar saves the mode");
             Check(taskbar.IsChecked == true && !display.IsVisible && !memory.IsVisible && !reset.IsVisible && fullscreen.IsVisible && detail.IsVisible
                 && LayoutLink("windows.taskbar_link") == link,
                 "Taskbar updates the same link, hides the position rows and explains fullscreen alerts");
+            Check(taskbar == Find<RadioButton>(window, "settings.position.taskbar") && subtitle.Text == ui.Text("windows.position_subtitle")
+                && !collapse.IsVisible && !preview.IsVisible && !preview.Running,
+                "Switching to Taskbar hides the island section in place and stops the preview");
             Check(session.Current.DisplayMode == "floating" && session.Current.IslandPlacement == savedPlace
                 && session.Current.IslandHideMode == "idle" && session.Current.IslandExpandMode == "click", "Entering Taskbar preserves the island preferences");
             registry.Set(0);
@@ -292,10 +299,12 @@ internal static class TaskbarSettingsChecks
             window.SelectCompactComponent("warnings");
             Invoke(Find<Button>(window, "compact.warnings.choose"));
             await Wait(() => FindOrNull<CheckBox>(window, "settings.reminders.fiveHour") is { IsVisible: true, IsEnabled: true },
-                "The warning link opens Notifications with the Taskbar projection");
+                "The warning link opens Alerts & Notifications with the Taskbar projection");
+            Check(Find<CheckBox>(window, "settings.reminders.popups").IsVisible && Find<ComboBox>(window, "settings.reminders.retention").IsVisible,
+                "Taskbar keeps pop-ups and retention in Alerts & Notifications");
             var fiveHour = Find<CheckBox>(window, "settings.reminders.fiveHour");
             Check(fiveHour.IsChecked == true && Find<CheckBox>(window, "settings.reminders.ssh").IsChecked == true,
-                "Notifications shows the Taskbar kinds even with warnings off the island");
+                "Alerts & Notifications shows the Taskbar kinds even with warnings off the island");
             void ToggleWarning() => ((IToggleProvider)new CheckBoxAutomationPeer(fiveHour).GetPattern(PatternInterface.Toggle)).Toggle();
             ToggleWarning();
             await Wait(() => !Saved().Warnings.Contains("fiveHour") && fiveHour.IsEnabled && fiveHour.IsChecked == false,
@@ -319,13 +328,11 @@ internal static class TaskbarSettingsChecks
             await Wait(() => hint.IsVisible, "Separate Icons includes the first quota in the promotion hint");
             hint.Refresh(session.Current);
             await Wait(() => !hint.IsVisible, "Returning to One Icon stops watching the extra icons");
-            await window.NavigateAsync("collapseExpand");
-            var hide = Find<RadioButton>(window, "settings.collapseExpand.hide.idle");
-            var expand = Find<RadioButton>(window, "settings.collapseExpand.expand.click");
-            Check(!hide.IsVisible && !expand.IsVisible && Find<CheckBox>(window, "settings.collapseExpand.popups").IsVisible
-                && Find<ComboBox>(window, "settings.collapseExpand.retention").IsVisible
-                && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.taskbar_collapse_subtitle")
-                && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Taskbar keeps alerts and retention and removes island interactions from the page");
+            var hide = Find<RadioButton>(window, "settings.position.hide.idle");
+            var expand = Find<RadioButton>(window, "settings.position.expand.click");
+            Check(!hide.IsVisible && !expand.IsVisible && !Shows("show_expand.collapse_expand")
+                && !Find<Border>(window, "settings.position.collapseExpand").IsVisible && subtitle.Text == ui.Text("windows.position_subtitle")
+                && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Opening Position & Expand in Taskbar omits the island section and its preview");
 
             string? taskbarLayout = session.Current.TaskbarConfiguration;
             foreach (var (mode, displayMode) in new[] { ("free", "floating"), ("island", "notch") })
@@ -335,6 +342,10 @@ internal static class TaskbarSettingsChecks
                 Select(choice);
                 await Wait(() => !session.Current.TaskbarMode && session.Current.DisplayMode == displayMode && choice.IsEnabled,
                     "Position saves " + mode);
+                Check(choice == Find<RadioButton>(window, "settings.position." + mode)
+                    && Find<Border>(window, "settings.position.collapseExpand").IsVisible && Find<CollapseExpandPreview>(window, "settings.position.preview").IsVisible
+                    && (mode != "free" || hide.IsVisible && expand.IsVisible && hide.IsChecked == true && expand.IsChecked == true),
+                    "Returning to " + mode + " reveals the island controls and preview without replacing the mode choice");
                 var islandLink = LayoutLink("layout.collapsed_link");
                 Check(!Shows("menu_bar.fullscreen_detail") && Top(choice) < Top(islandLink)
                     && Top(islandLink) < Top(Find<ComboBox>(window, "settings.position.display")),

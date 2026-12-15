@@ -66,6 +66,8 @@ final class EngineGuidePagesTests: XCTestCase {
             let value = try plan("4.11.0", seen: "4.10.0", language: language.rawValue)
             XCTAssertEqual(value.page, "whatsNew")
             XCTAssertEqual(value.releases.map(\.version), ["4.11.0"])
+            let earlier = try XCTUnwrap(value.history.first { $0.version == "4.10.0" })
+            XCTAssertEqual(earlier.items.map(\.control), ["openCollapseExpand", "openNotifications"])
             for release in [try XCTUnwrap(value.releases.first), try XCTUnwrap(value.history.first)] {
                 XCTAssertEqual(release.version, "4.11.0")
                 XCTAssertEqual(release.items.map(\.symbol), ["menubar.rectangle", "chart.pie", "bell.badge"])

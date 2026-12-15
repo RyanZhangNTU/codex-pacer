@@ -374,7 +374,7 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(antigravityWindow, "guide.control.openModules")); await Pump();
             Check(settingsActions.Last() == "modules", "The Antigravity highlight opens the Module Library");
             Invoke(Find<Button>(antigravityWindow, "guide.control.openExpandedPanel")); await Pump();
-            Check(settingsActions.Last() == "collapseExpand", "The click-to-open highlight opens Collapse & Expand");
+            Check(settingsActions.Last() == "position", "The click-to-open highlight opens Position & Expand");
             Check(SelfAndDescendants(antigravityBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
                 "Only the Antigravity and click-to-open highlights carry a link");
             Capture(antigravityWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.8-" + language + (dark ? "-dark" : "-light") + ".png"));
@@ -398,7 +398,7 @@ internal static class GuidePageChecks
             Capture(contextWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.9-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { contextWindow.Close(); }
-        // 4.10: hiding the island when idle and pop-up alerts, both linking to Collapse & Expand.
+        // The two 4.10 highlights now lead to different settings pages.
         var quiet = await Query("4.9.0", current: "4.10.0"); var quietBody = Body(quiet);
         var quietWindow = new GuideWindow(ui, quietBody, quiet, dark) { ShowActivated = false, IsHitTestVisible = false };
         try
@@ -407,17 +407,17 @@ internal static class GuidePageChecks
             var highlights = quiet.Releases.FirstOrDefault()?.Items ?? [];
             var titles = new[] { "whats_new.hide_island", "whats_new.task_alerts" };
             Check(quiet.Releases is [{ Version: "4.10.0" }] && highlights.Select(item => item.Title).SequenceEqual(titles.Select(ui.Text))
-                && highlights.All(item => item.Control == "openCollapseExpand")
+                && highlights.Select(item => item.Control).SequenceEqual(["openCollapseExpand", "openNotifications"])
                 && titles.All(key => SelfAndDescendants(quietBody).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key))),
                 "The 4.10 note shows its two localized highlights: " + string.Join(",", quiet.Releases.Select(release => release.Version)));
             var drawn = SelfAndDescendants(quietBody).OfType<IconGlyph>().Where(glyph => glyph.IsVisible && glyph.ActualWidth > 0).Select(glyph => glyph.Symbol).ToArray();
             Check(highlights.Select(item => item.Symbol).SequenceEqual(["rectangle.topthird.inset.filled", "bell.badge"])
                 && highlights.All(item => IconGlyph.Has(item.Symbol) && drawn.Contains(item.Symbol)), "Each 4.10 highlight draws its own icon");
-            var paneLinks = SelfAndDescendants(quietBody).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button) == "guide.control.openCollapseExpand").ToArray();
             int before = settingsActions.Count;
-            foreach (var link in paneLinks) { Invoke(link); await Pump(); }
-            Check(paneLinks.Length == 2 && settingsActions.Skip(before).SequenceEqual(["collapseExpand", "collapseExpand"]),
-                "Hiding the island and pop-up alerts open Collapse & Expand");
+            Invoke(Find<Button>(quietBody, "guide.control.openCollapseExpand")); await Pump();
+            Invoke(Find<Button>(quietBody, "guide.control.openNotifications")); await Pump();
+            Check(settingsActions.Skip(before).SequenceEqual(["position", "notifications"]),
+                "Hiding the island opens Position & Expand and pop-up alerts open Alerts & Notifications");
             Check(SelfAndDescendants(quietBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
                 "Each highlight carries one link");
             Capture(quietWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.10-" + language + (dark ? "-dark" : "-light") + ".png"));
@@ -490,7 +490,7 @@ internal static class GuidePageChecks
             await CheckTaskbarHighlight(settings, session, ui, await Query("4.10.0", current: "4.11.0"), output, dark);
             await CheckTaskbarHelp(settings, session, ui, appearance, output, dark);
             foreach (var (tab, button, destination) in new[] { ("collaboration", "help.collaboration.open_settings", "collaboration"),
-                ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "collapseExpand") })
+                ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "position") })
             {
                 await settings.NavigateAsync("help");
                 await Until(() => Has(settings, "help.tab." + tab)); Select(Find<RadioButton>(settings, "help.tab." + tab)); await Pump();
@@ -517,14 +517,14 @@ internal static class GuidePageChecks
             }
             // Settings refuses to close while a page change is still saving, and LastSettingsPane
             // changes just before that save finishes. The editors come back once it has.
-            var popups = Find<CheckBox>(settings, "settings.collapseExpand.popups");
-            await PresentationWait.UntilAsync(() => popups.IsVisible && popups.IsEnabled, "Collapse & Expand must accept input before Escape");
+            var expand = Find<RadioButton>(settings, "settings.position.expand.click");
+            await PresentationWait.UntilAsync(() => expand.IsVisible && expand.IsEnabled, "Position & Expand must accept input before Escape");
             UIElement escapeTarget = settings;
             if (PresentationInput.Background)
             {
-                FocusManager.SetFocusedElement(settings, popups);
-                Check(FocusManager.GetFocusedElement(settings) == popups, "The pop-ups switch must have logical focus before Escape");
-                escapeTarget = popups;
+                FocusManager.SetFocusedElement(settings, expand);
+                Check(FocusManager.GetFocusedElement(settings) == expand, "The expand choice must have logical focus before Escape");
+                escapeTarget = expand;
             }
             var closingPreview = Descendants(settings).OfType<CollapseExpandPreview>().Single();
             appearance.Set(appearance.Current with { Animations = true }); await Until(() => closingPreview.Running);
@@ -639,20 +639,27 @@ internal static class GuidePageChecks
     private static async Task CheckCollapseExpand(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
         TaskCompletionSource sourceReady, string output, bool dark)
     {
-        await window.NavigateAsync("collapseExpand"); await Pump();
-        var preview = Descendants(window).OfType<CollapseExpandPreview>().Single();
-        var card = Find<Border>(window, "settings.collapseExpand.card");
+        await window.NavigateAsync("position"); await Pump();
+        var preview = Find<CollapseExpandPreview>(window, "settings.position.preview");
+        var card = Find<Border>(window, "settings.position.collapseExpand");
+        var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
         var subtitle = Find<TextBlock>(window, "settings.subtitle");
         var scroller = Find<ScrollViewer>(window, "settings.content");
         var corner = preview.TranslatePoint(new Point(), window);
         var cardCorner = card.TranslatePoint(new Point(), window);
-        Check(subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), window).Y <= corner.Y
-            && Math.Abs(cardCorner.Y - corner.Y - preview.ActualHeight - 22) < .5, "The preview sits below the subtitle and 22 points above the card");
+        Check(subtitle.Text == ui.Text("windows.position_subtitle") && card.IsVisible && preview.IsVisible
+            && subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), window).Y <= fullscreen.TranslatePoint(new Point(), window).Y
+            && fullscreen.TranslatePoint(new Point(0, fullscreen.ActualHeight), window).Y < cardCorner.Y
+            && Math.Abs(corner.Y - cardCorner.Y - card.ActualHeight - 22) < .5,
+            "Position & Expand puts the island card after Full Screen and the preview 22 points below the card");
         Check(Math.Abs(cardCorner.X - corner.X) < .5 && Math.Abs(card.ActualWidth - preview.ActualWidth) < .5
             && Math.Abs(preview.ActualHeight - preview.ActualWidth * 190 / 640) < .5, "The preview scales uniformly across the card width");
+        scroller.ScrollToBottom(); await Pump();
         Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < .5
-            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < .5 && scroller.ScrollableHeight <= .5,
-            "Collapse & Expand fits the default window");
+            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < .5
+            && card.TranslatePoint(new Point(), scroller).Y >= 0
+            && preview.TranslatePoint(new Point(0, preview.ActualHeight), scroller).Y <= scroller.ViewportHeight + .5,
+            "The card and full preview fit together at the bottom of the default window");
 
         await Until(() => preview.Running);
         appearance.Set(appearance.Current with { Animations = false }); await Pump();
@@ -695,6 +702,10 @@ internal static class GuidePageChecks
             && marks.All(mark => ((SolidColorBrush)mark.Background).Color == (dark ? Colors.White : Colors.Black)),
             "The resting bar shows both capsules in the material's overlay ink");
         appearance.Set(appearance.Current with { Animations = true }); await Until(() => preview.Running);
+        await session.ChangeAsync(p => p with { TaskbarMode = true }); await Pump();
+        Check(!card.IsVisible && !preview.IsVisible && !preview.Running, "Taskbar hides the island section and stops its preview");
+        await session.ChangeAsync(p => p with { TaskbarMode = false }); await Until(() => preview.Running);
+        Check(card.IsVisible && preview.IsVisible, "Returning to the island resumes the same preview");
         window.Hide(); await Pump(); Check(!preview.Running, "Hiding Settings stops the preview");
         window.Show(); await Until(() => preview.Running);
         window.WindowState = WindowState.Minimized; await Pump(); Check(!preview.Running, "Minimizing Settings stops the preview");
@@ -708,7 +719,7 @@ internal static class GuidePageChecks
             && pieces.Where(piece => piece.Width is 42 or 28).All(piece => ((SolidColorBrush)piece.Background).Color.R == (dark ? 255 : 0)),
             "The panel draws its rows and rings in the material's capsule and provider colors");
         await window.NavigateAsync("general"); await Pump();
-        Check(!preview.Running && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Leaving Collapse & Expand retires its preview");
+        Check(!preview.Running && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Leaving Position & Expand retires its preview");
     }
     private static async Task CheckHelp(SettingsWindow window, UiText ui, AppearanceFixture appearance, string output, bool dark)
     {

@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "b89a4969ab760b1074335388814c1543ed73602bd54db84a9170f1daa3443f56",
-    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "805bd1f2ce80745de88ad142d4391b252ee8d60b21fb1f3c4267f595f74f8b61"
+    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "c2b125ac20714c903c593d338ee825ec32c3412d3eb25ab8d50e8d693a6326f5"
   },
   "strings": {
     "account.credit_balance": "\u5269\u4f59\u79ef\u5206\uff1a%@",
@@ -2022,7 +2022,7 @@
     "windows.pages.copy_failed": "Windows \u65e0\u6cd5\u590d\u5236\u94fe\u63a5\uff0c\u8bf7\u91cd\u8bd5\u3002",
     "windows.pages.open_failed": "Windows \u65e0\u6cd5\u6253\u5f00\u94fe\u63a5\uff0c\u8bf7\u5728\u6d4f\u89c8\u5668\u4e2d\u91cd\u8bd5\u3002",
     "windows.platform.unsupported": "Codex Pacer \u9700\u8981 Windows 10 \u5185\u90e8\u7248\u672c 19041 \u6216\u66f4\u9ad8\u7248\u672c\u3002",
-    "windows.position_subtitle": "\u7075\u52a8\u5c9b\u653e\u5728\u54ea\u91cc\uff0c\u6216\u8005\u6536\u8fdb\u4efb\u52a1\u680f\u3002",
+    "windows.position_subtitle": "\u7075\u52a8\u5c9b\u653e\u5728\u54ea\u91cc\u3001\u600e\u4e48\u6536\u8d77\u548c\u5c55\u5f00\uff0c\u6216\u8005\u6536\u8fdb\u4efb\u52a1\u680f\u3002",
     "windows.provider.detected": "\u5df2\u5728\u6b64\u7535\u8111\u4e0a\u68c0\u6d4b\u5230",
     "windows.provider.local": "\u6b64\u7535\u8111",
     "windows.provider.not_detected": "\u672a\u5728\u6b64\u7535\u8111\u4e0a\u68c0\u6d4b\u5230",
@@ -2061,7 +2061,6 @@
     "windows.support.share_message": "Codex Pacer \u5728 Windows \u684c\u9762\u5c9b\u4e2d\u663e\u793a Codex\u3001Claude Code \u548c DeepSeek Harness \u7684\u52a8\u6001\u3002",
     "windows.support.share_unavailable": "Windows \u5206\u4eab\u5f53\u524d\u4e0d\u53ef\u7528\u3002\u4f60\u53ef\u4ee5\u590d\u5236\u9879\u76ee\u94fe\u63a5\u540e\u5206\u4eab\u3002",
     "windows.taskbar": "\u4efb\u52a1\u680f",
-    "windows.taskbar_collapse_subtitle": "\u4efb\u52a1\u680f\u6a21\u5f0f\uff1a\u5355\u51fb\u56fe\u6807\u6253\u5f00\u9762\u677f\uff0c\u4e0d\u4f1a\u60ac\u505c\u5c55\u5f00\u3002",
     "windows.taskbar_detail": "\u6536\u8fdb\u4efb\u52a1\u680f\uff0c\u5355\u51fb\u56fe\u6807\u6253\u5f00\u9762\u677f\u3002",
     "windows.taskbar_hidden": "Pacer \u56fe\u6807\u5728\u4efb\u52a1\u680f\u7684\u9690\u85cf\u533a\u57df\u91cc\u3002\u5728\u4efb\u52a1\u680f\u8bbe\u7f6e\u7684\u300c\u5176\u4ed6\u7cfb\u7edf\u6258\u76d8\u56fe\u6807\u300d\u91cc\u6253\u5f00 Codex Pacer\uff0c\u56fe\u6807\u5c31\u4f1a\u4e00\u76f4\u663e\u793a\u3002",
     "windows.taskbar_icons_separate_detail": "\u6d3b\u52a8\u548c\u6bcf\u4e2a\u989d\u5ea6\u5404\u5360\u4e00\u4e2a\u6258\u76d8\u56fe\u6807\uff0c\u7a7a\u95f2\u65f6\u4e5f\u4e0d\u5207\u6362\u3002",

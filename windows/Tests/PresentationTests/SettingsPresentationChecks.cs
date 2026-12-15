@@ -262,7 +262,7 @@ internal static partial class SettingsPresentationChecks
             Toggle(remoteSSH); await Until(() => session.Current.MonitorSSH && remoteSSH.IsEnabled, "SSH monitoring can be enabled again");
             string connectionsImage = Path.Combine(output, "settings-" + scenario + "-connections.png");
             window.CapturePreview(connectionsImage); CheckOpaque(connectionsImage, window);
-            await CheckCategories(window, session, ui, scenario, output);
+            await CheckCategories(window, session, ui, engine, scenario, output);
             await window.NavigateAsync("layout", "expandedPanel");
             window.SelectPanelBlock("tasks");
             await Until(() => Descendants(window).OfType<CheckBox>().Any(value => AutomationProperties.GetAutomationId(value) == "panel.option.showContextLevel"

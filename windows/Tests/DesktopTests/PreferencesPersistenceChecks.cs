@@ -194,13 +194,16 @@ internal static class PreferencesPersistenceChecks
         Check(!unknown.Unavailable && unknown.Value is { IslandHideMode: "never", SettingsLayoutTab: "collapsedBar", IslandAlertPopups: false },
             "Unrecognized modes use their defaults and preserve the alert switch");
         foreach (var (old, pane, tab) in new[] { ("collapsed", "layout", "collapsedBar"), ("collapsedBar", "layout", "collapsedBar"),
-            ("expandedPanel", "layout", "expandedPanel"), ("showExpand", "collapseExpand", "expandedPanel"), ("appearance.position", "position", "expandedPanel") })
+            ("expandedPanel", "layout", "expandedPanel"), ("showExpand", "position", "expandedPanel"),
+            ("collapseExpand", "position", "expandedPanel"), ("appearance.position", "position", "expandedPanel") })
         {
             json["settingsPane"] = old; json["settingsLayoutTab"] = "expandedPanel";
             File.WriteAllText(file, json.ToJsonString());
             var migrated = new PreferencesStore(file).Load();
             Check(!migrated.Unavailable && migrated.Value.LastSettingsPane == pane && migrated.Value.SettingsLayoutTab == tab, "Stored destination " + old);
         }
+        var legacy = PreferencesCodec.Decode("""{"schemaVersion":1,"lastSettingsPane":"collapseExpand","settingsLayoutTab":"expandedPanel"}"""u8);
+        Check(legacy is { LastSettingsPane: "position", SettingsLayoutTab: "expandedPanel" }, "The legacy pane moves without changing the Layout tab");
     }
     private static void CheckTaskAlertSoundPreferences()
     {

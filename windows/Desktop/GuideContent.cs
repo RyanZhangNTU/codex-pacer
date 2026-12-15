@@ -266,7 +266,7 @@ internal sealed partial class GuideContent : StackPanel
         // The two island rows (including Free Move's extra line) and the two taskbar hints
         // share the space above the alert switch. An expanded info box can still grow.
         var options = new Grid { MinHeight = 104 };
-        var island = GroupRows(controls.Rows[0], controls.Rows[1]);
+        var island = GroupRows(controls.Rows);
         island.VerticalAlignment = VerticalAlignment.Center;
         options.Children.Add(island);
         var taskbar = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
@@ -282,7 +282,11 @@ internal sealed partial class GuideContent : StackPanel
             taskbar.Visibility = value.TaskbarMode ? Visibility.Visible : Visibility.Collapsed;
             promotion.Refresh(value);
         });
-        var group = Group(0, options, controls.Rows[2]);
+        const string popupId = "welcome.placement.popups";
+        string title = ui.Text("show_expand.popups");
+        var popups = Switch(title, popupId, () => session.Current.IslandAlertPopups,
+            on => Preference(p => p with { IslandAlertPopups = on }));
+        var group = Group(0, options, SettingsWindow.InfoRow(ui, title, popups, ui.Text("show_expand.popups_info"), id: popupId));
         group.Margin = new Thickness(0, 14, 0, 0);
         return group;
     }
@@ -730,10 +734,10 @@ internal sealed partial class GuideContent : StackPanel
         // The engine sends localized titles and details. Some highlights share a control but lead to different pages.
         string? pane = item.Control switch
         {
-            "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "collapseExpand",
+            "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "position",
             "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
-            "useMenuBar" => "position", "openNotifications" => "notifications",
-            "openModules" => "modules", "openCollaboration" => "collaboration", "openCollapseExpand" => "collapseExpand",
+            "useMenuBar" or "openCollapseExpand" => "position", "openNotifications" => "notifications",
+            "openModules" => "modules", "openCollaboration" => "collaboration",
             null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
             _ => null
         };

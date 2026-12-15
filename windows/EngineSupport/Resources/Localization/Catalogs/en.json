@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "ecfcc6736e72834ef24a40884e2d1d4d0ccaee53941b122aff9258480d793f19",
-    "windows/EngineSupport/Resources/Localization/en.json": "0e0e453780d2d7f0055a2a83a1c03b079bca57a8fd0bb6926e3eb9d0b27d5ced"
+    "windows/EngineSupport/Resources/Localization/en.json": "8c13ea570192ba2ed0a9ce5f6c62f170214c585f016eccd6b46f8ada4a655a4f"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2022,7 +2022,7 @@
     "windows.pages.copy_failed": "Windows couldn't copy the link. Try again.",
     "windows.pages.open_failed": "Windows couldn't open the link. Try again in your browser.",
     "windows.platform.unsupported": "Codex Pacer requires Windows 10 build 19041 or later.",
-    "windows.position_subtitle": "Where the island sits, or whether it goes in the taskbar.",
+    "windows.position_subtitle": "Where the island sits and how it hides and opens, or whether it goes in the taskbar.",
     "windows.provider.detected": "Detected on this PC",
     "windows.provider.local": "This PC",
     "windows.provider.not_detected": "Not detected on this PC",
@@ -2061,7 +2061,6 @@
     "windows.support.share_message": "Codex Pacer keeps Codex, Claude Code and DeepSeek Harness activity in a desktop island on Windows.",
     "windows.support.share_unavailable": "Windows sharing is unavailable. Use Copy Link to share the project link.",
     "windows.taskbar": "Taskbar",
-    "windows.taskbar_collapse_subtitle": "Taskbar mode: click the icon to open the panel; it doesn't open on hover.",
     "windows.taskbar_detail": "Tucked into the taskbar; click the icon to open the panel.",
     "windows.taskbar_hidden": "The Pacer icon is in the taskbar's hidden icons. Turn on Codex Pacer under Other system tray icons in taskbar settings to keep it visible.",
     "windows.taskbar_icons_separate_detail": "Activity and each quota get a tray icon of their own and don't switch when idle.",
