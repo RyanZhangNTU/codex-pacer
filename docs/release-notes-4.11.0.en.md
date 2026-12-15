@@ -1,6 +1,6 @@
 **Pacer can live in the menu bar**: the Mac menu bar or the Windows taskbar. Click an icon to see tasks and quota, and choose what it shows.
 
-**The bar takes quota components**: each shows the quota of one or two services.
+**Choose the quota you see**: pick which services’ quota shows, one on its own or two side by side, in Layout.
 
 Tasks can play a sound when they end or need you, and Antigravity tasks from the command line (agy) and on SSH hosts also show.
 

@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "e855b20a12b5864e1220d2022abf95ed976ef3989a9d7fbd8030edf101cdeb47",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "aeb6f04a669113fa3bb93dec5f57cb84c679ca272aeec4aec267145bb136c506",
     "windows/EngineSupport/Resources/Localization/en.json": "1913f8171dbd401a3e9728b69478907abf69463df526858919cc93e6a88d65d6"
   },
   "strings": {
@@ -1915,8 +1915,8 @@
     "whats_new.open_settings_label": "Open %@ in Settings",
     "whats_new.progress_ring": "Task progress rings",
     "whats_new.progress_ring_detail": "Codex, Claude and DeepSeek show how much of your request is done as a ring around the task icon. The ring waits while background work runs and fills when the request is done. Turn it off for any service in its settings.",
-    "whats_new.quota_components": "The bar takes quota components",
-    "whats_new.quota_components_detail": "Add quota components in Layout; each shows the quota of one or two services.",
+    "whats_new.quota_components": "Choose the quota you see",
+    "whats_new.quota_components_detail": "In Layout, choose which services\u2019 quota shows: one on its own or two side by side, as rings, a number or both.",
     "whats_new.release_notes": "Release Notes",
     "whats_new.remote_control": "Clearer Remote Control connections",
     "whats_new.remote_control_detail": "Recognize devices by name and see whether they are online, offline or waiting for a session.",

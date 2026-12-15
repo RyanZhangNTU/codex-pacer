@@ -1948,8 +1948,8 @@
 "whats_new.customize_menu_bar" = "Customize the Menu Bar";
 "whats_new.menu_bar_windows" = "Keep Pacer in the taskbar";
 "whats_new.menu_bar_windows_detail" = "Choose Taskbar in Position, and the island becomes icons in the taskbar. Click one to see tasks and quota. By default, the activity badge and each quota get their own icons. Choose what shows in Layout, for example One Icon to save space.";
-"whats_new.quota_components" = "The bar takes quota components";
-"whats_new.quota_components_detail" = "Add quota components in Layout; each shows the quota of one or two services.";
+"whats_new.quota_components" = "Choose the quota you see";
+"whats_new.quota_components_detail" = "In Layout, choose which services’ quota shows: one on its own or two side by side, as rings, a number or both.";
 "whats_new.alert_sound" = "Alerts can play a sound";
 "whats_new.alert_sound_detail" = "Pacer can play a sound when a task finishes or needs you. Turn it on in Notifications.";
 "whats_new.hide_island" = "Hide the island when idle";

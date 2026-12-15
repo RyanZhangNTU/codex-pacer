@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "5c8d058952b13da1fa57f7f1a4ce1536f7f912219db82c32355284b174d123bb",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "0b8fa9fb9655afe49af2edf4c4e4c8531f456a4be03a00e58651c43f297a459f",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "99da2bcaffc6a7b4cbe187a2cca7d6728e6118e565db00f0aea62baf4a7bbc5e"
   },
   "strings": {
@@ -1915,8 +1915,8 @@
     "whats_new.open_settings_label": "\u5728\u8bbe\u7f6e\u4e2d\u6253\u5f00%@",
     "whats_new.progress_ring": "\u4efb\u52a1\u8fdb\u5ea6\u5706\u73af",
     "whats_new.progress_ring_detail": "Codex\u3001Claude \u548c DeepSeek \u7684\u4efb\u52a1\u56fe\u6807\u5916\u5708\u4f1a\u663e\u793a\u8bf7\u6c42\u5b8c\u6210\u4e86\u591a\u5c11\u3002\u540e\u53f0\u5de5\u4f5c\u8fd0\u884c\u65f6\u5706\u73af\u4fdd\u6301\u7b49\u5f85\uff0c\u8bf7\u6c42\u5b8c\u6210\u65f6\u586b\u6ee1\u3002\u4e0d\u9700\u8981\u65f6\u53ef\u5728\u5404\u670d\u52a1\u7684\u8bbe\u7f6e\u4e2d\u5173\u95ed\u3002",
-    "whats_new.quota_components": "\u6298\u53e0\u680f\u53ef\u4ee5\u6dfb\u52a0\u989d\u5ea6\u7ec4\u4ef6",
-    "whats_new.quota_components_detail": "\u5728\u201c\u5e03\u5c40\u201d\u91cc\u6dfb\u52a0\u989d\u5ea6\u7ec4\u4ef6\uff0c\u6bcf\u4e2a\u53ef\u4ee5\u663e\u793a\u4e00\u5230\u4e24\u4e2a\u670d\u52a1\u7684\u989d\u5ea6\u3002",
+    "whats_new.quota_components": "\u81ea\u9009\u8981\u663e\u793a\u7684\u989d\u5ea6",
+    "whats_new.quota_components_detail": "\u5728\u201c\u5e03\u5c40\u201d\u91cc\u51b3\u5b9a\u663e\u793a\u54ea\u4e9b\u670d\u52a1\u7684\u989d\u5ea6\uff1a\u5355\u72ec\u770b\u4e00\u4e2a\uff0c\u6216\u628a\u4e24\u4e2a\u653e\u5728\u4e00\u8d77\u5bf9\u6bd4\uff0c\u5706\u73af\u3001\u6570\u5b57\u90fd\u53ef\u4ee5\u9009\u3002",
     "whats_new.release_notes": "\u53d1\u5e03\u8bf4\u660e",
     "whats_new.remote_control": "Remote Control \u8fde\u63a5\u66f4\u6e05\u6670",
     "whats_new.remote_control_detail": "\u901a\u8fc7\u8bbe\u5907\u540d\u79f0\u8bc6\u522b\u8fdc\u7a0b\u4efb\u52a1\uff0c\u6e05\u695a\u533a\u5206\u5728\u7ebf\u3001\u79bb\u7ebf\u548c\u7b49\u5f85\u4f1a\u8bdd\u7684\u72b6\u6001\u3002",
