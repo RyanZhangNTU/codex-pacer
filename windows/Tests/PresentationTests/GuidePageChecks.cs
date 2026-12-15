@@ -601,6 +601,7 @@ internal static class GuidePageChecks
             Check(window.IsVisible && destination == null && session.Current == (before with { TaskbarMode = true }),
                 "Use the Taskbar changes only the mode and leaves the note open");
             CheckLabels(true);
+            Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-taskbar-{ui.Language}-{(dark ? "dark" : "light")}.png"));
             foreach (var (control, pane) in new[] { ("useMenuBar", "collapsedBar"), ("openCollapsedBar", "collapsedBar"), ("openNotifications", "notifications") })
             {
                 destination = null;

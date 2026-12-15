@@ -710,7 +710,7 @@ internal sealed partial class GuideContent : StackPanel
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); row.ColumnDefinitions.Add(new ColumnDefinition()); row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var tile = FeatureSymbol(item.Symbol, size); tile.Margin = new Thickness(0, 0, large ? 14 : 12, 0); row.Children.Add(tile);
         var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var heading = new WrapPanel();
+        var heading = new TitleWithInfo();
         var title = Text(item.Title, large ? 13.5 : 13, large); heading.Children.Add(title);
         var box = new Border { CornerRadius = new CornerRadius(8), Padding = new Thickness(11, 9, 11, 9), Margin = new Thickness(size + (large ? 14 : 12), 8, 0, 0), Visibility = Visibility.Collapsed };
         box.SetResourceReference(Border.BackgroundProperty, "SettingsInfoFill");
@@ -989,4 +989,29 @@ internal sealed partial class GuideContent : StackPanel
     }
     private Popup? qqCode;
     internal Popup? QqCodePopup => qqCode;
+
+    /// A highlight's title and its ⓘ, as the Mac's HStack: the title wraps in the room the
+    /// button leaves, so the button stays beside it even beside a wide action.
+    private sealed class TitleWithInfo : Panel
+    {
+        protected override Size MeasureOverride(Size available)
+        {
+            if (InternalChildren.Count < 2) { foreach (UIElement child in InternalChildren) child.Measure(available); return InternalChildren.Count == 0 ? default : InternalChildren[0].DesiredSize; }
+            UIElement title = InternalChildren[0], info = InternalChildren[1];
+            info.Measure(available);
+            title.Measure(new Size(Math.Max(0, available.Width - info.DesiredSize.Width), available.Height));
+            return new Size(title.DesiredSize.Width + info.DesiredSize.Width, Math.Max(title.DesiredSize.Height, info.DesiredSize.Height));
+        }
+        protected override Size ArrangeOverride(Size final)
+        {
+            double x = 0;
+            foreach (UIElement child in InternalChildren)
+            {
+                var size = child.DesiredSize;
+                child.Arrange(new Rect(x, (final.Height - size.Height) / 2, size.Width, size.Height));
+                x += size.Width;
+            }
+            return final;
+        }
+    }
 }
