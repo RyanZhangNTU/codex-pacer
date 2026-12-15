@@ -1947,7 +1947,7 @@
 "whats_new.use_menu_bar" = "改用菜单栏";
 "whats_new.customize_menu_bar" = "自定义菜单栏";
 "whats_new.menu_bar_windows" = "Pacer 可以收进任务栏";
-"whats_new.menu_bar_windows_detail" = "在“位置”里选“任务栏”，灵动岛会换成任务栏里的图标，点一下就能看任务和额度。默认任务徽标和每个额度各占一个图标，可以在“布局”里自定义显示内容，比如换成单图标节省空间。";
+"whats_new.menu_bar_windows_detail" = "在“位置”里选“任务栏”，灵动岛会换成任务栏里的图标，点一下就能看任务和额度。默认活动徽标和每个额度各占一个图标，可以在“布局”里自定义显示内容，比如换成单图标节省空间。";
 "whats_new.quota_components" = "折叠栏可以添加额度组件";
 "whats_new.quota_components_detail" = "在“布局”里添加额度组件，每个可以显示一到两个服务的额度。";
 "whats_new.alert_sound" = "任务提醒可以响铃";
