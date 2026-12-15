@@ -1,8 +1,8 @@
-**Pacer can live in the menu bar**: the Mac menu bar or the Windows taskbar. Click an icon to see tasks and quota, and choose what it shows.
+**Pacer can show in the menu bar** (the taskbar on Windows): customize what it shows in Layout, for example One Icon to save space.
 
-**See 5-hour and 7-day quota together**: a quota component with one service splits its ring into both windows; with two services, it compares them on an outer and inner ring.
+**Better quota components**: quota components are more customizable, and the collapsed bar can now watch one service’s 5h and 7d quota at the same time.
 
-Tasks can play a sound when they end or need you, and Antigravity tasks from the command line (agy) and on SSH hosts also show.
+Pacer can play a sound when a task finishes, and Antigravity tasks from the command line (agy) and on SSH hosts also show.
 
 Settings are easier to find: pop-up alerts, alert sound and system notifications sit together in Alerts & Notifications, and position, collapse and expand share one page, Position & Expand.
 
