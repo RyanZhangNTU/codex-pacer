@@ -158,7 +158,7 @@ Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguratio
 
 In One Icon the Quota tile works like the other two. A plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota.
 
-Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings. An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings, with `CompactQuotaGlyph` as on the collapsed bar; its split ring follows the Mac's compact split ring geometry in [development](development.md). An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
 
 The DeepSeek ring link and Notifications page use the active layout. The engine uses that layout's warning kinds and placement for reminders.
 

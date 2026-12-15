@@ -393,6 +393,7 @@ internal static class CollapsedLayoutChecks
             component.Quota.Rings.Select(r => r.Remaining).SequenceEqual(new double?[] { 62, 43 }),
             "The Codex preview uses its five-hour upper arc and weekly lower arc in reading order");
         CheckRingTrack();
+        CheckSplitBreaks();
         CheckRingLink(component.Quota!);
         await Pick("number", "pace", () => Saved().Quotas[id].Number == "pace");
         await Pick("track", "two", () => Saved().Quotas[id].Second != null);
@@ -490,6 +491,42 @@ internal static class CollapsedLayoutChecks
             "An unknown percentage draws one dimmed dashed track even when a time is supplied");
         Check(Draw(0.5).Count == 2 && Draw(0.4, exhausted: true).Count == 1 && Draw(0).Count == 1,
             "A positive reading draws a fill only while the quota has not been exhausted");
+    }
+
+    private static void CheckSplitBreaks()
+    {
+        // The collapsed bar and taskbar share this drawing. As on the Mac, each break leaves 2 of clear space
+        // between the round caps, so the endpoint chord is one stroke (2.1) plus 2, centered on 342° and 198°.
+        var glyph = new CompactQuotaGlyph();
+        CompactRing Ring() => new("codex", 50, false, Time: 0.5);
+        glyph.Update(new([Ring(), Ring()], "split", null), 20);
+        var shapes = DrawingInspection.Render(glyph, 20, 20).Select(p => p.Drawing).OfType<GeometryDrawing>().ToArray();
+        var centre = new Point(10, 10);
+        (Point Start, Point End) Ends(Geometry geometry)
+        {
+            // An open, unfilled stroke: read its figure directly, since flattening keeps only filled area.
+            var figure = PathGeometry.CreateFromGeometry(geometry).Figures[0];
+            return (figure.StartPoint, figure.Segments[^1] switch
+            {
+                ArcSegment arc => arc.Point, LineSegment line => line.Point, PolyLineSegment poly => poly.Points[^1],
+                BezierSegment curve => curve.Point3, PolyBezierSegment curves => curves.Points[^1],
+                var other => throw new InvalidOperationException("Unexpected arc segment " + other.GetType().Name)
+            });
+        }
+        static double Angle(Point a, Point b, Point centre) =>
+            (Math.Atan2((a.Y + b.Y) / 2 - centre.Y, (a.X + b.X) / 2 - centre.X) * 180 / Math.PI + 360) % 360;
+        var arcs = shapes.Where(s => s.Geometry is StreamGeometry).ToArray();
+        var ticks = shapes.Where(s => s.Geometry is LineGeometry).Select(s => (LineGeometry)s.Geometry).ToArray();
+        Check(arcs.Length == 4 && ticks.Length == 2, "Each split window draws a track, a fill and a time tick");
+        if (arcs.Length != 4) return;
+        var (top, bottom) = (Ends(arcs[0].Geometry), Ends(arcs[2].Geometry));
+        double right = (top.End - bottom.Start).Length, left = (bottom.End - top.Start).Length;
+        Check(Math.Abs(right - 4.1) < .01 && Math.Abs(left - 4.1) < .01,
+            $"Both split-ring breaks leave 2 of clear space between round caps ({right:0.###}, {left:0.###})");
+        Check(Math.Abs(Angle(top.End, bottom.Start, centre) - 342) < .05 && Math.Abs(Angle(bottom.End, top.Start, centre) - 198) < .05,
+            "The split-ring breaks stay centered on the panel's 342° and 198°");
+        Check(ticks.All(t => Math.Abs((t.StartPoint - centre).Length - 6.6) < .01 && Math.Abs((t.EndPoint - centre).Length - 9.4) < .01),
+            "The split-ring time ticks run from radius 6.6 to 9.4");
     }
 
     private static void PaleText(DependencyObject root, string where)
