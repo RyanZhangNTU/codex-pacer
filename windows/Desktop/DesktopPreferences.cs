@@ -31,7 +31,10 @@ internal sealed record DesktopPreferences
     // Profiles that never chose a mode keep "automatic"; a new profile starts in Free Move (NewProfile).
     public string DisplayMode { get; init; } = "automatic";
     /// The settings a new install starts with, and what explicit recovery restores.
-    internal static DesktopPreferences NewProfile => new() { DisplayMode = "floating" };
+    internal static DesktopPreferences NewProfile => new()
+    {
+        DisplayMode = "floating", IslandAlertPopups = true, TaskAlertSound = true
+    };
     public bool TaskbarMode { get; init; }
     public string DisplaySelection { get; init; } = "automatic";
     public string DisplayID { get; init; } = "";

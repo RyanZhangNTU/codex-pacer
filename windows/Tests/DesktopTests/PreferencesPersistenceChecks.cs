@@ -66,22 +66,30 @@ internal static class PreferencesPersistenceChecks
             try
             {
                 var store = new PreferencesStore(fresh);
-                Check(store.Load(registeredCloudDefault: () => true) is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic" }, false),
+                Check(store.Load(registeredCloudDefault: () => true) is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic", TaskAlertSound: false }, false),
                     "An installer upgrade keeps the previous defaults even with an empty data directory");
-                Check(store.Load(migrateOptIns: true).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating", TaskbarMode: false }
-                    && JsonNode.Parse(File.ReadAllBytes(fresh))!["islandDisplayMode"]!.GetValue<string>() == "floating"
-                    && new PreferencesStore(fresh).Load().Value.DisplayMode == "floating",
+                var firstLaunch = store.Load(migrateOptIns: true);
+                var saved = JsonNode.Parse(File.ReadAllBytes(fresh))!.AsObject();
+                var reopened = new PreferencesStore(fresh).Load();
+                Check(firstLaunch is ({ ShowClaudeCloudProjects: false, DisplayMode: "floating", TaskbarMode: false }, false)
+                    && saved["islandDisplayMode"]!.GetValue<string>() == "floating" && reopened is ({ DisplayMode: "floating" }, false),
                     "First launch saves Free Move and starts with cloud projects off, even before a preference edit");
+                Check(firstLaunch.Value is { IslandAlertPopups: true, TaskAlertSound: true }
+                    && saved["islandAlertPopups"]!.GetValue<bool>() && saved["taskAlertSound"]!.GetValue<bool>()
+                    && reopened.Value is { IslandAlertPopups: true, TaskAlertSound: true },
+                    "First launch saves both alert switches as on and restores them on restart");
                 foreach (int schema in new[] { 1, PreferencesCodec.Version })
                 {
                     File.WriteAllText(fresh, JsonSerializer.Serialize(new { schemaVersion = schema }));
                     var implicitMode = store.Load(migrateOptIns: true, durableEvidence: _ => false).Value;
                     Check(implicitMode.ShowClaudeCloudProjects &&
                         JsonNode.Parse(File.ReadAllBytes(fresh))!["showClaudeCloudProjects"]!.GetValue<bool>(), "Existing implicit on becomes explicit");
-                    Check(implicitMode.DisplayMode == "automatic" && store.Save(implicitMode with { Language = "en" })
-                        && new PreferencesStore(fresh).Load().Value.DisplayMode == "automatic",
-                        "A missing display mode stays automatic through migration, an unrelated edit and relaunch");
-                    Check(store.Save(new DesktopPreferences()) && !store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects, "Explicit off survives migration");
+                    Check(implicitMode is { DisplayMode: "automatic", TaskAlertSound: false } && store.Save(implicitMode with { Language = "en" })
+                        && new PreferencesStore(fresh).Load() is ({ DisplayMode: "automatic", TaskAlertSound: false }, false),
+                        "Missing keys keep automatic mode and sound off through migration, an unrelated edit and relaunch");
+                    Check(store.Save(new DesktopPreferences { IslandAlertPopups = false })
+                        && store.Load(migrateOptIns: true).Value is { ShowClaudeCloudProjects: false, IslandAlertPopups: false, TaskAlertSound: false },
+                        "Cloud projects, pop-up alerts and sound stay off when saved that way");
                 }
                 foreach (string mode in new[] { "automatic", "notch", "floating" })
                 {
@@ -93,13 +101,13 @@ internal static class PreferencesPersistenceChecks
                 }
                 File.Delete(fresh);
                 File.WriteAllText(Path.Combine(Path.GetDirectoryName(fresh)!, "prior-state"), "");
-                Check(store.Load() is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic" }, false),
-                    "A portable copy with existing data retains cloud projects and automatic mode");
+                Check(store.Load() is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic", TaskAlertSound: false }, false),
+                    "A portable copy with existing data keeps cloud projects on, automatic mode and sound off");
                 Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fresh)!, "Updates"));
                 Check(store.Load(migrateOptIns: true, registeredCloudDefault: () => false).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating" },
                     "A fresh installer record takes precedence over existing files and update staging");
-                Check(store.Load(registeredCloudDefault: () => true).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating" },
-                    "Once persisted, both choices survive a later upgrade record");
+                Check(store.Load(registeredCloudDefault: () => true).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating", TaskAlertSound: true },
+                    "Once persisted, the new profile's choices survive a later upgrade record");
             }
             finally { Directory.Delete(Path.GetDirectoryName(fresh)!, recursive: true); }
             await CheckAcknowledgement();
@@ -210,7 +218,7 @@ internal static class PreferencesPersistenceChecks
         var catalog = TaskAlertSounds.SystemSounds;
         string fallback = catalog.Names.Contains("Windows Notify System Generic") ? "Windows Notify System Generic" : catalog.Names.FirstOrDefault() ?? "";
         var defaults = PreferencesCodec.Decode("""{"schemaVersion":2}"""u8);
-        Check(!defaults.TaskAlertSound && defaults.TaskAlertSoundName == fallback, "Task sound starts off with the Windows default");
+        Check(!defaults.TaskAlertSound && defaults.TaskAlertSoundName == fallback, "A file without sound settings keeps sound off and the Windows default selected");
 
         string selected = catalog.Names.LastOrDefault(name => name != fallback) ?? fallback;
         var chosen = defaults with { TaskAlertSound = true, TaskAlertSoundName = selected };

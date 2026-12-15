@@ -172,7 +172,7 @@ internal sealed partial class GuideContent : StackPanel
         title.Margin = new Thickness(0, 0, 0, 7);
         AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
         var heading = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, step == 0 ? 26 : 34, 0, step == 0 ? 14 : 18) };
+            Margin = step is 0 or 2 ? new Thickness(0, 26, 0, 14) : new Thickness(0, 34, 0, 18) };
         if (step == 0) heading.Children.Add(new DecorativeImage { Width = 40, Height = 40, Margin = new Thickness(0, 0, 12, 0),
             Source = BitmapFrame.Create(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) });
         heading.Children.Add(title); Children.Add(heading);
@@ -264,7 +264,7 @@ internal sealed partial class GuideContent : StackPanel
         var controls = new CollapseExpandControls(ui, "welcome.placement", editors, () => !syncing && !changing && !session.RequiresRestart,
             change => Edit(() => Preference(change)));
         // The two island rows (including Free Move's extra line) and the two taskbar hints
-        // share the space above the alert switch. An expanded info box can still grow.
+        // share the space above the alert switches. An expanded info box can still grow.
         var options = new Grid { MinHeight = 104 };
         var island = GroupRows(controls.Rows);
         island.VerticalAlignment = VerticalAlignment.Center;
@@ -282,11 +282,15 @@ internal sealed partial class GuideContent : StackPanel
             taskbar.Visibility = value.TaskbarMode ? Visibility.Visible : Visibility.Collapsed;
             promotion.Refresh(value);
         });
-        const string popupId = "welcome.placement.popups";
-        string title = ui.Text("show_expand.popups");
-        var popups = Switch(title, popupId, () => session.Current.IslandAlertPopups,
+        const string popupId = "welcome.placement.popups", soundId = "welcome.placement.alertSound";
+        string popupTitle = ui.Text("show_expand.popups"), soundTitle = ui.Text("main.notify.alert_sound");
+        var popups = Switch(popupTitle, popupId, () => session.Current.IslandAlertPopups,
             on => Preference(p => p with { IslandAlertPopups = on }));
-        var group = Group(0, options, SettingsWindow.InfoRow(ui, title, popups, ui.Text("show_expand.popups_info"), id: popupId));
+        var sound = Switch(soundTitle, soundId, () => session.Current.TaskAlertSound,
+            on => Preference(p => p with { TaskAlertSound = on }));
+        var group = Group(0, options,
+            SettingsWindow.InfoRow(ui, popupTitle, popups, ui.Text("show_expand.popups_info"), id: popupId),
+            SettingsWindow.InfoRow(ui, soundTitle, sound, ui.Text("main.notify.alert_sound_info"), id: soundId));
         group.Margin = new Thickness(0, 14, 0, 0);
         return group;
     }

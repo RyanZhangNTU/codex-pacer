@@ -12,6 +12,7 @@ namespace CodexPacer.Windows;
 
 internal sealed class GuideWindow : Window
 {
+    private const double WelcomeHeight = 580;
     // Keep the info button beside the title even with the longer Customize the Taskbar link.
     private const double NoteMargin = 26;
     private readonly UiText ui;
@@ -66,7 +67,7 @@ internal sealed class GuideWindow : Window
         var divider = new Border { Height = 1 }; divider.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator");
         DockPanel.SetDock(dots, Dock.Left); DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(dots); footer.Children.Add(actions);
         Grid.SetRow(scroller, 1); root.Children.Add(scroller); Grid.SetRow(divider, 2); root.Children.Add(divider); Grid.SetRow(footer, 3); root.Children.Add(footer); Content = root;
-        if (welcome) { body.WelcomeChanging += FadePage; root.Height = 560; divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
+        if (welcome) { body.WelcomeChanging += FadePage; root.Height = WelcomeHeight; divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
         else
         {
             body.Releases(catalog.Releases, large: true);
@@ -170,7 +171,7 @@ internal sealed class GuideWindow : Window
         double work = screen.WorkingArea.Height / VisualTreeHelper.GetDpi(this).DpiScaleY;
         double chrome = Math.Max(0, ActualHeight - root.ActualHeight);
         double maximum = GuideSession.MaximumNoteHeight(work, chrome);
-        if (welcome) root.Height = Math.Min(560, maximum);
+        if (welcome) root.Height = Math.Min(WelcomeHeight, maximum);
         else
         {
             body.Measure(new Size(400, double.PositiveInfinity));

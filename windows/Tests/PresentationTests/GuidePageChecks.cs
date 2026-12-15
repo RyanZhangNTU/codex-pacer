@@ -39,8 +39,17 @@ internal static class GuidePageChecks
         {
             window.Show(); await Pump();
             Check(window.Title == ui.Text("welcome.window_title") && AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(0), "Welcome title and first page are localized and announced");
-            Check(window.ClientContent.ActualWidth == 720 && window.ClientContent.ActualHeight <= 560, "Welcome uses its 720-point layout and fits shorter work areas");
+            Check(window.ClientContent.ActualWidth == 720 && window.ClientContent.ActualHeight <= 580, "Welcome uses its 720 × 580 layout and fits shorter work areas");
             var highlights = Find<ScrollViewer>(window, "guide.highlights");
+            void CheckWelcomeFits()
+            {
+                window.UpdateLayout();
+                // A short work area can take height away from the normal page viewport.
+                double clamped = 580 - window.ClientContent.ActualHeight;
+                Check(highlights.ScrollableHeight <= clamped + .5 && (clamped > .5 || highlights.ComputedVerticalScrollBarVisibility != Visibility.Visible),
+                    $"{language} {window.StepName(window.Step)} exceeds the welcome viewport by {highlights.ScrollableHeight} points");
+            }
+            CheckWelcomeFits();
             var highlightsPeer = UIElementAutomationPeer.CreatePeerForElement(highlights);
             Check(highlightsPeer.GetName() == window.StepName(0), "The welcome content UIA name identifies the first page");
             var map = Find<SampleSummary>(body, "welcome.bar");
@@ -66,6 +75,7 @@ internal static class GuidePageChecks
             Space(Find<Button>(window, "welcome.next")); await Pump();
             Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(1) && highlightsPeer.GetName() == ui.Text("welcome.task.title"),
                 "Space on Continue announces Reading a Task on the same content peer");
+            CheckWelcomeFits();
             var row = SelfAndDescendants(body).OfType<TaskRow>().Single();
             Check(row.LayoutTransform is ScaleTransform { ScaleX: 1.55, ScaleY: 1.55 } && !row.Focusable
                 && SelfAndDescendants(body).OfType<TaskStatusIcon>().Count() == 7, "The enlarged row and all six examples use the task status icon");
@@ -121,20 +131,48 @@ internal static class GuidePageChecks
             Check(Descendants(taskbar).OfType<TaskbarIconFace>().Count() == 2, "Welcome illustrates Separate Icons");
             var layoutHint = Find<TextBlock>(window, "welcome.placement.taskbar_layout");
             var popups = Find<CheckBox>(window, "welcome.placement.popups");
+            var sound = Find<CheckBox>(window, "welcome.placement.alertSound");
             window.UpdateLayout();
             double pageHeight = body.DesiredSize.Height, alertTop = popups.TranslatePoint(new Point(), window).Y;
             void CheckPlacement(bool inTaskbar)
             {
-                window.UpdateLayout();
+                CheckWelcomeFits();
                 Check(layoutHint.IsVisible == inTaskbar && layoutHint.Text == ui.Text("windows.welcome.taskbar_layout")
                     && (!inTaskbar || layoutHint.ActualHeight > 0 && layoutHint.ActualHeight < 2 * layoutHint.FontSize),
                     "Only Taskbar shows the localized Layout hint on one line");
+                Check(popups.IsVisible && sound.IsVisible && popups.Parent is Grid popupRow && sound.Parent is Grid soundRow
+                    && popupRow.Parent == soundRow.Parent && Math.Abs(soundRow.TranslatePoint(new Point(), popupRow).Y - popupRow.ActualHeight - 1) < .5,
+                    "Alert sound sits directly below pop-up alerts in the same card, separated by one hairline");
                 Check(Math.Abs(body.DesiredSize.Height - pageHeight) < .5 && Math.Abs(popups.TranslatePoint(new Point(), window).Y - alertTop) < .5,
-                    "Choosing a mode keeps the placement page height and the alert switch position");
+                    "Choosing a mode keeps the placement page height and the alert switches in place");
             }
             Check(!initial.Unavailable && session.Current.DisplayMode == "floating" && free.IsChecked == true
                 && notch.IsChecked == false && taskbar.IsChecked == false && saved == 0, "Welcome reflects a fresh profile without saving a choice");
+            Check(popups.IsChecked == true && sound.IsChecked == true && AutomationProperties.GetName(sound) == ui.Text("main.notify.alert_sound"),
+                "A fresh profile shows both alert switches on");
             CheckPlacement(false);
+            var soundInfo = Find<Button>(window, "welcome.placement.alertSound.info");
+            var soundDetail = Descendants(body).OfType<TextBlock>().Single(text => text.Text == ui.Text("main.notify.alert_sound_info"));
+            Check(soundInfo.IsVisible && !soundDetail.IsVisible && AutomationProperties.GetHelpText(sound) == soundDetail.Text,
+                "The alert sound explanation starts behind its info button and supplies the switch's help text");
+            Invoke(soundInfo); await Pump();
+            Check(soundDetail.IsVisible, "The alert sound info button opens the localized explanation");
+            Invoke(soundInfo); await Pump();
+            int beforeSound = saved;
+            Toggle(sound); await Until(() => !session.Current.TaskAlertSound && sound.IsEnabled);
+            Check(saved == beforeSound + 1 && sound.IsChecked == false && session.Current.IslandAlertPopups,
+                "Turning off alert sound saves the change and leaves pop-up alerts on");
+            var alertsWindow = new SettingsWindow(ui, session, startup, true, dark, engine, notifications: notifications, appearanceSource: guideAppearance)
+                { AllowClose = true, ShowActivated = false, IsHitTestVisible = false };
+            try
+            {
+                alertsWindow.Show(); await alertsWindow.NavigateAsync("notifications"); await Pump();
+                var otherSound = Find<CheckBox>(alertsWindow, "settings.reminders.alertSound");
+                Check(otherSound.IsChecked == false, "Settings opens with the sound choice made in Welcome");
+                Toggle(otherSound); await Until(() => session.Current.TaskAlertSound && otherSound.IsEnabled);
+                Check(sound.IsChecked == true, "The open welcome guide follows a sound edit in Alerts & Notifications");
+            }
+            finally { alertsWindow.Close(); }
             Select(notch); await Until(() => session.Current.DisplayMode == "notch" && notch.IsEnabled && free.IsEnabled);
             Check(notch.IsChecked == true && free.IsChecked == false, "Choosing the island mode saves at once");
             CheckPlacement(false);
@@ -145,9 +183,9 @@ internal static class GuidePageChecks
             bool wasOn = session.Current.IslandAlertPopups;
             Toggle(popups); await Until(() => session.Current.IslandAlertPopups != wasOn && popups.IsEnabled);
             Select(taskbar); await Until(() => session.Current.TaskbarMode && taskbar.IsEnabled);
-            Check(taskbar.IsChecked == true && !hide.IsVisible && !click.IsVisible && popups.IsVisible
+            Check(taskbar.IsChecked == true && !hide.IsVisible && !click.IsVisible && popups.IsChecked == false && sound.IsChecked == true
                 && session.Current.DisplayMode == "notch" && session.Current.IslandHideMode == "idle" && session.Current.IslandExpandMode == "click",
-                "Welcome saves Taskbar and keeps the alert switch and saved island settings");
+                "Welcome saves Taskbar and keeps the independent alert choices and saved island settings");
             CheckPlacement(true);
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-taskbar-" + language + (dark ? "-dark" : "-light") + ".png"));
             // Exercise the Windows 11 overflow message even on a machine without hidden icons.
@@ -174,6 +212,7 @@ internal static class GuidePageChecks
                 new EngineModule("workbuddy-ai", "enabled", false, true, DisplayName: "WorkBuddy AI", Prominent: true) } };
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
             Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(3), "Continue reaches the services page");
+            CheckWelcomeFits();
             var more = Find<Expander>(window, "welcome.modules.more");
             Check(!more.IsExpanded && more.Style == window.FindResource("SettingsDisclosure")
                 && (string)more.Header == ui.Text("welcome.modules.more").Replace("%ld", "1", StringComparison.Ordinal), "Services not found here fold under a styled disclosure");
@@ -208,6 +247,7 @@ internal static class GuidePageChecks
                 "The last page finishes with Done");
             Check(Find<StackPanel>(window, "welcome.codexSetup").IsVisible && Has(window, "guide.codexSetup.allow.state"),
                 "With Codex on, the last page leads with Codex's two steps");
+            CheckWelcomeFits();
             Check(!Has(window, "welcome.collaboration") && Find<Button>(body, "welcome.collapsed").Content?.ToString() == ui.Text("welcome.go"),
                 "The last page omits the collaboration switch and uses Go for the collapsed bar editor");
             Check(Find<StackPanel>(body, "welcome.codexSetup").TranslatePoint(new Point(), body).Y
