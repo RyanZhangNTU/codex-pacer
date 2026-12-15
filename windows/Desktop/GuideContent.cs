@@ -100,6 +100,11 @@ internal sealed partial class GuideContent : StackPanel
     /// Rows in one grouped box, separated by inset hairlines as on the Mac guide.
     private static Border Group(double inset, params UIElement[] rows)
     {
+        var group = new Border { Child = GroupRows(rows), CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1) };
+        group.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); group.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder"); return group;
+    }
+    private static StackPanel GroupRows(params UIElement[] rows)
+    {
         var content = new StackPanel();
         for (int i = 0; i < rows.Length; i++)
         {
@@ -112,8 +117,7 @@ internal sealed partial class GuideContent : StackPanel
             }
             content.Children.Add(rows[i]);
         }
-        var group = new Border { Child = content, CornerRadius = new CornerRadius(12), BorderThickness = new Thickness(1) };
-        group.SetResourceReference(Border.BackgroundProperty, "SettingsCard"); group.SetResourceReference(Border.BorderBrushProperty, "SettingsCardBorder"); return group;
+        return content;
     }
     /// An icon tile, a title over its detail, and an optional trailing control.
     private Grid TileRow(Border tile, string title, TextBlock detail, UIElement? control = null)
@@ -185,12 +189,7 @@ internal sealed partial class GuideContent : StackPanel
                     ModeCard("notch", ui.Text("settings.notch"), ui.Text("welcome.placement.island_detail"), GuideArt.Placement(true)),
                     ModeCard("free", ui.Text("appearance.free_move"), ui.Text("welcome.placement.free_detail"), GuideArt.Placement(false, catalog.Samples?.Badge)),
                     ModeCard("taskbar", ui.Text("windows.taskbar"), ui.Text("windows.taskbar_detail"), GuideArt.TaskbarScene())));
-                var hint = new TaskbarPromotionHint(ui, "welcome.placement");
-                Children.Add(hint); refresh.Add(() => hint.Refresh(session.Current));
-                var controls = new CollapseExpandControls(ui, "welcome.placement", editors, () => !syncing && !changing && !session.RequiresRestart,
-                    change => Edit(() => Preference(change)));
-                var group = Group(0, controls.Rows); group.Margin = new Thickness(0, 14, 0, 0); Children.Add(group);
-                refresh.Add(() => controls.Refresh(session.Current));
+                Children.Add(PlacementOptions());
                 break;
             case 3:
                 welcomeServices = ServiceGroups();
@@ -260,6 +259,33 @@ internal sealed partial class GuideContent : StackPanel
             .Select(module => (module.Provider, module.Installed != false)).ToArray();
     }
 
+    private Border PlacementOptions()
+    {
+        var controls = new CollapseExpandControls(ui, "welcome.placement", editors, () => !syncing && !changing && !session.RequiresRestart,
+            change => Edit(() => Preference(change)));
+        // The two island rows (including Free Move's extra line) and the two taskbar hints
+        // share the space above the alert switch. An expanded info box can still grow.
+        var options = new Grid { MinHeight = 104 };
+        var island = GroupRows(controls.Rows[0], controls.Rows[1]);
+        island.VerticalAlignment = VerticalAlignment.Center;
+        options.Children.Add(island);
+        var taskbar = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var layout = Text(ui.Text("windows.welcome.taskbar_layout"), 12);
+        layout.Margin = new Thickness(14, 6, 14, 6);
+        Identify(layout, "welcome.placement.taskbar_layout", layout.Text);
+        var promotion = new TaskbarPromotionHint(ui, "welcome.placement") { Margin = new Thickness(14, 0, 14, 6) };
+        taskbar.Children.Add(layout); taskbar.Children.Add(promotion); options.Children.Add(taskbar);
+        refresh.Add(() =>
+        {
+            var value = session.Current;
+            controls.Refresh(value);
+            taskbar.Visibility = value.TaskbarMode ? Visibility.Visible : Visibility.Collapsed;
+            promotion.Refresh(value);
+        });
+        var group = Group(0, options, controls.Rows[2]);
+        group.Margin = new Thickness(0, 14, 0, 0);
+        return group;
+    }
     private RadioButton ModeCard(string mode, string title, string detail, FrameworkElement art)
     {
         var card = new RadioButton { Style = (Style)FindResource("SettingsArtChoice"), GroupName = "welcome.mode", Height = double.NaN, HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -283,7 +309,7 @@ internal sealed partial class GuideContent : StackPanel
         card.Checked += async (_, _) =>
         {
             if (!syncing && !Selected(session.Current)) await Edit(() => Preference(p => mode == "taskbar"
-                ? p with { TaskbarMode = true } : p with { TaskbarMode = false, DisplayMode = mode == "notch" ? "notch" : "floating" }));
+                ? GuideControls.UseTaskbar(p) : p with { TaskbarMode = false, DisplayMode = mode == "notch" ? "notch" : "floating" }));
         };
         return card;
     }
@@ -706,7 +732,7 @@ internal sealed partial class GuideContent : StackPanel
         string? pane = item.Control switch
         {
             "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "collapseExpand",
-            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
+            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" or "useMenuBar" => "collapsedBar", "openAppearance" => "appearance",
             "openModules" => "modules", "openCollaboration" => "collaboration", "openCollapseExpand" => "collapseExpand",
             null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
             _ => null
@@ -718,7 +744,23 @@ internal sealed partial class GuideContent : StackPanel
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
         var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = System.Windows.Input.Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
         Identify(button, "guide.control." + (item.Control ?? pane), ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal));
-        button.Click += (_, _) => settings(pane);
+        if (item.Control == "useMenuBar")
+        {
+            editors.Add(button);
+            refresh.Add(() =>
+            {
+                bool taskbar = session.Current.TaskbarMode;
+                text.Text = ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : "windows.whats_new.use_taskbar");
+                AutomationProperties.SetName(button, text.Text);
+                chevron.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
+            });
+            button.Click += async (_, _) =>
+            {
+                if (session.Current.TaskbarMode) settings(pane);
+                else await Edit(() => Preference(GuideControls.UseTaskbar));
+            };
+        }
+        else button.Click += (_, _) => settings(pane);
         return button;
     }
     private Button InfoToggle(string title, Border box)

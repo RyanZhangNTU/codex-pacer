@@ -43,7 +43,7 @@ internal sealed partial class SettingsWindow
         taskbarChoice = ArtChoice("settings.position.taskbar", ui.Text("windows.taskbar"), "settings.position.modes", ModeScene(GuideArt.TaskbarScene(tall: true)), artHeight: double.NaN);
         notchChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "notch", TaskbarMode = false }); };
         freeChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { DisplayMode = "floating", TaskbarMode = false }); };
-        taskbarChoice.Checked += async (_, _) => { if (!synchronizing) await Change(p => p with { TaskbarMode = true }); };
+        taskbarChoice.Checked += async (_, _) => { if (!synchronizing) await Change(GuideControls.UseTaskbar); };
         editors.Add(notchChoice); editors.Add(freeChoice); editors.Add(taskbarChoice);
         var reset = positionReset = new Button { Content = ui.Text("appearance.position_reset"), VerticalAlignment = VerticalAlignment.Center };
         Identify(reset, "settings.position.reset", ui.Text("appearance.position_reset"));

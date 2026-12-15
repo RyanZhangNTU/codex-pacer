@@ -153,7 +153,7 @@ One hidden window owns the notification-area icons through `Shell_NotifyIconW`. 
 
 Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. The taskbar starts from Core's menu bar default and reads quotas from the leading lane, then the trailing lane. The island keeps its own layout. Search finds Layout by either icon choice and both Layout and Position by Taskbar.
 
-- **One Icon** (`single`) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
+- **One Icon** (`single`, also used for saved layouts without `icons`) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
 - **Separate Icons** (`separate`, the default for unsaved layouts) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
 
 In One Icon the Quota tile works like the other two. A plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota.
@@ -230,20 +230,26 @@ Checks: `-Group display` (synthetic fullscreen windows and injected two-screen t
 ## Welcome, What's New, Help and Support
 
 - Welcome opens with a sample collapsed bar. Its magnifiers show how to read the task count, average progress and quota pace. On the second page, choose any of the six numbered parts of a task to see what it means. Choosing a part stops the cycling. With Windows animations off, the examples stay still.
-- The third page lets you choose Island or Free Move, when the bar hides, how it opens and whether alerts pop up. The fourth lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
+- The third page follows the current Position choice, including edits in Settings. Island and Free Move show the hide and expand controls. Taskbar uses the same space for a Layout hint about One Icon and, when needed, the hidden-icon instructions. The alert switch stays in place across all three choices. The fourth page lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
 - In Help & Updates, What's New shows the installed version and update controls above the release notes. It opens first when an update is available or the last check failed.
+- The update window and Settings history share the `useMenuBar` control. Its Windows title and detail keys are `windows.whats_new.taskbar` and `windows.whats_new.taskbar_detail`. **Use the Taskbar** sets only `taskbarMode`, just like Position and Welcome. With Taskbar on, the same button reads **Customize the Taskbar** and opens Layout's `collapsedBar` tab, which displays the taskbar editor. Both views follow preference changes while open.
 - Help has shortcuts to Welcome, the user guide and the issue tracker. Its four tabs fit the default Settings window. In Reading the Bar and Reading a Task, the numbered parts light up every 2.4 seconds until you choose one. The card keeps the height of the tallest tab you've opened.
+- Reading the Bar and Everyday Use share a Windows explanation of switching to Taskbar in Position, opening tasks and quota from an icon, and choosing components or One Icon in Layout.
 - Everyday Use demonstrates expanding the bar, opening a conversation, clearing ended tasks and dragging the bar. Choose a step number or a dot to jump there. The first and last steps open Collapse & Expand and Position. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
 - The engine's read-only `guidePages` query supplies the sample task rows and badges, the five-hour warning, release notes, version records and project links from Core.
 - Welcome shows on first launch or a new major version and records `welcomeGuideVersion` on close. What's New shows unseen entries within a major version and records `whatsNewVersion`. Running an older version never lowers a record.
 - Demo and `--settings` launches never open these windows on their own. Records use the normal preference transaction; a failed save keeps the old record, and an unreadable production file is never overwritten.
 - The pages make no network requests. QR codes are bundled images; the share sheet and Copy pass only the fixed public project link or the QQ group number; HTTPS links open in the default browser. Help and Support navigation is not saved.
 
-The `pages` group covers both languages and themes with injected browser and clipboard services. Not covered: the system share sheet, scanning a QR code and real sign-in.
+The `pages` group covers both languages and themes with injected browser and clipboard services. It checks the placement page height, both Help tabs and a synthetic `useMenuBar` highlight in the update window and Settings history. The system share sheet, scanning a QR code and real sign-in need manual checks.
 
 ## Preferences file
 
-Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful edit. Loading never rewrites the file, and unknown root keys survive edits.
+Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`. Keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful write. Ordinary reads leave valid files untouched, and unknown root keys survive edits.
+
+When the file is missing, `PreferencesStore.Load` uses the same profile check for Position and Claude cloud projects. The [install registration](windows-installation.md#upgrade-and-repair) takes precedence. Without a registration, a missing or empty data folder means a fresh profile and any entry means an existing one. Production startup calls `Load(migrateOptIns: true)` to persist the initial choices and any pending opt-in migrations.
+
+Fresh profiles start in Free Move (`islandDisplayMode = floating`) with cloud projects off. Existing profiles keep their mode, including `automatic` when no mode was chosen. The missing-key defaults below still apply to older files. **Back Up and Use Defaults** restores a new profile's settings (`DesktopPreferences.NewProfile`), Free Move included. Automatic damaged-file recovery keeps the `DesktopPreferences` display default of `automatic`, as for an existing profile.
 
 | Choices | Keys | Default when missing |
 | --- | --- | --- |

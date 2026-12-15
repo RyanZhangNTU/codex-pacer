@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "aeb6f04a669113fa3bb93dec5f57cb84c679ca272aeec4aec267145bb136c506",
-    "windows/EngineSupport/Resources/Localization/en.json": "1913f8171dbd401a3e9728b69478907abf69463df526858919cc93e6a88d65d6"
+    "windows/EngineSupport/Resources/Localization/en.json": "6900a2cca148e51eee0fb1d8c5e6545793ad263ff9a39dbdc6c57d9ac648e7cf"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2005,6 +2005,7 @@
     "windows.deepseek.speed_basis_help": "This PC uses estimates from local responses. Account spending includes other devices and updates when the balance is read.",
     "windows.deepseek.speed_source.local": "This PC",
     "windows.engine.start_failed": "Codex Pacer couldn't start. Restart the app and try again.",
+    "windows.help.taskbar": "In Position, choose Taskbar to turn the island into taskbar icons. Click one for tasks and quota. By default, the activity badge and each quota get their own icon, and warnings show as a dot on the first one. In Layout, pick what to show or use One Icon to save space.",
     "windows.instance.already_running": "Codex Pacer is already running. Open it from the tray, or quit it before starting this copy.",
     "windows.language.system": "Follow Windows",
     "windows.main.pane_later": "Arrives with the next step of the redesign.",
@@ -2091,6 +2092,11 @@
     "windows.updates.verifying": "Verifying the update\u2026",
     "windows.updates.view_notes": "View release notes",
     "windows.updates.window_title": "Software Update",
+    "windows.welcome.taskbar_layout": "Choose what the taskbar shows in Layout, for example One Icon to save space.",
+    "windows.whats_new.customize_taskbar": "Customize the Taskbar",
+    "windows.whats_new.taskbar": "Keep Pacer in the taskbar",
+    "windows.whats_new.taskbar_detail": "Choose Taskbar in Position, and the island becomes icons in the taskbar. Click one to see tasks and quota. Each component gets its own icon by default; choose what shows in Layout, for example One Icon to save space.",
+    "windows.whats_new.use_taskbar": "Use the Taskbar",
     "workbuddy-ai.login.prompt": "Sign in to show your WorkBuddy AI credits",
     "workbuddy-ai.login.prompt_detail": "Use the account you use in WorkBuddy AI. This window closes by itself once you're signed in.",
     "workbuddy-ai.login.signed_in": "Signed in to WorkBuddy AI",

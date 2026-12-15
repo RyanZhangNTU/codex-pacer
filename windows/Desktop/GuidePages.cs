@@ -76,6 +76,7 @@ internal static class GuideLinks
 
 internal static class GuideControls
 {
+    internal static DesktopPreferences UseTaskbar(DesktopPreferences value) => value with { TaskbarMode = true };
     internal static bool ShowsEmbedded(DesktopPreferences value) => value.ShowEmbeddedCodexSessions && value.ShowEmbeddedClaudeSessions;
     internal static DesktopPreferences SetEmbedded(DesktopPreferences value, bool enabled)
         => value with { ShowEmbeddedCodexSessions = enabled, ShowEmbeddedClaudeSessions = enabled };

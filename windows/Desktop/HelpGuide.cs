@@ -82,6 +82,13 @@ internal sealed partial class GuideContent
                         case "task": TaskRowGuide(samples, pane, help: true); break;
                         case "everyday": EverydayGuide(pane, samples, help); break;
                     }
+                    if (tab is "bar" or "everyday")
+                    {
+                        var taskbar = Text(ui.Text("windows.help.taskbar"), 11.5);
+                        taskbar.Margin = new Thickness(0, 8, 0, 0);
+                        Identify(taskbar, "help.taskbar", taskbar.Text);
+                        pane.Children.Add(taskbar);
+                    }
                 }
                 else pane.Children.Add(Text(ui.Text("windows.settings.apply_failed")));
                 Motion();

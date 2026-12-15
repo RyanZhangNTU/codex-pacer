@@ -62,27 +62,44 @@ internal static class PreferencesPersistenceChecks
             Check(acknowledged == properties.Length, "Every persisted option must receive an engine acknowledgement, including host-only options");
             Check(properties.Length >= 37, "The persistence table must cover every public option");
             string fresh = Path.Combine(root, "new-profile", "preferences.json");
+            Directory.CreateDirectory(Path.GetDirectoryName(fresh)!);
             try
             {
                 var store = new PreferencesStore(fresh);
-                Check(store.Load(registeredCloudDefault: () => true).Value.ShowClaudeCloudProjects,
-                    "An installer upgrade keeps the previous default even with an empty data directory");
-                Check(!store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects, "New installs start with cloud projects off");
+                Check(store.Load(registeredCloudDefault: () => true) is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic" }, false),
+                    "An installer upgrade keeps the previous defaults even with an empty data directory");
+                Check(store.Load(migrateOptIns: true).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating", TaskbarMode: false }
+                    && JsonNode.Parse(File.ReadAllBytes(fresh))!["islandDisplayMode"]!.GetValue<string>() == "floating"
+                    && new PreferencesStore(fresh).Load().Value.DisplayMode == "floating",
+                    "First launch saves Free Move and starts with cloud projects off, even before a preference edit");
                 foreach (int schema in new[] { 1, PreferencesCodec.Version })
                 {
                     File.WriteAllText(fresh, JsonSerializer.Serialize(new { schemaVersion = schema }));
-                    Check(store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects &&
+                    var implicitMode = store.Load(migrateOptIns: true, durableEvidence: _ => false).Value;
+                    Check(implicitMode.ShowClaudeCloudProjects &&
                         JsonNode.Parse(File.ReadAllBytes(fresh))!["showClaudeCloudProjects"]!.GetValue<bool>(), "Existing implicit on becomes explicit");
+                    Check(implicitMode.DisplayMode == "automatic" && store.Save(implicitMode with { Language = "en" })
+                        && new PreferencesStore(fresh).Load().Value.DisplayMode == "automatic",
+                        "A missing display mode stays automatic through migration, an unrelated edit and relaunch");
                     Check(store.Save(new DesktopPreferences()) && !store.Load(migrateOptIns: true).Value.ShowClaudeCloudProjects, "Explicit off survives migration");
+                }
+                foreach (string mode in new[] { "automatic", "notch", "floating" })
+                {
+                    File.WriteAllText(fresh, JsonSerializer.Serialize(new { schemaVersion = PreferencesCodec.Version, islandDisplayMode = mode }));
+                    var chosen = store.Load(migrateOptIns: true, durableEvidence: _ => false, registeredCloudDefault: () => false).Value;
+                    Check(chosen.DisplayMode == mode && store.Save(chosen with { Language = "zh-Hans" })
+                        && new PreferencesStore(fresh).Load().Value.DisplayMode == mode,
+                        "A saved " + mode + " choice wins over the install record and survives relaunch");
                 }
                 File.Delete(fresh);
                 File.WriteAllText(Path.Combine(Path.GetDirectoryName(fresh)!, "prior-state"), "");
-                Check(store.Load().Value.ShowClaudeCloudProjects, "A portable copy with existing data retains cloud projects");
+                Check(store.Load() is ({ ShowClaudeCloudProjects: true, DisplayMode: "automatic" }, false),
+                    "A portable copy with existing data retains cloud projects and automatic mode");
                 Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(fresh)!, "Updates"));
-                Check(!store.Load(migrateOptIns: true, registeredCloudDefault: () => false).Value.ShowClaudeCloudProjects,
+                Check(store.Load(migrateOptIns: true, registeredCloudDefault: () => false).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating" },
                     "A fresh installer record takes precedence over existing files and update staging");
-                Check(!store.Load(registeredCloudDefault: () => true).Value.ShowClaudeCloudProjects,
-                    "Once persisted, explicit off survives a later upgrade record");
+                Check(store.Load(registeredCloudDefault: () => true).Value is { ShowClaudeCloudProjects: false, DisplayMode: "floating" },
+                    "Once persisted, both choices survive a later upgrade record");
             }
             finally { Directory.Delete(Path.GetDirectoryName(fresh)!, recursive: true); }
             await CheckAcknowledgement();

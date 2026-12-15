@@ -40,7 +40,8 @@ internal sealed partial class GuideContent
         var summary = new SampleSummary { Child = desk }; Identify(summary, "help.bar.picture", ui.Text("help.bar.picture"));
         picture.Children.Add(summary);
         var pins = new Canvas(); picture.Children.Add(pins);
-        pane.Children.Add(new Viewbox { Height = 180, StretchDirection = StretchDirection.DownOnly, Child = picture });
+        // Leave room for the taskbar explanation below the legend at the default window height.
+        pane.Children.Add(new Viewbox { Height = 144, StretchDirection = StretchDirection.DownOnly, Child = picture });
         var legend = GuideLegend(10); pane.Children.Add(legend);
         string[] keys = ["tasks", "needs_you", "ended", "speed", "quota", "warning"];
         Point[] points = [new(66, 90), new(66, 155), new(130, 90), new(150, 47), new(436, 84), new(434, 47)];

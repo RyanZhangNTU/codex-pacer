@@ -22,6 +22,7 @@ Keep the identity, folder and data path stable: upgrades, updates and uninstall 
 ## Upgrade and repair
 
 - Run the installer again into the same folder to upgrade or repair. Files of the same version are replaced too. User data lives outside the app folder and is kept.
+- Maintenance records `PriorCloudProjectsDefault` once in the install registration. A fresh installation records 0 and an upgrade from an older registration records 1. Repairs preserve that value. If the preferences file is missing, the [shell uses this signal](windows-shell.md#preferences-file) to choose the initial display mode and Claude cloud projects setting. The installer and maintenance program leave those preferences to the shell.
 - The installer extracts its new maintenance program and checks the current installation first. After copying, it deletes files the new build no longer lists, judged by the installed manifest and content hashes; changed or unlisted files are kept. Repair works even when the installed .NET main assembly is damaged.
 - Patch installers from in-app updates refuse any installation that is not exactly their base ([patch updates](windows-automatic-updates.md#patch-updates)).
 - Maintenance asks only the app with the same executable path, user and session to exit, then waits a bounded time. It never closes other copies by name. A file still in use fails the install before anything is overwritten; there is no reboot replacement and no forced kill.
