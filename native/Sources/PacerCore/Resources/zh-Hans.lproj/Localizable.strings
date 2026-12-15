@@ -586,6 +586,12 @@
 "help.tab.task" = "看懂一条任务";
 "help.tab.everyday" = "常用操作";
 "help.tab.collaboration" = "Claude 调用 Codex";
+"help.bar.menu_bar" = "点菜单栏里的任一 Pacer 图标，查看任务和额度。";
+"help.use.menu_bar" = "打开下拉面板";
+"help.use.menu_bar_detail" = "点菜单栏里的 Pacer 图标，再点一次收起。";
+"help.use.icons" = "选择图标";
+"help.use.icons_detail" = "在“布局”里选“多图标”同时看更多内容，或选“单图标”节省空间。";
+"help.use.caption.icons" = "换成单图标";
 "help.bar.picture" = "放大的折叠栏：左边是任务徽标和速度，右边是额度圆环";
 "help.bar.tasks" = "任务徽标";
 "help.bar.tasks_detail" = "数字是进行中的任务数，圈是它们的平均进度。";
@@ -707,6 +713,7 @@
 "welcome.placement.island_detail" = "在屏幕顶部中央，和刘海连在一起。";
 "welcome.placement.free_detail" = "拖到任意位置，靠近屏幕边会吸附成一条。";
 "welcome.placement.menu_bar_detail" = "收进菜单栏，点图标打开面板。";
+"welcome.placement.menu_bar_layout" = "菜单栏显示什么可以在“布局”里自定义，比如换成单图标节省空间。";
 "menu_bar.open_panel" = "打开面板";
 "menu_bar.close_panel" = "收起面板";
 "menu_bar.layout_subtitle" = "菜单栏和展开面板里显示什么、怎么排。";
@@ -1935,6 +1942,16 @@
 "antigravity.quota.low" = "%@ 的短期额度快用完了。";
 "antigravity.quota.week_low" = "%@ 的本周额度快用完了。";
 "antigravity.quota.empty" = "%@ 的短期额度已用完。";
+"whats_new.menu_bar" = "Pacer 可以收进菜单栏";
+"whats_new.menu_bar_detail" = "在“位置”里选“菜单栏”，灵动岛会换成菜单栏里的图标，点一下就能看任务和额度。默认每个组件各占一个图标，可以在“布局”里自定义显示内容，比如换成单图标节省空间。";
+"whats_new.use_menu_bar" = "改用菜单栏";
+"whats_new.customize_menu_bar" = "自定义菜单栏";
+"whats_new.menu_bar_windows" = "Pacer 可以收进任务栏";
+"whats_new.menu_bar_windows_detail" = "在“位置”里选“任务栏”，灵动岛会换成任务栏里的图标，点一下就能看任务和额度。默认任务徽标和每个额度各占一个图标，可以在“布局”里自定义显示内容，比如换成单图标节省空间。";
+"whats_new.quota_components" = "折叠栏可以添加额度组件";
+"whats_new.quota_components_detail" = "在“布局”里添加额度组件，每个可以显示一到两个服务的额度。";
+"whats_new.alert_sound" = "任务提醒可以响铃";
+"whats_new.alert_sound_detail" = "任务完成或需要你时，Pacer 可以播放提示音，在“通知”里打开。";
 "whats_new.hide_island" = "空闲时自动隐藏灵动岛";
 "whats_new.hide_island_detail" = "把“收起后隐藏”设为“空闲时”，没有任务在跑时，灵动岛会藏进 Mac 的刘海或缩成一条细线；有任务需要你时，完整的折叠栏会回来。";
 "whats_new.task_alerts" = "灵动岛自动弹出提醒";

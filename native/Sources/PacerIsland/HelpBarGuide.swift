@@ -6,6 +6,7 @@ import SwiftUI
 /// quota ring and a warning. Two lenses enlarge the badge and the ring. The
 /// parts light up in turn until one is picked, like the guide's task page.
 struct HelpBarGuide: View {
+    let menuBar: Bool
     enum Part: Int, CaseIterable {
         case tasks, needsYou, ended, speed, quota, warning
         var key: String { "help.bar." + ["tasks", "needs_you", "ended", "speed", "quota", "warning"][rawValue] }
@@ -30,7 +31,7 @@ struct HelpBarGuide: View {
 
     var body: some View {
         VStack(spacing: 10) {
-            picture
+            if menuBar { menuBarPicture } else { picture }
             GuideLegend(items: Part.allCases.map { .init(title: L10n.text($0.key), detail: L10n.text($0.key + "_detail")) },
                         focus: focus?.rawValue, columnSpacing: 8, rowSpacing: 4, itemPadding: 6) { pick(Part(rawValue: $0)!) }
         }
@@ -47,6 +48,46 @@ struct HelpBarGuide: View {
     }
 
     // MARK: Picture
+
+    private var menuBarPicture: some View {
+        VStack(spacing: 10) {
+            Text(L10n.text("help.bar.menu_bar")).font(.system(size: 13))
+            HStack(alignment: .top, spacing: 14) {
+                iconExample("layout.icons.separate", detail: "menu_bar.icons.separate_detail") {
+                    ActivityBadge(activity: badge, size: 32).opacity(lit(.badge))
+                    WelcomeBarSample.quota(size: 30, remaining: 64, time: 0.40).opacity(lit(.quota))
+                    WelcomeBarValue(number: "64", unit: "%", scale: 1.3, color: WelcomeBarSample.claude).opacity(lit(.quota))
+                    FiveHourAlertGlyph(alert: .low(12), tint: WelcomeBarSample.claude).opacity(lit(.warning))
+                    WelcomeBarValue(number: "102", unit: "t/s", scale: 1.3).opacity(lit(.speed))
+                }
+                iconExample("layout.icons.single", detail: "layout.icons.single_detail") {
+                    if focus == .quota {
+                        WelcomeBarSample.quota(size: 30, remaining: 64, time: 0.40)
+                    } else {
+                        ActivityBadge(activity: badge, size: 32)
+                            .overlay(alignment: .topLeading) {
+                                if focus == .warning { Circle().fill(.orange).frame(width: 9, height: 9) }
+                            }
+                    }
+                }
+            }
+        }
+        .frame(height: Self.canvas.height)
+    }
+
+    private func iconExample(_ title: String, detail: String, @ViewBuilder icons: () -> some View) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 9) { icons() }
+                .environment(\.pacerPreviewPalette, .init(isLight: false))
+                .frame(maxWidth: .infinity).frame(height: 58)
+                .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            Text(L10n.text(title)).font(.system(size: 13, weight: .semibold))
+            Text(L10n.text(detail)).font(.system(size: 12)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+    }
 
     private var picture: some View {
         WelcomeScreenPreview(menuBarHeight: 28, radius: 12, showsMenuItems: true) { size in

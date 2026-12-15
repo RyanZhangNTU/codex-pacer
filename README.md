@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.10: the island can hide itself when idle**, tucking into a Mac’s notch or shrinking to a thin line. **The island pops up alerts** when a task ends or needs you. [See how it works](#features).
+> **New in 4.11** · Keep Pacer in the **Mac menu bar** or **Windows taskbar**. Click an icon to see tasks and quota. [Choose what shows](#put-it-anywhere-make-it-yours).
 
 ## Why Pacer
 
@@ -134,7 +134,9 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
 
-On Mac, choose **Settings → Position → Menu Bar** to tuck Pacer into the menu bar. Click the item to open the panel or right-click for quick actions such as Refresh and Settings. Choose what the item shows under **Settings → Layout → Menu Bar**. On Windows, choose **Taskbar** instead to keep Pacer in the taskbar's notification area.
+New installs start in **Menu Bar** on Mac and **Free Move** on Windows. In **Settings → Position**, choose **Menu Bar** on Mac or **Taskbar** on Windows to tuck the island away. Click any Pacer icon to open the panel or right-click for **Refresh** and **Settings**.
+
+**Separate Icons** shows tasks and quota side by side by default. In **Settings → Layout → Menu Bar** or **Taskbar**, choose what to show or switch to **One Icon** to see task progress while you work and quota when idle.
 
 <img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
 

@@ -4,6 +4,7 @@
 
 - [Getting started](#getting-started)
 - [The collapsed bar](#the-collapsed-bar)
+  - [Menu bar and taskbar](#menu-bar-and-taskbar)
 - [The expanded island](#the-expanded-island)
 - [Progress rings](#progress-rings)
 - [Quota and balance](#quota-and-balance)
@@ -15,7 +16,9 @@
 
 ## Getting started
 
-The first time you open Codex Pacer, a short guide walks you through it:
+New Mac installs start in **Menu Bar**. Click a Pacer icon in the menu bar to see tasks and quota. New Windows installs start in **Free Move**. Drag the island where you want it. Updates keep your display mode.
+
+The first time you open Codex Pacer, a short guide walks you through these choices.
 
 1. What the collapsed bar shows, and that you can change its look, place and contents.
 2. How to read a task: its progress ring, context usage, status, speed, time, model and effort.
@@ -50,7 +53,7 @@ With the island at the top center or moved against a screen edge, **Collapse & E
 
 Turn on **Collapse & Expand → Pop-up alerts** for a brief alert when a task ends or needs your approval, reply or decision. It names the task and its app: beside a camera notch, the task appears to the left of the camera and its app to the right; on other displays, one line shows the app and then the task. The row below shows the status, model, thinking level, average speed and time when available. If the task needs you, the status tells you what it’s waiting for. A line below counts other tasks still waiting or unread. If you’ve moved the island, the alert appears where it is and grows away from the screen edge.
 
-Alerts stay for about five seconds. Point at one to pause it, rest a moment to see the task in the panel, or click to open its conversation. System notifications are set separately in **Notifications**.
+Alerts stay for about five seconds. Point at one to pause it, rest a moment to see the task in the panel, or click to open its conversation. To hear when a task ends or needs you, turn on **Notifications → Alert sound** and pick a sound to preview it. Sound, pop-ups and system notifications work independently.
 
 Open **Layout → Collapsed Bar**. Drag items on the live preview to reorder them or move them to the other side of the camera, and click one to see its options. In the list of items, the round button at the end of each one adds it to the bar or removes it. The badge's ring shows the average progress by default; it can also show the services that are running, or one segment per task.
 
@@ -58,9 +61,16 @@ Use the **+** on **Quota** to add one or more quota components. Each can track o
 
 To move the island, choose **Free Move** in **Position**, then drag the bar by its status area. Release it near a screen edge and it snaps there. **Return to Top Center** puts it back. If you move it often, you can add this button to the expanded island's header. Open **Layout → Expanded Panel**, select **Buttons**, and turn on **Return to Top Center**. With several displays, each one remembers its own place.
 
-On Mac, choose **Menu Bar** in **Settings → Position** to see task status, quota and warnings in a small menu bar item. Click the item to open or close the panel, or right-click for actions such as Mark All Read, Refresh and Settings. In **Settings → Layout → Menu Bar**, choose **One Icon** to show task progress while tasks run and the first quota when idle, with a dot for warnings, or **Separate Icons** to place more items side by side and drag them into order. If the item is hidden, reopen Pacer from Finder to get back to Settings.
+### Menu bar and taskbar
 
-On Windows, choose **Taskbar** in **Settings → Position** to see the same information in the taskbar's notification area. Click an icon to open or close the panel, or right-click for the same actions. In **Settings → Layout → Taskbar**, choose **One Icon** to show task progress and switch to the first quota when idle, or **Separate Icons** to give activity and each quota their own icon. If Windows hides an icon, Pacer offers a shortcut to taskbar settings, where you can turn on Codex Pacer under **Other system tray icons**.
+In **Settings → Position**, choose **Menu Bar** on Mac or **Taskbar** on Windows. Click any Pacer icon to open the panel and click again to close it. Right-click for **Mark All as Read**, **Refresh** and **Settings**. To bring the island back, choose **Island** or **Free Move** in **Position**.
+
+**Separate Icons** is the default. Choose what the icons show in **Settings → Layout**.
+
+- On Mac, **Layout → Menu Bar** shows the task badge, quota, warnings and output speed. Drag components in the preview to reorder them. If the icons are hidden, reopen Pacer from Finder to get back to Settings.
+- On Windows, **Layout → Taskbar** gives the task badge and each quota their own icon in the notification area. A dot on the first icon signals a warning. If Windows hides an icon, use Pacer’s shortcut to taskbar settings and turn on Codex Pacer under **Other system tray icons**.
+
+To save space, choose **One Icon** on the same page. It shows task progress while tasks run and the first available quota when idle. A dot signals a warning. Switch back to **Separate Icons** to see the other components again.
 
 ## The expanded island
 
@@ -178,7 +188,7 @@ Click the gear in the expanded island to open the main window.
 | **Position** | Choose Island, Free Move, Menu Bar on Mac, or Taskbar on Windows. Set the display and remembered position for the island, and choose whether to show Pacer in full-screen spaces. |
 | **Collapse & Expand** | When the island hides, how it opens, pop-up alerts, and how long ended tasks stay. |
 | **Layout** | Choose and arrange components for **Collapsed Bar**, **Menu Bar** on Mac or **Taskbar** on Windows, and blocks for **Expanded Panel**. Pacer remembers the tab you last used. |
-| **Notifications** | Which events show on the bar or as system notifications, DeepSeek alerts, and for WorkBuddy the credits that count as low how many days before credits expire you're reminded, and how many days before a Codex banked reset expires. |
+| **Notifications** | Choose a task alert sound, warnings and system notifications. Set DeepSeek alerts, the low WorkBuddy credit threshold and reminders for expiring credits and Codex banked resets. |
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |
 

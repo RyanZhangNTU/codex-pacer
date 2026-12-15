@@ -3,12 +3,13 @@ import SwiftUI
 
 /// Help's everyday actions, laid out like the collaboration guide: a looping
 /// demo beside four steps. The pointer opens the panel, clicks a task, marks
-/// everything read and drags the bar away. The current step is ringed;
+/// everything read and drags the bar away or switches to One Icon. The current step is ringed;
 /// clicking a step or a dot shows that part. The demo moves only while shown,
 /// and holds one frame per step with Reduce Motion. Opening follows the
 /// Expand setting: hover, or a click on the bar.
 struct HelpEverydayGuide: View {
     let openPane: ((SettingsDestination) -> Void)?
+    let menuBar: Bool
     @AppStorage(IslandExpandMode.defaultsKey) private var expandMode = IslandExpandMode.hover.rawValue
     @Environment(\.pacerAccent) private var accent
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,11 +19,12 @@ struct HelpEverydayGuide: View {
     private var moving: Bool { !reduceMotion && shown }
 
     static let beats = 4
-    private var clicks: Bool { expandMode == IslandExpandMode.click.rawValue }
+    private var clicks: Bool { menuBar || expandMode == IslandExpandMode.click.rawValue }
 
     /// The caption under the demo for a part, matching how the bar opens.
-    static func caption(_ index: Int, clicks: Bool) -> String {
-        L10n.text("help.use.caption.\(index + 1)" + (index == 0 && clicks ? ".click" : ""))
+    static func caption(_ index: Int, clicks: Bool, menuBar: Bool = false) -> String {
+        if menuBar && index == 3 { return L10n.text("help.use.caption.icons") }
+        return L10n.text("help.use.caption.\(index + 1)" + (index == 0 && clicks ? ".click" : ""))
     }
 
     var body: some View {
@@ -49,7 +51,7 @@ struct HelpEverydayGuide: View {
     }
 
     private var demo: some View {
-        HelpEverydayDemo(beat: beat, beatStart: beatStart, moving: moving, clicks: clicks, show: show)
+        HelpEverydayDemo(beat: beat, beatStart: beatStart, moving: moving, clicks: clicks, menuBar: menuBar, show: show)
     }
 
     private func show(_ step: Int) {
@@ -59,15 +61,21 @@ struct HelpEverydayGuide: View {
 
     private var steps: some View {
         VStack(alignment: .leading, spacing: 16) {
-            step(0, key: "help.use.open", detail: clicks ? "help.use.open_detail.click" : nil) {
-                if let openPane {
-                    Button(L10n.text("help.use.open.button")) { openPane(.page(.collapseExpand)) }.buttonStyle(.main)
+            if menuBar {
+                step(0, key: "help.use.menu_bar") { EmptyView() }
+            } else {
+                step(0, key: "help.use.open", detail: clicks ? "help.use.open_detail.click" : nil) {
+                    if let openPane {
+                        Button(L10n.text("help.use.open.button")) { openPane(.page(.collapseExpand)) }.buttonStyle(.main)
+                    }
                 }
             }
             step(1, key: "help.use.back") { EmptyView() }
             step(2, key: "help.use.clear") { EmptyView() }
-            step(3, key: "help.use.move") {
-                if let openPane {
+            step(3, key: menuBar ? "help.use.icons" : "help.use.move") {
+                if menuBar, let openPane {
+                    Button(L10n.text("whats_new.customize_menu_bar")) { openPane(.editor(.collapsedBar)) }.buttonStyle(.main)
+                } else if let openPane {
                     Button(L10n.text("help.use.move.button")) { openPane(.page(.position)) }.buttonStyle(.main)
                 }
             }
@@ -115,6 +123,7 @@ struct HelpEverydayDemo: View {
     let moving: Bool
     /// The pointer clicks the bar to open it instead of resting on it.
     var clicks = false
+    let menuBar: Bool
     let show: (Int) -> Void
     @Environment(\.pacerAccent) private var accent
     @State private var now = Date()
@@ -133,7 +142,7 @@ struct HelpEverydayDemo: View {
         VStack(spacing: 0) {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving)) { context in
                 let local = moving ? min(Self.beatLength, max(0, context.date.timeIntervalSince(beatStart))) : Self.stills[beat] - Double(beat) * Self.beatLength
-                scene(Moment(t: Double(beat) * Self.beatLength + local, moving: moving, clicks: clicks))
+                scene(Moment(t: Double(beat) * Self.beatLength + local, moving: moving, clicks: clicks, menuBar: menuBar))
             }
             .frame(width: Self.screen.width, height: Self.screen.height)
             .accessibilityHidden(true)
@@ -154,6 +163,7 @@ struct HelpEverydayDemo: View {
         let t: Double
         let moving: Bool
         let clicks: Bool
+        let menuBar: Bool
 
         /// 0 before `start`, 1 after `end`, eased between.
         func ease(_ start: Double, _ end: Double) -> Double {
@@ -163,13 +173,13 @@ struct HelpEverydayDemo: View {
         /// The panel opens, then the ended task is cleared away.
         var expansion: Double { ease(0.7, 1.3) * (1 - ease(8.2, 8.7)) }
         var cleared: Double { ease(5.9, 6.35) }
-        var drag: Double { ease(8.8, 9.6) }
+        var drag: Double { menuBar ? 0 : ease(8.8, 9.6) }
         var contentOpacity: Double { ease(1.0, 1.3) * (1 - ease(8.2, 8.45)) }
         /// The scene fades in as the loop starts and out as it ends.
         var opacity: Double { moving ? ease(0, 0.3) * (1 - ease(10.0, 10.4)) : 1 }
         var rowHighlight: Double { ease(3.2, 3.4) * (1 - ease(4.7, 4.9)) }
         var readHighlight: Double { ease(5.6, 5.75) * (1 - ease(6.3, 6.5)) }
-        var trail: Double { ease(8.9, 9.2) }
+        var trail: Double { menuBar ? 0 : ease(8.9, 9.2) }
 
         /// The pointer's tip.
         var pointer: CGPoint {
@@ -189,6 +199,7 @@ struct HelpEverydayDemo: View {
 
         /// A click's ring: where it is and how far it has spread, or nil.
         var ripple: (point: CGPoint, progress: Double)? {
+            if menuBar, t >= 8.2, t < 8.9 { return (CGPoint(x: 134, y: 11), (t - 8.2) / 0.7) }
             if clicks, t >= 0.7, t < 1.4 { return (CGPoint(x: 132, y: 12), (t - 0.7) / 0.7) }
             if t >= 3.2, t < 3.9 { return (CGPoint(x: 100, y: 52), (t - 3.2) / 0.7) }
             if t >= 5.75, t < 6.45 { return (CGPoint(x: 190, y: 29), (t - 5.75) / 0.7) }
@@ -201,13 +212,28 @@ struct HelpEverydayDemo: View {
     private func scene(_ moment: Moment) -> some View {
         let rows = 2 - moment.cleared
         let expanded = CGSize(width: 244, height: (Self.topRow + Self.header + Self.row * rows + Self.bottom) * Self.scale)
-        let bar = CGSize(width: 188, height: 22)
+        let bar = CGSize(width: menuBar ? expanded.width : 188, height: 22)
         let size = CGSize(width: bar.width + (expanded.width - bar.width) * moment.expansion,
                           height: bar.height + (expanded.height - bar.height) * moment.expansion)
-        let origin = CGPoint(x: (Self.screen.width - size.width) / 2, y: 116 * moment.drag)
-        let attached = moment.drag == 0
+        let menuInset = menuBar ? Self.topRow * Self.scale : 0
+        let origin = CGPoint(x: (Self.screen.width - size.width) / 2, y: menuInset + 116 * moment.drag)
+        let attached = !menuBar && moment.drag == 0
         return ZStack(alignment: .topLeading) {
-            WelcomeScreenPreview(menuBarHeight: 12, radius: 10) { _ in EmptyView() }
+            WelcomeScreenPreview(menuBarHeight: menuBar ? 20 : 12, radius: 10) { _ in
+                if menuBar {
+                    let single = moment.ease(8.9, 9.5)
+                    HStack(spacing: 5) {
+                        ActivityBadge(activity: moment.cleared >= 1 ? Self.running : Self.runningAndEnded, size: 15)
+                        HStack(spacing: 4) {
+                            WelcomeBarSample.quota(size: 14, remaining: 64, time: 0.40)
+                            WelcomeBarValue(number: "64", unit: "%", scale: 0.72, color: WelcomeBarSample.claude)
+                            WelcomeBarValue(number: "102", unit: "t/s", scale: 0.72)
+                        }
+                        .fixedSize().opacity(1 - single)
+                    }
+                    .frame(height: 20).offset(x: 44)
+                }
+            }
             // The way the bar travels while it is dragged.
             Path { path in
                 path.move(to: CGPoint(x: Self.screen.width / 2, y: 26))
@@ -217,10 +243,11 @@ struct HelpEverydayDemo: View {
             Group {
                 panel(moment, width: size.width / Self.scale)
                     .scaleEffect(Self.scale, anchor: .topLeading)
-                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .frame(width: size.width, height: size.height - menuInset, alignment: .topLeading)
                     .clipped()
                     .modifier(IslandSurface(appearance: .classic, attached: attached, expanded: false,
                                             collapsedRadius: 11 + 5 * moment.expansion, notchBlack: attached ? 1 : 0))
+                    .opacity(menuBar ? moment.expansion : 1)
                     .offset(x: origin.x, y: origin.y)
                 if let ripple = moment.ripple {
                     Circle().strokeBorder(.white.opacity(0.95 * (1 - ripple.progress)), lineWidth: 1.5)
@@ -243,15 +270,17 @@ struct HelpEverydayDemo: View {
         let ink = PacerPalette(isLight: false)
         let cleared = moment.cleared >= 1
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                ActivityBadge(activity: cleared ? Self.running : Self.runningAndEnded)
-                WelcomeBarValue(number: "102", unit: "t/s", scale: 1).fixedSize().padding(.leading, 10)
-                Spacer(minLength: 8)
-                WelcomeBarSample.quota(size: 20, remaining: 64, time: 0.40)
-                WelcomeBarValue(number: "64", unit: "%", scale: 1, color: WelcomeBarSample.claude).fixedSize().padding(.leading, 6)
+            if !menuBar {
+                HStack(spacing: 0) {
+                    ActivityBadge(activity: cleared ? Self.running : Self.runningAndEnded)
+                    WelcomeBarValue(number: "102", unit: "t/s", scale: 1).fixedSize().padding(.leading, 10)
+                    Spacer(minLength: 8)
+                    WelcomeBarSample.quota(size: 20, remaining: 64, time: 0.40)
+                    WelcomeBarValue(number: "64", unit: "%", scale: 1, color: WelcomeBarSample.claude).fixedSize().padding(.leading, 6)
+                }
+                .padding(.horizontal, 14)
+                .frame(width: width, height: Self.topRow)
             }
-            .padding(.horizontal, 14)
-            .frame(width: width, height: Self.topRow)
             Group {
                 HStack(spacing: 6) {
                     Text(L10n.text("layout.group.tasks")).font(.system(size: 11, weight: .semibold)).foregroundStyle(ink.secondary)
@@ -304,11 +333,11 @@ struct HelpEverydayDemo: View {
                             .padding(.horizontal, 4).frame(height: 20).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(L10n.text("collab.intro.demo.step", index + 1, HelpEverydayGuide.caption(index, clicks: clicks)))
+                    .accessibilityLabel(L10n.text("collab.intro.demo.step", index + 1, HelpEverydayGuide.caption(index, clicks: clicks, menuBar: menuBar)))
                 }
             }
             .padding(.trailing, 6)
-            Text(HelpEverydayGuide.caption(beat, clicks: clicks)).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+            Text(HelpEverydayGuide.caption(beat, clicks: clicks, menuBar: menuBar)).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.tail)
                 .accessibilityHidden(true)
             Spacer(minLength: 0)

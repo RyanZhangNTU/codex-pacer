@@ -1,5 +1,25 @@
 # Changelog
 
+## 4.11.0
+
+- Mac and Windows: Choose **Menu Bar** on Mac or **Taskbar** on Windows in **Settings → Position**. Click a Pacer icon to see tasks and quota. Both start with **Separate Icons**. In **Settings → Layout**, choose what to show or switch to **One Icon** to save space.
+- Mac and Windows: Add **Quota** components in **Layout → Collapsed Bar**. Each can show one service’s quota or compare two services on an outer and inner ring. Choose rings, a number or both. The number can alternate between services or periods.
+- Mac and Windows: Turn on **Alert sound** in **Settings → Notifications** to hear when a task ends or needs you. Choose a sound to preview it. It works even with pop-ups and system notifications turned off.
+- Mac and Windows: Antigravity tasks from the `agy` command line and SSH hosts now appear alongside app tasks. Click a local `agy` task to return to its terminal. Manage hosts in **Remote**.
+- Mac and Windows: Pacer keeps running, waiting and recently active tasks in view even with a long history. This also fixes duplicate Claude Desktop rows that wouldn’t open for SSH tasks.
+- Mac and Windows: Codex tasks set to **Approve for Me** no longer ask for your approval after a large response, such as a generated image.
+- Mac and Windows: Progress rings keep updating after an unusually large request in a long conversation.
+- Mac and Windows: A short Codex Dot task can now play its alert sound even if it finishes just as Pacer starts tracking it.
+- Mac and Windows: Pacer uses less CPU in the background when tasks and quota stay the same.
+- Mac and Windows: Upgrading keeps quota rings for services you’ve turned off. If you turn off one service in a pair, the other stays visible. Turn it back on to see both again.
+- Mac and Windows: On a new install, the default layout follows the services you choose until you edit it. Updates keep your display mode.
+- Mac: New installs start in **Menu Bar**. The default row shows the task badge, quota, warnings and output speed. Pacer uses less CPU while the dropdown is closed.
+- Mac: Menu bar icons dim on inactive displays. If a conversation fails to open, the dropdown reopens to show what went wrong. VoiceOver names the quota periods and the value shown.
+- Mac: Pacer remembers the island’s position when you switch displays or leave **Menu Bar** after a restart. You can again choose which WorkBuddy credit figure to show.
+- Windows: New installs start in **Free Move**. The island stays on top when another app rearranges windows ([#291](https://github.com/RyanZhangNTU/codex-pacer/issues/291)).
+- Windows: **Taskbar** icons follow Windows contrast settings and use the warnings you chose for the taskbar. Pacer remembers your new position when you leave **Taskbar** after a restart.
+- Windows: **Codex for Claude** follows Codex Desktop updates so a run can still use your chosen model.
+
 ## 4.10.0
 
 - Mac and Windows: **Hide when collapsed**, in **Settings → Collapse & Expand**. With the island at the top center or against a screen edge, it tucks into a Mac’s notch or shrinks to a thin line. **When idle** keeps the bar while a task runs or a result is unread; **Always** hides it even then. The full bar comes back while a task needs your approval or reply. Rest the pointer on the line to open the panel, or click it if you use **On click**.

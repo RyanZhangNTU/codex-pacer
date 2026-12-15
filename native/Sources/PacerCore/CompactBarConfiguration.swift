@@ -278,15 +278,18 @@ public struct CompactBarConfiguration: Codable, Equatable, Sendable {
         return result
     }
 
-    public static func menuBarStandard(enabled: Set<AgentProvider>) -> Self {
+    /// The Windows taskbar shows icons only. The Mac menu bar can also show speed.
+    public static func menuBarStandard(enabled: Set<AgentProvider>, includeTPS: Bool = false) -> Self {
         let island = standard(enabled: enabled)
         var layout = Self()
+        layout.icons = .separate
         layout.trailing = [.activity]
         if let item = island.quotaItems.first {
             layout.trailing.append(item)
             layout.quotas[item.rawValue] = island.quota(item)
         }
         layout.trailing.append(.warnings)
+        if includeTPS { layout.trailing.append(.tps) }
         return layout
     }
 

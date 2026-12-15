@@ -28,10 +28,15 @@ final class CompactBarConfigurationTests: XCTestCase {
         for providers in providerSets {
             let standard = Configuration.standard(enabled: providers)
             let menuBar = Configuration.menuBarStandard(enabled: providers)
+            let mac = Configuration.menuBarStandard(enabled: providers, includeTPS: true)
             let firstQuota = Array(standard.quotaItems.prefix(1))
             let providerNames = providers.map(\.rawValue).sorted().joined(separator: ", ")
             XCTAssertEqual(menuBar.leading, [], providerNames)
             XCTAssertEqual(menuBar.trailing, [.activity] + firstQuota + [.warnings], providerNames)
+            XCTAssertEqual(menuBar.icons, .separate)
+            XCTAssertEqual(mac.icons, .separate)
+            XCTAssertEqual(mac.trailing, menuBar.trailing + [.tps])
+            XCTAssertEqual(mac.quotas, menuBar.quotas)
             XCTAssertEqual(menuBar.quotaItems.count, providers.isEmpty ? 0 : 1, providerNames)
             XCTAssertEqual(menuBar.quotas.count, firstQuota.count, providerNames)
             for item in firstQuota {
@@ -42,7 +47,8 @@ final class CompactBarConfigurationTests: XCTestCase {
 
     func testMenuBarIconsDefaultAndRoundTripThroughTheHostProjection() throws {
         var layout = Configuration.menuBarStandard(enabled: enabled)
-        XCTAssertEqual(layout.icons, .single)
+        XCTAssertEqual(layout.icons, .separate)
+        layout.icons = .single
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(layout.json.utf8)) as? [String: Any])
         XCTAssertEqual(object["icons"] as? String, "single")
         for value: String? in [nil, "future"] {

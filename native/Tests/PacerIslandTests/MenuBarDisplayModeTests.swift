@@ -712,6 +712,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         let (model, _, name, directory) = try fixture(menuBarAtLaunch: true)
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         var layout = CompactBarConfiguration.menuBarStandard(enabled: [.codex])
+        layout.icons = .single
         let first = try XCTUnwrap(layout.quotaItems.first)
         let second = try XCTUnwrap(layout.addQuota(enabled: [.claude]))
         layout.warnings = [.quotaDelay]
@@ -843,6 +844,7 @@ final class MenuBarDisplayModeTests: XCTestCase {
         }
         var layout = model.menuBarLayout
         layout.hide(.warnings)
+        layout.hide(.tps) // The quota number is the trailing edge in this measurement.
         layout.icons = .separate
         model.saveMenuBarLayout(layout)
         model.setDemoStage(.thinking)
@@ -1323,7 +1325,9 @@ final class MenuBarDisplayModeTests: XCTestCase {
         defer { removeTestDefaults(name); try? FileManager.default.removeItem(at: directory) }
         let providers = Set(model.enabledProviders)
         let standard = CompactBarConfiguration.standard(enabled: providers)
-        let defaultMenu = CompactBarConfiguration.menuBarStandard(enabled: providers)
+        let defaultMenu = MenuBarLayout.standard(enabled: providers)
+        XCTAssertEqual(defaultMenu.icons, .separate)
+        XCTAssertEqual(defaultMenu.trailing, [.activity] + Array(standard.quotaItems.prefix(1)) + [.warnings, .tps])
 
         var collapsed = standard
         collapsed.hide(.activity)
@@ -1344,6 +1348,8 @@ final class MenuBarDisplayModeTests: XCTestCase {
         XCTAssertEqual(model.menuBarLayout, defaultMenu)
 
         var older = defaultMenu
+        older.icons = .single
+        older.hide(.tps)
         let quota = try XCTUnwrap(older.quotaItems.first)
         older.move(quota, to: .leading)
         older.move(.status, to: .leading)

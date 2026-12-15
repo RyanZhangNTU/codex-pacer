@@ -10,6 +10,17 @@ public enum PreferencesMigration {
         "hideProjects"
     ]
 
+    /// Capture these inputs before the instance lock creates the data directory
+    /// or any first-launch writes populate the app's preferences.
+    public static func prepareMacLaunch(defaults: UserDefaults, saved: [String: Any],
+                                        preview: [String: Any], hasPriorData: Bool) {
+        migrate(to: defaults, from: preview)
+        guard defaults.object(forKey: "islandDisplayMode") == nil else { return }
+        let fresh = saved.isEmpty && preview.isEmpty && !hasPriorData
+        let mode = fresh ? IslandDisplayMode.menuBar : IslandDisplayMode.load(from: defaults)
+        mode.save(to: defaults)
+    }
+
     public static func migrate(to defaults: UserDefaults, from legacy: [String: Any]) {
         guard !defaults.bool(forKey: marker) else { return }
         for key in keys where defaults.object(forKey: key) == nil {

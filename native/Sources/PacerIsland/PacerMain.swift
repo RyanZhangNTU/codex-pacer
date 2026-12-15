@@ -71,10 +71,13 @@ enum PacerMain {
         let defaults = UserDefaults.standard
         let appData = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexPacerIsland", isDirectory: true)
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        let saved = defaults.persistentDomain(forName: domain) ?? [:]
+        let preview = defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:]
+        let hasPriorData = ClaudeCloudProjectsPreference.hasPriorData(appData: appData)
         let cloudProjectsDefault = ClaudeCloudProjectsPreference.initialValue(
             releaseDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.releaseDomain) ?? [:],
-            previewDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:],
-            hasPriorData: { ClaudeCloudProjectsPreference.hasPriorData(appData: appData) })
+            previewDefaults: preview, hasPriorData: { hasPriorData })
         // AppKit owns the main run loop. An async MainActor.run closure around
         // app.run() would hold the actor job and block all refresh tasks.
         let app = NSApplication.shared
@@ -94,7 +97,7 @@ enum PacerMain {
                 object: nil, userInfo: nil, deliverImmediately: true)
             return
         }
-        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: saved, preview: preview, hasPriorData: hasPriorData)
         let key = IslandModel.showsClaudeCloudProjectsKey
         if let cloudProjectsDefault, defaults.persistentDomain(forName: domain)?[key] == nil {
             defaults.set(cloudProjectsDefault, forKey: key)
@@ -271,8 +274,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var reopenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        PreferencesMigration.migrate(to: .standard, from:
-            UserDefaults.standard.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:])
         UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false])
         AppTheme(defaults: .standard).apply()
         var demoArguments = CommandLine.arguments

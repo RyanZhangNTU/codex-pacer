@@ -11,6 +11,7 @@ public enum WhatsNew {
         public enum Control: Equatable, Sendable {
             case openAtLogin, showEmbeddedSessions, showAppButtons
             case openExpandedPanel, openCollapsedBar, openAppearance, openModules, openCollaboration, openCollapseExpand
+            case useMenuBar, openNotifications
             /// The update note shows the item's detail and two steps that follow the
             /// hooks' live status: update Codex, then allow Pacer's hooks in Codex.
             /// Help & Updates lists it as an ordinary item.
@@ -36,6 +37,14 @@ public enum WhatsNew {
     /// Newest first. Add a version's highlights while preparing its release;
     /// both Localizable.strings catalogs need every key.
     public static let releases = [
+        Release(version: "4.11.0", items: [
+            Item(symbol: "menubar.rectangle", titleKey: "whats_new.menu_bar", detailKey: "whats_new.menu_bar_detail",
+                 control: .useMenuBar),
+            Item(symbol: "chart.pie", titleKey: "whats_new.quota_components", detailKey: "whats_new.quota_components_detail",
+                 control: .openCollapsedBar),
+            Item(symbol: "bell.badge", titleKey: "whats_new.alert_sound", detailKey: "whats_new.alert_sound_detail",
+                 control: .openNotifications)
+        ]),
         Release(version: "4.10.0", items: [
             Item(symbol: "rectangle.topthird.inset.filled", titleKey: "whats_new.hide_island", detailKey: "whats_new.hide_island_detail",
                  control: .openCollapseExpand),

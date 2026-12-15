@@ -96,6 +96,16 @@ final class WhatsNewTests: XCTestCase {
         }
     }
 
+    func testMenuBarReleaseOffersLayoutAndNotificationsOnUpgrade() {
+        let pending = WhatsNew.pending(current: "4.11.0", seen: "4.10.0")
+        XCTAssertEqual(pending.map(\.version), ["4.11.0"])
+        XCTAssertEqual(pending.first?.items.map(\.control), [.useMenuBar, .openCollapsedBar, .openNotifications])
+        for key in ["whats_new.use_menu_bar", "whats_new.customize_menu_bar", "whats_new.menu_bar_windows",
+                    "whats_new.menu_bar_windows_detail", "welcome.placement.menu_bar_layout"] {
+            for language in AppLanguage.allCases { XCTAssertNotEqual(L10n.text(key, language: language), key) }
+        }
+    }
+
     func testShippedHighlightsAreOrderedAndLocalized() {
         let shipped = WhatsNew.releases.map(\.version)
         XCTAssertEqual(shipped, shipped.sorted { WhatsNew.newer($0, than: $1) }, "Newest first")

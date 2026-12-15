@@ -586,6 +586,12 @@
 "help.tab.task" = "Reading a Task";
 "help.tab.everyday" = "Everyday Use";
 "help.tab.collaboration" = "Claude Calls Codex";
+"help.bar.menu_bar" = "Click any Pacer icon in the menu bar to see tasks and quota.";
+"help.use.menu_bar" = "Open the dropdown";
+"help.use.menu_bar_detail" = "Click a Pacer icon in the menu bar. Click again to close it.";
+"help.use.icons" = "Choose your icons";
+"help.use.icons_detail" = "In Layout, use Separate Icons to see more at once or One Icon to save space.";
+"help.use.caption.icons" = "Switch to One Icon";
 "help.bar.picture" = "The collapsed bar, enlarged: the task badge and speed on the left, the quota ring on the right";
 "help.bar.tasks" = "Task badge";
 "help.bar.tasks_detail" = "How many tasks are running; the ring is their average progress.";
@@ -707,6 +713,7 @@
 "welcome.placement.island_detail" = "At the top center of the screen, joined to the notch.";
 "welcome.placement.free_detail" = "Drag it anywhere; near a screen edge it snaps into a strip.";
 "welcome.placement.menu_bar_detail" = "Tuck it into the menu bar. Click the icon to open the panel.";
+"welcome.placement.menu_bar_layout" = "Choose what the menu bar shows in Layout, for example One Icon to save space.";
 "menu_bar.open_panel" = "Open Panel";
 "menu_bar.close_panel" = "Close Panel";
 "menu_bar.layout_subtitle" = "What the menu bar and expanded panel show, and in what order.";
@@ -1935,6 +1942,16 @@
 "antigravity.quota.low" = "Short-term quota for %@ is running low.";
 "antigravity.quota.week_low" = "Weekly quota for %@ is running low.";
 "antigravity.quota.empty" = "Short-term quota for %@ has run out.";
+"whats_new.menu_bar" = "Keep Pacer in the menu bar";
+"whats_new.menu_bar_detail" = "Choose Menu Bar in Position, and the island becomes icons in the menu bar. Click one to see tasks and quota. Each component gets its own icon by default; choose what shows in Layout, for example One Icon to save space.";
+"whats_new.use_menu_bar" = "Use the Menu Bar";
+"whats_new.customize_menu_bar" = "Customize the Menu Bar";
+"whats_new.menu_bar_windows" = "Keep Pacer in the taskbar";
+"whats_new.menu_bar_windows_detail" = "Choose Taskbar in Position, and the island becomes icons in the taskbar. Click one to see tasks and quota. By default, the task badge and each quota get their own icons. Choose what shows in Layout, for example One Icon to save space.";
+"whats_new.quota_components" = "The bar takes quota components";
+"whats_new.quota_components_detail" = "Add quota components in Layout; each shows the quota of one or two services.";
+"whats_new.alert_sound" = "Alerts can play a sound";
+"whats_new.alert_sound_detail" = "Pacer can play a sound when a task finishes or needs you. Turn it on in Notifications.";
 "whats_new.hide_island" = "Hide the island when idle";
 "whats_new.hide_island_detail" = "Set Hide when collapsed to When idle, and the island tucks into a Mac’s notch or shrinks to a thin line while nothing runs. The full bar comes back when a task needs you.";
 "whats_new.task_alerts" = "The island pops up alerts";
