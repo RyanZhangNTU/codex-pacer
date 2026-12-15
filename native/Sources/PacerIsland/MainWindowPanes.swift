@@ -412,10 +412,11 @@ struct ProviderQuotaRow: View {
     }
 }
 
-/// Each event in a row, with where it reminds you in two columns. The
-/// collapsed bar's warnings are chosen here. System notifications still follow
-/// their one switch (and DeepSeek's, its warning), so that column only shows
-/// the result until per-event notifications exist.
+/// Task alerts first: a task ending or needing you can pop up, sound and post
+/// a system notification, each with its own switch. Below, each warning in a
+/// row with where it reminds you in two columns; the collapsed bar's warnings
+/// are chosen here. System notifications follow their one switch (and
+/// DeepSeek's, its warning), so that column only shows the result.
 struct SettingsNotificationsPane: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var notificationPreference: SystemNotificationPreference
@@ -426,12 +427,12 @@ struct SettingsNotificationsPane: View {
     let openDeepSeek: () -> Void
     /// Each credits module's reminder choices.
     var credits: (AgentProvider) -> Binding<HarnessCreditsSettings> = { _ in .constant(.default) }
-    /// Opens the preference that controls how long ended tasks stay.
-    let openCollapseExpand: () -> Void
+    /// How long ended tasks stay listed.
+    @Binding var retention: Int
     private static let column: CGFloat = 76
 
     private enum Cell {
-        case always, none
+        case none
         case choice(Binding<Bool>, String)
         case follows(Bool, String)
     }
@@ -440,15 +441,9 @@ struct SettingsNotificationsPane: View {
     private var quotaModules: Bool { providers.contains { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true } }
 
     var body: some View {
-        MainCard {
-            CardToggle(title: L10n.text("settings.system_notifications"), isOn: Binding(get: { notificationPreference.enabled },
-                set: { notificationPreference.setEnabled($0) }))
-            if notificationPreference.denied {
-                Text(L10n.text("settings.notification_denied")).font(.system(size: 12)).foregroundStyle(MainPalette.attention)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        MainCard {
+        MainCard(title: L10n.text("main.notify.group.task_events")) {
+            CardToggle(title: L10n.text("show_expand.popups"), info: L10n.text("show_expand.popups_info"),
+                       isOn: $model.islandAlertPopups)
             CardToggle(title: L10n.text("main.notify.alert_sound"), info: L10n.text("main.notify.alert_sound_info"),
                        isOn: $model.taskAlertSound)
             if model.taskAlertSound {
@@ -458,13 +453,19 @@ struct SettingsNotificationsPane: View {
                                 options: MacTaskAlertSound.names.map { ($0, $0) }, reselectsCurrent: true)
                 }
             }
-        }
-        MainCard(title: L10n.text("main.notify.group.tasks"), titleTrailing: AnyView(columns)) {
-            row(L10n.text("main.notify.reply"), bar: .always, system: .follows(system, L10n.text("main.notify.reply")))
-            row(L10n.text("main.notify.end"), bar: .always, system: .follows(system, L10n.text("main.notify.end")))
+            CardToggle(title: L10n.text("settings.system_notifications"), info: L10n.text("settings.system_notifications_detail"),
+                       isOn: Binding(get: { notificationPreference.enabled }, set: { notificationPreference.setEnabled($0) }))
+            if notificationPreference.denied {
+                Text(L10n.text("settings.notification_denied")).font(.system(size: 12)).foregroundStyle(MainPalette.attention)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            CardPicker(title: L10n.text("reminders.retention"), selection: $retention, options: [
+                (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
+                (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
+                (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
         }
         if quotaModules {
-            MainCard(title: L10n.text("main.notify.group.quota")) {
+            MainCard(title: L10n.text("main.notify.group.quota"), titleTrailing: AnyView(columns)) {
                 row(CompactIslandLayout.Warning.fiveHour.label, note: L10n.text("main.notify.low_quota_note"),
                     bar: choice(.fiveHour), system: .follows(system, CompactIslandLayout.Warning.fiveHour.label))
                 row(CompactIslandLayout.Warning.quotaDelay.label, bar: choice(.quotaDelay), system: .none)
@@ -482,7 +483,8 @@ struct SettingsNotificationsPane: View {
             }
         }
         if providers.contains(.deepseek) {
-            MainCard(title: AgentProvider.deepseek.displayName, footer: L10n.text("main.notify.deepseek_one")) {
+            MainCard(title: AgentProvider.deepseek.displayName, footer: L10n.text("main.notify.deepseek_one"),
+                     titleTrailing: quotaModules ? nil : AnyView(columns)) {
                 row(L10n.text("main.notify.low_balance"),
                     field: amountField($lowBalance, label: L10n.text("reminders.low_balance"), automatic: model.deepseekAutomaticLowLine),
                     bar: choice(.lowBalance), system: follows(.lowBalance))
@@ -506,14 +508,9 @@ struct SettingsNotificationsPane: View {
             }
         }
         if !creditModules.isEmpty {
-            MainCard {
+            MainCard(titleTrailing: quotaModules || providers.contains(.deepseek) ? nil : AnyView(columns)) {
                 row(L10n.text("main.notify.low_credits"), note: L10n.text("main.notify.low_credits_note"),
                     bar: choice(.lowCredits), system: follows(.lowCredits))
-            }
-        }
-        MainCard {
-            CardRow(title: L10n.text("reminders.retention")) {
-                Button(SettingsPane.collapseExpand.title, action: openCollapseExpand).buttonStyle(.main)
             }
         }
     }
@@ -545,8 +542,6 @@ struct SettingsNotificationsPane: View {
 
     @ViewBuilder private func cell(_ cell: Cell) -> some View {
         switch cell {
-        case .always:
-            Text(L10n.text("main.notify.always")).font(.system(size: 12)).foregroundStyle(.secondary)
         case .none:
             Text("—").foregroundStyle(.tertiary).accessibilityLabel(L10n.text("main.notify.unavailable"))
         case .choice(let binding, let label):

@@ -15,7 +15,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         defer { removeTestDefaults(name) }
         XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview, "A first open lands on Overview")
         let moved: [String: SettingsPane] = ["connections": .remote, "reminders": .notifications,
-                                             "whatsNew": .about, "help": .about, "showExpand": .collapseExpand,
+                                             "whatsNew": .about, "help": .about, "showExpand": .position, "collapseExpand": .position,
                                              "appearance.position": .position]
         for (stored, pane) in moved {
             defaults.set(stored, forKey: SettingsPane.defaultsKey)
@@ -70,7 +70,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         defaults.set("expandedPanel", forKey: SettingsLayoutTab.defaultsKey)
         let routes: [(String, SettingsPane, SettingsLayoutTab)] = [
             ("collapsedBar", .layout, .collapsedBar), ("expandedPanel", .layout, .expandedPanel),
-            ("showExpand", .collapseExpand, .expandedPanel), ("collapseExpand", .collapseExpand, .expandedPanel),
+            ("showExpand", .position, .expandedPanel), ("collapseExpand", .position, .expandedPanel),
             ("position", .position, .expandedPanel), ("layout", .layout, .expandedPanel)
         ]
         // The argument domain is shared by every suite in this process.
@@ -90,13 +90,14 @@ final class MainWindowPreferenceTests: XCTestCase {
         let routes: [(SettingsDestination, [String])] = [
             (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
             (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display"]),
-            (.page(.collapseExpand), CollapseExpandRow.allCases.map(\.rawValue) + ["main.panel.expand.click"]),
+            (.page(.position), ["show_expand.hide", "main.panel.expand", "main.panel.expand.click", "show_expand.collapse_expand"]),
             (.page(.layout), ["layout.arrangement"]),
             (.editor(.collapsedBar), ["settings.pane.collapsed", "layout.option.single_core", "layout.quota_component.track",
                                      "layout.quota_component.outer", "common.restore_defaults"]),
             (.editor(.expandedPanel), ["settings.pane.expanded_panel", "main.panel.context_level", "main.panel.row_style",
                                       "panel.block.actions", "main.panel.restore"]),
-            (.page(.notifications), ["main.notify.reset_lead"]), (.page(.general), ["settings.open_at_login"])
+            (.page(.notifications), ["main.notify.reset_lead", "show_expand.popups", "main.notify.alert_sound", "reminders.retention",
+                                     "settings.system_notifications", "main.notify.group.task_events"]), (.page(.general), ["settings.open_at_login"])
         ]
         for (destination, keys) in routes {
             for key in keys {
@@ -174,7 +175,7 @@ final class MainWindowPreferenceTests: XCTestCase {
                                         "whats_new.arrange_items", "whats_new.bar_upgrade", "whats_new.fresh_look",
                                         "whats_new.free_move", "whats_new.screen_position"])
         XCTAssertEqual(links.map(\.1), [.page(.position), .editor(.collapsedBar), .page(.notifications),
-                                       .page(.collapseExpand), .page(.collapseExpand), .editor(.expandedPanel), .page(.modules), .page(.collapseExpand), .page(.collaboration),
+                                       .page(.position), .page(.notifications), .editor(.expandedPanel), .page(.modules), .page(.position), .page(.collaboration),
                                        .editor(.expandedPanel), .page(.modules), .editor(.expandedPanel), .editor(.collapsedBar),
                                        .page(.appearance), .page(.position), .page(.position)])
         for control: WhatsNew.Item.Control in [.openAtLogin, .showEmbeddedSessions, .showAppButtons] {

@@ -2,9 +2,10 @@
 
 ## 4.11.0
 
-- Mac and Windows: Choose **Menu Bar** on Mac or **Taskbar** on Windows in **Settings → Position**. Click a Pacer icon to see tasks and quota. Both start with **Separate Icons**. In **Settings → Layout**, choose what to show or switch to **One Icon** to save space.
-- Mac and Windows: Add **Quota** components in **Layout → Collapsed Bar**. Each can show one service’s quota or compare two services on an outer and inner ring. Choose rings, a number or both. The number can alternate between services or periods.
-- Mac and Windows: Turn on **Alert sound** in **Settings → Notifications** to hear when a task ends or needs you. Choose a sound to preview it. It works even with pop-ups and system notifications turned off.
+- Mac and Windows: Choose **Menu Bar** on Mac or **Taskbar** on Windows in **Settings → Position & Expand**. Click a Pacer icon to see tasks and quota. Both start with **Separate Icons**. In **Settings → Layout**, choose what to show or switch to **One Icon** to save space.
+- Mac and Windows: Add **Quota** components in **Layout → Collapsed Bar**. With one service, the ring splits into the 5-hour window on top and the 7-day window below. With two, it compares them on an outer and inner ring. Choose rings, a number or both. The number can alternate between services or periods.
+- Mac and Windows: Turn on **Alert sound** in **Settings → Alerts & Notifications** to hear when a task ends or needs you. Choose a sound to preview it. It works even with pop-ups and system notifications turned off.
+- Mac and Windows: **Notifications** is now **Alerts & Notifications** and starts with pop-up alerts, alert sound, system notifications and how long ended tasks stay. **Position** and **Collapse & Expand** are now one page, **Position & Expand**.
 - Mac and Windows: Antigravity tasks from the `agy` command line and SSH hosts now appear alongside app tasks. Click a local `agy` task to return to its terminal. Manage hosts in **Remote**.
 - Mac and Windows: Pacer keeps running, waiting and recently active tasks in view even with a long history. This also fixes duplicate Claude Desktop rows that wouldn’t open for SSH tasks.
 - Mac and Windows: Codex tasks set to **Approve for Me** no longer ask for your approval after a large response, such as a generated image.

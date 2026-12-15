@@ -48,7 +48,7 @@ public enum WhatsNew {
         Release(version: "4.10.0", items: [
             Item(symbol: "rectangle.topthird.inset.filled", titleKey: "whats_new.hide_island", detailKey: "whats_new.hide_island_detail",
                  control: .openCollapseExpand),
-            Item(symbol: "bell.badge", titleKey: "whats_new.task_alerts", detailKey: "whats_new.task_alerts_detail", control: .openCollapseExpand)
+            Item(symbol: "bell.badge", titleKey: "whats_new.task_alerts", detailKey: "whats_new.task_alerts_detail", control: .openNotifications)
         ]),
         Release(version: "4.9.0", items: [
             Item(symbol: "circle.bottomhalf.filled", titleKey: "whats_new.context_usage", detailKey: "whats_new.context_usage_detail",

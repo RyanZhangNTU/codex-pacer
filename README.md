@@ -134,7 +134,7 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
 
-New installs start in **Menu Bar** on Mac and **Free Move** on Windows. In **Settings → Position**, choose **Menu Bar** on Mac or **Taskbar** on Windows to tuck the island away. Click any Pacer icon to open the panel or right-click for **Refresh** and **Settings**.
+New installs start in **Menu Bar** on Mac and **Free Move** on Windows. In **Settings → Position & Expand**, choose **Menu Bar** on Mac or **Taskbar** on Windows to tuck the island away. Click any Pacer icon to open the panel or right-click for **Refresh** and **Settings**.
 
 **Separate Icons** shows tasks and quota side by side by default. In **Settings → Layout → Menu Bar** or **Taskbar**, choose what to show or switch to **One Icon** to see task progress while you work and quota when idle.
 

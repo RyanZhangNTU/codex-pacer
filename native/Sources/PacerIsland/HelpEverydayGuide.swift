@@ -66,7 +66,7 @@ struct HelpEverydayGuide: View {
             } else {
                 step(0, key: "help.use.open", detail: clicks ? "help.use.open_detail.click" : nil) {
                     if let openPane {
-                        Button(L10n.text("help.use.open.button")) { openPane(.page(.collapseExpand)) }.buttonStyle(.main)
+                        Button(L10n.text("help.use.open.button")) { openPane(.page(.position)) }.buttonStyle(.main)
                     }
                 }
             }

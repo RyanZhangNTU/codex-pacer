@@ -5,41 +5,31 @@ enum CollapseExpandRow: String, CaseIterable {
     case hide = "show_expand.hide"
     case expand = "main.panel.expand"
     case popups = "show_expand.popups"
-    case retention = "reminders.retention"
 
+    /// Settings keeps pop-ups with the other alerts; the welcome guide shows
+    /// them beside the island's own choices. Menu Bar mode has neither of those.
     static func shown(menuBar: Bool, welcome: Bool = false) -> [Self] {
-        allCases.filter { !(menuBar && ($0 == .hide || $0 == .expand)) && !(welcome && $0 == .retention) }
+        allCases.filter { $0 == .popups ? welcome : !menuBar }
     }
 }
 
-struct SettingsCollapseExpandPane: View {
+/// Position & Expand's lower half: how the island hides and opens, with a
+/// preview. Menu Bar mode has neither, so the page leaves it out there.
+struct SettingsCollapseExpandSection: View {
     @ObservedObject var model: IslandModel
     let attachesHere: Bool
-    let menuBar: Bool
-    @Binding var retention: Int
     /// The top centre, or a moved island resting against a screen edge.
     private var canHide: Bool { IslandHiddenGeometry.canHide(attached: attachesHere, edge: model.dockedEdge) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            if !menuBar {
-                CollapseExpandPreview(settings: .init(hideMode: model.islandHideMode, canHide: canHide,
-                    notch: model.atHardwareNotch ? model.screenNotchSize : .zero,
-                    alerts: model.islandAlertPopups, expandMode: model.expandMode), appearance: model.appearance)
-            }
-            MainCard {
-                ForEach(CollapseExpandRow.shown(menuBar: menuBar), id: \.self) { row in
-                    if row == .retention {
-                        CardPicker(title: L10n.text(row.rawValue), selection: $retention, options: [
-                            (5, L10n.text("settings.five_minutes")), (15, L10n.text("settings.fifteen_minutes")),
-                            (30, L10n.text("settings.thirty_minutes")), (60, L10n.text("settings.one_hour")),
-                            (240, L10n.text("settings.four_hours")), (0, L10n.text("settings.until_clicked"))])
-                    } else {
-                        CollapseExpandControl(model: model, row: row, canHide: canHide)
-                    }
-                }
+        MainCard(title: L10n.text("show_expand.collapse_expand")) {
+            ForEach(CollapseExpandRow.shown(menuBar: false), id: \.self) { row in
+                CollapseExpandControl(model: model, row: row, canHide: canHide)
             }
         }
+        CollapseExpandPreview(settings: .init(hideMode: model.islandHideMode, canHide: canHide,
+            notch: model.atHardwareNotch ? model.screenNotchSize : .zero,
+            alerts: model.islandAlertPopups, expandMode: model.expandMode), appearance: model.appearance)
     }
 }
 
@@ -66,8 +56,6 @@ struct CollapseExpandControl: View {
         case .popups:
             CardToggle(title: title, info: L10n.text("show_expand.popups_info"),
                        isOn: $model.islandAlertPopups)
-        case .retention:
-            EmptyView()
         }
     }
 }

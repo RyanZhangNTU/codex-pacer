@@ -233,7 +233,7 @@ struct WhatsNewItemRow: View {
 extension WhatsNew.Item {
     var settingsDestination: SettingsDestination? {
         switch titleKey {
-        case "whats_new.click_to_open": .page(.collapseExpand)
+        case "whats_new.click_to_open": .page(.position)
         case "whats_new.free_move", "whats_new.screen_position": .page(.position)
         default: control?.settingsDestination
         }
@@ -251,7 +251,7 @@ extension WhatsNew.Item.Control {
         case .openAppearance: .page(.appearance)
         case .openModules: .page(.modules)
         case .openCollaboration: .page(.collaboration)
-        case .openCollapseExpand: .page(.collapseExpand)
+        case .openCollapseExpand: .page(.position)
         case .openAtLogin, .showEmbeddedSessions, .showAppButtons, .codexHooksSetup: nil
         }
     }

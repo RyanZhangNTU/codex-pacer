@@ -214,8 +214,6 @@ struct SettingsView: View {
         } else {
             switch pane {
             case .position: PageHeader(title: pane.title, subtitle: L10n.text("position.subtitle"))
-            case .collapseExpand: PageHeader(title: pane.title,
-                subtitle: L10n.text(displayMode.isMenuBar ? "menu_bar.collapse_subtitle" : "collapse_expand.subtitle"))
             case .remote: PageHeader(title: pane.title, subtitle: SettingsConnectionsPane.summaryText(model))
             case .notifications: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.notifications"))
             case .collaboration: PageHeader(title: pane.title, subtitle: L10n.text("main.subtitle.collaboration"))
@@ -355,9 +353,9 @@ struct SettingsView: View {
                 displayMode = mode
             }), position: $position, displayID: $displayID, fullscreen: $fullscreen, positionPerDisplay: $positionPerDisplay,
                 openLayout: { navigation.open(.editor(.collapsedBar)) })
-        case .collapseExpand:
-            SettingsCollapseExpandPane(model: model, attachesHere: displayMode.attaches(at: model.screenNotchSize),
-                                       menuBar: displayMode.isMenuBar, retention: $completedRetention)
+            if !displayMode.isMenuBar {
+                SettingsCollapseExpandSection(model: model, attachesHere: displayMode.attaches(at: model.screenNotchSize))
+            }
         case .layout:
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
@@ -381,7 +379,7 @@ struct SettingsView: View {
             SettingsNotificationsPane(model: model, notificationPreference: notificationPreference, layout: activeBarLayout,
                 lowBalance: $deepseekLowBalance, spikeLimit: $deepseekSpikeLimit,
                 providers: AgentProvider.allCases.filter { moduleEnabled($0) }, openDeepSeek: { pane = .deepseek },
-                credits: creditBinding, openCollapseExpand: { pane = .collapseExpand })
+                credits: creditBinding, retention: $completedRetention)
         case .codex, .claude, .deepseek:
             if let provider = pane.provider { providerPane(provider) }
         case .remote:
