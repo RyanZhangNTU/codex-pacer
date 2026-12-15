@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "f827cb46d4cc3086772768c0b31ba2ffc59fc458f44bbe4bfb42d99424f423c0",
-    "windows/EngineSupport/Resources/Localization/en.json": "8c13ea570192ba2ed0a9ce5f6c62f170214c585f016eccd6b46f8ada4a655a4f"
+    "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2093,7 +2093,7 @@
     "windows.updates.window_title": "Software Update",
     "windows.welcome.taskbar_layout": "Choose what the taskbar shows in Layout, for example One Icon to save space.",
     "windows.whats_new.customize_taskbar": "Customize the Taskbar",
-    "windows.whats_new.use_taskbar": "Use the Taskbar",
+    "windows.whats_new.use_taskbar": "Show in Taskbar",
     "workbuddy-ai.login.prompt": "Sign in to show your WorkBuddy AI credits",
     "workbuddy-ai.login.prompt_detail": "Use the account you use in WorkBuddy AI. This window closes by itself once you're signed in.",
     "workbuddy-ai.login.signed_in": "Signed in to WorkBuddy AI",

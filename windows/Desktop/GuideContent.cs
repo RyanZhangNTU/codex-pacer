@@ -732,9 +732,17 @@ internal sealed partial class GuideContent : StackPanel
         if (control is FrameworkElement end) { end.VerticalAlignment = VerticalAlignment.Center; Grid.SetColumn(end, 2); row.Children.Add(end); }
         host.Children.Add(row); host.Children.Add(box); return host;
     }
-    /// "Settings ›" at the end of a highlight whose setting lives on a page.
+    /// The update note can enable Taskbar directly. History always links to the setting.
     private Button? PaneLink(GuideItem item, bool updateNote = false)
     {
+        if (updateNote && item.Control == "useMenuBar")
+        {
+            var show = Button(ui.Text("windows.whats_new.use_taskbar"), "guide.control." + item.Control,
+                async () => await Edit(() => Preference(GuideControls.UseTaskbar)));
+            show.Margin = new Thickness(8, 0, 0, 0);
+            refresh.Add(() => show.Focusable = show.IsEnabled = !changing && !session.RequiresRestart && !session.Current.TaskbarMode);
+            return show;
+        }
         // The engine sends localized titles and details. Some highlights share a control but lead to different pages.
         string? pane = item.Control switch
         {
@@ -750,41 +758,10 @@ internal sealed partial class GuideContent : StackPanel
         var text = Text(ui.Text("whats_new.open_settings"), 12.5); text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsLinkText"); content.Children.Add(text);
         var chevron = new IconGlyph { Symbol = "chevron.right", Width = 9, Height = 9, Margin = new Thickness(3, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
-        var linkStyle = (Style)FindResource("SettingsLink");
-        var button = new Button { Style = linkStyle, ContentTemplate = null, Content = content, Cursor = Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
+        var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
         string openLabel = ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal);
         Identify(button, "guide.control." + (item.Control ?? pane), openLabel);
-        if (item.Control == "useMenuBar")
-        {
-            if (updateNote) editors.Add(button);
-            bool? displayedMode = null;
-            refresh.Add(() =>
-            {
-                bool taskbar = session.Current.TaskbarMode;
-                if (displayedMode == taskbar) return;
-                displayedMode = taskbar;
-                if (updateNote && !taskbar)
-                {
-                    string label = ui.Text("windows.whats_new.use_taskbar");
-                    button.ClearValue(StyleProperty); button.ClearValue(ContentControl.ContentTemplateProperty);
-                    button.ClearValue(CursorProperty); button.Content = label;
-                    AutomationProperties.SetName(button, label);
-                }
-                else
-                {
-                    text.Text = ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : "whats_new.open_settings");
-                    button.Style = linkStyle; button.ContentTemplate = null; button.Cursor = Cursors.Hand; button.Content = content;
-                    AutomationProperties.SetName(button, taskbar ? text.Text : openLabel);
-                }
-            });
-            button.Click += async (_, _) =>
-            {
-                if (session.Current.TaskbarMode) settings("collapsedBar");
-                else if (updateNote) await Edit(() => Preference(GuideControls.UseTaskbar));
-                else settings(pane);
-            };
-        }
-        else button.Click += (_, _) => settings(pane);
+        button.Click += (_, _) => settings(pane);
         return button;
     }
     private Button InfoToggle(string title, Border box)

@@ -194,8 +194,8 @@ internal static class GuideArt
     internal static readonly TaskbarInk DarkTaskbar = new(false, "multicolor");
     internal static TaskbarIconFace TaskbarBadge(EngineHeader header, double size, bool warning = false) =>
         new(TaskbarFaceKind.Activity, header, BadgeOptions.Default, null, warning, DarkTaskbar, size);
-    internal static TaskbarIconFace TaskbarQuota(double size) =>
-        new(TaskbarFaceKind.Quota, null, BadgeOptions.Default, new([new("claude", 64, false, 0.40)], "single", null), false, DarkTaskbar, size);
+    internal static TaskbarIconFace TaskbarQuota(double size, CompactRing? ring = null) =>
+        new(TaskbarFaceKind.Quota, null, BadgeOptions.Default, new([ring ?? new CompactRing("claude", 64, false, 0.40)], "single", null), false, DarkTaskbar, size);
 
     internal static FrameworkElement TaskbarScene(bool tall = false)
     {

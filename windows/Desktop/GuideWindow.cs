@@ -13,7 +13,7 @@ namespace CodexPacer.Windows;
 internal sealed class GuideWindow : Window
 {
     private const double WelcomeHeight = 580;
-    // Keep the info button beside the title even with the longer Customize the Taskbar link.
+    // Leave room for the title and info button beside Show in Taskbar.
     private const double NoteMargin = 26;
     private readonly UiText ui;
     private readonly GuideContent body;

@@ -60,15 +60,31 @@ internal static class GuidePageChecks
                 && !SelfAndDescendants(body).OfType<WarningMark>().Any(), "Both magnifiers use the island controls with one quota ring per example");
             Check(AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.on_track")) && !body.CarouselRunning,
                 "The overview starts on track and stays still with animations off");
+            var positionHighlight = Find<Border>(body, "welcome.customize.highlight.1");
+            var positionCard = positionHighlight.Parent ?? throw new InvalidOperationException("Expected the Position & Expand card");
+            var positionLabels = Descendants(positionCard).OfType<TextBlock>().Where(text => text.IsVisible).Select(text => text.Text).ToHashSet();
+            Check(positionLabels.Contains(ui.Text("main.pane.position_expand")) && positionLabels.Contains(ui.Text("welcome.customize.position_windows")),
+                "The Position & Expand card names the three Windows modes");
+            var positionFrames = Descendants(positionCard).OfType<Viewbox>().Where(frame => frame.Child is Canvas).ToArray();
+            Check(positionFrames.Length == 4 && positionFrames[0].Opacity == 1 && positionFrames.Skip(1).All(frame => frame.Opacity == 0),
+                "The four position previews start on the attached island");
+            var taskbarIcons = Descendants(positionFrames[3]).OfType<TaskbarIconFace>().ToArray();
+            Check(taskbarIcons is [{ Badge.CoreText: "2" }, { Badge: null }]
+                && Canvas.GetLeft(taskbarIcons[0]) + taskbarIcons[0].Width < Canvas.GetLeft(taskbarIcons[1])
+                && Descendants(taskbarIcons[1]).OfType<CompactQuotaGlyph>().Single().RingCount == 1
+                && !Descendants(positionFrames[3]).OfType<TextBlock>().Any(text => text.Text.Contains('%')),
+                "The fourth preview shows a task badge followed by a separate quota ring without a percentage");
             Check(Find<Button>(window, "welcome.next").IsDefault && !Has(window, "welcome.back"), "The first page offers only Continue");
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-1-" + language + (dark ? "-dark" : "-light") + ".png"));
             if (language == "en" && !dark)
             {
                 guideAppearance.Set(guideAppearance.Current with { Animations = true });
-                await Until(() => Find<Border>(body, "welcome.customize.highlight.1").Opacity == 1);
+                await Until(() => positionHighlight.Opacity == 1 && positionFrames[1].Opacity == 1);
                 await Until(() => AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.fast")));
                 var paceRings = SelfAndDescendants(map).OfType<CompactQuotaGlyph>().ToArray();
                 await Until(() => paceRings[1].Opacity == 0 && paceRings[2].Opacity == 1);
+                await Until(() => positionFrames[3].Opacity == 1 && Find<Border>(body, "welcome.customize.highlight.0").Opacity == 1);
+                Capture(window.ClientContent, Path.Combine(output, "pages-welcome-1-taskbar-frame-en-light.png"));
                 window.Hide(); await Pump(); Check(!body.CarouselRunning, "Hiding the overview stops its timer");
                 window.Show(); await Pump(); Check(body.CarouselRunning, "Showing the overview resumes its timer");
             }
@@ -592,15 +608,18 @@ internal static class GuidePageChecks
         }
         static Button Control(GuideContent page, string name) => Descendants(page).OfType<Button>().Single(button =>
             button.IsVisible && AutomationProperties.GetAutomationId(button) == "guide.control." + name);
-        void CheckAction(Button button, string key, bool link, string? title = null)
+        void CheckAction(Button button, string key, string? title = null, bool enabled = true)
         {
+            bool link = title != null;
             string label = ui.Text(key);
             string name = title == null ? label : ui.Text("whats_new.open_settings_label").Replace("%@", title, StringComparison.Ordinal);
-            Check(button.IsVisible && button.Focusable && AutomationProperties.GetName(button) == name
+            Check(button.IsEnabled == enabled && button.Focusable == enabled, $"Expected {key} to be enabled and focusable only when available");
+            Check(button.IsVisible && AutomationProperties.GetName(button) == name
                 && Descendants(button).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == label)
                 && ReferenceEquals(button.Style, button.FindResource("SettingsLink")) == link
                 && Descendants(button).OfType<IconGlyph>().Any(icon => icon.IsVisible && icon.Symbol == "chevron.right") == link,
                 "The highlighted action has its visible label, accessible name and button or link style for " + key);
+            if (!enabled) AccessibilityChecks.RejectDisabled(button);
         }
         var history = await History();
         var item = items[0];
@@ -615,12 +634,19 @@ internal static class GuidePageChecks
             void CheckLabels(bool taskbar)
             {
                 window.UpdateLayout(); settings.UpdateLayout();
-                CheckAction(fromNote, taskbar ? "windows.whats_new.customize_taskbar" : "windows.whats_new.use_taskbar", taskbar);
-                CheckAction(fromHistory, taskbar ? "windows.whats_new.customize_taskbar" : "whats_new.open_settings", true, taskbar ? null : item.Title);
+                CheckAction(fromNote, "windows.whats_new.use_taskbar", enabled: !taskbar);
+                CheckAction(fromHistory, "whats_new.open_settings", item.Title);
                 var title = Descendants(note).OfType<TextBlock>().Single(text => text.Text == item.Title);
                 var info = Find<Button>(note, "guide.info." + item.Title.GetHashCode().ToString("x"));
-                Check(info.TranslatePoint(new Point(), note).X >= title.TranslatePoint(new Point(title.ActualWidth, 0), note).X,
+                Check(title.ActualHeight < 2 * title.FontSize && info.TranslatePoint(new Point(), note).X >= title.TranslatePoint(new Point(title.ActualWidth, 0), note).X,
                     "The Taskbar title and its info button stay on the same line in both modes");
+            }
+            async Task CheckHistoryPosition(bool taskbar)
+            {
+                Invoke(fromHistory);
+                await Until(() => session.Current.LastSettingsPane == "position" && Has(settings, "settings.position.taskbar"));
+                Check(session.Current.TaskbarMode == taskbar && session.Current.SelectedLayoutTab == "expandedPanel",
+                    "History opens Position & Expand without changing the mode or Layout tab");
             }
             CheckLabels(false);
             Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-{ui.Language}-{(dark ? "dark" : "light")}.png"));
@@ -631,18 +657,18 @@ internal static class GuidePageChecks
                 var drawn = Descendants(page).OfType<IconGlyph>().Where(icon => icon.IsVisible && icon.ActualWidth > 0).Select(icon => icon.Symbol).ToHashSet();
                 Check(items.All(i => IconGlyph.Has(i.Symbol) && drawn.Contains(i.Symbol) && words.Any(text => text.IsVisible && text.Text == i.Title))
                     && !detail.IsVisible, "The note and history show all three titles and glyphs with the Taskbar detail closed");
-                foreach (var link in items.Skip(1)) CheckAction(Control(page, link.Control!), "whats_new.open_settings", true, link.Title);
+                foreach (var link in items.Skip(1)) CheckAction(Control(page, link.Control!), "whats_new.open_settings", link.Title);
                 Invoke(Find<Button>(page, "guide.info." + item.Title.GetHashCode().ToString("x"))); await Pump();
                 Check(detail.IsVisible, "The info button reveals the localized Taskbar explanation");
             }
             await session.ChangeAsync(p => p with { SettingsLayoutTab = "expandedPanel" });
             var before = session.Current;
-            Invoke(fromNote); await Until(() => session.Current.TaskbarMode && fromNote.IsEnabled);
+            Invoke(fromNote); await Until(() => session.Current.TaskbarMode && !fromNote.IsEnabled);
             Check(window.IsVisible && destination == null && session.Current == (before with { TaskbarMode = true }),
-                "Use the Taskbar changes only the mode and leaves the note open");
+                "Show in Taskbar changes only the mode and leaves the note open");
             CheckLabels(true);
             Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-taskbar-{ui.Language}-{(dark ? "dark" : "light")}.png"));
-            foreach (var (control, pane) in new[] { ("useMenuBar", "collapsedBar"), ("openCollapsedBar", "collapsedBar"), ("openNotifications", "notifications") })
+            foreach (var (control, pane) in new[] { ("openCollapsedBar", "collapsedBar"), ("openNotifications", "notifications") })
             {
                 destination = null;
                 Invoke(Control(note, control)); await Pump();
@@ -650,20 +676,16 @@ internal static class GuidePageChecks
             }
             await session.ChangeAsync(p => p with { TaskbarMode = false });
             CheckLabels(false);
-            Invoke(fromHistory);
-            await Until(() => session.Current.LastSettingsPane == "position" && Has(settings, "settings.position.taskbar"));
-            Check(!session.Current.TaskbarMode, "History opens Position without enabling Taskbar");
+            await CheckHistoryPosition(false);
             Invoke(Control(await History(), "openNotifications"));
             await Until(() => session.Current.LastSettingsPane == "notifications" && Has(settings, "settings.reminders.alertSound"));
             Invoke(Control(await History(), "openCollapsedBar"));
             await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar");
-            var reopened = await History();
+            fromHistory = Control(await History(), "useMenuBar");
             await session.ChangeAsync(p => p with { TaskbarMode = true, SettingsLayoutTab = "expandedPanel" });
             await Pump();
-            var customize = Control(reopened, "useMenuBar");
-            CheckAction(customize, "windows.whats_new.customize_taskbar", true);
-            Invoke(customize);
-            await CheckTaskbarLayout(settings, session, ui);
+            CheckLabels(true);
+            await CheckHistoryPosition(true);
             await session.ChangeAsync(_ => before);
         }
         finally { window.Close(); }

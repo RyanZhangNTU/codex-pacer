@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "37653a0e1e07f501ff7cb109ed9412fb40463ac7e81faca4de5d18c82b42cc56",
-    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "c2b125ac20714c903c593d338ee825ec32c3412d3eb25ab8d50e8d693a6326f5"
+    "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
     "account.credit_balance": "\u5269\u4f59\u79ef\u5206\uff1a%@",
@@ -2093,7 +2093,7 @@
     "windows.updates.window_title": "\u8f6f\u4ef6\u66f4\u65b0",
     "windows.welcome.taskbar_layout": "\u4efb\u52a1\u680f\u663e\u793a\u4ec0\u4e48\u53ef\u4ee5\u5728\u201c\u5e03\u5c40\u201d\u91cc\u81ea\u5b9a\u4e49\uff0c\u6bd4\u5982\u6362\u6210\u5355\u56fe\u6807\u8282\u7701\u7a7a\u95f4\u3002",
     "windows.whats_new.customize_taskbar": "\u81ea\u5b9a\u4e49\u4efb\u52a1\u680f",
-    "windows.whats_new.use_taskbar": "\u6539\u7528\u4efb\u52a1\u680f",
+    "windows.whats_new.use_taskbar": "\u5728\u4efb\u52a1\u680f\u4e2d\u663e\u793a",
     "workbuddy-ai.login.prompt": "\u767b\u5f55 WorkBuddy AI\uff0c\u663e\u793a\u79ef\u5206",
     "workbuddy-ai.login.prompt_detail": "\u7528\u4f60\u5728 WorkBuddy AI \u91cc\u767b\u5f55\u7684\u8d26\u53f7\u3002\u767b\u5f55\u540e\u7a97\u53e3\u81ea\u52a8\u5173\u95ed\u3002",
     "workbuddy-ai.login.signed_in": "\u5df2\u767b\u5f55 WorkBuddy AI",

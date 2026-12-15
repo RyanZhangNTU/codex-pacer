@@ -23,7 +23,7 @@
   "windows.taskbar_icons_separate_detail": "Activity and each quota get a tray icon of their own and don't switch when idle.",
   "windows.taskbar_layout_hint": "Click an icon to see its settings.",
   "windows.welcome.taskbar_layout": "Choose what the taskbar shows in Layout, for example One Icon to save space.",
-  "windows.whats_new.use_taskbar": "Use the Taskbar",
+  "windows.whats_new.use_taskbar": "Show in Taskbar",
   "windows.whats_new.customize_taskbar": "Customize the Taskbar",
   "windows.help.bar.taskbar": "Click any Pacer icon in the taskbar to see tasks and quota.",
   "windows.help.bar.speed_detail": "The island shows output speed. Taskbar icons don’t show speed.",

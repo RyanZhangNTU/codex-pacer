@@ -23,7 +23,7 @@
   "windows.taskbar_icons_separate_detail": "活动和每个额度各占一个托盘图标，空闲时也不切换。",
   "windows.taskbar_layout_hint": "点图标查看设置。",
   "windows.welcome.taskbar_layout": "任务栏显示什么可以在“布局”里自定义，比如换成单图标节省空间。",
-  "windows.whats_new.use_taskbar": "改用任务栏",
+  "windows.whats_new.use_taskbar": "在任务栏中显示",
   "windows.whats_new.customize_taskbar": "自定义任务栏",
   "windows.help.bar.taskbar": "点任务栏里的任一 Pacer 图标，查看任务和额度。",
   "windows.help.bar.speed_detail": "灵动岛显示输出速度，任务栏图标不显示速度。",

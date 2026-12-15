@@ -2089,7 +2089,7 @@
     "windows.updates.window_title": "软件更新",
     "windows.welcome.taskbar_layout": "任务栏显示什么可以在“布局”里自定义，比如换成单图标节省空间。",
     "windows.whats_new.customize_taskbar": "自定义任务栏",
-    "windows.whats_new.use_taskbar": "改用任务栏",
+    "windows.whats_new.use_taskbar": "在任务栏中显示",
     "workbuddy-ai.login.prompt": "登录 WorkBuddy AI，显示积分",
     "workbuddy-ai.login.prompt_detail": "用你在 WorkBuddy AI 里登录的账号。登录后窗口自动关闭。",
     "workbuddy-ai.login.signed_in": "已登录 WorkBuddy AI",
