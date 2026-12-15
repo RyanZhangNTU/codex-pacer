@@ -25,7 +25,8 @@ internal static class ProviderHomeSettingsChecks
         var initial = new DesktopPreferences
         {
             LastSettingsPane = "overview", MonitorSSH = false,
-            ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "disabled",
+            // Antigravity also has quota windows and starts automatic, so a machine that has it would add a quota card.
+            ProviderModes = new() { ["codex"] = "disabled", ["claude"] = "disabled", ["deepseek"] = "disabled", ["antigravity"] = "disabled",
                 ["workbuddy"] = "disabled", ["future-harness"] = "enabled" }
         };
         var session = new PreferencesSession(initial, value => engine.SendAsync("configure", value), _ => true);
