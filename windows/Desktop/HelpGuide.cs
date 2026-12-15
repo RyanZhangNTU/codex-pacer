@@ -53,6 +53,9 @@ internal sealed partial class GuideContent
         Loaded += (_, _) => Motion(); Unloaded += (_, _) => Motion(); IsVisibleChanged += (_, _) => Motion();
         SetHelpMotion(animations, dark);
 
+        // A mode change can replace the current demo while Refresh is walking its callbacks.
+        Action? refreshPane = null;
+        refresh.Add(() => refreshPane?.Invoke());
         foreach (string tab in new[] { "bar", "task", "everyday", "collaboration" })
         {
             string key = "help.tab." + tab, name = ui.Text(key);
@@ -61,12 +64,15 @@ internal sealed partial class GuideContent
             label.Children.Add(new TextBlock { Text = name, Margin = new Thickness(7, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
             var choice = new RadioButton { Style = (Style)FindResource("SettingsHelpTab"), Content = label, Margin = new Thickness(0, 0, 4, 0) };
             Identify(choice, key, name);
-            choice.Checked += (_, _) =>
+            choice.Checked += (_, _) => ShowPane();
+            void ShowPane()
             {
+                bool taskbar = Preferences.TaskbarMode;
+                Action? refreshOpenMode = null;
                 helpTransition.Begin(guideMotion && pane.Children.Count > 0);
                 SetGuideMotion(false, helpDark); EndGuidePage();
                 foreach (UIElement child in pane.Children) PageAccessibility.Retire(child);
-                pane.Children.Clear(); refresh.Clear();
+                pane.Children.Clear();
                 if (tab == "collaboration")
                 {
                     var intro = new CollaborationIntro(ui, help: true);
@@ -78,21 +84,19 @@ internal sealed partial class GuideContent
                 {
                     switch (tab)
                     {
-                        case "bar": BarGuide(pane, samples.Badge, help); break;
+                        case "bar": BarGuide(pane, samples.Badge, help, taskbar); break;
                         case "task": TaskRowGuide(samples, pane, help: true); break;
-                        case "everyday": EverydayGuide(pane, samples, help); break;
-                    }
-                    if (tab is "bar" or "everyday")
-                    {
-                        var taskbar = Text(ui.Text("windows.help.taskbar"), 11.5);
-                        taskbar.Margin = new Thickness(0, 8, 0, 0);
-                        Identify(taskbar, "help.taskbar", taskbar.Text);
-                        pane.Children.Add(taskbar);
+                        case "everyday": refreshOpenMode = EverydayGuide(pane, samples, help, taskbar); break;
                     }
                 }
                 else pane.Children.Add(Text(ui.Text("windows.settings.apply_failed")));
+                refreshPane = () =>
+                {
+                    if ((tab is "bar" or "everyday") && taskbar != Preferences.TaskbarMode) ShowPane();
+                    else refreshOpenMode?.Invoke();
+                };
                 Motion();
-            };
+            }
             tabs.Children.Add(choice);
         }
         ((RadioButton)tabs.Children[0]).IsChecked = true;

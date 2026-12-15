@@ -12,15 +12,17 @@ namespace CodexPacer.Windows;
 
 internal sealed partial class GuideContent
 {
-    private void EverydayGuide(Panel pane, WelcomeSamples samples, HelpSamples help)
+    private Action? EverydayGuide(Panel pane, WelcomeSamples samples, HelpSamples help, bool taskbar)
     {
         const double beat = 2.6;
         double[] stills = [1.8, 4.2, 6.9, 9.7];
-        string[] keys = ["open", "back", "clear", "move"];
+        string[] keys = [taskbar ? "windows.help.use.taskbar" : "help.use.open", "help.use.back", "help.use.clear",
+            taskbar ? "help.use.icons" : "help.use.move"];
         var clock = new Stopwatch();
         double start = 0;
         int current = -1;
-        var scene = new EverydayScene(ui, samples.Tasks.Single(task => task.State == "estimated").Row, help);
+        var scene = new EverydayScene(ui, samples.Tasks.Single(task => task.State == "estimated").Row, help, taskbar);
+        Action? refreshOpenMode = null;
         var demo = new Border { Width = 300, Height = 260, CornerRadius = new CornerRadius(14), Padding = new Thickness(14),
             VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left };
         demo.SetResourceReference(Border.BackgroundProperty, "SettingsBackground");
@@ -42,9 +44,9 @@ internal sealed partial class GuideContent
         for (int i = 0; i < keys.Length; i++)
         {
             int index = i;
-            string key = "help.use." + keys[i], digit = (i + 1).ToString(CultureInfo.InvariantCulture);
+            string key = keys[i], digit = (i + 1).ToString(CultureInfo.InvariantCulture);
             string name = ui.Text("help.use.show_step").Replace("%d", digit, StringComparison.Ordinal);
-            captions[i] = ui.Text("help.use.caption." + digit);
+            captions[i] = ui.Text(taskbar && i == 3 ? "help.use.caption.icons" : "help.use.caption." + digit);
             var line = new DockPanel { Margin = new Thickness(0, i == 0 ? 0 : 13, 0, 0) };
             var number = numbers[i] = new Border { Width = 22, Height = 22, BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(11) };
             number.Child = new TextBlock { Text = digit, FontSize = 12, FontWeight = FontWeights.SemiBold,
@@ -55,10 +57,10 @@ internal sealed partial class GuideContent
             title.MinHeight = 20; AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level2); words.Children.Add(title);
             var detail = Text(ui.Text(key + "_detail"), 12); detail.SetResourceReference(TextBlock.ForegroundProperty, "SettingsSecondary");
             detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
-            if (i is 0 or 3)
+            if (i == 3 || i == 0 && !taskbar)
             {
-                string destination = i == 0 ? "collapseExpand" : "position";
-                var go = Button(ui.Text(key + ".button"), key + ".button", () => settings(destination));
+                string destination = taskbar ? "collapsedBar" : i == 0 ? "collapseExpand" : "position";
+                var go = Button(ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : key + ".button"), key + ".button", () => settings(destination));
                 go.HorizontalAlignment = HorizontalAlignment.Left; go.Margin = new Thickness(0, 5, 0, 0); words.Children.Add(go);
             }
             line.Children.Add(words); steps.Children.Add(line);
@@ -69,11 +71,11 @@ internal sealed partial class GuideContent
             {
                 void RefreshOpenMode()
                 {
-                    bool click = Preferences.IslandExpandMode == "click";
+                    bool click = taskbar || Preferences.IslandExpandMode == "click";
                     if (scene.ClickToOpen == click) return;
                     scene.ClickToOpen = click;
                     string suffix = click ? ".click" : "";
-                    detail.Text = ui.Text("help.use.open_detail" + suffix);
+                    if (!taskbar) detail.Text = ui.Text("help.use.open_detail" + suffix);
                     captions[0] = ui.Text("help.use.caption.1" + suffix);
                     AutomationProperties.SetName(dotButton, DotName(0));
                     if (current == 0)
@@ -82,7 +84,7 @@ internal sealed partial class GuideContent
                         if (!guideMotion) scene.Draw(stills[0], false);
                     }
                 }
-                RefreshOpenMode(); refresh.Add(RefreshOpenMode);
+                RefreshOpenMode(); refreshOpenMode = RefreshOpenMode;
             }
         }
         footer.Children.Add(caption);
@@ -124,6 +126,7 @@ internal sealed partial class GuideContent
         };
         Jump(0);
         StartCarousel(1.0 / 30, () => Frame((start + clock.Elapsed.TotalSeconds) % (keys.Length * beat), true));
+        return refreshOpenMode;
     }
 
     private sealed class EverydayScene : Canvas
@@ -131,9 +134,10 @@ internal sealed partial class GuideContent
         private const double Scale = 244.0 / 392;
         private readonly Border panel = new() { Background = Brushes.Black, ClipToBounds = true };
         private readonly Canvas content = new() { Width = 392 };
-        private readonly Canvas header = new() { Height = 34 };
+        private readonly bool taskbar;
         private readonly ActivityBadge badge;
-        private readonly FrameworkElement quota, percent;
+        private readonly FrameworkElement quota;
+        private readonly FrameworkElement? percent;
         private readonly TextBlock count;
         private readonly Border readHighlight, rowHighlight;
         private readonly TaskRow ended;
@@ -145,19 +149,33 @@ internal sealed partial class GuideContent
         private bool? wasCleared;
         internal bool ClickToOpen { get; set; }
 
-        internal EverydayScene(UiText ui, EngineTaskRow running, HelpSamples samples)
+        internal EverydayScene(UiText ui, EngineTaskRow running, HelpSamples samples, bool taskbar)
         {
-            this.samples = samples;
+            this.samples = samples; this.taskbar = taskbar;
             Width = 272; Height = 192; Clip = new RectangleGeometry(new Rect(0, 0, Width, Height), 10, 10);
-            Children.Add(GuideArt.Desktop(Width, Height, 12));
-            GuideArt.Place(this, trail, 136, 26);
+            Children.Add(GuideArt.Desktop(Width, Height, taskbar ? 0 : 12));
             var layer = new Canvas { RenderTransform = new ScaleTransform(Scale, Scale) };
+            if (taskbar)
+            {
+                var strip = new Canvas { Width = Width, Height = 32, Background = GuideArt.DarkTaskbar.Background };
+                GuideArt.Place(this, strip, 0, Height - strip.Height);
+                var activity = GuideArt.TaskbarBadge(samples.BeforeRead, 20);
+                badge = activity.Badge!;
+                GuideArt.Place(strip, activity, 202, 6);
+                quota = GuideArt.TaskbarQuota(20); GuideArt.Place(strip, quota, 230, 6);
+                GuideArt.Place(layer, content, 0, 0);
+            }
+            else
+            {
+                GuideArt.Place(this, trail, 136, 26);
+                var header = new Canvas { Height = 34 };
+                layer.Children.Add(header); GuideArt.Place(layer, content, 0, 34);
+                badge = GuideArt.Badge(samples.BeforeRead, 20); GuideArt.Place(header, badge, 14, 7);
+                GuideArt.Place(header, BarSpeed(), 44, 8);
+                quota = BarQuota(20); GuideArt.Place(header, quota, 0, 7);
+                percent = BarPercent(); GuideArt.Place(header, percent, 0, 8);
+            }
             panel.Child = layer; GuideArt.Place(this, panel, 0, 0);
-            layer.Children.Add(header); GuideArt.Place(layer, content, 0, 34);
-            badge = GuideArt.Badge(samples.BeforeRead, 20); GuideArt.Place(header, badge, 14, 7);
-            GuideArt.Place(header, BarSpeed(), 44, 8);
-            quota = BarQuota(20); GuideArt.Place(header, quota, 0, 7);
-            percent = BarPercent(); GuideArt.Place(header, percent, 0, 8);
             var label = new StackPanel { Orientation = Orientation.Horizontal };
             label.Children.Add(WhiteText(ui.Text("layout.group.tasks"), 11, true));
             count = WhiteText("", 11); count.Margin = new Thickness(6, 0, 0, 0); label.Children.Add(count);
@@ -185,14 +203,34 @@ internal sealed partial class GuideContent
             {
                 double x = Math.Clamp((t - from) / (to - from), 0, 1); return x * x * (3 - 2 * x);
             }
-            double expansion = Ease(0.7, 1.3) * (1 - Ease(8.2, 8.7)), clear = Ease(5.9, 6.35), drag = Ease(8.8, 9.6);
+            double expansion = Ease(0.7, 1.3) * (1 - Ease(8.2, 8.7)), clear = Ease(5.9, 6.35);
             double opacity = moving ? Ease(0, 0.3) * (1 - Ease(10, 10.4)) : 1;
-            panel.Width = 188 + (244 - 188) * expansion;
-            panel.Height = 22 + ((66 + TaskRow.TwoLineHeight * (2 - clear)) * Scale - 22) * expansion;
-            double radius = 7 + 3 * expansion;
-            panel.CornerRadius = new CornerRadius(drag > 0 ? radius : 0, drag > 0 ? radius : 0, radius, radius);
-            SetLeft(panel, (Width - panel.Width) / 2); SetTop(panel, 116 * drag); panel.Opacity = opacity;
-            SetLeft(quota, panel.Width / Scale - 69); SetLeft(percent, panel.Width / Scale - 43);
+            double rows = TaskRow.TwoLineHeight * (2 - clear);
+            Point bar, task, read, grab, end;
+            if (taskbar)
+            {
+                // Click the same icon to close the flyout. One Icon keeps the running task.
+                panel.Width = 244; panel.Height = (32 + rows) * Scale;
+                panel.CornerRadius = new CornerRadius(10); panel.Opacity = expansion;
+                double top = Height - 38 - panel.Height;
+                SetTop(panel, top + 5 * (1 - expansion));
+                quota.Visibility = t < 9 ? Visibility.Visible : Visibility.Collapsed;
+                bar = grab = new(212, 176); task = new(100, top + 31); read = new(195, top + 8);
+                end = Mix(bar, new(164, 124), Ease(8.8, 9.4));
+            }
+            else
+            {
+                double drag = Ease(8.8, 9.6), radius = 7 + 3 * expansion;
+                panel.Width = 188 + (244 - 188) * expansion;
+                panel.Height = 22 + ((66 + rows) * Scale - 22) * expansion;
+                panel.CornerRadius = new CornerRadius(drag > 0 ? radius : 0, drag > 0 ? radius : 0, radius, radius);
+                SetTop(panel, 116 * drag); panel.Opacity = opacity;
+                SetLeft(quota, panel.Width / Scale - 69); SetLeft(percent!, panel.Width / Scale - 43);
+                trail.Opacity = 0.55 * Ease(8.9, 9.2);
+                bar = new(132, 12); task = new(100, 52); read = new(190, 29); grab = new(134, 11);
+                end = new(grab.X, grab.Y + 116 * drag);
+            }
+            SetLeft(panel, (Width - panel.Width) / 2);
             content.Opacity = Ease(1, 1.3) * (1 - Ease(8.2, 8.45)); ended.Opacity = 1 - Ease(5.9, 6.2);
             if (wasCleared != (clear == 1))
             {
@@ -200,24 +238,24 @@ internal sealed partial class GuideContent
                 badge.Update(clear == 1 ? samples.AfterRead : samples.BeforeRead, false);
             }
             rowHighlight.Opacity = Ease(3.2, 3.4) * (1 - Ease(4.7, 4.9));
-            readHighlight.Opacity = Ease(5.6, 5.75) * (1 - Ease(6.3, 6.5)); trail.Opacity = 0.55 * Ease(8.9, 9.2);
-            Point bar = new(132, 12), task = new(100, 52), read = new(190, 29), grab = new(134, 11);
+            readHighlight.Opacity = Ease(5.6, 5.75) * (1 - Ease(6.3, 6.5));
             Point tip = t switch
             {
-                < 2.6 => Mix(new(150, 165), bar, Ease(0.1, 0.7)),
+                < 2.6 => Mix(new(150, taskbar ? 76 : 165), bar, Ease(0.1, 0.7)),
                 < 5.2 => Mix(bar, task, Ease(2.6, 3.1)),
                 < 7.8 => Mix(task, read, Ease(5.2, 5.7)),
                 < 8.8 => Mix(read, grab, Ease(7.8, 8.2)),
-                _ => new(grab.X, grab.Y + 116 * drag)
+                _ => end
             };
             SetLeft(pointer, tip.X); SetTop(pointer, tip.Y); pointer.Opacity = opacity;
             bool openClick = ClickToOpen && t < 2.6;
-            double clickTime = openClick ? 0.7 : t < 5.2 ? 3.2 : 5.75;
+            bool closeClick = taskbar && t >= 7.8;
+            double clickTime = openClick ? 0.7 : closeClick ? 8.2 : t < 5.2 ? 3.2 : 5.75;
             double spread = openClick && !moving ? 0.45 : (t - clickTime) / 0.7;
             ripple.Opacity = spread is >= 0 and < 1 ? (1 - spread) * opacity : 0;
             if (ripple.Opacity > 0)
             {
-                Point center = openClick ? bar : t < 5.2 ? task : read; SetLeft(ripple, center.X - 9); SetTop(ripple, center.Y - 9);
+                Point center = openClick || closeClick ? bar : t < 5.2 ? task : read; SetLeft(ripple, center.X - 9); SetTop(ripple, center.Y - 9);
                 var scale = (ScaleTransform)ripple.RenderTransform; scale.ScaleX = scale.ScaleY = 0.3 + 1.3 * spread;
             }
             static Point Mix(Point a, Point b, double f) => a + (b - a) * f;

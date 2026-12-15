@@ -118,6 +118,7 @@ internal static class GuidePageChecks
             // The cards stay disabled until the save finishes, which can outlast the preference change on a slow runner.
             var notch = Find<RadioButton>(window, "welcome.mode.notch"); var free = Find<RadioButton>(window, "welcome.mode.free");
             var taskbar = Find<RadioButton>(window, "welcome.mode.taskbar");
+            Check(Descendants(taskbar).OfType<TaskbarIconFace>().Count() == 2, "Welcome illustrates Separate Icons");
             var layoutHint = Find<TextBlock>(window, "welcome.placement.taskbar_layout");
             var popups = Find<CheckBox>(window, "welcome.placement.popups");
             window.UpdateLayout();
@@ -486,7 +487,8 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();
             Check(session.Current.WhatsNewVersion == null, "Settings lists all release history without marking it seen");
             Check(links.Count == 8 && links.All(uri => uri.Scheme == "https"), "All eight requested public links dispatch once without page network access");
-            await CheckTaskbarHighlight(settings, session, ui, shown, dark);
+            await CheckTaskbarHighlight(settings, session, ui, await Query("4.10.0", current: "4.11.0"), output, dark);
+            await CheckTaskbarHelp(settings, session, ui, appearance, output, dark);
             foreach (var (tab, button, destination) in new[] { ("collaboration", "help.collaboration.open_settings", "collaboration"),
                 ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "collapseExpand") })
             {
@@ -531,63 +533,108 @@ internal static class GuidePageChecks
         finally { sourceReady.TrySetResult(); settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");
     }
-    private static async Task CheckTaskbarHighlight(SettingsWindow settings, PreferencesSession session, UiText ui, GuideCatalog catalog, bool dark)
+    private static async Task CheckTaskbarHighlight(SettingsWindow settings, PreferencesSession session, UiText ui, GuideCatalog plan, string output, bool dark)
     {
-        // Exercise the same item in the update window and the running Settings page without depending on Core's release list.
-        var item = new GuideItem("rectangle.topthird.inset.filled", ui.Text("windows.whats_new.taskbar"),
-            ui.Text("windows.whats_new.taskbar_detail"), "useMenuBar");
-        var release = new GuideRelease("4.11.0", ui.Text("whats_new.version").Replace("%@", "4.11.0", StringComparison.Ordinal), [item]);
-        var plan = catalog with { Page = "whatsNew", Releases = [release], History = [release] };
-        var history = SelfAndDescendants(settings).OfType<GuideContent>().Single();
-        history.SettingsReleases(plan.History);
+        var items = plan.Releases.Single().Items;
+        Check(plan.Releases[0].Version == "4.11.0" && items.Select(i => i.Control).SequenceEqual(["useMenuBar", "openCollapsedBar", "openNotifications"])
+            && items.Select(i => i.Symbol).SequenceEqual(["menubar.rectangle", "chart.pie", "bell.badge"])
+            && items.Select(i => i.Title).SequenceEqual(new[] { "whats_new.menu_bar_windows", "whats_new.quota_components", "whats_new.alert_sound" }.Select(ui.Text))
+            && items[0].Detail == ui.Text("whats_new.menu_bar_windows_detail"), "The engine supplies all three Windows highlights in order");
+        async Task<GuideContent> History()
+        {
+            if (session.Current.LastSettingsPane != "about") await settings.NavigateAsync("whatsNew");
+            await Until(() => Has(settings, "guide.releaseNotes"));
+            var page = Descendants(settings).OfType<GuideContent>().Single();
+            // On later builds 4.11.0 will sit under Earlier Versions.
+            if (Has(page, "whats_new.release.4.11.0")) Find<Expander>(page, "whats_new.release.4.11.0").IsExpanded = true;
+            await Pump(); settings.UpdateLayout();
+            return page;
+        }
+        static Button Control(GuideContent page, string name) => Descendants(page).OfType<Button>().Single(button =>
+            button.IsVisible && AutomationProperties.GetAutomationId(button) == "guide.control." + name);
+        void CheckAction(Button button, string key, bool link, string? title = null)
+        {
+            string label = ui.Text(key);
+            string name = title == null ? label : ui.Text("whats_new.open_settings_label").Replace("%@", title, StringComparison.Ordinal);
+            Check(button.IsVisible && button.Focusable && AutomationProperties.GetName(button) == name
+                && Descendants(button).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == label)
+                && ReferenceEquals(button.Style, button.FindResource("SettingsLink")) == link
+                && Descendants(button).OfType<IconGlyph>().Any(icon => icon.IsVisible && icon.Symbol == "chevron.right") == link,
+                "The highlighted action has its visible label, accessible name and button or link style for " + key);
+        }
+        var history = await History();
+        var item = items[0];
         string? destination = null;
         var note = new GuideContent(ui, session, new Startup(), plan, pane => destination = pane, () => { });
         var window = new GuideWindow(ui, note, plan, dark) { ShowActivated = false, IsHitTestVisible = false };
         try
         {
             window.Show(); await Pump();
-            var fromNote = Find<Button>(note, "guide.control.useMenuBar");
-            var fromHistory = Find<Button>(history, "guide.control.useMenuBar");
+            var fromNote = Control(note, "useMenuBar");
+            var fromHistory = Control(history, "useMenuBar");
             void CheckLabels(bool taskbar)
             {
-                string label = ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : "windows.whats_new.use_taskbar");
-                foreach (var button in new[] { fromNote, fromHistory })
-                    Check(button.IsVisible && button.Focusable && AutomationProperties.GetName(button) == label
-                        && SelfAndDescendants(button).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == label),
-                        "The visible and accessible Taskbar action follows the live mode in both places");
+                window.UpdateLayout(); settings.UpdateLayout();
+                CheckAction(fromNote, taskbar ? "windows.whats_new.customize_taskbar" : "windows.whats_new.use_taskbar", taskbar);
+                CheckAction(fromHistory, taskbar ? "windows.whats_new.customize_taskbar" : "whats_new.open_settings", true, taskbar ? null : item.Title);
+                var title = Descendants(note).OfType<TextBlock>().Single(text => text.Text == item.Title);
+                var info = Find<Button>(note, "guide.info." + item.Title.GetHashCode().ToString("x"));
+                Check(info.TranslatePoint(new Point(), note).X >= title.TranslatePoint(new Point(title.ActualWidth, 0), note).X,
+                    "The Taskbar title and its info button stay on the same line in both modes");
             }
+            CheckLabels(false);
+            Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-{ui.Language}-{(dark ? "dark" : "light")}.png"));
             foreach (var page in new[] { note, history })
             {
                 var words = SelfAndDescendants(page).OfType<TextBlock>().ToArray();
                 var detail = words.Single(text => text.Text == item.Detail);
-                Check(words.Any(text => text.IsVisible && text.Text == item.Title) && !detail.IsVisible,
-                    "The Windows Taskbar highlight starts with its title");
+                var drawn = Descendants(page).OfType<IconGlyph>().Where(icon => icon.IsVisible && icon.ActualWidth > 0).Select(icon => icon.Symbol).ToHashSet();
+                Check(items.All(i => IconGlyph.Has(i.Symbol) && drawn.Contains(i.Symbol) && words.Any(text => text.IsVisible && text.Text == i.Title))
+                    && !detail.IsVisible, "The note and history show all three titles and glyphs with the Taskbar detail closed");
+                foreach (var link in items.Skip(1)) CheckAction(Control(page, link.Control!), "whats_new.open_settings", true, link.Title);
                 Invoke(Find<Button>(page, "guide.info." + item.Title.GetHashCode().ToString("x"))); await Pump();
                 Check(detail.IsVisible, "The info button reveals the localized Taskbar explanation");
             }
             await session.ChangeAsync(p => p with { SettingsLayoutTab = "expandedPanel" });
             var before = session.Current;
-            CheckLabels(false);
             Invoke(fromNote); await Until(() => session.Current.TaskbarMode && fromNote.IsEnabled);
-            Check(destination == null && session.Current == (before with { TaskbarMode = true }),
+            Check(window.IsVisible && destination == null && session.Current == (before with { TaskbarMode = true }),
                 "Use the Taskbar changes only the mode and leaves the note open");
             CheckLabels(true);
-            Invoke(fromNote); await Pump();
-            Check(destination == "collapsedBar", "Customize in the note requests the same Layout tab as Position");
+            foreach (var (control, pane) in new[] { ("useMenuBar", "collapsedBar"), ("openCollapsedBar", "collapsedBar"), ("openNotifications", "notifications") })
+            {
+                destination = null;
+                Invoke(Control(note, control)); await Pump();
+                Check(destination == pane, "The update note opens " + pane + " for " + control);
+            }
             await session.ChangeAsync(p => p with { TaskbarMode = false });
             CheckLabels(false);
-            Invoke(fromHistory); await Until(() => session.Current.TaskbarMode && fromHistory.IsEnabled);
-            CheckLabels(true);
             Invoke(fromHistory);
-            await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
-                && Has(settings, "settings.layout.tab.collapsedBar"));
-            var tab = Find<RadioButton>(settings, "settings.layout.tab.collapsedBar");
-            Check(tab.IsChecked == true && Equals(tab.Content, ui.Text("windows.taskbar"))
-                && Find<TextBlock>(settings, "settings.subtitle").Text == ui.Text("windows.taskbar_layout_subtitle"),
-                "Customize in history opens Taskbar in Layout even when Expanded Panel was last selected");
+            await Until(() => session.Current.LastSettingsPane == "position" && Has(settings, "settings.position.taskbar"));
+            Check(!session.Current.TaskbarMode, "History opens Position without enabling Taskbar");
+            Invoke(Control(await History(), "openNotifications"));
+            await Until(() => session.Current.LastSettingsPane == "notifications" && Has(settings, "settings.reminders.alertSound"));
+            Invoke(Control(await History(), "openCollapsedBar"));
+            await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar");
+            var reopened = await History();
+            await session.ChangeAsync(p => p with { TaskbarMode = true, SettingsLayoutTab = "expandedPanel" });
+            await Pump();
+            var customize = Control(reopened, "useMenuBar");
+            CheckAction(customize, "windows.whats_new.customize_taskbar", true);
+            Invoke(customize);
+            await CheckTaskbarLayout(settings, session, ui);
             await session.ChangeAsync(_ => before);
         }
         finally { window.Close(); }
+    }
+    private static async Task CheckTaskbarLayout(SettingsWindow settings, PreferencesSession session, UiText ui)
+    {
+        await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
+            && Has(settings, "settings.layout.tab.collapsedBar"));
+        var tab = Find<RadioButton>(settings, "settings.layout.tab.collapsedBar");
+        Check(tab.IsChecked == true && Equals(tab.Content, ui.Text("windows.taskbar"))
+            && Find<TextBlock>(settings, "settings.subtitle").Text == ui.Text("windows.taskbar_layout_subtitle"),
+            "Customize opens Taskbar in Layout even when Expanded Panel was last selected");
     }
     private static async Task CheckCollapseExpand(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
         TaskCompletionSource sourceReady, string output, bool dark)
@@ -716,16 +763,11 @@ internal static class GuidePageChecks
             var peer = UIElementAutomationPeer.CreatePeerForElement(choice);
             Check(peer.GetName() == ui.Text("help.tab." + tab) && peer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider { IsSelected: true },
                 "Each Help tab exposes its localized name and selection");
-            if (tab is "bar" or "everyday")
-            {
-                var taskbar = Find<TextBlock>(card, "help.taskbar");
-                Check(taskbar.IsVisible && taskbar.Text == ui.Text("windows.help.taskbar")
-                    && new[] { "appearance.position", "windows.taskbar", "layout.arrangement", "layout.icons.single" }
-                        .All(key => taskbar.Text.Contains(ui.Text(key), StringComparison.Ordinal))
-                    && taskbar.Foreground is SolidColorBrush ink && card.Background is SolidColorBrush paper && Contrast(ink.Color, paper.Color) >= 4.5,
-                    "Reading the Bar and Everyday Use explain Taskbar and One Icon with legible text");
-            }
-            else Check(!Has(card, "help.taskbar"), "The task and collaboration demos keep their own explanations");
+            Check(!Has(card, "help.bar.taskbar") && !Has(card, "help.use.icons.button") && !Descendants(card).OfType<TaskbarIconFace>().Any(),
+                "Island Help keeps only the island examples");
+            if (tab == "bar")
+                Check(Descendants(card).OfType<Viewbox>().Any(view => view.Height == 180 && Has(view, "help.bar.picture")),
+                    "The island diagram uses the full 180-point picture height");
             Check(scroller.ScrollableHeight <= 0.5 && scroller.ComputedVerticalScrollBarVisibility != Visibility.Visible,
                 $"{ui.Language} {tab} exceeds the default window by {scroller.ScrollableHeight} points");
             Check(card.ActualHeight >= height - 0.5, "The card keeps the tallest visited pane"); height = card.ActualHeight;
@@ -790,6 +832,100 @@ internal static class GuidePageChecks
             }
             Check(!body.CarouselRunning, "A picked bar part stays selected across tab and motion changes");
         }
+    }
+    private static async Task CheckTaskbarHelp(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
+        string output, bool dark)
+    {
+        var before = session.Current;
+        appearance.Set(appearance.Current with { Animations = false });
+        await session.ChangeAsync(p => p with { IslandExpandMode = "hover", SettingsLayoutTab = "expandedPanel" });
+        await window.NavigateAsync("help");
+        await Until(() => Has(window, "help.bar.picture")); await Pump();
+        var body = Descendants(window).OfType<GuideContent>().Single();
+        var card = Find<Border>(body, "help.card");
+        var scroller = Find<ScrollViewer>(window, "settings.content");
+        bool Shows(string key) => Descendants(card).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key));
+        void Click(string id) => Find<Button>(body, id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        TaskbarIconFace[] Icons(DependencyObject root) => Descendants(root).OfType<TaskbarIconFace>().Where(icon => icon.IsVisible).ToArray();
+        async Task SetMode(bool taskbar)
+        {
+            await session.ChangeAsync(p => p with { TaskbarMode = taskbar });
+            await Pump(); window.UpdateLayout();
+        }
+        void CheckFit(string tab)
+        {
+            window.UpdateLayout();
+            Check(Find<RadioButton>(body, "help.tab." + tab).IsChecked == true && !body.CarouselRunning
+                && scroller.ScrollableHeight <= 0.5 && scroller.ComputedVerticalScrollBarVisibility != Visibility.Visible,
+                $"{ui.Language} Taskbar Help stays on {tab} and fits the default window");
+            window.CapturePreview(Path.Combine(output, $"pages-help-taskbar-{tab}-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+        }
+
+        await SetMode(true);
+        var intro = Find<TextBlock>(card, "help.bar.taskbar");
+        Check(!Has(card, "help.bar.picture") && intro.IsVisible && intro.Text == ui.Text("windows.help.bar.taskbar")
+            && intro.Foreground is SolidColorBrush ink && card.Background is SolidColorBrush paper && Contrast(ink.Color, paper.Color) >= 4.5
+            && new[] { "layout.icons.separate", "windows.taskbar_icons_separate_detail", "layout.icons.single", "layout.icons.single_detail",
+                "windows.help.bar.speed_detail", "windows.help.bar.warning_detail" }.All(Shows),
+            "Reading the Bar replaces the island with localized Taskbar examples and legend details");
+        var separate = Find<Border>(card, "help.bar.separate");
+        var single = Find<Border>(card, "help.bar.single");
+        var pair = Icons(separate);
+        var first = Icons(single).Single();
+        Check(separate.TranslatePoint(new Point(separate.ActualWidth, 0), card).X < single.TranslatePoint(new Point(), card).X
+            && pair is [{ Badge.CoreText: "2", WarningDot.Opacity: 1 }, { Badge: null, WarningDot: null }]
+            && Descendants(pair[1]).OfType<CompactQuotaGlyph>().Single().RingCount == 1
+            && first is { Badge.CoreText: "2", WarningDot.Opacity: 1 }
+            && !Descendants(card).OfType<WarningMark>().Any() && !Descendants(card).OfType<TextBlock>().Any(t => t.Text.Contains("t/s")),
+            "Both strips put a dot only on the first icon and only Separate Icons adds the quota ring");
+        CheckFit("bar");
+        var badges = new[] { pair[0], first };
+        Click("help.legend.needs_you");
+        Check(badges.All(icon => icon.Badge is { ShowsHalo: true, Opacity: 1 }) && pair[1].Opacity < 1,
+            "Needs You lights both activity badges");
+        Click("help.legend.ended");
+        Check(badges.All(icon => icon.Badge!.CoreIsSolid), "Ended shows the completion mark in both modes");
+        Click("help.legend.warning");
+        Check(badges.All(icon => icon.WarningDot!.Opacity == 1 && icon.Badge!.Opacity < 1) && pair[1].Opacity < 1,
+            "Warnings lights only the two first-icon dots");
+        Click("help.legend.speed");
+        Check(badges.All(icon => icon.WarningDot!.Opacity < 1 && icon.Badge!.Opacity < 1) && pair[1].Opacity < 1,
+            "Speed has no taskbar face");
+        Click("help.legend.quota"); await Pump();
+        Check(pair[1].Opacity == 1 && pair[0].Badge!.Opacity < 1 && Descendants(Icons(single).Single()).OfType<CompactQuotaGlyph>().Any(),
+            "Quota lights the separate ring and replaces the busy badge in One Icon");
+        await SetMode(false);
+        Check(Has(card, "help.bar.picture") && !Has(card, "help.bar.taskbar") && Has(card, "help.pin.quota"),
+            "Returning to the island restores the picture and pins on the open tab");
+
+        Select(Find<RadioButton>(body, "help.tab.everyday")); await Pump();
+        Check(Has(card, "help.use.open.button") && Has(card, "help.use.move.button") && Shows("help.use.caption.1"),
+            "The island still offers opening and placement settings");
+        await SetMode(true);
+        var demo = Find<SampleSummary>(card, "help.use.demo");
+        var customize = Find<Button>(card, "help.use.icons.button");
+        Check(!Has(card, "help.use.open.button") && !Has(card, "help.use.move.button") && !Shows("help.use.move")
+            && new[] { "windows.help.use.taskbar", "windows.help.use.taskbar_detail", "help.use.icons", "help.use.icons_detail", "help.use.caption.1.click" }.All(Shows)
+            && Equals(customize.Content, ui.Text("windows.whats_new.customize_taskbar"))
+            && Icons(demo).Length == 2 && demo.Child is Canvas scene && !scene.Children.OfType<System.Windows.Shapes.Line>().Any()
+            && scene.Children.OfType<System.Windows.Shapes.Ellipse>().Single().Opacity > 0,
+            "Even with hover expansion saved, Taskbar opens with a click and replaces the drag lesson with Layout");
+        var activity = Icons(demo)[0];
+        var anchor = activity.TranslatePoint(new Point(), demo);
+        Click("help.use.step.4"); await Pump();
+        Check(Shows("help.use.caption.icons") && AutomationProperties.GetName(Find<Button>(card, "help.use.dot.4")).Contains(ui.Text("help.use.caption.icons"))
+            && Icons(demo).Single() == activity && activity.TranslatePoint(new Point(), demo) == anchor,
+            "The fourth step switches to One Icon without dragging the badge");
+        CheckFit("everyday");
+        Click("help.use.dot.1"); await Pump();
+        Check(Icons(demo).Length == 2 && Shows("help.use.caption.1.click"), "The first step restores Separate Icons");
+        await SetMode(false);
+        Check(Has(card, "help.use.open.button") && Has(card, "help.use.move.button") && !Has(card, "help.use.icons.button")
+            && Shows("help.use.caption.1"), "Leaving Taskbar restores the live island steps");
+        await SetMode(true);
+        Invoke(Find<Button>(card, "help.use.icons.button"));
+        await CheckTaskbarLayout(window, session, ui);
+        await session.ChangeAsync(_ => before);
     }
     private static double Contrast(Color first, Color second)
     {

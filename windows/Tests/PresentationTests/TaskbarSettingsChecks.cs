@@ -73,8 +73,9 @@ internal static class TaskbarSettingsChecks
             Check(cards[1].IsChecked == true && display.IsVisible && memory.IsVisible && reset.IsVisible && fullscreen.IsVisible
                 && !detail.IsVisible && Top(link) < Top(reset) && Top(reset) < Top(memory) && registry.Signal == null,
                 "Free Move puts the link under the choices, then the position controls, without a fullscreen subtitle or registry watcher");
-            Check(Descendants(taskbar).OfType<CompactQuotaGlyph>().Any(glyph => glyph.Taskbar != null && glyph.RingCount == 1),
-                "The Taskbar choice illustrates the tray with a quota ring");
+            Check(Descendants(taskbar).OfType<TaskbarIconFace>().ToArray() is [{ Badge.CoreText: "2" }, { Badge: null }]
+                && Descendants(taskbar).OfType<CompactQuotaGlyph>().Any(glyph => glyph.Taskbar != null && glyph.RingCount == 1),
+                "The Taskbar choice illustrates the default activity and quota icons");
             Check(Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.position_subtitle"), "Position's subtitle names the taskbar");
             Select(taskbar);
             await Wait(() => session.Current.TaskbarMode && link.IsEnabled, "Selecting Taskbar saves the mode");
@@ -113,7 +114,7 @@ internal static class TaskbarSettingsChecks
             Check(Equals(tab.Content, ui.Text("windows.taskbar")) && tab.IsChecked == true
                 && AutomationProperties.GetName(tab) == ui.Text("settings.pane.collapsed")
                 && Find<TextBlock>(window, "settings.subtitle").Text == ui.Text("windows.taskbar_layout_subtitle"), "The Layout tab and subtitle describe Taskbar");
-            CheckLibrary(window, ui, single: true);
+            CheckLibrary(window, ui, single: false);
             bool Shows(string key) => Descendants(window).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key));
             Check(Shows("windows.taskbar_layout_hint") && !Shows("main.collapsed.subtitle")
                 && ui.Text("windows.taskbar_layout_hint") == (language == "zh-Hans" ? "点图标查看设置。" : "Click an icon to see its settings."),
@@ -129,16 +130,17 @@ internal static class TaskbarSettingsChecks
             var editor = Descendants(window).OfType<CompactLayoutEditorView>().Single();
             var single = Find<RadioButton>(window, "compact.icons.single");
             var separate = Find<RadioButton>(window, "compact.icons.separate");
-            var footer = Descendants(window).OfType<TextBlock>().Single(text => text.Text == ui.Text("layout.icons.single_detail"));
-            Check(before.Icons == "single" && Shows("layout.icons") && single.IsVisible && single.IsChecked == true
-                && separate.IsVisible && separate.IsChecked == false && Equals(single.Content, ui.Text("layout.icons.single"))
+            var footer = Descendants(window).OfType<TextBlock>().Single(text => text.Text == ui.Text("windows.taskbar_icons_separate_detail"));
+            Check(before.SeparateIcons && Shows("layout.icons") && single.IsVisible && single.IsChecked == false
+                && separate.IsVisible && separate.IsChecked == true && Equals(single.Content, ui.Text("layout.icons.single"))
                 && Equals(separate.Content, ui.Text("layout.icons.separate")) && Top(single) < Top(footer) && Top(footer) < Top(editor),
-                "The Icons card above the preview starts at One Icon with its explanation");
+                "An unsaved layout starts at Separate Icons with its explanation");
             Check(FindOrNull<FrameworkElement>(editor, "compact.taskbar.row") == null && !Ids(editor, "compact.chip.").Any()
-                && !Ids(editor, "compact.lane.").Any() && Ids(editor, "compact.tray.").SequenceEqual([Primary]),
-                "Activity, quota and warnings share one preview icon without a pill, chips or lanes");
-            Check(Descendants(editor).OfType<TaskbarIconFace>().Single().Width == 2 * TaskbarIconFace.LogicalSize,
-                "The preview draws the primary icon at twice tray size");
+                && !Ids(editor, "compact.lane.").Any() && Ids(editor, "compact.tray.").SequenceEqual([Primary, "compact.tray." + before.Quotas.Keys.Single()]),
+                "Activity and quota start with separate icons without a pill, chips or lanes");
+            var faces = Descendants(editor).OfType<TaskbarIconFace>().ToArray();
+            Check(faces.Length == 2 && faces.All(face => face.Width == 2 * TaskbarIconFace.LogicalSize),
+                "The preview draws both icons at twice tray size");
             var tile = Find<Button>(window, "compact.component.quotaComponent");
             var add = Find<Button>(window, "compact.component.quotaComponent.toggle");
             var title = Find<TextBlock>(window, "compact.inspector.title");
@@ -149,10 +151,10 @@ internal static class TaskbarSettingsChecks
             async Task SwitchIcons(bool one)
             {
                 var choice = one ? single : separate;
-                var saved = Saved();
+                var saved = session.Current.TaskbarConfiguration == null ? before : Saved();
                 var ids = saved.Leading.Concat(saved.Trailing).Where(saved.Quotas.ContainsKey).ToArray();
                 Select(choice);
-                await Wait(() => Saved().Icons == (one ? "single" : "separate") && editor.IsEnabled && choice.IsChecked == true
+                await Wait(() => session.Current.TaskbarConfiguration != null && Saved().Icons == (one ? "single" : "separate") && editor.IsEnabled && choice.IsChecked == true
                     && footer.Text == ui.Text(one ? "layout.icons.single_detail" : "windows.taskbar_icons_separate_detail"),
                     "The icon choice saves and updates the footer and preview");
                 var current = Saved();
@@ -176,7 +178,10 @@ internal static class TaskbarSettingsChecks
                     "The warning link stays available and only the island offers style and limit");
             }
 
+            await SwitchIcons(one: true);
             var primary = Find<Border>(editor, Primary);
+            Check(Descendants(editor).OfType<TaskbarIconFace>().Single().Width == 2 * TaskbarIconFace.LogicalSize,
+                "One Icon keeps the shared primary icon at twice tray size");
             Check(add.IsEnabled && Equals(add.Tag, "added"), "One Icon shows its placed quota with a check, like activity and warnings");
             InvokeIcon(primary);
             await Wait(() => Find<ComboBox>(window, "compact.singleTask").IsVisible && Selected(primary), "The primary icon selects activity");
@@ -372,14 +377,15 @@ internal static class TaskbarSettingsChecks
             await bar.ReadAsync(session.Current, language, [], context);
             var empty = bar.Read(session.Current, language, [], context, session: session);
             await session.WaitForChangesAsync();
-            Check(empty.Settings is { Quotas.Count: 0 } none && (!taskbar || none.Leading.Concat(none.Trailing).SequenceEqual(["activity", "warnings"]))
+            Check(empty.Settings is { Quotas.Count: 0 } none && (!taskbar || none.SeparateIcons && none.Leading.Concat(none.Trailing).SequenceEqual(["activity", "warnings"]))
                 && session.Current is { CompactBarConfiguration: null, TaskbarConfiguration: null },
                 "With no service on, the default stays unsaved and the taskbar has only activity and warnings");
             Check(await session.ChangeAsync(p => p with { LastSettingsPane = "layout" }) == PreferencesApplyResult.Applied
                 && PreferencesCodec.Decode(PreferencesCodec.Encode(session.Current)) is { CompactBarConfiguration: null, TaskbarConfiguration: null, HasLegacyCompactSettings: false },
                 "An unrelated edit after the first snapshot leaves both defaults automatic across launches");
             var enabled = await bar.ReadAsync(session.Current, language, ["codex"], context);
-            Check(enabled.Settings!.Quotas.Values.Single().First.Provider == "codex", "The default picks up a newly enabled service");
+            Check(enabled.Settings!.Quotas.Values.Single().First.Provider == "codex"
+                && (!taskbar || TaskbarLayout.Icons(enabled.Settings).Length == 2), "A newly enabled service gets its own quota icon");
         }
         var legacy = PreferencesCodec.Decode("""{"schemaVersion":2,"compactSingleTask":"count"}"""u8);
         var acknowledged = await PreferencesAcknowledgement.ValidateAsync(engine, legacy with { LastSettingsPane = "layout" });

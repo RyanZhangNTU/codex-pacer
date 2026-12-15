@@ -43,6 +43,8 @@ internal sealed record TaskbarInk(bool Light, string Accent)
 internal sealed class TaskbarIconFace : Grid
 {
     internal const int LogicalSize = 16;
+    internal ActivityBadge? Badge { get; }
+    internal Ellipse? WarningDot { get; }
     private static readonly Lazy<BitmapFrame> Logo = new(() =>
     {
         var bitmap = BitmapFrame.Create(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico")),
@@ -120,8 +122,8 @@ internal sealed class TaskbarIconFace : Grid
         FrameworkElement face;
         if (kind == TaskbarFaceKind.Activity && activity != null)
         {
-            var badge = new ActivityBadge { Taskbar = ink };
-            badge.Update(activity, false, options); face = badge;
+            Badge = new ActivityBadge { Taskbar = ink };
+            Badge.Update(activity, false, options); face = Badge;
         }
         else if (kind == TaskbarFaceKind.Quota && quota is { Rings.Length: > 0 })
         {
@@ -131,7 +133,7 @@ internal sealed class TaskbarIconFace : Grid
         else face = new Image { Source = Logo.Value, Width = 20, Height = 20 };
         Children.Add(new Viewbox { Child = face, Stretch = Stretch.Uniform });
         if (warningDot)
-            Children.Add(new Ellipse { Width = size * .34, Height = size * .34, Fill = ink.Attention,
+            Children.Add(WarningDot = new Ellipse { Width = size * .34, Height = size * .34, Fill = ink.Attention,
                 Stroke = ink.Background, StrokeThickness = size / 16, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top });
     }
 }

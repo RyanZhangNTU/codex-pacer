@@ -488,7 +488,7 @@ internal sealed partial class GuideContent : StackPanel
             {
                 // The update note keeps each explanation behind ⓘ, as Help & Updates does.
                 if (large && item.Control == "codexHooksSetup") { Children.Add(CodexSetup()); continue; }
-                if (large) { var feature = InfoFeatureRow(item, true, unique: false); feature.Margin = new Thickness(0, 0, 0, 14); Children.Add(feature); continue; }
+                if (large) { var feature = InfoFeatureRow(item, true, updateNote: true); feature.Margin = new Thickness(0, 0, 0, 14); Children.Add(feature); continue; }
                 UIElement? control = item.Control switch
                 {
                     "openAtLogin" => Login(item.Title, "guide.control.openAtLogin"),
@@ -690,16 +690,15 @@ internal sealed partial class GuideContent : StackPanel
     }
     /// A highlight with only its title; the explanation opens under it from the info button.
     /// A blocked sign-in item still says so in place, and the item's own switch stays.
-    /// <param name="unique">Help & Updates lists every version, so its controls carry the title in their ids; the update note keeps plain ids.</param>
-    private StackPanel InfoFeatureRow(GuideItem item, bool large, bool unique = true)
+    private StackPanel InfoFeatureRow(GuideItem item, bool large, bool updateNote = false)
     {
-        string suffix = unique ? "." + item.Title.GetHashCode().ToString("x") : "";
+        string suffix = updateNote ? "" : "." + item.Title.GetHashCode().ToString("x");
         UIElement? control = item.Control switch
         {
             "openAtLogin" => Login(item.Title, "guide.control.openAtLogin" + suffix),
             "showAppButtons" => Switch(item.Title, "guide.control.showAppButtons" + suffix, () => session.Current.ShowAppButtons, value => Preference(p => p with { ShowAppButtons = value })),
             "showEmbeddedSessions" => EmbeddedControl(item.Title, item.Detail),
-            _ => PaneLink(item)
+            _ => PaneLink(item, updateNote)
         };
         double size = large ? 40 : 28;
         var host = new StackPanel();
@@ -726,13 +725,14 @@ internal sealed partial class GuideContent : StackPanel
         host.Children.Add(row); host.Children.Add(box); return host;
     }
     /// "Settings ›" at the end of a highlight whose setting lives on a page.
-    private Button? PaneLink(GuideItem item)
+    private Button? PaneLink(GuideItem item, bool updateNote = false)
     {
         // The engine sends localized titles and details. Some highlights share a control but lead to different pages.
         string? pane = item.Control switch
         {
             "openExpandedPanel" when item.Title == ui.Text("whats_new.click_to_open") => "collapseExpand",
-            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" or "useMenuBar" => "collapsedBar", "openAppearance" => "appearance",
+            "openExpandedPanel" => "expandedPanel", "openCollapsedBar" => "collapsedBar", "openAppearance" => "appearance",
+            "useMenuBar" => "position", "openNotifications" => "notifications",
             "openModules" => "modules", "openCollaboration" => "collaboration", "openCollapseExpand" => "collapseExpand",
             null when item.Title == ui.Text("whats_new.free_move") || item.Title == ui.Text("whats_new.screen_position") => "position",
             _ => null
@@ -742,22 +742,38 @@ internal sealed partial class GuideContent : StackPanel
         var text = Text(ui.Text("whats_new.open_settings"), 12.5); text.SetResourceReference(TextBlock.ForegroundProperty, "SettingsLinkText"); content.Children.Add(text);
         var chevron = new IconGlyph { Symbol = "chevron.right", Width = 9, Height = 9, Margin = new Thickness(3, 1, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         chevron.SetResourceReference(IconGlyph.InkProperty, "SettingsLinkText"); content.Children.Add(chevron);
-        var button = new Button { Style = (Style)FindResource("SettingsLink"), ContentTemplate = null, Content = content, Cursor = System.Windows.Input.Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
-        Identify(button, "guide.control." + (item.Control ?? pane), ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal));
+        var linkStyle = (Style)FindResource("SettingsLink");
+        var button = new Button { Style = linkStyle, ContentTemplate = null, Content = content, Cursor = Cursors.Hand, Margin = new Thickness(8, 0, 0, 0) };
+        string openLabel = ui.Text("whats_new.open_settings_label").Replace("%@", item.Title, StringComparison.Ordinal);
+        Identify(button, "guide.control." + (item.Control ?? pane), openLabel);
         if (item.Control == "useMenuBar")
         {
-            editors.Add(button);
+            if (updateNote) editors.Add(button);
+            bool? displayedMode = null;
             refresh.Add(() =>
             {
                 bool taskbar = session.Current.TaskbarMode;
-                text.Text = ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : "windows.whats_new.use_taskbar");
-                AutomationProperties.SetName(button, text.Text);
-                chevron.Visibility = taskbar ? Visibility.Visible : Visibility.Collapsed;
+                if (displayedMode == taskbar) return;
+                displayedMode = taskbar;
+                if (updateNote && !taskbar)
+                {
+                    string label = ui.Text("windows.whats_new.use_taskbar");
+                    button.ClearValue(StyleProperty); button.ClearValue(ContentControl.ContentTemplateProperty);
+                    button.ClearValue(CursorProperty); button.Content = label;
+                    AutomationProperties.SetName(button, label);
+                }
+                else
+                {
+                    text.Text = ui.Text(taskbar ? "windows.whats_new.customize_taskbar" : "whats_new.open_settings");
+                    button.Style = linkStyle; button.ContentTemplate = null; button.Cursor = Cursors.Hand; button.Content = content;
+                    AutomationProperties.SetName(button, taskbar ? text.Text : openLabel);
+                }
             });
             button.Click += async (_, _) =>
             {
-                if (session.Current.TaskbarMode) settings(pane);
-                else await Edit(() => Preference(GuideControls.UseTaskbar));
+                if (session.Current.TaskbarMode) settings("collapsedBar");
+                else if (updateNote) await Edit(() => Preference(GuideControls.UseTaskbar));
+                else settings(pane);
             };
         }
         else button.Click += (_, _) => settings(pane);

@@ -53,12 +53,19 @@ final class EngineShellProjectionTests: XCTestCase {
             return (value["configurationJSON"] as? String).flatMap(CompactBarConfiguration.decode)
         }
         var compact: [String: Any] = ["language": "en", "providers": ["codex", "claude"], "attached": false, "strip": false, "useQuotaComponents": true]
-        XCTAssertEqual(try project(compact), .menuBarStandard(enabled: [.codex, .claude]))
+        let initial = try XCTUnwrap(project(compact))
+        XCTAssertEqual(initial, .menuBarStandard(enabled: [.codex, .claude]))
+        XCTAssertEqual(initial.icons, .separate)
+        XCTAssertFalse(initial.trailing.contains(.tps))
         compact["providers"] = [String]()
         XCTAssertEqual(try project(compact)?.quotaItems.count, 0, "With no service on, the default has no quota component")
         let saved = CompactBarConfiguration.standard(enabled: [.codex])
         compact["configuration"] = saved.json
         XCTAssertEqual(try project(compact), saved, "A saved taskbar layout is projected as it is")
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(initial.json.utf8)) as? [String: Any])
+        legacy.removeValue(forKey: "icons")
+        compact["configuration"] = String(decoding: try JSONSerialization.data(withJSONObject: legacy), as: UTF8.self)
+        XCTAssertEqual(try project(compact)?.icons, .single, "A saved configuration without icons still uses One Icon")
     }
 
     func testQuotaComponentEditsRoundTripThroughTheShellProtocol() throws {

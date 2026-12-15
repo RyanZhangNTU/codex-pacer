@@ -104,7 +104,7 @@ internal sealed partial class GuideContent
         });
     }
 
-    private sealed record GuidePart(Button Marker, Button Legend, Border Pin, Border Number, Border Fill);
+    private sealed record GuidePart(Button? Marker, Button Legend, Border? Pin, Border Number, Border Fill);
 
     private static Grid GuideLegend(double top)
     {
@@ -114,7 +114,8 @@ internal sealed partial class GuideContent
         return grid;
     }
 
-    private GuidePart AddGuidePart(Panel legend, Canvas pins, int index, string key, string pinId, string legendId, bool compact, Action pick)
+    private GuidePart AddGuidePart(Panel legend, Canvas? pins, int index, string key, string pinId, string legendId, bool compact, Action pick,
+        string? detailKey = null)
     {
         string digit = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
         string name = digit + ". " + ui.Text(key);
@@ -126,12 +127,18 @@ internal sealed partial class GuideContent
             button.Click += (_, _) => pick();
             return button;
         }
-        var marker = Choice(pinId);
-        marker.Width = marker.Height = 22;
-        marker.Content = Number(digit, true, out var pin); pins.Children.Add(marker);
+        Button? marker = null;
+        Border? pin = null;
+        if (pins != null)
+        {
+            marker = Choice(pinId);
+            marker.Width = marker.Height = 22;
+            marker.Content = Number(digit, true, out pin); pins.Children.Add(marker);
+        }
 
         var button = Choice(legendId);
-        AutomationProperties.SetHelpText(button, ui.Text(key + "_detail"));
+        string explanation = ui.Text(detailKey ?? key + "_detail");
+        AutomationProperties.SetHelpText(button, explanation);
         int column = index % 3;
         double padding = compact ? 6 : 7;
         button.Margin = compact ? new Thickness(column == 0 ? 0 : 4, index < 3 ? 0 : 4, column == 2 ? 0 : 4, 0)
@@ -143,7 +150,7 @@ internal sealed partial class GuideContent
         var dot = Number(digit, false, out var active);
         dot.Margin = new Thickness(0, 0, 8, 0); dot.VerticalAlignment = VerticalAlignment.Top; line.Children.Add(dot);
         var words = new StackPanel(); words.Children.Add(Text(ui.Text(key), 13, true));
-        var detail = Text(ui.Text(key + "_detail"), 11.5); detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
+        var detail = Text(explanation, 11.5); detail.Margin = new Thickness(0, 2, 0, 0); words.Children.Add(detail);
         line.Children.Add(words); surface.Children.Add(line); button.Content = surface;
         Grid.SetColumn(button, column); Grid.SetRow(button, index / 3); legend.Children.Add(button);
         return new(marker, button, pin, active, fill);
@@ -152,8 +159,9 @@ internal sealed partial class GuideContent
     private void HighlightPart(GuidePart part, bool selected, bool all, bool animate)
     {
         string status = selected ? ui.Text("main.panel.selected") : "";
-        AutomationProperties.SetItemStatus(part.Marker, status); AutomationProperties.SetItemStatus(part.Legend, status);
-        GuideArt.SetOpacity(part.Pin, all || selected ? 1 : 0, animate);
+        AutomationProperties.SetItemStatus(part.Legend, status);
+        if (part.Marker != null) AutomationProperties.SetItemStatus(part.Marker, status);
+        if (part.Pin != null) GuideArt.SetOpacity(part.Pin, all || selected ? 1 : 0, animate);
         GuideArt.SetOpacity(part.Number, selected ? 1 : 0, animate); GuideArt.SetOpacity(part.Fill, selected ? 1 : 0, animate);
     }
 
