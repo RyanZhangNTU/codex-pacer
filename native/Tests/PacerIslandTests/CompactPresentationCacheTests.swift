@@ -31,12 +31,16 @@ final class CompactPresentationCacheTests: XCTestCase {
         XCTAssertFalse(hidden.layout.components.contains(.status))
         XCTAssertEqual(model.compactPresentation(showsStatus: true), shown.output)
         XCTAssertEqual(model.compactPresentationCache[false]?.output, hidden.output)
-        defaults.set("pace", forKey: "compactMetric")
+        var layout = model.compactLayout
+        let item = try XCTUnwrap(layout.quotaItems.first)
+        layout.quotas[item.rawValue]?.number = .pace
+        model.saveCompactConfiguration(layout)
+        model.applySettings(sourceChanged: false)
         _ = model.compactPresentation(showsStatus: false)
-        XCTAssertEqual(model.compactPresentationCache[false]?.request.options.metric, .pace)
-        XCTAssertEqual(model.compactPresentationCache[true]?.request.options.metric, .remaining)
+        XCTAssertEqual(model.compactPresentationCache[false]?.layout.quota(item)?.number, .pace)
+        XCTAssertEqual(model.compactPresentationCache[true]?.layout.quota(item)?.number, .remaining)
         _ = model.compactPresentation(showsStatus: true)
-        XCTAssertEqual(model.compactPresentationCache[true]?.request.options.metric, .pace)
+        XCTAssertEqual(model.compactPresentationCache[true]?.layout.quota(item)?.number, .pace)
         await model.shutdown()
     }
 
@@ -98,7 +102,7 @@ final class CompactPresentationCacheTests: XCTestCase {
         model.sideDock = .topLeft
         let strip = model.compactBarSnapshot(showsStatus: false)
         XCTAssertEqual(strip.output.leading, ["activity", "tps"])
-        XCTAssertEqual(strip.output.trailing, ["quota"])
+        XCTAssertEqual(strip.output.trailing, model.compactLayout.quotaItems.map(\.rawValue))
         XCTAssertEqual(strip.output.component(.tps).stripText, tool.output.component(.tps).stripText)
 
         model.setDemoStage(.completed)
@@ -120,23 +124,115 @@ final class CompactPresentationCacheTests: XCTestCase {
         await model.shutdown()
     }
 
-    func testMalformedSavedOptionsKeepTheirOriginalDefaultsWithoutRewritingPreferences() async throws {
+    func testWelcomeModuleChangesDriveTheDefaultUntilTheFirstLayoutEdit() async throws {
         let (defaults, suite) = try defaults()
         defer { removeTestDefaults(suite) }
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+            installation: .init(codexInstalled: false, claudeInstalled: false, deepseekInstalled: false))
+        XCTAssertNil(defaults.object(forKey: CompactBarConfiguration.defaultsKey))
+        XCTAssertTrue(model.compactLayout.quotaItems.isEmpty)
+        ProviderModules(codexMode: .disabled, claudeMode: .enabled).save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(model.compactLayout, .standard(enabled: [.claude]))
+        XCTAssertNil(defaults.object(forKey: CompactBarConfiguration.defaultsKey))
+        var edited = model.compactLayout
+        edited.hide(.tps)
+        model.saveCompactConfiguration(edited)
+        ProviderModules(codexMode: .enabled, claudeMode: .enabled).save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(model.compactLayout, edited)
+        await model.shutdown()
+    }
+
+    func testDemoDetectionDoesNotPersistAnAutomaticMigration() async throws {
+        let (defaults, suite) = try defaults()
+        defer { removeTestDefaults(suite) }
+        CompactIslandLayout.standard.save(to: defaults)
+        let demo = IslandModel(demo: true, demoArguments: ["--demo"], defaults: defaults)
+        demo.applySettings(sourceChanged: false)
+        XCTAssertNil(defaults.object(forKey: CompactBarConfiguration.defaultsKey))
+        await demo.shutdown()
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+            installation: .init(codexInstalled: false, claudeInstalled: true, deepseekInstalled: false))
+        XCTAssertEqual(model.compactLayout.quotas.values.flatMap(\.services).map(\.provider), [.claude])
+        XCTAssertNotNil(defaults.data(forKey: CompactBarConfiguration.defaultsKey))
+        await model.shutdown()
+    }
+
+    func testLoadingAFutureQuotaLeavesOriginalBytesUntilAnEdit() async throws {
+        let (defaults, suite) = try defaults()
+        defer { removeTestDefaults(suite) }
+        var layout = CompactBarConfiguration.standard(enabled: [.claude])
+        layout.hide(.activity)
+        let expected = layout
+        _ = try XCTUnwrap(layout.addQuota(enabled: [.codex]))
+        let saved = Data(layout.json.replacingOccurrences(of: #""codex""#, with: #""future-service""#).utf8)
+        defaults.set(saved, forKey: CompactBarConfiguration.defaultsKey)
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(model.compactLayout, expected)
+        XCTAssertEqual(defaults.data(forKey: CompactBarConfiguration.defaultsKey), saved)
+        await model.shutdown()
+    }
+
+    func testMigrationRestoresTheOffServicesSelectedPeriodWhenEnabled() async throws {
+        let (defaults, suite) = try defaults()
+        defer { removeTestDefaults(suite) }
+        defaults.set("codex", forKey: "quotaRingOuter")
+        defaults.set("claude", forKey: "quotaRingInner")
+        defaults.set("5h", forKey: "claudeQuotaWindowID")
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled).save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
+            installation: .init(codexInstalled: false, claudeInstalled: false, deepseekInstalled: false))
+        let item = try XCTUnwrap(model.compactLayout.quotaItems.first)
+        XCTAssertEqual(model.compactLayout.quota(item)?.second, .init(.claude, period: .fiveHour))
+        let saved = try XCTUnwrap(defaults.data(forKey: CompactBarConfiguration.defaultsKey))
+        ProviderModules(codexMode: .enabled, claudeMode: .enabled).save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(model.compactPresentation().item(item.rawValue)?.quota?.rings.map(\.window), ["7d", "5h"])
+        XCTAssertEqual(defaults.data(forKey: CompactBarConfiguration.defaultsKey), saved)
+        await model.shutdown()
+    }
+
+    func testFirstLaunchMigratesOnceAndPreservesReleasedSettingsThroughEdits() async throws {
+        let (defaults, suite) = try defaults()
+        defer { removeTestDefaults(suite) }
+        let originalLayout = CompactIslandLayout(leading: [.tps], trailing: [.quotaGauge, .quota, .timeRemaining])
+        originalLayout.save(to: defaults)
+        var choices = CompactComponentOptions()
+        choices.paceTick = false; choices.lowColor = false; choices.timeStyle = .countdown; choices.ringDim = false
+        choices.save(to: defaults)
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
         defaults.set("future", forKey: "compactSingleTask")
-        defaults.set("future", forKey: "compactMetric")
-        defaults.set("", forKey: QuotaRingSlot.outer.defaultsKey)
-        defaults.set("future", forKey: QuotaRingSlot.inner.defaultsKey)
-        let model = IslandModel(defaults: defaults,
+        defaults.set("pace", forKey: "compactMetric")
+        defaults.set("codex", forKey: "quotaRingOuter")
+        defaults.set("none", forKey: "quotaRingInner")
+        defaults.set("5h", forKey: "quotaWindowID")
+        defaults.set("7d", forKey: "claudeQuotaWindowID")
+        defaults.set("auto", forKey: "antigravityQuotaWindowID")
+        let legacyKeys = [CompactIslandLayout.defaultsKey, CompactComponentOptions.defaultsKey,
+            "compactSingleTask", "compactMetric", "quotaRingOuter", "quotaRingInner", "quotaWindowID", "claudeQuotaWindowID", "antigravityQuotaWindowID"]
+        let before = legacyKeys.map { defaults.object(forKey: $0) as? NSObject }
+        let model = IslandModel(demo: true, demoArguments: nil, defaults: defaults,
             installation: .init(codexInstalled: true, claudeInstalled: false, deepseekInstalled: false))
-        _ = model.compactPresentation()
-        let options = try XCTUnwrap(model.compactPresentationCache[true]?.request.options)
-        XCTAssertEqual(options.singleTask, .stage); XCTAssertEqual(options.metric, .remaining)
-        XCTAssertEqual(options.rings, [.none, .none])
-        XCTAssertEqual(defaults.string(forKey: "compactSingleTask"), "future")
-        XCTAssertEqual(defaults.string(forKey: "compactMetric"), "future")
-        XCTAssertEqual(defaults.string(forKey: QuotaRingSlot.outer.defaultsKey), "")
-        XCTAssertEqual(defaults.string(forKey: QuotaRingSlot.inner.defaultsKey), "future")
+        let item = try XCTUnwrap(model.compactLayout.quotaItems.first)
+        XCTAssertEqual(model.compactLayout.quota(item), .init(first: .init(.codex, period: .fiveHour),
+            show: .ringAndNumber, number: .pace, numberFrom: .first))
+        XCTAssertEqual(model.compactLayout.singleTask, .stage)
+        XCTAssertEqual(model.compactLayout.shared, .init(paceTick: false, lowColor: false))
+        XCTAssertNotNil(defaults.data(forKey: CompactBarConfiguration.defaultsKey))
+        var layout = model.compactLayout
+        layout.hide(item)
+        model.saveCompactConfiguration(layout)
+        model.applySettings(sourceChanged: false)
+        XCTAssertEqual(model.compactLayout, layout)
+        XCTAssertEqual(legacyKeys.map { defaults.object(forKey: $0) as? NSObject }, before)
+        XCTAssertEqual(CompactIslandLayout.load(from: defaults), originalLayout)
+
+        let relaunched = IslandModel(demo: true, demoArguments: nil, defaults: defaults)
+        XCTAssertTrue(relaunched.compactLayout.quotaItems.isEmpty)
+        XCTAssertEqual(relaunched.compactLayout, layout)
+        await relaunched.shutdown()
         await model.shutdown()
     }
 }

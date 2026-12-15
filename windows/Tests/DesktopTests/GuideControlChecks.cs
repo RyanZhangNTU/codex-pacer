@@ -6,6 +6,10 @@ internal static class GuideControlChecks
     internal static async Task Run()
     {
         CheckProgressGuideFloat();
+        var floating = DesktopPreferences.NewProfile with { IslandExpandMode = "click", IslandHideMode = "idle" };
+        var taskbar = GuideControls.UseTaskbar(floating);
+        Check(taskbar == (floating with { TaskbarMode = true }) && GuideControls.UseTaskbar(taskbar) == taskbar,
+            "Show in Taskbar enables the mode without toggling it back or changing island settings");
         foreach (bool codex in new[] { false, true }) foreach (bool claude in new[] { false, true })
         {
             var value = new DesktopPreferences { ShowEmbeddedCodexSessions = codex, ShowEmbeddedClaudeSessions = claude, HideProjects = true };

@@ -14,6 +14,9 @@ package protocol AntigravityLocalHost: Sendable {
     func processIdentity(pid: Int32) -> String?
     func serverIdentity(hub: URL, pid: Int32, httpPort: UInt16) -> String?
     func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data)
+    /// For each key, the agy CLI process holding one of its files open for writing.
+    /// Nil when this host cannot look.
+    func cliHolders(_ files: [String: [URL]]) -> [String: Int32]?
 }
 
 /// The language server leaves its hub file behind when it exits, one per start,
@@ -21,6 +24,7 @@ package protocol AntigravityLocalHost: Sendable {
 extension AntigravityLocalHost {
     package var maximumHubDirectoryEntries: Int { 4096 }
     package var hubCandidateLimit: AntigravityHubCandidateLimit { .newest(32) }
+    package func cliHolders(_ files: [String: [URL]]) -> [String: Int32]? { nil }
 }
 
 package struct AntigravityLocalRequest: Sendable {

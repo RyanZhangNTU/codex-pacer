@@ -28,7 +28,14 @@ internal sealed record DesktopPreferences
     public string Position { get; init; } = "center";
     internal int PositionIndex => Position switch { "topLeft" => 1, "bottomLeft" => 2, "topRight" => 3, "bottomRight" => 4, _ => 0 };
     public IslandPlacement? IslandPlacement { get; init; }
+    // Profiles that never chose a mode keep "automatic"; a new profile starts in Free Move (NewProfile).
     public string DisplayMode { get; init; } = "automatic";
+    /// The settings a new install starts with, and what explicit recovery restores.
+    internal static DesktopPreferences NewProfile => new()
+    {
+        DisplayMode = "floating", IslandAlertPopups = true, TaskAlertSound = true
+    };
+    public bool TaskbarMode { get; init; }
     public string DisplaySelection { get; init; } = "automatic";
     public string DisplayID { get; init; } = "";
     public string DisplayName { get; init; } = "";
@@ -41,8 +48,14 @@ internal sealed record DesktopPreferences
     public string IslandAppearance { get; init; } = "liquidGlass";
     public string IslandHideMode { get; init; } = "never";
     public bool IslandAlertPopups { get; init; } = true;
+    public bool TaskAlertSound { get; init; }
+    private static readonly string DefaultTaskAlertSoundName = TaskAlertSounds.SystemSounds.Resolve(null);
+    public string TaskAlertSoundName { get; init; } = DefaultTaskAlertSoundName;
     public string IslandExpandMode { get; init; } = "hover";
     public string ExpandedQuotaStyle { get; init; } = "split";
+    public string? CompactBarConfiguration { get; init; }
+    public string? TaskbarConfiguration { get; init; }
+    internal bool HasLegacyCompactSettings { get; init; }
     public string? CompactLayout { get; init; }
     // Core's CompactComponentOptions as JSON; null keeps every default.
     public string? CompactComponentOptions { get; init; }
@@ -230,8 +243,7 @@ internal sealed record DesktopPreferences
     internal static string SettingsPage(string destination) => destination switch
     {
         "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
-        "appearance.position" => "position",
-        "showExpand" => "collapseExpand",
+        "appearance.position" or "showExpand" or "collapseExpand" => "position",
         _ => destination
     };
     internal static string? EditorTab(string pane) => pane switch
@@ -252,11 +264,14 @@ internal sealed record DesktopPreferences
         && Appearances.Contains(IslandAppearance)
         && IslandHideMode is "never" or "idle" or "always" && SettingsLayoutTab is "collapsedBar" or "expandedPanel"
         && IslandExpandMode is "hover" or "click"
+        && TaskAlertSoundName is { Length: <= 251 } && TaskAlertSoundName.IndexOfAny(Path.GetInvalidFileNameChars()) < 0
         && ExpandedQuotaStyle is "split" or "classic"
         && DelegationTriggers.Contains(CodexDelegationTrigger) && ValidDelegationModel(CodexDelegationModel) && DelegationEfforts.Contains(CodexDelegationEffort)
         && DelegationRecords.Contains(CodexDelegationRecords) && DelegationRecordsHours.Contains(CodexDelegationRecordsHours)
         && DelegationSandboxes.Contains(CodexDelegationSandbox) && ValidDelegationInstructions(CodexDelegationInstructions)
         && DelegationConcurrency.Contains(CodexDelegationConcurrency) && DelegationQuotaFloors.Contains(CodexDelegationQuotaFloor)
+        && (CompactBarConfiguration == null || Encoding.UTF8.GetByteCount(CompactBarConfiguration) <= CompactBarSettings.ByteLimit)
+        && (TaskbarConfiguration == null || Encoding.UTF8.GetByteCount(TaskbarConfiguration) <= CompactBarSettings.ByteLimit)
         && (CompactLayout == null || Encoding.UTF8.GetByteCount(CompactLayout) <= 8192)
         && (CompactComponentOptions == null || Encoding.UTF8.GetByteCount(CompactComponentOptions) <= CompactChoices.ByteLimit)
         && (IslandDisplayPlaces == null || Encoding.UTF8.GetByteCount(IslandDisplayPlaces) <= IslandScreenMemory.ByteLimit)
@@ -347,6 +362,9 @@ internal sealed record DesktopPreferences
     internal object EngineConfiguration()
     {
         if (!IsValid) throw new ArgumentException("Invalid Windows settings.");
+        var taskbar = TaskbarMode ? CompactBarSettings.Read(TaskbarConfiguration) : null;
+        var warnings = TaskbarMode ? WarningChoices : WarningKinds;
+        if (taskbar != null) warnings = WarningChoices.Intersect(taskbar.Warnings).ToArray();
         return new
         {
             providerModes = ProviderModes, hideProjects = HideProjects, retentionMinutes = RetentionMinutes,
@@ -380,12 +398,13 @@ internal sealed record DesktopPreferences
             }),
             monitorSSH = MonitorSSH,
             sshHostsOff = SshHostsOff,
+            taskAlertSound = TaskAlertSound,
             deepseekSettings = new { mode = DeepSeekMode, daily = DeepSeekDailyBudget, weekly = DeepSeekWeeklyBudget,
                 ringPeriod = DeepSeekRingPeriod, speedSource = DeepSeekSpeedSource, showsTurnCost = DeepSeekShowsTurnCost, balanceSource = DeepSeekBalanceSource },
-            // The reminders that follow the bar's warnings notify only while it shows them. Only this
-            // flag reaches the engine, so reordering the bar stays a presentation edit.
-            reminderSettings = new { warnings = WarningKinds, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
-                warningsOnBar = WarningsOnBar(CompactLayout) },
+            // Reminders follow the active bar. Its component order stays local.
+            reminderSettings = new { warnings, lowLine = DeepSeekLowBalanceLine, spikeLine = DeepSeekSpikeLimit, resetDays = CodexResetExpiryDays,
+                warningsOnBar = TaskbarMode ? taskbar == null || taskbar.Leading.Contains("warnings") || taskbar.Trailing.Contains("warnings")
+                    : WarningsOnBar(CompactBarConfiguration ?? CompactLayout) },
             expandedPanel = new { layout = ExpandedPanelLayout, options = ExpandedPanelOptions, deepseekDetailed = DeepSeekPanelStyle != "simple" },
             codexExecutable = CodexExecutable,
             codexHome = CodexHome,

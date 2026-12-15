@@ -354,20 +354,29 @@ struct OutlineMenu<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let options: [(Value, String)]
+    var sections: [(String, [(Value, String)])] = []
+    var selectionLabel: String? = nil
+    /// A sound menu lets the user hear the current choice again.
+    var reselectsCurrent = false
     @State private var hovering = false
 
-    private var current: String { options.first { $0.0 == selection }?.1 ?? "—" }
+    private var current: String { selectionLabel ?? options.first { $0.0 == selection }?.1 ?? "—" }
+
+    private func items(_ choices: [(Value, String)]) -> some View {
+        ForEach(choices.indices, id: \.self) { index in
+            let value = choices[index].0
+            Toggle(choices[index].1, isOn: Binding(get: { selection == value }, set: { if $0 || reselectsCurrent { selection = value } }))
+        }
+        .toggleStyle(.automatic)
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
         Menu {
-            // One checkable item per choice. The menu takes the card's switch
-            // style unless reset, which split each item in three and greyed it.
-            ForEach(options.indices, id: \.self) { index in
-                let value = options[index].0
-                Toggle(options[index].1, isOn: Binding(get: { selection == value }, set: { if $0 { selection = value } }))
+            items(options)
+            ForEach(sections.indices, id: \.self) { index in
+                Section(sections[index].0) { items(sections[index].1) }
             }
-            .toggleStyle(.automatic)
         } label: {
             HStack(spacing: 6) {
                 Text(current).font(.system(size: 12.5)).lineLimit(1)
@@ -378,7 +387,7 @@ struct OutlineMenu<Value: Hashable>: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.16)))
             .contentShape(shape)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty, vertical: true)
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
         .accessibilityValue(current)
@@ -576,17 +585,19 @@ struct MainSegmented<Value: Hashable>: View {
     let options: [(value: Value, title: String)]
     @Binding var selection: Value
     var label: String = ""
-    var expands = false
+    var expandsToFitLabels = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        let layout = expandsToFitLabels ? AnyLayout(ProportionalSegments()) : AnyLayout(HStackLayout(spacing: 0))
+        layout {
             ForEach(Array(options.enumerated()), id: \.offset) { _, option in
                 let selected = option.value == selection
                 Button { selection = option.value } label: {
                     Text(option.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
                         .foregroundStyle(selected ? Color.primary : Color.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 12).frame(maxWidth: expands ? .infinity : nil).frame(height: 24)
+                        .lineLimit(1).minimumScaleFactor(expandsToFitLabels ? 0.85 : 1)
+                        .padding(.horizontal, expandsToFitLabels ? 8 : 12)
+                        .frame(maxWidth: expandsToFitLabels ? .infinity : nil).frame(height: 24)
                         .background(selected ? MainPalette.selectedFill : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 1, y: 0.5)
                         .contentShape(Rectangle())
@@ -599,6 +610,28 @@ struct MainSegmented<Value: Hashable>: View {
         .background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(label)
+    }
+}
+
+private struct ProportionalSegments: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let idealWidth = idealSizes.reduce(0) { $0 + $1.width }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? idealWidth
+        return CGSize(width: width, height: idealSizes.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let idealWidths = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let total = idealWidths.reduce(0, +)
+        guard total > 0 else { return }
+        var x = bounds.minX
+        for (subview, idealWidth) in zip(subviews, idealWidths) {
+            let width = bounds.width * idealWidth / total
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
     }
 }
 

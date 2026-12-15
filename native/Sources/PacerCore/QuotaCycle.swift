@@ -28,10 +28,31 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
     public private(set) var cycles: [QuotaCycle] = []
     public private(set) var accountScope: String?
     public private(set) var lastCapturedAt: Date?
-    private var retention: TimeInterval { 7 * 86400 }
+    public private(set) var knownRingWindows: [CompactRingWindow]?
+    private static let retention: TimeInterval = 7 * 86400
+
+    /// Derived from one history value, outside its Codable and equality state.
+    /// Decoded histories may still contain empty cycles or unsorted points.
+    package struct PruningSchedule: Sendable {
+        fileprivate let reset: Date?
+        fileprivate let point: Date?
+        fileprivate let hasEmptyCycle: Bool
+
+        package func isDue(at now: Date) -> Bool {
+            if hasEmptyCycle || reset.map({ $0 <= now }) == true { return true }
+            // Use prune's subtraction and strict boundary even at fractional dates.
+            return point.map { $0 < now.addingTimeInterval(-QuotaCycleHistory.retention) } ?? false
+        }
+    }
+    package var pruningSchedule: PruningSchedule {
+        PruningSchedule(reset: cycles.lazy.map(\.resetsAt).min(),
+            point: cycles.lazy.flatMap(\.points).map(\.timestamp).min(),
+            hasEmptyCycle: cycles.contains { $0.points.isEmpty })
+    }
+
     public init() {}
     public mutating func prune(at now: Date) {
-        let oldest = now.addingTimeInterval(-retention)
+        let oldest = now.addingTimeInterval(-Self.retention)
         for index in cycles.indices { cycles[index].points.removeAll { $0.timestamp < oldest } }
         cycles.removeAll { $0.resetsAt <= now || $0.points.isEmpty }
     }
@@ -64,11 +85,16 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
 
     public mutating func record(_ snapshot: QuotaSnapshot, preservingMissingSeries: Bool = false) {
         guard let scope = snapshot.accountScope else { return }
-        if scope != accountScope { cycles.removeAll(); lastCapturedAt = nil; accountScope = scope }
+        if scope != accountScope { cycles.removeAll(); knownRingWindows = nil; lastCapturedAt = nil; accountScope = scope }
         guard snapshot.capturedAt >= (lastCapturedAt ?? .distantPast) else { return }
+        let reported = CompactRingWindow.reported(snapshot).map(\.0)
+        let previous = (knownRingWindows ?? []).filter { old in
+            !reported.contains { $0.bucket == old.bucket && $0.measure == old.measure }
+        }
+        knownRingWindows = reported + previous
         lastCapturedAt = snapshot.capturedAt
         prune(at: snapshot.capturedAt)
-        let oldest = snapshot.capturedAt.addingTimeInterval(-retention)
+        let oldest = snapshot.capturedAt.addingTimeInterval(-Self.retention)
         let weekly = snapshot.buckets.flatMap { bucket in
             bucket.windows.filter { $0.durationMinutes == 10080 }.map { (bucket, $0) }
         }
@@ -77,7 +103,7 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
         for (bucket, window) in weekly {
             guard let reset = window.resetsAt, reset > snapshot.capturedAt,
                   let remaining = window.remainingPercent else { continue }
-            let start = reset.addingTimeInterval(-retention)
+            let start = reset.addingTimeInterval(-Self.retention)
             let existing = cycles.firstIndex { $0.id == window.id }
             // Deadline changes identify a new window, including an early manual reset.
             // Small server timestamp corrections do not repeatedly erase a curve.
@@ -101,7 +127,7 @@ public struct QuotaCycleHistory: Codable, Equatable, Sendable {
     public func currentCycle(for window: QuotaWindow?, at now: Date) -> QuotaCycle? {
         guard let window, window.durationMinutes == 10080, let reset = window.resetsAt else { return nil }
         return cycles.first { $0.id == window.id && abs($0.resetsAt.timeIntervalSince(reset)) <= 60 &&
-            now.timeIntervalSince($0.startedAt) <= retention && !$0.points.isEmpty }
+            now.timeIntervalSince($0.startedAt) <= Self.retention && !$0.points.isEmpty }
     }
 }
 

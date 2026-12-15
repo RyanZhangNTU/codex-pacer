@@ -24,16 +24,31 @@ public struct PendingAttentionRequest: Equatable, Sendable, Identifiable {
     public let detectedAt: Date
     /// Hashed thread/turn/call identity shared by local Codex async-question sources.
     public let questionKey: String?
+    /// Local Codex sources can observe the same question under different request IDs.
+    var noticeKey: String {
+        if provider == .codex, sourceHostID == nil, kind == .input, let questionKey {
+            return "codex-question:" + questionKey
+        }
+        return id + ":" + kind.rawValue
+    }
+    /// Cloud prompts reuse the conversation ID and Codex hook approvals reuse the turn ID.
+    var noticeOccurrence: Date? {
+        claudeCloud != nil || id.hasPrefix(LocalActivityReader.approvalPrefix) ? detectedAt : nil
+    }
+    /// A source can restore a still-actionable request without making a new sound.
+    var isBackfill: Bool
     /// Lets a waiting cloud Project task open before its row has been listed.
     public let claudeCloud: ClaudeCloudContext?
     /// A question recovered from an existing cloud snapshot can show without a new alert.
     public private(set) var suppressesNotice: Bool
     public init(id: String, threadID: String, sourceHostID: String?, sourceName: String?, kind: Kind, detectedAt: Date, provider: AgentProvider = .codex,
-                questionKey: String? = nil, claudeCloud: ClaudeCloudContext? = nil, suppressesNotice: Bool = false) {
+                questionKey: String? = nil, claudeCloud: ClaudeCloudContext? = nil, suppressesNotice: Bool = false,
+                isBackfill: Bool = false) {
         self.id = id; self.threadID = threadID; self.sourceHostID = sourceHostID
         self.provider = provider
         self.sourceName = sourceName; self.kind = kind; self.detectedAt = detectedAt; self.questionKey = questionKey
         self.claudeCloud = claudeCloud; self.suppressesNotice = suppressesNotice
+        self.isBackfill = isBackfill
     }
     public var activity: SessionActivity {
         var value = SessionActivity(id: provider.activityID(sessionID: threadID, sourceHostID: sourceHostID),

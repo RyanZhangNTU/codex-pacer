@@ -82,6 +82,107 @@ final class CompactBarPresentationTests: XCTestCase {
         request.context = context(failed: true)
         XCTAssertNil(CompactBarPresentation.project(request)?.rings.first?.remaining, "A failure without a cached reading has no ring value")
     }
+    func testAccessibilityAndHelpFollowTheDrawnPositionsInBothLanguages() throws {
+        let input = context(snapshot: try quota())
+        var choices = CompactComponentOptions()
+        choices.firstReading = .init(provider: .codex, measure: "5h")
+        choices.secondReading = .init(provider: .codex, measure: "7d")
+        for (style, en, zh) in [
+            (CompactComponentOptions.RingLayout.concentric, "Outer ring, Codex 5 hours, 80% left. Inner ring, Codex 7 days, 30% left",
+             "外环，Codex 5 小时，剩余 80%。内环，Codex 7 天，剩余 30%"),
+            (.sideBySide, "Left ring, Codex 5 hours, 80% left. Right ring, Codex 7 days, 30% left",
+             "左环，Codex 5 小时，剩余 80%。右环，Codex 7 天，剩余 30%"),
+            (.split, "First arc, Codex 5 hours, 80% left. Second arc, Codex 7 days, 30% left",
+             "第一段弧，Codex 5 小时，剩余 80%。第二段弧，Codex 7 天，剩余 30%"),
+            (.single, "Ring, Codex 5 hours, 80% left", "圆环，Codex 5 小时，剩余 80%")
+        ] {
+            choices.ringLayout = style
+            for (language, expected) in [("en", en), ("zh-Hans", zh)] {
+                let output = try XCTUnwrap(CompactBarPresentation.project(.init(language: language, providers: [.codex],
+                    context: input, componentOptions: choices.json)))
+                let gauge = output.component(.quotaGauge)
+                XCTAssertEqual(gauge.accessibility, expected)
+                XCTAssertTrue(gauge.help.hasPrefix(expected)); XCTAssertFalse(gauge.help.contains("Claude"))
+            }
+        }
+    }
+
+    func testCustomQuotaModesUseTheSlotMetricAndDescribeOnlyShownEntries() throws {
+        let input = context(snapshot: try quota())
+        var choices = CompactComponentOptions()
+        choices.firstReading = .init(provider: .codex, measure: "5h")
+        choices.secondReading = .init(provider: .codex, measure: "7d")
+        choices.paceTick = false
+        choices.timeStyle = .countdown
+        for style in CompactComponentOptions.RingLayout.allCases {
+            choices.ringLayout = style
+            for mode in CompactComponentOptions.QuotaMultiple.allCases {
+                choices.quotaMultiple = mode
+                for metric in CompactBarPresentation.Metric.allCases {
+                    let first = metric == .remaining ? "80" : "160", second = metric == .remaining ? "30" : "120"
+                    let numbers = style == .single ? [first] : mode == .lowest ? [second] : [first, second]
+                    let names = style == .single ? ["5 hours"] : mode == .lowest ? ["7 days"] : ["5 hours", "7 days"]
+                    let help = zip(names, numbers).map { "Codex \($0): \($1)%" }.joined(separator: " · ")
+                    let request = CompactBarPresentation.Request(language: "en", providers: [.codex, .claude],
+                        options: .init(metric: metric), context: input, strip: true, componentOptions: choices.json)
+                    let output = try XCTUnwrap(CompactBarPresentation.project(request))
+                    let quota = output.component(.quota)
+                    XCTAssertEqual(quota.entries.map(\.text), numbers.map { $0 + "%" })
+                    XCTAssertEqual(quota.entries.map(\.reading), mode == .lowest ? [output.rings.last?.reading] : output.rings.map(\.reading))
+                    XCTAssertEqual(quota.entries.map(\.stripText), numbers)
+                    XCTAssertEqual(quota.stripUnit, "%")
+                    XCTAssertEqual(quota.accessibility, help)
+                    XCTAssertTrue(quota.help.hasPrefix(help))
+                    XCTAssertEqual(output.canDimQuotaRings, [.concentric, .sideBySide].contains(style) && mode == .alternate)
+                    let time = output.component(.timeRemaining)
+                    XCTAssertEqual(time.entries.map(\.reading), output.rings.map(\.reading))
+                    XCTAssertEqual(time.entries.map(\.text), style == .single ? ["2h30m"] : ["2h30m", "1d18h"])
+                    XCTAssertTrue(time.accessibility.contains("Codex 5 hours"))
+                }
+            }
+        }
+    }
+
+    func testHiddenGaugeTracksItsReadingsAndIdenticalSlotsNeverDim() throws {
+        let request = CompactBarPresentation.Request(language: "en", providers: [.codex, .workbuddy], context: context(snapshot: try quota()))
+        var choices = CompactComponentOptions()
+        choices.firstReading = .init(provider: .codex, measure: "5h")
+        choices.secondReading = choices.firstReading
+        let visible = try XCTUnwrap(CompactBarPresentation.project(request, components: choices))
+        XCTAssertEqual(visible.component(.quota).entries.map(\.value), [80, 80])
+        XCTAssertEqual(visible.canDimQuotaRings, false)
+        choices.secondReading = .init(provider: .workbuddy, measure: "monthlyCredits")
+        let hidden = try XCTUnwrap(CompactBarPresentation.project(request, layout: .init(trailing: [.quota]), components: choices))
+        XCTAssertEqual(hidden.component(.quota).entries.map(\.value), [80, nil])
+        XCTAssertEqual(hidden.component(.timeRemaining).entries.map(\.text), ["50%"])
+        XCTAssertEqual(hidden.canDimQuotaRings, false)
+        choices.firstReading = choices.secondReading
+        choices.ringLayout = .single
+        let credits = try XCTUnwrap(CompactBarPresentation.project(request, components: choices))
+        XCTAssertEqual(credits.component(.timeRemaining).entries.map(\.text), ["25%"], "Without a timed reading the provider timer remains available")
+        XCTAssertEqual(credits.component(.timeRemaining).entries.map(\.reading), [nil])
+    }
+
+    func testSideStripNamesTopAndBottomAndSinglePreservesTheSecondSelection() throws {
+        var options = CompactComponentOptions()
+        options.firstReading = .init(provider: .codex, measure: "5h")
+        options.secondReading = .init(provider: .codex, measure: "7d")
+        var request = CompactBarPresentation.Request(language: "en", providers: [.codex, .claude],
+            options: .init(rings: [.init(provider: .claude), .init(provider: .codex)]), context: context(snapshot: try quota()), strip: true)
+        for style in [CompactComponentOptions.RingLayout.single, .sideBySide] {
+            options.ringLayout = style; request.componentOptions = options.json
+            let output = try XCTUnwrap(CompactBarPresentation.project(request))
+            if style == .single { XCTAssertEqual(output.rings.map(\.remaining), [80]) }
+            else {
+                XCTAssertEqual(output.rings.map(\.remaining), [80, 30])
+                XCTAssertEqual(output.component(.quotaGauge).accessibility, "Top ring, Codex 5 hours, 80% left. Bottom ring, Codex 7 days, 30% left")
+            }
+        }
+        options.firstReading = nil; options.secondReading = nil; options.ringLayout = .concentric
+        request.componentOptions = options.json
+        XCTAssertEqual(CompactBarPresentation.project(request)?.rings.map(\.provider), [.claude, .codex])
+    }
+
     func testWalletRingsRequireAnExplicitSlotWhenAloneAndHidingTheGaugeRestoresTheBalance() throws {
         let balance = DeepSeekBalance(total: 86.4, granted: nil, tokenEstimation: nil, capturedAt: now, source: .web)
         let wallet = DeepSeekWallet(balance: balance, connected: true, ledger: .init(), now: now, budgets: .init(daily: 20))
@@ -90,13 +191,16 @@ final class CompactBarPresentationTests: XCTestCase {
         var value = try XCTUnwrap(CompactBarPresentation.project(request))
         XCTAssertTrue(value.gaugeClock); XCTAssertTrue(value.rings.isEmpty)
         XCTAssertEqual(try component("quota", in: value).entries.first?.text, input.wallet?.balance)
+        XCTAssertEqual(value.component(.quota).entries.map(\.reading), [nil])
         request.options.rings = [.init(provider: .deepseek), .init(provider: .deepseek)]
         value = try XCTUnwrap(CompactBarPresentation.project(request))
         XCTAssertFalse(value.gaugeClock); XCTAssertEqual(value.rings.count, 1)
         XCTAssertEqual(try component("quota", in: value).entries.first?.text, input.wallet?.budget)
+        XCTAssertEqual(value.component(.quota).entries.map(\.reading), [.init(provider: .deepseek, measure: "dailyBudget")])
         request.layout = value.layoutJSON; request.action = .init(kind: "hide", component: "quotaGauge")
         value = try XCTUnwrap(CompactBarPresentation.project(request))
         XCTAssertEqual(try component("quota", in: value).entries.first?.text, input.wallet?.balance)
+        XCTAssertEqual(value.component(.quota).entries.map(\.reading), [nil])
         request.layout = value.layoutJSON; request.action = .init(kind: "show", component: "priceClock"); request.options.rings = [.none, .none]
         value = try XCTUnwrap(CompactBarPresentation.project(request))
         XCTAssertFalse(value.gaugeClock); XCTAssertTrue(value.trailing.contains("priceClock"))

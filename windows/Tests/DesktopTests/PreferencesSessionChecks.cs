@@ -5,6 +5,8 @@ internal static class PreferencesSessionChecks
 {
     internal static async Task Run()
     {
+        await CheckProjectionWrites();
+        await CheckTaskbarProjectionWrites();
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var saved = new List<DesktopPreferences>();
@@ -71,5 +73,41 @@ internal static class PreferencesSessionChecks
         Check(await invalid.ChangeAsync(p => p with { RetentionMinutes = -1 }) == PreferencesApplyResult.Invalid && invalidCalls == 0,
             "Invalid edits cannot touch the engine or the preference file");
     }
+    private static async Task CheckProjectionWrites()
+    {
+        int writes = 0;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = new PreferencesSession(new(), _ => Task.CompletedTask, _ => { writes++; return true; }, async p => { await release.Task; return p; });
+        const string initial = """{"version":1,"leading":[],"trailing":[],"warnings":[],"quotas":{}}""";
+        const string edit = """{"version":1,"leading":["status"],"trailing":[],"warnings":[],"quotas":{}}""";
+        var migration = session.SaveCompactProjectionAsync(null, initial, []);
+        var duplicate = session.SaveCompactProjectionAsync(null, initial, []);
+        release.SetResult();
+        await Task.WhenAll(migration, duplicate);
+        await session.SaveCompactProjectionAsync(initial, initial, []);
+        Check(writes == 1 && session.Current.CompactBarConfiguration == initial, "Repeated projections commit the first migration only once");
+        await session.ChangeAsync(p => p with { CompactBarConfiguration = edit });
+        await session.SaveCompactProjectionAsync(null, initial, []);
+        Check(writes == 2 && session.Current.CompactBarConfiguration == edit, "A late startup projection cannot overwrite a committed edit");
+    }
+
+    private static async Task CheckTaskbarProjectionWrites()
+    {
+        const string island = """{"version":1,"leading":["tps"],"trailing":[],"warnings":["ssh"],"quotas":{}}""";
+        var initial = new DesktopPreferences { CompactBarConfiguration = island, WarningKinds = ["ssh"], DisplayMode = "notch" };
+        var session = new PreferencesSession(initial, _ => Task.CompletedTask, _ => true,
+            value => Task.FromResult(value with { CompactBarConfiguration = island + " ", WarningKinds = [] }));
+        await session.ChangeAsync(p => p with { TaskbarMode = true });
+        await session.SaveCompactProjectionAsync(island, island + " ", []);
+        await session.SaveCompactProjectionAsync(null, TaskbarChecks.Layout, [], taskbar: true);
+        Check(session.Current.TaskbarConfiguration == TaskbarChecks.Layout && session.Current.CompactBarConfiguration == island
+            && session.Current.WarningKinds.SequenceEqual(["ssh"]) && session.Current.DisplayMode == "notch",
+            "Taskbar projection writes and engine replies keep the saved island settings");
+        await session.ChangeAsync(p => p with { TaskbarMode = false });
+        await session.SaveCompactProjectionAsync(TaskbarChecks.Layout, TaskbarChecks.Layout + " ", [], taskbar: true);
+        Check(session.Current.TaskbarConfiguration == TaskbarChecks.Layout && session.Current.CompactBarConfiguration == island,
+            "A projection returning after a mode change leaves both layouts alone");
+    }
+
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
 }

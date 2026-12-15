@@ -255,10 +255,11 @@ final class ExpandedPanelDisplayTests: XCTestCase {
 
     func testPreferencePaneOrderAndRows() {
         let preferences = SettingsPane.groups(services: [])[2]
-        XCTAssertEqual(preferences, [.appearance, .position, .collapseExpand, .layout, .notifications, .general])
+        XCTAssertEqual(preferences, [.appearance, .position, .layout, .notifications, .general])
         XCTAssertEqual(Set(preferences.map(\.symbol)).count, preferences.count)
-        XCTAssertEqual(PositionRow.allCases, [.position, .reset, .display, .memory, .fullscreen])
-        XCTAssertEqual(CollapseExpandRow.allCases, [.hide, .expand, .popups, .retention])
+        XCTAssertEqual(PositionRow.shown(menuBar: false, attached: false, iconVisible: nil),
+                       [.position, .collapsedLayout, .reset, .display, .memory, .fullscreen])
+        XCTAssertEqual(CollapseExpandRow.allCases, [.hide, .expand, .popups])
         XCTAssertEqual(SettingsLayoutTab.allCases, [.collapsedBar, .expandedPanel])
     }
 }

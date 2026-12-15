@@ -170,16 +170,31 @@ enum ClaudeCloudDecoder {
     }
 
     /// Archived and plan-disabled projects cannot run anything.
-    static func projects(_ data: Data) throws -> [ClaudeCloudProject] {
+    struct JoinedProjects {
+        let projects: [ClaudeCloudProject]
+        let unavailable: Set<String>
+        let pageIsFull: Bool
+    }
+
+    static func joinedProjects(_ data: Data, limit: Int) throws -> JoinedProjects {
         let reply = try object(data)
         guard let rows = (reply["channels"] ?? reply["data"]) as? [[String: Any]] else { throw ClaudeCloudFailure.invalidReply }
-        return rows.compactMap { row in
-            guard let id = projectID(row["id"]), !(row["archived_at"] is String), !(row["disabled_at"] is String),
-                  row["disabled_by_plan"] as? Bool != true else { return nil }
+        var unavailable = Set<String>()
+        let projects = rows.compactMap { row -> ClaudeCloudProject? in
+            guard let id = projectID(row["id"]) else { return nil }
+            if row["archived_at"] is String || row["disabled_at"] is String || row["disabled_by_plan"] as? Bool == true {
+                unavailable.insert(id)
+                return nil
+            }
             let activity = [date(row["last_message_at"]), date(row["updated_at"])].compactMap { $0 }.max()
             return ClaudeCloudProject(id: id, name: label(row["name"], limit: 80) ?? L10n.text("claude.cloud.project"),
                 coordinatorSessionID: sessionID(row["overview_session_id"]) ?? sessionID(row["channel_session_id"]), lastActivityAt: activity)
         }
+        return JoinedProjects(projects: projects, unavailable: unavailable, pageIsFull: rows.count >= limit)
+    }
+
+    static func projects(_ data: Data) throws -> [ClaudeCloudProject] {
+        try joinedProjects(data, limit: 50).projects
     }
 
     static func threads(_ data: Data, projectID: String) throws -> [ClaudeCloudThread] {

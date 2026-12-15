@@ -54,7 +54,7 @@ enum WindowsDurableCatalog {
                     try await reader.initialize()
                 }
                 guard let reader = connection?.reader else { throw CodexClientError.disconnected }
-                let result = try await reader.read(retaining: previous)
+                let result = try await reader.read(retaining: previous, activeTurns: history.activeThreadIDs)
                 try Task.checkCancellation()
                 guard binding.isCurrent(home: home) else { throw CodexClientError.accountMismatch }
                 if previous?.scope != result.catalog.scope { history.reset(startingNow: previous != nil) }

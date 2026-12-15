@@ -126,8 +126,7 @@ internal static class GuideArt
     internal static CompactQuotaGlyph Quota(string provider, double size, double remaining, double? time = null, bool light = false)
     {
         var ring = new CompactQuotaGlyph { PreviewLight = light };
-        ring.Update(new(1, "", [], [], [], [], [], [], [], [], [new(provider, remaining, false, time)], [], false, false,
-            Metrics: CompactMetrics.Standard with { Gauge = size }), null);
+        ring.Update(new([new(provider, remaining, false, time)], "single", null), size);
         return ring;
     }
 
@@ -190,6 +189,28 @@ internal static class GuideArt
         }
         Place(desk, Pointer(18), attached ? 198 : 132, 67);
         return new DecorativeBorder { Height = 124, Child = new Viewbox { Child = desk, Stretch = Stretch.Fill } };
+    }
+
+    internal static readonly TaskbarInk DarkTaskbar = new(false, "multicolor");
+    internal static TaskbarIconFace TaskbarBadge(EngineHeader header, double size, bool warning = false) =>
+        new(TaskbarFaceKind.Activity, header, BadgeOptions.Default, null, warning, DarkTaskbar, size);
+    internal static TaskbarIconFace TaskbarQuota(double size, CompactRing? ring = null) =>
+        new(TaskbarFaceKind.Quota, null, BadgeOptions.Default, new([ring ?? new CompactRing("claude", 64, false, 0.40)], "single", null), false, DarkTaskbar, size);
+
+    internal static FrameworkElement TaskbarScene(bool tall = false)
+    {
+        const double width = 296, taskbarHeight = 20;
+        double height = tall ? width * 2 / 3 : 124;
+        var desk = Desktop(width, height, 0);
+        Place(desk, new Border { Width = width, Height = taskbarHeight, Background = DarkTaskbar.Background }, 0, height - taskbarHeight);
+        Place(desk, new Border { Width = 101, Height = 58, CornerRadius = new CornerRadius(8), Background = Brushes.Black,
+            Child = WelcomeGestureScene.PanelContent(false) }, width - 109, height - taskbarHeight - 63);
+        var tasks = new EngineHeader(2, null, new Dictionary<string, int> { ["codex"] = 1, ["claude"] = 1 }, null, null, null, false, "2");
+        Place(desk, TaskbarBadge(tasks, 15), width - 56, height - 18);
+        Place(desk, TaskbarQuota(15), width - 36, height - 18);
+        Place(desk, new IconGlyph { Symbol = "chevron.up", Width = 8, Height = 8, Ink = Brushes.White }, width - 72, height - 14);
+        Place(desk, new Border { Width = 10, Height = 4, CornerRadius = new CornerRadius(2), Background = PacerPalette.Overlay(118) }, width - 16, height - 12);
+        return new DecorativeBorder { Height = tall ? double.NaN : height, Child = new Viewbox { Child = desk, Stretch = Stretch.Fill } };
     }
 }
 

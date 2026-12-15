@@ -38,7 +38,7 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 </div>
 
 > [!TIP]
-> **New in 4.10: the island can hide itself when idle**, tucking into a Mac’s notch or shrinking to a thin line. **The island pops up alerts** when a task ends or needs you. [See how it works](#features).
+> **New in 4.11** · Keep Pacer in the **Mac menu bar** or **Windows taskbar**. Click an icon to see tasks and quota. [Choose what shows](#put-it-anywhere-make-it-yours).
 
 ## Why Pacer
 
@@ -87,10 +87,10 @@ Tasks on this computer, on your SSH hosts, in WSL and in Claude's cloud Projects
 <tr><td nowrap><b>Progress ring</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
 <tr><td nowrap><b>Alert when it needs you</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
 <tr><td nowrap><b>Speed and model</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>Click to jump back</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">Opens the app</td></tr>
+<tr><td nowrap><b>Click to jump back</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">Opens the app or terminal</td></tr>
 <tr><td nowrap><b>Usage</b></td><td align="center">5-hour and weekly quota, pace, forecast, banked resets</td><td align="center">5-hour and weekly quota, pace, forecast</td><td align="center">Balance, today's spend by the hour, budgets</td><td align="center">Monthly and extra credits, expiry reminders</td><td align="center">Short-term and weekly quota by model group</td></tr>
 <tr><td nowrap><b>Cost of each turn</b></td><td align="center">—</td><td align="center">—</td><td align="center">Estimated</td><td align="center">Credits</td><td align="center">—</td></tr>
-<tr><td nowrap><b>Where tasks run</b></td><td align="center">App, CLI, SSH, WSL¹, Dot tasks</td><td align="center">App, CLI, SSH, WSL¹, cloud Projects</td><td align="center">App, CLI</td><td align="center">WorkBuddy and WorkBuddy AI</td><td align="center">App</td></tr>
+<tr><td nowrap><b>Where tasks run</b></td><td align="center">App, CLI, SSH, WSL¹, Dot tasks</td><td align="center">App, CLI, SSH, WSL¹, cloud Projects</td><td align="center">App, CLI</td><td align="center">WorkBuddy and WorkBuddy AI</td><td align="center">App, CLI, SSH</td></tr>
 <tr><td nowrap><b>Collaboration</b></td><td align="center">Called by Claude</td><td align="center">Calls Codex</td><td align="center">—</td><td align="center">—</td><td align="center">—</td></tr>
 </tbody>
 </table>
@@ -133,6 +133,10 @@ Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask 
 ## Put it anywhere, make it yours
 
 Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
+
+New installs start in **Menu Bar** on Mac and **Free Move** on Windows. In **Settings → Position & Expand**, choose **Menu Bar** on Mac or **Taskbar** on Windows to tuck the island away. Click any Pacer icon to open the panel or right-click for **Refresh** and **Settings**.
+
+**Separate Icons** shows tasks and quota side by side by default. In **Settings → Layout → Menu Bar** or **Taskbar**, choose what to show or switch to **One Icon** to see task progress while you work and quota when idle.
 
 <img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
 

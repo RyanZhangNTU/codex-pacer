@@ -180,6 +180,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public private(set) var stage: ActivityStage = .starting
     public private(set) var turnFailed = false
     public private(set) var isHistoricalCompletion = false
+    /// A restored phase stays visible, but only a later transition can make a sound.
+    private(set) var backfilledPhaseAt: Date?
     public private(set) var waitingForApproval = false
     public private(set) var modelName: String?
     /// The latest turn's reasoning effort as the source names it, e.g. `xhigh`.
@@ -195,9 +197,18 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
-    private var autoReviewedTurnID: String?
+    struct CodexApprovalReviewer: Equatable, Sendable {
+        enum Kind: Equatable, Sendable { case auto, user }
+        let turn: String
+        let kind: Kind
+        let at: Date
+    }
+    /// The reviewer from the last turn context survives a gap that clears `turnID`.
+    private(set) var codexApprovalReviewer: CodexApprovalReviewer?
     /// Whether the current turn's context names Codex as its default reviewer.
-    public var codexReviewsApprovals: Bool { turnID != nil && turnID == autoReviewedTurnID }
+    public var codexReviewsApprovals: Bool {
+        codexApprovalReviewer?.kind == .auto && codexApprovalReviewer?.turn == turnID
+    }
     enum Charge: Equatable, Sendable {
         case estimatedYuan(total: Double, peak: Double)
         case credits(Double)
@@ -430,7 +441,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             performanceMeter.hasPendingOutput || displayedOutputEstimate(at: now)?.isFresh != true
     }
     public mutating func mergeDisplayMetadata(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id else { return }
+        guard canonicalID == other.canonicalID else { return }
         // A socket observation can omit the review role supplied by the
         // same thread's rollout header.
         if other.isCodexReviewRun { reviewSubthread = true }
@@ -529,14 +540,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
         return payload[kind.lowercased() == "reasoning" ? "completed_at_ms" : "started_at_ms"] as? Double
     }
     mutating func mergePerformance(from other: SessionActivity) {
-        guard canonicalized().id == other.canonicalized().id, turnID == other.turnID else { return }
+        guard canonicalID == other.canonicalID, turnID == other.turnID else { return }
         performanceMeter.merge(from: other.performanceMeter)
         performanceMeter.apply(sample: nil, latency: other.firstTokenLatency)
         if firstTokenReportedAt == nil { firstTokenReportedAt = other.firstTokenReportedAt }
         rememberRate()
     }
     mutating func applyPerformance(_ update: SessionPerformanceUpdate) {
-        guard canonicalized().id == update.id, turnID == update.turnID else { return }
+        guard canonicalID == update.id, turnID == update.turnID else { return }
         performanceMeter.apply(sample: update.response, latency: update.firstTokenLatency, responses: update.settledResponses)
         if firstTokenReportedAt == nil { firstTokenReportedAt = update.firstTokenReportedAt }
         rememberRate()
@@ -548,6 +559,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     private var liveStatusOnly = false
     private var retiredTurns: [String] = []
     private var lastIdentifiedTurn: String?
+    var canonicalID: String {
+        guard let threadID else { return id }
+        return provider.activityID(sessionID: threadID, sourceHostID: sourceHostID)
+    }
     public func canonicalized() -> SessionActivity {
         guard let threadID else { return self }
         var value = self
@@ -570,9 +585,10 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     }
 
     /// A session store can establish activity without identifying a turn.
-    package static func observedSession(provider: AgentProvider, session: String, stage: ActivityStage, at date: Date) -> Self {
-        var activity = Self(id: provider.activityID(sessionID: session), project: provider.displayName,
-            provider: provider, sessionID: session)
+    package static func observedSession(provider: AgentProvider, session: String, stage: ActivityStage, at date: Date,
+                                        sourceHostID: String? = nil, sourceHost: String? = nil) -> Self {
+        var activity = Self(id: provider.activityID(sessionID: session, sourceHostID: sourceHostID), project: provider.displayName,
+            sourceHost: sourceHost, sourceHostID: sourceHostID, provider: provider, sessionID: session)
         activity.observedSessionLabel = provider.displayName
         activity.phase = .running
         activity.stage = stage
@@ -901,10 +917,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             }
             updateModel(in: payload, effort: "effort", at: date)
             if modelName?.lowercased().hasPrefix("codex-auto-review") == true { autoReviewThread = true }
+            guard let turn = CodexProgressEvidence.identifier(payload["turn_id"]),
+                  payload["thread_id"].map({ ($0 as? String)?.lowercased() == threadID }) ?? true else { return }
+            let reviewer: CodexApprovalReviewer.Kind
             switch payload["approvals_reviewer"] as? String {
-            case "auto_review", "guardian_subagent": autoReviewedTurnID = turnID
-            default: autoReviewedTurnID = nil
+            case "auto_review", "guardian_subagent": reviewer = .auto
+            default: reviewer = .user
             }
+            codexApprovalReviewer = .init(turn: turn, kind: reviewer, at: date)
             return
         }
         if value["type"] as? String == "token_usage_record" {
@@ -1025,6 +1045,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     private mutating func beginTurn(_ id: String?, at date: Date, observed: Bool = true) {
         rememberRate()
+        backfilledPhaseAt = nil
         isHistoricalCompletion = false
         logTurnStart = nil
         if (id != nil && id != latencyTurnID) || (id == nil && [.completed, .interrupted].contains(phase)) {
@@ -1300,6 +1321,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             let flags = event["flags"] as? [String] ?? []
             if provider == .codex { codexSteps.blockingFlags = Set(flags.filter { ["waitingOnApproval", "waitingOnUserInput"].contains($0) }) }
             if flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput") {
+                // A thread read on attach reports a wait that was already in progress.
+                if provider == .codex, phase != .waitingForInput { backfilledPhaseAt = phaseChangedAt }
                 phase = .waitingForInput; waitingForApproval = flags.contains("waitingOnApproval")
                 generationRate.setWaiting(true, at: date)
             } else if phase == .waitingForInput, provider != .codex || !codexSteps.isBlocked {
@@ -1350,6 +1373,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             turnFailed = status == "failed"; waitingForApproval = false
             codexSteps = CodexTurnSteps()
             phaseChangedAt = date; lastObserved = date; hasLiveEvidence = true
+            if event["replayed"] as? Bool == true { backfilledPhaseAt = date }
             generationRate.finish(); outputRate.finishTurn(); liveItems.removeAll(); toolWaitStartedAt = nil; backgroundWait = nil; backgroundWaitObservedAt = nil; toolCalls.removeAll()
             performanceMeter.finish()
             if status != "interrupted" || codexGoal?.status.pauseLabel != nil { holdCodexGoalEnding(at: date) }
@@ -1470,9 +1494,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
 
     /// An initial log/spool baseline is historical even when it contains live-shaped events.
     public mutating func suppressHistoricalCompletionNotifications() {
+        markBackfilledPhase()
         guard provider != .codex else { return }
         liveTurnStarted = false
         isHistoricalCompletion = [.completed, .interrupted].contains(phase)
+    }
+
+    mutating func markBackfilledPhase() {
+        if [.waitingForInput, .completed, .interrupted].contains(phase) { backfilledPhaseAt = phaseChangedAt }
     }
 
     private static let dates = LogDateParser()

@@ -17,6 +17,7 @@ python scripts/windows/test_contract.py
 - Builds stage an immutable source snapshot outside OneDrive and reuse an isolated SwiftPM cache under the temporary directory. `output/windows/engine-location.json` records the snapshot, cache and configuration; the executable is `<scratch>/x86_64-unknown-windows-msvc/<configuration>/PacerEngine.exe`.
 - Parallel worktrees should set `PACER_WINDOWS_SCRATCH_PATH` so one build cannot replace another worktree's test executable or resources.
 - Toolchains outside the worktree are named with `PACER_SWIFT_ROOT`, `PACER_WINDOWS_SDK_ROOT` and `PACER_DOTNET_ROOT`.
+- Each checkout keeps its own .NET CLI home in `output/dotnet-home`. `environment.ps1` sets `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0`, so a first build in a new worktree no longer adds that home's `.dotnet\tools` folder to the user `PATH`. Dozens of such entries made the user `PATH` too long for the Visual Studio developer shell, and engine builds then failed to find `vcruntime.h`.
 - SwiftPM's native build system prints deprecation and `debug` symlink notices; those are build-tool notices, not compiler warnings. CI fails on compiler warnings in both the test and build logs.
 
 ## Protocol
@@ -28,6 +29,23 @@ The engine speaks bounded newline-delimited JSON on stdin and stdout. Requests c
 - At startup, on wake and once a minute, Windows compares the local hook installation with its last verified fingerprint. A match reports `running` without starting Codex or the installer helper. A transient error keeps the last confirmed state for that target. With no confirmed state, the engine sends `settingUp`. While approval is pending, the engine checks the trust file every two seconds and asks the coordinator to verify a change. Spool and rollout events update tasks independently of hook status. Each failed or inconclusive attempt adds one line to `Diagnostics\codex-hook-failures.jsonl` beside the host's `CrashLogs` folder, capped at 64 KB. A line holds only the time, stage, category, JSON-RPC code, attempt and elapsed milliseconds.
 - `codexHooks.updateAvailable` is true only while a seven-hook installation is running and the installed Codex supports both compaction events. Codex trusts the whole hook file, so ordinary setup and `retryCodexHooks` preserve those seven hooks. Send `updateCodexHooks` with no parameters to install all nine. The engine rejects the command when the update is unavailable. After the update, `codexHooks.pending` counts every installed hook awaiting approval. See [Codex hooks](development.md#codex-hooks) for capability detection and first setup.
 - While configuration suspends task projection, the engine holds at most four DeepSeek browser requests. Cancellation, a new binding, sleep and shutdown clear them.
+
+### Quota components
+
+WPF sends `useQuotaComponents: true` with every `projectCompactBar` request. A fresh profile omits the layout and options. For migration, the shell supplies the 4.10.0 settings, enabled providers and current readings. It saves the returned `configurationJSON` under `compactBarConfiguration` and passes it back as `configuration`. Each instance has a lane ID of the form `quota:<uuid>`. Its component contains the `quota` drawing and number entries. The editor uses `quotaServices` for service names, availability and periods.
+
+| Action kind | Fields |
+| --- | --- |
+| `addQuota` | The reply identifies the new instance in `addedQuota`. |
+| `quota` | Set `component` to an existing instance ID. Use `field` and `value` to edit `track` (`one` or `two`), `show` (`ringAndNumber`, `ringOnly`, `numberOnly`), `number` (`remaining`, `pace`) or `numberFrom` (`first`, `second`, `alternate`). For `service` and `period`, include the row in `offset` (0 or 1) and a provider ID or period (`5h`, `7d`) in `value`. |
+| `shared` | Set `field` to `paceTick` or `lowColor` and `value` to the string `"true"` or `"false"`. |
+| `option` | Set `field` to `multiRing`, `multiCore`, `endMark`, `statusShow`, `statusWidth`, `rateMeasure`, `firstOutput`, `clockShow`, `warningStyle` or `warningLimit`. The string in `value` contains a JSON literal, including the quotes for a string option. The other options keep their saved values. |
+| `singleTask` | Set `value` to `stage`, `count` or `percent`. |
+| `icons` | Set `value` to `single` or `separate` for the taskbar. The island ignores this choice. |
+
+`hide`, `move` and `shift` accept instance IDs. `restore` replaces the configuration with the standard one for the enabled services. Core rejects the whole request for an unknown instance or edit field, an invalid row, or a value it cannot read, including an option literal of the wrong type or an unknown choice.
+
+The wallet context's `budgetWindow` carries the budget chosen by `deepseekRingPeriod`, with the other budget as fallback. The optional `credits[].hasReading` distinguishes a startup placeholder from a credit response whose percentage is unavailable. A placeholder remains eligible when Core migrates automatic rings.
 
 ## Shared Core and platform boundaries
 
@@ -57,6 +75,10 @@ The `quota` projection follows the group saved in `harnessQuotaGroups` under the
 On Windows, Antigravity's "Keep in menu bar" (Settings, Application) starts off, so closing its last window quits the app and its language server. When the hub goes away, the engine keeps the last reading instead of retiring it. A new hub's coordinator shows it until it reads its own value or reports an error. With no hub at start, the engine restores the newest saved reading for the data folder (`QuotaHistoryStore.restoreLatest`, at most a week old). The reading ages like any other quota and shows as late after ten minutes. While the module is on, the engine watches `%APPDATA%\Antigravity\app_storage.json`, which Antigravity replaces by renaming. Only the string `"true"` under `runInBackground` counts as on; a missing file or value means Antigravity's Windows default, off. `modules[].keepsRunningInBackground` carries the value, and Settings shows its guide row while it is `false`. The value is `nil` when the app is not installed or the module is off; a file that can't be read, such as during Antigravity's own write, keeps the last value. `--demo-antigravity` projects `false`.
 
 Restart Antigravity to load its Pacer plugin. If its reporter still holds the plugin directory open during removal, the engine retries each minute and when the desktop reports that Antigravity has exited. The profile folder itself only has to be a plain folder, since Windows often gives it to Administrators or SYSTEM; `.gemini` and everything below it must belong to the current user.
+
+The engine also reads the agy CLI's `%USERPROFILE%\.gemini\antigravity-cli`. `WindowsAntigravityLocalHost.cliHolders` uses `WindowsProcessOwnership.writers` to find an `agy.exe` that holds a conversation's database or its root's presence lock open for writing; that writer's process also supplies the terminal a click returns to. If the database's writers cannot be read, the turn's liveness stays unknown.
+
+SSH hosts read Antigravity's SSH list from `%APPDATA%\Antigravity\app_storage.json` through `WindowsAntigravityAppSettings.sshDestinations`. The host helper and the progress plugin setup run through `WindowsSSHServices`, as Codex and Claude hosts do; a command longer than the process command-line limit goes through `WindowsSSHInvocation` on stdin, which the helper also reads for interval changes. The engine passes the ring to the monitor from `scheduleLocalHarnessProgress` and before a monitor starts. A host's agy task reports `remoteAntigravityCli` when clicked, and the desktop shows its message.
 
 ## WorkBuddy
 

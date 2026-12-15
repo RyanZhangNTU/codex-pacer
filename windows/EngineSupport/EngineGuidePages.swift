@@ -108,6 +108,10 @@ enum EngineGuidePages {
                     case .openModules: control = "openModules"
                     case .openCollaboration: control = "openCollaboration"
                     case .openCollapseExpand: control = "openCollapseExpand"
+                    case .useMenuBar:
+                        return Item(symbol: item.symbol, title: L10n.text("whats_new.menu_bar_windows", language: language),
+                            detail: L10n.text("whats_new.menu_bar_windows_detail", language: language), control: "useMenuBar")
+                    case .openNotifications: control = "openNotifications"
                     case .codexHooksSetup: control = "codexHooksSetup"
                     case nil: control = nil
                     }

@@ -15,7 +15,19 @@ public struct MacFileSystem: CodexHookInspectionFiles {
         guard url.isFileURL else { return nil }
         let result = followingSymbolicLinks ? stat(url.path, &info) : lstat(url.path, &info)
         guard result == 0, info.st_size >= 0 else { return nil }
-        return PlatformFileMetadata(identity: "\(info.st_dev):\(info.st_ino)", size: UInt64(info.st_size),
+        return Self.metadata(info, identity: "\(info.st_dev):\(info.st_ino)")
+    }
+
+    /// Match LocalActivityReader's attributesOfItem signature exactly: the
+    /// directory entry's inode alone (no device prefix) and its byte count.
+    package static let codexMetadata: @Sendable (URL) -> PlatformFileMetadata? = { url in
+        var info = stat()
+        guard lstat(url.path, &info) == 0, info.st_size >= 0 else { return nil }
+        return metadata(info, identity: String(info.st_ino))
+    }
+
+    private static func metadata(_ info: stat, identity: String) -> PlatformFileMetadata {
+        PlatformFileMetadata(identity: identity, size: UInt64(info.st_size),
             modified: Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9),
             created: Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9),
             isRegularFile: (info.st_mode & S_IFMT) == S_IFREG, isDirectory: (info.st_mode & S_IFMT) == S_IFDIR,

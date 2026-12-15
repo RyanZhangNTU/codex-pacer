@@ -22,6 +22,29 @@ package struct MacAntigravityLocalHost: AntigravityLocalHost {
         "\(pid):\(info.pbi_start_tvsec):\(info.pbi_start_tvusec)"
     }
 
+    package func cliHolders(_ files: [String: [URL]]) -> [String: Int32]? {
+        CodexRolloutOwners.holders(files: files, currentProcess: getpid(), processes: Self.agyProcesses,
+            files: { CodexRolloutOwners.openFiles($0) { $0.hasSuffix(".lock") || $0.hasSuffix(".db") } },
+            processStart: ProcessOwnership.processStartDate)
+    }
+
+    /// The agy CLI holding each session's files (`cli-<uuid>`), by session.
+    package static func cliHolders(sessions: Set<String>, cliHome: URL) -> [String: pid_t] {
+        let files = Dictionary(uniqueKeysWithValues: sessions.compactMap { session in
+            AntigravitySession.cliFiles(session, cliHome: cliHome).map { (session, $0) }
+        })
+        return MacAntigravityLocalHost().cliHolders(files) ?? [:]
+    }
+
+    /// agy runs as one process named `agy`; only those are checked.
+    static func agyProcesses() -> [pid_t] {
+        CodexRolloutOwners.userProcesses().filter { pid in
+            var path = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+            guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return false }
+            return URL(fileURLWithPath: String(cString: path)).lastPathComponent == "agy"
+        }
+    }
+
     package func processIdentity(pid: Int32) -> String? {
         processInfo(pid).map { identity(pid, $0) }
     }

@@ -95,6 +95,7 @@ public enum PacerEngine {
             dismissalStore: readOnly ? nil : .applicationDefault,
             notificationStore: notificationStore,
             antigravityHost: demo || readOnly ? nil : WindowsAntigravityLocalHost(),
+            antigravityCLIHome: demo || readOnly ? nil : HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity }?.defaultCLIHome(),
             localQuotaDirectory: demo || readOnly ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("CodexPacerIsland/CurrentCycle", isDirectory: true),
             quotaServices: demo ? nil : readOnly ? (quotaDiagnostics ? .readOnlyDiagnostics : nil) : .live, desktopServices: demo ? nil : .platformLive,
@@ -109,7 +110,9 @@ public enum PacerEngine {
             codexProgressPaths: .init(root: progressRoot), allowsStorageRecovery: !readOnly,
             antigravityAppInstalled: { WindowsAntigravityInstallation.shared.resolve() != nil },
             antigravityAppSettings: antigravitySettings,
-            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"), demoAlert: demoAlert,
+            demoSubagents: demo && CommandLine.arguments.contains("--demo-subagents"),
+            demoCodexWindows: demo && CommandLine.arguments.contains("--demo-codex-windows"), demoAlert: demoAlert,
+            demoAlertSound: CommandLine.arguments.contains("--demo-alert-sound"),
             demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide)
         await serve(runtime, input: EngineInput())
         WindowsOwnedProcesses.terminateForEngineExit()
@@ -231,6 +234,9 @@ actor EngineRuntime {
     private var snapshotEmission = EngineSnapshotEmission()
     private var alertLeads: [String: EngineAlertBatch.Lead] = [:]
     private var activeAlert: EngineAlertBatch.Lead?
+    private var taskAlertSoundPolicy = TaskAlertSoundPolicy()
+    private var taskAlertSound = TaskAlertSoundPreferences.defaultEnabled
+    private let demoAlertSound: Bool
     private var hideProjects = false
     private var showEmbeddedCodexSessions = true
     /// Dot (Durable) tasks are opt-in: off, no catalog poll starts and the
@@ -294,6 +300,10 @@ actor EngineRuntime {
     private var codexRemoteProgressInput: RemoteProgressInput?
     private var codexRemoteTargets: [RemoteActivityTarget] = [], claudeRemoteTargets: [RemoteActivityTarget] = []
     private var claudeRemoteStatuses: [String: RuntimeStreamStatus] = [:]
+    /// The SSH hosts the Antigravity module reads: Antigravity's own SSH list, then Pacer's hosts.
+    private var antigravityRemoteHosts = AntigravityRemoteHosts()
+    private var antigravityRemoteStatuses: [String: RuntimeStreamStatus] = [:]
+    private var antigravitySSHDestinations: [String] = []
     private var localStreamStatuses: [AgentProvider: RuntimeStreamStatus] = [:]
     private var deepseekSettings = EngineDeepSeekSettings()
     private var reminderSettings = EngineReminderSettings()
@@ -365,6 +375,8 @@ actor EngineRuntime {
         HarnessRegistry.legacyIDs + (clientSupportsHarnessModules ? localHarnesses.definitions.map(\.descriptor.id) : [])
     }
     private let antigravityHost: (any AntigravityLocalHost)?
+    /// agy's own data folder; nil in the demo and read-only runs.
+    private let antigravityCLIHome: URL?
     private let localQuotaDirectory: URL?
     private var localQuotaStores: [AgentProvider: QuotaHistoryStore] = [:]
     private var localQuotaSources: [AgentProvider: UUID] = [:]
@@ -379,7 +391,11 @@ actor EngineRuntime {
     private var harnessQuotaGroups: [String: String] = [:]
     private let localHarnessDefinitions: [LocalHarnessDefinition]
     private lazy var localHarnesses = LocalHarnessMonitors(platform: .windows,
-        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost, now: now), registered: localHarnessDefinitions)
+        io: .init(files: WindowsFileSystem(), events: WindowsActivityLogWatcher(), antigravity: antigravityHost,
+                  antigravityCLIHome: antigravityCLIHome,
+                  antigravityRemote: sshServices.map { services in AntigravityRemoteIO(sshExecutable: services.ssh, processes: services.processes,
+                      sshArguments: { WindowsSSHServices.arguments($0) }) },
+                  now: now), registered: localHarnessDefinitions)
     private typealias ActivityAdapters = HarnessActivityAdapters<@Sendable () async -> Void>
     private lazy var activityAdapters: ActivityAdapters = makeActivityAdapters()
 
@@ -576,6 +592,7 @@ actor EngineRuntime {
     private let allowsStorageRecovery: Bool
     /// The demo's Codex task works with three subagents, as the Mac's `--demo-subagents`.
     private let demoSubagents: Bool
+    private let demoCodexWindows: Bool
     private let demoAlert: EngineDemoAlert?
     private var demoAlertTimer: Task<Void, Never>?
     private var demoAlertSample: HarnessActivity?
@@ -586,6 +603,7 @@ actor EngineRuntime {
          dismissalStore: CompletionDismissalStore? = .applicationDefault,
          notificationStore: EngineNotificationRegistry.Store? = nil,
          antigravityHost: (any AntigravityLocalHost)? = nil,
+         antigravityCLIHome: URL? = nil,
          localQuotaDirectory: URL? = nil,
          quotaServices: CodexQuotaServices? = nil,
          desktopServices: CodexDesktopServices? = nil,
@@ -618,11 +636,15 @@ actor EngineRuntime {
          output: @escaping @Sendable (Data) -> Void = { try? FileHandle.standardOutput.write(contentsOf: $0) },
          antigravityAppInstalled: (@Sendable () -> Bool)? = nil,
          antigravityAppSettings: (@Sendable () -> URL?)? = nil,
-         demoSubagents: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
-        self.antigravityHost = antigravityHost; self.localQuotaDirectory = localQuotaDirectory
+         demoSubagents: Bool = false, demoCodexWindows: Bool = false, demoAlert: EngineDemoAlert? = nil, demoAlertSound: Bool = false,
+         demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
+        self.antigravityHost = antigravityHost; self.antigravityCLIHome = antigravityCLIHome
+        self.localQuotaDirectory = localQuotaDirectory
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
+        self.demoCodexWindows = demo && demoCodexWindows
         self.demoAlert = demo ? demoAlert : nil
+        self.demoAlertSound = demoAlertSound
         self.demoAntigravity = demo && (demoAntigravity || demoAntigravityGuide)
         self.demoAntigravityGuide = demo && demoAntigravityGuide
         self.sourceSettings = sourceSettings
@@ -787,7 +809,15 @@ actor EngineRuntime {
                 if let profile = input.wslProfile, let services = wslServices,
                    !(await services.validate(profile, provider: target.provider)) { throw ActivityNavigationError.unavailable }
                 let plan: EngineNavigationPlan
-                if target.provider == .antigravity {
+                if target.provider == .antigravity, !demo, let session = target.threadID, AntigravitySession.isCLI(session) {
+                    // A CLI task opens in the terminal running agy, never in the app.
+                    if target.sourceHostID != nil { throw ActivityNavigationError.remoteAntigravityCLI }
+                    guard let cliHome = antigravityCLIHome else { throw ActivityNavigationError.missingAntigravityCLIHost }
+                    let files = AntigravitySession.cliFiles(session, cliHome: cliHome)?.last.map { [session: $0] } ?? [:]
+                    let current = await activityHostServices.resolve(.init(provider: .antigravity, sessions: [session], home: cliHome, files: files))
+                    guard let host = current[session] ?? input.cachedHost else { throw ActivityNavigationError.missingAntigravityCLIHost }
+                    plan = .init(context: context, provider: target.provider, host: host)
+                } else if target.provider == .antigravity {
                     // A demo shows its own chat window; opening the real app could record private conversations.
                     plan = demo ? try await navigationServices.resolve(input) : .init(applicationContext: context, provider: target.provider)
                 } else if localHarnesses.definition(for: target.provider) != nil {
@@ -814,6 +844,8 @@ actor EngineRuntime {
                 }
                 else { failure(id: command.id, code: "navigationUnavailable") }
             } catch ActivityNavigationError.missingClaudeHost { failure(id: command.id, code: "missingClaudeHost") }
+              catch ActivityNavigationError.missingAntigravityCLIHost { failure(id: command.id, code: "missingAntigravityCliHost") }
+              catch ActivityNavigationError.remoteAntigravityCLI { failure(id: command.id, code: "remoteAntigravityCli") }
               catch ActivityNavigationError.missingCodexHost { failure(id: command.id, code: "missingCodexHost") }
               catch { failure(id: command.id, code: "navigationUnavailable") }
             return true
@@ -821,7 +853,8 @@ actor EngineRuntime {
             guard let context = command.params?.context, let entry = navigationEntry(context: context), navigationIsCurrent(entry),
                   let operation = navigationOpens[context], navigationState.owns(operation),
                   operation.isCurrent(version: lifecycle.version(entry.target.provider), active: active, inbox: inbox, scope: entry.cloudContext),
-                  let host = navigationHosts.removeValue(forKey: operation.id), host.home == navigationHome(for: entry.target.provider) else {
+                  let host = navigationHosts.removeValue(forKey: operation.id),
+                  host.home == navigationHome(for: entry.target.provider) || (entry.target.provider == .antigravity && host.home == antigravityCLIHome) else {
                 failure(id: command.id, code: "staleActivityOpen"); return true
             }
             let opened = await activityHostServices.activate(host)
@@ -1414,6 +1447,7 @@ actor EngineRuntime {
             deepseekSettings = value
         }
         if let value = parameters.reminderSettings { reminderSettings = value }
+        if let value = parameters.taskAlertSound { taskAlertSound = value }
         if let value = parameters.expandedPanel { panelSettings = value }
         if let minutes = parameters.retentionMinutes { retention = minutes == 0 ? .infinity : Double(minutes) * 60 }
         if changesCodex { codexReader = Self.makeCodexReader() }
@@ -1442,6 +1476,7 @@ actor EngineRuntime {
         bindWSLCompletionSources(.claude)
         inbox.bindSourceHomes(provider: .deepseek, localHome: deepseekHome)
         let plan = lifecycle.settings(lifecycleConfiguration)
+        syncAntigravityRemoteHosts()
         if initialized { scheduleCodexHooks(.targetChanged) }
         if sshMonitoring != previousMonitoring, active, !demo {
             let retrying = Set(previousMonitoring.offIDs).subtracting(sshMonitoring.offIDs)
@@ -1593,6 +1628,14 @@ actor EngineRuntime {
             await restoreLocalQuota(provider, home: home, binding: binding, version: context)
             guard active, localQuotaSources[provider] == binding, lifecycle.version(provider) == context else { return }
         }
+        if provider == .antigravity {
+            syncAntigravityRemoteHosts()
+            await monitor.updateRemoteTargets(antigravityRemoteHosts.targets)
+            if !demo, managesLocalHarnessProgress, clientSupportsHarnessModules {
+                await monitor.updateRemoteProgress(enabled.contains(provider) && !disabledHarnessProgress.contains(provider))
+            }
+            guard active, lifecycle.version(provider) == context else { return }
+        }
         await monitor.start(home: home, policy: expanded ? .expanded : .collapsed) { [weak self] snapshot in
             await self?.receiveHarness(provider, snapshot: snapshot, version: context)
         }
@@ -1696,6 +1739,10 @@ actor EngineRuntime {
             antigravityKeepsRunning = value
             if projectionReady { publish(notices: []) }
         }
+        if let destinations = WindowsAntigravityAppSettings.sshDestinations(at: url), destinations != antigravitySSHDestinations {
+            antigravitySSHDestinations = destinations
+            syncAntigravityRemoteHosts()
+        }
         #endif
     }
 
@@ -1725,8 +1772,16 @@ actor EngineRuntime {
 
     private func receiveHarness(_ provider: AgentProvider, snapshot: HarnessActivity, version: UInt64) {
         guard active, lifecycle.version(provider) == version, enabled.contains(provider) else { return }
+        var statusesChanged = false
+        if provider == .antigravity {
+            let statuses = snapshot.remoteStatuses.filter { allowsRemoteSource($0.key, provider: .antigravity) }
+            if statuses != antigravityRemoteStatuses { antigravityRemoteStatuses = statuses; statusesChanged = true }
+        }
         let previous = EngineModule.approvalIDs(for: provider, in: harnessActivities[provider])
-        guard let update = harnessActivities.receive(provider, snapshot: snapshot) else { return }
+        guard let update = harnessActivities.receive(provider, snapshot: snapshot) else {
+            if statusesChanged, projectionReady { publish(notices: []) }
+            return
+        }
         // Antigravity writes the grant as it resolves the request, even if the user closed the float.
         if let previous, !previous.isEmpty, let pending = EngineModule.approvalIDs(for: provider, in: update.activity),
            !Set(previous).isSubset(of: pending), let definition = localHarnesses.definition(for: provider) {
@@ -1782,6 +1837,7 @@ actor EngineRuntime {
                 addedAt: state?.addedAt, removedAt: state?.removedAt, app: localHarnessApps[provider], view: localHarnessViews[provider],
                 openedConnectors: openedHarnessConnectors[provider] != nil, pluginPlatform: definition?.installsProgressPlugin == true ? .windows : nil,
                 requestsApproval: harnessActivities[provider]?.requestsProgressApproval == true,
+                approvalInTerminal: harnessActivities[provider]?.requestsProgressApprovalInTerminal == true,
                 missedConversation: harnessActivities[provider]?.missedProgressConversation)
             if module.progressGuide?.stage == .conversationMissedTool {
                 module.missedProgressConversation = harnessActivities[provider]?.missedProgressConversation
@@ -1862,6 +1918,10 @@ actor EngineRuntime {
         let home = localHarnessHome(definition)
         let reporter = EngineCodexSourceReport.path(URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL)
         let wanted = enabled.contains(provider) && !disabledHarnessProgress.contains(provider)
+        if !inspectOnly, let monitor = localHarnesses[provider] {
+            // Hosts get the same plugin; see `AntigravityRemoteProgress`.
+            Task { await monitor.updateRemoteProgress(wanted) }
+        }
         if inspectOnly {
             guard wanted, localProgressStatuses[provider]?.setup == .configured, localProgressTasks[provider] == nil else { return }
         }
@@ -2189,7 +2249,7 @@ actor EngineRuntime {
         guard !demo, enabled.contains(.claude), enabled.contains(.codex) else {
             activityState.delegatedRollouts = []; codexDelegationRuns = []; return [:]
         }
-        activityState.delegatedRollouts = codexDelegationLedger.remote.flatMap(\.activities)
+        activityState.delegatedRollouts = codexDelegationLedger.remoteActivities
         codexDelegationRuns = codexDelegationLedger.runs(home: claudeHome, at: date, runnerExited: WindowsProcessOwnership.hasExited)
         return ClaudeCodexDelegation.links(codexDelegationRuns, activities: activityState.delegatedRollouts)
     }
@@ -2985,7 +3045,8 @@ actor EngineRuntime {
         if source == DurableActivityCatalog.hostID { return provider == .codex && monitorDurable && durableAccountScope != nil }
         if source.hasPrefix(ConnectionSource.wslPrefix) { return monitorWSL && wslServices?.registry.profile(id: source, provider: provider) != nil }
         if source == ClaudeCloudProjectState.sourceID { return provider == .claude && showClaudeCloudProjects }
-        return monitorSSH && (provider == .claude ? claudeRemoteTargets : codexRemoteTargets).contains { $0.id == source }
+        let targets = provider == .claude ? claudeRemoteTargets : provider == .antigravity ? antigravityRemoteHosts.targets : codexRemoteTargets
+        return monitorSSH && targets.contains { $0.id == source }
     }
 
     private func scheduleRemoteDiscovery() {
@@ -3036,6 +3097,25 @@ actor EngineRuntime {
                 harnessActivities.replace(.claude, with: rows)
             }
         }
+        syncAntigravityRemoteHosts()
+    }
+
+    /// Hands the Antigravity monitor its hosts whenever the lists or switches change.
+    private func syncAntigravityRemoteHosts() {
+        let reads = !demo && monitorSSH && sshServices != nil && enabled.contains(.antigravity)
+        let hosts = reads ? AntigravityRemoteHosts(destinations: antigravitySSHDestinations, pacer: discoveredCodexTargets + discoveredClaudeTargets,
+            monitoring: sshMonitoring, validDestination: { ClaudeSSHRouteResolver.validDestination($0) }) : AntigravityRemoteHosts()
+        guard hosts != antigravityRemoteHosts else { return }
+        let kept = Set(hosts.targets.map(\.id))
+        antigravityRemoteHosts = hosts
+        antigravityRemoteStatuses = antigravityRemoteStatuses.filter { kept.contains($0.key) }
+        guard localHarnesses[.antigravity] != nil else { return }
+        // The latest hosts, whichever change runs last.
+        Task { [weak self] in await self?.updateAntigravityRemoteTargets() }
+    }
+    private func updateAntigravityRemoteTargets() async {
+        guard active, let monitor = localHarnesses[.antigravity] else { return }
+        await monitor.updateRemoteTargets(antigravityRemoteHosts.targets)
     }
 
     private func bindRemoteCompletionSources() {
@@ -3152,7 +3232,7 @@ actor EngineRuntime {
                 // Local Codex's state is the hook row of the Remote page, not a stream.
                 streams[provider] = desktopState?.statuses ?? [:]
             } else {
-                streams[provider] = provider == .claude ? claudeRemoteStatuses : [:]
+                streams[provider] = provider == .claude ? claudeRemoteStatuses : provider == .antigravity ? antigravityRemoteStatuses : [:]
                 if let status = localStreamStatuses[provider] { streams[provider, default: [:]]["local"] = status }
                 else if let harness = harnessActivities[provider], let health = harness.status {
                     var status = RuntimeStreamStatus()
@@ -3194,7 +3274,7 @@ actor EngineRuntime {
                 ConnectionSource.isSSHSourceID($0) && allowsRemoteSource($0, provider: .codex)
             } ?? [],
             setups: claudeRemoteSetups, wsl: catalog, canRetrySetup: !demo && claudeRemoteServices != nil,
-            delegationEnabled: codexDelegationSettings.enabled == true)
+            delegationEnabled: codexDelegationSettings.enabled == true, antigravityHosts: demo ? .init() : antigravityRemoteHosts)
     }
     private func receiveClaudeRemoteSetups(_ rows: [EngineClaudeRemoteSetup], version: UInt64) async {
         guard active, lifecycle.version(.claude) == version, rows != claudeRemoteSetups else { return }
@@ -3270,12 +3350,11 @@ actor EngineRuntime {
             if demoAlert != nil {
                 demoActivity = demoAlertSample ?? HarnessActivity(activities: DemoScenario.alertTasks(at: date))
             } else { demoActivity = HarnessActivity(activities: rows, requests: requests) }
-            quota = Dictionary(uniqueKeysWithValues: [AgentProvider.codex, .claude].compactMap { provider in
-                DemoScenario.quota(provider, at: date).last.map { (provider, $0) }
-            })
             for provider in [AgentProvider.codex, .claude] {
+                let samples = DemoScenario.quota(provider, at: date, codexFiveHour: demoCodexWindows)
+                quota[provider] = samples.last
                 var history = QuotaCycleHistory()
-                for sample in DemoScenario.quota(provider, at: date) { history.record(sample) }
+                for sample in samples { history.record(sample) }
                 if provider == .codex { codexHistory.receive(snapshot: quota[provider], history: history, warning: nil) }
                 else { claudeHistory.receive(snapshot: quota[provider], history: history, warning: nil) }
             }
@@ -3409,7 +3488,7 @@ actor EngineRuntime {
         projectCollected(at: date, demoEndings: policy.activityNotices(rows, at: date))
     }
 
-    private func projectCollected(at date: Date, demoEndings: [IslandNotice] = []) {
+    private func projectCollected(at date: Date, demoEndings: [IslandNotice]? = nil) {
         clearCodexMetricsBatch()
         var current: [SessionActivity] = []
         var status: [EngineSource] = []
@@ -3501,7 +3580,7 @@ actor EngineRuntime {
         }
         notificationActivities = current
         projectionReady = true
-        publish(notices: update.notices + demoEndings)
+        publish(notices: update.notices + (demoEndings ?? []), liveDemoAlert: demoEndings != nil)
         trackActivityHosts()
     }
 
@@ -3534,7 +3613,7 @@ actor EngineRuntime {
         publish(notices: [])
     }
 
-    private func publish(notices: [IslandNotice], force: Bool = false) {
+    private func publish(notices: [IslandNotice], force: Bool = false, liveDemoAlert: Bool = false) {
         let openIDs = Set(navigationOpens.values.map(\.id))
         navigationHosts = navigationHosts.filter { openIDs.contains($0.key) }
         let date = now()
@@ -3544,7 +3623,8 @@ actor EngineRuntime {
         if enabled.contains(.deepseek), let source = walletSource {
             let reading = source.wallet(at: date, configuration: deepseekSettings, reminders: reminderSettings)
             hasBudget = reading.daily != nil || reading.weekly != nil
-            compactWallet = .init(reading, preferred: .init(rawValue: deepseekSettings.ringPeriod) ?? .day)
+            compactWallet = .init(reading, preferred: .init(rawValue: deepseekSettings.ringPeriod) ?? .day,
+                                  failed: balanceState?.error != nil)
             wallet = source.presentation(wallet: reading, at: date, hideProjects: hideProjects, configuration: deepseekSettings,
                 compactUsesBudget: enabled.intersection([.codex, .claude]).count < 2, reminders: reminderSettings, connection: balanceState,
                 panel: panelOptions)
@@ -3631,7 +3711,8 @@ actor EngineRuntime {
         if snapshots[.codex] != nil { sourceTexts[.codex] = L10n.text("quota.source_codex") }
         let codexSSH = enabled.contains(.codex) ? desktopState.flatMap { $0.context == lifecycle.version(.codex) ? $0 : nil } : nil
         let sshIssue = !demo && monitorSSH && EngineSSHReminder.raised(codex: codexSSH?.statuses ?? [:],
-            codexUnavailable: codexSSH?.unavailable ?? [], claude: enabled.contains(.claude) ? claudeRemoteStatuses : [:]) {
+            codexUnavailable: codexSSH?.unavailable ?? [], claude: enabled.contains(.claude) ? claudeRemoteStatuses : [:],
+            antigravity: enabled.contains(.antigravity) ? antigravityRemoteHosts.visible(antigravityRemoteStatuses) : [:]) {
                 allowsRemoteSource($0, provider: $1)
             }
         let compactWarnings = CompactWarningPresentation.items(enabled: enabled,
@@ -3640,8 +3721,17 @@ actor EngineRuntime {
             credits: credits, creditSettings: creditSettings,
             resetLeadDays: ResetExpiryReminder.leadDays(reminderSettings.resetDays), now: date)
         let compactContext = CompactBarContext(activities: visibleActivities, requests: visibleRequests, completions: inbox.unreadActivities,
-            sources: HarnessRegistry.descriptors.filter { $0.hasQuotaDisplay && enabled.contains($0.id) }.map(\.id).map { provider in
-                .init(provider: provider, snapshot: snapshots[provider], failed: failedProviders.contains(provider))
+            sources: HarnessRegistry.descriptors.filter { $0.hasQuotaWindows && enabled.contains($0.id) }.map { module in
+                let provider = module.id
+                let full = fullQuotas[provider] ?? localQuota[provider]?.snapshot ?? snapshots[provider]
+                let selected = module.quotaGroups.map { $0.selection(in: full, saved: harnessQuotaGroups[$0.defaultsKey]) }
+                let history: QuotaCycleHistory? = switch provider {
+                case .codex: codexHistory.history
+                case .claude: claudeHistory.history
+                default: localQuotaHistory[provider]?.history
+                }
+                return .init(provider: provider, snapshot: full, failed: failedProviders.contains(provider),
+                             selectedBucketID: selected, history: history)
             }, wallet: compactWallet, credits: creditModules.map { provider in
                 .init(provider: provider, credits: credits[provider], stale: accountCredits[provider]?.stale == true, now: date,
                       figure: creditSettings[provider]?.bar ?? .available, settings: creditSettings[provider] ?? .default)
@@ -3717,6 +3807,12 @@ actor EngineRuntime {
         }
         let batch = EngineAlertBatch(notices: visibleNotices, tasks: taskPresentation, observed: notificationActivities,
                                      hideProjects: hideProjects, at: date)
+        if active, !batch.items.isEmpty, !demo || liveDemoAlert,
+           taskAlertSoundPolicy.consume(batch.items, enabled: taskAlertSound && (!demo || demoAlertSound),
+                                        uptime: ProcessInfo.processInfo.systemUptime) != nil {
+            // A sound belongs to this arrival. Snapshots can be requested again.
+            send(["protocolVersion": EngineProtocol.version, "type": "taskAlertSound"])
+        }
         let notificationProjections = visibleNotices.map { notificationProjection($0, requests: visibleRequests, at: date) }
         var snapshot = EngineSnapshot(sequence: sequence + 1, demo: demo, activities: visibleActivities, requests: visibleRequests,
             sources: displayedSources, quota: displayedQuota,
@@ -3888,10 +3984,10 @@ actor EngineRuntime {
         ownedWork.cancel(kinds: [.hostScan, .hostRetry])
     }
     private func trackActivityHosts() {
-        for provider in [AgentProvider.codex, .claude] { trackActivityHosts(for: provider) }
+        for provider in [AgentProvider.codex, .claude, .antigravity] { trackActivityHosts(for: provider) }
     }
     private func trackActivityHosts(for provider: AgentProvider) {
-        let references = activityState.knownActivities(for: provider)
+        let references = activityState.hostReferences(for: provider)
         let decision = hostTracking.prepare(provider: provider, references: references, activities: activities, inbox: inbox,
             version: lifecycle.version(provider), now: now(), active: active, demo: demo)
         let retryKey = ApplicationWorkRegistry.Key(.hostRetry, provider: provider)
@@ -3908,11 +4004,18 @@ actor EngineRuntime {
         case .scan(let scan):
             ownedWork.cancel(retryKey)
             let owner = ownedWork.begin(.init(.hostScan, provider: provider), version: scan.version)
-            let home = navigationHome(for: provider), services = activityHostServices, claude = claudeActivityMonitor
+            // An Antigravity CLI task's host is the terminal whose agy.exe writes its database.
+            let cliHome = provider == .antigravity ? antigravityCLIHome : nil
+            let home = cliHome ?? navigationHome(for: provider), services = activityHostServices, claude = claudeActivityMonitor
             let task = Task { [weak self] in
                 var files: [String: URL] = [:]
                 for row in references where row.sourceHostID == nil {
                     if let session = row.threadID, let file = row.rolloutURL { files[session.lowercased()] = file }
+                }
+                if let cliHome {
+                    for session in scan.sessions {
+                        if let database = AntigravitySession.cliFiles(session, cliHome: cliHome)?.last { files[session] = database }
+                    }
                 }
                 if provider == .claude {
                     for session in scan.sessions { if let file = await claude.transcriptURL(for: session) { files[session] = file } }

@@ -71,10 +71,13 @@ enum PacerMain {
         let defaults = UserDefaults.standard
         let appData = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("CodexPacerIsland", isDirectory: true)
+        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        let saved = defaults.persistentDomain(forName: domain) ?? [:]
+        let preview = defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:]
+        let hasPriorData = ClaudeCloudProjectsPreference.hasPriorData(appData: appData)
         let cloudProjectsDefault = ClaudeCloudProjectsPreference.initialValue(
             releaseDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.releaseDomain) ?? [:],
-            previewDefaults: defaults.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:],
-            hasPriorData: { ClaudeCloudProjectsPreference.hasPriorData(appData: appData) })
+            previewDefaults: preview, hasPriorData: { hasPriorData })
         // AppKit owns the main run loop. An async MainActor.run closure around
         // app.run() would hold the actor job and block all refresh tasks.
         let app = NSApplication.shared
@@ -94,7 +97,7 @@ enum PacerMain {
                 object: nil, userInfo: nil, deliverImmediately: true)
             return
         }
-        let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        PreferencesMigration.prepareMacLaunch(defaults: defaults, saved: saved, preview: preview, hasPriorData: hasPriorData)
         let key = IslandModel.showsClaudeCloudProjectsKey
         if let cloudProjectsDefault, defaults.persistentDomain(forName: domain)?[key] == nil {
             defaults.set(cloudProjectsDefault, forKey: key)
@@ -170,7 +173,7 @@ enum PacerMain {
             print("A valid --thread-id is required."); return
         }
         let home = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? NSHomeDirectory() + "/.codex")
-        let reader = LocalActivityReader(writerProbe: MacRolloutWriters.probe)
+        let reader = LocalActivityReader(fileMetadata: MacFileSystem.codexMetadata, writerProbe: MacRolloutWriters.probe)
         let logged = await reader.read(home: home, phaseAwareRate: true)
         let group = ActivityTaskGroup.make(logged.activities).first { $0.primary.threadID == thread && $0.primary.sourceHostID == nil }
         let now = Date()
@@ -193,7 +196,7 @@ enum PacerMain {
         let index = args.firstIndex(of: "--observe-seconds")
         let seconds = index.flatMap { $0 + 1 < args.count ? Int(args[$0 + 1]) : nil }.map { min(60, max(5, $0)) } ?? 20
         // Local Codex reaches Pacer only through its hooks; only the spool's age is printed.
-        let reader = LocalActivityReader(writerProbe: MacRolloutWriters.probe)
+        let reader = LocalActivityReader(fileMetadata: MacFileSystem.codexMetadata, writerProbe: MacRolloutWriters.probe)
         let local = await reader.read(home: home)
         let lastRow = await reader.lastHookRow
         print("Codex hook spool: \(lastRow.map { "last event \(Int(Date().timeIntervalSince($0)))s ago" } ?? "no events")")
@@ -233,7 +236,7 @@ enum PacerMain {
             print("Reset expiry details complete: \(snapshot.resetCredits?.hasCompleteDetails == true)")
             print("Credit balance available: \(snapshot.credits?.amount != nil || snapshot.credits?.unlimited == true)")
             print("Legacy rate-limit request used: \(await client.usesLegacyRateLimitRequest())")
-            let local = await LocalActivityReader(writerProbe: MacRolloutWriters.probe).read(home: home)
+            let local = await LocalActivityReader(fileMetadata: MacFileSystem.codexMetadata, writerProbe: MacRolloutWriters.probe).read(home: home)
             let overview = ActivityOverview(activities: local.activities, at: Date())
             print("User task states: \(overview.running.count) running, \(overview.waiting.count) waiting")
             print("Internal review tasks included: \(overview.activities.filter(\.isInternalReview).count)")
@@ -271,10 +274,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
     private var reopenObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        PreferencesMigration.migrate(to: .standard, from:
-            UserDefaults.standard.persistentDomain(forName: ClaudeCloudProjectsPreference.previewDomain) ?? [:])
-        UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false,
-            "compactMetric": "remaining", "quotaWindowID": QuotaWindowSelection.weekly.rawValue])
+        UserDefaults.standard.register(defaults: ["completedRetentionMinutes": 30, "systemNotifications": false])
         AppTheme(defaults: .standard).apply()
         var demoArguments = CommandLine.arguments
         let guideDemo = demoArguments.contains("--demo-antigravity-guide")
@@ -286,7 +286,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         panel = PanelController(model: model)
         reopenObserver = DistributedNotificationCenter.default().addObserver(forName: showExistingIsland,
             object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.panel.show() }
+                Task { @MainActor in
+                    guard let self else { return }
+                    if self.model.isMenuBar { self.showSettings() } else { self.panel.show() }
+                }
             }
         model.onSettings = { [weak self] in self?.showSettingsPane($0) }
         model.onQuit = { [weak self] in self?.quit() }
@@ -442,6 +445,21 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
             }
             return showDemoDestination(title: L10n.text("demo.chat_title")) { DemoConversationView(activity: activity, onReturn: $0) }
         }
+        if activity.provider == .antigravity, let session = activity.threadID, AntigravitySession.isCLI(session) {
+            // A CLI task opens in the terminal running agy, never in the app.
+            guard activity.sourceHostID == nil, let cliHome = model.antigravityCLIHome else {
+                if activity.sourceHostID != nil { return .failed(L10n.text("activity.antigravity_cli_remote")) }
+                return .failed(L10n.text("activity.antigravity_cli_host_missing"))
+            }
+            let current = await Task.detached(priority: .userInitiated) {
+                HostApplication.resolve(sessions: [session], provider: .antigravity, home: cliHome)[session]
+            }.value
+            guard let host = current ?? model.hostApplication(for: activity) else {
+                return .failed(L10n.text("activity.antigravity_cli_host_missing"))
+            }
+            model.close()
+            return await HostApplication.activate(host, provider: .antigravity)
+        }
         if activity.provider.opensApplicationForTasks {
             guard await MacLocalHarnessApplication.openApplication(provider: activity.provider) else { return .failed(L10n.text("activity.open_failed")) }
             model.close()
@@ -576,9 +594,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if policy == .accessory, open { NSApp.activate(ignoringOtherApps: true) }
     }
 
-    /// A click on the Dock icon brings the main window back.
+    /// Reopening from Finder or the Dock brings the main window back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if settingsWindow?.isVisible != true { showSettings() }
+        if model.isMenuBar || settingsWindow?.isVisible != true { showSettings() }
         return true
     }
 

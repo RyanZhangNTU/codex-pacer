@@ -43,7 +43,7 @@ internal static class IdleProbe
             if (ablation is "badge" or "all" or "collected")
                 foreach (string name in new[] { "Badge", "StripBadge" }) ((ActivityBadge)window.FindName(name)).Update(header, false);
             if (ablation is "quota" or "all" or "collected")
-                foreach (string name in new[] { "QuotaLabel", "StripQuota" }) ((AlternatingQuotaText)window.FindName(name)).Stop();
+                foreach (bool strip in new[] { false, true }) foreach (var view in window.CompactQuotas(strip)) view.Numbers.Stop();
             if (ablation == "collected") { GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect(); }
         }
         engine.Snapshot += _ => { snapshots++; if (ablation != "none") window.Dispatcher.BeginInvoke(Ablate, DispatcherPriority.ContextIdle); };

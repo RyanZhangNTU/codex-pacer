@@ -16,10 +16,13 @@ try {
     $taskBinary = Join-Path $taskReceipt.scratch ($taskArchitecture.Triple + '/' + $Configuration.ToLowerInvariant())
     # Prebuilt engine products already hold both adapters of the same source snapshot.
     if (!$taskReceipt.prebuilt) {
-        foreach ($taskProduct in @('PacerWindowsBridge','PacerInstallerHooks')) {
-            swift build --build-system native @taskSwiftFlags @taskSwiftTargetFlags --package-path $taskReceipt.source --scratch-path $taskReceipt.scratch --configuration $Configuration.ToLowerInvariant() --product $taskProduct
-            if ($LASTEXITCODE -ne 0) { throw ('Windows adapter build failed: ' + $taskProduct) }
-        }
+        $taskTemporary = Enter-PacerTemporary 'adapter-build'
+        try {
+            foreach ($taskProduct in @('PacerWindowsBridge','PacerInstallerHooks')) {
+                swift build --build-system native @taskSwiftFlags @taskSwiftTargetFlags @taskSwiftCacheFlags --package-path $taskReceipt.source --scratch-path $taskReceipt.scratch --configuration $Configuration.ToLowerInvariant() --product $taskProduct
+                if ($LASTEXITCODE -ne 0) { throw ('Windows adapter build failed: ' + $taskProduct) }
+            }
+        } finally { Exit-PacerTemporary $taskTemporary }
         if ($SaveEngineProducts) {
             New-Item -ItemType Directory -Path $SaveEngineProducts -Force | Out-Null
             foreach ($taskFile in @('PacerEngine.exe','PacerWindowsBridge.dll','PacerInstallerHooks.exe')) {

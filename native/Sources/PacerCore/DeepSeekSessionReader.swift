@@ -2,7 +2,7 @@ import Foundation
 
 /// Incremental, bounded reads of `sessions/<workspace>/<session>/session.v4.jsonl.zstd`.
 /// Cursors stop at frame boundaries, so a frame still being written is read
-/// whole on a later pass. Files older than eight days are never opened.
+/// whole on a later pass. Discovery looks back eight days.
 struct DeepSeekSessionReader {
     struct Line: Sendable {
         let session: String
@@ -33,12 +33,13 @@ struct DeepSeekSessionReader {
     static let maximumFiles = 256
     private var cursors: [String: Cursor] = [:]
     private var startedAt: Date?
+    private var workspaceWatches: [URL] = []
     private(set) var scans = 0
     var perPassBytes = 32 << 20
     private let files: any PlatformFileSystem
     init(files: any PlatformFileSystem) { self.files = files }
 
-    mutating func reset() { cursors.removeAll(); startedAt = nil; scans = 0 }
+    mutating func reset() { cursors.removeAll(); startedAt = nil; workspaceWatches.removeAll(); scans = 0 }
 
     /// Lock files of known sessions, for checking whether Harness still has them open.
     func lockURLs(sessions: Set<String>) -> [String: URL] {
@@ -47,7 +48,7 @@ struct DeepSeekSessionReader {
         }, uniquingKeysWith: { first, _ in first })
     }
 
-    mutating func read(home: URL, discover: Bool, now: Date = Date()) -> Result {
+    mutating func read(home: URL, discover: Bool, retaining active: Set<String> = [], now: Date = Date()) -> Result {
         var result = Result()
         let root = home.appendingPathComponent("sessions", isDirectory: true)
         var isDirectory: ObjCBool = false
@@ -55,22 +56,34 @@ struct DeepSeekSessionReader {
         result.available = true
         let initial = startedAt == nil
         if initial { startedAt = now }
+        let retained = Set(cursors.compactMap { path, cursor in
+            cursor.session.map(active.contains) == true ? path : nil
+        })
+        var discovered: [String: Found] = [:]
         if discover || initial {
             scans += 1
-            let found = Self.discover(root: root, now: now, files: files)
+            let found = Self.discover(root: root, now: now, retaining: retained, files: files)
+            discovered = found.files
+            workspaceWatches = found.watches
             result.awaitingLog = found.awaitingLog
-            for (path, file) in found.files where cursors[path] == nil {
+            for (path, file) in discovered where cursors[path] == nil {
                 // A log that existed before Pacer started replays as history.
-                let created = files.metadata(file.url)?.created ?? .distantPast
-                cursors[path] = Cursor(url: file.url, baselineEnd: initial || created < startedAt! ? file.size : 0, modified: file.modified)
+                let created = file.stamp.created ?? .distantPast
+                cursors[path] = Cursor(url: file.url, baselineEnd: initial || created < startedAt! ? file.stamp.size : 0,
+                                       modified: file.stamp.modified)
             }
-            for path in cursors.keys where found.files[path] == nil { cursors.removeValue(forKey: path) }
+            cursors = cursors.filter { discovered[$0.key] != nil }
         }
         var budget = perPassBytes
-        for path in cursors.keys.sorted(by: { cursors[$0]!.modified > cursors[$1]!.modified }) {
+        let order = cursors.keys.sorted {
+            let left = retained.contains($0), right = retained.contains($1)
+            return left == right ? cursors[$0]!.modified > cursors[$1]!.modified : left
+        }
+        for path in order {
             guard budget > 0 else { result.caughtUp = false; break }
             guard var cursor = cursors[path] else { continue }
-            let (lines, read, more) = Self.readFrames(&cursor, budget: budget, files: files)
+            let stamp = discovered[path]?.stamp ?? files.metadata(cursor.url, followingSymbolicLinks: true)
+            let (lines, read, more) = Self.readFrames(&cursor, metadata: stamp, budget: budget, files: files)
             if cursor.isParent, let session = cursor.session {
                 let cache = home.appendingPathComponent("storages/session_projcache/sessions/session-" + session + ".json")
                 let stamp = files.metadata(cache)
@@ -88,13 +101,13 @@ struct DeepSeekSessionReader {
             result.lines += lines; result.caughtUp = result.caughtUp && !more
             cursors[path] = cursor
         }
-        let recent = cursors.values.sorted { $0.modified > $1.modified }
-        result.watchURLs = [root] + Self.workspaces(root: root, limit: 3) + recent.prefix(28).map(\.url)
+        result.watchURLs = [root] + workspaceWatches + order.prefix(28).compactMap { cursors[$0]?.url }
         return result
     }
 
-    private static func readFrames(_ cursor: inout Cursor, budget: Int, files: any PlatformFileSystem) -> (lines: [Line], read: Int, more: Bool) {
-        guard let metadata = files.metadata(cursor.url, followingSymbolicLinks: true) else { return ([], 0, false) }
+    private static func readFrames(_ cursor: inout Cursor, metadata: PlatformFileMetadata?, budget: Int,
+                                   files: any PlatformFileSystem) -> (lines: [Line], read: Int, more: Bool) {
+        guard let metadata, metadata.isRegularFile else { return ([], 0, false) }
         let size = metadata.size
         cursor.modified = metadata.modified
         if size < cursor.offset { cursor.offset = 0; cursor.session = nil; cursor.baselineEnd = size }
@@ -135,35 +148,36 @@ struct DeepSeekSessionReader {
         return (lines, data.count, output.more || start + UInt64(data.count) < size)
     }
 
-    private struct Found { let url: URL; let size: UInt64; let modified: Date }
-    private static func discover(root: URL, now: Date, files: any PlatformFileSystem) -> (files: [String: Found], awaitingLog: Bool) {
+    private struct Found { let url: URL; let stamp: PlatformFileMetadata }
+    private static func discover(root: URL, now: Date, retaining: Set<String>, files: any PlatformFileSystem)
+        -> (files: [String: Found], watches: [URL], awaitingLog: Bool) {
         var found: [Found] = [], awaiting = false
-        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey]
-        for workspace in workspaces(root: root, limit: 64) {
+        var workspaceStamps: [(url: URL, modified: Date)] = []
+        let keys: [URLResourceKey] = [.isDirectoryKey, .contentModificationDateKey]
+        let workspaces = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles])) ?? []
+        for workspace in workspaces where (try? workspace.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
             let entries = (try? FileManager.default.contentsOfDirectory(at: workspace, includingPropertiesForKeys: keys,
                 options: [.skipsHiddenFiles])) ?? []
-            for directory in entries.prefix(2048) {
+            var newest = Date.distantPast
+            for directory in entries {
+                guard let values = try? directory.resourceValues(forKeys: Set(keys)), values.isDirectory == true else { continue }
                 let log = directory.appendingPathComponent(logName)
-                guard let metadata = files.metadata(log) else {
-                    let created = (try? directory.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                    if let created, now.timeIntervalSince(created) < 10 { awaiting = true }
+                guard let stamp = files.metadata(log, followingSymbolicLinks: true) else {
+                    if let changed = values.contentModificationDate, now.timeIntervalSince(changed) < 10 { awaiting = true }
                     continue
                 }
-                guard now.timeIntervalSince(metadata.modified) <= window, metadata.size > 0 else { continue }
-                found.append(Found(url: log, size: metadata.size, modified: metadata.modified))
+                guard stamp.isRegularFile, stamp.size > 0,
+                      retaining.contains(log.path) || now.timeIntervalSince(stamp.modified) <= window else { continue }
+                newest = max(newest, stamp.modified)
+                found.append(Found(url: log, stamp: stamp))
             }
+            workspaceStamps.append((workspace, newest))
         }
-        let kept = found.sorted { $0.modified > $1.modified }.prefix(maximumFiles)
-        return (Dictionary(kept.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first }), awaiting)
-    }
-    /// Workspace directories, most recently changed first.
-    private static func workspaces(root: URL, limit: Int) -> [URL] {
-        let entries = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles])) ?? []
-        return entries.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
-            .sorted { modified($0) > modified($1) }.prefix(limit).map { $0 }
-    }
-    private static func modified(_ url: URL) -> Date {
-        (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        let recent = found.sorted { $0.stamp.modified > $1.stamp.modified }
+        let tracked = recent.filter { retaining.contains($0.url.path) }
+        let kept = tracked + recent.lazy.filter { !retaining.contains($0.url.path) }.prefix(max(0, maximumFiles - tracked.count))
+        let watches = workspaceStamps.sorted { $0.modified > $1.modified }.prefix(3).map(\.url)
+        return (Dictionary(kept.map { ($0.url.path, $0) }, uniquingKeysWith: { first, _ in first }), watches, awaiting)
     }
 }

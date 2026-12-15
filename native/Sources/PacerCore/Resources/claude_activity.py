@@ -3,7 +3,7 @@
 No prompts, messages, tool arguments/output, account data or absolute paths are
 emitted. The owner's stdin EOF stops watches/listener without a heartbeat wait.
 """
-import base64, datetime, json, math, os, pathlib, re, select, socket, struct, sys, time
+import base64, datetime, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
 
 MAX_FRAME = 1024 * 1024
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$')
@@ -495,21 +495,26 @@ class Tailer:
 
     def __init__(self, home):
         self.home = home; self.cursors = {}; self.watches = {}; self.dirty = set(); self.fd = -1; self.scans = 0
+        self.retained = set()
         if sys.platform.startswith('linux'):
             try:
                 import ctypes
                 self.libc = ctypes.CDLL(None, use_errno=True); self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
             except (OSError, AttributeError): pass
-    def entries(self, path, limit):
+    def entries(self, path, directories=False):
         try:
             with os.scandir(str(path)) as items:
-                rows = []
                 for item in items:
-                    if len(rows) >= limit: break
-                    if item.is_symlink(): continue
-                    rows.append(pathlib.Path(item.path))
-                return rows
-        except OSError: return []
+                    if item.name.startswith('.'): continue
+                    try:
+                        if directories and item.is_dir(follow_symlinks=False):
+                            yield pathlib.Path(item.path), None
+                        elif not directories and item.name.endswith('.jsonl'):
+                            info = item.stat(follow_symlinks=False)
+                            if stat.S_ISREG(info.st_mode):
+                                yield pathlib.Path(item.path), info.st_mtime_ns
+                    except OSError: pass
+        except OSError: pass
     def subagent_label(self, file, cursor):
         # Claude Code describes each subagent beside its transcript: its type and its launch's short description.
         meta = file.with_name(file.stem + '.meta.json'); stamp = self.modified(meta)
@@ -553,34 +558,58 @@ class Tailer:
         self.registration_cache=updated
         return set(row[1] for row in updated.values())
     def discover(self):
-        self.scans += 1; root = self.home / 'projects'; candidates = []; dirs = [self.home, root, self.home/'pacer']
-        session_dirs = {}; run_dirs = {}
-        for project in sorted(self.entries(root, 256), key=self.modified, reverse=True)[:64]:
-            if not project.is_dir(): continue
-            dirs.append(project)
-            for file in self.entries(project, 256):
-                session = ident(file.stem)
-                if file.suffix != '.jsonl' or not session: continue
-                candidates.append((file, session, None, False))
+        self.scans += 1
+        root = self.home/'projects'
+        projects = []
+        for project, _ in self.entries(root, directories=True):
+            transcripts = [(file, stamp, session, None, False) for file, stamp in self.entries(project)
+                           for session in [ident(file.stem)] if session]
+            transcripts.sort(key=lambda row: row[1], reverse=True)
+            projects.append((transcripts[0][1] if transcripts else 0, project, transcripts))
+        projects.sort(key=lambda row: row[0], reverse=True)
+
+        def agents(folder, session):
+            return [(file, stamp, aid, session, False) for file, stamp in self.entries(folder)
+                    if file.stem.startswith('agent-') for aid in [ident(file.stem[6:])] if aid]
+
+        candidates = {}
+        run_dirs = {}
+        for i, (_, project, transcripts) in enumerate(projects):
+            pinned = [row for row in transcripts if row[2] in self.retained]
+            recent = [row for row in transcripts if row[2] not in self.retained] if i < 64 else []
+            for row in pinned + recent[:max(0, 256-len(pinned))]:
+                file, _, session, _, _ = row
+                candidates[file] = row
                 folder = project/session/'subagents'
-                workflows = folder/'workflows'
-                runs = sorted((p for p in self.entries(workflows,256) if p.is_dir()),key=self.modified,reverse=True)[:16]
-                session_dirs[file] = folder
-                run_dirs[folder] = runs
-                agents = (p for directory in [folder]+runs for p in self.entries(directory,256)
-                          if p.suffix == '.jsonl' and p.stem.startswith('agent-'))
-                for agent in sorted(agents,key=self.modified,reverse=True)[:64]:
-                    aid = ident(agent.stem[6:])
-                    if aid:
-                        candidates.append((agent,aid,session,False))
-                        session_dirs[agent] = folder
+                runs = [(run, agents(run, session)) for run, _ in self.entries(folder/'workflows', directories=True)]
+                recent_runs = sorted((run for run in runs if run[1]), key=lambda run: max(row[1] for row in run[1]), reverse=True)[:16]
+                # An empty run may receive its first file without a workflows event.
+                empty_run = max((run for run, rows in runs if not rows), key=self.modified, default=None)
+                run_dirs[folder] = (([empty_run] if empty_run else []) + [run for run, _ in recent_runs])[:16]
+                children = agents(folder, session) + [agent for _, rows in recent_runs for agent in rows]
+                for agent in sorted(children, key=lambda row: row[1], reverse=True)[:64]:
+                    candidates[agent[0]] = agent
+        # A previously followed Workflow agent can outlive its discovery slot.
+        for file, cursor in self.cursors.items():
+            if file in candidates or cursor['session'] not in self.retained: continue
+            try:
+                info = file.lstat()
+                if stat.S_ISREG(info.st_mode):
+                    candidates[file] = (file, info.st_mtime_ns, cursor['session'], cursor['parent'], cursor['owned'])
+            except OSError: pass
         events = self.home/'pacer'/'events.jsonl'
-        if events.is_file(): candidates.append((events,'hooks',None,True))
-        selected = sorted(candidates,key=lambda row:self.modified(row[0]),reverse=True)[:32]
+        try:
+            info = events.lstat()
+            if stat.S_ISREG(info.st_mode): candidates[events] = (events, info.st_mtime_ns, 'hooks', None, True)
+        except OSError: pass
+
+        recent = sorted(candidates.values(), key=lambda row: row[1], reverse=True)
+        pinned = [row for row in recent if row[4] or row[2] in self.retained]
+        selected = pinned + [row for row in recent if not row[4] and row[2] not in self.retained][:max(0, 32-len(pinned))]
         desired = {row[0] for row in selected}
         for file in list(self.cursors):
             if file not in desired: self.cursors.pop(file,None)
-        for file, session, parent, owned in selected:
+        for file, _, session, parent, owned in selected:
             if file not in self.cursors: self.cursors[file] = {'inode':0,'offset':0,'fragment':b'','session':session,'parent':parent,'owned':owned,'historicalEnd':None};self.dirty.add(file)
             if parent: self.subagent_label(file, self.cursors[file])
         registered=self.registrations()
@@ -595,12 +624,17 @@ class Tailer:
                 self.dirty.add(file)
         # Directory watches are shallow. Keep selected roots and watch even a
         # newly created, still-empty run before its first transcript appears.
-        directories = dirs[:4]; runs = []
-        for file,_,_,_ in selected:
-            folder = session_dirs.get(file)
-            if folder:
-                directories.extend((folder.parent.parent,folder.parent,folder,folder/'workflows',file.parent))
-                runs.extend(run_dirs.get(folder,[]))
+        directories = [self.home, root, self.home/'pacer'] + [row[1] for row in projects[:1]]
+        runs = []
+        for file, _, session, parent, owned in selected:
+            if owned: continue
+            if parent:
+                folder = file.parent
+                if folder.parent.name == 'workflows': folder = folder.parent.parent
+            else:
+                folder = file.parent/session/'subagents'
+            directories.extend((folder.parent.parent, folder.parent, folder, folder/'workflows', file.parent))
+            runs.extend(run_dirs.get(folder, []))
         watches = desired.union(list(dict.fromkeys(p for p in directories+runs if p.is_dir()))[:99])
         if (self.home/'sessions').is_dir():watches.add(self.home/'sessions')
         for wd,path in list(self.watches.items()):
@@ -862,12 +896,15 @@ def main():
                         if pending:publish(pending)
                         return
                     stdin+=data
-                    if len(stdin)>65536:stdin=b''
+                    if len(stdin)>MAX_FRAME:stdin=b''
                     while b'\n' in stdin:
                         line,stdin=stdin.split(b'\n',1)
                         try:settings=json.loads(line)
                         except ValueError:continue
                         if isinstance(settings,dict):
+                            retained=settings.get('retainTranscriptIDs')
+                            if isinstance(retained,list):
+                                tailer.retained={session for value in retained for session in [ident(value)] if session}
                             value=number(settings.get('batchInterval'))
                             if value is not None:interval=min(5,max(.1,value))
                             if delegation and delegation.tail:

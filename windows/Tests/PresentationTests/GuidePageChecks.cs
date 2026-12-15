@@ -26,7 +26,8 @@ internal static class GuidePageChecks
         await PresentationWait.UntilAsync(() => engine.LatestSnapshot != null, "Guide samples require the first acknowledged demo snapshot");
         Task<GuideCatalog> Query(string? seen, bool welcome = false, string current = "4.2.4") => engine.QueryAsync<GuideCatalog>("guidePages", new { shell = new { guide = new GuideRequest(current, seen, 4, language, true, false, welcome, !welcome) } }, TimeSpan.FromSeconds(3));
         var catalog = await Query(null, true); int configured = 0, saved = 0; bool reject = false;
-        var session = new PreferencesSession(new(), async value => { configured++; await engine.SendAsync("configure", value); }, _ => { saved++; if (!reject) return true; reject = false; return false; });
+        var initial = new PreferencesStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "preferences.json")).Load();
+        var session = new PreferencesSession(initial.Value, async value => { configured++; await engine.SendAsync("configure", value); }, _ => { saved++; if (!reject) return true; reject = false; return false; });
         var startup = new Startup(); var links = new List<Uri>(); var settingsActions = new List<string>(); int welcomeActions = 0;
         using var notifications = new NotificationSession(session, new DemoSystemNotifications(), action => action(), _ => { }, true);
         EngineSnapshot? snapshot = engine.LatestSnapshot;
@@ -38,8 +39,17 @@ internal static class GuidePageChecks
         {
             window.Show(); await Pump();
             Check(window.Title == ui.Text("welcome.window_title") && AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(0), "Welcome title and first page are localized and announced");
-            Check(window.ClientContent.ActualWidth == 720 && window.ClientContent.ActualHeight <= 560, "Welcome uses its 720-point layout and fits shorter work areas");
+            Check(window.ClientContent.ActualWidth == 720 && window.ClientContent.ActualHeight <= 580, "Welcome uses its 720 × 580 layout and fits shorter work areas");
             var highlights = Find<ScrollViewer>(window, "guide.highlights");
+            void CheckWelcomeFits()
+            {
+                window.UpdateLayout();
+                // A short work area can take height away from the normal page viewport.
+                double clamped = 580 - window.ClientContent.ActualHeight;
+                Check(highlights.ScrollableHeight <= clamped + .5 && (clamped > .5 || highlights.ComputedVerticalScrollBarVisibility != Visibility.Visible),
+                    $"{language} {window.StepName(window.Step)} exceeds the welcome viewport by {highlights.ScrollableHeight} points");
+            }
+            CheckWelcomeFits();
             var highlightsPeer = UIElementAutomationPeer.CreatePeerForElement(highlights);
             Check(highlightsPeer.GetName() == window.StepName(0), "The welcome content UIA name identifies the first page");
             var map = Find<SampleSummary>(body, "welcome.bar");
@@ -50,21 +60,38 @@ internal static class GuidePageChecks
                 && !SelfAndDescendants(body).OfType<WarningMark>().Any(), "Both magnifiers use the island controls with one quota ring per example");
             Check(AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.on_track")) && !body.CarouselRunning,
                 "The overview starts on track and stays still with animations off");
+            var positionHighlight = Find<Border>(body, "welcome.customize.highlight.1");
+            var positionCard = positionHighlight.Parent ?? throw new InvalidOperationException("Expected the Position & Expand card");
+            var positionLabels = Descendants(positionCard).OfType<TextBlock>().Where(text => text.IsVisible).Select(text => text.Text).ToHashSet();
+            Check(positionLabels.Contains(ui.Text("main.pane.position_expand")) && positionLabels.Contains(ui.Text("welcome.customize.position_windows")),
+                "The Position & Expand card names the three Windows modes");
+            var positionFrames = Descendants(positionCard).OfType<Viewbox>().Where(frame => frame.Child is Canvas).ToArray();
+            Check(positionFrames.Length == 4 && positionFrames[0].Opacity == 1 && positionFrames.Skip(1).All(frame => frame.Opacity == 0),
+                "The four position previews start on the attached island");
+            var taskbarIcons = Descendants(positionFrames[3]).OfType<TaskbarIconFace>().ToArray();
+            Check(taskbarIcons is [{ Badge.CoreText: "2" }, { Badge: null }]
+                && Canvas.GetLeft(taskbarIcons[0]) + taskbarIcons[0].Width < Canvas.GetLeft(taskbarIcons[1])
+                && Descendants(taskbarIcons[1]).OfType<CompactQuotaGlyph>().Single().RingCount == 1
+                && !Descendants(positionFrames[3]).OfType<TextBlock>().Any(text => text.Text.Contains('%')),
+                "The fourth preview shows a task badge followed by a separate quota ring without a percentage");
             Check(Find<Button>(window, "welcome.next").IsDefault && !Has(window, "welcome.back"), "The first page offers only Continue");
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-1-" + language + (dark ? "-dark" : "-light") + ".png"));
             if (language == "en" && !dark)
             {
                 guideAppearance.Set(guideAppearance.Current with { Animations = true });
-                await Until(() => Find<Border>(body, "welcome.customize.highlight.1").Opacity == 1);
+                await Until(() => positionHighlight.Opacity == 1 && positionFrames[1].Opacity == 1);
                 await Until(() => AutomationProperties.GetName(map).Contains(ui.Text("welcome.quota.fast")));
                 var paceRings = SelfAndDescendants(map).OfType<CompactQuotaGlyph>().ToArray();
                 await Until(() => paceRings[1].Opacity == 0 && paceRings[2].Opacity == 1);
+                await Until(() => positionFrames[3].Opacity == 1 && Find<Border>(body, "welcome.customize.highlight.0").Opacity == 1);
+                Capture(window.ClientContent, Path.Combine(output, "pages-welcome-1-taskbar-frame-en-light.png"));
                 window.Hide(); await Pump(); Check(!body.CarouselRunning, "Hiding the overview stops its timer");
                 window.Show(); await Pump(); Check(body.CarouselRunning, "Showing the overview resumes its timer");
             }
             Space(Find<Button>(window, "welcome.next")); await Pump();
             Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(1) && highlightsPeer.GetName() == ui.Text("welcome.task.title"),
                 "Space on Continue announces Reading a Task on the same content peer");
+            CheckWelcomeFits();
             var row = SelfAndDescendants(body).OfType<TaskRow>().Single();
             Check(row.LayoutTransform is ScaleTransform { ScaleX: 1.55, ScaleY: 1.55 } && !row.Focusable
                 && SelfAndDescendants(body).OfType<TaskStatusIcon>().Count() == 7, "The enlarged row and all six examples use the task status icon");
@@ -114,19 +141,85 @@ internal static class GuidePageChecks
             guideAppearance.Set(guideAppearance.Current with { Animations = false }); await Pump();
             Check(!client.Children.OfType<DecorativeImage>().Any() && highlights.Opacity == 1, "Turning motion off immediately removes the picture and reveals the page");
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
-            // Both cards stay disabled until the save finishes, which can outlast the preference change on a slow runner.
+            // The cards stay disabled until the save finishes, which can outlast the preference change on a slow runner.
             var notch = Find<RadioButton>(window, "welcome.mode.notch"); var free = Find<RadioButton>(window, "welcome.mode.free");
+            var taskbar = Find<RadioButton>(window, "welcome.mode.taskbar");
+            Check(Descendants(taskbar).OfType<TaskbarIconFace>().Count() == 2, "Welcome illustrates Separate Icons");
+            var layoutHint = Find<TextBlock>(window, "welcome.placement.taskbar_layout");
+            var popups = Find<CheckBox>(window, "welcome.placement.popups");
+            var sound = Find<CheckBox>(window, "welcome.placement.alertSound");
+            window.UpdateLayout();
+            double pageHeight = body.DesiredSize.Height, alertTop = popups.TranslatePoint(new Point(), window).Y;
+            void CheckPlacement(bool inTaskbar)
+            {
+                CheckWelcomeFits();
+                Check(layoutHint.IsVisible == inTaskbar && layoutHint.Text == ui.Text("windows.welcome.taskbar_layout")
+                    && (!inTaskbar || layoutHint.ActualHeight > 0 && layoutHint.ActualHeight < 2 * layoutHint.FontSize),
+                    "Only Taskbar shows the localized Layout hint on one line");
+                Check(popups.IsVisible && sound.IsVisible && popups.Parent is Grid popupRow && sound.Parent is Grid soundRow
+                    && popupRow.Parent == soundRow.Parent && Math.Abs(soundRow.TranslatePoint(new Point(), popupRow).Y - popupRow.ActualHeight - 1) < .5,
+                    "Alert sound sits directly below pop-up alerts in the same card, separated by one hairline");
+                Check(Math.Abs(body.DesiredSize.Height - pageHeight) < .5 && Math.Abs(popups.TranslatePoint(new Point(), window).Y - alertTop) < .5,
+                    "Choosing a mode keeps the placement page height and the alert switches in place");
+            }
+            Check(!initial.Unavailable && session.Current.DisplayMode == "floating" && free.IsChecked == true
+                && notch.IsChecked == false && taskbar.IsChecked == false && saved == 0, "Welcome reflects a fresh profile without saving a choice");
+            Check(popups.IsChecked == true && sound.IsChecked == true && AutomationProperties.GetName(sound) == ui.Text("main.notify.alert_sound"),
+                "A fresh profile shows both alert switches on");
+            CheckPlacement(false);
+            var soundInfo = Find<Button>(window, "welcome.placement.alertSound.info");
+            var soundDetail = Descendants(body).OfType<TextBlock>().Single(text => text.Text == ui.Text("main.notify.alert_sound_info"));
+            Check(soundInfo.IsVisible && !soundDetail.IsVisible && AutomationProperties.GetHelpText(sound) == soundDetail.Text,
+                "The alert sound explanation starts behind its info button and supplies the switch's help text");
+            Invoke(soundInfo); await Pump();
+            Check(soundDetail.IsVisible, "The alert sound info button opens the localized explanation");
+            Invoke(soundInfo); await Pump();
+            int beforeSound = saved;
+            Toggle(sound); await Until(() => !session.Current.TaskAlertSound && sound.IsEnabled);
+            Check(saved == beforeSound + 1 && sound.IsChecked == false && session.Current.IslandAlertPopups,
+                "Turning off alert sound saves the change and leaves pop-up alerts on");
+            var alertsWindow = new SettingsWindow(ui, session, startup, true, dark, engine, notifications: notifications, appearanceSource: guideAppearance)
+                { AllowClose = true, ShowActivated = false, IsHitTestVisible = false };
+            try
+            {
+                alertsWindow.Show(); await alertsWindow.NavigateAsync("notifications"); await Pump();
+                var otherSound = Find<CheckBox>(alertsWindow, "settings.reminders.alertSound");
+                Check(otherSound.IsChecked == false, "Settings opens with the sound choice made in Welcome");
+                Toggle(otherSound); await Until(() => session.Current.TaskAlertSound && otherSound.IsEnabled);
+                Check(sound.IsChecked == true, "The open welcome guide follows a sound edit in Alerts & Notifications");
+            }
+            finally { alertsWindow.Close(); }
             Select(notch); await Until(() => session.Current.DisplayMode == "notch" && notch.IsEnabled && free.IsEnabled);
             Check(notch.IsChecked == true && free.IsChecked == false, "Choosing the island mode saves at once");
+            CheckPlacement(false);
             var hide = Find<RadioButton>(window, "welcome.placement.hide.idle");
             var click = Find<RadioButton>(window, "welcome.placement.expand.click");
-            var popups = Find<CheckBox>(window, "welcome.placement.popups");
             Select(hide); await Until(() => session.Current.IslandHideMode == "idle" && hide.IsEnabled);
             Select(click); await Until(() => session.Current.IslandExpandMode == "click" && click.IsEnabled);
             bool wasOn = session.Current.IslandAlertPopups;
             Toggle(popups); await Until(() => session.Current.IslandAlertPopups != wasOn && popups.IsEnabled);
+            Select(taskbar); await Until(() => session.Current.TaskbarMode && taskbar.IsEnabled);
+            Check(taskbar.IsChecked == true && !hide.IsVisible && !click.IsVisible && popups.IsChecked == false && sound.IsChecked == true
+                && session.Current.DisplayMode == "notch" && session.Current.IslandHideMode == "idle" && session.Current.IslandExpandMode == "click",
+                "Welcome saves Taskbar and keeps the independent alert choices and saved island settings");
+            CheckPlacement(true);
+            Capture(window.ClientContent, Path.Combine(output, "pages-welcome-taskbar-" + language + (dark ? "-dark" : "-light") + ".png"));
+            // Exercise the Windows 11 overflow message even on a machine without hidden icons.
+            var promotion = Find<TaskbarPromotionHint>(window, "welcome.placement.taskbar_hidden");
+            promotion.Visibility = Visibility.Visible;
+            CheckPlacement(true);
+            Check(promotion.IsVisible && promotion.TranslatePoint(new Point(), body).Y >= layoutHint.TranslatePoint(new Point(0, layoutHint.ActualHeight), body).Y,
+                "The Layout hint leaves room for the taskbar settings link and hidden-icon message");
             Select(free); await Until(() => session.Current.DisplayMode == "floating" && notch.IsEnabled && free.IsEnabled);
-            Check(!hide.IsEnabled && click.IsEnabled, "A freely floating bar can change how it opens and keeps the hide choices disabled");
+            Check(!session.Current.TaskbarMode && !hide.IsEnabled && click.IsVisible && click.IsEnabled,
+                "Free Move restores the island choices and keeps the hide choices disabled");
+            CheckPlacement(false);
+            foreach (bool enabled in new[] { true, false })
+            {
+                await session.ChangeAsync(p => p with { TaskbarMode = enabled });
+                Check(taskbar.IsChecked == enabled && free.IsChecked == !enabled, "Welcome follows a mode edit from another window");
+                CheckPlacement(enabled);
+            }
             Capture(window.ClientContent, Path.Combine(output, "pages-welcome-3-" + language + (dark ? "-dark" : "-light") + ".png"));
             // A service not found on this computer folds below the others. Its disclosure style comes from the
             // guide window's resources; looking it up in the application's crashed every such onboarding.
@@ -135,6 +228,7 @@ internal static class GuidePageChecks
                 new EngineModule("workbuddy-ai", "enabled", false, true, DisplayName: "WorkBuddy AI", Prominent: true) } };
             Invoke(Find<Button>(window, "welcome.next")); await Pump();
             Check(AutomationProperties.GetName(Find<StackPanel>(window, "welcome.progress")) == window.StepName(3), "Continue reaches the services page");
+            CheckWelcomeFits();
             var more = Find<Expander>(window, "welcome.modules.more");
             Check(!more.IsExpanded && more.Style == window.FindResource("SettingsDisclosure")
                 && (string)more.Header == ui.Text("welcome.modules.more").Replace("%ld", "1", StringComparison.Ordinal), "Services not found here fold under a styled disclosure");
@@ -169,6 +263,7 @@ internal static class GuidePageChecks
                 "The last page finishes with Done");
             Check(Find<StackPanel>(window, "welcome.codexSetup").IsVisible && Has(window, "guide.codexSetup.allow.state"),
                 "With Codex on, the last page leads with Codex's two steps");
+            CheckWelcomeFits();
             Check(!Has(window, "welcome.collaboration") && Find<Button>(body, "welcome.collapsed").Content?.ToString() == ui.Text("welcome.go"),
                 "The last page omits the collaboration switch and uses Go for the collapsed bar editor");
             Check(Find<StackPanel>(body, "welcome.codexSetup").TranslatePoint(new Point(), body).Y
@@ -335,7 +430,7 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(antigravityWindow, "guide.control.openModules")); await Pump();
             Check(settingsActions.Last() == "modules", "The Antigravity highlight opens the Module Library");
             Invoke(Find<Button>(antigravityWindow, "guide.control.openExpandedPanel")); await Pump();
-            Check(settingsActions.Last() == "collapseExpand", "The click-to-open highlight opens Collapse & Expand");
+            Check(settingsActions.Last() == "position", "The click-to-open highlight opens Position & Expand");
             Check(SelfAndDescendants(antigravityBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
                 "Only the Antigravity and click-to-open highlights carry a link");
             Capture(antigravityWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.8-" + language + (dark ? "-dark" : "-light") + ".png"));
@@ -359,7 +454,7 @@ internal static class GuidePageChecks
             Capture(contextWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.9-" + language + (dark ? "-dark" : "-light") + ".png"));
         }
         finally { contextWindow.Close(); }
-        // 4.10: hiding the island when idle and pop-up alerts, both linking to Collapse & Expand.
+        // The two 4.10 highlights now lead to different settings pages.
         var quiet = await Query("4.9.0", current: "4.10.0"); var quietBody = Body(quiet);
         var quietWindow = new GuideWindow(ui, quietBody, quiet, dark) { ShowActivated = false, IsHitTestVisible = false };
         try
@@ -368,17 +463,17 @@ internal static class GuidePageChecks
             var highlights = quiet.Releases.FirstOrDefault()?.Items ?? [];
             var titles = new[] { "whats_new.hide_island", "whats_new.task_alerts" };
             Check(quiet.Releases is [{ Version: "4.10.0" }] && highlights.Select(item => item.Title).SequenceEqual(titles.Select(ui.Text))
-                && highlights.All(item => item.Control == "openCollapseExpand")
+                && highlights.Select(item => item.Control).SequenceEqual(["openCollapseExpand", "openNotifications"])
                 && titles.All(key => SelfAndDescendants(quietBody).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key))),
                 "The 4.10 note shows its two localized highlights: " + string.Join(",", quiet.Releases.Select(release => release.Version)));
             var drawn = SelfAndDescendants(quietBody).OfType<IconGlyph>().Where(glyph => glyph.IsVisible && glyph.ActualWidth > 0).Select(glyph => glyph.Symbol).ToArray();
             Check(highlights.Select(item => item.Symbol).SequenceEqual(["rectangle.topthird.inset.filled", "bell.badge"])
                 && highlights.All(item => IconGlyph.Has(item.Symbol) && drawn.Contains(item.Symbol)), "Each 4.10 highlight draws its own icon");
-            var paneLinks = SelfAndDescendants(quietBody).OfType<Button>().Where(button => AutomationProperties.GetAutomationId(button) == "guide.control.openCollapseExpand").ToArray();
             int before = settingsActions.Count;
-            foreach (var link in paneLinks) { Invoke(link); await Pump(); }
-            Check(paneLinks.Length == 2 && settingsActions.Skip(before).SequenceEqual(["collapseExpand", "collapseExpand"]),
-                "Hiding the island and pop-up alerts open Collapse & Expand");
+            Invoke(Find<Button>(quietBody, "guide.control.openCollapseExpand")); await Pump();
+            Invoke(Find<Button>(quietBody, "guide.control.openNotifications")); await Pump();
+            Check(settingsActions.Skip(before).SequenceEqual(["position", "notifications"]),
+                "Hiding the island opens Position & Expand and pop-up alerts open Alerts & Notifications");
             Check(SelfAndDescendants(quietBody).OfType<FrameworkElement>().Count(value => AutomationProperties.GetAutomationId(value).StartsWith("guide.control.", StringComparison.Ordinal)) == 2,
                 "Each highlight carries one link");
             Capture(quietWindow.ClientContent, Path.Combine(output, "pages-whats-new-4.10-" + language + (dark ? "-dark" : "-light") + ".png"));
@@ -448,8 +543,10 @@ internal static class GuidePageChecks
             Invoke(Find<Button>(settings, "guide.releaseNotes")); await Pump();
             Check(session.Current.WhatsNewVersion == null, "Settings lists all release history without marking it seen");
             Check(links.Count == 8 && links.All(uri => uri.Scheme == "https"), "All eight requested public links dispatch once without page network access");
+            await CheckTaskbarHighlight(settings, session, ui, await Query("4.10.0", current: "4.11.0"), output, dark);
+            await CheckTaskbarHelp(settings, session, ui, appearance, output, dark);
             foreach (var (tab, button, destination) in new[] { ("collaboration", "help.collaboration.open_settings", "collaboration"),
-                ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "collapseExpand") })
+                ("everyday", "help.use.move.button", "position"), ("everyday", "help.use.open.button", "position") })
             {
                 await settings.NavigateAsync("help");
                 await Until(() => Has(settings, "help.tab." + tab)); Select(Find<RadioButton>(settings, "help.tab." + tab)); await Pump();
@@ -476,14 +573,14 @@ internal static class GuidePageChecks
             }
             // Settings refuses to close while a page change is still saving, and LastSettingsPane
             // changes just before that save finishes. The editors come back once it has.
-            var popups = Find<CheckBox>(settings, "settings.collapseExpand.popups");
-            await PresentationWait.UntilAsync(() => popups.IsVisible && popups.IsEnabled, "Collapse & Expand must accept input before Escape");
+            var expand = Find<RadioButton>(settings, "settings.position.expand.click");
+            await PresentationWait.UntilAsync(() => expand.IsVisible && expand.IsEnabled, "Position & Expand must accept input before Escape");
             UIElement escapeTarget = settings;
             if (PresentationInput.Background)
             {
-                FocusManager.SetFocusedElement(settings, popups);
-                Check(FocusManager.GetFocusedElement(settings) == popups, "The pop-ups switch must have logical focus before Escape");
-                escapeTarget = popups;
+                FocusManager.SetFocusedElement(settings, expand);
+                Check(FocusManager.GetFocusedElement(settings) == expand, "The expand choice must have logical focus before Escape");
+                escapeTarget = expand;
             }
             var closingPreview = Descendants(settings).OfType<CollapseExpandPreview>().Single();
             appearance.Set(appearance.Current with { Animations = true }); await Until(() => closingPreview.Running);
@@ -492,23 +589,140 @@ internal static class GuidePageChecks
         finally { sourceReady.TrySetResult(); settings.AllowClose = true; settings.Close(); }
         Console.WriteLine("PASS guide pages " + language + (dark ? "-dark" : "-light") + ": welcome, history, read-only help/support, links, keyboard and UIA");
     }
+    private static async Task CheckTaskbarHighlight(SettingsWindow settings, PreferencesSession session, UiText ui, GuideCatalog plan, string output, bool dark)
+    {
+        var items = plan.Releases.Single().Items;
+        Check(plan.Releases[0].Version == "4.11.0" && items.Select(i => i.Control).SequenceEqual(["useMenuBar", "openCollapsedBar", "openNotifications"])
+            && items.Select(i => i.Symbol).SequenceEqual(["menubar.rectangle", "chart.pie", "bell.badge"])
+            && items.Select(i => i.Title).SequenceEqual(new[] { "whats_new.menu_bar_windows", "whats_new.quota_components", "whats_new.alert_sound" }.Select(ui.Text))
+            && items[0].Detail == ui.Text("whats_new.menu_bar_windows_detail"), "The engine supplies all three Windows highlights in order");
+        async Task<GuideContent> History()
+        {
+            if (session.Current.LastSettingsPane != "about") await settings.NavigateAsync("whatsNew");
+            await Until(() => Has(settings, "guide.releaseNotes"));
+            var page = Descendants(settings).OfType<GuideContent>().Single();
+            // On later builds 4.11.0 will sit under Earlier Versions.
+            if (Has(page, "whats_new.release.4.11.0")) Find<Expander>(page, "whats_new.release.4.11.0").IsExpanded = true;
+            await Pump(); settings.UpdateLayout();
+            return page;
+        }
+        static Button Control(GuideContent page, string name) => Descendants(page).OfType<Button>().Single(button =>
+            button.IsVisible && AutomationProperties.GetAutomationId(button) == "guide.control." + name);
+        void CheckAction(Button button, string key, string? title = null, bool enabled = true)
+        {
+            bool link = title != null;
+            string label = ui.Text(key);
+            string name = title == null ? label : ui.Text("whats_new.open_settings_label").Replace("%@", title, StringComparison.Ordinal);
+            Check(button.IsEnabled == enabled && button.Focusable == enabled, $"Expected {key} to be enabled and focusable only when available");
+            Check(button.IsVisible && AutomationProperties.GetName(button) == name
+                && Descendants(button).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == label)
+                && ReferenceEquals(button.Style, button.FindResource("SettingsLink")) == link
+                && Descendants(button).OfType<IconGlyph>().Any(icon => icon.IsVisible && icon.Symbol == "chevron.right") == link,
+                "The highlighted action has its visible label, accessible name and button or link style for " + key);
+            if (!enabled) AccessibilityChecks.RejectDisabled(button);
+        }
+        var history = await History();
+        var item = items[0];
+        string? destination = null;
+        var note = new GuideContent(ui, session, new Startup(), plan, pane => destination = pane, () => { });
+        var window = new GuideWindow(ui, note, plan, dark) { ShowActivated = false, IsHitTestVisible = false };
+        try
+        {
+            window.Show(); await Pump();
+            var fromNote = Control(note, "useMenuBar");
+            var fromHistory = Control(history, "useMenuBar");
+            void CheckLabels(bool taskbar)
+            {
+                window.UpdateLayout(); settings.UpdateLayout();
+                CheckAction(fromNote, "windows.whats_new.use_taskbar", enabled: !taskbar);
+                CheckAction(fromHistory, "whats_new.open_settings", item.Title);
+                var title = Descendants(note).OfType<TextBlock>().Single(text => text.Text == item.Title);
+                var info = Find<Button>(note, "guide.info." + item.Title.GetHashCode().ToString("x"));
+                Check(title.ActualHeight < 2 * title.FontSize && info.TranslatePoint(new Point(), note).X >= title.TranslatePoint(new Point(title.ActualWidth, 0), note).X,
+                    "The Taskbar title and its info button stay on the same line in both modes");
+            }
+            async Task CheckHistoryPosition(bool taskbar)
+            {
+                Invoke(fromHistory);
+                await Until(() => session.Current.LastSettingsPane == "position" && Has(settings, "settings.position.taskbar"));
+                Check(session.Current.TaskbarMode == taskbar && session.Current.SelectedLayoutTab == "expandedPanel",
+                    "History opens Position & Expand without changing the mode or Layout tab");
+            }
+            CheckLabels(false);
+            Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+            foreach (var page in new[] { note, history })
+            {
+                var words = SelfAndDescendants(page).OfType<TextBlock>().ToArray();
+                var detail = words.Single(text => text.Text == item.Detail);
+                var drawn = Descendants(page).OfType<IconGlyph>().Where(icon => icon.IsVisible && icon.ActualWidth > 0).Select(icon => icon.Symbol).ToHashSet();
+                Check(items.All(i => IconGlyph.Has(i.Symbol) && drawn.Contains(i.Symbol) && words.Any(text => text.IsVisible && text.Text == i.Title))
+                    && !detail.IsVisible, "The note and history show all three titles and glyphs with the Taskbar detail closed");
+                foreach (var link in items.Skip(1)) CheckAction(Control(page, link.Control!), "whats_new.open_settings", link.Title);
+                Invoke(Find<Button>(page, "guide.info." + item.Title.GetHashCode().ToString("x"))); await Pump();
+                Check(detail.IsVisible, "The info button reveals the localized Taskbar explanation");
+            }
+            await session.ChangeAsync(p => p with { SettingsLayoutTab = "expandedPanel" });
+            var before = session.Current;
+            Invoke(fromNote); await Until(() => session.Current.TaskbarMode && !fromNote.IsEnabled);
+            Check(window.IsVisible && destination == null && session.Current == (before with { TaskbarMode = true }),
+                "Show in Taskbar changes only the mode and leaves the note open");
+            CheckLabels(true);
+            Capture(window.ClientContent, Path.Combine(output, $"pages-whats-new-4.11-taskbar-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+            foreach (var (control, pane) in new[] { ("openCollapsedBar", "collapsedBar"), ("openNotifications", "notifications") })
+            {
+                destination = null;
+                Invoke(Control(note, control)); await Pump();
+                Check(destination == pane, "The update note opens " + pane + " for " + control);
+            }
+            await session.ChangeAsync(p => p with { TaskbarMode = false });
+            CheckLabels(false);
+            await CheckHistoryPosition(false);
+            Invoke(Control(await History(), "openNotifications"));
+            await Until(() => session.Current.LastSettingsPane == "notifications" && Has(settings, "settings.reminders.alertSound"));
+            Invoke(Control(await History(), "openCollapsedBar"));
+            await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar");
+            fromHistory = Control(await History(), "useMenuBar");
+            await session.ChangeAsync(p => p with { TaskbarMode = true, SettingsLayoutTab = "expandedPanel" });
+            await Pump();
+            CheckLabels(true);
+            await CheckHistoryPosition(true);
+            await session.ChangeAsync(_ => before);
+        }
+        finally { window.Close(); }
+    }
+    private static async Task CheckTaskbarLayout(SettingsWindow settings, PreferencesSession session, UiText ui)
+    {
+        await Until(() => session.Current.LastSettingsPane == "layout" && session.Current.SelectedLayoutTab == "collapsedBar"
+            && Has(settings, "settings.layout.tab.collapsedBar"));
+        var tab = Find<RadioButton>(settings, "settings.layout.tab.collapsedBar");
+        Check(tab.IsChecked == true && Equals(tab.Content, ui.Text("windows.taskbar"))
+            && Find<TextBlock>(settings, "settings.subtitle").Text == ui.Text("windows.taskbar_layout_subtitle"),
+            "Customize opens Taskbar in Layout even when Expanded Panel was last selected");
+    }
     private static async Task CheckCollapseExpand(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
         TaskCompletionSource sourceReady, string output, bool dark)
     {
-        await window.NavigateAsync("collapseExpand"); await Pump();
-        var preview = Descendants(window).OfType<CollapseExpandPreview>().Single();
-        var card = Find<Border>(window, "settings.collapseExpand.card");
+        await window.NavigateAsync("position"); await Pump();
+        var preview = Find<CollapseExpandPreview>(window, "settings.position.preview");
+        var card = Find<Border>(window, "settings.position.collapseExpand");
+        var fullscreen = Find<CheckBox>(window, "settings.position.fullscreen");
         var subtitle = Find<TextBlock>(window, "settings.subtitle");
         var scroller = Find<ScrollViewer>(window, "settings.content");
         var corner = preview.TranslatePoint(new Point(), window);
         var cardCorner = card.TranslatePoint(new Point(), window);
-        Check(subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), window).Y <= corner.Y
-            && Math.Abs(cardCorner.Y - corner.Y - preview.ActualHeight - 22) < .5, "The preview sits below the subtitle and 22 points above the card");
+        Check(subtitle.Text == ui.Text("windows.position_subtitle") && card.IsVisible && preview.IsVisible
+            && subtitle.TranslatePoint(new Point(0, subtitle.ActualHeight), window).Y <= fullscreen.TranslatePoint(new Point(), window).Y
+            && fullscreen.TranslatePoint(new Point(0, fullscreen.ActualHeight), window).Y < cardCorner.Y
+            && Math.Abs(corner.Y - cardCorner.Y - card.ActualHeight - 22) < .5,
+            "Position & Expand puts the island card after Full Screen and the preview 22 points below the card");
         Check(Math.Abs(cardCorner.X - corner.X) < .5 && Math.Abs(card.ActualWidth - preview.ActualWidth) < .5
             && Math.Abs(preview.ActualHeight - preview.ActualWidth * 190 / 640) < .5, "The preview scales uniformly across the card width");
+        scroller.ScrollToBottom(); await Pump();
         Check(Math.Abs(window.ClientContent.ActualWidth - SettingsWindow.DefaultWidth) < .5
-            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < .5 && scroller.ScrollableHeight <= .5,
-            "Collapse & Expand fits the default window");
+            && Math.Abs(window.ClientContent.ActualHeight - SettingsWindow.DefaultHeight) < .5
+            && card.TranslatePoint(new Point(), scroller).Y >= 0
+            && preview.TranslatePoint(new Point(0, preview.ActualHeight), scroller).Y <= scroller.ViewportHeight + .5,
+            "The card and full preview fit together at the bottom of the default window");
 
         await Until(() => preview.Running);
         appearance.Set(appearance.Current with { Animations = false }); await Pump();
@@ -551,6 +765,10 @@ internal static class GuidePageChecks
             && marks.All(mark => ((SolidColorBrush)mark.Background).Color == (dark ? Colors.White : Colors.Black)),
             "The resting bar shows both capsules in the material's overlay ink");
         appearance.Set(appearance.Current with { Animations = true }); await Until(() => preview.Running);
+        await session.ChangeAsync(p => p with { TaskbarMode = true }); await Pump();
+        Check(!card.IsVisible && !preview.IsVisible && !preview.Running, "Taskbar hides the island section and stops its preview");
+        await session.ChangeAsync(p => p with { TaskbarMode = false }); await Until(() => preview.Running);
+        Check(card.IsVisible && preview.IsVisible, "Returning to the island resumes the same preview");
         window.Hide(); await Pump(); Check(!preview.Running, "Hiding Settings stops the preview");
         window.Show(); await Until(() => preview.Running);
         window.WindowState = WindowState.Minimized; await Pump(); Check(!preview.Running, "Minimizing Settings stops the preview");
@@ -564,7 +782,7 @@ internal static class GuidePageChecks
             && pieces.Where(piece => piece.Width is 42 or 28).All(piece => ((SolidColorBrush)piece.Background).Color.R == (dark ? 255 : 0)),
             "The panel draws its rows and rings in the material's capsule and provider colors");
         await window.NavigateAsync("general"); await Pump();
-        Check(!preview.Running && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Leaving Collapse & Expand retires its preview");
+        Check(!preview.Running && !Descendants(window).OfType<CollapseExpandPreview>().Any(), "Leaving Position & Expand retires its preview");
     }
     private static async Task CheckHelp(SettingsWindow window, UiText ui, AppearanceFixture appearance, string output, bool dark)
     {
@@ -619,6 +837,11 @@ internal static class GuidePageChecks
             var peer = UIElementAutomationPeer.CreatePeerForElement(choice);
             Check(peer.GetName() == ui.Text("help.tab." + tab) && peer.GetPattern(PatternInterface.SelectionItem) is ISelectionItemProvider { IsSelected: true },
                 "Each Help tab exposes its localized name and selection");
+            Check(!Has(card, "help.bar.taskbar") && !Has(card, "help.use.icons.button") && !Descendants(card).OfType<TaskbarIconFace>().Any(),
+                "Island Help keeps only the island examples");
+            if (tab == "bar")
+                Check(Descendants(card).OfType<Viewbox>().Any(view => view.Height == 180 && Has(view, "help.bar.picture")),
+                    "The island diagram uses the full 180-point picture height");
             Check(scroller.ScrollableHeight <= 0.5 && scroller.ComputedVerticalScrollBarVisibility != Visibility.Visible,
                 $"{ui.Language} {tab} exceeds the default window by {scroller.ScrollableHeight} points");
             Check(card.ActualHeight >= height - 0.5, "The card keeps the tallest visited pane"); height = card.ActualHeight;
@@ -683,6 +906,100 @@ internal static class GuidePageChecks
             }
             Check(!body.CarouselRunning, "A picked bar part stays selected across tab and motion changes");
         }
+    }
+    private static async Task CheckTaskbarHelp(SettingsWindow window, PreferencesSession session, UiText ui, AppearanceFixture appearance,
+        string output, bool dark)
+    {
+        var before = session.Current;
+        appearance.Set(appearance.Current with { Animations = false });
+        await session.ChangeAsync(p => p with { IslandExpandMode = "hover", SettingsLayoutTab = "expandedPanel" });
+        await window.NavigateAsync("help");
+        await Until(() => Has(window, "help.bar.picture")); await Pump();
+        var body = Descendants(window).OfType<GuideContent>().Single();
+        var card = Find<Border>(body, "help.card");
+        var scroller = Find<ScrollViewer>(window, "settings.content");
+        bool Shows(string key) => Descendants(card).OfType<TextBlock>().Any(text => text.IsVisible && text.Text == ui.Text(key));
+        void Click(string id) => Find<Button>(body, id).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        TaskbarIconFace[] Icons(DependencyObject root) => Descendants(root).OfType<TaskbarIconFace>().Where(icon => icon.IsVisible).ToArray();
+        async Task SetMode(bool taskbar)
+        {
+            await session.ChangeAsync(p => p with { TaskbarMode = taskbar });
+            await Pump(); window.UpdateLayout();
+        }
+        void CheckFit(string tab)
+        {
+            window.UpdateLayout();
+            Check(Find<RadioButton>(body, "help.tab." + tab).IsChecked == true && !body.CarouselRunning
+                && scroller.ScrollableHeight <= 0.5 && scroller.ComputedVerticalScrollBarVisibility != Visibility.Visible,
+                $"{ui.Language} Taskbar Help stays on {tab} and fits the default window");
+            window.CapturePreview(Path.Combine(output, $"pages-help-taskbar-{tab}-{ui.Language}-{(dark ? "dark" : "light")}.png"));
+        }
+
+        await SetMode(true);
+        var intro = Find<TextBlock>(card, "help.bar.taskbar");
+        Check(!Has(card, "help.bar.picture") && intro.IsVisible && intro.Text == ui.Text("windows.help.bar.taskbar")
+            && intro.Foreground is SolidColorBrush ink && card.Background is SolidColorBrush paper && Contrast(ink.Color, paper.Color) >= 4.5
+            && new[] { "layout.icons.separate", "windows.taskbar_icons_separate_detail", "layout.icons.single", "layout.icons.single_detail",
+                "windows.help.bar.speed_detail", "windows.help.bar.warning_detail" }.All(Shows),
+            "Reading the Bar replaces the island with localized Taskbar examples and legend details");
+        var separate = Find<Border>(card, "help.bar.separate");
+        var single = Find<Border>(card, "help.bar.single");
+        var pair = Icons(separate);
+        var first = Icons(single).Single();
+        Check(separate.TranslatePoint(new Point(separate.ActualWidth, 0), card).X < single.TranslatePoint(new Point(), card).X
+            && pair is [{ Badge.CoreText: "2", WarningDot.Opacity: 1 }, { Badge: null, WarningDot: null }]
+            && Descendants(pair[1]).OfType<CompactQuotaGlyph>().Single().RingCount == 1
+            && first is { Badge.CoreText: "2", WarningDot.Opacity: 1 }
+            && !Descendants(card).OfType<WarningMark>().Any() && !Descendants(card).OfType<TextBlock>().Any(t => t.Text.Contains("t/s")),
+            "Both strips put a dot only on the first icon and only Separate Icons adds the quota ring");
+        CheckFit("bar");
+        var badges = new[] { pair[0], first };
+        Click("help.legend.needs_you");
+        Check(badges.All(icon => icon.Badge is { ShowsHalo: true, Opacity: 1 }) && pair[1].Opacity < 1,
+            "Needs You lights both activity badges");
+        Click("help.legend.ended");
+        Check(badges.All(icon => icon.Badge!.CoreIsSolid), "Ended shows the completion mark in both modes");
+        Click("help.legend.warning");
+        Check(badges.All(icon => icon.WarningDot!.Opacity == 1 && icon.Badge!.Opacity < 1) && pair[1].Opacity < 1,
+            "Warnings lights only the two first-icon dots");
+        Click("help.legend.speed");
+        Check(badges.All(icon => icon.WarningDot!.Opacity < 1 && icon.Badge!.Opacity < 1) && pair[1].Opacity < 1,
+            "Speed has no taskbar face");
+        Click("help.legend.quota"); await Pump();
+        Check(pair[1].Opacity == 1 && pair[0].Badge!.Opacity < 1 && Descendants(Icons(single).Single()).OfType<CompactQuotaGlyph>().Any(),
+            "Quota lights the separate ring and replaces the busy badge in One Icon");
+        await SetMode(false);
+        Check(Has(card, "help.bar.picture") && !Has(card, "help.bar.taskbar") && Has(card, "help.pin.quota"),
+            "Returning to the island restores the picture and pins on the open tab");
+
+        Select(Find<RadioButton>(body, "help.tab.everyday")); await Pump();
+        Check(Has(card, "help.use.open.button") && Has(card, "help.use.move.button") && Shows("help.use.caption.1"),
+            "The island still offers opening and placement settings");
+        await SetMode(true);
+        var demo = Find<SampleSummary>(card, "help.use.demo");
+        var customize = Find<Button>(card, "help.use.icons.button");
+        Check(!Has(card, "help.use.open.button") && !Has(card, "help.use.move.button") && !Shows("help.use.move")
+            && new[] { "windows.help.use.taskbar", "windows.help.use.taskbar_detail", "help.use.icons", "help.use.icons_detail", "help.use.caption.1.click" }.All(Shows)
+            && Equals(customize.Content, ui.Text("windows.whats_new.customize_taskbar"))
+            && Icons(demo).Length == 2 && demo.Child is Canvas scene && !scene.Children.OfType<System.Windows.Shapes.Line>().Any()
+            && scene.Children.OfType<System.Windows.Shapes.Ellipse>().Single().Opacity > 0,
+            "Even with hover expansion saved, Taskbar opens with a click and replaces the drag lesson with Layout");
+        var activity = Icons(demo)[0];
+        var anchor = activity.TranslatePoint(new Point(), demo);
+        Click("help.use.step.4"); await Pump();
+        Check(Shows("help.use.caption.icons") && AutomationProperties.GetName(Find<Button>(card, "help.use.dot.4")).Contains(ui.Text("help.use.caption.icons"))
+            && Icons(demo).Single() == activity && activity.TranslatePoint(new Point(), demo) == anchor,
+            "The fourth step switches to One Icon without dragging the badge");
+        CheckFit("everyday");
+        Click("help.use.dot.1"); await Pump();
+        Check(Icons(demo).Length == 2 && Shows("help.use.caption.1.click"), "The first step restores Separate Icons");
+        await SetMode(false);
+        Check(Has(card, "help.use.open.button") && Has(card, "help.use.move.button") && !Has(card, "help.use.icons.button")
+            && Shows("help.use.caption.1"), "Leaving Taskbar restores the live island steps");
+        await SetMode(true);
+        Invoke(Find<Button>(card, "help.use.icons.button"));
+        await CheckTaskbarLayout(window, session, ui);
+        await session.ChangeAsync(_ => before);
     }
     private static double Contrast(Color first, Color second)
     {

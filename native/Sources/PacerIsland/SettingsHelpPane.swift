@@ -12,6 +12,8 @@ struct SettingsHelpPane: View {
     var onShowWelcome: (() -> Void)?
     /// Turns the window to another page, such as a step's settings.
     var openPane: ((SettingsDestination) -> Void)?
+    @AppStorage("islandDisplayMode") private var displayMode = ""
+    private var menuBar: Bool { displayMode == IslandDisplayMode.menuBar.rawValue }
     @State private var tab: HelpTab
     /// The tallest tab seen so far, so switching never makes the card jump.
     @State private var paneHeight: CGFloat = 0
@@ -57,9 +59,9 @@ struct SettingsHelpPane: View {
 
     @ViewBuilder private func pane(_ tab: HelpTab) -> some View {
         switch tab {
-        case .bar: HelpBarGuide()
+        case .bar: HelpBarGuide(menuBar: menuBar)
         case .task: TaskRowGuide(style: .help)
-        case .everyday: HelpEverydayGuide(openPane: openPane)
+        case .everyday: HelpEverydayGuide(openPane: openPane, menuBar: menuBar)
         case .collaboration: CollaborationIntro(mode: .help, openSettings: { openPane?(.page(.collaboration)) })
         }
     }

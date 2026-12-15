@@ -67,6 +67,36 @@ final class WorkBuddyHarnessTests: XCTestCase {
         return modules.monitor(for: definition)
     }
 
+    func testAnOldRowResumesAheadOfUnrelatedSessionsAndStaysTracked() async throws {
+        let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
+        try fixture.createSessions()
+        try fixture.exec("""
+            INSERT INTO sessions VALUES
+            ('old-row','account','working',\(updated - 5000),NULL,'local',NULL,0,0,'Resumed task');
+            WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<600)
+            INSERT INTO sessions SELECT 'irrelevant-'||n,'account','working',\(updated),
+                CASE n%6 WHEN 0 THEN \(updated) END, CASE n%6 WHEN 1 THEN 'cloud' ELSE 'local' END,
+                CASE n%6 WHEN 2 THEN 'hidden' END,0,CASE n%6 WHEN 3 THEN 1 ELSE 0 END,NULL
+                FROM ids WHERE n%6 < 4;
+            WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<600)
+            INSERT INTO sessions SELECT 'other-'||n,'account-b','working',\(updated),NULL,'local',NULL,0,0,NULL FROM ids;
+            UPDATE sessions SET updated_at=\(updated - 1000) WHERE id='old-row';
+            """)
+        await monitor.start(home: fixture.home, policy: .expanded) { await updates.append($0) }
+        let first = await updates.history.last
+        XCTAssertEqual(first?.activities.compactMap(\.title), ["Resumed task"])
+        XCTAssertEqual(first?.activities.first?.phase, .running)
+        try fixture.exec("""
+            WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<70)
+            INSERT INTO sessions SELECT 'new-'||n,'account','working',\(updated),NULL,'local',NULL,0,0,NULL FROM ids;
+            """)
+        await monitor.refresh()
+        let crowded = await updates.history.last
+        XCTAssertEqual(crowded?.activities.count, 65)
+        XCTAssertEqual(crowded?.activities.first { $0.title == "Resumed task" }?.phase, .running)
+        await monitor.stop()
+    }
+
     func testPublishedWorkHasStableIdentityAndNoNotificationOnStop() async throws {
         let fixture = try Fixture(), monitor = try monitor(), updates = Updates()
         try fixture.createSessions()

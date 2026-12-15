@@ -12,6 +12,9 @@ namespace CodexPacer.Windows;
 
 internal sealed class GuideWindow : Window
 {
+    private const double WelcomeHeight = 580;
+    // Leave room for the title and info button beside Show in Taskbar.
+    private const double NoteMargin = 26;
     private readonly UiText ui;
     private readonly GuideContent body;
     private readonly GuideCatalog catalog;
@@ -49,7 +52,7 @@ internal sealed class GuideWindow : Window
         foreach (var height in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto }) root.RowDefinitions.Add(new RowDefinition { Height = height });
         if (!welcome)
         {
-            var header = new StackPanel { Margin = new Thickness(40, 36, 40, 0) };
+            var header = new StackPanel { Margin = new Thickness(NoteMargin, 36, NoteMargin, 0) };
             header.Children.Add(new DecorativeImage { Width = 72, Height = 72, Stretch = Stretch.Uniform,
                 Source = BitmapFrame.Create(new Uri(System.IO.Path.Combine(AppContext.BaseDirectory, "Assets/Pacer.ico"))) });
             string version = catalog.Releases.FirstOrDefault()?.Version ?? "";
@@ -58,18 +61,18 @@ internal sealed class GuideWindow : Window
                 Margin = new Thickness(0, 8, 0, 0) };
             heading.SetResourceReference(TextBlock.ForegroundProperty, "SettingsPrimary"); header.Children.Add(heading); root.Children.Add(header);
         }
-        body.Margin = welcome ? new Thickness(32, 0, 32, 8) : new Thickness(40, 26, 40, 8);
+        body.Margin = welcome ? new Thickness(32, 0, 32, 8) : new Thickness(NoteMargin, 26, NoteMargin, 8);
         scroller.Content = body;
         GuideContent.Identify(scroller, "guide.highlights", ui.Text(welcome ? "main.welcome.title" : "whats_new.title"));
         var divider = new Border { Height = 1 }; divider.SetResourceReference(Border.BackgroundProperty, "SettingsSeparator");
         DockPanel.SetDock(dots, Dock.Left); DockPanel.SetDock(actions, Dock.Right); footer.Children.Add(dots); footer.Children.Add(actions);
         Grid.SetRow(scroller, 1); root.Children.Add(scroller); Grid.SetRow(divider, 2); root.Children.Add(divider); Grid.SetRow(footer, 3); root.Children.Add(footer); Content = root;
-        if (welcome) { body.WelcomeChanging += FadePage; root.Height = 560; divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
+        if (welcome) { body.WelcomeChanging += FadePage; root.Height = WelcomeHeight; divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(28, 12, 28, 20); ShowStep(); }
         else
         {
             body.Releases(catalog.Releases, large: true);
             // One wide Continue, then Release Notes as a quiet link under it, as on the Mac.
-            divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(40, 6, 40, 22);
+            divider.Visibility = Visibility.Collapsed; footer.Margin = new Thickness(NoteMargin, 6, NoteMargin, 22);
             AddButton("whats_new.done", "guide.done", Close, true);
             var done = (Button)actions.Children[0]; done.MinHeight = 34; done.HorizontalAlignment = HorizontalAlignment.Stretch;
             // Until the note's Codex steps are done, closing reads as putting them off.
@@ -168,7 +171,7 @@ internal sealed class GuideWindow : Window
         double work = screen.WorkingArea.Height / VisualTreeHelper.GetDpi(this).DpiScaleY;
         double chrome = Math.Max(0, ActualHeight - root.ActualHeight);
         double maximum = GuideSession.MaximumNoteHeight(work, chrome);
-        if (welcome) root.Height = Math.Min(560, maximum);
+        if (welcome) root.Height = Math.Min(WelcomeHeight, maximum);
         else
         {
             body.Measure(new Size(400, double.PositiveInfinity));

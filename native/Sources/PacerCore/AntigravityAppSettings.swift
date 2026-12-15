@@ -22,4 +22,28 @@ package enum AntigravityAppSettings {
               let value = try? document.fields([runInBackgroundKey])[runInBackgroundKey], !value.isNull else { return platformDefault }
         return value.string(limit: 8) == "true"
     }
+
+    package static let sshConnectionsKey = "ssh.recentConnections"
+    package static let sshHostsKey = "ssh.recentHosts"
+
+    /// The hosts in Antigravity's SSH list, most recent first, as Antigravity
+    /// passes them to ssh. Each list is JSON text inside the settings file;
+    /// nothing else in the file is read.
+    package static func sshDestinations(_ data: Data?) -> [String] {
+        guard let data, data.count <= maximumBytes,
+              let document = try? JSONFieldView.document(data, maximumBytes: maximumBytes), document.isObject,
+              let fields = try? document.fields([sshConnectionsKey, sshHostsKey]) else { return [] }
+        var result: [String] = []
+        func list(_ key: String) -> [Any] {
+            guard let text = fields[key]?.string(limit: 64 * 1024),
+                  let rows = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any] else { return [] }
+            return Array(rows.prefix(64))
+        }
+        let hosts = list(sshConnectionsKey).map { ($0 as? [String: Any])?["host"] } + list(sshHostsKey).map { $0 }
+        for case let host as String in hosts where !host.isEmpty && host.utf8.count <= 255 && !result.contains(host) {
+            result.append(host)
+            if result.count == 32 { break }
+        }
+        return result
+    }
 }

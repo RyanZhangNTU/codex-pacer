@@ -10,6 +10,7 @@ struct SettingsConnectionsPane: View {
     @Binding var monitorSSH: Bool
     let codexEnabled: Bool
     let claudeEnabled: Bool
+    var antigravityEnabled = false
 
     private var hosts: [SSHHost] { Self.hosts(model) }
     /// Other computers' sources alone; local, Dot and cloud sources are their modules' own.
@@ -55,7 +56,9 @@ struct SettingsConnectionsPane: View {
             names: Dictionary(targets.map { ($0.alias, $0.name) }, uniquingKeysWith: { first, _ in first }),
             telemetryConflicts: model.claudeRemoteTelemetryConflicts(),
             delegation: model.codexDelegationEnabledForSSH ? model.claudeRemoteSetupStatus.mapValues(\.delegation) : [:],
-            codexTargets: model.discoveredCodexTargets, monitoring: model.sshMonitoring)
+            codexTargets: model.discoveredCodexTargets,
+            antigravity: model.isModuleEnabled(.antigravity) ? model.providerStreamStatuses(.antigravity) : nil,
+            antigravityHosts: model.antigravityRemoteHosts, monitoring: model.sshMonitoring)
     }
 
     /// The page's subtitle: the hosts' overall state and how many it covers;
@@ -83,8 +86,11 @@ struct SettingsConnectionsPane: View {
     var body: some View {
         MainCard(title: L10n.text("connections.section.ssh")) {
             CardToggle(title: L10n.text("settings.monitor_ssh"), isOn: $monitorSSH)
-                .disabled(!codexEnabled && !claudeEnabled)
-            ForEach(hosts) { host in hostRow(host) }
+                .disabled(!codexEnabled && !claudeEnabled && !antigravityEnabled)
+            let hosts = hosts
+            // Rows keep their names aligned however many modules a host has.
+            let tiles = max(2, hosts.map(\.modules.count).max() ?? 0)
+            ForEach(hosts) { host in hostRow(host, tiles: tiles) }
         }
     }
 
@@ -92,12 +98,12 @@ struct SettingsConnectionsPane: View {
         Task { _ = await model.configureClaudeRemote(targetID: host.id) }
     }
 
-    private func hostRow(_ host: SSHHost) -> some View {
+    private func hostRow(_ host: SSHHost, tiles: Int) -> some View {
         HStack(spacing: 12) {
             HStack(spacing: 3) {
                 ForEach(host.modules, id: \.provider) { ProviderTile(provider: $0.provider, size: 18) }
             }
-            .frame(width: 42, alignment: .leading)
+            .frame(width: CGFloat(tiles) * 21 - 3, alignment: .leading)
             VStack(alignment: .leading, spacing: 2) {
                 Text(host.name).lineLimit(1).truncationMode(.middle).help(host.name)
                 if host.monitored {

@@ -51,11 +51,11 @@ internal static class ExpandedPanelChecks
             Check(Descendants(Find<Button>(window, "panel.editor.tasks")).OfType<TextBlock>().Any(text => text.Text == AutomationProperties.GetName(Find<Button>(window, "panel.block.tasks"))),
                 "An outline block draws its name, not its content's type");
             window.CapturePreview(Path.Combine(output, "settings-panel-" + name + "-automatic.png"));
-            await window.NavigateAsync("collapseExpand"); await Pump();
-            var hover = Find<RadioButton>(window, "settings.collapseExpand.expand.hover");
-            var click = Find<RadioButton>(window, "settings.collapseExpand.expand.click");
+            await window.NavigateAsync("position"); await Pump();
+            var hover = Find<RadioButton>(window, "settings.position.expand.hover");
+            var click = Find<RadioButton>(window, "settings.position.expand.click");
             Check(hover.IsChecked == true && Equals(hover.Content, ui.Text("main.panel.expand.hover")) && Equals(click.Content, ui.Text("main.panel.expand.click")),
-                "Collapse & Expand offers both opening modes and starts on hover");
+                "Position & Expand offers both opening modes and starts on hover");
             Select(click);
             await Until(() => session.Current.IslandExpandMode == "click" && click.IsEnabled);
             Check(session.Current.ExpandedPanelLayout == null,

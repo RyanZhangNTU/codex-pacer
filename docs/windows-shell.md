@@ -18,9 +18,14 @@ python scripts/windows/build-shell-resources.py --check
 
 - `test-presentation.ps1 -Group` takes one or more groups. `all` runs the groups in `AllGroups` (`windows/Tests/PresentationTests/Program.cs`); CI splits them across three jobs, and the platform contract checks that each group sits in exactly one job. Add a new group to both places.
 - Use `-Display virtual` to run on the only non-primary monitor, including a virtual display with no physical screen. If there are several, pass a device name such as `-Display '\\.\DISPLAY20'`. The runner and its child windows use that display. Checks that need native keyboard focus, foreground dismissal or mouse input are listed as skips and counted once per check. Omit `-Display` to run them normally.
-- On a machine with the [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver), keep its display detached between runs: windows that open on it, or that Windows moves there, are invisible. `virtual-display.ps1 -Action Detach` detaches it, `-Action Attach` attaches it to the right of the other displays, and `-Action Status` reports it. Neither needs administrator rights or removes the driver. With `-Display virtual`, `test-presentation.ps1` attaches a detached display for the run and detaches it afterwards, also after a failure.
 - Groups outside `all` run only when named: `collaboration` (Settings → Collaboration and Codex for Claude's island rows, also part of `settings` and `island`), `deepseek`, `displaySettings`, `persistence`, `position`, `progress`, `quotaIdle` and `ssh`. `position` moves the real pointer and restores it afterwards.
 - Screen tests use offline engines and synthetic data, never real accounts. Close other screen tests first; captures go to the ignored `output/windows` and are not committed.
+- The scripts clean up after themselves:
+  - Everything a script starts uses `%TEMP%\pacer-tools` as its `TEMP`, so leftovers of the .NET SDK, MSBuild, installers and fixtures stay there. Each script removes entries there that are more than a day old.
+  - Swift builds and the engine, desktop and presentation tests run with a `TEMP` of their own (`pacer-tools\run-*`, kept short because some test fixtures come close to the 260-character path limit). It is deleted when the command ends, also after a failure. Set `PACER_KEEP_TEMP=1` to keep it, and the preview and patch staging folders, for inspection.
+  - The build cache and engine source snapshots (`%TEMP%\codex-pacer-windows`) and SwiftPM's shared cache (`%TEMP%\org.swift.swiftpm`) stay in the user's `TEMP`.
+  - Only the latest outputs are kept: the three newest preview ZIPs per architecture and their check results, the four newest alert and backdrop capture runs, the two newest installer payloads, and the six most recently staged engine source snapshots. Older ones go after an hour, or after three days for snapshots and a day for payloads.
+  - Nothing outside these folders is removed.
 - `package-preview.ps1` writes the unsigned ZIP and its SHA-256 under `output/windows` and, unless `-BuildOnly`, checks the extracted app with a restricted environment, Unicode paths, a demo capture and single-instance activation. The portable ZIP is for development only; keep the whole folder (Engine, Maintenance, resources and runtimes) together.
 - Which CI jobs run on a pull request is described in [continuous integration](development.md#continuous-integration); packaging and publishing a release in [the release workflow](releasing.md). ARM64 is compiled and packaged in CI but never run.
 
@@ -67,8 +72,9 @@ Settings is the main window, as on the Mac. Windows-specific points:
 - The page and sidebar each show a 36-DIP fade while more than 1 DIP of content remains below the viewport. The sidebar fade ends above the footer. When Settings opens, each scrollbar appears for one second if its content overflows. Opening another page or Layout tab repeats the cue on the page only. Scrolling restarts the one-second delay. The outer 16 DIPs provide room to grab the wider thumb. Windows’ **Always show scrollbars** keeps it wide, and turning animations off makes fades instant.
 - The Remote page also lists WSL. Every collapsed-bar size is offered, since there is no camera housing to match.
 - Multicolor follows the Windows accent color; synthetic previews and checks keep the classic blue. The theme applies to the main and guide windows only.
-- The open page is saved in `settingsPane`. An unknown value opens Overview; old values open where their content moved: `reminders` opens Notifications, `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
-- Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab. `showExpand` opens Collapse & Expand, and `appearance.position` opens Position.
+- The open page is saved in `settingsPane`. An unknown value opens Overview. The old IDs `collapseExpand`, `showExpand` and `appearance.position` open Position & Expand (`position`). `reminders` opens Alerts & Notifications (`notifications`), `connections` opens Remote, and `whatsNew` or `help` opens that tab of Help & Updates.
+- Layout remembers its editor in `settingsLayoutTab`. The old `collapsed`, `collapsedBar` and `expandedPanel` page IDs open the corresponding tab.
+- Alerts & Notifications opens with pop-up alerts, task alert sound, system notifications and ended-task retention in one card. The first visible warning card (quota, DeepSeek or low credits) carries the two column labels.
 - Search matches page and editor titles, setting labels and the shared `main.search.*` words. Return opens the first match; Escape clears the query before it closes the window.
 - The update banner remembers a closed version in `PacerUpdateBannerDismissed`, in the updater's state file.
 
@@ -127,7 +133,7 @@ The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot
 
 Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
 
-Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
+Run `./scripts/windows/test-presentation.ps1 -Group alert`. The suite saves 56 entering and landed captures in English and Simplified Chinese on graphite and light glass. Eight more captures show the top dock, bottom dock, side strip and floating bar on dark and light glass. Each run has its own folder under `output/windows/presentation/alerts`.
 
 ### Idle rendering
 
@@ -141,6 +147,39 @@ Run `./scripts/windows/test-presentation.ps1 -Group alert` on a virtual display.
 - While collapsed, a snapshot only marks the hidden panel dirty; it is rebuilt once when it opens. While open, rows with the same tasks update in place and quota, DeepSeek and menu sections rebuild only when their inputs change. A burst of snapshots renders once with the newest, while every snapshot still reaches notification subscribers.
 
 Targets and measurement commands are in [idle CPU checks](windows-engine.md#idle-cpu-checks).
+
+## Taskbar mode
+
+One hidden window owns the notification-area icons through `Shell_NotifyIconW`. Icon 1 keeps its ID across display modes. Extra quota icons use IDs derived from their layout UUIDs, within the 16-bit range that version 4 callbacks carry. The host re-adds its icons on `TaskbarCreated`. If Explorer rejects an add because it still has the ID, the host tries to modify it and sets the callback version on success.
+
+Settings → Layout → Taskbar saves the `icons` choice in `taskbarConfiguration`. Until the first edit, the engine uses Core's `menuBarStandard(enabled:)` with Separate Icons, the activity badge, the first available default quota and warnings. Windows omits output speed. The default follows the enabled services and includes no quota when none is available. Saved layouts keep their icon choice. The taskbar reads quotas from the leading lane, then the trailing lane. The island keeps its own layout. Search finds Layout by either icon choice and both Layout and Position & Expand by Taskbar.
+
+- **One Icon** (`single`, also used for saved layouts without `icons`) previews one icon and groups the tiles under While tasks run (activity), When idle (quota) and With warnings (warnings). A placed activity badge takes priority for running tasks, attention requests and unread endings. Otherwise the icon shows the first visible quota, then the idle badge or the Pacer logo.
+- **Separate Icons** (`separate`, the default for unsaved layouts) puts all three tiles in one grid. The activity badge gets its own icon, followed by one for each quota. A quota without a reading keeps a faint ring so Windows won't move it when the reading returns. Windows and the user control the order on screen.
+
+In One Icon the Quota tile works like the other two. A plus adds a quota when none is placed, and a check removes the quota the icon shows. Click the tile to edit the idle quota, or the first placed quota if none is visible. Other quotas stay saved for Separate Icons, and the next one takes over if you remove the shown quota.
+
+Both modes show the logo if only warnings or nothing is placed. The idle badge has a faint ring. Quotas draw only rings, with `CompactQuotaGlyph` as on the collapsed bar; its split ring follows the Mac's compact split ring geometry in [development](development.md). An active warning adds a dot at the top left of the first icon if warnings are in the layout. The inspectors omit number controls, warning style and warning limit.
+
+The DeepSeek ring link and the Alerts & Notifications page use the active layout. The engine uses that layout's warning kinds and placement for reminders.
+
+Click a preview icon or press Enter or Space to inspect it. In Separate Icons, use Left or Right to move a quota after the primary icon, or Delete or Backspace to remove it. The same actions are in its context menu. Use the inspector to remove a component on the primary icon.
+
+Shell projections keep up to 64 answers and evict the least recently read one. WPF renders static faces at the taskbar monitor's small-icon size and converts the pixels to alpha HICONs. The host checks for drawing changes after snapshots, projection replies and preference changes. It redraws on theme, high contrast, system color, DPI and display changes, and frees replaced handles. In high contrast the window background determines light or dark ink. A pending projection keeps the last face. A failed projection or stopped engine falls back to the logo.
+
+The panel and alerts use the icon rectangle from `Shell_NotifyIconGetRect`, which can be the overflow chevron. Alerts use icon 1. The shell places the HWND once in the anchor monitor's work area before showing the flyout. The surface rests 12 pixels from the taskbar. Height changes resize the surface and its region inside the fixed window. The glass backdrop follows the same outline, and clicks outside it pass through.
+
+After the first snapshot, the shell lays out the flyout by icon 1, shows it behind an empty window region, then initializes the hidden glass backdrop. Each step runs separately at dispatcher idle so a click can interrupt between steps. The shell draws full and partially faded frames before hiding the flyout and keeping its controls and backdrop for the next open. This repeats when you switch to Taskbar mode or a display change invalidates the canvas.
+
+The panel and alerts start transparent. Ticks less than half a display frame apart count as the same frame. The fade begins after two consecutive intervals no longer than the greater of 1.5 display frames and 25 ms, or on the first tick after a 120 ms timeout. Each tick advances the fade and slide by at most the greater of 1.5 display frames and 1/60 second, so slow frames stretch the motion. At regular cadence the panel and alerts open in 200 ms with cubic ease-out and close in 140 ms, then the window hides. A tray click during motion reverses the panel immediately from its current progress, with duration scaled to the distance left. Turning off Windows Animation effects keeps the fade and removes the slide. Panel input ends when closing starts. A tray click within 400 ms of a deactivation close is consumed so the same click cannot reopen the panel.
+
+For both glass appearances, WPF draws the tint in the same layer as the rim and content, so they fade together. The native underlay still supplies blur, brightness and noise.
+
+On Windows 11, the visible Settings or Welcome page checks the registered IDs against `IsPromoted` in `HKCU\Control Panel\NotifyIconSettings`. It watches the key with `RegNotifyChangeKeyValue`. Explorer writes an executable's record some time after its icon first appears; a new build had none even after quitting. Until a record exists, a background read compares each icon's `Shell_NotifyIconGetRect` with the taskbar's UI Automation buttons. A hidden icon reports the overflow button (`SystemTrayIcon`), and a promoted one reports its own `NotifyItemIcon`. A record always wins. Windows 10 shows no promotion hint.
+
+The tray menu takes the foreground before it reads the panel state, so an unpinned panel has already closed and the first item says Open Panel.
+
+Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu, alerts and settings checks.
 
 ## Glass and Composition backdrop
 
@@ -178,33 +217,43 @@ The `accessibility` group checks UIA names, roles and actions and the keys above
 
 ## Displays and fullscreen
 
+- In Settings → Position & Expand, the link under the position choices opens the collapsed bar layout for Island and Free Move, or the taskbar layout for Taskbar. In Taskbar it follows the hidden-icon hint. With per-display memory on, choosing Island or Free Move from Taskbar replaces the place remembered for the selected display.
+- Island and Free Move show the hide and expand choices below the position card, followed by a preview. Switching to Taskbar hides both and stops the preview.
 - The picker offers Main Display and each monitor. `displayID` stores the monitor's device-interface path (from [`EnumDisplayDevicesW`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaydevicesw)), never the unstable `DISPLAY1`/`DISPLAY2` names. A unique name and position is the fallback; an ambiguous match uses the main display.
 - If the chosen monitor disconnects, the island moves to the main display while Settings keeps and explains the choice; it returns on reconnect. If enumeration fails, the window's current screen is used and the preference is kept.
 - Windows use the DPI of the screen they are on and jump directly across screens or DPI changes instead of animating. Topology, work-area and DPI changes arrive through events and are handled while hidden too; the app is PerMonitorV2.
 - While dragging, the pointer's physical position picks the screen and an edge outline previews the snap. Position and display are saved only on release.
 - With **Show in Full Screen** off (`showInFullscreen`, default off), the island hides while a fullscreen app covers its screen and returns afterwards; only policy hiding is undone. With it on, the island is raised with `SetWindowPos` and `SWP_NOACTIVATE`, never activated. Detection shares the occlusion observer and excludes minimized, other-desktop, desktop, taskbar, layered, tool and Pacer windows. A maximized window with a title bar is not fullscreen.
 - After a raise, the observer checks the actual window order again. Pacer tries at most three times in ten seconds for the same fullscreen app on the same display. If the app stays above the island, Pacer waits until the oldest attempt is ten seconds old, then checks the order and raises the island if needed. A new fullscreen app or display, a visibility policy change, display wake or a topology change resets the limit.
-- Desktop Z-order changes, including reorders of the hidden owner, request the same throttled check as wake, return to the desktop and display relayout. If the visible island loses `WS_EX_TOPMOST`, the check restores it and its surfaces without taking focus and stops after three attempts in ten seconds until display presence returns or the monitor topology changes.
+- The island detaches WPF's hidden owner at creation, leaving the island with no owner window. `WS_EX_TOOLWINDOW` keeps it off the taskbar and out of Alt+Tab. Desktop Z-order changes, wake, return to the desktop and display relayout all request the same throttled check. If the visible island loses `WS_EX_TOPMOST`, Pacer raises it and its surfaces without taking focus, at most three times in any ten seconds. If the island needs another repair, Pacer retries when the oldest attempt reaches ten seconds. A fresh repair window starts when display presence returns or the monitor topology changes.
 
 Checks: `-Group display` (synthetic fullscreen windows and injected two-screen topologies on one real screen), `-Group displaySettings` and `-Group position`. Not covered: real multi-monitor connection changes, mixed DPI, taskbar positions, exclusive or cross-screen fullscreen apps. Two identical monitors that swap places and change interface paths cannot be told apart; the user picks again.
 
 ## Welcome, What's New, Help and Support
 
-- Welcome opens with a sample collapsed bar. Its magnifiers show how to read the task count, average progress and quota pace. On the second page, choose any of the six numbered parts of a task to see what it means. Choosing a part stops the cycling. With Windows animations off, the examples stay still.
-- The third page lets you choose Island or Free Move, when the bar hides, how it opens and whether alerts pop up. The fourth lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
+- Welcome opens with a sample collapsed bar. Its magnifiers show how to read the task count, average progress and quota pace. The Position & Expand card cycles through an attached island, a side strip, a floating bar and a taskbar with separate icons for the task badge and the Codex quota ring. On the second page, choose any of the six numbered parts of a task to see what it means. Choosing a part stops the cycling. With Windows animations off, the examples stay still.
+- The third page covers placement and follows changes in Settings. Island and Free Move show the hide and expand controls. Taskbar uses the same space for a Layout hint about One Icon and, when needed, the hidden-icon instructions. The Pop-up alerts and Alert sound switches stay in place in all three modes. The fourth page lists services and folds away those missing from this computer. The last page starts with the two Codex setup steps when Codex is on, followed by progress rings, notifications, Open at Login and a shortcut to the collapsed bar settings.
 - In Help & Updates, What's New shows the installed version and update controls above the release notes. It opens first when an update is available or the last check failed.
+- For the 4.11.0 taskbar highlight (`useMenuBar`), the engine reads Core's `whats_new.menu_bar_windows` and `whats_new.menu_bar_windows_detail`. In both views, `IconGlyph` draws `menubar.rectangle` as a screen with the taskbar along its bottom edge.
+- The update note has one **Show in Taskbar** button. It sets only `taskbarMode` and leaves the note open. The button stays visible but disabled in Taskbar mode and turns back on when you switch to either island mode. In Help & Updates history, **Settings ›** always opens Position & Expand (`position`). The quota highlight (`openCollapsedBar`) opens the Collapsed Bar or Taskbar tab of Layout (`collapsedBar`), depending on the mode.
+- The alert sound and pop-up alerts highlights (`openNotifications`) open Alerts & Notifications. Hide the Island (`openCollapseExpand`) and the click-to-open highlight open Position & Expand.
 - Help has shortcuts to Welcome, the user guide and the issue tracker. Its four tabs fit the default Settings window. In Reading the Bar and Reading a Task, the numbered parts light up every 2.4 seconds until you choose one. The card keeps the height of the tallest tab you've opened.
-- Everyday Use demonstrates expanding the bar, opening a conversation, clearing ended tasks and dragging the bar. Choose a step number or a dot to jump there. The first and last steps open Collapse & Expand and Position. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
+- Reading the Bar and Everyday Use follow `taskbarMode` on the open tab. Reading the Bar shows the island and its magnifiers or two dark taskbar strips comparing Separate Icons and One Icon. Both use `TaskbarIconFace` and show warnings as a dot on the first icon. Picking Quota shows the idle ring in One Icon. Picking Speed leaves the taskbar examples dim.
+- Everyday Use demonstrates opening the panel, returning to a conversation and clearing ended tasks. With the island, the last step shows dragging the bar, and both the first and last buttons open Position & Expand. With Taskbar, the demo clicks an icon to open and close the panel, then switches to One Icon. Only the last step has a settings button, **Customize the Taskbar**. Choose a step number or a dot to jump there. Claude Calls Codex shows the collaboration walkthrough. The demos pause when hidden and show still frames with Windows animations off.
 - The engine's read-only `guidePages` query supplies the sample task rows and badges, the five-hour warning, release notes, version records and project links from Core.
 - Welcome shows on first launch or a new major version and records `welcomeGuideVersion` on close. What's New shows unseen entries within a major version and records `whatsNewVersion`. Running an older version never lowers a record.
 - Demo and `--settings` launches never open these windows on their own. Records use the normal preference transaction; a failed save keeps the old record, and an unreadable production file is never overwritten.
 - The pages make no network requests. QR codes are bundled images; the share sheet and Copy pass only the fixed public project link or the QQ group number; HTTPS links open in the default browser. Help and Support navigation is not saved.
 
-The `pages` group covers both languages and themes with injected browser and clipboard services. Not covered: the system share sheet, scanning a QR code and real sign-in.
+The `pages` group covers both languages and themes with injected browser and clipboard services. It checks the placement page height, Help in both modes and the engine's 4.11.0 highlights in the update note and Settings history. The system share sheet, scanning a QR code and real sign-in need manual checks.
 
 ## Preferences file
 
-Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful edit. Loading never rewrites the file, and unknown root keys survive edits.
+Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`. Keep the file name across upgrades. Schema 2, used by every released build since 4.2.2, stores the Mac UserDefaults keys. Schema 1 (development previews only) migrates on the next successful write. Ordinary reads leave valid files untouched, and unknown root keys survive edits.
+
+When the file is missing, `PreferencesStore.Load` uses the same profile check for Position, alerts and Claude cloud projects. The [install registration](windows-installation.md#upgrade-and-repair) takes precedence. Without a registration, a missing or empty data folder means a fresh profile and any entry means an existing one. Production startup calls `Load(migrateOptIns: true)` to persist the initial choices and any pending opt-in migrations.
+
+Fresh profiles start in Free Move (`islandDisplayMode = floating`) with cloud projects off. Pop-up alerts and the alert sound both start on. Upgrades keep existing choices. Older files use the defaults below for missing keys, including `automatic` for the display mode and off for the alert sound. **Back Up and Use Defaults** restores a new profile's settings (`DesktopPreferences.NewProfile`). Automatic damaged-file recovery keeps the `DesktopPreferences` display default of `automatic`, as for an existing profile.
 
 | Choices | Keys | Default when missing |
 | --- | --- | --- |
@@ -214,10 +263,12 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Display and fullscreen | `displayID`, `displayName`, `displayX`, `displayY`, `showInFullscreen` | Main Display, off |
 | Place per display | `islandPositionPerDisplay`, `islandDisplayPlaces` | on, none saved |
 | Surface | `islandAppearance`, `expandedQuotaStyle` | `liquidGlass`, `split` |
-| Collapsed bar | `compactIslandLayout`, `compactComponentOptions`, `compactBarSize`, `compactSingleTask`, `compactMetric` | Core's defaults, `standard`, `stage`, `remaining` |
+| Collapsed bar | `compactBarConfiguration`, `compactBarSize` | Core’s standard layout for the enabled services and the `standard` bar size |
+| Taskbar | `taskbarMode`, `taskbarConfiguration` | off, Separate Icons for an unsaved layout, One Icon for a saved layout missing `icons` |
 | Expanded panel | `expandedPanelLayout`, `expandedPanelOptions` | automatic layout, Core's defaults |
-| Collapse & Expand | `islandHideMode`, `islandExpandMode`, `islandAlertPopups`, `completedRetentionMinutes` | `never`, `hover`, on, `30` |
-| Quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
+| Position & Expand | `islandHideMode`, `islandExpandMode` | `never`, `hover` |
+| Alerts & Notifications | `islandAlertPopups`, `taskAlertSound`, `taskAlertSoundName`, `systemNotifications`, `completedRetentionMinutes` | on, off, Windows Notify System Generic or the first available sound, off, `30` (`0` until clicked) |
+| Legacy quota windows and rings | `quotaWindowID`, `claudeQuotaWindowID`, `quotaRingOuter`, `quotaRingInner` | `auto`, automatic rings |
 | DeepSeek | `deepseekPanelStyle`, `deepseekMode`, `deepseekBalanceSource`, `deepseekDailyBudget`, `deepseekWeeklyBudget`, `deepseekRingPeriod`, `deepseekSpeedSource`, `deepseekShowsTurnCost`, `deepseekLowBalanceLine`, `deepseekSpikeLimit` | `detailed`, `balance`, `automatic`, no amounts, `day`, `local`, turn cost on |
 | Task progress rings | `codexProgressRing`, `claudeProgressRing`, `deepseekProgressRing` | on |
 | Privacy and visible tasks | `hideProjects`, `showAppButtons`, `showEmbeddedCodexSessions`, `showEmbeddedClaudeSessions`, `showClaudeCloudProjects` | off, then on |
@@ -226,13 +277,18 @@ Preferences live in `%LOCALAPPDATA%\CodexPacer\preferences-v1.json`; keep the fi
 | Settings page and Layout tab | `settingsPane`, `settingsLayoutTab` | `overview`, `collapsedBar` |
 | Source overrides | `codexExecutable`, `codexHome`, `claudeHome`, `deepseekHome`, `claudeWebOrganizationID` | empty |
 | Modules | `providerModule.codex`, `providerModule.claude`, `providerModule.deepseek` | `automatic` |
-| Notifications and updates | `systemNotifications`, `SUEnableAutomaticChecks` | off, on |
+| Updates | `SUEnableAutomaticChecks` | on |
 | Welcome and What's New | `welcomeGuideVersion`, `whatsNewVersion` | `0`, unset |
+
+Windows stores `compactBarConfiguration` and `taskbarConfiguration` as base64-encoded UTF-8 JSON in schema 2, each limited to 32,768 decoded bytes. Both hold lanes, warnings, quota instances, shared ring choices and other component settings. The wallet still reads `deepseekRingPeriod` for its budget ring.
+
+In Settings > Layout > Collapsed Bar, the round + on the Quota tile adds an instance. Clicking the tile selects the next one in lane order. If you turn off one of two services, the bar shows the other one, and so does the card's summary. The component hides only when all its services are off, and only then does the card explain why. It keeps its settings and position. A credits service such as WorkBuddy adds a menu for the figure the bar shows.
 
 Encoding rules:
 
-- `compactIslandLayout`, `compactComponentOptions`, `expandedPanelLayout`, `expandedPanelOptions` and `islandDisplayPlaces` hold the Mac's UTF-8 JSON Data as base64. The compact layout carries the warnings. Damaged component options, panel data or places read as defaults (the panel as its automatic layout) without touching other settings; an explicit empty compact layout stays empty.
-- A present but empty or unknown ring value means no ring; an absent key means automatic.
+- Each default follows the enabled services until the user edits that layout. Reads and unrelated preference changes leave its key absent. When Core imports 4.10.0 layout, component, ring or quota window settings, the shell saves the result under `compactBarConfiguration` and keeps the old keys for downgrade.
+- A damaged island or taskbar configuration reads as absent. An explicitly empty layout stays empty. The expanded layout, its options and `islandDisplayPlaces` also use base64 for the Mac's UTF-8 JSON Data and fall back independently on damage.
+- During migration, an empty or unknown legacy ring value means no ring. An absent key selects the automatic ring.
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
@@ -240,7 +296,7 @@ Encoding rules:
 Writes:
 
 - The engine accepts up to 96 preference keys per acknowledgement. WPF omits `settingsLayoutTab`, `islandHideMode` and `islandAlertPopups` from that request and saves them locally after the engine replies.
-- Every edit first waits for the engine's `validatePreferences` (3 seconds), which returns a SHA-256 acknowledgement of the whole payload and no paths or organization IDs. Edits that change collectors also wait for `configure` (15 seconds). A failed write restores the last acknowledged fields and collector configuration, and offers a restart if that rollback fails. WPF never recalculates budgets, billing, thresholds or day and week boundaries.
+- Every edit first waits for the engine's `validatePreferences` (3 seconds), which returns a SHA-256 acknowledgement of the payload. The digest covers the compact configuration by its own SHA-256 hash, and the reply includes Core’s normalized configuration and warnings. Edits that change collectors also wait for `configure` (15 seconds). A failed write restores the last acknowledged fields and collector configuration, and offers a restart if that rollback fails. WPF never recalculates budgets, billing, thresholds or day and week boundaries.
 - Edits from all windows are serialized and written off the UI thread under a named mutex (1-second wait). The file must still match the version the session loaded, so a stale writer fails instead of overwriting another process.
 - The file is limited to 60 KiB, written to a flushed temporary file and atomically replaced. Redirected paths are refused.
 - A malformed file is renamed to `<original>.damaged-<UTC timestamp>` (at most three backups per file) and the app starts from defaults, telling the user once with only the backup's name. A file from a newer schema is never overwritten by ordinary edits; Settings offers **Back Up and Use Defaults**.
@@ -351,7 +407,7 @@ Tests use synthetic profiles, private helpers and intercepted transport; a real 
 
 ## Remote page
 
-The Remote page lists other machines only. It draws `ConnectionPagePresentation` with `hostsOnly` (Core's `SSHHost` and `ConnectionSummary`): SSH and WSL hosts with Codex and Claude side by side, problems first, and No Remote Hosts when none is set up. Session counts exclude a Claude source whose hooks are still being set up or failed. Each module's own tasks on this computer show in the Task Monitoring row of its page: the engine sends every enabled module's `monitoring` (Core's `ModuleMonitoring`) and Codex's `account` (`CodexAccountState`) with the module.
+The Remote page lists other machines only. It draws `ConnectionPagePresentation` with `hostsOnly` (Core's `SSHHost` and `ConnectionSummary`): SSH and WSL hosts with Codex, Claude and Antigravity side by side, problems first, and No Remote Hosts when none is set up. Antigravity shows on the hosts in its own SSH list, and on other hosts only where it was found. The SSH switch stays available while any of the three modules is on. Session counts exclude a Claude source whose hooks are still being set up or failed. Each module's own tasks on this computer show in the Task Monitoring row of its page: the engine sends every enabled module's `monitoring` (Core's `ModuleMonitoring`) and Codex's `account` (`CodexAccountState`) with the module.
 
 - A host whose connection keeps failing has its own Retry, which clears backoff for inactive helpers and refreshes discovery without restarting healthy subscriptions. A failed Claude setup has its own Retry. Quota and balance have their own actions.
 - Setup buttons carry the source and its context. Removing, disabling or replacing a source invalidates old buttons, and a second retry is refused while setup runs.

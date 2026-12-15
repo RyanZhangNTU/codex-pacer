@@ -40,7 +40,7 @@ final class PresentationEnumCodableTests: XCTestCase {
         try check(O.RateMeasure.allCases, ["total", "average"])
         try check(O.FirstOutputValue.allCases, ["latest", "median"])
         try check(O.QuotaMultiple.allCases, ["alternate", "pair", "lowest"])
-        try check(O.RingLayout.allCases, ["concentric", "sideBySide", "split"])
+        try check(O.RingLayout.allCases, ["single", "concentric", "sideBySide", "split"])
         try check(O.TimeStyle.allCases, ["percent", "countdown"])
         try check(O.ClockShow.allCases, ["always", "peak"])
         try check(O.WarningStyle.allCases, ["capsule", "dot"])

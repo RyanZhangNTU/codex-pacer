@@ -108,7 +108,7 @@ internal static class AccessibilitySettingsChecks
             }
             await PresentationWait.UntilAsync(() => session.Current.HideProjects, "The privacy switch toggles");
             await session.WaitForChangesAsync();
-            foreach (string page in new[] { "overview", "history", "appearance", "position", "collapseExpand", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
+            foreach (string page in new[] { "overview", "history", "appearance", "position", "collapsedBar", "expandedPanel", "notifications", "codex", "claude", "deepseek", "remote", "whatsNew", "help", "support", "general" })
             {
                 // What's New and Help are tabs of Help & Updates.
                 string pane = SettingsWindow.CanonicalPane(page);
@@ -117,6 +117,27 @@ internal static class AccessibilitySettingsChecks
                     await PresentationWait.UntilAsync(() => Descendants(window).OfType<GuideContent>().Any(value => value.Children.Count > 1), "The guide pane publishes its local catalog");
                 Check(Find<RadioButton>(window, "settings.pane." + pane).IsChecked == true, "Keyboard-accessible navigation selects " + pane);
                 await Audit(window, "settings." + page);
+                if (page == "position")
+                {
+                    var scroll = Find<ScrollViewer>(window, "settings.content");
+                    scroll.ScrollToBottom(); await Drain();
+                    await Audit(window, "settings.position.expand");
+                    scroll.ScrollToTop(); await Drain();
+                    if (!PresentationInput.SkipForeground("AccessibilitySettingsChecks.PositionModeFocus"))
+                    {
+                        window.Activate();
+                        foreach (string mode in new[] { "taskbar", "free" })
+                        {
+                            var modeChoice = Find<RadioButton>(window, "settings.position." + mode);
+                            Check(modeChoice.Focus(), "The mode choice accepts keyboard focus");
+                            PostKey(window, Key.Space);
+                            await PresentationWait.UntilAsync(() => session.Current.TaskbarMode == (mode == "taskbar")
+                                && modeChoice.IsChecked == true, "The keyboard changes the position mode");
+                            await session.WaitForChangesAsync(); await Drain();
+                            Check(modeChoice.IsKeyboardFocused, "Changing the position mode keeps keyboard focus on the choice");
+                        }
+                    }
+                }
                 if (page == "help")
                 {
                     foreach (string tab in new[] { "bar", "task", "everyday", "collaboration" })
@@ -167,11 +188,16 @@ internal static class AccessibilitySettingsChecks
                     var grip = Find<FrameworkElement>(window, "compact.chip." + lane[0]);
                     grip.BringIntoView(); await Drain();
                     if (!PresentationInput.Background) Check(grip.Focus(), "The named sort handle accepts keyboard focus");
-                    int before = saves, beforeConfigurations = configurations; string? layout = session.Current.CompactLayout;
+                    int before = saves, beforeConfigurations = configurations; string? legacy = session.Current.CompactLayout;
                     if (PresentationInput.Background) PresentationInput.KeyDown(grip, Key.Right); else PostKey(window, Key.Right);
-                    await PresentationWait.UntilAsync(() => saves == before + 1, "Right arrow commits one keyboard reorder");
+                    // The order lives in the bar configuration; the released layout stays as it was for a downgrade.
+                    bool Swapped() => CompactBarSettings.Read(session.Current.CompactBarConfiguration) is { } sorted
+                        && (state.EditorLeading.Length > 1 ? sorted.Leading : sorted.Trailing) is { } after
+                        && after.Length == lane.Length && after[0] == lane[1] && after[1] == lane[0];
+                    await PresentationWait.UntilAsync(() => saves > before && Swapped(), "Right arrow moves the component one place and saves it");
                     await session.WaitForChangesAsync();
-                    Check(session.Current.CompactLayout != layout && configurations == beforeConfigurations, "Keyboard sorting updates presentation without configuring collectors");
+                    Check(Swapped() && session.Current.CompactLayout == legacy && configurations == beforeConfigurations,
+                        "Keyboard sorting updates presentation without configuring collectors");
                 }
             }
             var currentPrivacy = Find<CheckBox>(window, "settings.hide_projects");

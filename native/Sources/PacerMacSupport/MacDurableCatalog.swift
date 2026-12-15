@@ -45,7 +45,7 @@ enum MacDurableCatalog {
                     try await next.reader.initialize()
                 }
                 guard let connection else { throw CodexClientError.disconnected }
-                let result = try await connection.reader.read(retaining: previous)
+                let result = try await connection.reader.read(retaining: previous, activeTurns: polls.activeThreadIDs)
                 try Task.checkCancellation()
                 guard MacDurableExecutor.findRunning() == executor,
                       CodexClient.authenticationFingerprint(home: home, files: MacFileSystem()) == fingerprint else {

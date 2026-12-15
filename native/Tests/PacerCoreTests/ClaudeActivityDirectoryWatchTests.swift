@@ -30,6 +30,67 @@ final class ClaudeActivityDirectoryWatchTests: XCTestCase {
         return (home, alpha, beta, sessionDirectory)
     }
 
+    func testRecentTranscriptInAnOldProjectSurvivesCrowdedDiscovery() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let manager = FileManager.default
+        let project = home.appendingPathComponent("projects/zz-old")
+        try manager.createDirectory(at: project, withIntermediateDirectories: true)
+        let now = Date()
+        for n in 0..<270 {
+            try manager.createDirectory(at: project.appendingPathComponent("a-directory-\(n).jsonl"), withIntermediateDirectories: true)
+            let file = project.appendingPathComponent("b-session-\(n).jsonl")
+            try Data([10]).write(to: file)
+            try manager.setAttributes([.modificationDate: now.addingTimeInterval(-300)], ofItemAtPath: file.path)
+        }
+        let resumed = project.appendingPathComponent("zz-resumed.jsonl")
+        try Data([10]).write(to: resumed)
+        try manager.setAttributes([.modificationDate: now.addingTimeInterval(-200)], ofItemAtPath: resumed.path)
+        try manager.setAttributes([.modificationDate: now.addingTimeInterval(-1000)], ofItemAtPath: project.path)
+        for n in 0..<65 {
+            let competing = home.appendingPathComponent("projects/new-\(n)")
+            try manager.createDirectory(at: competing, withIntermediateDirectories: true)
+            let log = competing.appendingPathComponent("other-\(n).jsonl")
+            try Data([10]).write(to: log)
+            try manager.setAttributes([.modificationDate: now.addingTimeInterval(-100)], ofItemAtPath: log.path)
+        }
+        var reader = ClaudeActivityReader()
+        let resolved = resumed.resolvingSymlinksInPath()
+        let initial = reader.read(home: home, discover: true)
+        XCTAssertFalse(initial.watchURLs.contains { $0.resolvingSymlinksInPath() == resolved })
+        XCTAssertEqual(reader.transcriptURL(for: "zz-resumed", home: home)?.resolvingSymlinksInPath(), resolved)
+        let writer = try FileHandle(forWritingTo: resumed)
+        try writer.seekToEnd(); try writer.write(contentsOf: Data([10])); try writer.close()
+        let updated = reader.read(home: home, discover: true)
+        XCTAssertTrue(updated.watchURLs.contains { $0.resolvingSymlinksInPath() == resolved })
+        let unchanged = try manager.attributesOfItem(atPath: project.path)[.modificationDate] as? Date
+        XCTAssertEqual(unchanged?.timeIntervalSince1970 ?? 0, now.addingTimeInterval(-1000).timeIntervalSince1970, accuracy: 1)
+    }
+
+    func testSubagentBurstKeepsTheHookSpoolAndTrackedRoot() throws {
+        let home = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let project = home.appendingPathComponent("projects/fixture")
+        let folder = project.appendingPathComponent("root/subagents")
+        let hooks = home.appendingPathComponent("pacer/events.jsonl")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hooks.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let root = project.appendingPathComponent("root.jsonl")
+        let now = Date()
+        for file in [root, hooks] {
+            try Data([10]).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-120)], ofItemAtPath: file.path)
+        }
+        var reader = ClaudeActivityReader()
+        _ = reader.read(home: home, discover: true)
+        for i in 0..<40 { try Data([10]).write(to: folder.appendingPathComponent("agent-\(i).jsonl")) }
+        let result = reader.read(home: home, discover: true, retaining: ["root"])
+        let names = result.watchURLs.filter { $0.pathExtension == "jsonl" }.map(\.lastPathComponent)
+        XCTAssertEqual(names.count, 32)
+        XCTAssertTrue(names.contains("root.jsonl"))
+        XCTAssertTrue(names.contains("events.jsonl"))
+    }
+
     func testOrdinaryReadsKeepDiscoveredProjectAndNearestSubagentParentWatchesWithoutRescanning() throws {
         let fixture = try fixture(); defer { try? FileManager.default.removeItem(at: fixture.home) }
         var reader = ClaudeActivityReader(files: TestFileSystem())

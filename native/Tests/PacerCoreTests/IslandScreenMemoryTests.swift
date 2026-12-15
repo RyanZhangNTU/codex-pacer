@@ -73,6 +73,10 @@ final class IslandScreenMemoryTests: XCTestCase {
             XCTAssertTrue(Memory.load(from: defaults).entries.isEmpty)
             defaults.set(false, forKey: Memory.enabledKey)
             XCTAssertFalse(Memory.isEnabled(in: defaults))
+
+            IslandDisplayMode.menuBar.save(to: defaults)
+            XCTAssertFalse(Memory.arrive(at: "external-notch", name: "External", hasNotch: true, switched: true, defaults: defaults))
+            XCTAssertEqual(IslandDisplayMode.load(from: defaults), .menuBar, "Menu Bar mode stays active across display switches")
         }
     }
 }

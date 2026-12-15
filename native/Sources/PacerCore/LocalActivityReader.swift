@@ -18,12 +18,13 @@ public actor LocalActivityReader {
     private var metadata: [URL: (identity: String, activity: SessionActivity)] = [:]
     /// Codex names a conversation seconds after it starts (11 s, seen 11/15)
     /// and reads while it runs are metrics-only, so names are reread from its
-    /// index at most this often then too; discovery reads always reread them.
+    /// index at most this often, across both discovery and metrics-only reads.
     static let titleRefreshInterval: TimeInterval = 5
     private var titlesReadAt: Date?
     private var originSizes: [URL: UInt64] = [:]
     private var ignoredIDs: Set<String> = []
     private var hooks = CodexHookState()
+    private var observingSince: Date?
     /// How long a thread whose turn ended stays followed after its last hook row.
     static let recentWindow: TimeInterval = 30 * 60
     /// Request IDs for hook permission requests.
@@ -33,6 +34,8 @@ public actor LocalActivityReader {
     private let startupBytes = 512 * 1024
 
     private let fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)?
+    typealias IndexReader = @Sendable (_ home: URL, _ files: [URL]) -> [SessionIndex.Entry]
+    private let indexEntries: IndexReader
     /// Whether any process still holds a rollout (inside a Codex home) open for
     /// writing; nil when the platform cannot tell. Codex keeps a running thread's
     /// rollout open, so none means the writer is gone (crashed, killed, shut down).
@@ -45,7 +48,11 @@ public actor LocalActivityReader {
     static let writerCheckDelay: TimeInterval = 120
     static let writerCheckInterval: TimeInterval = 60
     public init(fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)? = nil, writerProbe: WriterProbe? = nil) {
-        self.fileMetadata = fileMetadata; self.writerProbe = writerProbe
+        self.init(fileMetadata: fileMetadata, writerProbe: writerProbe, indexEntries: { SessionIndex.entries(home: $0, matching: $1) })
+    }
+    init(fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)? = nil, writerProbe: WriterProbe? = nil,
+         indexEntries: @escaping IndexReader) {
+        self.fileMetadata = fileMetadata; self.writerProbe = writerProbe; self.indexEntries = indexEntries
     }
     private func signature(_ url: URL) -> (identity: String, size: UInt64)? {
         if let fileMetadata { return fileMetadata(url).map { ($0.identity, $0.size) } }
@@ -53,7 +60,10 @@ public actor LocalActivityReader {
               let size = (attributes[.size] as? NSNumber)?.uint64Value else { return nil }
         return (String((attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0), size)
     }
-    public func reset() { cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll(); hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil }
+    public func reset() {
+        cursors.removeAll(); metadata.removeAll(); originSizes.removeAll(); ignoredIDs.removeAll()
+        hooks.reset(); writerChecks.removeAll(); nextRunningExpiry = nil; observingSince = nil
+    }
     /// The next time a running cursor needs a read even if its file stays quiet.
     public private(set) var nextRunningExpiry: Date?
     /// The timestamp of the newest hook row the reader has seen.
@@ -62,6 +72,8 @@ public actor LocalActivityReader {
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
                      subagentStates: [String: SessionActivity.SubagentEvidence] = [:]) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+        let baseline = observingSince ?? now
+        observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
             var value = cursor
             if let id = value.activity.threadID, let evidence = subagentStates[id], evidence.state == "completed",
@@ -109,8 +121,14 @@ public actor LocalActivityReader {
             files = hooks.transcripts(now: now, recent: Self.recentWindow).map { ($0.url, $0.at) }
         }
         let titlesDue = titlesReadAt.map { now.timeIntervalSince($0) >= Self.titleRefreshInterval || $0 > now } ?? true
-        let named = titlesDue && !(files.isEmpty && cursors.isEmpty) ? SessionIndex.entries(home: home) : []
-        if titlesDue && !(files.isEmpty && cursors.isEmpty) { titlesReadAt = now }
+        let named: [SessionIndex.Entry]
+        if titlesDue && !(files.isEmpty && cursors.isEmpty) {
+            // SQLite can wait on a writer. Check readability and classify rollouts after it returns.
+            // Selection starts with surviving cursors and adds only candidates from files.
+            // The only later additions to files are themselves current cursor keys.
+            named = indexEntries(home, files.map(\.0) + cursors.keys)
+            titlesReadAt = now
+        } else { named = [] }
         for file in Array(cursors.keys) {
             if let cursor = cursors[file] { cursors[file] = retainingCompletion(cursor) }
         }
@@ -240,7 +258,15 @@ public actor LocalActivityReader {
                     if current.activity.isIgnoredCodexSession { ignoredIDs.insert(current.activity.canonicalized().id) }
                     metadata[file] = (identity, current.activity)
                     cursors.removeValue(forKey: file)
-                } else { cursors[file] = retainingCompletion(current) }
+                } else {
+                    // Compare with the hook state, not the old cursor: a thread the spool names only
+                    // after its context was read still receives the reviewer on a later read.
+                    if let thread = current.activity.threadID, let reviewer = current.activity.codexApprovalReviewer,
+                       reviewer != hooks.threads[thread]?.approvalReviewer {
+                        hooks.recordReviewer(reviewer, for: thread)
+                    }
+                    cursors[file] = retainingCompletion(current)
+                }
             } catch {
                 var activity = projected(retainingCompletion(current))
                 if ![.completed, .interrupted].contains(activity.phase) { activity.markUnconfirmed() }
@@ -292,7 +318,11 @@ public actor LocalActivityReader {
         let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
         return (activities,
                 watchURLs + watched.sorted { (cursors[$0]?.activity.lastObserved ?? .distantPast) > (cursors[$1]?.activity.lastObserved ?? .distantPast) }, ignoredIDs,
-                requests.filter { !ignoredIDs.contains($0.activity.id) })
+                requests.filter { !ignoredIDs.contains($0.activity.id) }.map { request in
+                    var value = request
+                    value.isBackfill = request.detectedAt < baseline
+                    return value
+                })
     }
 
     /// How long a turn the hook opened counts as running without any word in its log;
@@ -332,12 +362,13 @@ public actor LocalActivityReader {
 
     /// The hook fires before Codex chooses who reviews the request.
     private func approval(for activity: SessionActivity) -> PendingAttentionRequest? {
-        guard let thread = activity.threadID, activity.parentThreadID == nil, !activity.codexReviewsApprovals,
-              let request = hooks.threads[thread]?.approval,
+        guard let thread = activity.threadID, activity.parentThreadID == nil,
+              let state = hooks.threads[thread], let request = state.approval, let turn = request.turn,
+              (activity.turnID ?? state.openTurn) == turn,
+              let reviewer = state.approvalReviewer, reviewer.turn == turn, reviewer.kind == .user,
               [.running, .waitingForInput].contains(activity.phase),
-              request.turn == nil || activity.turnID == nil || request.turn == activity.turnID,
               (activity.lastObserved ?? .distantPast) <= request.at else { return nil }
-        return PendingAttentionRequest(id: Self.approvalPrefix + thread + ":" + (request.turn ?? ""), threadID: thread, sourceHostID: nil,
+        return PendingAttentionRequest(id: Self.approvalPrefix + thread + ":" + turn, threadID: thread, sourceHostID: nil,
                                        sourceName: nil, kind: .approval, detectedAt: request.at)
     }
     /// The most unread log a skip still checks for turn boundaries; more falls back to an anchor.

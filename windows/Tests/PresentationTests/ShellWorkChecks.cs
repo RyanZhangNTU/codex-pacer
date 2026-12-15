@@ -139,7 +139,7 @@ internal static class ShellWorkChecks
 
             // A locked session or a dark display stops every decoration, and
             // they come back when someone can see the desktop again.
-            var quota = (AlternatingQuotaText)window.FindName("QuotaLabel");
+            var quota = window.CompactQuotas(false).First(view => view.Numbers.ShownTexts.Length > 0).Numbers;
             bool Moving() => quota.Scheduling.Scheduled || badge.RotationScheduling.Composed || badge.RotationScheduling.FallbackClock
                 || badge.EstimateLoops.Length > 0 || badge.SegmentBreathing || badge.HelperLoops;
             if (motion)

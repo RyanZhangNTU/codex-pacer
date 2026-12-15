@@ -1,8 +1,24 @@
 #!/bin/bash
 set -euo pipefail
 task_root="$(cd "$(dirname "$0")/../.." && pwd)"
-task_build="$(mktemp -d /private/tmp/codex-pacer-build.XXXXXX)"
-task_app="${1:-$task_build/Codex Pacer.app}"
+source "$task_root/scripts/native/temp-cleanup.sh"
+pacer_prune_workspaces
+task_build="$(mktemp -d "$pacer_temp_root/codex-pacer-build.XXXXXX")"
+task_external_app=${1:-}
+cleanup_build() {
+    local status=$?
+    if (( status != 0 )) && [[ ${PACER_KEEP_BUILD_DIR:-0} == 1 ]]; then
+        printf 'Build directory: %s\n' "$task_build" >&2
+    elif (( status != 0 )) || [[ -n "$task_external_app" ]]; then
+        rm -rf -- "$task_build"
+    fi
+}
+trap cleanup_build EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+pacer_lock_workspace
+# Only a verified app at the workspace root counts towards retention.
+task_app="${task_external_app:-$task_build/stage/Codex Pacer.app}"
 task_identity="${2:--}"
 mkdir -p "$task_build/native" "$task_app/Contents/MacOS" "$task_app/Contents/Resources" "$task_app/Contents/Frameworks"
 source "$task_root/scripts/native/swiftpm-environment.sh"
@@ -43,4 +59,13 @@ else
     codesign --force --sign "$task_identity" --options runtime --timestamp "$task_app"
 fi
 codesign --verify --deep --strict "$task_app"
-printf 'App: %s\nBuild directory: %s\nSparkle tools: %s\n' "$task_app" "$task_build" "$task_build/.build/artifacts/sparkle/Sparkle/bin"
+if [[ -n "${3:-}" ]]; then
+    ditto "$task_build/.build/artifacts/sparkle/Sparkle/bin" "$3"
+fi
+if [[ -z "$task_external_app" ]]; then
+    mv "$task_app" "$task_build/"
+    task_app="$task_build/Codex Pacer.app"
+    find "$task_build" -mindepth 1 -maxdepth 1 ! -name 'Codex Pacer.app' -exec rm -rf -- {} +
+    printf 'Build directory: %s\n' "$task_build"
+fi
+printf 'App: %s\n' "$task_app"

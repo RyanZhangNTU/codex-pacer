@@ -55,7 +55,7 @@ final class ClaudeActivityDirectoryWatchMacTests: XCTestCase {
         XCTAssertEqual(reader.fileReads, 3)
         XCTAssertTrue(reader.read(home: home, discover: true).records.isEmpty)
         XCTAssertEqual(reader.attachedTranscriptCount, 2); XCTAssertEqual(reader.fileReads, 3)
-        XCTAssertEqual(reader.transcriptURL(for: rootSession)?.resolvingSymlinksInPath().path, file.resolvingSymlinksInPath().path)
+        XCTAssertEqual(reader.transcriptURL(for: rootSession, home: home)?.resolvingSymlinksInPath().path, file.resolvingSymlinksInPath().path)
 
         let monitor = ClaudeActivityMonitor(), session = newSession
         addTeardownBlock { await monitor.shutdown() }

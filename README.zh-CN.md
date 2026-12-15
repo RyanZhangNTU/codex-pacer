@@ -38,7 +38,7 @@ Pacer 替你盯着每个任务的进度，你不再分心，效率自然更高�
 </div>
 
 > [!TIP]
-> **4.10 新功能：灵动岛空闲时可以自动隐藏**，藏进 Mac 的刘海或缩成一条细线。**灵动岛会自动弹出提醒**，任务结束或需要你时短暂显示它的状态。[看看怎么用](#features)
+> **4.11 新功能** · 把 Pacer 收进 **Mac 菜单栏**或 **Windows 任务栏**，点一下图标就能看任务和额度。[自定义显示内容](#放在哪长什么样随你)
 
 ## 为什么用 Pacer
 
@@ -87,10 +87,10 @@ Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 会报告你�
 <tr><td nowrap><b>进度圆环</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
 <tr><td nowrap><b>需要你时提醒</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
 <tr><td nowrap><b>速度与模型</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>点一下就回去</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">打开应用</td></tr>
+<tr><td nowrap><b>点一下就回去</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">打开应用或终端</td></tr>
 <tr><td nowrap><b>用量</b></td><td align="center">5 小时和每周额度、配速、预测、重置券</td><td align="center">5 小时和每周额度、配速、预测</td><td align="center">余额、今天每小时的花费、预算</td><td align="center">本月积分、额外积分、到期提醒</td><td align="center">按模型组显示短期和每周额度</td></tr>
 <tr><td nowrap><b>每轮花费</b></td><td align="center">—</td><td align="center">—</td><td align="center">估算金额</td><td align="center">积分</td><td align="center">—</td></tr>
-<tr><td nowrap><b>任务来源</b></td><td align="center">应用、CLI、SSH、WSL¹、Dot 任务</td><td align="center">应用、CLI、SSH、WSL¹、云端项目</td><td align="center">应用、CLI</td><td align="center">WorkBuddy 和 WorkBuddy AI</td><td align="center">应用</td></tr>
+<tr><td nowrap><b>任务来源</b></td><td align="center">应用、CLI、SSH、WSL¹、Dot 任务</td><td align="center">应用、CLI、SSH、WSL¹、云端项目</td><td align="center">应用、CLI</td><td align="center">WorkBuddy 和 WorkBuddy AI</td><td align="center">应用、CLI、SSH</td></tr>
 <tr><td nowrap><b>协作</b></td><td align="center">被 Claude 调用</td><td align="center">调用 Codex</td><td align="center">—</td><td align="center">—</td><td align="center">—</td></tr>
 </tbody>
 </table>
@@ -133,6 +133,10 @@ Codex 和 Claude 一个圆环同时看 5 小时和每周额度，刻度告诉你
 ## 放在哪、长什么样，随你
 
 可以作为灵动岛留在屏幕顶部中央，也可以拖到任意位置，靠近边缘会自动吸附。悬停或点击都能展开。纯黑、石墨或液态玻璃，四种大小，折叠栏显示什么也由你定。每块屏幕单独记住位置。
+
+新安装的 Pacer 在 Mac 上默认收进“菜单栏”，在 Windows 上默认选中“自由拖动”。想把灵动岛收起来，可以打开“设置 → 位置与展开”，在 Mac 上选“菜单栏”，在 Windows 上选“任务栏”。点任一 Pacer 图标打开面板，右键点击可以刷新或打开设置。
+
+默认使用“多图标”，任务和额度并排显示。在“设置 → 布局”里打开“菜单栏”或“任务栏”，可以自定义显示内容，也可以换成“单图标”节省空间，有任务时看进度，空闲时看额度。
 
 <img src="docs/assets/readme-forms.zh-CN.png" width="100%" alt="折叠栏的三种摆法：浮在窗口上、吸附在屏幕侧边、吸附在屏幕底部">
 

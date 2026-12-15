@@ -6,6 +6,10 @@ import XCTest
 final class EngineTaskAlertTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    private func command(_ method: String, _ params: [String: Any] = [:]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": params])
+    }
+
     private func frame(_ activities: [SessionActivity], _ notices: [IslandNotice], requests: [PendingAttentionRequest] = [],
                        hidden: Bool = false) throws -> EngineSnapshot {
         var inbox = CompletionInbox()
@@ -159,18 +163,50 @@ final class EngineTaskAlertTests: XCTestCase {
         XCTAssertEqual(groups.map(\.text), [L10n.text("island_alert.summary.waiting", 1), L10n.text("island_alert.summary.failed", 1)])
     }
 
+    private func batch(_ tasks: [SessionActivity], _ notices: [IslandNotice], requests: [PendingAttentionRequest] = []) -> EngineAlertBatch {
+        var inbox = CompletionInbox()
+        inbox.observe(tasks, at: now, retention: 1800)
+        let presentation = ActivityTaskPresentation(activities: tasks, requests: requests, inbox: inbox, options: .init(), at: now)
+        return EngineAlertBatch(notices: notices, tasks: presentation, observed: tasks, hideProjects: false, at: now)
+    }
+
+    func testSoundConsumesMutedAndCloselySpacedRequests() {
+        var policy = TaskAlertSoundPolicy()
+        func arrivals(_ id: String, backfill: Bool = false) -> [IslandAlertPresentation.Item] {
+            let request = PendingAttentionRequest(id: id, threadID: "00000000-0000-4000-8000-000000000001",
+                sourceHostID: nil, sourceName: nil, kind: .approval, detectedAt: now, isBackfill: backfill)
+            return batch([], [notice(.waitingForInput, request.activity, request: id)], requests: [request]).items
+        }
+        let restored = arrivals("restored", backfill: true)
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertNil(policy.consume(restored, enabled: true, uptime: 0))
+        XCTAssertNil(policy.consume(arrivals("restored"), enabled: true, uptime: 4))
+        XCTAssertNil(policy.consume(arrivals("muted"), enabled: false, uptime: 5))
+        XCTAssertNil(policy.consume(arrivals("muted"), enabled: true, uptime: 8))
+        XCTAssertNotNil(policy.consume(arrivals("first"), enabled: true, uptime: 10))
+        XCTAssertNil(policy.consume(arrivals("burst"), enabled: true, uptime: 11.999))
+        XCTAssertNotNil(policy.consume(arrivals("next"), enabled: true, uptime: 12))
+        XCTAssertNil(policy.consume(arrivals("burst"), enabled: true, uptime: 15))
+    }
+
+    func testSubagentEndingDoesNotSound() throws {
+        var child = try XCTUnwrap(DemoScenario.alertTasks(at: now).first)
+        child.updateParent("00000000-0000-4000-8000-000000000002")
+        child.applyObservedTurn(.finished, id: "child-turn", started: now.addingTimeInterval(-2), at: now, live: true)
+        var policy = TaskAlertSoundPolicy()
+        XCTAssertNil(policy.consume(batch([child], [notice(.completed, child)]).items, enabled: true, uptime: 10))
+    }
+
     func testSetAlertTaskSelectsUpdatesAndClears() async throws {
         let arrived = expectation(description: "demo completions")
         let capture = AlertFrames()
         let date = now
         let runtime = EngineRuntime(demo: true, now: { date }, output: { bytes in
             if capture.append(bytes) { arrived.fulfill() }
-        }, demoAlert: .many)
-        func command(_ method: String, _ params: [String: Any] = [:]) throws -> Data {
-            try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": params])
-        }
-        _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"], "hideProjects": true]))
+        }, demoAlert: .many, demoAlertSound: true)
+        _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"], "hideProjects": true, "taskAlertSound": true]))
         await fulfillment(of: [arrived], timeout: TestWait.limit)
+        XCTAssertEqual(capture.soundCount, 1)
         let notice = try XCTUnwrap(capture.lead)
         let alert = try XCTUnwrap(notice.alert)
         _ = await runtime.receive(try command("setAlertTask", ["id": alert.taskId]))
@@ -187,16 +223,40 @@ final class EngineTaskAlertTests: XCTestCase {
         XCTAssertNil(capture.last?.alertTaskId)
         XCTAssertNil(capture.last?.alertSummary)
         XCTAssertNil(capture.last?.alertAnnouncement)
+        XCTAssertEqual(capture.soundCount, 1, "Republishing the selected or cleared alert must stay silent")
         await runtime.stop()
+    }
+
+    func testDemoApprovalRequiresBothTheFlagAndThePreference() async throws {
+        let date = now
+        for (optedIn, enabled) in [(false, true), (true, false), (true, true)] {
+            let capture = AlertFrames()
+            let runtime = EngineRuntime(demo: true, now: { date }, output: { _ = capture.append($0) },
+                                        demoAlert: .approval, demoAlertSound: optedIn)
+            _ = await runtime.receive(try command("initialize", ["enabledProviders": ["codex"], "taskAlertSound": enabled]))
+            let arrived = try await TestWait.until { capture.lead != nil }
+            XCTAssertTrue(arrived)
+            XCTAssertEqual(capture.soundCount, optedIn && enabled ? 1 : 0)
+            _ = await runtime.receive(try command("configure", ["taskAlertSound": true]))
+            _ = await runtime.receive(try command("refresh"))
+            XCTAssertEqual(capture.soundCount, optedIn && enabled ? 1 : 0)
+            await runtime.stop()
+        }
     }
 }
 
-private final class AlertFrames: @unchecked Sendable {
+final class AlertFrames: @unchecked Sendable {
     private let lock = NSLock()
     private var frames: [EngineSnapshot] = []
+    private var sounds = 0
+    var soundCount: Int { lock.withLock { sounds } }
     var last: EngineSnapshot? { lock.withLock { frames.last } }
     var lead: EngineNotice? { lock.withLock { frames.flatMap(\.notices).first { $0.alert?.initialSummary != nil } } }
     func append(_ data: Data) -> Bool {
+        if let message = try? JSONSerialization.jsonObject(with: data) as? [String: Any], message["type"] as? String == "taskAlertSound" {
+            lock.withLock { sounds += 1 }
+            return false
+        }
         guard let frame = try? JSONDecoder().decode(EngineSnapshot.self, from: data) else { return false }
         lock.withLock { frames.append(frame) }
         return frame.notices.contains { $0.alert?.initialSummary != nil }

@@ -90,7 +90,7 @@ internal static class AccessibilityChecks
             Check(((RevealHost)pages.Children[0]).Opacity == 1 && !((RevealHost)pages.Children[0]).HasAnimatedProperties,
                 "The incoming page immediately reaches its final opacity without a retained clock");
             Check(!hovered.HasAnimatedProperties && hovered.HoverProgress == 1, "Reduced motion immediately settles the active hover and releases its clock");
-            var quota = (AlternatingQuotaText)window.FindName("QuotaLabel");
+            var quota = window.CompactQuotas(false).First(view => view.Numbers.ShownTexts.Length > 0).Numbers;
             var badge = (ActivityBadge)window.FindName("Badge");
             Check(!quota.Scheduling.Scheduled && quota.Scheduling.Clocks == 0 && !badge.RotationScheduling.Composed && !badge.RotationScheduling.FallbackClock
                 && !badge.TransientMotion.Ripple && !badge.TransientMotion.Bloom, "Reduced motion removes quota deadlines, orbit and transient clocks");

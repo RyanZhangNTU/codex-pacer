@@ -200,12 +200,16 @@ package struct AntigravityProgressPlugin {
         if storage.exists(rules), try !storage.names(in: rules).isSubset(of: ["AGENTS.md"]) { return true }
         return false
     }
-    /// Antigravity creates these only after loading the plugin. An unrelated
-    /// entry or an unsafe path leaves that entire cache directory alone.
+    /// The app and agy create these in their own data folders only after loading
+    /// the plugin. An unrelated entry or an unsafe path leaves that entire cache directory alone.
     private func removeGeneratedCaches() throws {
-        let dataHome = target.home.deletingLastPathComponent().appendingPathComponent("antigravity", isDirectory: true)
         let schema = CodexProgressEvidence.tool + ".json", notes = "instructions.md"
-        for (path, schemas) in [("plugin_data/" + Self.folder, false), ("mcp/" + Self.server, true)] {
+        let caches = ["antigravity", "antigravity-cli"].flatMap { name in
+            [("plugin_data/" + Self.folder, false), ("mcp/" + Self.server, true)].map {
+                (target.home.deletingLastPathComponent().appendingPathComponent(name, isDirectory: true), $0.0, $0.1)
+            }
+        }
+        for (dataHome, path, schemas) in caches {
             let folder = dataHome.appendingPathComponent(path, isDirectory: true)
             guard storage.isDirectory(folder), let names = try? storage.names(in: folder) else { continue }
             // 2.35.2 also keeps the server's instructions beside the tool's schema.

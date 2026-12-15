@@ -168,4 +168,33 @@ public enum IslandGeometry {
         let anchor = Anchor(horizontal: left ? .left : right ? .right : .center, vertical: up ? .bottom : .top)
         return Arrangement(frame: windowFrame(expanded ? panel : bar, anchor: anchor), anchor: anchor, opensUp: up)
     }
+
+    /// Select the display containing the status item, including its menu bar.
+    public static func menuBarScreenIndex(anchor: CGRect, screens: [CGRect]) -> Int? {
+        guard !anchor.isEmpty else { return nil }
+        return screens.firstIndex { $0.contains(CGPoint(x: anchor.midX, y: anchor.midY)) }
+    }
+
+    /// The reserved height can exceed the system's nominal thickness. An
+    /// auto-hiding menu bar can also reserve no space while briefly revealed.
+    public static func menuBarContainsItem(_ item: CGRect, screen: CGRect, visible: CGRect,
+                                           systemThickness: CGFloat, safeAreaTop: CGFloat, camera: CGRect = .zero) -> Bool {
+        guard !item.isEmpty, screen.contains(item), camera.isEmpty || !camera.intersects(item) else { return false }
+        let height = max(systemThickness, safeAreaTop, screen.maxY - visible.maxY)
+        return item.minY >= screen.maxY - height - 1
+    }
+
+    /// Keep the menu bar panel below the item and inside the screen's work area.
+    /// An unavailable anchor falls back to the top centre.
+    public static func menuBarDropdownFrame(anchor: CGRect?, visible: CGRect, width: CGFloat, contentHeight: CGFloat) -> CGRect {
+        let margin: CGFloat = 8
+        let anchor = anchor.flatMap { $0.isEmpty ? nil : $0 }
+        let left = ceil(visible.minX + margin), right = floor(visible.maxX - margin)
+        let bottom = ceil(visible.minY + margin)
+        let top = max(bottom + 1, floor(min(visible.maxY - margin, (anchor?.minY ?? visible.maxY) - 6)))
+        let width = min(max(1, right - left), width.isFinite ? max(1, ceil(width)) : IslandWidth.expandedRange.lowerBound)
+        let height = min(top - bottom, max(1, contentHeight.isFinite ? ceil(contentHeight) : 394))
+        let minX = min(max(((anchor?.midX ?? visible.midX) - width / 2).rounded(), left), max(left, right - width))
+        return CGRect(x: minX, y: top - height, width: width, height: height)
+    }
 }

@@ -19,8 +19,11 @@ try {
         Get-ChildItem -LiteralPath $Products | Where-Object Name -ne 'products.json' | Copy-Item -Destination $taskBinary -Recurse -Force
         Write-Output ('Using the engine products of source snapshot ' + (Split-Path $taskStage -Leaf) + '.')
     } else {
-        swift build --build-system native @taskSwiftFlags @taskSwiftTargetFlags --package-path $taskStage --scratch-path $taskScratchPath --configuration $Configuration --product PacerEngine
-        if ($LASTEXITCODE -ne 0) { throw 'Windows engine build failed.' }
+        $taskTemporary = Enter-PacerTemporary 'engine-build'
+        try {
+            swift build --build-system native @taskSwiftFlags @taskSwiftTargetFlags @taskSwiftCacheFlags --package-path $taskStage --scratch-path $taskScratchPath --configuration $Configuration --product PacerEngine
+            if ($LASTEXITCODE -ne 0) { throw 'Windows engine build failed.' }
+        } finally { Exit-PacerTemporary $taskTemporary }
     }
     New-Item -ItemType Directory -Path output/windows -Force | Out-Null
     @{source = $taskStage; scratch = $taskScratchPath; configuration = $Configuration; architecture = $Architecture; prebuilt = $taskPrebuilt} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path 'output/windows' $taskArchitecture.Receipt) -Encoding utf8

@@ -17,8 +17,7 @@ namespace CodexPacer.Windows;
 
 /// <summary>Uses the original four-second slots and 350 ms key times; the
 /// outgoing value slides up as the next one rises into place. Each value is a
-/// number with its unit, in its service's colour or amber when low. Paired
-/// values sit side by side instead.</summary>
+/// number with its unit, in its service's colour or amber when low.</summary>
 public sealed class AlternatingQuotaText : Grid
 {
     internal const int FadeFrameRate = 15;
@@ -30,17 +29,11 @@ public sealed class AlternatingQuotaText : Grid
     private readonly List<FrameworkElement> layers = [];
     private readonly List<TranslateTransform> offsets = [];
     private Item[] items = [];
-    private bool lastPair, lastVertical;
+    private bool lastVertical;
     private double lastUnit;
-    private string? currentProvider;
-    /// The service whose value shows now, or null for none or a pair.
-    internal string? CurrentProvider => currentProvider;
-    internal event Action<string?>? CurrentChanged;
     /// Unit size; NaN follows the value at 10/13 of its size.
     public double UnitSize { get; set; } = double.NaN;
-    /// All values side by side instead of taking turns.
-    internal bool Pair { get; set; }
-    /// The strip stacks a pair and leaves units to its own cell.
+    /// The strip stacks each number above its unit.
     internal bool Vertical { get; set; }
     /// Centers a shorter value in the slot, as the strip does, without the strip's units.
     internal bool Centered { get; set; }
@@ -56,7 +49,7 @@ public sealed class AlternatingQuotaText : Grid
     {
         get
         {
-            if (!SharedPhase || !animates || Pair || layers.Count < 2) return 0;
+            if (!SharedPhase || !animates || layers.Count < 2) return 0;
             var frame = QuotaAlternationSchedule.At(SharedEpoch.Elapsed.TotalSeconds, layers.Count);
             return frame.NextOpacity > 0.5 ? frame.Next : frame.Current;
         }
@@ -68,7 +61,49 @@ public sealed class AlternatingQuotaText : Grid
     /// Builds the values again on the next update, in the island's current tone.
     internal void Repaint() => items = [];
     private bool animates = true;
-    private readonly DispatcherTimer wake = new(DispatcherPriority.Background);
+    // Rotations share one dispatcher deadline. WPF runs the finite fades between deadlines.
+    [ThreadStatic] private static Deadlines? dispatcherDeadlines;
+    private static Deadlines Wake => dispatcherDeadlines ??= new();
+    private sealed class Deadlines
+    {
+        private readonly Dictionary<AlternatingQuotaText, double> waiting = new();
+        private readonly DispatcherTimer timer = new(DispatcherPriority.Background);
+        private double armed = double.PositiveInfinity;
+        internal Deadlines()
+        {
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                double reached = Math.Max(armed, SharedEpoch.Elapsed.TotalSeconds);
+                armed = double.PositiveInfinity;
+                foreach (var owner in waiting.Where(pair => pair.Value <= reached).Select(pair => pair.Key).ToArray())
+                {
+                    if (!waiting.Remove(owner)) continue;
+                    owner.wakeups++;
+                    owner.Step(owner.nextFade);
+                }
+                Arm();
+            };
+        }
+        internal bool Contains(AlternatingQuotaText owner) => waiting.ContainsKey(owner);
+        internal void Set(AlternatingQuotaText owner, double deadline)
+        {
+            waiting[owner] = deadline;
+            Arm();
+        }
+        internal void Remove(AlternatingQuotaText owner) { if (waiting.Remove(owner)) Arm(); }
+        private void Arm()
+        {
+            double next = waiting.Count == 0 ? double.PositiveInfinity : waiting.Values.Min();
+            if (next == armed) return;
+            timer.Stop();
+            armed = next;
+            if (waiting.Count == 0) return;
+            timer.Interval = TimeSpan.FromSeconds(Math.Max(.001, next - SharedEpoch.Elapsed.TotalSeconds));
+            timer.Start();
+        }
+    }
+    internal FrameworkElement? Layer(int index) => index >= 0 && index < layers.Count ? layers[index] : null;
     private readonly List<AnimationLease> fades = [];
     private Stopwatch? cycle;
     private double lastSize, lastMaximum;
@@ -78,7 +113,7 @@ public sealed class AlternatingQuotaText : Grid
     private long completedCycles, settledSlot;
     private double nextFade;
     private readonly QuotaCycleCompletion completedCycle = new();
-    internal (bool Scheduled, int Clocks, long Wakes) Scheduling => (wake.IsEnabled, fades.Count, wakeups);
+    internal (bool Scheduled, int Clocks, long Wakes) Scheduling => (Wake.Contains(this), fades.Count, wakeups);
     internal string CycleDiagnostics => $"visible={IsVisible}, animate={animates}, entries={layers.Count}, elapsed={cycle?.Elapsed.TotalSeconds:0.000}, completed={completedCycles}, slot={settledSlot}, deadline={nextFade:0.000}";
     internal Task WaitForNextCycleAsync(TimeSpan timeout, CancellationToken cancellation = default)
         => completedCycle.AfterAsync(completedCycles, timeout, cancellation);
@@ -91,7 +126,6 @@ public sealed class AlternatingQuotaText : Grid
     public AlternatingQuotaText()
     {
         IsHitTestVisible = false;
-        wake.Tick += (_, _) => { wake.Stop(); wakeups++; Step(nextFade); };
         IsVisibleChanged += (_, _) => Refresh();
         Unloaded += (_, _) => Stop();
     }
@@ -99,18 +133,18 @@ public sealed class AlternatingQuotaText : Grid
         => Update(entries.Select((entry, index) => new Item(entry.Provider, entry.Text, dimmed?.ElementAtOrDefault(index) == true)).ToArray(), animate);
     internal void Update(IReadOnlyList<Item> entries, bool animate)
     {
-        if (items.SequenceEqual(entries) && animate == animates && Pair == lastPair && Vertical == lastVertical && UnitSize.Equals(lastUnit)
+        if (items.SequenceEqual(entries) && animate == animates && Vertical == lastVertical && UnitSize.Equals(lastUnit)
             && FontSize == lastSize && MaximumDisplayWidth == lastMaximum && FontFamily.Source == lastFamily && ValueWeight == lastWeight) return;
-        bool restart = layers.Count != entries.Count || animate != animates || Pair != lastPair
+        bool restart = layers.Count != entries.Count || animate != animates
             || !items.Select(value => value.Provider).SequenceEqual(entries.Select(value => value.Provider));
         if (restart) Stop();
         animates = animate;
-        items = entries.ToArray(); lastPair = Pair; lastVertical = Vertical; lastUnit = UnitSize;
+        items = entries.ToArray(); lastVertical = Vertical; lastUnit = UnitSize;
         lastSize = FontSize; lastMaximum = MaximumDisplayWidth; lastFamily = FontFamily.Source; lastWeight = ValueWeight;
         AutomationProperties.SetName(this, string.Join(", ", entries.Select(entry => entry.Provider + " " + entry.Text)));
         UIElementAutomationPeer.FromElement(this)?.InvalidatePeer();
-        Children.Clear(); layers.Clear(); offsets.Clear(); ColumnDefinitions.Clear(); RowDefinitions.Clear();
-        double width = 0, height = 0, gap = Math.Round(FontSize * 6 / 13);
+        Children.Clear(); layers.Clear(); offsets.Clear();
+        double width = 0, height = 0;
         for (int index = 0; index < items.Length; index++)
         {
             var layer = Build(items[index]);
@@ -121,31 +155,21 @@ public sealed class AlternatingQuotaText : Grid
             double scale = Math.Clamp(MaximumDisplayWidth / Math.Max(1, layer.DesiredSize.Width), MinimumScale, 1);
             if (scale < 1) { layer.LayoutTransform = new ScaleTransform(scale, scale); layer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity)); }
             var offset = new TranslateTransform(); layer.RenderTransform = offset;
-            if (Pair && Vertical) { RowDefinitions.Add(new() { Height = GridLength.Auto }); SetRow(layer, index); layer.Margin = new Thickness(0, index == 0 ? 0 : 2, 0, 0); }
-            else if (Pair) { ColumnDefinitions.Add(new() { Width = GridLength.Auto }); SetColumn(layer, index); layer.Margin = new Thickness(index == 0 ? 0 : gap, 0, 0, 0); }
             layers.Add(layer); offsets.Add(offset); Children.Add(layer);
             double w = layer.DesiredSize.Width, h = layer.DesiredSize.Height;
-            if (Pair && Vertical) { width = Math.Max(width, w); height += h + (index == 0 ? 0 : 2); }
-            else if (Pair) { width += w + (index == 0 ? 0 : gap); height = Math.Max(height, h); }
-            else { width = Math.Max(width, w); height = Math.Max(height, h); }
+            width = Math.Max(width, w); height = Math.Max(height, h);
         }
-        Width = Pair ? Math.Ceiling(width) : Math.Min(MaximumDisplayWidth, Math.Ceiling(width)); Height = Math.Ceiling(height);
+        Width = Math.Min(MaximumDisplayWidth, Math.Ceiling(width)); Height = Math.Ceiling(height);
         // Taking turns, the values move a whole line inside this slot, so two never overlap.
-        ClipToBounds = !Pair;
+        ClipToBounds = true;
         int resting = RestingIndex;
-        for (int index = 0; index < layers.Count; index++) layers[index].Opacity = Pair || index == resting ? 1 : 0;
+        for (int index = 0; index < layers.Count; index++) layers[index].Opacity = index == resting ? 1 : 0;
         // Rebuilt values take the running rotation's frame at once, mid-slide
         // included; left to the next turn, a new reading would show two values
         // in one place until then.
         if (restart || cycle == null) Refresh(); else Step();
-        Report(Pair || items.Length == 0 ? null : items[Math.Clamp(ShownIndex, 0, items.Length - 1)].Provider);
     }
     private int ShownIndex { get { for (int index = 0; index < layers.Count; index++) if (layers[index].Opacity >= 0.5) return index; return 0; } }
-    private void Report(string? provider)
-    {
-        if (provider == currentProvider) return;
-        currentProvider = provider; CurrentChanged?.Invoke(provider);
-    }
     private FrameworkElement Build(Item item)
     {
         Brush ink = item.Low ? PacerPalette.Attention : PacerPalette.Provider(item.Provider);
@@ -159,7 +183,7 @@ public sealed class AlternatingQuotaText : Grid
         }
         // On the strip a value with its own unit is two lines, the unit under the number.
         bool stacked = Vertical && !string.IsNullOrEmpty(item.Unit);
-        // In the bar a shorter value keeps its place beside its neighbour; the strip centres it.
+        // In the bar a shorter value keeps its place inside the slot; the strip centres it.
         var panel = new StackPanel { Orientation = stacked ? Orientation.Vertical : Orientation.Horizontal,
             HorizontalAlignment = Vertical || Centered ? HorizontalAlignment.Center : HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center, IsHitTestVisible = false };
@@ -179,19 +203,18 @@ public sealed class AlternatingQuotaText : Grid
     }
     internal void Stop()
     {
-        wake.Stop(); cycle = null; settledSlot = 0; ClearFades();
+        Wake.Remove(this); cycle = null; settledSlot = 0; ClearFades();
         int resting = RestingIndex;
         for (int index = 0; index < layers.Count; index++)
         {
             layers[index].BeginAnimation(OpacityProperty, null);
-            layers[index].Opacity = Pair || index == resting ? 1 : 0;
+            layers[index].Opacity = index == resting ? 1 : 0;
             offsets[index].BeginAnimation(TranslateTransform.YProperty, null); offsets[index].Y = 0;
         }
-        if (!Pair && items.Length > 0) Report(items[Math.Clamp(resting, 0, items.Length - 1)].Provider);
     }
     private void Refresh()
     {
-        if (!IsVisible || !animates || layers.Count < 2 || Pair) { Stop(); return; }
+        if (!IsVisible || !animates || layers.Count < 2) { Stop(); return; }
         if (cycle != null) return;
         cycle = SharedPhase ? SharedEpoch : Stopwatch.StartNew(); Step();
     }
@@ -201,7 +224,7 @@ public sealed class AlternatingQuotaText : Grid
     }
     private void Step(double reached = 0)
     {
-        if (cycle == null || !IsVisible || !animates || layers.Count < 2 || Pair) { Stop(); return; }
+        if (cycle == null || !IsVisible || !animates || layers.Count < 2) { Stop(); return; }
         ClearFades();
         double elapsed = cycle.Elapsed.TotalSeconds;
         var plan = QuotaAlternationSchedule.AtDeadline(elapsed, layers.Count, reached);
@@ -215,9 +238,8 @@ public sealed class AlternatingQuotaText : Grid
                 layers[index].Opacity = index == frame.Current ? 1 : 0;
                 offsets[index].BeginAnimation(TranslateTransform.YProperty, null); offsets[index].Y = 0;
             }
-            Report(items.ElementAtOrDefault(frame.Current).Provider);
             nextFade = frame.NextFade;
-            wake.Interval = TimeSpan.FromSeconds(plan.NextWakeAfter); wake.Start();
+            Wake.Set(this, SharedPhase ? nextFade : SharedEpoch.Elapsed.TotalSeconds + plan.NextWakeAfter);
             if (plan.Slot > settledSlot)
             {
                 settledSlot = plan.Slot;
@@ -225,6 +247,7 @@ public sealed class AlternatingQuotaText : Grid
             }
             return;
         }
+        Wake.Remove(this);
         for (int index = 0; index < layers.Count; index++)
         {
             var text = layers[index];
@@ -247,7 +270,6 @@ public sealed class AlternatingQuotaText : Grid
                 { BeginTime = TimeSpan.FromSeconds(plan.WaitBeforeFade), FillBehavior = FillBehavior.Stop, EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
             Timeline.SetDesiredFrameRate(slide, FadeFrameRate);
             fades.Add(new(slide, clock => offset.ApplyAnimationClock(TranslateTransform.YProperty, clock)));
-            if (incoming) Report(items.ElementAtOrDefault(index).Provider);
         }
         FadeStartedForAutomation?.Invoke(TimeSpan.FromSeconds(plan.WaitBeforeFade + frame.FadeRemaining));
     }

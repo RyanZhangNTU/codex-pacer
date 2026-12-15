@@ -236,28 +236,193 @@ final class IslandMaterialTests: XCTestCase {
         XCTAssertNil(plain.attribute(.kern, at: 1, effectiveRange: nil), "A value without a unit is not spaced")
     }
 
-    func testRingsDimInStepWithTheValueOnlyWhenAsked() throws {
+    func testRingStyleControlsTheActualLayersAndKeepsUnknownReadingsDashed() throws {
+        let rings = [
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: 62, stale: false, time: 0.25),
+            QuotaRingsGlyph.Ring(tint: .mint, remaining: nil, stale: true)
+        ]
+        let size = CGSize(width: 20, height: 20)
+        let glyph = QuotaRingsGlyph(rings: rings, layout: .concentric)
+        XCTAssertEqual(glyph.frameSize, size)
+        let host = NSHostingView(rootView: glyph.frame(width: 20, height: 20))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func quotaView(_ view: NSView) -> QuotaRingsView? {
+            (view as? QuotaRingsView) ?? view.subviews.lazy.compactMap(quotaView).first
+        }
+        let view = try XCTUnwrap(quotaView(host))
+        let groups = try XCTUnwrap(view.layer?.sublayers)
+        XCTAssertEqual(groups.count, 2)
+        let bodies = try groups.map { try XCTUnwrap($0.sublayers?.first) }
+        let tracks = try bodies.map { try XCTUnwrap($0.sublayers?.first as? CAShapeLayer) }
+        for (track, width) in zip(tracks, [17.5, 10.9]) {
+            XCTAssertEqual(try XCTUnwrap(track.path).boundingBoxOfPath.width, width, accuracy: 0.02)
+            XCTAssertEqual(track.lineWidth, 2.1, accuracy: 0.01)
+        }
+        XCTAssertEqual(bodies.map { $0.sublayers?.count }, [3, 1], "Only the fresh reading has a fill and time tick")
+        XCTAssertEqual(tracks[0].strokeColor, tracks[1].strokeColor)
+        XCTAssertNil(tracks[0].lineDashPattern); XCTAssertNotNil(tracks[1].lineDashPattern)
+        XCTAssertEqual(view.ringOpacities, [1, 0.5])
+        let split = QuotaRingsGlyph(rings: rings, layout: .split)
+        XCTAssertEqual(split.arrangement, .split); XCTAssertEqual(split.frameSize, size)
+        XCTAssertEqual(QuotaRingsGlyph(rings: rings, layout: .sideBySide).frameSize.width, 36)
+        XCTAssertEqual(QuotaRingsGlyph(rings: [rings[0]], layout: .split).arrangement, .single)
+    }
+
+    func testSplitRingLeavesBothBreaksClearAfterRoundCaps() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let sizes = [MenuBarItemMetrics.gauge] + CompactBarSize.allCases.map { CGFloat($0.metrics.gauge) }
+        for side in sizes {
+            let view = QuotaRingsView(frame: CGRect(x: 0, y: 0, width: side, height: side))
+            window.contentView?.addSubview(view)
+            let unit = side / 20
+            for (time, vertical) in [(0.0, false), (0.5, true), (1.0, false)] {
+                let ring = QuotaRingsView.Ring(tint: .systemTeal, remaining: 100, stale: false, time: time,
+                                               low: false, exhausted: false, reading: nil)
+                view.update(.init(rings: [ring, ring], arrangement: .split, vertical: vertical, size: view.bounds.size,
+                                  unit: unit, tick: .white, attention: .systemOrange, danger: .systemRed, link: nil))
+                let root = try XCTUnwrap(view.layer)
+                let groups = try XCTUnwrap(root.sublayers)
+                let arcs = try groups.enumerated().map { index, group in
+                    let body = try XCTUnwrap(group.sublayers?.first)
+                    let track = try XCTUnwrap(body.sublayers?.first as? CAShapeLayer)
+                    XCTAssertEqual(track.lineCap, .round)
+                    let path = try XCTUnwrap(track.path)
+                    var start = CGPoint.zero
+                    path.applyWithBlock { if $0.pointee.type == .moveToPoint { start = $0.pointee.points[0] } }
+                    let tick = try XCTUnwrap(body.sublayers?.last as? CAShapeLayer)
+                    let tip = try XCTUnwrap(tick.path).currentPoint
+                    let dx = tip.x - side / 2, dy = tip.y - side / 2
+                    XCTAssertLessThanOrEqual(hypot(dx, dy) + tick.lineWidth / 2, side / 2 + 0.001)
+                    let top = root.contentsAreFlipped() ? 0 : side
+                    let midpoint = CGPoint(x: side / 2, y: index == 0 ? top : side - top)
+                    let target = time == 0 ? start : time == 1 ? path.currentPoint : midpoint
+                    let angle = atan2(dy, dx) - atan2(target.y - side / 2, target.x - side / 2)
+                    XCTAssertEqual(angle * hypot(dx, dy), 0, accuracy: 0.251, "Tick snapping moves the tip at most half a 2× pixel")
+                    return (start: start, end: path.currentPoint, width: track.lineWidth)
+                }
+                guard arcs.count == 2 else { return XCTFail("Expected separate 5h and 7d tracks") }
+                for (a, b) in [(arcs[0], arcs[1]), (arcs[1], arcs[0])] {
+                    let chord = hypot(b.start.x - a.end.x, b.start.y - a.end.y)
+                    XCTAssertEqual(chord - (a.width + b.width) / 2, 2 * unit, accuracy: 0.001)
+                }
+            }
+        }
+    }
+
+    func testSplitRingBreaksSurviveRenderingAtBarSizes() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let palette = PacerPalette(isLight: false)
+        let sizes = [("menu", MenuBarItemMetrics.gauge), ("island", CGFloat(CompactBarMetrics.standard.gauge))]
+        for (bar, side) in sizes {
+            let view = QuotaRingsView(frame: CGRect(x: 0, y: 0, width: side, height: side))
+            window.contentView?.addSubview(view)
+            for (name, arrangement, low) in [("split", QuotaRingsView.Arrangement.split, false),
+                                              ("split-low-5h", .split, true), ("concentric", .concentric, false)] {
+                let rings = [
+                    QuotaRingsView.Ring(tint: NSColor(AgentProvider.codex.brand), remaining: low ? 10 : 100,
+                        stale: false, time: 0.65, low: low, exhausted: false, reading: nil),
+                    QuotaRingsView.Ring(tint: NSColor((arrangement == .split ? AgentProvider.codex : .claude).brand),
+                        remaining: 100, stale: false, time: 0.4, low: false, exhausted: false, reading: nil)
+                ]
+                view.update(.init(rings: rings, arrangement: arrangement, vertical: false, size: view.bounds.size, unit: side / 20,
+                    tick: palette.tickInk, attention: NSColor(palette.attention), danger: NSColor(palette.danger), link: nil))
+                for scale in [1, 2] {
+                    let pixels = Int(side) * scale
+                    let context = try XCTUnwrap(CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                        bytesPerRow: pixels * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+                    try XCTUnwrap(view.layer).render(in: context)
+                    let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+                    if let path = ProcessInfo.processInfo.environment["PACER_UI_QA_OUTPUT"] {
+                        let directory = URL(fileURLWithPath: path)
+                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                        try png.write(to: directory.appendingPathComponent("\(bar)-\(name)@\(scale)x.png"))
+                    }
+                    func alpha(_ x: Int, _ y: Int) throws -> CGFloat {
+                        try XCTUnwrap(bitmap.colorAt(x: x, y: y)).alphaComponent
+                    }
+                    // Both gap centers in the 20 pt grid lie on the outer track in concentric mode.
+                    let x = Int(2.4 * Double(pixels) / 20), y = Int(7.5 * Double(pixels) / 20)
+                    for column in [x, pixels - 1 - x] {
+                        if arrangement == .split { XCTAssertLessThan(try alpha(column, y), 0.1) }
+                        else { XCTAssertGreaterThan(try alpha(column, y), 0.4) }
+                    }
+                    if arrangement == .split {
+                        XCTAssertGreaterThan(try alpha(pixels / 2, pixels / 10), low ? 0.2 : 0.8)
+                        XCTAssertGreaterThan(try alpha(pixels / 2, pixels - 2 * scale), 0.8)
+                    }
+                }
+            }
+        }
+    }
+
+    func testPaceTickRedrawsOnlyWhenItsEndMovesAPixel() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 19, height: 19))
+        window.contentView?.addSubview(view)
+        // A week's window with 30% of its time left, drawn as the menu bar draws it.
+        let week = 7 * 24 * 3600.0
+        func draw(after seconds: TimeInterval) -> [CALayer] {
+            let ring = QuotaRingsView.Ring(tint: .systemTeal, remaining: 60, stale: false, time: 0.3 - seconds / week,
+                                           low: false, exhausted: false, reading: nil)
+            view.update(.init(rings: [ring], arrangement: .single, vertical: false, size: CGSize(width: 19, height: 19),
+                unit: 19.0 / 20, tick: .white, attention: .systemOrange, danger: .systemRed, link: nil))
+            return view.layer?.sublayers ?? []
+        }
+        let drawn = draw(after: 0)
+        XCTAssertEqual(drawn.count, 1)
+        for seconds in [1.0, 30, 600] {
+            XCTAssertTrue(draw(after: seconds).elementsEqual(drawn, by: ===), "After \(seconds) s the tick has not moved a pixel")
+        }
+        XCTAssertFalse(draw(after: 2 * 3600).elementsEqual(drawn, by: ===), "After two hours it has")
+    }
+
+    func testSplitAndConcentricRingsDimInStepWithTheValue() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 40, height: 24), styleMask: .borderless, backing: .buffered, defer: false)
         let view = QuotaRingsView(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
         window.contentView?.addSubview(view)
-        func ring(_ provider: AgentProvider) -> QuotaRingsView.Ring {
-            .init(tint: .systemTeal, remaining: 60, stale: false, time: 0.5, low: false, exhausted: false, provider: provider)
+        let five = CompactRingReading.ID(provider: .codex, measure: "5h")
+        let week = CompactRingReading.ID(provider: .codex, measure: "7d")
+        let claude = CompactRingReading.ID(provider: .claude, measure: "7d")
+        func ring(_ reading: CompactRingReading.ID?) -> QuotaRingsView.Ring {
+            .init(tint: .systemTeal, remaining: 60, stale: false, time: 0.5, low: false, exhausted: false, reading: reading)
         }
-        func draw(_ link: QuotaRingsGlyph.Link?, _ arrangement: QuotaRingsView.Arrangement = .concentric) {
-            view.update(.init(rings: [ring(.codex), ring(.claude)], arrangement: arrangement, vertical: false,
+        func draw(_ link: QuotaRingsGlyph.Link?, _ arrangement: QuotaRingsView.Arrangement = .concentric, readings: [CompactRingReading.ID?]) {
+            view.update(.init(rings: readings.map(ring), arrangement: arrangement, vertical: false,
                 size: CGSize(width: 20, height: 20), unit: 1, tick: .white, attention: .systemOrange, danger: .systemRed, link: link))
         }
-        draw(.init(order: [.codex, .claude], animates: false))
+        draw(.init(order: [five, claude], animates: false), readings: [five, claude])
         XCTAssertEqual(view.linkOpacities, [1, 0.42], "The ring the value is not naming dims")
-        draw(nil)
+        draw(nil, readings: [five, week])
         XCTAssertEqual(view.linkOpacities, [1, 1], "Without linked dimming both rings stay at full strength")
-        draw(.init(order: [.codex, .claude], animates: true), .split)
-        XCTAssertEqual(view.linkOpacities, [1, 1], "One service's two windows never dim")
-        draw(.init(order: [.codex, .claude], animates: true))
+        draw(.init(order: [five, week], animates: false), .split, readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [1, 0.42], "Split arcs dim in turn")
+        draw(.init(order: [week, five], animates: false), readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [0.42, 1], "Matching uses the window ID even when the entry order is reversed")
+        draw(.init(order: [nil, week, five], animates: false), readings: [five, week])
+        XCTAssertEqual(view.linkOpacities, [0.42, 0.42], "An extra provider has a turn without highlighting a ring")
+        draw(.init(order: [nil, five], animates: false), readings: [five, nil])
+        XCTAssertEqual(view.linkOpacities, [0.42, 0.42], "Two absent IDs never match")
+        draw(.init(order: [five, week], animates: true), readings: [five, week])
         let groups = try XCTUnwrap(view.layer?.sublayers)
-        for group in groups {
-            XCTAssertEqual(try XCTUnwrap(group.animation(forKey: "link")).beginTime, AlternatingQuotaText.epoch,
-                "The rings follow the same clock as the value")
+        let interval = AlternatingQuotaText.interval, fade = AlternatingQuotaText.fade, total = interval * 2
+        for (index, group) in groups.enumerated() {
+            let animation = try XCTUnwrap(group.animation(forKey: "link") as? CAKeyframeAnimation)
+            XCTAssertEqual(animation.beginTime, AlternatingQuotaText.epoch)
+            XCTAssertEqual(animation.duration, total)
+            XCTAssertEqual(animation.keyTimes?.map(\.doubleValue), [0, (interval - fade) / total, 0.5, (total - fade) / total, 1])
+            XCTAssertEqual(animation.values as? [Double], index == 0 ? [1, 1, 0.42, 0.42, 1] : [0.42, 0.42, 1, 1, 0.42])
         }
     }
 }

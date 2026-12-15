@@ -31,7 +31,11 @@ struct IslandView: View {
     private var fullIsland: some View {
         let sample = presentation.sample
         return Group {
-            if let dock = model.sideDock, let side = dock.side { docked(dock, side: side) } else { centered }
+            if let dock = model.sideDock, let side = dock.side {
+                docked(dock, side: side)
+            } else {
+                centered
+            }
         }
         // The black bar at a hardware notch draws the dark tone even under light glass. The
         // tokens are read as views draw, so a change of tone redraws them all.
@@ -126,11 +130,14 @@ struct IslandView: View {
     }
 }
 
-private struct IslandExpandedContent: View {
+struct IslandExpandedContent: View {
     @ObservedObject var model: IslandModel
     /// Below the header there is little room to leave; beside a strip the
     /// panel's own top edge needs some.
     var topInset: CGFloat = 4
+    /// Receives each size report at once, for a menu bar dropdown that sizes
+    /// itself before it shows.
+    var measurement: ExpandedContentMeasurement? = nil
 
     /// Room below the last section now that panel actions sit in the task header.
     private static let bottomInset: CGFloat = 14
@@ -151,10 +158,21 @@ private struct IslandExpandedContent: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onPreferenceChange(ExpandedContentHeight.self) { height in
             guard height > 0 else { return }
-            DispatchQueue.main.async { model.updateMeasuredContentHeight(height + Self.bottomInset) }
+            let height = height + Self.bottomInset
+            measurement?.height = height
+            DispatchQueue.main.async {
+                // A later report replaces this one.
+                guard measurement.map({ $0.height == height }) ?? true else { return }
+                model.updateMeasuredContentHeight(height)
+            }
         }
         .onPreferenceChange(ExpandedContentIdealWidth.self) { width in
-            DispatchQueue.main.async { model.updateMeasuredContentWidth(width > 0 ? width + 2 * IslandMetrics.edgeInset : 0) }
+            let width = width > 0 ? width + 2 * IslandMetrics.edgeInset : 0
+            measurement?.width = width
+            DispatchQueue.main.async {
+                guard measurement.map({ $0.width == width }) ?? true else { return }
+                model.updateMeasuredContentWidth(width)
+            }
         }
     }
 
@@ -357,7 +375,7 @@ struct IslandPanelControls: View {
                 IslandIconButton(symbol: model.pinned ? "pin.fill" : "pin", title: pinTitle, active: model.pinned) { model.togglePin() }
             }
             // A Free Move shortcut: the notch island has no place to return from.
-            if actions.contains(.recenter), !model.isAttached {
+            if actions.contains(.recenter), !model.isAttached, !model.isMenuBar {
                 IslandIconButton(symbol: "arrow.up.to.line", title: L10n.text("appearance.position_reset", language: language)) {
                     model.resetIslandPlacement()
                 }
@@ -405,6 +423,14 @@ struct IslandPanelControls: View {
         Divider()
         Button(L10n.text("common.quit", language: language)) { model.onQuit?() }
     }
+}
+
+/// The expanded content's latest size reports, kept as they arrive, ready for
+/// the model. A menu bar dropdown reads them right after its own layout,
+/// before the model's update runs on the next turn.
+final class ExpandedContentMeasurement {
+    var height: CGFloat?
+    var width: CGFloat?
 }
 
 private struct ExpandedContentHeight: PreferenceKey {

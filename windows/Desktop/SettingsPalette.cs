@@ -18,7 +18,7 @@ internal static class SettingsPalette
             foreach (string key in new[] { "SettingsPickerStroke", "SettingsPickerHover" }) resources[key] = DesktopAppearance.Ink(colors.Text);
             foreach (string key in new[] { "SettingsPrimary", "SettingsSecondary", "SettingsChartReference", "SettingsChartSecondary", "SettingsSeparator", "SettingsCardBorder" }) resources[key] = DesktopAppearance.Ink(colors.Text);
             resources["SettingsDisabled"] = DesktopAppearance.Ink(colors.Disabled);
-            foreach (string key in new[] { "SettingsAccent", "SettingsLinkText", "SettingsIslandLink", "SettingsSwitchOn", "SettingsHover", "SettingsWarning", "SettingsExpiry", "SettingsSuccess", "SettingsSidebarSelection" }) resources[key] = DesktopAppearance.Ink(colors.Highlight);
+            foreach (string key in new[] { "SettingsAccent", "SettingsAccentText", "SettingsLinkText", "SettingsIslandLink", "SettingsSwitchOn", "SettingsHover", "SettingsWarning", "SettingsExpiry", "SettingsSuccess", "SettingsSidebarSelection" }) resources[key] = DesktopAppearance.Ink(colors.Highlight);
             resources["SettingsAccentSoft"] = DesktopAppearance.Ink(colors.Control);
             foreach (string key in new[] { "SettingsTileAdded", "SettingsNoticeFill", "SettingsSuccessFill", "SettingsErrorFill" }) resources[key] = DesktopAppearance.Ink(colors.Control);
             foreach (string key in new[] { "SettingsSuccessText", "SettingsErrorText" }) resources[key] = DesktopAppearance.Ink(colors.Text);
@@ -111,6 +111,7 @@ internal static class SettingsPalette
         if (dark) Brush("SettingsErrorText", 255, 128, 120); else Brush("SettingsErrorText", 180, 35, 24);
         // A chosen chip: a tint of the accent with readable accent text.
         Color card = dark ? main ? Color.FromRgb(36, 36, 40) : Color.FromRgb(36, 36, 36) : Colors.White;
+        resources["SettingsAccentText"] = new SolidColorBrush(Readable(tint, card, dark));
         Color chip = Blend(tint, dark ? 0.25 : 0.12, card);
         resources["SettingsChipOn"] = new SolidColorBrush(chip);
         resources["SettingsChipOnStroke"] = new SolidColorBrush(Color.FromArgb(89, tint.R, tint.G, tint.B));

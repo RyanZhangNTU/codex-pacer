@@ -113,6 +113,31 @@ final class WindowsAntigravityTests: XCTestCase {
         XCTAssertTrue(detected(), "An empty Antigravity data directory counts")
     }
 
+    func testAgyCommandOrDataFolderDetectsModule() throws {
+        let root = try directory()
+        let definition = try XCTUnwrap(HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity })
+        func detected(_ environment: [String: String] = [:]) -> Bool {
+            WindowsProviderInstallation.detect(userHome: root, environment: environment,
+                applicationURLs: [.codex: [], .claude: [], .deepseek: [], .antigravity: []], systemBinDirectories: [],
+                packageLocations: { _ in [] }, registeredHandlers: { _ in [] }).isInstalled(.antigravity)
+        }
+        XCTAssertFalse(detected())
+        let local = root.appendingPathComponent("Local", isDirectory: true)
+        let agy = local.appendingPathComponent("agy/bin/agy.exe")
+        try FileManager.default.createDirectory(at: agy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Installation checks require a real PE image.
+        try Data("MZ".utf8).write(to: agy)
+        XCTAssertFalse(detected(["LOCALAPPDATA": local.path]))
+        try FileManager.default.removeItem(at: agy)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows")
+            .appendingPathComponent("System32/cmd.exe"), to: agy)
+        XCTAssertTrue(detected(["LOCALAPPDATA": local.path]), "agy's own install folder counts")
+        try FileManager.default.removeItem(at: agy)
+        XCTAssertFalse(detected(["LOCALAPPDATA": local.path]))
+        try FileManager.default.createDirectory(at: try XCTUnwrap(definition.defaultCLIHome(userHome: root)), withIntermediateDirectories: true)
+        XCTAssertTrue(detected(), "agy's data folder counts")
+    }
+
     private func post(_ server: LoopbackHTTPServer, cap: Int = 32) -> Task<(Int, Data), Error> {
         Task {
             try await WindowsAntigravityLocalHost(server: { nil }).post(.init(port: server.port, path: "/fixture",
@@ -313,9 +338,21 @@ final class WindowsAntigravityTests: XCTestCase {
         XCTAssertEqual(projected(), ["antigravity:gemini-5h"])
         let full = try XCTUnwrap(capture.snapshot?.groupedQuota?.first)
         XCTAssertEqual(full.buckets.map(\.id), ["gemini", "3p"]); XCTAssertEqual(full.accountScope?.count, 64)
+        func compactSource() throws -> CompactBarContext.Source {
+            try XCTUnwrap(capture.snapshot?.compactContext?.sources.first { $0.provider == .antigravity })
+        }
+        XCTAssertEqual(try compactSource().selectedBucketID, "gemini")
         let key = try XCTUnwrap(definition.descriptor.quotaGroups?.defaultsKey)
         try await command("configure", ["harnessQuotaGroups": [key: "3p"]])
         XCTAssertEqual(projected(), ["antigravity:3p-5h"])
+        let source = try compactSource()
+        XCTAssertEqual(source.selectedBucketID, "3p")
+        XCTAssertEqual(source.snapshot?.buckets.map(\.id), ["gemini", "3p"])
+        XCTAssertNil(source.snapshot?.accountScope)
+        XCTAssertEqual(source.knownWindows?.filter { $0.measure == "5h" }.map(\.bucket), ["gemini", "3p"])
+        let projection = try XCTUnwrap(CompactBarPresentation.project(.init(providers: [.antigravity], context: capture.snapshot?.compactContext)))
+        XCTAssertEqual(projection.rings.first?.reading?.bucket, "3p")
+        XCTAssertTrue(projection.ringReadings?.contains { $0.id.bucket == "gemini" && $0.id.measure == "5h" } == true)
         XCTAssertEqual(capture.snapshot?.groupedQuota?.first?.buckets.map(\.id), ["gemini", "3p"])
         XCTAssertEqual(capture.snapshot?.quotaDashboard?.providers.first { $0.provider == .antigravity }?.history?.buckets.count, 2)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: history.path).contains("Antigravity"))

@@ -16,7 +16,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
 
     static let overview = Self("overview"), history = Self("history"), codex = Self("codex"), claude = Self("claude"), deepseek = Self("deepseek")
     static let remote = Self("remote"), appearance = Self("appearance"), position = Self("position")
-    static let collapseExpand = Self("collapseExpand"), layout = Self("layout")
+    static let layout = Self("layout")
     static let notifications = Self("notifications"), general = Self("general"), about = Self("about"), support = Self("support")
     static let modules = Self("modules"), collaboration = Self("collaboration")
     static let defaultsKey = "settingsPane"
@@ -25,7 +25,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     /// the module library holds the rest.
     static func groups(services: [AgentProvider]) -> [[Self]] {
         [[.overview, .history], services.map(Self.init(provider:)) + [.modules, .collaboration, .remote],
-         [.appearance, .position, .collapseExpand, .layout, .notifications, .general]]
+         [.appearance, .position, .layout, .notifications, .general]]
     }
     static func pages(services: [AgentProvider]) -> [Self] { groups(services: services).flatMap { $0 } + [.about, .support] }
     var id: String { rawValue }
@@ -68,8 +68,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: L10n.text("main.pane.remote")
         case .modules: L10n.text("main.pane.modules")
         case .collaboration: L10n.text("main.pane.collaboration")
-        case .position: L10n.text("appearance.position")
-        case .collapseExpand: L10n.text("show_expand.collapse_expand")
+        case .position: L10n.text("main.pane.position_expand")
         case .appearance: L10n.text("settings.pane.appearance")
         case .layout: L10n.text("layout.arrangement")
         case .notifications: L10n.text("main.pane.notifications")
@@ -91,7 +90,6 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: "server.rack"
         case .modules: "square.on.square"
         case .collaboration: "arrow.triangle.branch"
-        case .collapseExpand: "menubar.arrow.down.rectangle"
         case .appearance: "circle.lefthalf.filled"
         case .position: "macwindow.and.cursorarrow"
         case .layout: "rectangle.split.1x2"

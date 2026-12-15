@@ -513,8 +513,8 @@ final class ProviderDisplayTests: XCTestCase {
         let before = model.selectedProvider
         model.selectProvider(.claude)
         XCTAssertEqual(model.selectedProvider, before)
-        for component in [CompactIslandLayout.Component.quota, .quotaGauge, .quotaLabel, .timeRemaining, .warnings] {
-            XCTAssertFalse(CompactIslandComponent.isVisible(component, model: model))
+        for item in model.compactLayout.quotaItems + [.warnings] {
+            XCTAssertFalse(CompactIslandComponent.isVisible(item, model: model))
         }
         await model.shutdown()
     }
@@ -541,11 +541,13 @@ final class ProviderDisplayTests: XCTestCase {
         model.selectProvider(.claude); model.errorMessage = nil; model.quota = try quota(.claude, used: 90, at: now)
         XCTAssertEqual(CompactIslandComponent.fiveHourAlerts(model).map(\.provider), [.codex, .claude],
             "Each provider keeps its own tinted 5h marker in provider order")
-        XCTAssertEqual(CompactIslandComponent.alternatingProviders(model), [.codex, .claude])
+        let quotaID = try XCTUnwrap(model.compactLayout.quotaItems.first?.rawValue)
+        func alternatingProviders() -> [AgentProvider]? { model.compactPresentation().item(quotaID)?.entries.map(\.provider) }
+        XCTAssertEqual(alternatingProviders(), [.codex, .claude])
         model.quota = nil
-        XCTAssertEqual(CompactIslandComponent.alternatingProviders(model), [.codex], "An unknown value leaves the alternation")
+        XCTAssertEqual(alternatingProviders(), [.codex], "An unknown value leaves the alternation")
         model.selectProvider(.codex); model.quota = nil; model.selectProvider(.claude)
-        XCTAssertEqual(CompactIslandComponent.alternatingProviders(model), [.codex], "With nothing known, one dash remains")
+        XCTAssertEqual(alternatingProviders(), [.codex], "With nothing known, one dash remains")
         model.selectProvider(.codex)
 
         let host = "remote-ssh-discovered:synthetic"

@@ -120,33 +120,15 @@ final class CompactComponentDisplayTests: XCTestCase {
         XCTAssertTrue(CompactIslandComponent.activeWarnings(model).contains(.ssh))
         model.streamStatuses = [:]; model.unavailableSSH = ["Synthetic unavailable"]
         XCTAssertTrue(CompactIslandComponent.activeWarnings(model).contains(.ssh))
-        var layout = CompactIslandLayout.standard
-        layout.warnings = [.quotaDelay]; layout.save(to: defaults); model.applySettings(sourceChanged: false)
+        var layout = model.compactLayout
+        layout.warnings = [.quotaDelay]; model.saveCompactConfiguration(layout); model.applySettings(sourceChanged: false)
         XCTAssertEqual(CompactIslandComponent.activeWarnings(model), [.quotaDelay],
             "A warning turned off in Reminders stays hidden while its condition holds")
-        layout.warnings = []; layout.save(to: defaults); model.applySettings(sourceChanged: false)
+        layout.warnings = []; model.saveCompactConfiguration(layout); model.applySettings(sourceChanged: false)
         XCTAssertFalse(CompactIslandComponent.isVisible(.warnings, model: model))
-        CompactIslandLayout.standard.save(to: defaults); model.applySettings(sourceChanged: false)
+        model.saveCompactConfiguration(.standard(enabled: Set(model.enabledProviders))); model.applySettings(sourceChanged: false)
         defaults.set(false, forKey: "monitorSSH")
         XCTAssertFalse(CompactIslandComponent.activeWarnings(model).contains(.ssh))
-    }
-    func testQuotaLabelFollowsPercentageChoiceAndTimeRemainingIsClamped() throws {
-        let defaults = UserDefaults.standard, old = defaults.object(forKey: "compactMetric")
-        defer { if let old { defaults.set(old, forKey: "compactMetric") } else { defaults.removeObject(forKey: "compactMetric") } }
-        let model = IslandModel(), now = Date(); model.now = now
-        model.quota = try snapshot(used: 57, at: now)
-        defaults.set("remaining", forKey: "compactMetric")
-        XCTAssertEqual(model.compactQuotaText(.codex), "43%")
-        XCTAssertEqual(model.compactMetricLabel, L10n.text("layout.quota_label"))
-        XCTAssertEqual(model.compactTimeRemainingText(.codex), "50%")
-        defaults.set("pace", forKey: "compactMetric")
-        XCTAssertEqual(model.compactQuotaText(.codex), "86%")
-        XCTAssertEqual(model.compactMetricLabel, L10n.text("quota.pace"))
-        model.now = now.addingTimeInterval(3600)
-        XCTAssertEqual(model.compactTimeRemainingText(.codex), "0%")
-        model.quota = nil
-        XCTAssertEqual(model.compactTimeRemainingText(.codex), "—")
-        XCTAssertEqual(model.compactQuotaText(.codex), "—")
     }
     private func snapshot(used: Double, at date: Date, minutes: Int = 100) throws -> QuotaSnapshot {
         let bytes = try JSONSerialization.data(withJSONObject: ["rateLimits": ["primary": ["usedPercent": used,

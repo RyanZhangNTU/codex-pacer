@@ -7,6 +7,7 @@ import Foundation
 public struct DurableActivityState: Sendable {
     private var catalog: DurableActivityCatalog?
     private var histories: [String: DurableTurnHistory] = [:]
+    private var observingSince: Date?
     private var runtime = RuntimeEventState(sourceID: DurableActivityCatalog.hostID, sourceName: nil)
 
     public init() {}
@@ -24,6 +25,8 @@ public struct DurableActivityState: Sendable {
     public mutating func setCatalog(_ value: DurableActivityCatalog?) {
         if value?.scope != catalog?.scope {
             histories.removeAll()
+            // A whole turn can finish between an empty catalog and the first history.
+            observingSince = value.map { $0.pollStartedAt ?? Date() }
             runtime = RuntimeEventState(sourceID: DurableActivityCatalog.hostID, sourceName: nil)
         }
         catalog = value
@@ -66,6 +69,7 @@ public struct DurableActivityState: Sendable {
             if history.status != .inProgress {
                 let at = min(max(history.completedAt ?? now, history.report?.at ?? .distantPast), now)
                 var end = event("turn/completed", at: at); end["status"] = history.status.rawValue
+                if !sameTurn, let observingSince, at <= observingSince { end["replayed"] = true }
                 events.append(end)
                 events.append(event("stream/released", at: at))
             }

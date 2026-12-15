@@ -19,6 +19,9 @@ public struct IslandAlertPresentation: Identifiable, Sendable {
         }
 
         public let date: Date
+        public let eventID: TaskAlertSoundPolicy.EventID
+        let requestPhaseID: TaskAlertSoundPolicy.EventID?
+        let isBackfill: Bool
         public let kind: Kind
         public let activity: SessionActivity
         public let name: String
@@ -40,6 +43,20 @@ public struct IslandAlertPresentation: Identifiable, Sendable {
                   IslandAlertPresentation.isTopLevel(row.activity) else { return nil }
             activity = row.activity
             date = request?.detectedAt ?? activity.phaseChangedAt ?? .distantPast
+            if let request, activity.phase == .waitingForInput, let since = activity.phaseChangedAt,
+               activity.waitingForApproval == (request.kind == .approval) {
+                requestPhaseID = .waiting(activity: activity.id, turn: activity.turnID, since: since)
+            } else { requestPhaseID = nil }
+            if let request {
+                eventID = .request(activity: activity.id, key: request.noticeKey, occurrence: request.noticeOccurrence)
+                isBackfill = request.suppressesNotice || request.isBackfill
+            } else if notice.kind == .waitingForInput {
+                eventID = .waiting(activity: activity.id, turn: activity.turnID, since: date)
+                isBackfill = activity.backfilledPhaseAt == date
+            } else {
+                eventID = .ending(activity: activity.id, turn: activity.turnID ?? String(date.timeIntervalSince1970))
+                isBackfill = activity.isHistoricalCompletion || activity.backfilledPhaseAt == date
+            }
             name = row.title
             model = row.model
             switch notice.kind {
@@ -230,6 +247,12 @@ public enum IslandAlertPlacement {
         public func layout(notchWidth: Double) -> IslandAlertPresentation.Layout {
             .init(notchWidth: atNotch ? notchWidth : 0)
         }
+    }
+
+    public static func menuBar(anchor: CGRect?, size: CGSize, visible: CGRect, fullScreen: Bool, showsInFullscreen: Bool) -> Result? {
+        guard !fullScreen || showsInFullscreen else { return nil }
+        let frame = IslandGeometry.menuBarDropdownFrame(anchor: anchor, visible: visible, width: size.width, contentHeight: size.height)
+        return Result(frame: frame, anchor: .topCenter, flat: [], atNotch: false)
     }
 
     public static func place(_ origin: Origin, size: CGSize, screen: CGRect, visible: CGRect) -> Result {

@@ -19,7 +19,6 @@ internal static class CompactInk
     internal static Brush Hairline => PacerPalette.Overlay(41);
     internal static Brush Faint => PacerPalette.Overlay(28);
     internal static readonly Geometry Stopwatch = Icon("M5.5 1.2v1.4M4.2 1.2h2.6M5.5 7.1V5M9 3.7l.8-.8M5.5 11.2a4.3 4.3 0 1 0 0-8.6 4.3 4.3 0 0 0 0 8.6Z");
-    internal static readonly Geometry Hourglass = Icon("M1 .8h7M1 11.2h7M1.8.8c0 2.9 4.7 3.3 4.7 5.2S1.8 8.3 1.8 11.2M7.2.8c0 2.9-4.7 3.3-4.7 5.2s4.7 2.3 4.7 5.2");
     private static Geometry Icon(string data) { var value = Geometry.Parse(data); value.Freeze(); return value; }
     internal static Brush Tone(string? tone) => tone == "attention" ? PacerPalette.Attention : tone == "failed" ? PacerPalette.Danger : PacerPalette.Primary;
     internal static TextBlock Text(double size, FontWeight weight, Brush ink)

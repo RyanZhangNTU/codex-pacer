@@ -337,9 +337,8 @@ public actor ClaudeCloudProjectMonitor {
     }
 
     private func read(binding: ReadBinding, at date: Date, hints: [String: String] = [:]) async throws -> ClaudeCloudSnapshot {
-        let projects = try ClaudeCloudDecoder.projects(try await get("/v1/code/channels?limit=50&scope=joined", binding))
-            .sorted { ($0.lastActivityAt ?? .distantPast) > ($1.lastActivityAt ?? .distantPast) }
-        let selected = Array(projects.prefix(Self.maximumProjects))
+        let joined = try ClaudeCloudDecoder.joinedProjects(try await get("/v1/code/channels?limit=50&scope=joined", binding), limit: 50)
+        let selected = state.projectsToFollow(joined, limit: Self.maximumProjects)
         let hintedProjects = Set(hints.values)
         var threads: [String: [ClaudeCloudThread]] = [:]
         for project in selected where hintedProjects.contains(project.id) || wantsThreads(project, at: date) {
@@ -359,7 +358,10 @@ public actor ClaudeCloudProjectMonitor {
         var sessions: [String: ClaudeCloudSession] = [:]
         for id in state.sessionsToRead(projects: selected, threads: threads, at: date, local: localIDs, hintedThreads: Set(hints.keys)) {
             try Task.checkCancellation()
-            do { let value = try ClaudeCloudDecoder.session(try await get("/v1/code/sessions/\(id)", binding)); sessions[id] = value }
+            do {
+                let value = try ClaudeCloudDecoder.session(try await get("/v1/code/sessions/\(id)", binding))
+                if value.id == id { sessions[id] = value }
+            }
             catch ClaudeCloudFailure.denied, ClaudeCloudFailure.notEnabled, ClaudeCloudFailure.invalidReply { continue }
         }
         return ClaudeCloudSnapshot(projects: selected, threads: threads, sessions: sessions, localSessionIDs: localIDs)

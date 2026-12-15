@@ -24,7 +24,17 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
     public enum RateMeasure: String, Codable, CaseIterable, Sendable { case total, average }
     public enum FirstOutputValue: String, Codable, CaseIterable, Sendable { case latest, median }
     public enum QuotaMultiple: String, Codable, CaseIterable, Sendable { case alternate, pair, lowest }
-    public enum RingLayout: String, Codable, CaseIterable, Sendable { case concentric, sideBySide, split }
+    public enum RingLayout: String, Codable, CaseIterable, Sendable {
+        case single, concentric, sideBySide, split
+        public var slotLabels: [String] {
+            switch self {
+            case .single: ["ring"]
+            case .concentric: ["outer", "inner"]
+            case .sideBySide: ["left", "right"]
+            case .split: ["first", "second"]
+            }
+        }
+    }
     public enum TimeStyle: String, Codable, CaseIterable, Sendable { case percent, countdown }
     public enum ClockShow: String, Codable, CaseIterable, Sendable { case always, peak }
     public enum WarningStyle: String, Codable, CaseIterable, Sendable { case capsule, dot }
@@ -46,6 +56,9 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
     public var firstOutput: FirstOutputValue = .latest
     public var quotaMultiple: QuotaMultiple = .alternate
     public var ringLayout: RingLayout = .concentric
+    /// Absent slots keep following the saved service and period.
+    public var firstReading: CompactRingReading.ID?
+    public var secondReading: CompactRingReading.ID?
     /// The white tick that marks how much of each window's time remains.
     public var paceTick = true
     /// Quota at or below 15% turns amber, as in the expanded panel.
@@ -62,7 +75,7 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, multiRing, multiCore, endMark, statusShow, statusWidth, rateMeasure, firstOutput,
-             quotaMultiple, ringLayout, paceTick, lowColor, ringDim, timeStyle, clockShow, warningStyle, warningLimit
+             quotaMultiple, ringLayout, firstReading, secondReading, paceTick, lowColor, ringDim, timeStyle, clockShow, warningStyle, warningLimit
     }
 
     public init(from decoder: Decoder) throws {
@@ -80,6 +93,8 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
         firstOutput = field(.firstOutput, defaults.firstOutput)
         quotaMultiple = field(.quotaMultiple, defaults.quotaMultiple)
         ringLayout = field(.ringLayout, defaults.ringLayout)
+        firstReading = try? values.decode(CompactRingReading.ID.self, forKey: .firstReading)
+        secondReading = try? values.decode(CompactRingReading.ID.self, forKey: .secondReading)
         paceTick = field(.paceTick, defaults.paceTick)
         lowColor = field(.lowColor, defaults.lowColor)
         ringDim = field(.ringDim, defaults.ringDim)
@@ -90,7 +105,20 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
         warningLimit = Self.warningLimits.contains(limit) ? limit : defaults.warningLimit
     }
 
+    var commonChoices: Self {
+        var result = Self()
+        result.multiRing = multiRing; result.multiCore = multiCore; result.endMark = endMark
+        result.statusShow = statusShow; result.statusWidth = statusWidth; result.rateMeasure = rateMeasure
+        result.firstOutput = firstOutput; result.clockShow = clockShow
+        result.warningStyle = warningStyle; result.warningLimit = warningLimit
+        return result
+    }
+
     public func encode(to encoder: Encoder) throws {
+        try encode(to: encoder, includeLegacyQuota: true)
+    }
+
+    func encode(to encoder: Encoder, includeLegacyQuota: Bool) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(Self.version, forKey: .version)
         try values.encode(multiRing, forKey: .multiRing)
@@ -100,12 +128,16 @@ public struct CompactComponentOptions: Codable, Equatable, Sendable {
         try values.encode(statusWidth, forKey: .statusWidth)
         try values.encode(rateMeasure, forKey: .rateMeasure)
         try values.encode(firstOutput, forKey: .firstOutput)
-        try values.encode(quotaMultiple, forKey: .quotaMultiple)
-        try values.encode(ringLayout, forKey: .ringLayout)
-        try values.encode(paceTick, forKey: .paceTick)
-        try values.encode(lowColor, forKey: .lowColor)
-        try values.encode(ringDim, forKey: .ringDim)
-        try values.encode(timeStyle, forKey: .timeStyle)
+        if includeLegacyQuota {
+            try values.encode(quotaMultiple, forKey: .quotaMultiple)
+            try values.encode(ringLayout, forKey: .ringLayout)
+            try values.encodeIfPresent(firstReading, forKey: .firstReading)
+            try values.encodeIfPresent(secondReading, forKey: .secondReading)
+            try values.encode(paceTick, forKey: .paceTick)
+            try values.encode(lowColor, forKey: .lowColor)
+            try values.encode(ringDim, forKey: .ringDim)
+            try values.encode(timeStyle, forKey: .timeStyle)
+        }
         try values.encode(clockShow, forKey: .clockShow)
         try values.encode(warningStyle, forKey: .warningStyle)
         try values.encode(warningLimit, forKey: .warningLimit)

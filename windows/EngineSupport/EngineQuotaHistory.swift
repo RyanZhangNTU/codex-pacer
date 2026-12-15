@@ -7,7 +7,7 @@ struct EngineQuotaHistory {
     private var sourceHome: URL?
     private var sourcePath = ""
     private var scope: String?
-    private var history = QuotaCycleHistory()
+    private(set) var history = QuotaCycleHistory()
     private var warning: String?
     private(set) var accountContext = UUID().uuidString
     struct GroupWeek: Codable, Equatable {

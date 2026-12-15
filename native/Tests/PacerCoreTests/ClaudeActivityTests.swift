@@ -75,6 +75,20 @@ final class ClaudeActivityTests: XCTestCase {
         consume("toolEnd", state: &state, offset: 4, extra: ["itemId": "question"])
         XCTAssertTrue(state.attention.isEmpty); XCTAssertEqual(state.activities.first?.phase, .running)
     }
+    func testTrackedWaitingSessionSurvivesNewerMetadataPastTheStateLimit() {
+        var state = ClaudeActivityState()
+        consume("prompt", state: &state, offset: 0)
+        consume("toolStart", state: &state, offset: 1, extra: ["itemId": "question", "attention": "input"])
+        for n in 0..<515 {
+            let row = ClaudeActivityRecord.encode(["kind": "metadata", "origin": "transcript",
+                "sessionId": "unrelated-\(n)", "at": now.timeIntervalSince1970 + 2 + Double(n) / 100])!
+            state.consume(row, now: now.addingTimeInterval(100))
+        }
+        XCTAssertEqual(state.activities.count, 512)
+        XCTAssertEqual(state.activities.first { $0.threadID == session }?.phase, .waitingForInput)
+        XCTAssertEqual(state.openTranscriptIDs, [session])
+    }
+
     func testVerifiedMirrorExclusionRemovesOnlyLocalStateAndDescendantsNotRealSSHIdentities() throws {
         var local = ClaudeActivityState(), remote = ClaudeActivityState(sourceID: "remote-ssh-discovered:fixture", sourceName: "Fixture SSH")
         let other = "dddddddd-dddd-dddd-dddd-dddddddddddd"

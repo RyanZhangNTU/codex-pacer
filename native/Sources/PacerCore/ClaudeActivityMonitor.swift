@@ -26,6 +26,12 @@ public actor ClaudeActivityMonitor {
     private var pendingPublish: Task<Void, Never>?
     private var urgency = ClaudeUrgency()
     private var lastPublication: Publication?
+    private struct RemoteRevision: Equatable {
+        let identity: UUID
+        let state: UInt64
+    }
+    private var projectedRemotes: [RemoteRevision]?
+    private var projectedLocal: UInt64 = 0
     private var publicationRevision: UInt64 = 0
     private var policy: ActivityRefreshPolicy = .collapsed
     private let sshExecutable: URL
@@ -41,15 +47,16 @@ public actor ClaudeActivityMonitor {
         var delegation = ClaudeSSHDelegationState()
         var delegationSnapshot: ClaudeCodexDelegation.RemoteSnapshot?
         var lastFrame: Date
+        var retainedTranscripts: Set<String> = []
     }
     private var connections: [String: Connection] = [:]
-    private var disconnected: [String: ClaudeActivityState] = [:]
+    private var disconnected: [String: ClaudeActivityState] = [:] { didSet { projectedRemotes = nil } }
     private var targetRevision = 0
     private var wanted: [String: RemoteActivityTarget] = [:]
     private var retry: [String: Date] = [:]
     /// Polled separately, published with everything else. It outlives this
     /// actor's shutdown because cloud work continues while the Mac sleeps.
-    private var cloud: (activities: [SessionActivity], status: RuntimeStreamStatus?, attention: [PendingAttentionRequest]) = ([], nil, [])
+    private var cloud: (activities: [SessionActivity], status: RuntimeStreamStatus?, attention: [PendingAttentionRequest]) = ([], nil, []) { didSet { projectedRemotes = nil } }
     public init(sshExecutable: URL, processes: any HelperProcessLauncher,
                 fileEvents: any ActivityFileEvents, telemetryTransport: any TelemetryTransport,
                 remoteMirrorSessionIDs: @escaping @Sendable (URL) -> Set<String>,
@@ -179,7 +186,10 @@ public actor ClaudeActivityMonitor {
         wanted.removeAll(); disconnected.removeAll(); retry.removeAll(); localReader.reset(); local = ClaudeActivityState()
         await deadline.finish(readers: [], children: children)
     }
-    public func transcriptURL(for sessionID: String) -> URL? { localReader.transcriptURL(for: sessionID) }
+    public func transcriptURL(for sessionID: String) -> URL? {
+        guard let home else { return nil }
+        return localReader.transcriptURL(for: sessionID, home: home, excluding: localMirrorRoots)
+    }
     private func stopLocal() {
         localGeneration = UUID()
         localMirrorRoots.removeAll()
@@ -190,14 +200,20 @@ public actor ClaudeActivityMonitor {
         await readLocal(discover: true)
         // Rechecking recent baseline tails rides this existing minute tick.
         local.expireUnconfirmedBaseline(now: clock())
-        for id in Array(connections.keys) { connections[id]?.state.expireUnconfirmedBaseline(now: clock()) }
+        for id in Array(connections.keys) {
+            connections[id]?.state.expireUnconfirmedBaseline(now: clock())
+            if var connection = connections[id] {
+                retainRemoteTranscripts(&connection)
+                connections[id] = connection
+            }
+        }
         for (id, connection) in connections where clock().timeIntervalSince(connection.lastFrame) > 45 { closed(id, identity: connection.identity) }
         await connectWanted(); await publish()
     }
     private func readLocal(discover: Bool, attaching: Bool = false) async {
         guard let home else { return }
         if discover { refreshLocalExclusions(home: home) }
-        let result = localReader.read(home: home, discover: discover, excludingSessionIDs: localMirrorRoots)
+        let result = localReader.read(home: home, discover: discover, excludingSessionIDs: localMirrorRoots, retaining: local.openTranscriptIDs)
         var watchURLs = result.watchURLs
         if !discover, !result.records.isEmpty {
             let known = local.knownStartedSessionIDs
@@ -209,7 +225,13 @@ public actor ClaudeActivityMonitor {
                 watchURLs.removeAll { removed.contains($0) }
             }
         }
-        for bytes in result.records { local.consume(bytes, now: clock()) }
+        var urgent = attaching
+        for bytes in result.records {
+            let now = clock()
+            guard let frame = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any] else { continue }
+            local.consume(frame, byteCount: bytes.count, now: now)
+            if result.caughtUp { urgent = urgency.isUrgent(frame, source: "local") || urgent }
+        }
         // A request's blocks can straddle a read budget, so ended requests
         // settle only once the reader has caught up.
         if !result.records.isEmpty { localReleasePending = true }
@@ -226,7 +248,6 @@ public actor ClaudeActivityMonitor {
             }
         }
         if result.caughtUp {
-            let urgent = result.records.reduce(attaching) { urgency.isUrgent($1, source: "local") || $0 }
             await schedulePublish(immediate: urgent)
         }
     }
@@ -294,17 +315,31 @@ public actor ClaudeActivityMonitor {
                     receivedDelegation = true
                     urgent = urgent || kind == "delegationLedger"
                 }
-            } else { connection.state.consume(frame, now: clock()) }
+            } else { connection.state.consume(value, byteCount: frame.count, now: clock()) }
             connection.lastFrame = clock(); received = true; failureCounts[id] = nil
             if value["kind"] as? String == "status" { missingHome = value["claudeHome"] as? Bool == false }
             else { urgent = urgency.isUrgent(value, source: id) || urgent }
         }
         // Heartbeats bypass batching only when the visible state changed.
         if !connection.state.status.sameState(as: previousStatus) { urgent = true }
-        if receivedDelegation { connection.delegationSnapshot = connection.delegation.snapshot(connection.target) }
+        if receivedDelegation {
+            connection.delegationSnapshot = connection.delegation.snapshot(connection.target)
+            projectedRemotes = nil
+        }
+        retainRemoteTranscripts(&connection)
         connections[id] = connection
         if missingHome { park(id, identity: identity); await publish(); return }
         if received { await schedulePublish(immediate: urgent) }
+    }
+    private func retainRemoteTranscripts(_ connection: inout Connection) {
+        let active = connection.state.openTranscriptIDs
+        guard active != connection.retainedTranscripts,
+              var data = ClaudeActivityRecord.encode(["kind": "settings", "retainTranscriptIDs": active.sorted()]) else { return }
+        data.append(10)
+        do {
+            try connection.process.write(data)
+            connection.retainedTranscripts = active
+        } catch { /* The next frame retries while the pipe is open. */ }
     }
     /// SSH works but the host has no Claude home. That is not a connection
     /// failure: release the helper and look again much later.
@@ -330,10 +365,16 @@ public actor ClaudeActivityMonitor {
     }
     private func publish() async {
         pendingPublish?.cancel(); pendingPublish = nil
-        let attention = local.attention + connections.values.flatMap { $0.state.attention } + cloud.attention
-        let performance = local.performanceUpdates + connections.values.flatMap { $0.state.performanceUpdates }
-        let delegation = connections.values.compactMap(\.delegationSnapshot).sorted { $0.target.id < $1.target.id }
-        let publication = Publication(activities: activities(), statuses: statuses(), attention: attention, performance: performance, delegation: delegation)
+        // Check at the original delivery deadline. A diagnostic heartbeat
+        // can arm a batch that later collects real work from another source.
+        let remotes = connections.values.map { RemoteRevision(identity: $0.identity, state: $0.state.projectionRevision) }
+        let previous = projectedLocal == local.projectionRevision && projectedRemotes == remotes ? lastPublication : nil
+        projectedLocal = local.projectionRevision
+        projectedRemotes = remotes
+        let attention = previous?.attention ?? (local.attention + connections.values.flatMap { $0.state.attention } + cloud.attention)
+        let performance = previous?.performance ?? (local.performanceUpdates + connections.values.flatMap { $0.state.performanceUpdates })
+        let delegation = previous?.delegation ?? connections.values.compactMap(\.delegationSnapshot).sorted { $0.target.id < $1.target.id }
+        let publication = Publication(activities: previous?.activities ?? activities(), statuses: statuses(), attention: attention, performance: performance, delegation: delegation)
         // Heartbeats, minute maintenance and reads of unrelated files in a
         // watched folder repeat the last publication; the host already has it.
         if let lastPublication, lastPublication.matches(publication) { return }

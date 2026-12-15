@@ -35,19 +35,11 @@ public struct AttentionPolicy: Sendable {
 
     public mutating func requestNotices(_ requests: [PendingAttentionRequest]) -> [IslandNotice] {
         guard !requests.isEmpty else { pendingRequests.removeAll(); return [] }
-        // Only the same observed thread/turn/call can share a reminder across
-        // sources. A source change alone says nothing about question identity.
-        func key(_ request: PendingAttentionRequest) -> String {
-            if request.provider == .codex, request.sourceHostID == nil, request.kind == .input, let question = request.questionKey {
-                return "codex-question:" + question
-            }
-            return request.id + ":" + request.kind.rawValue
-        }
-        let current = Set(requests.map(key))
+        let current = Set(requests.map(\.noticeKey))
         defer { pendingRequests = current }
         var emitted: Set<String> = []
         return requests.filter { request in
-            let identity = key(request)
+            let identity = request.noticeKey
             return !request.suppressesNotice && !pendingRequests.contains(identity) && emitted.insert(identity).inserted
         }.map { request in
             IslandNotice(id: "request:" + request.id, kind: .waitingForInput,

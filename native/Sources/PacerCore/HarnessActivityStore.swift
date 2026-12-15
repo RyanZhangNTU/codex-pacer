@@ -101,8 +101,11 @@ package struct HarnessActivityStore: Sendable {
             for index in value.activities.indices { value.activities[index].suppressHistoricalCompletionNotifications() }
             value.requests = value.requests.map { $0.suppressingNotice() }
             activity = value
-        case .snapshot(let value):
+        case .snapshot(var value):
             guard old != nil else { return .needsSnapshot }
+            // A full replay repairs a gap. Keep its rows actionable without playing the gap's events.
+            for index in value.activities.indices { value.activities[index].markBackfilledPhase() }
+            for index in value.requests.indices { value.requests[index].isBackfill = true }
             activity = value
         case .delta(let delta):
             guard let old, !unconfirmed.contains(key), batch.sequence - old.sequence == 1 else {

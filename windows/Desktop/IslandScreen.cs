@@ -54,7 +54,7 @@ public partial class IslandWindow
     internal DisplayResolution SelectedDisplay => DisplaySelection.Resolve(displays.Current, displayedPlacement ?? compactPreferences);
     private IslandScreen.Context? currentDisplay;
     private bool displayRefreshPending, displayRefreshAgain, displayForce;
-    private void DisplayTopologyChanged() { topmostAttempts.Clear(); ResetFullscreenRaises(); CancelMove(); QueueDisplayRefresh(force: true); }
+    private void DisplayTopologyChanged() { ResetTopmostRepairs(); ResetFullscreenRaises(); CancelMove(); QueueDisplayRefresh(force: true); }
     /// The display whose place the island preferences hold, while each display keeps its own.
     private (string Key, string Name)? placeDisplay;
     internal string? PlaceDisplayKey => placeDisplay?.Key;
@@ -71,9 +71,12 @@ public partial class IslandWindow
         _ = save(previous => previous.IslandPositionPerDisplay ? IslandScreenMemory.Arrive(previous, key, name, now) : previous);
     }
     /// A place chosen in Settings belongs to the display the island is on.
-    private void RememberDisplayPlace(DesktopPreferences preferences)
+    private void RememberDisplayPlace(DesktopPreferences preferences, bool leavingTaskbar)
     {
         if (!preferences.IslandPositionPerDisplay) { placeDisplay = null; return; }
+        // An explicit choice on leaving Taskbar wins over the place this display remembers.
+        if (leavingTaskbar)
+            placeDisplay = SelectedDisplay.Display is { } display ? (DisplaySelection.PlaceKey(display, displays.Current), display.Name) : null;
         if (placeDisplay is not { } shown || SaveIslandPlacement is not { } save || displayedPlacement != null) return;
         var now = DateTimeOffset.UtcNow;
         if (IslandScreenMemory.RememberCurrent(preferences, shown.Key, shown.Name, now) == preferences) return;
@@ -83,6 +86,13 @@ public partial class IslandWindow
     private void QueueDisplayRefresh(bool force = false)
     {
         if (presentationStopped || screenGeometry != null || move?.Active == true) return;
+        if (InTaskbarMode)
+        {
+            // Moving the tray panel also sends WM_WINDOWPOSCHANGED. Only topology
+            // changes need to resolve the icon again.
+            if (force) RefreshTaskbarAnchor();
+            return;
+        }
         displayForce |= force;
         if (displayRefreshPending) { displayRefreshAgain = true; return; }
         displayRefreshPending = true;
@@ -90,7 +100,7 @@ public partial class IslandWindow
         {
             try
             {
-                if (presentationStopped || !Shell.IsLoaded || move?.Active == true) return;
+                if (presentationStopped || InTaskbarMode || !Shell.IsLoaded || move?.Active == true) return;
                 bool requested = displayForce; displayForce = false;
                 var selected = SelectedDisplay.Display;
                 ArriveOnDisplay(selected);
@@ -115,6 +125,7 @@ public partial class IslandWindow
     }
     private ScreenRectangle TargetMonitorBounds()
     {
+        if (InTaskbarMode) return ActiveTaskbarAnchor?.Monitor ?? taskbarMonitor;
         if (SelectedDisplay.Display is { } selected) return selected.Bounds;
         var current = IslandScreen.Read(this);
         return new((int)Math.Round(current.Screen.X * current.Scale), (int)Math.Round(current.Screen.Y * current.Scale),

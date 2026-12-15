@@ -32,6 +32,7 @@ internal sealed partial class SettingsWindow : Window
     private readonly DeepSeekConnectionCoordinator? webConnection;
     private readonly ClaudeConnectionCoordinator? claudeConnection;
     private readonly NotificationSession? notifications;
+    private readonly TaskAlertSounds taskAlertSounds;
     private readonly Action openNotificationSettings;
     private readonly IslandWindow? surfaceWindow;
     private readonly ISystemAppearanceSource appearance;
@@ -77,7 +78,7 @@ internal sealed partial class SettingsWindow : Window
 
     internal SettingsWindow(UiText ui, PreferencesSession session, IStartupRegistration startup, bool demo, bool? darkOverride = null, EngineClient? engine = null, Task? sourceReady = null, NotificationSession? notifications = null,
         DeepSeekConnectionCoordinator? webConnection = null, ClaudeConnectionCoordinator? claudeConnection = null, Action? openNotificationSettings = null, IslandWindow? surfaceWindow = null, PreferencesStore? preferencesStore = null, IDisplayTopologySource? displayTopology = null, Func<Uri, bool>? guideLinkLauncher = null, Action<string>? guideCopyLink = null, ISystemAppearanceSource? appearanceSource = null, Func<Uri, bool>? systemSettingsLauncher = null, WindowsUpdateService? updater = null,
-        HarnessAccounts? harnessAccounts = null)
+        HarnessAccounts? harnessAccounts = null, TaskAlertSounds? taskAlertSounds = null, ITrayIconPromotionSource? taskbarPromotionSource = null)
     {
         if (darkOverride != null && !demo) throw new ArgumentException("Theme fixtures require demo mode.");
         WindowRendering.Prepare(this);
@@ -88,6 +89,8 @@ internal sealed partial class SettingsWindow : Window
         this.webConnection = webConnection;
         this.claudeConnection = claudeConnection;
         this.notifications = notifications;
+        this.taskAlertSounds = taskAlertSounds ?? TaskAlertSounds.SystemSounds;
+        this.taskbarPromotionSource = taskbarPromotionSource;
         this.surfaceWindow = surfaceWindow;
         appearance = appearanceSource ?? surfaceWindow?.AppearanceSource ?? new SystemAppearanceSource(action => Dispatcher.BeginInvoke(action));
         Resources[typeof(ISystemAppearanceSource)] = appearance;
@@ -157,7 +160,6 @@ internal sealed partial class SettingsWindow : Window
             guideContent?.SetHelpMotion(appearance.Current.Animations && WindowState != WindowState.Minimized, !settingsLight);
             UpdateCollapseExpandMotion();
         };
-        IsVisibleChanged += (_, _) => UpdateCollapseExpandMotion();
         appearance.Changed += OnAppearanceChanged;
         session.Changed += OnPreferencesChanged;
         if (notifications != null) notifications.Changed += OnNotificationsChanged;
@@ -230,7 +232,7 @@ internal sealed partial class SettingsWindow : Window
             return;
         }
         // Some pages first measure a loading label. Keep their opening cue until the content arrives.
-        paneFlashPending = (CollapsedEditorOpen && compactEditor == null && !ShellProjection.HasFailure("projectCompactBar"))
+        paneFlashPending = (CollapsedEditorOpen && compactEditor == null && !LayoutBar.HasFailure)
             || (ExpandedEditorOpen && panelEditor == null && !ShellProjection.HasFailure("projectExpandedPanel"))
             || (activePane is "about" or "support" && guideContent == null)
             || (EnginePane(activePane) && engine?.LatestSnapshot == null);
@@ -297,12 +299,12 @@ internal sealed partial class SettingsWindow : Window
         row.Children.Add(label); Grid.SetColumn(trailing, 1); row.Children.Add(trailing); return row;
     }
     /// A switch row; its explanation waits behind ⓘ, as on the Mac.
-    private Grid Toggle(string key, string? infoKey, string id, out CheckBox check, string? title = null)
+    private Grid Toggle(string key, string? infoKey, string id, out CheckBox check, string? title = null, TextBlock? detail = null)
     {
         check = new CheckBox { Style = (Style)FindResource("SettingsSwitch"), HorizontalAlignment = HorizontalAlignment.Right };
         string name = title ?? ui.Text(key);
         Identify(check, id, name);
-        return InfoRow(name, check, infoKey == null ? null : ui.Text(infoKey), id: id);
+        return InfoRow(name, check, infoKey == null ? null : ui.Text(infoKey), detail, id);
     }
     /// The installed version, where updates stand and its one action, then
     /// automatic checks, as on the Mac. Downloading and installing still run
@@ -455,7 +457,14 @@ internal sealed partial class SettingsWindow : Window
     }
     private void SetEditors(bool enabled)
     {
-        foreach (var editor in editors) editor.IsEnabled = enabled;
+        foreach (var editor in editors)
+        {
+            // Disabling the focused mode would move keyboard focus during the save.
+            // The selected radio cannot reselect itself, and the other choices stay disabled.
+            if (busy && editor.IsKeyboardFocused && editor is RadioButton { IsChecked: true }
+                && (editor == notchChoice || editor == freeChoice || editor == taskbarChoice)) continue;
+            editor.IsEnabled = enabled;
+        }
         RefreshUpdates();
         RefreshBanner();
         codexHistory?.SetInteractionEnabled(enabled);
@@ -463,12 +472,14 @@ internal sealed partial class SettingsWindow : Window
         RefreshConnections();
     }
     private string appliedLook = "";
+    private bool paneTaskbar;
     private void OnPreferencesChanged(DesktopPreferences value)
     {
         string look = value.AppTheme + "/" + value.AccentColor;
         if (look != appliedLook) { appliedLook = look; PacerPalette.ApplyAccent(value.AccentColor); RefreshTheme(); overviewKey = historyKey = null; }
         if (!ReadOnlyGuidePane(activePane) && (ResolvePane(value.LastSettingsPane) != activePane
-            || activePane == "layout" && layoutTab != value.SelectedLayoutTab))
+            || activePane == "layout" && layoutTab != value.SelectedLayoutTab
+            || CollapsedEditorOpen && paneTaskbar != value.TaskbarMode))
             RebuildPane(value.LastSettingsPane);
         RefreshValues();
     }
@@ -480,7 +491,7 @@ internal sealed partial class SettingsWindow : Window
             return HarnessPane(provider) ? provider : engine == null ? "general" : "overview";
         }
         value = CanonicalPane(value);
-        return value is "general" or "appearance" or "position" or "collapseExpand" or "layout" or "about" or "support"
+        return value is "general" or "appearance" or "position" or "layout" or "about" or "support"
             || (EnginePane(value) || HarnessPane(value)) && engine != null ? value : "general";
     }
     /// Opens a page; What's New and Help open as tabs of Help & Updates.
@@ -514,6 +525,7 @@ internal sealed partial class SettingsWindow : Window
                 aboutTab = "whatsNew";
             activePane = nextPane;
             layoutTab = nextTab;
+            paneTaskbar = session.Current.TaskbarMode;
             if (layoutTabs != null) layoutTabs.Visibility = activePane == "layout" ? Visibility.Visible : Visibility.Collapsed;
             foreach (UIElement child in form.Children)
                 if (child != issue && child != recoveryRestart) PageAccessibility.Retire(child);
@@ -523,7 +535,7 @@ internal sealed partial class SettingsWindow : Window
             quotaRows.Clear(); ClearOverview(); form.MaxWidth = headerColumn.MaxWidth = ColumnWidth; language = null; restart = null; restartHint = null;
             updateRecovery = null;
             automaticUpdates = null; updateCheck = updateNotesButton = updateInstall = updateCancel = updateDownloadPage = null; updateStatus = null; updateProgress = null;
-            ClearAppearance(); ClearPosition(); ClearCollapseExpand();
+            ClearAppearance(); ClearPosition();
             ClearCodex();
             ClearClaude();
             ClearCollaboration();
@@ -550,7 +562,6 @@ internal sealed partial class SettingsWindow : Window
                 case "deepseek": BuildDeepSeek(); break;
                 case "notifications": BuildReminders(); break;
                 case "position": BuildPosition(); break;
-                case "collapseExpand": BuildCollapseExpand(); break;
                 case "layout": BuildLayout(); break;
                 case "remote": BuildConnections(); break;
                 case "modules": BuildModules(); break;
@@ -610,7 +621,7 @@ internal sealed partial class SettingsWindow : Window
                 if (restartHint != null) restartHint.Text = ui.Text(session.RequiresRestart ? "windows.settings.recovery_required" : "language.restart_hint");
                 if (session.RequiresRestart && restart.Child is Grid row) row.Children[1].IsEnabled = true;
             }
-            RefreshAppearance(); RefreshPosition(); RefreshCollapseExpand(); RefreshLayoutTabs();
+            RefreshAppearance(); RefreshPosition(); RefreshLayoutTabs();
             RefreshCodex();
             RefreshClaude();
             RefreshCollaboration();
