@@ -33,112 +33,90 @@ Pacer keeps an eye on every task for you, so you stay focused and get more done.
 
 [Features](#features) · [Supported agents](#supported-agents) · [Install](#install) · [User Guide](docs/guide.md) · [Community](#community) · [简体中文](README.zh-CN.md)
 
-<p><img src="docs/assets/readme-hero.png" width="100%" alt="Codex Pacer with sample data: tasks from Antigravity, Codex and Claude Code, each with a progress ring around its icon, its speed and its model, and the Claude task's two subagents listed under it"></p>
+<p><img src="docs/assets/readme-hero.png" width="100%" alt="Codex Pacer in the Mac menu bar with sample data: the task count and total speed beside the system icons, and the task list open below with tasks from Antigravity, DeepSeek, Codex on an SSH host and Claude Code, each with a progress ring, speed and model"></p>
 
 </div>
 
-> [!TIP]
-> **New in 4.11** · Keep Pacer in the **Mac menu bar** or **Windows taskbar**. Click an icon to see tasks and quota. [Choose what shows](#put-it-anywhere-make-it-yours).
-
-## Why Pacer
-
-| Without Pacer | With Pacer |
-| --- | --- |
-| You stare at *Thinking…* and guess how long is left. | The ring is at 56%. Go do something else. |
-| You switch back and find it has waited ten minutes for your approval. | The island turns amber. One click takes you back. |
-| You learn the quota is gone when it's gone. | You see early that you're using it too fast. |
-
 <a id="features"></a>
 
-## Stop watching the terminal
+## Stop staring at “Thinking…”
 
-Codex, Claude Code, DeepSeek Harness, WorkBuddy and Antigravity report how much of your request is done. Each task shows it as a ring around its icon, and the collapsed bar can show the average. The circle inside fills as the conversation uses up its context.
+Where your agent only says *Thinking…*, Pacer tells you it's **78% done**, updated live.
 
-Codex, Claude Code and Antigravity subagents show their own progress ring and context level in the expanded two-line task list.
+<p><img src="docs/assets/readme-progress.png" width="100%" alt="Pacer's task icon through one task: 12% while thinking, 45% while running a tool, 78% while writing a reply and a check at 100%; with three tasks it shows 3 and their average progress"></p>
 
-<img src="docs/assets/readme-rings.png" width="100%" alt="The five task states: a comet when a task has just started, an arc while it works, a moon while it waits for background work, an amber hand when it needs you, and a check when it's done">
+- **The ring is the progress.** Your agent reports how much of your request is done, and the ring fills toward 100%. One glance tells you whether to wait or go do something else.
+- **The icon is the step.** Thinking, running a tool or writing a reply.
+- **A check when it's done,** amber when it needs you.
+- **Several tasks?** The number is how many are running, and the ring is their average progress.
 
-## It raises its hand when you're needed
+**See the context fill up.** The circle inside each task's icon fills as the conversation uses its context, and shows when the agent compacts it.
 
-A task that waits for your approval or reply turns the island amber and moves to the top. A finished task stays until you've seen it. Click any task to open its conversation in the app that runs it.
+<p><img src="docs/assets/readme-context.png" width="100%" alt="A task icon whose inner circle is 20%, 55% and 88% full as the conversation uses its context, then compacting"></p>
 
-The collapsed island can tuck into a Mac’s notch or shrink to a thin line on other displays, and it shows a brief pop-up alert when a task ends or needs your approval or reply.
+## Smooth animations, clear alerts
 
-<img src="docs/assets/readme-attention.png" width="100%" alt="The expanded island with a task waiting for approval at the top, in amber, above two running tasks">
+When a task finishes or needs you, an alert glides in under the menu bar. Click it to go straight back to that conversation.
 
-<a id="supported-agents"></a>
+<p><img src="docs/assets/readme-alert.png" width="100%" alt="An alert under the menu bar: the Claude task “Refactor the sign-in flow” needs approval, with its model, speed and time, and Pacer's task icon turned amber"></p>
 
-## Several agents at once, still in order
+## No more switching windows
 
-Tasks on this computer, on your SSH hosts, in WSL and in Claude's cloud Projects share one list, each with its stage, model, speed and turn time. Subagents show under their task.
+Every agent's tasks share one list, whether they run on this computer, an SSH host, WSL or the cloud. Click one to jump straight back to its window.
 
-<table>
-<thead>
-<tr>
-<th></th>
-<th><img src="native/Sources/PacerCore/Resources/provider-codex.png" width="32" alt=""><br>Codex</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-claude.png" width="32" alt=""><br>Claude&nbsp;Code</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-deepseek.png" width="32" alt=""><br>DeepSeek&nbsp;Harness</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-workbuddy.png" width="32" alt=""><br>WorkBuddy</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-antigravity.png" width="32" alt=""><br>Antigravity</th>
-</tr>
-</thead>
-<tbody>
-<tr><td nowrap><b>Progress ring</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>Alert when it needs you</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>Speed and model</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>Click to jump back</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">Opens the app or terminal</td></tr>
-<tr><td nowrap><b>Usage</b></td><td align="center">5-hour and weekly quota, pace, forecast, banked resets</td><td align="center">5-hour and weekly quota, pace, forecast</td><td align="center">Balance, today's spend by the hour, budgets</td><td align="center">Monthly and extra credits, expiry reminders</td><td align="center">Short-term and weekly quota by model group</td></tr>
-<tr><td nowrap><b>Cost of each turn</b></td><td align="center">—</td><td align="center">—</td><td align="center">Estimated</td><td align="center">Credits</td><td align="center">—</td></tr>
-<tr><td nowrap><b>Where tasks run</b></td><td align="center">App, CLI, SSH, WSL¹, Dot tasks</td><td align="center">App, CLI, SSH, WSL¹, cloud Projects</td><td align="center">App, CLI</td><td align="center">WorkBuddy and WorkBuddy AI</td><td align="center">App, CLI, SSH</td></tr>
-<tr><td nowrap><b>Collaboration</b></td><td align="center">Called by Claude</td><td align="center">Calls Codex</td><td align="center">—</td><td align="center">—</td><td align="center">—</td></tr>
-</tbody>
-</table>
-
-<sub>¹ On Windows.</sub>
-
-**More agents are on the way.** Want one sooner? [Tell us](https://github.com/RyanZhangNTU/codex-pacer/issues/new?template=feature_request.yml).
-
-<details>
-<summary><b>First-time setup for each agent</b></summary>
-<br>
-
-The welcome guide walks you through these when you first open Pacer.
-
-| | Once |
-| --- | --- |
-| **Codex** | Allow Pacer's hooks in Codex. Quota needs nothing else. |
-| **Claude Code** | Restart running sessions once. Sign in to Claude in Pacer's window to see quota. |
-| **DeepSeek Harness** | Sign in to the DeepSeek platform in Pacer's window, or paste an API key, to see the balance. |
-| **WorkBuddy** | Trust Pacer's progress tool in WorkBuddy; Pacer shows each click. Sign in to see credits. |
-| **Antigravity** | Allow Pacer’s progress tool in Antigravity to see task progress. |
-| **SSH hosts** | SSH without a password prompt, and Python 3 on the host. |
-
-</details>
+<p><img src="docs/assets/readme-switch.png" width="100%" alt="Clicking the Claude task in Pacer's list brings its conversation window to the front"></p>
 
 ## How much is left, and how fast it's going
 
-Codex and Claude show their 5-hour and weekly quota on one ring, with a tick for an even pace and a forecast for the reset. DeepSeek shows your balance and today's spend hour by hour, with budgets if you want them. WorkBuddy shows this month's credits and when extra credits expire. Antigravity shows short-term and weekly quota for each model group.
+Each quota is one ring: the 5-hour window on top, the week below. A tick marks an even pace, so you know early when you're using it too fast. DeepSeek balance, WorkBuddy credits and Antigravity quota are here too.
 
-<img src="docs/assets/readme-quota.png" width="100%" alt="Codex, Claude and Antigravity quota side by side: each ring shows the 5-hour and weekly windows with a pace mark, and Codex shows its banked resets under its ring">
+<p><img src="docs/assets/readme-quota.png" width="100%" alt="Codex, Claude and Antigravity quota under the menu bar: each ring shows the 5-hour and weekly windows with a pace tick, and Codex shows its banked resets"></p>
+
+## Subagents show their progress too
+
+Subagents from Claude Code, Codex and Antigravity sit under their task, each with its own progress ring and context.
+
+<p><img src="docs/assets/readme-subagents.png" width="100%" alt="A Claude task with its two subagents under it, each with its own progress ring and speed"></p>
 
 <a id="collab"></a>
 
 ## Claude calls Codex (Beta)
 
-Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask Claude, for example "have Codex review this change". Each Codex run shows under the Claude task that started it, with its own progress, speed and model. Hover over a running one to stop it.
+Turn on **Claude calls Codex** in **Settings → Collaboration**, then just ask Claude, for example "have Codex review this change". Each Codex run shows under the Claude task that started it, with its own progress, speed and model.
 
-<img src="docs/assets/readme-collab.png" width="100%" alt="A Claude task with two Codex runs under it, each with its own progress ring, speed and model">
+<p><img src="docs/assets/readme-collab.png" width="100%" alt="A Claude task with two Codex runs under it, a review and a task, each with its own progress ring, speed and model"></p>
 
 ## Put it anywhere, make it yours
 
-Keep it at the top center of the screen, or drag it anywhere and let it snap to an edge. Open it on hover or with a click. Choose black, graphite or Liquid Glass, one of four sizes, and what the collapsed bar shows. Each display remembers its own place.
+Show separate icons in the menu bar, the percent inside the ring, or just one icon.
 
-New installs start in **Menu Bar** on Mac and **Free Move** on Windows. In **Settings → Position & Expand**, choose **Menu Bar** on Mac or **Taskbar** on Windows to tuck the island away. Click any Pacer icon to open the panel or right-click for **Refresh** and **Settings**.
+<p><img src="docs/assets/readme-layouts.png" width="100%" alt="Three menu bar layouts: separate icons for tasks, quota and speed; the average percent inside the ring with the speed; and one icon"></p>
 
-**Separate Icons** shows tasks and quota side by side by default. In **Settings → Layout → Menu Bar** or **Taskbar**, choose what to show or switch to **One Icon** to see task progress while you work and quota when idle.
+Prefer the notch? Make Pacer an island at the top of the screen. It can tuck away while nothing runs.
 
-<img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom">
+<p><img src="docs/assets/readme-island.png" width="100%" alt="Pacer as an island around the notch: the task count and speed on the left, Codex quota on the right"></p>
+
+Or drag it anywhere, and it snaps to the side or the bottom of the screen. On Windows, keep it in the taskbar. Choose black, graphite or Liquid Glass, and one of four sizes.
+
+<p><img src="docs/assets/readme-forms.png" width="100%" alt="The collapsed bar floating over a window, snapped to the side of the screen, and snapped to the bottom"></p>
+
+<a id="supported-agents"></a>
+
+## Supported agents
+
+All of them get the progress ring, alerts, speed and model.
+
+| | Follows tasks in | Usage |
+| --- | --- | --- |
+| **Codex** | App, CLI, SSH, WSL¹, Dot tasks | 5-hour and weekly quota, pace, forecast, banked resets |
+| **Claude Code** | App, CLI, SSH, WSL¹, cloud Projects | 5-hour and weekly quota, pace, forecast |
+| **DeepSeek Harness** | App, CLI | Balance, today's spend by the hour, budgets, estimated cost of each turn |
+| **WorkBuddy** | WorkBuddy and WorkBuddy AI | Monthly and extra credits, expiry reminders, credits of each turn |
+| **Antigravity** | App, CLI, SSH | Short-term and weekly quota by model group |
+
+<sub>¹ On Windows.</sub>
+
+**More agents are on the way.** Want one sooner? [Tell us](https://github.com/RyanZhangNTU/codex-pacer/issues/new?template=feature_request.yml).
 
 <a id="install"></a>
 
@@ -181,20 +159,9 @@ On first launch, a short guide helps you pick a layout and the agents to follow.
 
 ## Privacy
 
-- **No account, no analytics.** Pacer reads the logs your agents already write and keeps only what the island shows: task titles, stages, timing and token counts. It never keeps your prompts or replies.
+- **No account, no analytics.** Pacer reads the logs your agents already write and keeps only what it shows you: task titles, stages, timing and token counts. It never keeps your prompts or replies.
 - **Your sign-ins stay in Pacer.** Claude, DeepSeek and WorkBuddy sign in inside Pacer's own window. Pacer never reads other apps' passwords or browser cookies.
 - **Nothing left behind.** Anything Pacer adds to your agents' settings is removed when you turn that feature off. **Hide Project Names** keeps task titles off screen when you share it.
-
-## Star history
-
-<div align="center">
-<a href="https://star-history.com/#RyanZhangNTU/codex-pacer&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=RyanZhangNTU/codex-pacer&type=Date&theme=dark">
-    <img alt="Star history of Codex Pacer" src="https://api.star-history.com/svg?repos=RyanZhangNTU/codex-pacer&type=Date" width="720">
-  </picture>
-</a>
-</div>
 
 ## Contributing
 

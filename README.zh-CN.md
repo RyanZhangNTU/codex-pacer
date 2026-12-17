@@ -33,112 +33,90 @@ Pacer 替你盯着每个任务的进度，你不再分心，效率自然更高�
 
 [功能](#features) · [支持的工具](#supported-agents) · [安装](#install) · [使用指南](docs/guide.zh-CN.md) · [交流群](#community) · [English](README.md)
 
-<p><img src="docs/assets/readme-hero.zh-CN.png" width="100%" alt="Codex Pacer（演示数据）：Antigravity、Codex 和 Claude Code 的任务，图标外各有一圈进度圆环，旁边是速度和模型；Claude 任务下方列出它的两个子代理"></p>
+<p><img src="docs/assets/readme-hero.zh-CN.png" width="100%" alt="Mac 菜单栏里的 Codex Pacer（演示数据）：系统图标旁边是任务数和总速度，下方展开的任务列表里有 Antigravity、DeepSeek、SSH 主机上的 Codex 和 Claude Code 的任务，各带进度圆环、速度和模型"></p>
 
 </div>
 
-> [!TIP]
-> **4.11 新功能** · 把 Pacer 收进 **Mac 菜单栏**或 **Windows 任务栏**，点一下图标就能看任务和额度。[自定义显示内容](#放在哪长什么样随你)
-
-## 为什么用 Pacer
-
-| 以前 | 现在 |
-| --- | --- |
-| 盯着“Thinking…”，猜它还要多久 | 圆环走到 56%，先去忙别的 |
-| 切回去才发现，它等你批准等了十分钟 | 灵动岛变成琥珀色，点一下就回去 |
-| 额度用光了才知道 | 用得太快，提前就知道 |
-
 <a id="features"></a>
 
-## 不用再守着终端
+## 不用再盯着 Thinking
 
-Codex、Claude Code、DeepSeek Harness、WorkBuddy 和 Antigravity 会报告你的请求完成了多少，显示为任务图标外的一圈圆环；折叠栏还能显示平均进度。图标里的圆会随着对话用掉的上下文越填越满。
+Agent 只会告诉你它在 *Thinking…*，Pacer 告诉你：**已经完成 78%**，实时更新。
 
-在展开面板的双行任务列表里，Codex、Claude Code 和 Antigravity 子代理各自显示进度环和上下文水位。
+<p><img src="docs/assets/readme-progress.zh-CN.png" width="100%" alt="一个任务从开始到做完时 Pacer 的任务图标：思考中 12%、执行工具 45%、输出回复 78%、100% 时变成对勾；三个任务一起跑时显示 3 和平均进度"></p>
 
-<img src="docs/assets/readme-rings.zh-CN.png" width="100%" alt="任务的五种状态：刚开始时是绕圈的彗星，进行中是一段圆弧，等后台时是月亮，需要你时是琥珀色的手，做完了是对勾">
+- **圆环就是进度**：Agent 会汇报这次请求完成了多少，圆环随之填向 100%。瞄一眼就知道是再等等，还是先去忙别的。
+- **图标就是步骤**：思考中、执行工具、输出回复。
+- **做完了打勾**，需要你时变成琥珀色。
+- **同时跑好几个**？数字是正在跑的任务数，圆环是它们的平均进度。
 
-## 该你出手时，它会举手
+**上下文用了多少，也看得见**：任务图标里的圆会随对话用掉的上下文越填越满，压缩上下文时也会显示出来。
 
-任务等你批准或回复时，灵动岛变成琥珀色，这个任务排到最前。做完的任务会一直留着，直到你看过。点一下任务，就回到它所在应用里的对话。
+<p><img src="docs/assets/readme-context.zh-CN.png" width="100%" alt="任务图标里的圆随对话用掉的上下文填到 20%、55%、88%，最后是正在压缩上下文"></p>
 
-灵动岛收起时可以藏进 Mac 的刘海，或在其他屏幕上只留一条细线，任务结束或需要你批准、回复时会短暂弹出提醒。
+## 流畅的动画，清晰的提醒
 
-<img src="docs/assets/readme-attention.zh-CN.png" width="100%" alt="展开的灵动岛：最上面是等待审批的任务，显示为琥珀色，下面是两个正在运行的任务">
+任务做完或需要你处理时，菜单栏下方会顺滑地弹出提醒，点一下直接回到那段对话。
 
-<a id="supported-agents"></a>
+<p><img src="docs/assets/readme-alert.zh-CN.png" width="100%" alt="菜单栏下方弹出的提醒：Claude 任务“重构登录流程”待你审批，旁边是模型、速度和用时，Pacer 的任务图标变成琥珀色"></p>
 
-## 几个 AI 一起跑，也不乱
+## 不用再反复切换窗口
 
-本机、SSH 主机、WSL 和 Claude 云端项目里的任务都在一个列表里，各自显示阶段、模型、速度和本轮用时，子代理显示在所属任务下方。
+所有 Agent 的任务都在一个列表里，不管跑在本机、SSH 主机、WSL 还是云端。点一下任务，直接跳回它所在的窗口。
 
-<table>
-<thead>
-<tr>
-<th></th>
-<th><img src="native/Sources/PacerCore/Resources/provider-codex.png" width="32" alt=""><br>Codex</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-claude.png" width="32" alt=""><br>Claude&nbsp;Code</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-deepseek.png" width="32" alt=""><br>DeepSeek&nbsp;Harness</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-workbuddy.png" width="32" alt=""><br>WorkBuddy</th>
-<th><img src="native/Sources/PacerCore/Resources/provider-antigravity.png" width="32" alt=""><br>Antigravity</th>
-</tr>
-</thead>
-<tbody>
-<tr><td nowrap><b>进度圆环</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>需要你时提醒</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>速度与模型</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td></tr>
-<tr><td nowrap><b>点一下就回去</b></td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">✅</td><td align="center">打开应用或终端</td></tr>
-<tr><td nowrap><b>用量</b></td><td align="center">5 小时和每周额度、配速、预测、重置券</td><td align="center">5 小时和每周额度、配速、预测</td><td align="center">余额、今天每小时的花费、预算</td><td align="center">本月积分、额外积分、到期提醒</td><td align="center">按模型组显示短期和每周额度</td></tr>
-<tr><td nowrap><b>每轮花费</b></td><td align="center">—</td><td align="center">—</td><td align="center">估算金额</td><td align="center">积分</td><td align="center">—</td></tr>
-<tr><td nowrap><b>任务来源</b></td><td align="center">应用、CLI、SSH、WSL¹、Dot 任务</td><td align="center">应用、CLI、SSH、WSL¹、云端项目</td><td align="center">应用、CLI</td><td align="center">WorkBuddy 和 WorkBuddy AI</td><td align="center">应用、CLI、SSH</td></tr>
-<tr><td nowrap><b>协作</b></td><td align="center">被 Claude 调用</td><td align="center">调用 Codex</td><td align="center">—</td><td align="center">—</td><td align="center">—</td></tr>
-</tbody>
-</table>
-
-<sub>¹ Windows 上。</sub>
-
-**更多工具正在适配中。** 想先用上哪一个？[告诉我们](https://github.com/RyanZhangNTU/codex-pacer/issues/new?template=feature_request.yml)。
-
-<details>
-<summary><b>各家第一次怎么设置</b></summary>
-<br>
-
-第一次打开 Pacer 时，欢迎引导会带你完成这些。
-
-| | 只需一次 |
-| --- | --- |
-| **Codex** | 在 Codex 里允许 Pacer 的 hooks。额度不需要额外设置。 |
-| **Claude Code** | 把正在运行的会话重启一次。在 Pacer 窗口里登录 Claude 才能看额度。 |
-| **DeepSeek Harness** | 在 Pacer 窗口里登录 DeepSeek 开放平台，或填入 API key，才能看余额。 |
-| **WorkBuddy** | 在 WorkBuddy 里信任 Pacer 的进度工具，Pacer 会一步步告诉你点哪里。登录后能看积分。 |
-| **Antigravity** | 在 Antigravity 中允许 Pacer 的进度工具，即可显示任务进度。 |
-| **SSH 主机** | 能免密码连接，且主机上装有 Python 3。 |
-
-</details>
+<p><img src="docs/assets/readme-switch.zh-CN.png" width="100%" alt="在 Pacer 的列表里点一下 Claude 任务，它的对话窗口就来到最前面"></p>
 
 ## 额度还剩多少，用得快不快
 
-Codex 和 Claude 一个圆环同时看 5 小时和每周额度，刻度告诉你比匀速快还是慢，还会预计重置时剩多少。DeepSeek 显示余额和今天每小时的花费，也能设预算。WorkBuddy 显示本月积分，以及额外积分什么时候到期。Antigravity 按模型组显示短期和每周额度。
+每家额度一个圆环：上半圈是 5 小时额度，下半圈是一周额度。白色刻度标出匀速的位置，用得太快提前就知道。DeepSeek 余额、WorkBuddy 积分和 Antigravity 额度也在这里。
 
-<img src="docs/assets/readme-quota.zh-CN.png" width="100%" alt="Codex、Claude 和 Antigravity 的额度并排显示：每个圆环同时显示 5 小时和每周额度及配速刻度，Codex 下方显示重置券">
+<p><img src="docs/assets/readme-quota.zh-CN.png" width="100%" alt="菜单栏下方的 Codex、Claude 和 Antigravity 额度：每个圆环同时显示 5 小时和一周额度及配速刻度，Codex 下方显示重置券"></p>
+
+## 子代理也能清晰地展示进度
+
+Claude Code、Codex 和 Antigravity 的子代理排在所属任务下面，各自有进度圆环和上下文。
+
+<p><img src="docs/assets/readme-subagents.zh-CN.png" width="100%" alt="一个 Claude 任务下面是它的两个子代理，各自有进度圆环和速度"></p>
 
 <a id="collab"></a>
 
 ## Claude 调用 Codex（Beta）
 
-在“设置 → 协作”里打开“Claude 调用 Codex”，然后直接跟 Claude 说，比如“让 Codex 审一下这次改动”。每次 Codex 运行都显示在发起它的 Claude 任务下面，有自己的进度、速度和模型，悬停就能停止。
+在“设置 → 协作”里打开“Claude 调用 Codex”，然后直接跟 Claude 说，比如“让 Codex 审一下这次改动”。每次 Codex 运行都显示在发起它的 Claude 任务下面，有自己的进度、速度和模型。
 
-<img src="docs/assets/readme-collab.zh-CN.png" width="100%" alt="一个 Claude 任务下面挂着两次 Codex 运行，各自有进度圆环、速度和模型">
+<p><img src="docs/assets/readme-collab.zh-CN.png" width="100%" alt="一个 Claude 任务下面挂着两次 Codex 运行，一次审查、一次任务，各自有进度圆环、速度和模型"></p>
 
 ## 放在哪、长什么样，随你
 
-可以作为灵动岛留在屏幕顶部中央，也可以拖到任意位置，靠近边缘会自动吸附。悬停或点击都能展开。纯黑、石墨或液态玻璃，四种大小，折叠栏显示什么也由你定。每块屏幕单独记住位置。
+菜单栏里可以多图标并排、在环内显示百分比，或者只留一个图标。
 
-新安装的 Pacer 在 Mac 上默认收进“菜单栏”，在 Windows 上默认选中“自由拖动”。想把灵动岛收起来，可以打开“设置 → 位置与展开”，在 Mac 上选“菜单栏”，在 Windows 上选“任务栏”。点任一 Pacer 图标打开面板，右键点击可以刷新或打开设置。
+<p><img src="docs/assets/readme-layouts.zh-CN.png" width="100%" alt="菜单栏的三种显示方式：任务、额度、速度分开显示；环内显示平均百分比加速度；单图标"></p>
 
-默认使用“多图标”，任务和额度并排显示。在“设置 → 布局”里打开“菜单栏”或“任务栏”，可以自定义显示内容，也可以换成“单图标”节省空间，有任务时看进度，空闲时看额度。
+更喜欢刘海？把 Pacer 变成屏幕顶部的灵动岛，没有任务时还能自动藏起来。
 
-<img src="docs/assets/readme-forms.zh-CN.png" width="100%" alt="折叠栏的三种摆法：浮在窗口上、吸附在屏幕侧边、吸附在屏幕底部">
+<p><img src="docs/assets/readme-island.zh-CN.png" width="100%" alt="围在刘海两侧的 Pacer 灵动岛：左边是任务数和速度，右边是 Codex 额度"></p>
+
+也可以拖到屏幕任意位置，靠近侧边或底部会自动吸附。Windows 上可以放进任务栏。纯黑、石墨或液态玻璃，四种大小随你选。
+
+<p><img src="docs/assets/readme-forms.zh-CN.png" width="100%" alt="折叠栏的三种摆法：浮在窗口上、吸附在屏幕侧边、吸附在屏幕底部"></p>
+
+<a id="supported-agents"></a>
+
+## 支持的工具
+
+每家都有进度圆环、提醒、速度和模型。
+
+| | 任务来源 | 用量 |
+| --- | --- | --- |
+| **Codex** | 应用、CLI、SSH、WSL¹、Dot 任务 | 5 小时和每周额度、配速、预测、重置券 |
+| **Claude Code** | 应用、CLI、SSH、WSL¹、云端项目 | 5 小时和每周额度、配速、预测 |
+| **DeepSeek Harness** | 应用、CLI | 余额、今天每小时的花费、预算、每轮估算花费 |
+| **WorkBuddy** | WorkBuddy 和 WorkBuddy AI | 本月积分、额外积分、到期提醒、每轮积分 |
+| **Antigravity** | 应用、CLI、SSH | 按模型组显示短期和每周额度 |
+
+<sub>¹ Windows 上。</sub>
+
+**更多工具正在适配中。** 想先用上哪一个？[告诉我们](https://github.com/RyanZhangNTU/codex-pacer/issues/new?template=feature_request.yml)。
 
 <a id="install"></a>
 
@@ -195,20 +173,9 @@ Codex 和 Claude 一个圆环同时看 5 小时和每周额度，刻度告诉你
 
 ## 隐私
 
-- **没有账号，不做统计上报。** Pacer 读取代理本来就会写下的日志，只保留灵动岛要显示的内容：任务标题、阶段、时间和 token 数，从不保存你的提示词或回复。
+- **没有账号，不做统计上报。** Pacer 读取代理本来就会写下的日志，只保留界面上要显示的内容：任务标题、阶段、时间和 token 数，从不保存你的提示词或回复。
 - **登录只在 Pacer 里。** Claude、DeepSeek 和 WorkBuddy 在 Pacer 自己的窗口里登录。Pacer 不读取其他应用的密码或浏览器 Cookie。
 - **不留痕迹。** Pacer 添加到代理设置里的内容，关闭对应功能时会一并移除。共享屏幕时，“隐藏项目名称”会把任务标题从屏幕上隐去。
-
-## Star 趋势
-
-<div align="center">
-<a href="https://star-history.com/#RyanZhangNTU/codex-pacer&Date">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=RyanZhangNTU/codex-pacer&type=Date&theme=dark">
-    <img alt="Codex Pacer 的 Star 趋势" src="https://api.star-history.com/svg?repos=RyanZhangNTU/codex-pacer&type=Date" width="720">
-  </picture>
-</a>
-</div>
 
 ## 参与贡献
 
