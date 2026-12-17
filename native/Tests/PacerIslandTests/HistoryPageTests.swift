@@ -128,7 +128,7 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertEqual(HistoryFormat.seconds(6720), historyLabel("sec", HistoryFormat.number(6.72, 2)))
     }
 
-    func testUnsplitModelLegendAndOtherDeviceExplanation() throws {
+    func testUnsplitModelLegendAndWeeklyReadingsWithoutEstimate() throws {
         _ = NSApplication.shared
         let state = HistoryPageState()
         state.update { $0.provider = .codex }
@@ -140,18 +140,28 @@ final class HistoryPageTests: XCTestCase {
         }
         var segment = HistorySegment(id: "s", session: "s", provider: .codex, start: base, last: base + 12000,
                                      partial: false, marks: [.init(at: base, state: .running)])
-        var request = HistoryRequest(id: "r", at: segment.last, tokens: .init(output: 120))
+        // A priced request before the first rise supplies the token mix, but no usable span.
+        var request = HistoryRequest(id: "r", at: segment.last, model: "gpt-6.3-astra",
+                                     tokens: .init(input: 1000, read: 0, write: 0, output: 120), scope: "scope")
         request.setImportWindow(from: base, after: nil, through: segment.last)
         segment.requests[request.id] = request
-        let data = try HistoryAnalytics(days: [.init(segments: [segment.id: segment], quota: samples)],
-                                        query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        func analytics(_ quota: [HistoryQuota]) throws -> HistoryAnalytics {
+            try HistoryAnalytics(days: [.init(segments: [segment.id: segment], quota: quota)],
+                                 query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        }
+        let data = try analytics(samples)
         let page = try XCTUnwrap(data.taskPage(segment.session))
         let summary = data.periodPage().summary
-        let contents = VStack {
-            HistoryTaskView(state: state, page: page)
-            HistoryQuotaCard(state: state, summary: summary, model: nil)
-        }.frame(width: 695).environment(\.accessibilityEnabled, true)
-        let host = NSHostingView(rootView: contents)
+        let cycle = try XCTUnwrap(summary.quota.first?.cycles.last)
+        XCTAssertNil(cycle.capTokens)
+        XCTAssertTrue(cycle.observations.contains { $0.tokensPerPoint == 0 })
+        func contents(_ summary: HistorySummary) -> some View {
+            VStack {
+                HistoryTaskView(state: state, page: page)
+                HistoryQuotaCard(state: state, summary: summary, model: nil)
+            }.frame(width: 695).environment(\.accessibilityEnabled, true)
+        }
+        let host = NSHostingView(rootView: contents(summary))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -167,10 +177,16 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertFalse(texts.contains(historyLabel("generating") + " " + HistoryFormat.duration(0)))
         XCTAssertFalse(texts.contains(historyLabel("firstShort") + " " + HistoryFormat.duration(0)))
         XCTAssertFalse(texts.contains(historyLabel("waitLegend")))
-        XCTAssertTrue(texts.contains(historyLabel("otherDevices")))
-        XCTAssertFalse(texts.contains(historyLabel("warmup")))
-        XCTAssertEqual(L10n.text("history.otherDevices", language: .simplifiedChinese),
-                       "这个周期的额度大多用在别的设备上，暂时估不出上限。")
+        XCTAssertTrue(texts.contains(historyLabel("onlyLocal")))
+        XCTAssertTrue(texts.contains(historyLabel("warmup")))
+        XCTAssertEqual(L10n.text("history.warmup", language: .simplifiedChinese),
+                       "这台 Mac 上的用量还不够估算每周上限。")
+
+        host.rootView = contents(try analytics([samples[0]]).periodPage().summary)
+        host.layoutSubtreeIfNeeded()
+        let empty = labels(host)
+        XCTAssertFalse(empty.contains(historyLabel("onlyLocal")))
+        XCTAssertTrue(empty.contains(historyLabel("warmup")))
     }
 
     func testCompactTokensAndSeparateComparisonLabels() {

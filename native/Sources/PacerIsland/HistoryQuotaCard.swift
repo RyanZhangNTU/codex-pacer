@@ -53,39 +53,51 @@ struct HistoryQuotaCard: View {
                 if let weekly {
                     Divider()
                     HistoryHeading("weekly", summary?.estimatorNote)
-                    if let current = weekly.cycles.last, let cap = current.capTokens {
+                    let hasDots = weekly.cycles.contains { cycle in
+                        cycle.observations.contains { $0.tokensPerPoint != nil }
+                    }
+                    if hasDots {
                         HStack(alignment: .top, spacing: 22) {
                             VStack(alignment: .leading, spacing: 8) {
                                 HistoryDots(allowance: weekly)
                             }
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack {
-                                    Text(historyLabel("basis")).historyNote()
-                                    if current.partial { Text(historyLabel("partial")).historyNote() }
-                                }
-                                Text(historyLabel("oneWeek", F.tokens(cap))).historyValue(20)
-                                if let value = short?.cycles.last?.capTokens ?? short?.typicalTokens {
-                                    HistoryLine("short", historyLabel("estimate", F.tokens(value)))
-                                }
-                                if let change = current.changePercent {
-                                    if current.possibleReduction {
-                                        Text(historyLabel("limitDown", F.percent(abs(change)))).foregroundStyle(MainPalette.attention)
-                                    } else {
-                                        HistoryLine("relative", (change > 0 ? "+" : "") + F.percent(change))
-                                    }
-                                }
-                                HistoryLine("confidenceTitle", historyLabel("confidence", F.count(current.support)))
-                                if let text = current.apiText { HistoryLine("api", text) }
-                            }.frame(width: 242)
+                            weeklyFacts(weekly.cycles.last, short: short).frame(width: 242)
                         }
                     } else {
-                        Text(historyLabel(weekly.cycles.last?.mostlyOtherDevices == true ? "otherDevices" : "warmup")).historyNote()
+                        Text(historyLabel("warmup")).historyNote()
                     }
                 }
                 if showAccount, let model {
                     HistoryQuotaDetails(model: model, provider: provider).id(provider)
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func weeklyFacts(_ current: HistoryCycle?, short: HistoryAllowance?) -> some View {
+        if let current, let cap = current.capTokens {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(historyLabel("basis")).historyNote()
+                    if current.partial { Text(historyLabel("partial")).historyNote() }
+                }
+                Text(historyLabel("oneWeek", F.tokens(cap))).historyValue(20)
+                if let value = short?.cycles.last?.capTokens ?? short?.typicalTokens {
+                    HistoryLine("short", historyLabel("estimate", F.tokens(value)))
+                }
+                if let change = current.changePercent {
+                    if current.possibleReduction {
+                        Text(historyLabel("limitDown", F.percent(abs(change)))).foregroundStyle(MainPalette.attention)
+                    } else {
+                        HistoryLine("relative", (change > 0 ? "+" : "") + F.percent(change))
+                    }
+                }
+                HistoryLine("confidenceTitle", historyLabel("confidence", F.count(current.support)))
+                if let text = current.apiText { HistoryLine("api", text) }
+            }
+        } else {
+            Text(historyLabel("warmup")).historyNote()
         }
     }
 }

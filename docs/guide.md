@@ -143,7 +143,7 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 Choose **Week** or **Month** to compare task time, tokens, cache hits, quota and speed. Filter by service or project. Click a bar to see the day, then a task to see requests, tools and time spent waiting for the first token (TTFT). Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
 
-Pacer compares your local token use each time quota rises 1%. It looks for similar readings near the high end, when other devices were less likely to be using the account. It weights tokens by API prices, then shows how many tokens the weekly limit could cover at your recent mix. This usually takes two or three days. The dollar figure is what that usage would cost at API prices.
+Pacer compares your local token use each time quota rises 1%. It looks for similar readings near the high end, when other devices were less likely to be using the account. It weights tokens by API prices, then shows how many tokens the weekly limit could cover at your recent mix. The chart shows every reading, so you can spot unusual ones. The dollar figure is what that usage would cost at API prices.
 
 Recording starts when you upgrade. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this Mac. History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
 

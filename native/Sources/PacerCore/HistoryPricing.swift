@@ -4,6 +4,7 @@ import Foundation
 /// internal reviews. Incomplete input counters have no reliable denominator.
 struct HistoryWeight: Sendable {
     var raw = 0
+    var scopedRaw = 0
     var unknown = 0
     var usd = 0.0
     var incomplete = 0
@@ -16,11 +17,13 @@ struct HistoryWeight: Sendable {
     var eligible: Bool { incomplete == 0 && raw > 0 && unknown <= raw / 50 && usd > 0 }
     var partial: Bool { unknown != 0 || incomplete != 0 }
     static func + (a: Self, b: Self) -> Self {
-        .init(raw: a.raw + b.raw, unknown: a.unknown + b.unknown, usd: a.usd + b.usd, incomplete: a.incomplete + b.incomplete,
+        .init(raw: a.raw + b.raw, scopedRaw: a.scopedRaw + b.scopedRaw,
+              unknown: a.unknown + b.unknown, usd: a.usd + b.usd, incomplete: a.incomplete + b.incomplete,
               requests: a.requests + b.requests, uncertainRaw: a.uncertainRaw + b.uncertainRaw)
     }
     static func - (a: Self, b: Self) -> Self {
-        .init(raw: a.raw - b.raw, unknown: a.unknown - b.unknown, usd: a.usd - b.usd, incomplete: a.incomplete - b.incomplete,
+        .init(raw: a.raw - b.raw, scopedRaw: a.scopedRaw - b.scopedRaw,
+              unknown: a.unknown - b.unknown, usd: a.usd - b.usd, incomplete: a.incomplete - b.incomplete,
               requests: a.requests - b.requests, uncertainRaw: a.uncertainRaw - b.uncertainRaw)
     }
 }

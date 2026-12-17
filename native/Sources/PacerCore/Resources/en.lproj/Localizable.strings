@@ -2105,8 +2105,7 @@
 "history.exportFailed" = "Pacer couldn’t save the CSV file.";
 "history.quotaOff" = "Quota tracking is off for this service.";
 "history.noQuota" = "There are no quota readings for this period.";
-"history.otherDevices" = "Most of this cycle's quota was used on other devices, so the cap can't be estimated yet.";
-"history.warmup" = "It usually takes two or three days of usage to estimate your weekly limit.";
+"history.warmup" = "There isn't enough usage on this Mac yet to estimate your weekly limit.";
 "history.back" = "Back";
 "history.prev" = "Previous";
 "history.next" = "Next";
