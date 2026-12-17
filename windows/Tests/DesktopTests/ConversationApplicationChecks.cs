@@ -86,10 +86,16 @@ internal static class ConversationApplicationChecks
         WindowsConversationApplication.Register([new EngineModule("antigravity", "automatic", true, true,
             Launch: new("antigravity", "Google", ["Programs/antigravity/Antigravity.exe"], null))]);
         int opens = 0;
+        var sshActivations = new List<string>();
+        bool? sshResult = true;
         var antigravity = new WindowsConversationApplication(_ => false, openApplication: provider =>
         {
             opens++;
             return Task.FromResult(provider == "antigravity");
+        }, activateAntigravitySshWindow: host =>
+        {
+            sshActivations.Add(host);
+            return Task.FromResult(sshResult);
         });
         var appOnly = new EngineNavigationPlan(context, "antigravity", "application", null, null, null, null);
         Check(await antigravity.OpenAsync(appOnly) && WindowsConversationApplication.CanOpenApplication("antigravity") &&
@@ -97,15 +103,61 @@ internal static class ConversationApplicationChecks
         foreach (var mixed in new[] { appOnly with { Url = "antigravity://chat/" + session }, appOnly with { WebUrl = web },
             appOnly with { Pid = 12 }, appOnly with { Started = 34 }, appOnly with { Terminal = "fixture" } })
             Check(!await antigravity.OpenAsync(mixed), "Antigravity accepted navigation arguments");
-        Check(opens == 1, "Only the argument-free application plan reaches the launcher");
+        Check(opens == 1 && sshActivations.Count == 0, "Only the argument-free application plan reaches the local launcher");
+
+        Check(WindowsConversationApplication.ValidSshHost("dev-box") && WindowsConversationApplication.ValidSshHost("user@lab.example"),
+            "Valid SSH host strings should be accepted");
+        foreach (string? invalidHost in new[] { null, "", "-oProxyCommand=x", "bad host", "a\nb" })
+            Check(!WindowsConversationApplication.ValidSshHost(invalidHost), "Invalid SSH host was accepted");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Local Task"), (2, "Repo (SSH: dev-box-2)"), (3, "Repo (SSH: dev-box) extra"), (4, "Repo (SSH: DEV-BOX)"), (5, "Repo (SSH: dev-box)") },
+            "dev-box") == 5, "Exact case SSH window title must outrank case-insensitive and ignore non-suffix matches");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Local Task"), (2, "(SSH: dev-box)") }, "dev-box") == 2,
+            "Exact '(SSH: host)' window title must match");
+
+        Check(await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 1 && sshActivations[0] == "dev-box" && opens == 1,
+            "Antigravity SSH task activates matching SSH window without falling back to local launch");
+        sshResult = false;
+        Check(!await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 2 && opens == 1,
+            "A failed SSH window activation must stay failed and not open local Antigravity");
+        sshResult = null;
+        Check(await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 3 && opens == 2,
+            "When no matching SSH window is open, Antigravity falls back to opening the application");
+        Check(!await antigravity.OpenAsync(appOnly with { SshHost = "-oProxyCommand=x" }) && sshActivations.Count == 3 && opens == 2,
+            "Invalid SshHost on Antigravity plan must be rejected");
+        Check(!await workBuddy.OpenAsync(Local(workBuddyURL, provider: "workbuddy") with { SshHost = "dev-box" }) &&
+              !await apps.OpenConversationAsync(Local("codex://threads/" + session, provider: "codex") with { SshHost = "dev-box" }),
+            "Non-Antigravity plans must reject SshHost");
+
         var terminals = new List<(uint, ulong)>();
         var cli = new WindowsConversationApplication(_ => false, host: (pid, started) => { terminals.Add((pid, started)); return true; },
             openApplication: _ => Task.FromResult(false));
         var terminal = new EngineNavigationPlan(context, "antigravity", "host", null, null, 12, 34);
         Check(await cli.OpenAsync(terminal) && terminals.Count == 1 && WindowsConversationApplication.IsHostPlan(terminal),
             "An Antigravity CLI task opens the terminal running agy");
-        Check(!await cli.OpenAsync(terminal with { Url = "antigravity://chat/" + session }) && terminals.Count == 1,
-            "A terminal plan carries no link");
+        Check(!await cli.OpenAsync(terminal with { Url = "antigravity://chat/" + session }) &&
+              !await cli.OpenAsync(terminal with { SshHost = "dev-box" }) && terminals.Count == 1,
+            "A terminal plan carries no link or SSH host");
+
+        int sleeps = 0, restores = 0;
+        Check(WindowsConversationApplication.ActivateWindow(() => false, () => restores++, () => true, () => false, _ => sleeps++) &&
+            restores == 0 && sleeps == 0, "Visible window that focuses immediately needs no restore or wait");
+
+        int iconicTicks = 2;
+        bool focused = false;
+        Check(WindowsConversationApplication.ActivateWindow(() => iconicTicks > 0, () => restores++,
+            () => { if (iconicTicks <= 0) focused = true; return focused; }, () => focused,
+            _ => { sleeps++; iconicTicks--; }) && restores == 1 && sleeps == 2,
+            "Minimized window waits for async restore before confirming activation");
+
+        int settleTicks = 2;
+        Check(WindowsConversationApplication.ActivateWindow(() => false, () => restores++,
+            () => false, () => settleTicks <= 0, _ => { sleeps++; settleTicks--; }) && restores == 1 && sleeps == 4,
+            "Window that becomes foreground while settling counts as activated");
+
+        Check(!WindowsConversationApplication.ActivateWindow(() => true, () => restores++, () => false, () => false, _ => { }, restoreAttempts: 2, focusAttempts: 2, delayMs: 0),
+            "Window that never restores or gains foreground fails cleanly");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

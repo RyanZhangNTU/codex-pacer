@@ -23,6 +23,7 @@ internal sealed class WindowsConversationApplication
     private readonly Func<uint, ulong, bool> host;
     private readonly Func<string, Uri, bool> signedHandler;
     private readonly Func<string, Task<bool>> openApplication;
+    private readonly Func<string, Task<bool?>> activateAntigravitySshWindow;
     /// `Executables` are the app's file names; it may be installed to any local folder.
     private sealed record RegisteredApplication(string Scheme, string Publisher, string[] Executables, string? ConnectorsPath);
     // The engine advertises launch capabilities. The desktop validates the executable before each launch.
@@ -149,11 +150,13 @@ internal sealed class WindowsConversationApplication
 
     internal WindowsConversationApplication(Func<string, bool> registered,
         Func<string, Uri, Task<bool>>? protocol = null, Func<Uri, Task<bool>>? web = null, Func<uint, ulong, bool>? host = null,
-        Func<string, Uri, bool>? signedHandler = null, Func<string, Task<bool>>? openApplication = null)
+        Func<string, Uri, bool>? signedHandler = null, Func<string, Task<bool>>? openApplication = null,
+        Func<string, Task<bool?>>? activateAntigravitySshWindow = null)
     {
         this.registered = registered; this.protocol = protocol ?? WindowsProtocolLauncher.OpenAsync; this.web = web ?? WindowsProtocolLauncher.OpenWebAsync;
         this.host = host ?? ((pid, started) => HostActivate.Value(pid, started) == 1);
         this.openApplication = openApplication ?? OpenApplicationAsync;
+        this.activateAntigravitySshWindow = activateAntigravitySshWindow ?? ActivateAntigravitySshWindowAsync;
         this.signedHandler = signedHandler ?? ((provider, uri) => RegisteredApplications.TryGetValue(provider, out var handler) && OpenSignedHandler(handler, uri));
     }
     private static readonly Lazy<ActivateHost> HostActivate = new(() => NativeMotion.SharedExport<ActivateHost>(
@@ -168,10 +171,17 @@ internal sealed class WindowsConversationApplication
             if (plan.Provider == "antigravity")
             {
                 // A CLI task opens in the terminal running agy.
-                if (plan.Kind == "host") return plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0 && host(plan.Pid.Value, plan.Started.Value);
-                return plan.Kind == "application" && plan.Url == null && plan.WebUrl == null && plan.Pid == null &&
-                    plan.Started == null && plan.Terminal == null && CanOpenApplication(plan.Provider) && await openApplication(plan.Provider);
+                if (plan.Kind == "host") return plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.SshHost == null && plan.Pid is > 0 && plan.Started is > 0 && host(plan.Pid.Value, plan.Started.Value);
+                if (plan.Kind != "application" || plan.Url != null || plan.WebUrl != null || plan.Pid != null ||
+                    plan.Started != null || plan.Terminal != null || !CanOpenApplication(plan.Provider)) return false;
+                if (plan.SshHost != null)
+                {
+                    if (!ValidSshHost(plan.SshHost)) return false;
+                    if (await activateAntigravitySshWindow(plan.SshHost) is { } activated) return activated;
+                }
+                return await openApplication(plan.Provider);
             }
+            if (plan.SshHost != null) return false;
             if (RegisteredApplications.ContainsKey(plan.Provider))
                 return plan.Kind == "application" && plan.Pid == null && plan.Started == null && plan.Terminal == null &&
                     TryDestination(plan.Provider, plan.Url, plan.WebUrl, out var target, out _) &&
@@ -190,7 +200,96 @@ internal sealed class WindowsConversationApplication
         catch (Exception error) when (Recoverable(error)) { return false; }
     }
     internal static bool IsHostPlan(EngineNavigationPlan plan) => Guid.TryParse(plan.Context, out _) && plan.Provider is "claude" or "codex" or "antigravity"
-        && plan.Kind == "host" && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.Pid is > 0 && plan.Started is > 0;
+        && plan.Kind == "host" && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.SshHost == null && plan.Pid is > 0 && plan.Started is > 0;
+    internal static bool ValidSshHost(string? value) =>
+        value is { Length: > 0 and <= 255 } && !value.StartsWith('-') && !value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c));
+    internal static bool MatchesAntigravitySshWindowTitle(string title, string sshHost, StringComparison comparison) =>
+        title.EndsWith(" (SSH: " + sshHost + ")", comparison) || string.Equals(title, "(SSH: " + sshHost + ")", comparison);
+    internal static T? SelectAntigravitySshWindow<T>(IEnumerable<(T Handle, string Title)> windows, string sshHost) where T : struct
+    {
+        T? fallback = null;
+        foreach (var (handle, title) in windows)
+        {
+            if (MatchesAntigravitySshWindowTitle(title, sshHost, StringComparison.Ordinal)) return handle;
+            if (fallback == null && MatchesAntigravitySshWindowTitle(title, sshHost, StringComparison.OrdinalIgnoreCase)) fallback = handle;
+        }
+        return fallback;
+    }
+    private readonly record struct SshWindowCandidate(IntPtr Handle, uint Pid);
+    private static Task<bool?> ActivateAntigravitySshWindowAsync(string sshHost) => Task.Run<bool?>(() =>
+    {
+        if (WindowsAntigravityInstallation.Resolve() is not string executablePath) return null;
+        string processName = Path.GetFileNameWithoutExtension(executablePath);
+        if (string.IsNullOrEmpty(processName)) return null;
+        var pids = new HashSet<uint>();
+        var processes = Process.GetProcessesByName(processName);
+        try
+        {
+            foreach (var process in processes)
+                if (Matches(process, executablePath)) pids.Add((uint)process.Id);
+        }
+        finally { foreach (var process in processes) process.Dispose(); }
+        if (pids.Count == 0) return null;
+
+        var candidates = new List<(SshWindowCandidate Window, string Title)>();
+        var className = new System.Text.StringBuilder(64);
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out uint pid);
+            if (!pids.Contains(pid) || !IsWindowVisible(hwnd) || GetWindow(hwnd, GwOwner) != IntPtr.Zero) return true;
+            className.Clear();
+            GetClassName(hwnd, className, className.Capacity);
+            if (className.ToString() == "Intermediate D3D Window") return true;
+            int length = GetWindowTextLength(hwnd);
+            if (length <= 0) return true;
+            var title = new System.Text.StringBuilder(Math.Min(length, 2048) + 1);
+            if (GetWindowText(hwnd, title, title.Capacity) > 0)
+                candidates.Add((new SshWindowCandidate(hwnd, pid), title.ToString()));
+            return true;
+        }, IntPtr.Zero);
+        if (SelectAntigravitySshWindow(candidates, sshHost) is not { } match) return null;
+        AllowSetForegroundWindow(match.Pid);
+        return ActivateWindow(
+            () => IsIconic(match.Handle),
+            () => _ = ShowWindowAsync(match.Handle, SwRestore),
+            () => SetForegroundWindow(match.Handle),
+            () => GetForegroundWindow() == match.Handle,
+            System.Threading.Thread.Sleep);
+    });
+    internal static bool ActivateWindow(Func<bool> isIconic, Action restore, Func<bool> setForeground, Func<bool> isForeground,
+        Action<int> sleep, int restoreAttempts = 20, int focusAttempts = 10, int delayMs = 15)
+    {
+        bool restored = false;
+        if (isIconic())
+        {
+            restore();
+            restored = true;
+            for (int attempt = 0; attempt < restoreAttempts && isIconic() && !isForeground(); attempt++)
+                sleep(delayMs);
+        }
+        if (setForeground() || isForeground()) return true;
+        for (int attempt = 0; attempt < focusAttempts; attempt++)
+        {
+            sleep(delayMs);
+            if (isForeground() || setForeground()) return true;
+        }
+        return restored && !isIconic() && isForeground();
+    }
+    private const uint GwOwner = 4;
+    private const int SwRestore = 9;
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder className, int maxCount);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, System.Text.StringBuilder text, int maxCount);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool AllowSetForegroundWindow(uint processId);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     internal static bool TryDestination(string provider, string? value, string? fallbackValue, out Uri? uri, out Uri? fallback)
     {
         uri = null; fallback = null;

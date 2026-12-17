@@ -1378,7 +1378,7 @@ public partial class IslandWindow : Window
     private Task<bool> OpenConversationAsync(EngineNavigationPlan plan, EngineTaskRow row)
     {
         if (row.Provider == "deepseek") return Task.FromResult(plan.Kind is "application" or "demo" &&
-            plan.Url == null && plan.WebUrl == null && plan.Pid == null && plan.Started == null && desktopApplications?.Open("deepseek") == true);
+            plan.Url == null && plan.WebUrl == null && plan.Pid == null && plan.Started == null && plan.SshHost == null && desktopApplications?.Open("deepseek") == true);
         if (plan.Kind != "demo") return desktopApplications?.OpenConversationAsync(plan,
             context => engine.QueryAsync<bool>("activateActivityHost", new { context })) ?? Task.FromResult(false);
         if (!demo) return Task.FromResult(false);
