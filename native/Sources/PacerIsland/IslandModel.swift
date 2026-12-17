@@ -1896,6 +1896,26 @@ final class IslandModel: ObservableObject {
     private var appliedCodexSSH: Bool?
     private var durableAccountScope: String?
     private var lastRemoteDiscovery = Date.distantPast
+    // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
+    var historyRecorder: HistoryRecorder?
+    var historyLookup: HistoryDetailLookup? {
+        guard let historyRecorder else { return nil }
+        return HistoryDetailLookup(recorder: historyRecorder, homes: [.codex: home, .claude: claudeHome, .deepseek: deepseekHome],
+                                   files: MacFileSystem())
+    }
+    private var historySources: [AgentProvider: (Int, HistorySource)] = [:]
+    func historySource(_ provider: AgentProvider) -> HistorySource? {
+        guard let historyRecorder, !stopped, !sleeping, !demo, isModuleEnabled(provider) else { return nil }
+        let version = sourceGeneration(for: provider)
+        if let existing = historySources[provider], existing.0 == version { return existing.1 }
+        let root = provider == .codex ? home : provider == .claude ? claudeHome : deepseekHome
+        let source = historyRecorder.bind(provider, home: root)
+        historySources[provider] = (version, source)
+        return source
+    }
+    private func retireHistory(_ provider: AgentProvider) {
+        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider) }
+    }
     private let historyStore: QuotaHistoryStore
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
     private var localQuotaCoordinators: [AgentProvider: any LocalHarnessQuotaCoordinator] = [:]
@@ -2499,7 +2519,7 @@ final class IslandModel: ObservableObject {
             .codexQuota: { await quota?.stop() }, .claudeQuota: { await claudeQuota?.stop() },
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.suspend() }, .balance: { await balance?.stop() }
-        ], activity: [{ await hookCancellation?.value }] +
+        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() }, { await hookCancellation?.value }] +
             activityAdapters.cleanup(.sleep, deadline: deadline, detached: harnesses), deadline: deadline)
     }
     func resumeAfterSleep() async {
@@ -2831,6 +2851,7 @@ final class IslandModel: ObservableObject {
     @discardableResult
     func applyCodexQuota(_ state: CodexQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (codexQuotaState?.successCount ?? 0)
+        if successful || state.snapshot == nil { historySource(.codex)?.quota(state.snapshot) }
         codexQuotaState = state
         var changed = false
         if codexQuota != state.snapshot { codexQuota = state.snapshot; changed = true }
@@ -2986,6 +3007,7 @@ final class IslandModel: ObservableObject {
     @discardableResult
     func applyClaudeQuota(_ state: ClaudeQuotaState, clock: () -> Date = Date.init) -> [IslandNotice] {
         let successful = state.successCount > (claudeQuotaState?.successCount ?? 0)
+        if successful || state.snapshot == nil { historySource(.claude)?.quota(state.snapshot) }
         claudeQuotaState = state
         var changed = false
         if claudeQuota != state.snapshot { claudeQuota = state.snapshot; changed = true }
@@ -3032,7 +3054,7 @@ final class IslandModel: ObservableObject {
             guard generation == self.claudeGeneration, !self.stopped else { return }
             // Local collection starts immediately; SSH route lookups cannot
             // hold up local lifecycle or quota presentation.
-            await self.claudeMonitor.start(home: sourceHome, remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
+            await self.claudeMonitor.start(home: sourceHome, history: self.historySource(.claude), remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
                 guard let model = self else { return }
                 let excluded = await model.claudeMonitor.excludedLocalActivityIDs()
                 await MainActor.run {
@@ -3192,8 +3214,9 @@ final class IslandModel: ObservableObject {
         let generation = sourceGeneration
         let sourceHome = home
         let agentStates = localSubagentStates(remoteActivities)
+        let recorder = historySource(.codex)
         launchOwnedWork(.init(.activity, provider: .codex)) { [weak self, reader] workTicket in
-            let result = await reader.read(home: sourceHome, phaseAwareRate: true, metricsOnly: onlyMetrics, subagentStates: agentStates)
+            let result = await reader.read(home: sourceHome, phaseAwareRate: true, metricsOnly: onlyMetrics, subagentStates: agentStates, history: recorder)
             let expiry = await reader.nextRunningExpiry
             guard let self else { return }
             defer {
@@ -3578,7 +3601,7 @@ final class IslandModel: ObservableObject {
                 .codexQuota: { await previous?.stop() },
                 .realtime: { if current { await stop?() } },
                 .reader: { if current { await reader.reset() } }
-            ], deadline: deadline)
+            ], activity: [{ [historyRecorder = self.historyRecorder] in await historyRecorder?.flush() }], deadline: deadline)
             guard generation == self.sourceGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             self.refreshCodexQuota()
             self.activityAdapters[.codex]?.start()
@@ -3616,7 +3639,7 @@ final class IslandModel: ObservableObject {
             let stop = self.stopActivity(.claude, deadline: deadline)
             await ApplicationLifecycleCoordinator.cleanup([
                 .claudeQuota: { await previous?.stop() }, .claudeActivity: { if current { await stop?() } }
-            ], deadline: deadline)
+            ], activity: [{ [historyRecorder = self.historyRecorder] in await historyRecorder?.flush() }], deadline: deadline)
             guard generation == self.claudeGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             self.refreshClaudeQuota(); self.activityAdapters[.claude]?.start()
         }
@@ -3669,7 +3692,7 @@ final class IslandModel: ObservableObject {
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.stop() }, .remoteSetup: { await setup.shutdown() }, .balance: { await balance?.stop() },
             .harnesses: { for task in localProgress { await task.value } }
-        ], activity: [{ await hookCoordinator?.shutdown() }] +
+        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() }, { await hookCoordinator?.shutdown() }] +
             activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }
@@ -3755,6 +3778,9 @@ final class IslandModel: ObservableObject {
             deepseekRunning: running.contains { $0.provider == .deepseek })))
     }
     private func performLifecycle(_ plan: ApplicationLifecycleCoordinator.Plan) {
+        if plan.actions.contains(.suspendSources) || plan.actions.contains(.stopSources) {
+            for provider in Array(historySources.keys) { retireHistory(provider) }
+        }
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
             for provider in plan.changedProviders where harnessAccounts[provider] != nil && !isModuleEnabled(provider) {
                 harnessCreditsAttention.reset(provider)
@@ -3776,8 +3802,12 @@ final class IslandModel: ObservableObject {
             case .clock: scheduleClock()
             case .displayExpiry: scheduleRateExpiry()
             case .pruneActivities: pruneCompletions()
-            case .pruneHistory: pruneQuotaHistory(at: now)
-            case .resetSource(let provider): activityAdapters[provider]?.reset()
+            case .pruneHistory:
+                pruneQuotaHistory(at: now)
+                historyRecorder?.maintenance()
+            case .resetSource(let provider):
+                retireHistory(provider)
+                activityAdapters[provider]?.reset()
             case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval)
             case .cloud: syncClaudeCloudMonitor()
             case .balanceBinding: applyDeepSeekBalanceSource()

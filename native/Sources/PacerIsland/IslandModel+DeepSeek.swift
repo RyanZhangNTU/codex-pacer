@@ -227,7 +227,7 @@ extension IslandModel {
         launchOwnedWork(.init(.activity, provider: .deepseek)) { [weak self] workTicket in
             guard let self else { return }
             defer { if generation == self.deepseekGeneration { self.ownedWork.finish(workTicket) } }
-            await self.deepseekMonitor.start(home: home, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, usage in
+            await self.deepseekMonitor.start(home: home, history: self.historySource(.deepseek), refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, usage in
                 guard let model = self else { return }
                 await MainActor.run {
                     guard generation == model.deepseekGeneration, !model.stopped, !model.sleeping, model.isModuleEnabled(.deepseek) else { return }
@@ -417,7 +417,8 @@ extension IslandModel {
         launchOwnedWork(.init(.reset, provider: .deepseek)) { [weak self] _ in
             guard let self, generation == self.deepseekGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             let deadline = ShutdownDeadline()
-            if let stop = self.stopActivity(.deepseek, deadline: deadline) { await deadline.perform([stop]) }
+            let stop = self.stopActivity(.deepseek, deadline: deadline)
+            await deadline.perform([{ await stop?() }, { [recorder = self.historyRecorder] in await recorder?.flush() }])
             guard generation == self.deepseekGeneration, !self.sleeping, !self.stopped, !Task.isCancelled else { return }
             self.startActivity(.deepseek); self.refreshDeepSeekBalance()
         }

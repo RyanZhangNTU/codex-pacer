@@ -281,6 +281,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if guideDemo { demoArguments.append("--demo-antigravity") }
         model = IslandModel(demo: demoArguments.contains("--demo") || demoArguments.contains("--demo-antigravity"),
                             initiallyExpanded: demoArguments.contains("--expanded"), demoArguments: demoArguments)
+        if !model.isDemo { model.historyRecorder = HistoryRecorder(storage: MacHistoryStorage()) }
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
         panel = PanelController(model: model)

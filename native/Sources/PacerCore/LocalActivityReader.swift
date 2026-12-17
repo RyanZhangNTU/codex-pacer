@@ -13,6 +13,7 @@ public actor LocalActivityReader {
         var writerLostAt: Date?
         var gap: SessionActivity.CodexLogGap?
         var attention = CodexLogAttention()
+        var historyCursor = CodexHistoryCursor()
     }
     private var cursors: [URL: Cursor] = [:]
     private var metadata: [URL: (identity: String, activity: SessionActivity)] = [:]
@@ -71,7 +72,8 @@ public actor LocalActivityReader {
 
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
-                     subagentStates: [String: SessionActivity.SubagentEvidence] = [:]) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+                     subagentStates: [String: SessionActivity.SubagentEvidence] = [:], history: HistorySource? = nil) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
+        var batch = HistoryBatch(), accounting = Set<String>()
         let baseline = observingSince ?? now
         observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
@@ -198,6 +200,10 @@ public actor LocalActivityReader {
                 continue
             }
             let identity = facts.identity, size = facts.size
+            if history != nil, var cursor = cursors[file], cursor.activity.ownsHistorySegment {
+                cursor.historyCursor.hooks(hooks.historyEvents, activity: cursor.activity, into: &batch)
+                cursors[file] = cursor
+            }
             if var existing = cursors[file], existing.identity == identity, existing.offset == size {
                 if let entry = named.first(where: { $0.url == file }) { existing.activity.updateTitle(entry.title); existing.activity.updateParent(entry.parentThreadID); cursors[file] = existing }
                 continue
@@ -206,6 +212,9 @@ public actor LocalActivityReader {
             defer { try? handle.close() }
             var cursor = cursors[file]
             let attaching = cursor.map { $0.offset > size || $0.identity != identity } ?? true
+            if attaching, let previous = cursor, history != nil, previous.activity.ownsHistorySegment {
+                batch.add(previous.activity, at: now, .state(.gap))
+            }
             if attaching {
                 var activity = metadata[file]?.activity ?? SessionActivity(id: file.lastPathComponent, phaseAwareRate: phaseAwareRate)
                 activity.setCodexRollout(file)
@@ -213,6 +222,7 @@ public actor LocalActivityReader {
                 cursor = Cursor(offset: 0, fragment: Data(), activity: activity, identity: identity)
             }
             guard var current = cursor else { continue }
+            if history != nil, attaching { current.historyCursor.pendingHooks = hooks.historyEvents }
             var dropPartial = false
             let budget = current.offset == 0 ? startupBytes : maxBytes
             if size - current.offset > UInt64(budget) {
@@ -234,6 +244,13 @@ public actor LocalActivityReader {
                 if current.activity.turnID != nil { current.gap = nil }
                 dropPartial = true
                 current.activity.markPartialRate()
+                if history != nil {
+                    current.historyCursor.partial = true
+                    if !attaching {
+                        batch.gaps.append(now.historyMS)
+                        batch.add(current.activity, at: now, .state(.gap))
+                    }
+                }
             }
             do {
                 try handle.seek(toOffset: current.offset)
@@ -247,14 +264,22 @@ public actor LocalActivityReader {
                     if let value = try? JSONSerialization.jsonObject(with: current.fragment.prefix(upTo: end)) as? [String: Any] {
                         if let gap = current.gap { current.activity.recoverCodexEnding(value, after: gap, now: now) }
                         current.activity.consume(value)
+                        if let history {
+                            current.historyCursor.consume(value, activity: current.activity, since: history.since, into: &batch)
+                        }
                         if current.activity.turnID != nil { current.gap = nil }
                         current.attention.consume(value, activity: current.activity, now: now)
                     }
                     current.fragment.removeSubrange(...end)
                 }
-                if current.fragment.count > maxBytes { current.fragment.removeAll(); current.attention.reset() }
+                if current.fragment.count > maxBytes {
+                    current.fragment.removeAll(); current.attention.reset()
+                    if history != nil { current.historyCursor.partial = true; batch.gaps.append(now.historyMS) }
+                }
                 if let entry = named.first(where: { $0.url == file }) { current.activity.updateTitle(entry.title); current.activity.updateParent(entry.parentThreadID) }
                 if current.activity.isInternalReview || current.activity.isIgnoredCodexSession {
+                    if history != nil, current.activity.historyAccountingOnly, current.activity.ownsHistorySegment,
+                       let thread = current.activity.threadID { accounting.insert(thread) }
                     if current.activity.isIgnoredCodexSession { ignoredIDs.insert(current.activity.canonicalized().id) }
                     metadata[file] = (identity, current.activity)
                     cursors.removeValue(forKey: file)
@@ -300,7 +325,10 @@ public actor LocalActivityReader {
                 }
                 if expiry > now { nextRunningExpiry = min(nextRunningExpiry ?? next, next) }
             }
-            if expiry <= now { cursors[file]?.activity.markUnconfirmed(); writerChecks.removeValue(forKey: file) }
+            if expiry <= now {
+                if history != nil { batch.add(activity, at: now, .state(.gap)) }
+                cursors[file]?.activity.markUnconfirmed(); writerChecks.removeValue(forKey: file)
+            }
             else { nextRunningExpiry = min(nextRunningExpiry ?? expiry, expiry) }
         }
         // Parent hints affect the published view and cursor selection, never
@@ -316,6 +344,19 @@ public actor LocalActivityReader {
             .sorted { ($0.lastObserved ?? .distantPast) > ($1.lastObserved ?? .distantPast) }
         // Questions follow the same closed state as their tasks.
         let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
+        if let history {
+            for value in unavailable where value.phase == .unknown && value.ownsHistorySegment {
+                batch.add(value, at: now, .state(.gap))
+            }
+            let eligible = Set(activities.filter { $0.codexOrigin?.delegated != true }.compactMap(\.threadID))
+            batch.rows.removeAll { row in
+                if eligible.contains(row.thread) { return false }
+                guard accounting.contains(row.thread), row.model?.lowercased().hasPrefix("codex-auto-review") == true else { return true }
+                if case .request = row.fact { return false }
+                return true
+            }
+            history.submit(batch)
+        }
         return (activities,
                 watchURLs + watched.sorted { (cursors[$0]?.activity.lastObserved ?? .distantPast) > (cursors[$1]?.activity.lastObserved ?? .distantPast) }, ignoredIDs,
                 requests.filter { !ignoredIDs.contains($0.activity.id) }.map { request in

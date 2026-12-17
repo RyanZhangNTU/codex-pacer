@@ -29,10 +29,10 @@ public actor DeepSeekActivityMonitor {
         reader = DeepSeekSessionReader(files: files); self.liveSessions = liveSessions
     }
 
-    public func start(home: URL, refreshPolicy: ActivityRefreshPolicy = .collapsed, update: @escaping Update) async {
+    public func start(home: URL, history: HistorySource? = nil, refreshPolicy: ActivityRefreshPolicy = .collapsed, update: @escaping Update) async {
         callback = update; policy = refreshPolicy
         guard self.home != home else { await publish(); return }
-        stop(); self.home = home; reader.reset(); state = DeepSeekActivityState(); baselinePending = true
+        stop(); self.home = home; reader.reset(); state = DeepSeekActivityState(); state.historySource = history; baselinePending = true
         let generation = self.generation
         watcher = ActivityLogWatcher(files: files, events: fileEvents, interval: 0.1, maximumDirectoryWatches: 4) { [weak self] discover in Task { await self?.fileChanged(discover: discover, generation: generation) } }
         await read(discover: true)
@@ -70,6 +70,7 @@ public actor DeepSeekActivityMonitor {
         // A turn quiet for a minute is live only while Harness holds its lock.
         let quiet = state.openSessions(quietFor: 60, now: clock())
         if !quiet.isEmpty { state.expire(candidates: quiet, live: liveSessions(reader.lockURLs(sessions: quiet))) }
+        state.publishHistory()
         await publish()
     }
     private func read(discover: Bool, publishNow: Bool = false) async {
@@ -77,6 +78,7 @@ public actor DeepSeekActivityMonitor {
         let date = clock(), result = reader.read(home: home, discover: discover, retaining: state.openSessions(now: date), now: date)
         for line in result.lines { state.consume(line.record, session: line.session, attaching: line.attaching, now: date) }
         state.measureContext(result.levels)
+        for session in result.gaps { state.historyGap(session, at: date) }
         var finished = false
         if result.caughtUp { finished = state.finishSettledWaits(now: date) }
         state.setAvailable(result.available, watching: !result.watchURLs.isEmpty)
@@ -85,6 +87,7 @@ public actor DeepSeekActivityMonitor {
             let open = state.openSessions()
             state.finalizeHistoricalBaseline(live: open.isEmpty ? [] : liveSessions(reader.lockURLs(sessions: open)))
         }
+        state.publishHistory()
         watcher?.update(result.watchURLs, interval: 0.1)
         if !result.caughtUp, catchup == nil {
             catchup = Task { [weak self] in

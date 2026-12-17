@@ -371,6 +371,14 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     // token_count and legacy tool results can omit identity. A child rollout can
     // contain copied ancestor turns, including when the reader attaches mid-file.
     private var ownsRolloutSegment = false
+    var ownsHistorySegment: Bool {
+        !ignoringInheritedHistory && !isIgnoredCodexSession && codexOrigin?.delegated != true &&
+            (!isInternalReview || historyAccountingOnly) && (parentThreadID == nil || ownsRolloutSegment)
+    }
+    // An auto-review seen in the ordinary read may consume quota. It never
+    // creates a task, watch or alert of its own.
+    var historyAccountingOnly: Bool { isInternalReview && modelName?.lowercased().hasPrefix("codex-auto-review") == true }
+    var historyContinues: Bool { continuedRequestStart != nil }
     mutating func updateParent(_ value: String?) {
         guard let value, let id = provider.validatedSessionID(value), id != threadID else { return }
         parentThreadID = id

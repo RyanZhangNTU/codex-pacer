@@ -1,0 +1,208 @@
+import XCTest
+@testable import PacerCore
+
+final class HistoryCaptureTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_800_000_000)
+    private let thread = "019a0000-0000-7000-8000-000000000099"
+    private var interval: DateInterval { .init(start: start, duration: 3600) }
+    private func home() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("SENTINEL-path-" + UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+    private func checkPrivacy(_ files: HistoryMemoryFiles, days: [HistoryDay]) throws {
+        var csv = Data()
+        try HistoryCSV.export(days, in: interval) { _, part in csv.append(part) }
+        for data in Array(files.files.values) + [csv] {
+            XCTAssertNil(data.range(of: Data("SENTINEL".utf8)))
+            XCTAssertNil(data.range(of: Data(thread.utf8)))
+        }
+    }
+    func testLocalCodexReplayRequestPairAndVerifiedRolloutQuota() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root)
+        let reset = start.addingTimeInterval(30_000)
+        let w = QuotaWindow(id: "codex/primary", usedPercent: 39, durationMinutes: 10080, resetsAt: reset)
+        source.quota(.init(buckets: [.init(id: "codex", name: nil, plan: nil, windows: [w], credits: nil)],
+                           capturedAt: start, accountScope: "SENTINEL-account", resetCredits: nil))
+        let format = ISO8601DateFormatter()
+        var data = Data()
+        func append(_ sec: Double, _ type: String, _ payload: [String: Any]) throws {
+            data += try JSONSerialization.data(withJSONObject: ["type": type, "payload": payload,
+                "timestamp": format.string(from: start.addingTimeInterval(sec))])
+            data.append(10)
+        }
+        try append(0, "session_meta", ["id": thread, "cwd": "/SENTINEL-path/demo", "title": "SENTINEL-title", "originator": "Codex Desktop"])
+        try append(1, "event_msg", ["type": "task_started", "turn_id": "turn"])
+        try append(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "turn"])
+        try append(3, "response_item", ["type": "message", "role": "user", "content": "SENTINEL-prompt"])
+        try append(5, "response_item", ["type": "message", "role": "assistant", "content": "SENTINEL-response"])
+        let usage = ["input_tokens": 280000, "cached_input_tokens": 220000, "cache_write_input_tokens": 600,
+                     "output_tokens": 200, "reasoning_output_tokens": 80, "total_tokens": 280200]
+        let limits: [String: Any] = ["limit_id": "codex", "primary": ["window_minutes": 10080, "used_percent": 40,
+                                     "resets_at": Int(reset.timeIntervalSince1970)], "credits": "SENTINEL-credentials"]
+        let count: [String: Any] = ["type": "token_count", "info": ["last_token_usage": usage,
+            "total_token_usage": usage, "model_context_window": 400000] as [String: Any], "rate_limits": limits]
+        try append(6, "event_msg", count)
+        try append(7, "token_usage_record", ["turn_id": "turn", "thread_id": thread, "response_id": "r", "usage": usage])
+        try append(8, "event_msg", count)
+        try append(9, "response_item", ["type": "function_call", "name": "exec_command", "call_id": "call",
+                                       "arguments": #"{"cmd":"SENTINEL-command"}"#])
+        try append(11, "response_item", ["type": "function_call_output", "call_id": "call", "output": "SENTINEL-output"])
+        try append(12, "event_msg", ["type": "task_complete", "turn_id": "turn", "time_to_first_token_ms": 1200])
+        try data.write(to: file)
+        try CodexHookFixture.announce([file], home: root, turn: "turn", at: start)
+        let reader = LocalActivityReader()
+        for _ in 0..<2 {
+            _ = await reader.read(home: root, now: start.addingTimeInterval(13), phaseAwareRate: true, history: source)
+            await reader.reset()
+        }
+        await recorder.flush()
+        let days = await recorder.records(in: interval)
+        let s = try XCTUnwrap(days.first?.segments.values.first)
+        XCTAssertEqual(s.project, "demo"); XCTAssertEqual(s.requests.count, 1)
+        let r = try XCTUnwrap(s.requests.values.first)
+        XCTAssertEqual(r.model, "gpt-6.3-astra"); XCTAssertEqual(r.tokens.input, 59400)
+        XCTAssertEqual(r.tokens.total, 280200); XCTAssertEqual(r.tokens.output, 200)
+        XCTAssertFalse(r.partial); XCTAssertEqual(r.firstOutput, .reported)
+        XCTAssertEqual(r.ttft, 1200); XCTAssertEqual(r.capacity, 400000)
+        XCTAssertEqual(s.tools.values.first?.name, "exec_command")
+        XCTAssertEqual(s.marks.last?.state, .completed)
+        XCTAssertEqual(days.flatMap(\.quota).map(\.used), [39,40,40])
+        try checkPrivacy(files, days: days)
+    }
+
+    func testCodexSkippedAppendMarksGapWithoutRepairingOrReplayingHistory() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+        func line(_ offset: Double, _ type: String, _ payload: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(offset)),
+                                                      "type": type, "payload": payload]) + Data([10])
+        }
+        try (line(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
+             line(-100, "event_msg", ["type": "task_started", "turn_id": "old"]) +
+             line(-10, "event_msg", ["type": "task_complete", "turn_id": "old"]) +
+             line(1, "event_msg", ["type": "task_started", "turn_id": "live"])).write(to: file)
+        try CodexHookFixture.announce([file], home: root, turn: "live", at: start)
+        _ = await reader.read(home: root, now: start.addingTimeInterval(2), history: source)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: line(3, "response_item", ["type": "function_call", "name": "Bash", "call_id": "skipped"]))
+        try handle.write(contentsOf: Data(repeating: 32, count: 150000) + Data([10]))
+        try handle.write(contentsOf: line(4, "response_item", ["type": "function_call", "name": "Read", "call_id": "kept"]))
+        try handle.close()
+        _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
+        let days = await recorder.records(in: interval)
+        XCTAssertEqual(days.first?.segments.count, 1)
+        let segment = try XCTUnwrap(days.first?.segments.values.first)
+        XCTAssertTrue(segment.partial)
+        XCTAssertEqual(segment.tools.values.compactMap(\.name), ["Read"])
+        XCTAssertEqual(days.first?.gaps[.codex]?.last, start.historyMS + 5000)
+    }
+
+    func testClaude118RepeatedBlocksAndLateExactSpan() async throws {
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.claude, home: home())
+        var state = ClaudeActivityState()
+        state.history = HistoryBatch()
+        func send(_ kind: String, _ seconds: Double, _ fields: [String: Any] = [:]) {
+            var row: [String: Any] = ["kind": kind, "sessionId": thread, "promptId": "p", "at": start.timeIntervalSince1970 + seconds, "origin": "hook"]
+            row.merge(fields) { _, new in new }
+            state.consume(ClaudeActivityRecord.encode(row)!, now: start.addingTimeInterval(250))
+        }
+        send("prompt", 0)
+        let format = ISO8601DateFormatter()
+        for i in 1...118 {
+            let at = start.addingTimeInterval(Double(i * 2))
+            let usage: [String: Any] = ["input_tokens": 101, "cache_read_input_tokens": 100000,
+                "cache_creation_input_tokens": 5000, "cache_creation": ["ephemeral_1h_input_tokens": 4900, "ephemeral_5m_input_tokens": 100],
+                "speed": "fast", "output_tokens": 80, "inference_geo": "SENTINEL-geo"]
+            let content: [[String: Any]] = [["type": "text", "text": "SENTINEL-response"]]
+            let message: [String: Any] = ["model": "claude-haiku-5-5", "id": "m\(i)", "usage": usage,
+                                           "content": content, "stop_reason": "end_turn"]
+            let bytes = try JSONSerialization.data(withJSONObject: ["type": "assistant", "timestamp": format.string(from: at),
+                "sessionId": thread, "promptId": "p", "requestId": "r\(i)", "message": message, "sessionTitle": "SENTINEL-title"])
+            let fields = try XCTUnwrap(ClaudeTranscriptFields(bytes))
+            let rows = ClaudeActivityRecord.transcript(fields, sessionID: thread, history: true)
+            for row in rows + rows { state.consume(row, now: at) }
+            state.releaseCompletedRequests(now: at)
+        }
+        send("request", 236, ["origin": "telemetry", "requestId": "r118", "outputTokens": 81, "durationMs": 1800,
+                             "startedAt": start.timeIntervalSince1970 + 234.2, "ttftMs": 200])
+        send("toolStart", 237, ["itemId": "t"])
+        send("approval", 238, ["itemId": "t"])
+        send("toolEnd", 239, ["itemId": "t"])
+        send("stopVerified", 240, ["origin": "transcript"])
+        source.submit(try XCTUnwrap(state.history))
+        await recorder.flush()
+        let days = await recorder.records(in: interval)
+        let segment = try XCTUnwrap(days.first?.segments.values.first)
+        XCTAssertEqual(segment.requests.count, 118)
+        XCTAssertEqual(segment.requests.values.filter { $0.duration != nil }.count, 118)
+        let exact = try XCTUnwrap(segment.requests.values.first { $0.timing == .reported })
+        XCTAssertEqual(exact.tokens.total, 105182); XCTAssertEqual(exact.tokens.write5m, 100)
+        XCTAssertEqual(exact.tokens.write1h, 4900); XCTAssertEqual(exact.speed, .fast)
+        XCTAssertEqual(exact.ttft, 200); XCTAssertEqual(exact.generation, 1600)
+        XCTAssertEqual(segment.tools.count, 1)
+        XCTAssertTrue(segment.marks.contains { $0.state == .waitingForUser })
+        XCTAssertEqual(segment.marks.last?.state, .completed)
+        try checkPrivacy(files, days: days)
+    }
+
+    func testCodexCompactionTriggerAndDuplicateBoundary() throws {
+        let raw: [String: Any] = ["v": 1, "hook": 1, "event": "PreCompact", "turn": "t", "thread": thread,
+                                  "at": start.timeIntervalSince1970, "trigger": "auto"]
+        let hook = try XCTUnwrap(CodexHookEvent.decode(JSONSerialization.data(withJSONObject: raw)))
+        var a = SessionActivity(id: thread, sessionID: thread), batch = HistoryBatch(), cursor = CodexHistoryCursor()
+        cursor.pendingHooks = [hook]
+        func emit(_ type: String, _ payload: [String: Any], _ seconds: Double) {
+            let row: [String: Any] = ["type": type, "payload": payload,
+                "timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(seconds))]
+            a.consume(row); cursor.consume(row, activity: a, since: start.historyMS, into: &batch)
+        }
+        emit("event_msg", ["type": "task_started", "turn_id": "t"], 0)
+        emit("compacted", ["turn_id": "t"], 1)
+        emit("event_msg", ["type": "item_completed", "thread_id": thread, "turn_id": "t",
+                           "item": ["type": "ContextCompaction"]], 2)
+        let triggers = batch.rows.compactMap { row -> HistoryTrigger? in
+            if case let .compact(c) = row.fact { return c.trigger }
+            return nil
+        }
+        XCTAssertEqual(triggers, [.automatic])
+    }
+
+    func testDeepSeekStepCostBackgroundAndBaseline() async throws {
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        var state = DeepSeekActivityState()
+        state.historySource = recorder.bind(.deepseek, home: home())
+        func send(_ i: Int, _ event: DeepSeekLogEvent, historical: Bool = false) {
+            state.consume(.init(seq: i, at: start.addingTimeInterval(Double(i)), event: event),
+                          session: thread, attaching: historical, now: start.addingTimeInterval(20))
+        }
+        send(0, .turnStart(1), historical: true); send(1, .turnEnd(turn: 1, outcome: .completed), historical: true)
+        send(2, .turnStart(2)); send(3, .stepStart(turn: 2, step: 1))
+        send(6, .response(.init(turn: 2, step: 1, model: "deepseek-flash",
+            usage: .init(input: 42, cacheRead: 18000, cacheWrite: 500, output: 100),
+            firstChunkAt: start.addingTimeInterval(4), lastChunkAt: start.addingTimeInterval(6), hasText: true,
+            hasReasoning: false, toolCalls: 1)))
+        send(7, .toolCall(turn: 2, call: "c", kind: .search("search")))
+        send(8, .jobStarted(id: "j", owner: thread, rootCall: "c"))
+        send(9, .toolResult(call: "c")); send(10, .turnEnd(turn: 2, outcome: .completed))
+        send(11, .jobSettled(id: "j", owner: thread))
+        _ = state.finishSettledWaits(now: start.addingTimeInterval(35))
+        state.publishHistory(); await recorder.flush()
+        let days = await recorder.records(in: interval)
+        XCTAssertEqual(days.flatMap { $0.segments.values }.count, 1)
+        let s = try XCTUnwrap(days.first?.segments.values.first)
+        XCTAssertEqual(s.requests.values.first?.ttft, 1000); XCTAssertNotNil(s.requests.values.first?.costNanoCNY)
+        XCTAssertEqual(s.tools.count, 2); XCTAssertEqual(s.tools.values.compactMap(\.costNanoCNY), [5000000])
+        XCTAssertEqual(s.marks.map(\.state), [.running, .waitingForBackground, .completed])
+        try checkPrivacy(files, days: days)
+    }
+}

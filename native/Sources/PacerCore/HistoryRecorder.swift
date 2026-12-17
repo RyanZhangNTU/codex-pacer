@@ -1,0 +1,260 @@
+import Foundation
+
+/// A collector keeps its original ticket for the entire read, including any callbacks.
+public struct HistorySource: Sendable {
+    let provider: AgentProvider
+    let home: URL
+    let id: UUID
+    let since: Int
+    let recorder: HistoryRecorder
+
+    func submit(_ batch: HistoryBatch) {
+        if !batch.rows.isEmpty || !batch.gaps.isEmpty { recorder.record(batch, from: self) }
+    }
+    package func quota(_ reading: QuotaSnapshot?) { recorder.quota(reading, from: self) }
+}
+
+/// A single FIFO orders publication, revocation, Clear and durable writes. A flush
+/// joins earlier batches without ever blocking the host's main actor.
+package final class HistoryRecorder: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "pacer.history", qos: .utility)
+    private let clock: @Sendable () -> Date
+    private let store: HistoryStore
+    private var bindings: [AgentProvider: UUID] = [:]
+    private struct Account {
+        let scope: String
+        var since: Int
+        var captured: Int
+        var windows: [String: QuotaWindow] = [:]
+        var redeemed = Set<String>()
+        var plan: String?
+    }
+    private var accounts: [AgentProvider: Account] = [:]
+    private var lastSample: [String: HistoryQuota] = [:]
+    private var seen: [String: Int] = [:]
+    package init(storage: any HistoryStorage, clock: @escaping @Sendable () -> Date = { Date() }) {
+        store = HistoryStore(storage); self.clock = clock
+        let now = clock().historyMS
+        queue.async { self.store.open(now: now) }
+    }
+
+    package func bind(_ provider: AgentProvider, home: URL) -> HistorySource {
+        let source = HistorySource(provider: provider, home: home, id: UUID(), since: clock().historyMS, recorder: self)
+        queue.async {
+            self.bindings[provider] = source.id
+            self.accounts[provider] = nil
+            self.gap(provider, at: source.since)
+        }
+        return source
+    }
+    package func invalidate(_ provider: AgentProvider) {
+        let now = clock().historyMS
+        queue.async {
+            guard self.bindings.removeValue(forKey: provider) != nil else { return }
+            self.accounts[provider] = nil
+            self.gap(provider, at: now)
+        }
+    }
+    package func maintenance() {
+        let now = clock().historyMS
+        queue.async { self.store.maintain(now: now) }
+    }
+    package func flush() async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.store.flush(now: self.clock().historyMS)
+                continuation.resume()
+            }
+        }
+    }
+    package func status() async -> HistoryStatus {
+        await withCheckedContinuation { next in queue.async { next.resume(returning: self.store.status) } }
+    }
+    package func setRetention(_ retention: HistoryRetention) async throws {
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            queue.async { next.resume(with: Result { try self.store.setRetention(retention, now: self.clock().historyMS) }) }
+        }
+    }
+    package func clear() async throws {
+        try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
+            queue.async {
+                self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll()
+                next.resume(with: Result { try self.store.clear(now: self.clock().historyMS) })
+            }
+        }
+    }
+    /// Returns overlapping UTC shards. Clip to calendar boundaries in the query.
+    /// Account-derived fields are available only for currently verified scopes.
+    package func records(in interval: DateInterval) async -> [HistoryDay] {
+        await withCheckedContinuation { next in
+            queue.async {
+                let scopes = Set(self.accounts.values.map(\.scope))
+                var days = self.store.snapshots(from: interval.start.historyMS, until: interval.end.historyMS)
+                for i in days.indices {
+                    days[i].quota.removeAll { !scopes.contains($0.scope) }
+                    for (id, segment) in days[i].segments {
+                        for (request, row) in segment.requests where row.scope.map({ !scopes.contains($0) }) == true {
+                            days[i].segments[id]?.requests[request]?.scope = nil
+                        }
+                    }
+                }
+                next.resume(returning: days)
+            }
+        }
+    }
+
+    func lookupKey() async -> HistoryKey? {
+        await withCheckedContinuation { next in queue.async { next.resume(returning: self.store.key) } }
+    }
+    private func gap(_ provider: AgentProvider, at: Int) {
+        guard at >= store.status.since else { return }
+        store.edit(HistoryStore.day(at)) { day in
+            if day.gaps[provider]?.last != at { day.gaps[provider, default: []].append(at) }
+        }
+    }
+
+    fileprivate func record(_ batch: HistoryBatch, from source: HistorySource) {
+        queue.async {
+            guard self.bindings[source.provider] == source.id, let key = self.store.key else { return }
+            let now = self.clock().historyMS
+            let floor = max(source.since, self.store.status.since)
+            for at in batch.gaps where at >= floor && at <= now + 300_000 { self.gap(source.provider, at: at) }
+            for row in batch.rows where row.at >= floor && row.at <= now + 300_000 {
+                self.accept(row, source: source, key: key, floor: floor)
+                if self.store.needsFlush { self.store.flush(now: now) }
+            }
+            self.store.maintain(now: now)
+        }
+    }
+    private func accept(_ row: HistoryObservation, source: HistorySource, key: HistoryKey, floor: Int) {
+        let provider = source.provider
+        let account = accounts[provider]
+        let bound = account.flatMap { row.at >= $0.since && row.at <= $0.captured + 600_000 ? $0 : nil }
+        if case let .rollout(window, minutes, reset, used) = row.fact {
+            guard provider == .codex, let bound, let verified = bound.windows[window],
+                  verified.durationMinutes == minutes, let deadline = verified.resetsAt?.historyMS,
+                  abs(deadline - reset) <= 60_000, reset > row.at else { return }
+            sample(.init(provider: provider, scope: bound.scope, window: key.digest("window", window),
+                         minutes: minutes, reset: reset, at: row.at, used: used, serviceWide: window.hasPrefix("codex/"), rollout: true, plan: bound.plan))
+            return
+        }
+
+        let session = key.session(provider, home: source.home, thread: row.thread)
+        let id = key.digest("segment", session, row.turn)
+        let parent = row.parent.map { key.session(provider, home: source.home, thread: $0) }
+        let started = min(row.started ?? row.at, row.at)
+        // A late latency/accounting correction belongs to the request's day even
+        // if the turn finished across midnight.
+        let base: Int
+        if case let .request(request) = row.fact {
+            guard request.at >= floor else { return }
+            base = HistoryStore.day(request.at)
+        } else { base = HistoryStore.day(row.at) }
+        store.edit(base) { day in
+            if day.segments[id] == nil {
+                day.segments[id] = HistorySegment(id: id, session: session, provider: provider, parent: parent,
+                    project: HistoryMetadata.project(row.project), model: HistoryMetadata.identifier(row.model),
+                    start: max(floor, base, started), last: row.at, partial: started < floor || row.started == nil)
+            }
+            day.segments[id]?.apply(row, key: key, floor: floor, scope: bound?.scope)
+        }
+    }
+
+    fileprivate func quota(_ reading: QuotaSnapshot?, from source: HistorySource) {
+        queue.async {
+            let provider = source.provider
+            guard self.bindings[provider] == source.id, let key = self.store.key else { return }
+            guard let reading, let identity = reading.accountScope, !identity.isEmpty else {
+                if self.accounts.removeValue(forKey: provider) != nil { self.gap(provider, at: self.clock().historyMS) }
+                return
+            }
+            let at = reading.capturedAt.historyMS, now = self.clock().historyMS
+            guard at >= max(source.since, self.store.status.since), at <= now + 5000 else { return }
+            let scope = key.digest("quota", provider.rawValue, source.home.standardizedFileURL.path, identity)
+            let old = self.accounts[provider]
+            guard old == nil || at >= old!.captured else { return }
+            let changed = old?.scope != scope
+            if changed, old != nil { self.gap(provider, at: at) }
+            var account = changed ? Account(scope: scope, since: at, captured: at) : old!
+            let redeems = Set((reading.resetCredits?.credits ?? []).filter { $0.status == "redeemed" }.map { key.digest("reset", $0.id) })
+            let redeemed = !changed && !redeems.subtracting(account.redeemed).isEmpty
+            if reading.resetCredits?.credits != nil { account.redeemed.formUnion(redeems) }
+            account.captured = at; account.windows.removeAll()
+            for bucket in reading.buckets.prefix(64) {
+                let plan = bucket.plan.map { key.digest("plan", $0) }
+                if bucket.id == "codex" { account.plan = plan }
+                for w in bucket.windows.prefix(8) {
+                    guard let minutes = w.durationMinutes, (1...44640).contains(minutes),
+                          let used = w.usedPercent, (0...100).contains(used) else { continue }
+                    let reset = w.resetsAt?.historyMS
+                    if let reset, reset <= at || reset - at > 31 * HistoryShard.span { continue }
+                    account.windows[w.id] = w
+                    self.sample(.init(provider: provider, scope: scope, window: key.digest("window", w.id),
+                        minutes: minutes, reset: reset, at: at, used: used, serviceWide: bucket.id == provider.rawValue, gap: changed, redeemed: redeemed, plan: plan))
+                }
+            }
+            self.accounts[provider] = account
+            self.store.maintain(now: now)
+        }
+    }
+
+    /// Keep every change, including the final lower observation before each step.
+    /// Flat runs otherwise need only the first and latest reading per display bin.
+    private func sample(_ q: HistoryQuota) {
+        guard (0...100).contains(q.used) else { return }
+        let id = q.scope + q.window
+        let prior = lastSample[id]
+        guard prior == nil || q.at > prior!.at else { return }
+        var next = q
+        next.gap = q.gap || prior.map { q.at - $0.at > 600_000 } != false
+        let same = prior.map { $0.used == q.used && $0.reset == q.reset && $0.plan == q.plan && $0.at / 900_000 == q.at / 900_000 } == true
+        store.edit(HistoryStore.day(q.at)) { day in
+            if same, !next.gap, !next.redeemed, let i = seen[id], day.quota.indices.contains(i),
+               day.quota[i] == prior, !day.quota[i].gap, !day.quota[i].redeemed {
+                day.quota[i] = next
+            } else {
+                day.quota.append(next)
+                seen[id] = same ? day.quota.count - 1 : nil
+            }
+        }
+        lastSample[id] = next
+    }
+}
+
+extension HistorySegment {
+    mutating func apply(_ row: HistoryObservation, key: HistoryKey, floor: Int, scope: String?) {
+        last = max(last, row.at)
+        if let name = HistoryMetadata.identifier(row.model) { model = name }
+        if let folder = HistoryMetadata.project(row.project) { project = folder }
+        continuation = continuation || row.continuation
+        switch row.fact {
+        case .state(let state):
+            let mark = HistoryMark(at: row.at, state: state)
+            guard !marks.contains(mark) else { return }
+            marks.append(mark)
+            if state == .gap { partial = true }
+        case .request(var request):
+            guard request.at >= floor, request.tokens.valid, request.id.utf8.count <= 512 else { return }
+            request.id = key.digest("request", id, request.id)
+            request.model = HistoryMetadata.identifier(request.model) ?? model
+            request.scope = scope
+            if request.partial { partial = true }
+            if let start = request.start, start < floor {
+                request.start = nil; request.ttft = nil; request.timing = .unavailable; request.partial = true; partial = true
+            }
+            if requests[request.id] != nil { requests[request.id]?.merge(request) }
+            else { requests[request.id] = request }
+        case .tool(var tool):
+            tool.id = key.digest("tool", id, tool.id)
+            tool.name = HistoryMetadata.identifier(tool.name)
+            tool.parent = tool.parent.map { key.digest("tool", id, $0) }
+            if tools[tool.id] != nil { tools[tool.id]?.merge(tool) }
+            else { tools[tool.id] = tool }
+        case .compact(let c):
+            if !compactions.contains(c) { compactions.append(c) }
+        case let .context(used, capacity):
+            context = used; self.capacity = capacity; contextAt = row.at
+        case .rollout: break
+        }
+    }
+}

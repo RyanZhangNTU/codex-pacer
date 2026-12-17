@@ -30,6 +30,7 @@ public struct CodexHookEvent: Equatable, Sendable {
     public let agentTranscript: String?
     public let approval: Approval?
     public let reason: String?
+    var compactTrigger: HistoryTrigger = .unknown
 
     public init(hook: Int, at: Date, kind: Kind, thread: String, turn: String? = nil, agent: String? = nil, agentType: String? = nil,
                 transcript: String? = nil, agentTranscript: String? = nil, approval: Approval? = nil, reason: String? = nil) {
@@ -66,8 +67,14 @@ public struct CodexHookEvent: Equatable, Sendable {
         case let value as String: guard let parsed = Approval(rawValue: value) else { return nil }; approval = parsed
         default: return nil
         }
-        return CodexHookEvent(hook: hook, at: Date(timeIntervalSince1970: at), kind: kind, thread: thread, turn: turn, agent: agent,
+        var event = CodexHookEvent(hook: hook, at: Date(timeIntervalSince1970: at), kind: kind, thread: thread, turn: turn, agent: agent,
                               agentType: agentType, transcript: transcript, agentTranscript: agentTranscript, approval: approval, reason: reason)
+        switch row["trigger"] as? String {
+        case "auto", "automatic": event.compactTrigger = .automatic
+        case "manual": event.compactTrigger = .manual
+        default: break
+        }
+        return event
     }
 
     /// The hook's identifier grammar: `^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$`.

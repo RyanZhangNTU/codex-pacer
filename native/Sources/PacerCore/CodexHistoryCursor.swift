@@ -1,0 +1,149 @@
+import Foundation
+
+/// Observes the dictionary already consumed by SessionActivity. The live meter owns
+/// window timing. Accounting can still be useful when no window was measurable.
+struct CodexHistoryCursor {
+    var partial = false
+    var pendingHooks: [CodexHookEvent] = []
+    private var turn: String?
+    private var previous: Int?
+    private var firstOutput: Int?
+    private var first: HistoryRequest?
+    private var pending: (request: HistoryRequest, exact: Bool)?
+    private var trigger: HistoryTrigger = .unknown
+    private var lastBoundary: Int?
+    private var waiting = false
+    private var permissionAt: Int?
+    private var background = false
+    private var seenOutput = false
+    private var recent = [String]()
+
+    mutating func hooks(_ events: [CodexHookEvent], activity: SessionActivity, into batch: inout HistoryBatch) {
+        for e in events where (e.agent ?? e.thread) == activity.threadID && e.turn != nil && e.turn == activity.turnID {
+            if e.kind.isCompaction, e.compactTrigger != .unknown { trigger = e.compactTrigger }
+            if e.kind == .permissionRequest, activity.codexApprovalReviewer?.kind == .user,
+               activity.codexApprovalReviewer?.turn == e.turn, activity.phase == .running {
+                batch.add(activity, at: e.at, .state(.waitingForUser)); waiting = true; permissionAt = e.at.historyMS
+            }
+        }
+    }
+    mutating func consume(_ value: [String: Any], activity a: SessionActivity, since: Int, into batch: inout HistoryBatch) {
+        guard a.ownsHistorySegment, let current = a.turnID, let p = value["payload"] as? [String: Any],
+              let outer = value["type"] as? String, let stamp = value["timestamp"] as? String,
+              let date = SessionActivity.parseDate(stamp), date.historyMS >= since,
+              (p["turn_id"] as? String).map({ $0 == current }) ?? true,
+              (p["thread_id"] as? String).map({ $0.lowercased() == a.threadID }) ?? true else { return }
+        let kind = p["type"] as? String, ms = date.historyMS
+        if current != turn {
+            turn = current; first = nil; pending = nil; firstOutput = nil; recent.removeAll()
+            waiting = false; permissionAt = nil; background = false; seenOutput = false; trigger = .unknown; lastBoundary = nil
+            partial = true
+        }
+        if !pendingHooks.isEmpty { hooks(pendingHooks, activity: a, into: &batch); pendingHooks.removeAll() }
+        if waiting && a.phase != .waitingForInput && outer != "token_usage_record" && ms > (permissionAt ?? 0) {
+            batch.state(a, at: date); waiting = false; permissionAt = nil
+        }
+        if outer == "event_msg", kind == "task_started" {
+            // The attach prelude can already have established this turn before
+            // the cursor reaches its actual start in the contiguous tail.
+            partial = false
+            batch.state(a, at: date, continuation: a.historyContinues)
+        }
+        if outer == "response_item" {
+            if kind == "reasoning" || kind == "message" && p["role"] as? String == "assistant" {
+                seenOutput = true
+            }
+            if let call = CodexProgressEvidence.identifier(p["call_id"]) {
+                if kind == "function_call" || kind == "custom_tool_call" {
+                    seenOutput = true
+                    let name = HistoryMetadata.identifier(p["name"] as? String)
+                    batch.add(a, at: date, .tool(.init(id: call, name: name, start: ms, mode: .foreground)))
+                    if a.phase == .waitingForInput { batch.state(a, at: date); waiting = true }
+                } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+                    batch.add(a, at: date, .tool(.init(id: call, end: ms)))
+                }
+            }
+        }
+        if background != (a.currentBackgroundWait != nil) {
+            background = a.currentBackgroundWait != nil; batch.state(a, at: date)
+        }
+        if outer == "compacted" || (outer == "event_msg" && kind == "item_completed" &&
+            (p["item"] as? [String: Any])?["type"] as? String == "ContextCompaction") {
+            if lastBoundary.map({ abs(ms - $0) > 10_000 }) ?? true {
+                batch.add(a, at: date, .compact(.init(at: ms, trigger: trigger)))
+                lastBoundary = ms; trigger = .unknown
+            }
+        }
+        if outer == "event_msg", kind == "item_completed", let n = SessionActivity.loggedFirstOutput(p),
+           n.isFinite, n > 0, n <= Double(ms), firstOutput == nil { firstOutput = Int(n) }
+        if outer == "event_msg", kind == "task_complete" || kind == "turn_aborted" {
+            guard a.phaseChangedAt == date || a.awaitsCodexGoal else { return }
+            batch.state(a, at: date)
+            let reported = ClaudeQuotaDecoder.number(p["time_to_first_token_ms"]).map { $0 / 1000 }
+            if var r = first, !r.partial, r.ttft == nil || reported != nil,
+               let latency = reported ?? a.firstTokenLatency, latency.isFinite, latency >= 0, latency <= 3600,
+               let duration = r.duration, Int(latency * 1000) <= duration {
+                r.ttft = Int(latency * 1000); r.firstOutput = reported != nil ? .reported : .observed
+                batch.add(a, at: date, .request(r))
+            }
+        }
+        let exact = outer == "token_usage_record"
+        guard exact || outer == "event_msg" && kind == "token_count" else { return }
+        if !exact, let limits = p["rate_limits"] as? [String: Any] {
+            for lane in ["primary", "secondary"] {
+                guard let w = limits[lane] as? [String: Any], let minutes = TaskContextLevel.count(w["window_minutes"]),
+                      let reset = TaskContextLevel.count(w["resets_at"]), reset < 253_402_300_800,
+                      let used = ClaudeQuotaDecoder.number(w["used_percent"]), (0...100).contains(used) else { continue }
+                guard let bucket = HistoryMetadata.identifier(limits["limit_id"] as? String ?? "codex") else { continue }
+                batch.add(a, at: date, .rollout(window: bucket + "/" + lane, minutes: minutes, reset: reset * 1000, used: used))
+            }
+        }
+        let info = p["info"] as? [String: Any]
+        guard let usage = (exact ? p["usage"] : info?["last_token_usage"]) as? [String: Any],
+              let output = TaskContextLevel.count(usage["output_tokens"]), output > 0 else { return }
+        let rawID: String
+        if exact {
+            guard let id = p["response_id"] as? String, !id.isEmpty, id.utf8.count <= 256,
+                  p["thread_id"] as? String == a.threadID, p["turn_id"] as? String == current, !recent.contains(id) else { return }
+            recent.append(id); if recent.count > 64 { recent.removeFirst() }
+            rawID = id
+        } else {
+            let total = info?["total_token_usage"] as? [String: Any]
+            guard let cumulative = TaskContextLevel.count(total?["output_tokens"]), cumulative != previous else { return }
+            let before = previous; previous = cumulative
+            let reconciled = before.map { cumulative >= $0 && cumulative - $0 == output } ?? false
+            guard seenOutput || pending?.exact == true || reconciled || a.historyAccountingOnly else { return }
+            if let before, cumulative < before || cumulative - before < output { partial = true; return }
+            rawID = "count-\(cumulative)"
+        }
+        // The same response may have both accounting records in either order.
+        let pair = pending.flatMap { prev -> HistoryRequest? in
+            guard prev.exact != exact, !seenOutput, (0...30_000).contains(ms - prev.request.at),
+                  prev.request.tokens.output == output || a.responsePerformance?.responseID == rawID else { return nil }
+            return prev.request
+        }
+        var r = pair ?? HistoryRequest(id: rawID, at: ms, tokens: .init(), partial: partial)
+        if exact || pair == nil { r.tokens.output = output }
+        if let input = TaskContextLevel.count(usage["input_tokens"]), let read = TaskContextLevel.count(usage["cached_input_tokens"]),
+           input >= read, r.tokens.input == nil {
+            let write = TaskContextLevel.count(usage["cache_write_input_tokens"]) ?? 0
+            if write <= input - read {
+                r.tokens.input = input - read - write; r.tokens.read = read; r.tokens.write = write
+            } else { r.partial = true }
+        }
+        r.context = TaskContextLevel.count(usage["total_tokens"]) ?? r.context
+        r.capacity = TaskContextLevel.count(info?["model_context_window"]) ?? r.capacity
+        if let sample = a.responsePerformance, sample.turnID == current,
+           sample.responseID == rawID || (!exact && sample.responseID == nil && sample.outputTokens == output &&
+              (0...30_000).contains(ms - sample.completedAt.historyMS)) {
+            r.start = sample.startedAt.historyMS; r.end = sample.completedAt.historyMS; r.timing = .observed
+            if let firstOutput, firstOutput >= sample.startedAt.historyMS, firstOutput <= sample.completedAt.historyMS {
+                r.ttft = firstOutput - sample.startedAt.historyMS; r.firstOutput = .observed
+            }
+        }
+        if first == nil || first?.id == r.id { first = r }
+        pending = pair == nil ? (r, exact) : nil
+        firstOutput = nil; seenOutput = false
+        batch.add(a, at: date, .request(r))
+    }
+}

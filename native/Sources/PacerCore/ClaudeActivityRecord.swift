@@ -68,7 +68,8 @@ enum ClaudeActivityRecord {
     private static func contextTokens(_ usage: [String: JSONFieldView]) -> Int? {
         guard usage["input_tokens"] != nil, usage["output_tokens"] != nil else { return nil }
         var total = 0
-        for field in usage.values {
+        for key in usageKeys {
+            guard let field = usage[key] else { continue }
             guard let n = field.integer(), n >= 0, n <= Int.max - total else { return nil }
             total += n
         }
@@ -88,7 +89,7 @@ enum ClaudeActivityRecord {
     /// - Parameter stopHookFailuresOnly: every error in this record's stop summary
     ///   is a Stop hook that failed without blocking, so the turn still ended.
     static func transcript(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil, promptID: String? = nil,
-                           stopHookFailuresOnly: Bool = false) -> [Data] {
+                           stopHookFailuresOnly: Bool = false, history: Bool = false) -> [Data] {
         let fields = parsed.values
         guard let kind = fields["type"]?.string(),
               let session = identifier(fields["sessionId"]?.string() ?? sessionID), session == (parentID ?? sessionID) else { return [] }
@@ -117,7 +118,7 @@ enum ClaudeActivityRecord {
             metadata["model"] = model
             if let effort = fields["perTurnEffort"]?.string(limit: 32) ?? fields["effort"]?.string(limit: 32) { metadata["effort"] = effort }
         }
-        let usage = message["usage"].flatMap { try? $0.fields(usageKeys) }
+        let usage = message["usage"].flatMap { try? $0.fields(history ? usageKeys.union(["cache_creation", "speed"]) : usageKeys) }
         // Copied conversation history can appear in a child's file. Only the
         // matching agent's own records can measure that child's window.
         let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fileAgent != nil
@@ -199,11 +200,17 @@ enum ClaudeActivityRecord {
         var toolStarts: [(String, String)] = [], toolEnds: [String] = [], modelKinds: Set<String> = []
         // A self-reported estimate (`⟦62%⟧`) opens a reply. Only the first few
         // bytes of the text are decoded and only the number leaves this scope.
+        var backgroundTools: Set<String> = []
         var progress: Int?
         if let content, content.isArray, let values = try? content.elements(maximumCount: 128) {
             for item in values {
-                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text"]), let type = f["type"]?.string() else { continue }
-                if type == "tool_use", let id = identifier(f["id"]?.string()) { toolStarts.append((id, f["name"]?.string() ?? "")) }
+                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text", "input"]), let type = f["type"]?.string() else { continue }
+                if type == "tool_use", let id = identifier(f["id"]?.string()) {
+                    toolStarts.append((id, f["name"]?.string() ?? ""))
+                    if history, (try? f["input"]?.fields(["run_in_background"])["run_in_background"]?.boolean()) == true {
+                        backgroundTools.insert(id)
+                    }
+                }
                 else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) { toolEnds.append(id) }
                 else if ["thinking", "text"].contains(type) {
                     modelKinds.insert(type)
@@ -247,6 +254,17 @@ enum ClaudeActivityRecord {
                 value["messageId"] = messageID; value["outputTokens"] = output; value["toolIds"] = toolStarts.map { $0.0 }
                 // Claude Code knows a response's stop reason only after it ends.
                 if let stop = message["stop_reason"]?.string(limit: 64) ?? fields["stop_reason"]?.string(limit: 64), !stop.isEmpty { value["terminal"] = true }
+                if history, ownsContext, let model = HistoryMetadata.identifier(metadata["model"] as? String), let usage,
+                   let input = usage["input_tokens"]?.integer(), input >= 0 {
+                    value["historyModel"] = model
+                    value["input"] = input
+                    value["read"] = usage["cache_read_input_tokens"]?.integer() ?? 0
+                    value["write"] = usage["cache_creation_input_tokens"]?.integer() ?? 0
+                    let creation = try? usage["cache_creation"]?.fields(["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"])
+                    value["write5m"] = creation?["ephemeral_5m_input_tokens"]?.integer()
+                    value["write1h"] = creation?["ephemeral_1h_input_tokens"]?.integer()
+                    if let speed = usage["speed"]?.string(limit: 12), ["fast","standard"].contains(speed) { value["speed"] = speed }
+                }
                 result.append(value)
             }
             for type in modelKinds.sorted() {
@@ -256,7 +274,10 @@ enum ClaudeActivityRecord {
             }
             for (id, name) in toolStarts {
                 var value = base; value["kind"] = "toolStart"; value["itemId"] = id
-                // Closed enum only: tool names/arguments never leave the host.
+                if history, ownsContext, metadata["model"] != nil {
+                    value["historyTool"] = HistoryMetadata.identifier(name)
+                    value["isBackground"] = backgroundTools.contains(id)
+                }
                 value["attention"] = name == "AskUserQuestion" ? "input" : name == "ExitPlanMode" ? "approval" : "none"
                 if agentTools.contains(name) { value["agentTool"] = true }
                 result.append(value)
@@ -302,6 +323,7 @@ private final class ClaudeActivityDateParser: @unchecked Sendable {
 
 /// Local and SSH collectors deliver the same allowlisted envelope here.
 struct ClaudeActivityState: Sendable {
+    var history: HistoryBatch?
     let sourceID: String?
     let sourceName: String?
     // The monitor projects these three collections in their original
@@ -471,6 +493,7 @@ struct ClaudeActivityState: Sendable {
         for (id, stop) in modelStops {
             guard let value = sessions[id], value.turnID == stop.turn, !hooks.contains(id) else { modelStops.removeValue(forKey: id); continue }
             guard [.running, .waitingForInput].contains(value.phase), now.timeIntervalSince1970 - stop.at > Self.quietModelStopLimit else { continue }
+            history?.add(value, at: Date(timeIntervalSince1970: stop.at), .state(.gap))
             sessions[id]?.markSourceUnavailable()
         }
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
@@ -478,7 +501,12 @@ struct ClaudeActivityState: Sendable {
     mutating func unavailable() {
         status.connected = false; status.sourceAvailable = nil; status.watchingLogs = false
         status.attachedThreads = 0; requests.removeAll()
-        for id in Array(sessions.keys) where ![.completed, .interrupted].contains(sessions[id]!.phase) { sessions[id]?.markSourceUnavailable() }
+        for id in Array(sessions.keys) where ![.completed, .interrupted].contains(sessions[id]!.phase) {
+            if let value = sessions[id], value.phase != .unknown, let at = value.lastObserved {
+                history?.add(value, at: at, .state(.gap))
+            }
+            sessions[id]?.markSourceUnavailable()
+        }
     }
     /// A missing Claude home is a source issue, not proof of SSH failure.
     /// Parking the helper also ends its live connection evidence.
@@ -570,6 +598,10 @@ struct ClaudeActivityState: Sendable {
             return
         }
         if kind == "discontinuity" {
+            if !attaching, value.turnID != nil {
+                history?.gaps.append(date.historyMS)
+                history?.add(value, at: date, .state(.gap))
+            }
             modelStops.removeValue(forKey: key); pendingCheckpoints.removeValue(forKey: key); sdkTurns.removeValue(forKey: key)
             observedMeters[key]?.markGap()
             guard !hooks.contains(key) else { return }
@@ -595,11 +627,17 @@ struct ClaudeActivityState: Sendable {
             if let turn = ClaudeActivityRecord.identifier(record["promptId"] as? String) ?? value.turnID, turn == value.turnID {
                 let kinds = (record["background"] as? [String] ?? []).map { String($0.prefix(24)) }
                 value.waitForBackground(kinds: kinds, wakeups: record["wakeups"] as? Int ?? 0, at: date); sessions[key] = value
+                if !attaching { history?.state(value, at: date) }
             }
             return
         }
         if ["preCompact", "postCompact", "compactBoundary"].contains(kind) {
             if kind == "compactBoundary", origin == "transcript" {
+                if !attaching, record["unownedTurn"] as? Bool != true, record["promptId"] as? String == value.turnID {
+                    history?.add(value, at: date, .compact(.init(at: date.historyMS,
+                        trigger: record["autoCompact"] as? Bool == true ? .automatic : .unknown,
+                        before: TaskContextLevel.count(record["preTokens"]), after: TaskContextLevel.count(record["contextUsed"]))))
+                }
                 value.context.boundary = max(date, value.context.boundary ?? .distantPast)
                 if let used = TaskContextLevel.count(record["contextUsed"]) {
                     value.context.measureClaude(used: used, model: value.modelName, afterCompaction: true,
@@ -725,6 +763,13 @@ struct ClaudeActivityState: Sendable {
                 metrics[key] = SessionPerformanceUpdate(value)
                 lastExactSample = now; status.exactRequestSpans = true
             }
+            if !attaching {
+                let spanDate = Date(timeIntervalSince1970: spanStart)
+                if let exact = ResponsePerformance(responseID: responseID, turnID: turn, outputTokens: output,
+                    startedAt: spanDate, completedAt: date, source: .requestUsage) {
+                    history?.timing(exact, for: value, latency: ttft, quality: .reported)
+                }
+            }
             if observedMeters[key]?.turnID == turn { observedMeters[key]?.authoritative(responseID) }
             return
         }
@@ -736,6 +781,16 @@ struct ClaudeActivityState: Sendable {
                   let messageID = ClaudeActivityRecord.identifier(record["messageId"] as? String),
                   let output = record["outputTokens"] as? Int, let tools = record["toolIds"] as? [String], tools.count <= 128,
                   tools.allSatisfy({ ClaudeActivityRecord.identifier($0) != nil }) else { return }
+            if history != nil, !attaching, origin == "transcript", let model = record["historyModel"] as? String {
+                let tokens = HistoryTokens(input: record["input"] as? Int, read: record["read"] as? Int,
+                    write: record["write"] as? Int, write5m: record["write5m"] as? Int, write1h: record["write1h"] as? Int, output: output)
+                let speed: HistorySpeed = record["speed"] as? String == "fast" ? .fast :
+                    record["speed"] as? String == "standard" ? .standard : .unspecified
+                if tokens.valid {
+                    history?.add(value, at: date, .request(.init(id: requestID, at: date.historyMS, model: model,
+                        tokens: tokens, speed: speed, context: tokens.total, capacity: value.contextLevel?.capacityTokens)))
+                }
+            }
             meter.modelBlock(id: requestID, messageID: messageID, outputTokens: output, toolIDs: tools, terminal: record["terminal"] as? Bool == true, at: date)
             observedMeters[key] = meter
             if value.phase == .completed, agentEnds[key]?.childTurn == meter.turnID, let end = value.phaseChangedAt {
@@ -752,6 +807,14 @@ struct ClaudeActivityState: Sendable {
         }
         if let item = ClaudeActivityRecord.identifier(record["itemId"] as? String), var meter = observedMeters[key],
            meter.turnID == value.turnID, (record["promptId"] as? String).map({ $0 == value.turnID }) ?? true {
+            if !attaching, record["unownedTurn"] as? Bool != true {
+                if kind == "toolStart" {
+                    let mode: HistoryToolMode = record["isBackground"] as? Bool == true ? .background : .foreground
+                    history?.add(value, at: date, .tool(.init(id: item, name: record["historyTool"] as? String, start: date.historyMS, mode: mode)))
+                } else if kind == "toolEnd" {
+                    history?.add(value, at: date, .tool(.init(id: item, end: date.historyMS)))
+                }
+            }
             if kind == "toolStart" { meter.toolStarted(item, at: date) }
             else if kind == "toolEnd" { meter.toolEnded(item, at: date) }
             observedMeters[key] = meter
@@ -841,6 +904,7 @@ struct ClaudeActivityState: Sendable {
             value.applyRuntime(event("metadata", metadata))
         }
         let item = ClaudeActivityRecord.identifier(record["itemId"] as? String) ?? "event-" + String(Int(seconds * 1000))
+        let earlierPhase = value.phase, background = value.currentBackgroundWait != nil
         let earlierTurn = value.turnID, earlierStart = value.turnStartedAt
         let parentEnding = origin == "agentResult" || origin == "rootEnded"
         if value.endedBySubagentHook, value.turnID == turn, !parentEnding {
@@ -872,13 +936,13 @@ struct ClaudeActivityState: Sendable {
             // A wake continues the request; so does a prompt typed while it waits.
             if continuesRequest, value.turnID == turn { value.continuedRequestStart = requestStart }
             if let carried, continuesRequest { value.carryProgress(carried, at: date) }
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date) }
+            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date, recording: history != nil) }
             else if !attaching { observedMeters[key]?.confirmStart(date) }
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "subagentStart":
             if value.turnID != turn { agentEnds.removeValue(forKey: key) }
             value.applyRuntime(event(attaching ? "turn/attached" : "turn/started"))
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date) }
+            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date, recording: history != nil) }
             else if !attaching { observedMeters[key]?.confirmStart(date) }
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "toolStart":
@@ -942,6 +1006,7 @@ struct ClaudeActivityState: Sendable {
             if ["stop", "stopVerified", "subagentStop"].contains(kind), [.completed, .interrupted].contains(value.phase),
                let meter = observedMeters[key], meter.turnID == turn {
                 for sample in meter.settled(at: value.phaseChangedAt ?? date) {
+                    if !historical { history?.timing(sample, for: value) }
                     if let update = SessionPerformanceUpdate(id: key, turnID: turn, response: sample, firstTokenLatency: nil, firstTokenReportedAt: nil) { update.apply(to: &value) }
                 }
                 if let update = SessionPerformanceUpdate(value) { metrics[key] = update }
@@ -950,6 +1015,9 @@ struct ClaudeActivityState: Sendable {
             if ![.completed, .interrupted].contains(value.phase) { value.markSourceUnavailable() }
             requests = requests.filter { $0.value.threadID != thread }
         default: return
+        }
+        if !historical, earlierTurn != value.turnID || earlierPhase != value.phase || background != (value.currentBackgroundWait != nil) {
+            history?.state(value, at: date, continuation: record["wake"] as? Bool == true || background && earlierTurn != value.turnID)
         }
         // A whole baseline must reach its explicit end before deciding that an
         // old running tail is unconfirmed. Per-record expiry hides old stops.
@@ -1081,12 +1149,23 @@ struct ClaudeActivityState: Sendable {
     /// source delivers exact spans they decide instead, so an estimate cannot
     /// show ahead of the span for the same response.
     mutating func releaseCompletedRequests(now: Date) {
-        if let lastExactSample, now.timeIntervalSince(lastExactSample) < 1800 { return }
+        let suppress = lastExactSample.map { now.timeIntervalSince($0) < 1800 } == true
+        if suppress && history == nil { return }
         for key in Array(observedMeters.keys) {
             guard var meter = observedMeters[key], var value = sessions[key], value.turnID == meter.turnID,
                   [.running, .waitingForInput].contains(value.phase) else { continue }
             let samples = meter.releaseCompleted()
+            if history != nil {
+                for sample in samples {
+                    let first = value.firstTokenReportedAt.flatMap { date in
+                        date >= sample.startedAt && date <= sample.completedAt ? date.timeIntervalSince(sample.startedAt) : nil
+                    }
+                    history?.timing(sample, for: value, latency: first)
+                }
+                meter.retireSettled()
+            }
             observedMeters[key] = meter
+            if suppress { continue }
             guard !samples.isEmpty else { continue }
             for sample in samples {
                 SessionPerformanceUpdate(id: key, turnID: meter.turnID, response: sample, firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &value)

@@ -1,0 +1,153 @@
+import Foundation
+
+package protocol HistoryOriginalFiles: PlatformFileSystem {
+    /// Revalidate the file and its directory chain on the open handle.
+    func original(_ file: URL, under home: URL, identity: String, offset: UInt64, limit: Int) throws -> Data
+}
+
+/// These ephemeral UI values deliberately have no Codable, log or cache path.
+package struct HistoryLiveDetail: Sendable {
+    package var title: String?
+    package var commands: [String: String] = [:]
+}
+
+package struct HistoryDetailLookup: Sendable {
+    let recorder: HistoryRecorder
+    let homes: [AgentProvider: URL]
+    let files: any HistoryOriginalFiles
+    package init(recorder: HistoryRecorder, homes: [AgentProvider: URL], files: any HistoryOriginalFiles) {
+        self.recorder = recorder; self.homes = homes; self.files = files
+    }
+    package func titles(for visible: [HistorySegment], hideProjectNames: Bool) async -> [String: String] {
+        guard !hideProjectNames, !Task.isCancelled else { return [:] }
+        let rows = Array(visible.prefix(60))
+        let details = await resolve(rows, commands: false)
+        guard !Task.isCancelled else { return [:] }
+        var titles: [String: String] = [:]
+        for row in rows { titles[row.session] = details[row.session]?.title ?? row.project }
+        return titles
+    }
+    package func detail(for segments: [HistorySegment], hideProjectNames: Bool) async -> HistoryLiveDetail {
+        guard !hideProjectNames, let first = segments.first, !Task.isCancelled else { return .init() }
+        let task = segments.prefix(512).filter { $0.session == first.session }
+        let result = await resolve(task, commands: true)
+        guard !Task.isCancelled else { return .init() }
+        return result[first.session] ?? .init(title: first.project)
+    }
+
+    private struct Candidate { var url: URL; var thread: String; var title: String? }
+    private func candidates(_ provider: AgentProvider, home: URL) -> [Candidate] {
+        if provider == .codex {
+            return SessionIndex.entries(home: home, limit: 256).compactMap { entry in
+                guard let thread = CodexRolloutName.threadID(of: entry.url) else { return nil }
+                return Candidate(url: entry.url, thread: thread, title: entry.title.map { String($0.prefix(240)) })
+            }
+        }
+        guard provider == .claude || provider == .deepseek else { return [] }
+        let root = home.appendingPathComponent(provider == .claude ? "projects" : "sessions")
+        guard files.metadata(root)?.isDirectory == true, let folders = try? files.entries(in: root, maximum: 1024) else { return [] }
+        var found: [Candidate] = []
+        for folder in folders.prefix(64) {
+            guard !Task.isCancelled else { return [] }
+            guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder, maximum: 2048) else { continue }
+            for entry in entries.prefix(256) {
+                if provider == .claude, entry.pathExtension == "jsonl",
+                   let id = provider.validatedSessionID(entry.deletingPathExtension().lastPathComponent) {
+                    found.append(.init(url: entry, thread: id))
+                } else if provider == .deepseek, let id = DeepSeekSessionLog.sessionID(entry.lastPathComponent) {
+                    found.append(.init(url: entry.appendingPathComponent(DeepSeekSessionReader.logName), thread: id))
+                }
+            }
+        }
+        return found
+    }
+
+    private func resolve(_ rows: [HistorySegment], commands: Bool) async -> [String: HistoryLiveDetail] {
+        guard let key = await recorder.lookupKey() else { return [:] }
+        var details: [String: HistoryLiveDetail] = [:]
+        var remaining = 8 << 20
+        for (provider, selected) in Dictionary(grouping: rows.filter { $0.host == nil }, by: \.provider) {
+            guard let home = homes[provider] else { continue }
+            let grouped = Dictionary(grouping: selected, by: \.session)
+            var matches: [String: [Candidate]] = [:]
+            for candidate in candidates(provider, home: home) {
+                guard !Task.isCancelled else { return [:] }
+                let id = key.session(provider, home: home, thread: candidate.thread)
+                if grouped[id] != nil { matches[id, default: []].append(candidate) }
+            }
+            for (id, choices) in matches where choices.count == 1 {
+                guard !Task.isCancelled else { return [:] }
+                let source = choices[0]
+                guard let task = grouped[id], let meta = files.metadata(source.url), meta.isRegularFile else { continue }
+                var live = HistoryLiveDetail(title: source.title ?? task.first?.project)
+                if commands || provider != .codex {
+                    let limit = min(remaining, commands ? 8 << 20 : 128 << 10)
+                    guard limit > 0 else { continue }
+                    let offset = provider != .deepseek && meta.size > UInt64(limit) ? meta.size - UInt64(limit) : 0
+                    guard let bytes = try? files.original(source.url, under: home, identity: meta.identity, offset: offset, limit: limit) else { continue }
+                    remaining -= bytes.count
+                    let lines: [Data]
+                    if provider == .deepseek {
+                        guard let decoded = try? ZstdFrameDecoder.decode(bytes, maxDecodedBytes: limit),
+                              let header = decoded.lines.first, case let .header(info)? = DeepSeekSessionLog.parse(header)?.event,
+                              info.session == source.thread else { continue }
+                        lines = decoded.lines
+                    } else {
+                        // Limit both byte volume and work for a file made of tiny lines.
+                        lines = bytes.split(separator: 10, maxSplits: 8192, omittingEmptySubsequences: false)
+                            .dropFirst(offset > 0 ? 1 : 0).dropLast().filter { $0.count <= 1 << 20 }
+                    }
+                    for line in lines {
+                        guard !Task.isCancelled else { return [:] }
+                        project(Data(line), provider: provider, thread: source.thread, task: task, key: key, commands: commands, into: &live)
+                    }
+                }
+                details[id] = live
+            }
+        }
+        return details
+    }
+
+    private func project(_ line: Data, provider: AgentProvider, thread: String, task: [HistorySegment],
+                         key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) {
+        guard let doc = try? JSONFieldView.document(line, maximumBytes: 1 << 20),
+              let row = try? doc.fields(["type", "sessionId", "customTitle", "sessionTitle", "message", "payload", "data", "isSidechain"]) else { return }
+        func display(_ value: JSONFieldView?, limit: Int) -> String? {
+            guard let text = value?.string(limit: limit), !text.isEmpty else { return nil }
+            return text.components(separatedBy: .controlCharacters).joined(separator: " ")
+        }
+        func add(_ call: String?, _ command: JSONFieldView?) {
+            guard let call, live.commands.count < 512, let text = display(command, limit: 512) else { return }
+            for segment in task {
+                let hash = key.digest("tool", segment.id, call)
+                if segment.tools[hash] != nil { live.commands[hash] = text; return }
+            }
+        }
+        if provider == .claude {
+            guard row["sessionId"]?.string().map({ $0 == thread }) ?? true, row["isSidechain"]?.boolean() != true else { return }
+            if let title = display(row["customTitle"] ?? row["sessionTitle"], limit: 240) { live.title = title }
+            guard commands, row["type"]?.string() == "assistant",
+                  let items = try? row["message"]?.fields(["content"])["content"]?.elements(maximumCount: 128) else { return }
+            for item in items {
+                guard let fields = try? item.fields(["type", "id", "name", "input"]), fields["type"]?.string() == "tool_use",
+                      fields["name"]?.string() == "Bash" else { continue }
+                add(fields["id"]?.string(), try? fields["input"]?.fields(["command"])["command"])
+            }
+        } else if provider == .codex {
+            guard let p = try? row["payload"]?.fields(["type", "name", "title", "arguments", "call_id", "id"]) else { return }
+            if row["type"]?.string() == "session_meta", p["id"]?.string() == thread,
+               let title = display(p["title"], limit: 240) { live.title = title }
+            guard commands, row["type"]?.string() == "response_item", p["type"]?.string() == "function_call",
+                  ["exec_command", "shell_command"].contains(p["name"]?.string() ?? ""),
+                  let arguments = p["arguments"]?.string(limit: 16_384),
+                  let fields = try? JSONFieldView.document(Data(arguments.utf8)).fields(["cmd", "command"]) else { return }
+            add(p["call_id"]?.string(), fields["cmd"] ?? fields["command"])
+        } else if provider == .deepseek {
+            guard let data = try? row["data"]?.fields(["title", "name", "callId", "arguments"]) else { return }
+            if row["type"]?.string() == "session/title", let title = display(data["title"], limit: 240) { live.title = title }
+            if commands, row["type"]?.string() == "tool/call", data["name"]?.string() == "bash" {
+                add(data["callId"]?.string(), try? data["arguments"]?.fields(["command"])["command"])
+            }
+        }
+    }
+}

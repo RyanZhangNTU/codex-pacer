@@ -1,0 +1,81 @@
+import Foundation
+
+/// A streaming export. Hosts supply files and the save dialog. All values come
+/// from the numeric snapshot, never from the live detail resolver.
+package enum HistoryCSV {
+    package enum Table: String, Sendable, CaseIterable {
+        case tasks, states, requests, tools, compactions, quota, gaps
+        var header: String {
+            switch self {
+            case .tasks: return "segment,session,parent,service,project,model,host,start,last_evidence,partial,continuation,context,capacity"
+            case .states: return "segment,time,state"
+            case .requests: return "segment,request,time,model,input,read,write,write_5m,write_1h,output,speed,start,end,ttft_ms,generation_ms,timing,first_output,context,capacity,cost_nano_cny,partial,accounting_only"
+            case .tools: return "segment,tool,name,start,end,mode,parent,cost_nano_cny"
+            case .compactions: return "segment,time,trigger,before,after"
+            case .quota: return "service,window,minutes,reset,time,used_percent,rollout,gap,redeemed"
+            case .gaps: return "service,time"
+            }
+        }
+    }
+    package static func export(_ days: [HistoryDay], in interval: DateInterval, provider: AgentProvider? = nil,
+                               project: String? = nil, hideProjectNames: Bool = false,
+                               write: (Table, Data) throws -> Void) throws {
+        let range = interval.start.historyMS..<interval.end.historyMS
+        let utc = ISO8601DateFormatter()
+        utc.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func stamp(_ at: Int?) -> String {
+            guard let at else { return "" }
+            return utc.string(from: Date(timeIntervalSince1970: Double(at) / 1000))
+        }
+        func n(_ value: Int?) -> String { value.map(String.init) ?? "" }
+        func quote(_ value: String) -> String {
+            let prefix = value.trimmingCharacters(in: .whitespacesAndNewlines).first.map { "=+-@".contains($0) } == true ? "'" : ""
+            return "\"" + prefix + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        var buffers: [Table: String] = [:]
+        func row(_ table: Table, _ fields: [String]) {
+            buffers[table, default: ""] += fields.map(quote).joined(separator: ",") + "\r\n"
+        }
+        for t in Table.allCases { try write(t, Data((t.header + "\r\n").utf8)) }
+        func flush() throws {
+            for (t, text) in buffers { try write(t, Data(text.utf8)) }
+            buffers.removeAll(keepingCapacity: true)
+        }
+        for s in HistoryDay.joinedSegments(days) where (provider == nil || provider == s.provider) &&
+                (project == nil || project == s.project) && s.last >= range.lowerBound && s.start < range.upperBound {
+            try Task.checkCancellation()
+            row(.tasks, [s.id, s.session, s.parent ?? "", s.provider.rawValue, hideProjectNames ? "" : s.project ?? "",
+                         s.model ?? "", s.host ?? "local", stamp(max(range.lowerBound, s.start)), stamp(min(range.upperBound, s.last)),
+                         String(s.partial), String(s.continuation), n(s.context), n(s.capacity)])
+            for m in s.marks where range.contains(m.at) { row(.states, [s.id, stamp(m.at), String(describing: m.state)]) }
+            for r in s.requests.values where range.contains(r.at) {
+                let t = r.tokens
+                var fields = [s.id, r.id, stamp(r.at), r.model ?? "", n(t.input), n(t.read), n(t.write), n(t.write5m), n(t.write1h), n(t.output)]
+                fields += [String(describing: r.speed), stamp(r.start), stamp(r.end), n(r.ttft), n(r.generation),
+                           String(describing: r.timing), String(describing: r.firstOutput)]
+                fields += [n(r.context), n(r.capacity), n(r.costNanoCNY), String(r.partial), String(r.accountingOnly)]
+                row(.requests, fields)
+            }
+            for t in s.tools.values where range.contains(t.start ?? t.end ?? 0) {
+                row(.tools, [s.id, t.id, t.name ?? "", stamp(t.start), stamp(t.end), String(describing: t.mode), t.parent ?? "", n(t.costNanoCNY)])
+            }
+            for c in s.compactions where range.contains(c.at) {
+                row(.compactions, [s.id, stamp(c.at), String(describing: c.trigger), n(c.before), n(c.after)])
+            }
+            try flush()
+        }
+        for day in days {
+            try Task.checkCancellation()
+            if project == nil {
+                for q in day.quota where (provider == nil || provider == q.provider) && range.contains(q.at) {
+                    row(.quota, [q.provider.rawValue, q.window, String(q.minutes), stamp(q.reset), stamp(q.at), String(q.used),
+                                 String(q.rollout), String(q.gap), String(q.redeemed)])
+                }
+            }
+            for (id, gaps) in day.gaps where provider == nil || provider == id {
+                for at in gaps where range.contains(at) { row(.gaps, [id.rawValue, stamp(at)]) }
+            }
+            try flush()
+        }
+    }
+}

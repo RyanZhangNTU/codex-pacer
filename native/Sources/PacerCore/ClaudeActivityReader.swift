@@ -10,6 +10,7 @@ struct ClaudeActivityReader {
         var registered = false; var registrationEndedAt: Double?
         var context = ClaudeTranscriptContext(); var discardingOversize = false
     }
+    var projectsHistory = false
     private let files: any PlatformFileSystem
     private let clock: @Sendable () -> Date
     private var cursors: [URL: Cursor] = [:]
@@ -324,12 +325,12 @@ struct ClaudeActivityReader {
                             let failuresOnly = cursor.context.stopHookFailuresOnly(parsed)
                             if prompt == nil, cursor.context.awaitedParent != nil {
                                 let owned = ClaudeActivityRecord.transcript(parsed, sessionID: cursor.session, parentID: cursor.parent,
-                                    promptID: ClaudeTranscriptContext.pendingOwner, stopHookFailuresOnly: failuresOnly)
+                                    promptID: ClaudeTranscriptContext.pendingOwner, stopHookFailuresOnly: failuresOnly, history: projectsHistory)
                                 sanitized = ClaudeTranscriptContext.unowned(owned)
                                 cursor.context.deferLast(owned, historical: historical)
                             } else {
                                 sanitized = ClaudeActivityRecord.transcript(parsed, sessionID: cursor.session, parentID: cursor.parent, promptID: prompt,
-                                    stopHookFailuresOnly: failuresOnly)
+                                    stopHookFailuresOnly: failuresOnly, history: projectsHistory)
                                     + ClaudeActivityRecord.costCheckpoint(parsed, sessionID: cursor.session, parentID: cursor.parent,
                                         latestTimestamp: cursor.context.latestTimestamp, fileEndedAt: fragmentStart == size ? metadata.modified : nil,
                                         registered: cursor.registered,

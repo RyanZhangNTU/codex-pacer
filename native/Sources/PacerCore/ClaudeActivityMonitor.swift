@@ -14,7 +14,14 @@ public actor ClaudeActivityMonitor {
     private var callback: DelegationUpdate?
     private var home: URL?
     private var localReader: ClaudeActivityReader
+    private var historySource: HistorySource?
     private var local = ClaudeActivityState()
+    private func submitHistory() {
+        if let batch = local.history {
+            historySource?.submit(batch)
+            local.history = HistoryBatch()
+        }
+    }
     private var localMirrorRoots: Set<String> = []
     private var watcher: ActivityLogWatcher?
     private var telemetry: ClaudeActivityTelemetry?
@@ -77,13 +84,16 @@ public actor ClaudeActivityMonitor {
             rows, statuses, attention, performance, _, _ in await update(rows, statuses, attention, performance)
         }
     }
-    public func start(home: URL, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
+    public func start(home: URL, history: HistorySource? = nil, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
                       retryingRemoteSources: Set<String> = [], update: @escaping DelegationUpdate) async {
         // A (re)start always delivers: the host may have cleared its copy.
         let revision = targetRevision
         callback = update; policy = refreshPolicy; lastPublication = nil
         if self.home != home {
             stopLocal(); self.home = home; localReader.reset(); local = ClaudeActivityState()
+            historySource = history
+            local.history = history == nil ? nil : HistoryBatch()
+            localReader.projectsHistory = history != nil
             let generation = localGeneration
             watcher = ActivityLogWatcher(files: files, events: fileEvents, interval: 0.1, maximumDirectoryWatches: ClaudeActivityReader.maximumDirectoryWatches) { [weak self] discover in Task { await self?.fileChanged(discover: discover, generation: generation) } }
             let receiver = ClaudeActivityTelemetry(transport: telemetryTransport) { [weak self] bytes in Task { await self?.receiveTelemetry(bytes, generation: generation) } }
@@ -191,6 +201,7 @@ public actor ClaudeActivityMonitor {
         return localReader.transcriptURL(for: sessionID, home: home, excluding: localMirrorRoots)
     }
     private func stopLocal() {
+        historySource = nil
         localGeneration = UUID()
         localMirrorRoots.removeAll()
         discovery?.cancel(); discovery = nil; catchup?.cancel(); catchup = nil; pendingPublish?.cancel(); pendingPublish = nil
@@ -200,6 +211,7 @@ public actor ClaudeActivityMonitor {
         await readLocal(discover: true)
         // Rechecking recent baseline tails rides this existing minute tick.
         local.expireUnconfirmedBaseline(now: clock())
+        submitHistory()
         for id in Array(connections.keys) {
             connections[id]?.state.expireUnconfirmedBaseline(now: clock())
             if var connection = connections[id] {
@@ -239,6 +251,7 @@ public actor ClaudeActivityMonitor {
         if result.caughtUp { local.finalizeHistoricalBaseline(now: clock()) }
         if let status = ClaudeActivityRecord.encode(["kind": "status", "connected": result.available, "watchingLogs": !watchURLs.isEmpty, "scans": localReader.scans]) { local.consume(status, now: clock()) }
         if !result.available { local.unavailable() }
+        submitHistory()
         watcher?.update(watchURLs, interval: 0.1)
         if !result.caughtUp, catchup == nil {
             catchup = Task { [weak self] in
@@ -262,7 +275,7 @@ public actor ClaudeActivityMonitor {
     private func continueRead() async { catchup = nil; await readLocal(discover: false) }
     private func receiveTelemetry(_ bytes: Data, generation: UUID) async {
         guard localGeneration == generation, home != nil else { return }
-        local.consume(bytes, now: clock()); await schedulePublish(immediate: false)
+        local.consume(bytes, now: clock()); submitHistory(); await schedulePublish(immediate: false)
     }
     @discardableResult private func connectWanted() async -> Bool {
         let due = wanted.values.filter { connections[$0.id] == nil && clock() >= (retry[$0.id] ?? .distantPast) }

@@ -4,6 +4,19 @@ import Foundation
 /// A response is logged when its step ends, so stage, speed and cost settle
 /// per step rather than per token.
 struct DeepSeekActivityState: Sendable {
+    var historySource: HistorySource?
+    var history: HistoryBatch?
+    mutating func historyGap(_ session: String, at date: Date) {
+        guard historySource != nil else { return }
+        if history == nil { history = HistoryBatch() }
+        history?.gaps.append(date.historyMS)
+        if let value = sessions[AgentProvider.deepseek.activityID(sessionID: session)] {
+            history?.add(value, at: date, .state(.gap))
+        }
+    }
+    mutating func publishHistory() {
+        if let history { historySource?.submit(history); self.history = nil }
+    }
     private struct Report: Sendable {
         let step: Int
         let seq: Int
@@ -65,7 +78,15 @@ struct DeepSeekActivityState: Sendable {
     }
 
     mutating func measureContext(_ levels: [String: TaskContextLevel]) {
-        for (session, level) in levels { sessions[AgentProvider.deepseek.activityID(sessionID: session)]?.context.measure(level) }
+        for (session, level) in levels {
+            let id = AgentProvider.deepseek.activityID(sessionID: session)
+            if let value = sessions[id], value.contextLevel != level, let source = historySource,
+               level.measuredAt.historyMS >= source.since, level.measuredAt >= (value.turnStartedAt ?? .distantFuture) {
+                if history == nil { history = HistoryBatch() }
+                history?.add(value, at: level.measuredAt, .context(level.usedTokens, level.capacityTokens))
+            }
+            sessions[id]?.context.measure(level)
+        }
     }
 
     mutating func setAvailable(_ available: Bool, watching: Bool) {
@@ -89,6 +110,9 @@ struct DeepSeekActivityState: Sendable {
     }
     private mutating func release(_ session: String) {
         let key = AgentProvider.deepseek.activityID(sessionID: session)
+        if let value = sessions[key], !historicalRunning.contains(key), let at = value.lastObserved {
+            historyGap(session, at: at)
+        }
         sessions[key]?.markSourceUnavailable()
         requests = requests.filter { $0.value.threadID != session }
         progress[key]?.calls.removeAll(); progress[key]?.approvals.removeAll(); progress[key]?.turn = nil
@@ -114,6 +138,10 @@ struct DeepSeekActivityState: Sendable {
         value.applyRuntime(["method": "turn/completed", "threadId": session, "turnId": turn, "status": "completed",
                             "at": deadline.timeIntervalSince1970])
         if ending.attaching { value.suppressHistoricalCompletionNotifications() }
+        else if historySource != nil {
+            if history == nil { history = HistoryBatch() }
+            history?.state(value, at: deadline)
+        }
         progress[key] = state; sessions[key] = value
         historicalRunning.remove(key)
         status.notifications += 1
@@ -147,6 +175,7 @@ struct DeepSeekActivityState: Sendable {
     mutating func consume(_ record: DeepSeekLogRecord, session: String, attaching: Bool, now: Date = Date()) {
         guard record.at.timeIntervalSince(now) <= 300 else { return }
         let key = AgentProvider.deepseek.activityID(sessionID: session), seconds = record.at.timeIntervalSince1970
+        if !attaching, historySource != nil, history == nil { history = HistoryBatch() }
         if case .turnStart = record.event { finishSettledWait(key, now: record.at) }
         var value = sessions[key] ?? SessionActivity(id: key, project: "DeepSeek", phaseAwareRate: true, provider: .deepseek, sessionID: session)
         var state = progress[key] ?? Progress()
@@ -155,6 +184,9 @@ struct DeepSeekActivityState: Sendable {
         }
         func metadata(_ fields: [String: Any]) { value.applyRuntime(["method": "metadata", "threadId": session, "at": seconds].merging(fields) { _, new in new }) }
         var lifecycle = true
+        let previousPhase = value.phase, previousWait = value.currentBackgroundWait != nil
+        let continued = state.deferredEnding != nil
+        let previousTurn = value.turnID
         switch record.event {
         case .header(let header):
             var fields: [String: Any] = [:]
@@ -195,10 +227,25 @@ struct DeepSeekActivityState: Sendable {
             guard response.turn == state.turn, let turn = state.turnID else { break }
             if let usage = response.usage {
                 let id = session + ":" + String(record.seq ?? Int(seconds * 1000))
+                var estimated: Int?
                 if DeepSeekPricing.isOfficial(provider: state.provider),
                    let cost = DeepSeekPricing.cost(model: response.model ?? state.model, usage: usage, at: record.at) {
+                    estimated = Int((cost * 1e9).rounded())
                     charge(cost, id: id, session: session, turnID: state.turnID, at: record.at)
                 } else { state.costKnown = false }
+                if !attaching, history != nil {
+                    var r = HistoryRequest(id: id, at: record.at.historyMS, model: response.model ?? state.model,
+                        tokens: .init(input: usage.input, read: usage.cacheRead, write: usage.cacheWrite, output: usage.output),
+                        costNanoCNY: estimated)
+                    if let start = state.requestAt, let end = response.lastChunkAt, end > start,
+                       end.timeIntervalSince(start) <= 3600, abs(end.timeIntervalSince(record.at)) < 3600 {
+                        r.start = start.historyMS; r.end = end.historyMS; r.timing = .observed
+                        if let first = response.firstChunkAt, first >= start && first <= end {
+                            r.ttft = first.historyMS - start.historyMS; r.firstOutput = .observed
+                        }
+                    }
+                    history?.add(value, at: record.at, .request(r))
+                }
                 if let start = state.requestAt, let end = response.lastChunkAt, end > start,
                    let sample = ResponsePerformance(responseID: id, turnID: turn, outputTokens: usage.output,
                        startedAt: start, completedAt: end, source: .requestUsage) {
@@ -217,10 +264,13 @@ struct DeepSeekActivityState: Sendable {
         case let .toolCall(turn, call, kind):
             guard turn == state.turn else { break }
             if state.calls.count < 128 { state.calls[call] = kind }
+            var tool = HistoryTool(id: call, name: record.toolName, start: record.at.historyMS, mode: .foreground)
             if case .search(let name) = kind, DeepSeekPricing.isOfficial(provider: state.provider),
                let cost = DeepSeekPricing.toolCost(name, at: record.at) {
+                tool.costNanoCNY = Int((cost * 1e9).rounded())
                 charge(cost, id: session + ":tool:" + call, session: session, turnID: state.turnID, at: record.at)
             }
+            if !attaching { history?.add(value, at: record.at, .tool(tool)) }
             value.applyRuntime(event("item/started", ["itemId": call, "itemType": "commandExecution"]))
             if kind == .question { ask(.input, session: session, item: call, at: record.at, isBackfill: attaching, value: &value, event: event) }
         case let .progressCall(turn, step, call, percent):
@@ -256,6 +306,7 @@ struct DeepSeekActivityState: Sendable {
                 break
             }
             guard state.calls.removeValue(forKey: call) != nil else { break }
+            if !attaching { history?.add(value, at: record.at, .tool(.init(id: call, end: record.at.historyMS))) }
             requests.removeValue(forKey: key + ":" + call)
             for nested in state.nestedQuestions.keys.filter({ state.nestedQuestions[$0] == call }) {
                 requests.removeValue(forKey: key + ":" + nested)
@@ -268,9 +319,12 @@ struct DeepSeekActivityState: Sendable {
             guard owner == session, state.turn != nil, state.calls[root] != nil,
                   let seq = record.seq, seq > (state.startSeq ?? -1), state.jobs.count < 64 else { break }
             state.jobs.insert(id)
+            if !attaching { history?.add(value, at: record.at, .tool(.init(id: "job-" + id, start: record.at.historyMS, mode: .background, parent: root))) }
         case let .jobSettled(id, owner):
             lifecycle = false
-            guard owner == session, state.jobs.remove(id) != nil, state.jobs.isEmpty, state.deferredEnding != nil else { break }
+            guard owner == session, state.jobs.remove(id) != nil else { break }
+            if !attaching { history?.add(value, at: record.at, .tool(.init(id: "job-" + id, end: record.at.historyMS, mode: .background))) }
+            guard state.jobs.isEmpty, state.deferredEnding != nil else { break }
             // A replayed settlement keeps its log time; a live one counts from now.
             let seen = attaching ? record.at : max(record.at, now)
             wakeDeadlines[key] = max(seen, state.endedAt ?? seen).addingTimeInterval(Self.wakeGrace)
@@ -295,6 +349,9 @@ struct DeepSeekActivityState: Sendable {
             requests = requests.filter { $0.value.threadID != session }
             state.turn = nil; state.calls.removeAll(); state.approvals.removeAll(); state.reports.removeAll(); state.nestedQuestions.removeAll(); state.requestAt = nil
             state.endedAt = record.at
+        }
+        if !attaching, previousTurn != value.turnID || previousPhase != value.phase || previousWait != (value.currentBackgroundWait != nil) {
+            history?.state(value, at: record.at, continuation: previousTurn != value.turnID && continued)
         }
         if lifecycle {
             if attaching {
