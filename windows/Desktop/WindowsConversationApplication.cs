@@ -160,7 +160,7 @@ internal sealed class WindowsConversationApplication
         Path.Combine(AppContext.BaseDirectory, "Engine"), "pacer_host_window_activate"));
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ActivateHost(uint pid, ulong started);
 
-    internal async Task<bool> OpenAsync(EngineNavigationPlan plan)
+    internal async Task<bool> OpenAsync(EngineNavigationPlan plan, Func<string, Task<bool>>? resumeCodexSsh = null)
     {
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
@@ -185,6 +185,9 @@ internal sealed class WindowsConversationApplication
             var app = WindowsDesktopApplications.KnownApplication(plan.Provider);
             try { if (app != null && registered(app.Family) && await protocol(app.Family, uri!)) return true; }
             catch (Exception error) when (Recoverable(error)) { }
+            if (plan.Provider == "codex" && resumeCodexSsh != null &&
+                Uri.UnescapeDataString(uri!.Query).StartsWith("?hostId=remote-ssh-", StringComparison.Ordinal))
+                return await resumeCodexSsh(plan.Context);
             return fallback != null && await web(fallback);
         }
         catch (Exception error) when (Recoverable(error)) { return false; }

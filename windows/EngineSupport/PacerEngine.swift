@@ -482,7 +482,11 @@ actor EngineRuntime {
     private var activityDisplayDeadline: Date?
     private var navigationState = ActivityNavigationState()
     private var navigationOpens: [String: ActivityNavigationOperation] = [:]
-    private var navigationHosts: [UUID: ActivityHostApplication] = [:]
+    private enum NavigationCapability {
+        case host(ActivityHostApplication)
+        case codexSSH(RemoteActivityTarget)
+    }
+    private var navigationCapabilities: [UUID: NavigationCapability] = [:]
     private var navigationFailureTask: Task<Void, Never>? {
         get { ownedWork.task(.init(.navigationError)) }
         set { setOwnedTask(newValue, key: .init(.navigationError)) }
@@ -837,8 +841,12 @@ actor EngineRuntime {
                 }
                 if let bytes = try? JSONEncoder().encode(Result(id: command.id, value: plan)), bytes.count < 8192 {
                     if plan.kind == "host", let pid = plan.pid, let started = plan.started {
-                        navigationHosts[operation.id] = plan.hostApplication ?? .init(identity: .init(pid: pid, started: started),
-                            provider: nil, name: "", home: home)
+                        navigationCapabilities[operation.id] = .host(plan.hostApplication ?? .init(identity: .init(pid: pid, started: started),
+                            provider: nil, name: "", home: home))
+                    } else if !demo, target.provider == .codex, plan.kind == "application",
+                              let remote = input.remoteTarget, ConnectionSource.isSSHSourceID(remote.id),
+                              let url = target.threadURL, plan.url == url.absoluteString {
+                        navigationCapabilities[operation.id] = .codexSSH(remote)
                     }
                     output(bytes + Data([10])); prepared = true
                 }
@@ -849,14 +857,33 @@ actor EngineRuntime {
               catch ActivityNavigationError.missingCodexHost { failure(id: command.id, code: "missingCodexHost") }
               catch { failure(id: command.id, code: "navigationUnavailable") }
             return true
+        case "prepareCodexSSHResume":
+            // Only the original Desktop open can request its fallback, once. The same
+            // source ID may now refer to a different destination, port or identity.
+            guard let context = command.params?.context, let entry = navigationEntry(context: context), navigationIsCurrent(entry),
+                  let operation = navigationOpens[context], navigationState.owns(operation),
+                  operation.isCurrent(version: lifecycle.version(.codex), active: active, inbox: inbox),
+                  case let .codexSSH(remote) = navigationCapabilities[operation.id],
+                  remote.id == entry.target.sourceHostID, codexRemoteTargets.contains(remote),
+                  let session = entry.target.threadID, session == operation.target.threadID else {
+                failure(id: command.id, code: "staleActivityOpen"); return true
+            }
+            navigationCapabilities.removeValue(forKey: operation.id)
+            guard let token = WindowsSSHResume(provider: .codex, session: session, target: remote).token,
+                  token.utf8.count <= 16000 else {
+                failure(id: command.id, code: "navigationUnavailable"); return true
+            }
+            send(["protocolVersion": EngineProtocol.version, "type": "result", "id": command.id, "ok": true, "value": token])
+            return true
         case "activateActivityHost":
             guard let context = command.params?.context, let entry = navigationEntry(context: context), navigationIsCurrent(entry),
                   let operation = navigationOpens[context], navigationState.owns(operation),
                   operation.isCurrent(version: lifecycle.version(entry.target.provider), active: active, inbox: inbox, scope: entry.cloudContext),
-                  let host = navigationHosts.removeValue(forKey: operation.id),
+                  case let .host(host) = navigationCapabilities[operation.id],
                   host.home == navigationHome(for: entry.target.provider) || (entry.target.provider == .antigravity && host.home == antigravityCLIHome) else {
                 failure(id: command.id, code: "staleActivityOpen"); return true
             }
+            navigationCapabilities.removeValue(forKey: operation.id)
             let opened = await activityHostServices.activate(host)
             guard navigationState.owns(operation), navigationIsCurrent(entry),
                   operation.isCurrent(version: lifecycle.version(entry.target.provider), active: active, inbox: inbox, scope: entry.cloudContext) else {
@@ -3615,7 +3642,7 @@ actor EngineRuntime {
 
     private func publish(notices: [IslandNotice], force: Bool = false, liveDemoAlert: Bool = false) {
         let openIDs = Set(navigationOpens.values.map(\.id))
-        navigationHosts = navigationHosts.filter { openIDs.contains($0.key) }
+        navigationCapabilities = navigationCapabilities.filter { openIDs.contains($0.key) }
         let date = now()
         var wallet: EngineWallet?, walletNotices: [IslandNotice] = [], compactWallet: CompactBarContext.Wallet?
         let panelOptions = panelSettings.choices
@@ -3802,7 +3829,7 @@ actor EngineRuntime {
             }
             for (context, operation) in navigationOpens where navigationEntry(context: context) == nil {
                 navigationState.abandon(operation); navigationOpens.removeValue(forKey: context)
-                navigationHosts.removeValue(forKey: operation.id)
+                navigationCapabilities.removeValue(forKey: operation.id)
             }
         }
         let batch = EngineAlertBatch(notices: visibleNotices, tasks: taskPresentation, observed: notificationActivities,
@@ -3975,7 +4002,7 @@ actor EngineRuntime {
         if !completed { OwnedProcessTermination.terminateAll() }
     }
     private func invalidateNavigation() {
-        navigation.invalidate(); navigationState.cancel(); navigationOpens.removeAll(); navigationHosts.removeAll()
+        navigation.invalidate(); navigationState.cancel(); navigationOpens.removeAll(); navigationCapabilities.removeAll()
         notificationNavigation.invalidate(); notificationActivities = []
         navigationFailureTask?.cancel(); navigationFailureTask = nil
     }

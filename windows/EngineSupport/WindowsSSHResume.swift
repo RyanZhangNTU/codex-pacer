@@ -22,11 +22,41 @@ struct WindowsSSHResume: Codable, Equatable, Sendable {
             guard let resume = ClaudeRemoteResume.command(sessionID: session) else { return nil }
             command = resume
         case .codex:
-            command = #"exec sh -c 'c=$(command -v codex 2>/dev/null || true); if [ -z "$c" ]; then for p in "$HOME/.local/bin/codex" "$HOME/.npm-global/bin/codex" "$HOME/.npm/bin/codex" "$HOME/.volta/bin/codex" "$HOME/.bun/bin/codex" "$HOME/.nvm/versions/node"/*/bin/codex; do [ -x "$p" ] && c="$p"; done; fi; if [ -n "$c" ]; then PATH="${c%/*}:$PATH"; export PATH; exec "$c" resume "$1"; fi; exec codex resume "$1"' sh "# + session.lowercased()
+            command = "exec sh -c '" + Self.codexResume + "' sh " + session.lowercased()
         default: return nil
         }
         return args + [command]
     }
+    // Non-interactive shells often omit user-local bins. Preserve their order,
+    // then compare the three numeric parts of installed nvm versions.
+    private static let codexResume = #"""
+    c=$(command -v codex 2>/dev/null || true)
+    if [ -z "$c" ]; then
+        for bin in .local/bin .npm-global/bin .npm/bin .volta/bin .bun/bin; do
+            p="$HOME/$bin/codex"
+            if [ -f "$p" ] && [ -x "$p" ]; then c="$p"; break; fi
+        done
+    fi
+    if [ -z "$c" ]; then
+        root="$HOME/.nvm/versions/node"
+        version=$(
+            for dir in "$root"/v*; do
+                [ -f "$dir/bin/codex" ] && [ -x "$dir/bin/codex" ] || continue
+                v=${dir##*/v}
+                case "$v" in
+                    *[!0-9.]*|*.*.*.*|.*|*.|*..*) continue ;;
+                    *.*.*) printf "%s\n" "$v" ;;
+                esac
+            done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1
+        )
+        if [ -n "$version" ]; then c="$root/v$version/bin/codex"; fi
+    fi
+    if [ -n "$c" ]; then
+        PATH="${c%/*}:$PATH"; export PATH
+        exec "$c" resume "$1"
+    fi
+    exec codex resume "$1"
+    """#
     var token: String? { arguments == nil ? nil : (try? JSONEncoder().encode(self))?.base64EncodedString() }
     static func decode(_ token: String) -> Self? {
         guard token.utf8.count <= 16000, let bytes = Data(base64Encoded: token),
