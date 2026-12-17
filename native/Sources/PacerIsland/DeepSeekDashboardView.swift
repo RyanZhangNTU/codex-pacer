@@ -614,7 +614,6 @@ struct DeepSeekWeekChart: View {
     var line = true
     /// The block's header names it, with the line's label, when it opens the panel.
     var showsTitle = true
-    static func hasHistory(_ wallet: DeepSeekWallet) -> Bool { DeepSeekSoloPresentation.week(wallet) != nil }
     var body: some View {
         if let value = DeepSeekSoloPresentation.week(wallet, line: line) {
             WeekBarsChart(value: value, tint: AgentProvider.deepseek.tint, showsTitle: showsTitle)
@@ -629,15 +628,17 @@ struct WeekBarsChart: View {
     let value: DeepSeekSoloPresentation.Week
     let tint: Color
     var showsTitle = true
+    var onMainPage = false
+    private var labelColor: Color { onMainPage ? .secondary : PacerPalette.tertiary }
     private static let height: CGFloat = 44
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if showsTitle {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(value.title).font(.system(size: 11, weight: .semibold)).foregroundStyle(PacerPalette.tertiary)
+                    Text(value.title).font(.system(size: onMainPage ? 11.5 : 11, weight: .semibold)).foregroundStyle(labelColor)
                     Spacer(minLength: 8)
                     if let text = value.lineText {
-                        Text(text).font(.system(size: 9)).foregroundStyle(PacerPalette.tertiary).monospacedDigit()
+                        Text(text).font(.system(size: onMainPage ? 11.5 : 9)).foregroundStyle(labelColor).monospacedDigit()
                     }
                 }
             }
@@ -649,14 +650,14 @@ struct WeekBarsChart: View {
                     GeometryReader { proxy in
                         let y = Self.height - CGFloat(fraction) * Self.height
                         Path { path in path.move(to: CGPoint(x: 0, y: y)); path.addLine(to: CGPoint(x: proxy.size.width, y: y)) }
-                            .stroke(PacerPalette.secondary.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                            .stroke((onMainPage ? Color.secondary : PacerPalette.secondary).opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
                     }.frame(height: Self.height).allowsHitTesting(false)
                 }
             }
             HStack(spacing: 0) {
                 ForEach(Array(value.days.enumerated()), id: \.offset) { _, day in
-                    Text(day.label).font(.system(size: 9, weight: day.today ? .semibold : .regular))
-                        .foregroundStyle(day.today ? PacerPalette.primary : PacerPalette.tertiary).frame(maxWidth: .infinity)
+                    Text(day.label).font(.system(size: onMainPage ? 11.5 : 9, weight: day.today ? .semibold : .regular))
+                        .foregroundStyle(day.today ? (onMainPage ? Color.primary : PacerPalette.primary) : labelColor).frame(maxWidth: .infinity)
                 }
             }
         }.accessibilityElement(children: .ignore).accessibilityLabel(value.accessibilityLabel)

@@ -9,7 +9,7 @@ final class HistoryEstimatorTests: XCTestCase {
         cal.timeZone = TimeZone(secondsFromGMT: 0)!
         return cal
     }
-    private func fixture(_ provider: AgentProvider, seed: Int, caps: [Double], missing: Bool = false) throws -> HistoryQuotaEstimator {
+    private func fixture(_ provider: AgentProvider, seed: Int, caps: [Double], missing: Bool = false, sleep: Bool = false) throws -> HistoryQuotaEstimator {
         // Independent price arithmetic drives the simulated server. 10-minute
         // observations arrive up to 115s late. Other devices burst twice per day.
         var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
@@ -19,7 +19,9 @@ final class HistoryEstimatorTests: XCTestCase {
             let start = base + index * week
             var spent = 0.0
             for tick in 0..<1008 {
-                let time = start + tick * 600000
+                // Keep identical daily traffic and delays. In the sleep run
+                // the same 144 readings happen over 16 waking hours.
+                let time = start + (tick / 144) * HistoryShard.span + (tick % 144) * (sleep ? 400000 : 600000)
                 let observed = time + random(115000)
                 if missing && (300...350).contains(tick) { continue }
                 if tick > 0 {
@@ -53,18 +55,21 @@ final class HistoryEstimatorTests: XCTestCase {
                                      at: observed, used: used, gap: missing && tick == 351))
             }
         }
-        return try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [], pricing: .bundled(),
+        return try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: sleep ? [base + week + 60 * 400000] : [], pricing: .bundled(),
             calendar: calendar, now: base + caps.count * week - 1))
     }
 
-    func testSyntheticCalibration() throws {
-        var falseReductions = 0, comparisons = 0, reductions = 0
+    func testSyntheticCalibration() throws { try simulate(sleep: false) }
+    func testNightlySleepAndRestart() throws { try simulate(sleep: true) }
+
+    private func simulate(sleep: Bool) throws {
+        var eligible = 0, falseReductions = 0, comparisons = 0, reductions = 0
         var errors: [Double] = []
         for provider in [AgentProvider.codex, .claude] {
             var serviceErrors: [Double] = []
             for seed in 1...6 {
                 let caps = [100.0, 100, 100, 95, 85]
-                let result = try fixture(provider, seed: seed, caps: caps)
+                let result = try fixture(provider, seed: seed, caps: caps, sleep: sleep)
                 XCTAssertEqual(result.cycles.count, caps.count)
                 for (index, cycle) in result.cycles.enumerated() {
                     let dollars = try XCTUnwrap(cycle.point) * 100
@@ -73,25 +78,99 @@ final class HistoryEstimatorTests: XCTestCase {
                         let from = base + index * week
                         let report = result.presentation(in: from..<(from + week), bins: [])
                         let row = try XCTUnwrap(report.cycles.last)
-                        XCTAssertNotNil(row.changePercent)
+                        if row.changePercent != nil { eligible += 1 }
                         if index == 4 { reductions += row.possibleReduction ? 1 : 0 }
                         else { comparisons += 1; falseReductions += row.possibleReduction ? 1 : 0 }
                     }
                 }
             }
-            print("simulation \(provider.rawValue) n=\(serviceErrors.count) meanAbsolutePercent=\(serviceErrors.reduce(0,+) / Double(serviceErrors.count)) worst=\(serviceErrors.max()!)")
+            print("simulation sleep=\(sleep) \(provider.rawValue) n=\(serviceErrors.count) meanAbsolutePercent=\(serviceErrors.reduce(0,+) / Double(serviceErrors.count)) worst=\(serviceErrors.max()!)")
             errors += serviceErrors
         }
-        print("simulation meanAbsolutePercent=\(errors.reduce(0,+) / Double(errors.count)) falseReductions=\(falseReductions)/\(comparisons) detected=\(reductions)/12")
+        print("simulation sleep=\(sleep) meanAbsolutePercent=\(errors.reduce(0,+) / Double(errors.count)) falseReductions=\(falseReductions)/\(comparisons) eligible=\(eligible)/36 detected=\(reductions)/12")
+        XCTAssertEqual(eligible, 36)
         XCTAssertEqual(falseReductions, 0); XCTAssertEqual(reductions, 12)
         XCTAssertLessThan(errors.max()!, 5)
     }
 
-    func testMissingHoursBreakObservationsAndComparisons() throws {
+    func testMissingHoursBreakOnlyCrossingChains() throws {
         let result = try fixture(.codex, seed: 5, caps: [100, 100, 85], missing: true)
-        XCTAssertTrue(result.cycles.allSatisfy { $0.hasGap && $0.change == nil })
+        XCTAssertTrue(result.cycles.allSatisfy { $0.hasGap })
+        let report = result.presentation(in: base..<(base + 3 * week), bins: [])
+        XCTAssertTrue(try XCTUnwrap(report.cycles.last).possibleReduction)
+        XCTAssertNotNil(report.averageUsed); XCTAssertNotNil(report.typicalTokens)
+        XCTAssertEqual(report.averageCycleCount, 2)
+        XCTAssertTrue(report.cycles.allSatisfy { !$0.coverageGap })
         let empty = result.bar((base + 310 * 600000)..<(base + 320 * 600000))
         XCTAssertNil(empty.observed); XCTAssertNil(empty.other)
+    }
+
+    func testDeadlineShiftsPreserveNewLiveWindowAndPlanStartsFresh() throws {
+        for (shift, from, to, plan) in [(224_640_000, 72, 57, "prolite"), (46_800_000, 9, 8, "prolite"),
+                                       (46_800_000, 9, 0, "pro")] {
+            let deadline = base + week + shift
+            let at = base + 4 * HistoryShard.span
+            var samples = [HistoryQuota(provider: .codex, scope: "a", window: "w", minutes: 10080,
+                reset: base + week, at: at - 60000, used: Double(from), plan: "prolite")]
+            var requests: [HistoryRequest] = []
+            for i in 0...200 {
+                let t = at + i * 900000
+                samples.append(.init(provider: .codex, scope: "a", window: plan == "pro" ? "new" : "w",
+                    minutes: 10080, reset: deadline, at: t, used: Double(to + i / 10), rollout: true, plan: plan))
+                requests.append(.init(id: String(i), at: t, model: "gpt-6.3-astra",
+                    tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: i == 20 ? nil : "a", partial: i == 40))
+            }
+            let now = at + 200 * 900000
+            func view(_ time: Int) throws -> HistoryAllowance {
+                let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+                    pricing: .bundled(), calendar: calendar, now: time))
+                return e.presentation(in: base..<(time + 1), bins: [])
+            }
+            let page = try view(now)
+            XCTAssertEqual(page.cycles.count, plan == "pro" ? 1 : 2)
+            if plan != "pro" { XCTAssertTrue(page.cycles[0].interrupted) }
+            let live = try XCTUnwrap(page.cycles.last)
+            XCTAssertTrue(live.provisional); XCTAssertNotNil(live.projected); XCTAssertNotNil(live.capTokens)
+            XCTAssertFalse(live.interrupted); XCTAssertFalse(live.possibleReduction)
+            XCTAssertNil(live.changePercent); XCTAssertNil(page.averageUsed)
+            XCTAssertEqual(page.averageCycleCount, 0)
+            if plan != "pro" { XCTAssertNil(try view(deadline).averageUsed) }
+        }
+    }
+
+    func testAverageCountUsesAtMostSevenEligibleCycles() throws {
+        var samples: [HistoryQuota] = []
+        for i in 1...9 {
+            let reset = base + i * week
+            samples.append(.init(provider: .codex, scope: "a", window: "weekly", minutes: 10080,
+                                 reset: reset, at: reset - 60000, used: Double(i)))
+            let series = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [],
+                pricing: .bundled(), calendar: calendar, now: reset))
+            let view = series.presentation(in: base..<reset, bins: [])
+            XCTAssertEqual(view.averageCycleCount, min(7, i))
+            XCTAssertEqual(try XCTUnwrap(view.averageUsed), Double(max(1, i - 6) + i) / 2, accuracy: 1e-9)
+        }
+    }
+
+    func testAverageUsesLastReadingWithinOneDayOrExhaustion() throws {
+        let usages = [17.0, 55, 100, 20]
+        var samples: [HistoryQuota] = []
+        for i in usages.indices {
+            let end = base + (i + 1) * week
+            let lag = [24,25,48,8][i] * 3_600_000
+            samples.append(.init(provider: .codex, scope: "a", window: "weekly", minutes: 10080,
+                                 reset: end, at: end - lag, used: usages[i]))
+        }
+        let now = base + 4 * week
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                    calendar: calendar, now: now))
+        let report = e.presentation(in: base..<now, bins: [])
+        XCTAssertEqual(report.cycles.map(\.coverageGap), [false, true, false, false])
+        XCTAssertEqual(try XCTUnwrap(report.averageUsed), 137.0 / 3, accuracy: 1e-9)
+        XCTAssertEqual(report.averageCycleCount, 3)
+        XCTAssertTrue(HistoryWeight(raw: 10000, unknown: 100, usd: 1, incomplete: 1, requests: 50, uncertainRaw: 100).comparable)
+        XCTAssertFalse(HistoryWeight(raw: 10000, unknown: 101, usd: 1, incomplete: 1, requests: 50, uncertainRaw: 100).comparable)
+        XCTAssertFalse(HistoryWeight(raw: 10000, usd: 1, incomplete: 2, requests: 50).comparable)
     }
 
     func testFiveHourCrossingsCoverageAndOutlier() throws {
@@ -126,7 +205,8 @@ final class HistoryEstimatorTests: XCTestCase {
         samples[7].redeemed = true
         let reset = try estimate()
         XCTAssertEqual(reset.cycles.count, 2)
-        XCTAssertTrue(reset.cycles.allSatisfy { $0.interrupted && $0.change == nil })
+        XCTAssertTrue(reset.cycles[0].interrupted); XCTAssertFalse(reset.cycles[1].interrupted)
+        XCTAssertTrue(reset.cycles.allSatisfy { $0.change == nil })
         samples[9].used = 13
         let jumped = try estimate()
         XCTAssertTrue(jumped.cycles[1].hasGap)

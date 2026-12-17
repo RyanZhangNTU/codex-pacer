@@ -251,3 +251,13 @@ extension HistoryAnalytics {
                      speed: Array(speed.prefix(64)), axis: query.axis, cache: cache)
     }
 }
+
+extension L10n {
+    /// Use a 24-hour axis even in locales that normally omit the day period
+    /// on a compact hour mark. Both halves of a day must be distinguishable.
+    package static func historyTime(_ date: Date, seconds: Bool = false, calendar: Calendar = .current) -> String {
+        let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
+        let time = String(format: "%02d:%02d", locale: locale, parts.hour ?? 0, parts.minute ?? 0)
+        return seconds ? time + String(format: ":%02d", locale: locale, parts.second ?? 0) : time
+    }
+}

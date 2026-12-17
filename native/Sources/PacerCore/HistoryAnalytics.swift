@@ -7,8 +7,8 @@ package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
 package enum HistoryRateBasis: String, Codable, Sendable { case generation, throughput }
 
 package struct HistoryQuery: Sendable {
-    package let period: HistoryPeriod
-    package let anchor: Date
+    package var period: HistoryPeriod
+    package var anchor: Date
     package var provider: AgentProvider?
     package var project: String?
     package var host: String?
@@ -190,7 +190,14 @@ struct HistoryWork: Sendable {
     }
 }
 
+package struct HistoryFolder: Hashable, Sendable {
+    package let name: String
+    package let host: String?
+}
+
 package struct HistoryAnalytics: Sendable {
+    package let providers: [AgentProvider]
+    package let folders: [HistoryFolder]
     let query: HistoryQuery
     let bounds: HistoryBounds
     let calendar: Calendar
@@ -215,7 +222,10 @@ package struct HistoryAnalytics: Sendable {
         let segments = HistoryDay.joinedSegments(days)
         let roots = Dictionary(grouping: segments, by: \.session)
         var local: [AgentProvider: [HistoryRequest]] = [:], tasks: [HistoryWork] = []
-        for s in segments where query.provider == nil || s.provider == query.provider {
+        var services = Set<AgentProvider>(), projects = Set<HistoryFolder>()
+        for s in segments {
+            if s.start < bounds.current.upperBound && s.last >= bounds.current.lowerBound { services.insert(s.provider) }
+            if let choice = query.provider, choice != s.provider { continue }
             if s.host == nil { local[s.provider, default: []] += s.requests.values }
             guard s.start < bounds.current.upperBound else { continue }
             var root = s.session, folder = s.project, parent = s.parent
@@ -223,9 +233,15 @@ package struct HistoryAnalytics: Sendable {
                 guard let id = parent, let owner = roots[id]?.last(where: { $0.start <= s.start }) ?? roots[id]?.first else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
+            if !query.hideProjectNames, let folder, !s.accountingOnly && s.last >= bounds.current.lowerBound {
+                projects.insert(.init(name: folder, host: s.host))
+            }
             if let project = query.project, folder != project || s.host != query.host { continue }
             tasks.append(HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? []))
         }
+        for day in days { for row in day.quota where bounds.current.contains(row.at) { services.insert(row.provider) } }
+        providers = services.sorted(by: HarnessRegistry.orderedBefore)
+        folders = Array(projects.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }.prefix(512))
         work = tasks
         let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })

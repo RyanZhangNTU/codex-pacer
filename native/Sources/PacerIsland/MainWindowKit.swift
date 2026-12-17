@@ -586,6 +586,7 @@ struct MainSegmented<Value: Hashable>: View {
     @Binding var selection: Value
     var label: String = ""
     var expandsToFitLabels = false
+    var disabledOptions: Set<Value> = []
 
     var body: some View {
         let layout = expandsToFitLabels ? AnyLayout(ProportionalSegments()) : AnyLayout(HStackLayout(spacing: 0))
@@ -603,6 +604,8 @@ struct MainSegmented<Value: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(disabledOptions.contains(option.value))
+                .opacity(disabledOptions.contains(option.value) ? 0.45 : 1)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }

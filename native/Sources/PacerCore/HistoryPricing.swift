@@ -7,13 +7,21 @@ struct HistoryWeight: Sendable {
     var unknown = 0
     var usd = 0.0
     var incomplete = 0
+    var requests = 0, uncertainRaw = 0
+    // Unscoped or incomplete requests invalidate their crossing. At cycle
+    // scale allow a small minority, using count too for missing token totals.
+    var comparable: Bool {
+        raw > 0 && usd > 0 && unknown + uncertainRaw <= raw / 50 && incomplete <= requests / 50
+    }
     var eligible: Bool { incomplete == 0 && raw > 0 && unknown <= raw / 50 && usd > 0 }
     var partial: Bool { unknown != 0 || incomplete != 0 }
     static func + (a: Self, b: Self) -> Self {
-        .init(raw: a.raw + b.raw, unknown: a.unknown + b.unknown, usd: a.usd + b.usd, incomplete: a.incomplete + b.incomplete)
+        .init(raw: a.raw + b.raw, unknown: a.unknown + b.unknown, usd: a.usd + b.usd, incomplete: a.incomplete + b.incomplete,
+              requests: a.requests + b.requests, uncertainRaw: a.uncertainRaw + b.uncertainRaw)
     }
     static func - (a: Self, b: Self) -> Self {
-        .init(raw: a.raw - b.raw, unknown: a.unknown - b.unknown, usd: a.usd - b.usd, incomplete: a.incomplete - b.incomplete)
+        .init(raw: a.raw - b.raw, unknown: a.unknown - b.unknown, usd: a.usd - b.usd, incomplete: a.incomplete - b.incomplete,
+              requests: a.requests - b.requests, uncertainRaw: a.uncertainRaw - b.uncertainRaw)
     }
 }
 
@@ -110,7 +118,7 @@ package struct HistoryPricing: Sendable {
     /// one cache token instead of reading it at the same tier.
     private func price(_ r: HistoryRequest, provider: AgentProvider) -> (usd: Double, premium: Double)? {
         let t = r.tokens
-        guard let raw = r.model, let model = models[provider]?[Self.canonical(raw)],
+        guard let raw = r.model, let model = models[provider]?[raw] ?? models[provider]?[Self.canonical(raw)],
               t.valid, let input = t.input, let read = t.read, let write = t.write, let output = t.output else { return nil }
         var rate = model.rates
         if let tier = model.longPrompt, input + read + write > (tier.aboveTokens ?? Int.max) { rate = tier }

@@ -151,3 +151,39 @@ package struct HistoryDetailLookup: Sendable {
         }
     }
 }
+
+/// Command group labels exist only for the duration of the detail view.
+/// Never attach these to a serializable summary or to a stored tool.
+package struct HistoryLiveTool: Sendable {
+    package let name: String?
+    package let mode: HistoryToolSummary.Mode
+    package let count: Int
+    package let totalMS, longestMS: Int?
+}
+
+extension HistoryTaskPage {
+    package func liveTools(commands: [String: String]) -> [HistoryLiveTool] {
+        var rows: [HistoryLiveTool] = []
+        let calls = Dictionary(grouping: lanes.filter { $0.kind == .tool || $0.kind == .background }, by: \.tool)
+        for group in tools {
+            let matched = (calls[group.name] ?? []).filter { ($0.kind == .background) == (group.mode == .background) }
+            // Retain the authoritative totals when a duration is unknown, an
+            // invocation straddles midnight or the lane projection was clipped.
+            guard !commands.isEmpty, group.mode != .unknown, matched.count == group.count, group.measured == group.count,
+                  matched.reduce(0, { $0 + ($1.end - $1.start) }) == group.totalMS else {
+                rows.append(.init(name: group.name, mode: group.mode, count: group.count,
+                                  totalMS: group.totalMS, longestMS: group.longestMS))
+                continue
+            }
+            for (name, items) in Dictionary(grouping: matched, by: { commands[$0.id] ?? $0.tool }) {
+                let durations = items.map { $0.end - $0.start }
+                rows.append(.init(name: name, mode: group.mode, count: items.count,
+                                  totalMS: durations.reduce(0, +), longestMS: durations.max()))
+            }
+        }
+        return rows.sorted {
+            if $0.totalMS != $1.totalMS { return ($0.totalMS ?? -1) > ($1.totalMS ?? -1) }
+            return ($0.name ?? "", $0.mode.rawValue) < ($1.name ?? "", $1.mode.rawValue)
+        }
+    }
+}

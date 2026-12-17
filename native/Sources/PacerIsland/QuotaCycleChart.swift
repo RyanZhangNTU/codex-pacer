@@ -34,7 +34,7 @@ struct QuotaCycleChart: View, Equatable {
                 Text(presentation.endText)
             }
             .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit()
-            .padding(.leading, 4).padding(.trailing, 34)
+            .padding(.leading, 34).padding(.trailing, 4)
             .help(presentation.lineHelp)
             .accessibilityHidden(true)
         }
@@ -82,7 +82,7 @@ struct QuotaCycleChart: View, Equatable {
         .chartXScale(domain: data.startedAt...data.resetsAt, range: .plotDimension(padding: 4))
         .chartXAxis(.hidden)
         .chartYAxis {
-            AxisMarks(position: .trailing, values: [0, 50, 100]) { value in
+            AxisMarks(position: .leading, values: [0, 50, 100]) { value in
                 AxisGridLine().foregroundStyle(referenceColor.opacity(0.065))
                 AxisValueLabel {
                     if let number = value.as(Int.self) {

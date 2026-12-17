@@ -163,6 +163,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.count, 300); XCTAssertEqual(task.requests.count, 44)
         XCTAssertEqual(task.requests.last?.number, 300)
         XCTAssertEqual(task.lanes.filter { $0.kind == .model }.count, 299)
+        XCTAssertEqual(task.lanes.last(where: { $0.kind == .model })?.requestNumber, 299)
         XCTAssertNil(task.requests.last?.throughput)
         XCTAssertEqual(task.split.total, 1800000)
         XCTAssertNil(reader.taskPage("missing"))

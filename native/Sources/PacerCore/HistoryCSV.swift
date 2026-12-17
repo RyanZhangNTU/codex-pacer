@@ -18,7 +18,7 @@ package enum HistoryCSV {
         }
     }
     package static func export(_ days: [HistoryDay], in interval: DateInterval, provider: AgentProvider? = nil,
-                               project: String? = nil, hideProjectNames: Bool = false,
+                               project: String? = nil, host: String? = nil, hideProjectNames: Bool = false, combined: Bool = false,
                                write: (Table, Data) throws -> Void) throws {
         let range = interval.start.historyMS..<interval.end.historyMS
         let utc = ISO8601DateFormatter()
@@ -33,16 +33,36 @@ package enum HistoryCSV {
             return "\"" + prefix + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
         }
         var buffers: [Table: String] = [:]
+        // One file from the Mac save panel. Use the same quoting and allowlist
+        // as the per-table export, with a discriminator and one fixed header.
+        var columns = ["record"]
+        var indices: [Table: [Int]] = [:]
+        if combined {
+            for table in Table.allCases {
+                for field in table.header.components(separatedBy: ",") {
+                    if !columns.contains(field) { columns.append(field) }
+                    indices[table, default: []].append(columns.firstIndex(of: field)!)
+                }
+            }
+            try write(.tasks, Data((columns.joined(separator: ",") + "\r\n").utf8))
+        }
         func row(_ table: Table, _ fields: [String]) {
+            if combined {
+                var cells = [String](repeating: "", count: columns.count)
+                cells[0] = table.rawValue
+                for (position, field) in zip(indices[table] ?? [], fields) { cells[position] = quote(field) }
+                buffers[table, default: ""] += cells.joined(separator: ",") + "\r\n"
+                return
+            }
             buffers[table, default: ""] += fields.map(quote).joined(separator: ",") + "\r\n"
         }
-        for t in Table.allCases { try write(t, Data((t.header + "\r\n").utf8)) }
+        for t in Table.allCases where !combined { try write(t, Data((t.header + "\r\n").utf8)) }
         func flush() throws {
             for (t, text) in buffers { try write(t, Data(text.utf8)) }
             buffers.removeAll(keepingCapacity: true)
         }
         for s in HistoryDay.joinedSegments(days) where (provider == nil || provider == s.provider) &&
-                (project == nil || project == s.project) && s.last >= range.lowerBound && s.start < range.upperBound {
+                (project == nil || (project == s.project && host == s.host)) && s.last >= range.lowerBound && s.start < range.upperBound {
             try Task.checkCancellation()
             if !s.accountingOnly {
                 row(.tasks, [s.id, s.session, s.parent ?? "", s.provider.rawValue, hideProjectNames ? "" : s.project ?? "",
@@ -74,10 +94,21 @@ package enum HistoryCSV {
                                  String(q.rollout), String(q.gap), String(q.redeemed)])
                 }
             }
-            for (id, gaps) in day.gaps where provider == nil || provider == id {
+            for (id, gaps) in day.gaps where project == nil && (provider == nil || provider == id) {
                 for at in gaps where range.contains(at) { row(.gaps, [id.rawValue, stamp(at)]) }
             }
             try flush()
         }
+    }
+}
+
+extension HistoryRecorder {
+    package func csv(_ query: HistoryQuery, interval: DateInterval) async throws -> Data {
+        let (days, epoch) = try await snapshot(in: interval, calendar: .current, pricingRevision: try HistoryPricing.bundled().revision)
+        var data = Data()
+        try HistoryCSV.export(days, in: interval, provider: query.provider, project: query.project, host: query.host,
+                              hideProjectNames: query.hideProjectNames, combined: true) { _, bytes in data += bytes }
+        try await checkEpoch(epoch)
+        return data
     }
 }

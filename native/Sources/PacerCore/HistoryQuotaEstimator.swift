@@ -40,6 +40,7 @@ package struct HistoryAllowance: Codable, Sendable {
     package let typicalTokens: Double?
     package let exhaustedCount: Int
     package let averageUsed: Double?
+    package let averageCycleCount: Int
     package let previous: HistoryQuotaBar?
     package let peakAt: Int?
     package let weeklyAverage: Double?
@@ -65,7 +66,10 @@ private struct HistoryWeights {
         let local = requests.filter { $0.scope == scope || $0.scope == nil }.sorted { $0.at < $1.at }
         times = local.map(\.at)
         for r in local {
-            let weight = r.scope == scope ? pricing.weight(r, provider: provider) : HistoryWeight(incomplete: 1)
+            var weight = pricing.weight(r, provider: provider)
+            if r.scope == nil { weight = HistoryWeight(raw: weight.raw, incomplete: 1) }
+            weight.requests = 1
+            if weight.incomplete > 0 { weight.uncertainRaw = weight.raw - weight.unknown }
             sums.append(sums[sums.count - 1] + weight)
         }
     }
@@ -96,7 +100,9 @@ struct HistoryQuotaEstimator: Sendable {
         var last: HistoryQuota
         var steps: [Step] = []
         var spans: [Span] = []
+        var excluded: [Span] = []
         var interrupted = false
+        var shiftedStart = false
         var hasGap = false
         var exhausted: Int?
         var point: Double?
@@ -105,7 +111,9 @@ struct HistoryQuotaEstimator: Sendable {
         var reset: Int { first.reset! }
         var start: Int { reset - first.minutes * 60_000 }
         func coverageGap(at now: Int) -> Bool {
-            hasGap || (last.at + 1_200_000 < min(now, reset) && last.used < 100)
+            // Interior gaps lose individual crossings, not the cumulative meter.
+            let tolerance = first.minutes == 10080 ? HistoryShard.span : 3_600_000
+            return now >= reset && last.used < 100 && reset - last.at > tolerance
         }
     }
     let provider: AgentProvider
@@ -155,7 +163,7 @@ struct HistoryQuotaEstimator: Sendable {
             if newDeadline || early || q.redeemed {
                 let interrupted = q.redeemed || early && !newDeadline || (prior.map { q.at < $0.reset! - 60_000 } ?? false)
                 if interrupted, !list.isEmpty { list[list.count - 1].interrupted = true }
-                list.append(Cycle(first: q, last: q, interrupted: interrupted))
+                list.append(Cycle(first: q, last: q, shiftedStart: interrupted && q.used > 0))
                 crossing = nil
                 continue
             }
@@ -181,6 +189,10 @@ struct HistoryQuotaEstimator: Sendable {
                 let shifted = weights.between(crossing.lower, lower)
                 if measured.eligible, shifted.eligible, abs(shifted.usd - measured.usd) <= 0.15 * measured.usd {
                     list[i].spans.append(.init(at: q.at, weight: measured))
+                } else if measured.incomplete == 0 && measured.unknown <= measured.raw / 50 {
+                    // Keep timing-sensitive and other-device-only observations
+                    // on the scatter plot, outside the cluster calculation.
+                    list[i].excluded.append(.init(at: q.at, weight: measured))
                 }
             }
             crossing = (lower, q.at)
@@ -195,13 +207,19 @@ struct HistoryQuotaEstimator: Sendable {
             let cycle = list[i]
             if i > 0, abs(cycle.start - list[i - 1].reset) > 60_000 { baseline.removeAll() }
             let period = weights.between(cycle.first.at - 1, cycle.last.at)
-            let comparable = !cycle.interrupted && !cycle.coverageGap(at: now) && period.eligible
+            let comparable = !cycle.interrupted && period.comparable
             if !comparable { baseline.removeAll() }
             let weekly = minutes == 10080
             let age = cycle.last.at - cycle.first.at
-            let dates = Set(cycle.steps.map { calendar.startOfDay(for: $0.at.historyDate) })
+            var dates = Set<Date>()
+            if weekly {
+                for step in cycle.steps {
+                    dates.insert(calendar.startOfDay(for: step.at.historyDate))
+                    if dates.count >= 3 { break }
+                }
+            }
             guard !weekly || age >= 48 * 3_600_000 && dates.count >= 3,
-                  let cluster = Self.cluster(cycle.spans, weekly: weekly) else { continue }
+                  let cluster = Self.cluster(cycle.spans, weekly: weekly) else { baseline.removeAll(); continue }
             list[i].point = cluster.center
             list[i].members = cluster.members
             guard comparable else { continue }
@@ -220,7 +238,9 @@ struct HistoryQuotaEstimator: Sendable {
         // Choose the highest *supported* mode. Recenter once to avoid using
         // the uppermost member of a dense group as its center.
         var best: (center: Double, members: Set<Int>)?
-        for seed in sorted.reversed() {
+        var previousSeed: Double?
+        for seed in sorted.reversed() where seed != previousSeed {
+            previousSeed = seed
             let initial = sorted.filter { abs($0 - seed) <= seed * 0.10 }
             guard initial.count >= support, let median = historyMedian(initial) else { continue }
             let members = Set(spans.indices.filter { abs(spans[$0].weight.usd - median) <= median * 0.10 })
@@ -240,7 +260,7 @@ struct HistoryQuotaEstimator: Sendable {
     private func converted(_ dollars: Double) -> Double? {
         // Missing observations break individual spans. The remaining priced
         // requests can still describe the recent mix, with partial coverage.
-        guard mix.raw > 0, mix.usd > 0, mix.unknown <= mix.raw / 50 else { return nil }
+        guard mix.raw > 0, mix.usd > 0, mix.comparable else { return nil }
         return dollars * Double(mix.raw) / mix.usd
     }
     func bar(_ range: Range<Int>) -> HistoryQuotaBar {
@@ -272,7 +292,7 @@ struct HistoryQuotaEstimator: Sendable {
     func presentation(in period: Range<Int>, bins: [Range<Int>], previous: Range<Int>? = nil,
                       monthDays: Int? = nil) -> HistoryAllowance {
         let priced = weights.between(period.lowerBound - 1, period.upperBound - 1)
-        let showUSD = priced.raw > 0 && priced.unknown <= priced.raw / 50 && mix.raw > 0 && mix.unknown <= mix.raw / 50
+        let showUSD = priced.comparable && mix.comparable
         let displayed = cycles.filter { $0.first.at < period.upperBound }.suffix(8)
         let rows = displayed.map { c -> HistoryCycle in
             let live = c.reset > now && !c.interrupted
@@ -285,22 +305,25 @@ struct HistoryQuotaEstimator: Sendable {
                 default: break
                 }
             }
-            let dots = c.spans.indices.suffix(100).map { index in
+            var dots = c.spans.indices.suffix(100).map { index in
                 HistoryCrossing(at: c.spans[index].at, tokensPerPoint: converted(c.spans[index].weight.usd), included: c.members.contains(index))
             }
+            dots += c.excluded.suffix(100).map { HistoryCrossing(at: $0.at, tokensPerPoint: converted($0.weight.usd), included: false) }
+            dots.sort { $0.at < $1.at }
             let dollars = showUSD ? c.point.map { $0 * 100 } : nil
-            let apiText = minutes == 10080 ? dollars.map { L10n.text("history.api.week", String(format: "%.0f", $0)) } : nil
+            let apiText = minutes == 10080 ? dollars.map { L10n.text("history.api.week", String(format: "%.0f", locale: L10n.locale, $0)) } : nil
             let gap = c.coverageGap(at: now)
-            let change = showUSD && !gap ? c.change : nil
-            let partial = gap || c.interrupted || mix.partial || priced.partial || c.spans.contains { $0.weight.partial }
+            let change = c.change
+            let partial = gap || c.interrupted || weights.between(c.first.at - 1, c.last.at).partial
             return .init(start: c.start, last: c.last.at, reset: c.reset, used: c.last.used, projected: projected,
                          exhaustedAt: c.exhausted, provisional: live, interrupted: c.interrupted, partial: partial, coverageGap: gap,
                          capTokens: c.point.flatMap { converted($0 * 100) }, apiDollars: dollars, apiText: apiText,
-                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count, observations: dots)
+                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count, observations: Array(dots.suffix(100)))
         }
-        let finished = rows.filter { !$0.provisional && !$0.interrupted && !$0.coverageGap }.suffix(7)
-        let average = finished.isEmpty ? nil : finished.map(\.used).reduce(0, +) / Double(finished.count)
-        let typical = finished.compactMap(\.capTokens)
+        let finished = cycles.filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
+        let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)
+        let average = measured.isEmpty ? nil : measured.map(\.last.used).reduce(0, +) / Double(measured.count)
+        let typical = finished.suffix(7).compactMap { $0.point.flatMap { converted($0 * 100) } }
         let total = bar(period), bars = bins.map(bar)
         let peakAt = bars.filter { ($0.observed ?? 0) > 0 }.max { ($0.observed ?? 0) < ($1.observed ?? 0) }?.start
         var weeklyAverage: Double?
@@ -310,6 +333,6 @@ struct HistoryQuotaEstimator: Sendable {
         return .init(provider: provider, minutes: minutes, cycles: rows,
                      typicalTokens: typical.count >= 2 ? historyMedian(typical) : nil,
                      exhaustedCount: cycles.compactMap(\.exhausted).filter(period.contains).count, averageUsed: average,
-                     previous: previous.map(bar), peakAt: peakAt, weeklyAverage: weeklyAverage, total: total, bars: bars)
+                     averageCycleCount: measured.count, previous: previous.map(bar), peakAt: peakAt, weeklyAverage: weeklyAverage, total: total, bars: bars)
     }
 }

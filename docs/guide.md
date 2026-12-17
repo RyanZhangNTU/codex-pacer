@@ -8,6 +8,7 @@
 - [The expanded island](#the-expanded-island)
 - [Progress rings](#progress-rings)
 - [Quota and balance](#quota-and-balance)
+- [History on Mac](#history-on-mac)
 - [Services](#services)
 - [The main window](#the-main-window)
 - [Privacy](#privacy)
@@ -138,6 +139,16 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 **WorkBuddy.** WorkBuddy uses account credits. Once you sign in, its ring shows what is left of this month's credits, which refresh every plan cycle. Above the figure, the ring counts down to the refresh, or shows extra credits about to expire. Rewards and top-ups never refresh, so the ring's gap shows them as an amount, such as **+1,300**. When you have none, it says **This month**. In **Layout → Expanded Panel**, you can set the number in the middle to this month's share, this month's credits or everything available. The bar shows everything available by default. Each WorkBuddy task shows the credits its turn used.
 
+## History on Mac
+
+Choose **Week** or **Month** to compare task time, tokens, cache hits, quota and speed. Filter by service or project. Click a bar to see the day, then a task to see requests, tools and time spent waiting for the first token (TTFT). Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
+
+Pacer compares your local token use each time quota rises 1%. It looks for similar readings near the high end, when other devices were less likely to be using the account. It weights tokens by API prices, then shows how many tokens the weekly limit could cover at your recent mix. This usually takes two or three days. The dollar figure is what that usage would cost at API prices.
+
+Recording starts when you upgrade. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this Mac. History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
+
+Under **Recording**, keep records for 30, 90 or 180 days, one year (the default) or two years. Older records expire automatically. **Export CSV…** saves the selected period and filters. **Clear…** removes all History records across services. Original conversations, current quota curves, wallet history and your exports stay in place.
+
 ## Services
 
 **Codex.** Pacer finds the Codex app or CLI on its own. Tasks from apps that embed Codex show that app's name; hide them with **Sessions from Other Apps**.
@@ -179,7 +190,7 @@ Click the gear in the expanded island to open the main window.
 | Page | What's there |
 | --- | --- |
 | **Overview** | Anything that needs you, each service at a glance and the running tasks. |
-| **History** | Each service's quota over the current period, and the last 7 days of DeepSeek spend and WorkBuddy credits. |
+| **History** | Quota curves, DeepSeek wallet history and WorkBuddy credits. On Mac, explore usage by period, project and task. |
 | **Codex, Claude, DeepSeek, WorkBuddy, Antigravity** | Turn each service on or off. Every service page starts with the same status: **Task monitoring** (whether Pacer reads its tasks on this computer), **Account** and **Usage**; then what it shows, its usage settings if it has any, and custom folders. Only services found on this computer, or turned on, are listed. |
 | **Module Library** | Browse services found on this computer and those you can add. Click ⓘ to see what a service shows in Pacer (and, for one that isn't installed, a link to get it), or use the round button to turn it on or off. |
 | **Collaboration** | Pairs like Claude calls Codex: the switch, and how Codex runs for Claude. |
@@ -196,10 +207,10 @@ Changes apply right away. When an update is available, it shows in the sidebar a
 ## Privacy
 
 - Pacer has no account and sends no analytics.
-- It reads the logs your agents already write and keeps only what the island shows: task titles, stages, timing and token counts. It never keeps your prompts or replies.
+- Pacer reads the logs your agents already write. It never saves prompts or replies. See [History on Mac](#history-on-mac) for what it records.
 - Sign-ins happen in Pacer's own window. Pacer never reads other apps' passwords or browser cookies.
 - **Hide Project Names** replaces task titles on screen and in notifications.
-- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Pacer keeps no history of the runs.
+- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Their local Codex token use counts toward History on Mac.
 
 ## Troubleshooting
 

@@ -27,6 +27,7 @@ package struct HistoryLane: Codable, Sendable {
     package let kind: Kind
     package let id: String
     package let start, end: Int
+    package var requestNumber: Int?
     package var firstOutput: Int?
     package var tool: String?
 }
@@ -183,6 +184,8 @@ extension HistoryAnalytics {
         }
         details.sort { ($0.at, $0.id) < ($1.at, $1.id) }
         lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+        let numbers = Dictionary(details.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: min)
+        for i in lanes.indices where lanes[i].kind == .model { lanes[i].requestNumber = numbers[lanes[i].id] }
         let offset = max(0, min(requestOffset, details.count))
         var visible = Array(details.dropFirst(offset).prefix(256))
         for i in visible.indices { visible[i].number = offset + i + 1 }

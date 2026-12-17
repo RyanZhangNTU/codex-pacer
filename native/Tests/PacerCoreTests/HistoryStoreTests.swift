@@ -262,12 +262,17 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(read().isEmpty)
     }
 
-    func testSyntheticYearFitsFortyDecimalMegabytes() throws {
+    func testSyntheticYearFitsFortyDecimalMegabytes() async throws {
         // 52 weeks of usage spread over 365 UTC days, four quota series and
         // first/last readings in every quarter-hour. Include the manifest and key.
         let files = HistoryMemoryFiles(), store = HistoryStore(files)
         let first = HistoryStore.day(now.historyMS)
         store.open(now: first)
+        let key = try XCTUnwrap(store.key)
+        func scope(_ provider: AgentProvider) -> String {
+            key.digest("quota", provider.rawValue, home.standardizedFileURL.path, "demo")
+        }
+        let claudeScope = scope(.claude), codexScope = scope(.codex)
         var bytes = files.files.values.reduce(0) { $0 + $1.count }, requests = 0
         func id(_ value: Int) -> String {
             var a = UInt64(value).bigEndian, b = UInt64(value &* 1_000_003).bigEndian
@@ -275,36 +280,68 @@ final class HistoryStoreTests: XCTestCase {
         }
         for d in 0..<365 {
             let base = first + d * HistoryShard.span
+            let offset = d * 100000
             var day = HistoryDay()
             let count = 427 + (d < 145 ? 1 : 0)
             for i in 0..<count {
-                let at = base + i * 180_000, segment = id(10_000 + i / 20), rid = id(20_000 + i), tool = id(30_000 + i)
+                let at = base + i * 180_000, segment = id(offset + 10_000 + i / 20), rid = id(offset + 20_000 + i), tool = id(offset + 30_000 + i)
                 let model = i.isMultiple(of: 2) ? "claude-opus-5-5" : "claude-haiku-5-5"
                 if day.segments[segment] == nil {
-                    day.segments[segment] = HistorySegment(id: segment, session: id(40_000 + i), provider: .claude,
+                    day.segments[segment] = HistorySegment(id: segment, session: id(offset + 40_000 + i), provider: .claude,
                         project: "sample-project", model: model, start: at, last: at + 3_500_000, partial: false,
                         marks: [.init(at: at, state: .running), .init(at: at + 3_500_000, state: .completed)])
                 }
                 let tokens = HistoryTokens(input: 1543, read: 102456, write: 4560, write5m: 0, write1h: 4560, output: 1450)
                 day.segments[segment]?.requests[rid] = HistoryRequest(id: rid, at: at + 21000, model: model, tokens: tokens,
                     speed: .standard, start: at, end: at + 20999, ttft: 2010, timing: .reported, firstOutput: .reported,
-                    context: 110009, capacity: 200000, scope: id(1))
+                    context: 110009, capacity: 200000, scope: claudeScope)
                 day.segments[segment]?.tools[tool] = .init(id: tool, name: "Read", start: at + 22000, end: at + 26000, mode: .foreground)
                 requests += 1
             }
             for w in 0..<4 {
                 for q in 0..<96 {
                     for t in [0, 840_000] {
-                        day.quota.append(.init(provider: w == 0 ? .codex : .claude, scope: id(w == 0 ? 2 : 1), window: id(100 + w),
-                            minutes: w == 1 ? 300 : 10080, reset: base + 580_000_000, at: base + q * 900_000 + t, used: Double(q)))
+                        let at = base + q * 900_000 + t
+                        let reset = w == 1 ? (at / 18_000_000 + 1) * 18_000_000 : base + (7 - d % 7) * HistoryShard.span
+                        let used = w == 1 ? Double(at / 900_000 % 20) : Double(d % 7 * 13 + q / 8)
+                        day.quota.append(.init(provider: w == 0 ? .codex : .claude, scope: w == 0 ? codexScope : claudeScope,
+                            window: id(100 + w), minutes: w == 1 ? 300 : 10080, reset: reset, at: at, used: used, serviceWide: w != 3))
                     }
                 }
             }
             let encoded = try HistoryShard.encode(day, base: base)
             if d == 0 { XCTAssertEqual(try HistoryShard.decode(encoded, base: base), day) }
+            files.files["\(store.generation)-\(base)-0.json"] = encoded
             bytes += encoded.count
         }
         print("History synthetic year bytes \(bytes)")
         XCTAssertEqual(requests, 156000); XCTAssertLessThanOrEqual(bytes, 40_000_000)
+        let clock = (first + 365 * HistoryShard.span - 1).historyDate
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        for period in [HistoryPeriod.week, .month, .day] {
+            let reader = HistoryRecorder(storage: files, clock: { clock })
+            for p in [AgentProvider.codex, .claude] {
+                reader.bind(p, home: home).quota(.init(buckets: [], capturedAt: clock, accountScope: "demo", resetCredits: nil))
+            }
+            _ = await reader.status()
+            for pass in ["cold", "warm"] {
+                let start = DispatchTime.now().uptimeNanoseconds
+                let data = try await reader.analytics(.init(period, anchor: clock), now: clock, calendar: cal)
+                if period == .day {
+                    let day = data.dayPage()
+                    XCTAssertEqual(day.summary.quota.count, 3)
+                    let id = try XCTUnwrap(day.tasks.first?.id)
+                    let taskStart = DispatchTime.now().uptimeNanoseconds
+                    print("open time day \(pass) \(Double(taskStart - start) / 1e6) ms")
+                    XCTAssertNotNil(data.taskPage(id))
+                    print("open time task after Day \(pass) \(Double(DispatchTime.now().uptimeNanoseconds - taskStart) / 1e6) ms")
+                    continue
+                } else {
+                    XCTAssertNotNil(data.periodPage().summary.usage)
+                }
+                print("open time \(period) \(pass) \(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) ms")
+            }
+        }
     }
 }

@@ -215,63 +215,54 @@ struct OverviewPane: View {
     }
 }
 
-/// History: the current quota cycle of one service at a time, picked with
-/// chips, then DeepSeek's recent days. Longer ranges arrive with the task record.
+/// Reload on source changes, without tying analytics to the presentation clock.
 struct HistoryPane: View {
     @ObservedObject var model: IslandModel
-    @State private var chosen: AgentProvider?
-    @State private var showsDetails = false
-    @State private var showsResetExpiryDetails = false
-    private var quotaProviders: [AgentProvider] { HarnessRegistry.ids(where: \.hasQuotaWindows).filter { model.enabledProviders.contains($0) } }
-    /// Modules whose bill is account credits, each with its own week.
-    private var creditProviders: [AgentProvider] { HarnessRegistry.ids(where: \.reportsAccountCredits).filter { model.enabledProviders.contains($0) } }
+    @Environment(\.appearsActive) private var windowActive
+    @StateObject var state = HistoryPageState()
+
+    private struct Sources: Equatable {
+        var hidden: Bool
+        var generations: [Int]
+        var accounts: [String?]
+        var enabled: [AgentProvider]
+    }
+    private var sources: Sources {
+        let providers: [AgentProvider] = [.codex, .claude, .deepseek]
+        return .init(hidden: model.hideProjects, generations: providers.map { model.sourceGeneration(for: $0) },
+                     accounts: providers.map { model.fullQuota($0)?.accountScope }, enabled: Array(model.enabledProviders))
+    }
+
+    private func connect() {
+        if model.takeResetExpiryRequest() {
+            state.quotaProvider = .codex
+            state.resetDetails = true
+        }
+        state.connect(model.historyRecorder.map { .local($0, lookup: model.historyLookup) }, hidden: model.hideProjects)
+    }
 
     var body: some View {
-        MainPage(maxWidth: 900) {
-            PageHeader(title: SettingsPane.history.title, subtitle: L10n.text("main.history.subtitle"))
-            if let provider = chosen.flatMap({ quotaProviders.contains($0) ? $0 : nil }) ?? quotaProviders.first {
-                quotaCard(provider)
+        HistoryScreen(state: state, model: model)
+            .onAppear { connect() }
+            .onChange(of: sources) { connect() }
+            .onChange(of: windowActive) { _, active in
+                if active { state.reload() }
             }
-            if model.enabledProviders.contains(.deepseek) { deepseekCard }
-            ForEach(creditProviders, id: \.self) { creditsCard($0) }
-            // Only a page with no module that keeps a balance asks for one.
-            if !model.enabledProviders.contains(where: { HarnessRegistry.descriptor(for: $0)?.balance != nil }) {
-                MainCard { CardRow(title: L10n.text("provider.none_enabled")) }
-            }
-        }
-        .onAppear {
-            // The panel's reset capsule: Codex with its deadlines showing.
-            if model.takeResetExpiryRequest(), quotaProviders.contains(.codex) { chosen = .codex; showsResetExpiryDetails = true }
-        }
+            .onDisappear { state.leave() }
     }
+}
 
-    private func chip(_ provider: AgentProvider, selected: Bool) -> some View {
-        Button { chosen = provider; showsDetails = false } label: {
-            HStack(spacing: 6) {
-                Circle().fill(provider.tint).frame(width: 8, height: 8)
-                Text(provider.displayName).font(.system(size: 12))
-            }
-            .padding(.horizontal, 10).frame(height: 24)
-            .background(selected ? MainPalette.selectedFill : .clear, in: Capsule())
-            .overlay(Capsule().strokeBorder(selected ? MainPalette.cardBorder : MainPalette.separator))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
+/// The current cycle keeps its independent refresh and expiry state.
+struct HistoryAccount: View {
+    @ObservedObject var model: IslandModel
+    let provider: AgentProvider
+    @Binding var showsResetExpiryDetails: Bool
 
-    private func quotaCard(_ provider: AgentProvider) -> some View {
+    var body: some View {
         let presentation = model.quotaHistoryPresentation(provider)
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Text(presentation.title).font(.system(size: 13.5, weight: .semibold))
-                Spacer(minLength: 8)
-                if quotaProviders.count > 1 {
-                    HStack(spacing: 6) { ForEach(quotaProviders, id: \.self) { chip($0, selected: $0 == provider) } }
-                }
-            }
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let source = presentation.sourceText { Text(source) }
+                HistoryHeading("remaining", presentation.sourceText)
                 Spacer(minLength: 8)
                 if presentation.notUpdated {
                     Label(L10n.text("common.not_updated"), systemImage: StatusSymbols.freshness).foregroundStyle(MainPalette.attention)
@@ -303,23 +294,6 @@ struct HistoryPane: View {
                     Rectangle().fill(MainPalette.separator).frame(height: 1)
                     AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
                 }
-                if !presentation.buckets.isEmpty {
-                    Rectangle().fill(MainPalette.separator).frame(height: 1)
-                    CardDisclosure(title: L10n.text("settings.quota_details"), isExpanded: $showsDetails)
-                    if showsDetails {
-                        ForEach(presentation.buckets, id: \.id) { bucket in
-                            VStack(alignment: .leading, spacing: 12) {
-                                if let title = bucket.title {
-                                    Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                                }
-                                ForEach(bucket.windows, id: \.id) { window in
-                                    QuotaWindowView(reading: window, accent: provider.tint, secondary: .secondary, referenceColor: .primary,
-                                        showsTiming: snapshot.windows.first { $0.id == window.id }?.resetsAt != nil)
-                                }
-                            }
-                        }
-                    }
-                }
             } else {
                 Text(presentation.placeholder ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
             }
@@ -328,41 +302,32 @@ struct HistoryPane: View {
                     .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
             }
         }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .mainCardSurface(radius: 14)
     }
+}
 
-    /// A module's week of credits, drawn like DeepSeek's week.
-    private func creditsCard(_ provider: AgentProvider) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.moduleText("main.history." + provider.rawValue + "_week", fallback: provider.displayName)).font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(PacerPalette.primary)
-            if let week = model.harnessWeek(provider) {
-                WeekBarsChart(value: week, tint: provider.tint)
-            } else {
-                Text(L10n.moduleText("main.history." + provider.rawValue + "_empty", fallback: provider.displayName)).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
+struct HistoryQuotaDetails: View {
+    @ObservedObject var model: IslandModel
+    let provider: AgentProvider
+    @State private var showsDetails = false
+    var body: some View {
+        let presentation = model.quotaHistoryPresentation(provider)
+        if let snapshot = model.fullQuota(provider), !presentation.buckets.isEmpty {
+            Rectangle().fill(MainPalette.separator).frame(height: 1)
+            CardDisclosure(title: L10n.text("settings.quota_details"), isExpanded: $showsDetails)
+            if showsDetails {
+                ForEach(presentation.buckets, id: \.id) { bucket in
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let title = bucket.title {
+                            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                        }
+                        ForEach(bucket.windows, id: \.id) { window in
+                            QuotaWindowView(reading: window, accent: provider.tint, secondary: .secondary, referenceColor: .primary,
+                                showsTiming: snapshot.windows.first { $0.id == window.id }?.resetsAt != nil)
+                        }
+                    }
+                }
             }
         }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .islandSurface()
-    }
-
-    /// The island's week chart on its dark card.
-    private var deepseekCard: some View {
-        let wallet = model.deepseekWallet
-        return VStack(alignment: .leading, spacing: 12) {
-            Text(L10n.text("main.history.deepseek_week")).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(PacerPalette.primary)
-            if DeepSeekWeekChart.hasHistory(wallet) {
-                DeepSeekWeekChart(wallet: wallet, now: model.now)
-            } else {
-                Text(L10n.text("main.history.deepseek_empty")).font(.system(size: 12)).foregroundStyle(PacerPalette.secondary)
-            }
-        }
-        .padding(.horizontal, 18).padding(.vertical, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .islandSurface()
     }
 }
 
