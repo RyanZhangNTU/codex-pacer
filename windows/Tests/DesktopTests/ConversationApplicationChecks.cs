@@ -115,6 +115,14 @@ internal static class ConversationApplicationChecks
         Check(WindowsConversationApplication.SelectAntigravitySshWindow(
             new[] { (1, "Local Task"), (2, "(SSH: dev-box)") }, "dev-box") == 2,
             "Exact '(SSH: host)' window title must match");
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(
+            new[] { (1, "Repo (SSH: Alice@lab)") }, "alice@lab") == null,
+            "A differently cased username is a different SSH account");
+        var accounts = new[] { (1, "Repo (SSH: Alice@lab)"), (2, "(SSH: alice@LAB)") };
+        Check(WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "alice@lab") == 2 &&
+            WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "Alice@lab") == 1 &&
+            WindowsConversationApplication.SelectAntigravitySshWindow(accounts, "lab") == null,
+            "Host case can vary only within the same explicit account");
 
         Check(await antigravity.OpenAsync(appOnly with { SshHost = "dev-box" }) && sshActivations.Count == 1 && sshActivations[0] == "dev-box" && opens == 1,
             "Antigravity SSH task activates matching SSH window without falling back to local launch");
@@ -158,6 +166,14 @@ internal static class ConversationApplicationChecks
 
         Check(!WindowsConversationApplication.ActivateWindow(() => true, () => restores++, () => false, () => false, _ => { }, restoreAttempts: 2, focusAttempts: 2, delayMs: 0),
             "Window that never restores or gains foreground fails cleanly");
+        int waits = 0;
+        Check(!WindowsConversationApplication.ActivateWindow(() => true, () => { }, () => true, () => true, _ => waits++, restoreAttempts: 2)
+            && waits == 2, "Foreground alone cannot acknowledge a window that stays minimized");
+        Check(WindowsConversationApplication.ActivateWindow(() => waits < 4, () => { }, () => false, () => true, _ => waits++, restoreAttempts: 2)
+            && waits == 4, "Early foreground still waits for the last allowed restore tick");
+        bool minimized = false;
+        Check(!WindowsConversationApplication.ActivateWindow(() => minimized, () => { }, () => minimized = true, () => minimized,
+            _ => { }, focusAttempts: 1), "A window minimized during focus must not acknowledge the task");
         WindowsConversationApplication.Register(null);
     }
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }

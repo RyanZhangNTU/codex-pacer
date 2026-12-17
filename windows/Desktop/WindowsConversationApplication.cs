@@ -203,15 +203,21 @@ internal sealed class WindowsConversationApplication
         && plan.Kind == "host" && plan.Url == null && plan.WebUrl == null && plan.Terminal == null && plan.SshHost == null && plan.Pid is > 0 && plan.Started is > 0;
     internal static bool ValidSshHost(string? value) =>
         value is { Length: > 0 and <= 255 } && !value.StartsWith('-') && !value.Any(c => char.IsControl(c) || char.IsWhiteSpace(c));
-    internal static bool MatchesAntigravitySshWindowTitle(string title, string sshHost, StringComparison comparison) =>
-        title.EndsWith(" (SSH: " + sshHost + ")", comparison) || string.Equals(title, "(SSH: " + sshHost + ")", comparison);
     internal static T? SelectAntigravitySshWindow<T>(IEnumerable<(T Handle, string Title)> windows, string sshHost) where T : struct
     {
+        const string marker = "(SSH: ";
+        int hostStart = sshHost.IndexOf('@') + 1;
         T? fallback = null;
         foreach (var (handle, title) in windows)
         {
-            if (MatchesAntigravitySshWindowTitle(title, sshHost, StringComparison.Ordinal)) return handle;
-            if (fallback == null && MatchesAntigravitySshWindowTitle(title, sshHost, StringComparison.OrdinalIgnoreCase)) fallback = handle;
+            int start = title.Length - marker.Length - sshHost.Length - 1;
+            if (start < 0 || (start > 0 && title[start - 1] != ' ') || !title.EndsWith(')') ||
+                !title.AsSpan(start).StartsWith(marker, StringComparison.Ordinal)) continue;
+            var destination = title.AsSpan(start + marker.Length, sshHost.Length);
+            if (destination.SequenceEqual(sshHost)) return handle;
+            // SSH account names can be case-sensitive. Only fold the host part.
+            if (fallback == null && destination[..hostStart].SequenceEqual(sshHost.AsSpan(0, hostStart)) &&
+                destination[hostStart..].Equals(sshHost.AsSpan(hostStart), StringComparison.OrdinalIgnoreCase)) fallback = handle;
         }
         return fallback;
     }
@@ -259,21 +265,19 @@ internal sealed class WindowsConversationApplication
     internal static bool ActivateWindow(Func<bool> isIconic, Action restore, Func<bool> setForeground, Func<bool> isForeground,
         Action<int> sleep, int restoreAttempts = 20, int focusAttempts = 10, int delayMs = 15)
     {
-        bool restored = false;
         if (isIconic())
         {
             restore();
-            restored = true;
-            for (int attempt = 0; attempt < restoreAttempts && isIconic() && !isForeground(); attempt++)
+            for (int attempt = 0; attempt < restoreAttempts && isIconic(); attempt++)
                 sleep(delayMs);
+            if (isIconic()) return false;
         }
-        if (setForeground() || isForeground()) return true;
-        for (int attempt = 0; attempt < focusAttempts; attempt++)
+        for (int attempt = 0; attempt <= focusAttempts; attempt++)
         {
-            sleep(delayMs);
-            if (isForeground() || setForeground()) return true;
+            if (attempt > 0) sleep(delayMs);
+            if ((isForeground() || setForeground()) && !isIconic()) return true;
         }
-        return restored && !isIconic() && isForeground();
+        return false;
     }
     private const uint GwOwner = 4;
     private const int SwRestore = 9;
