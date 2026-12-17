@@ -78,7 +78,9 @@ struct HistoryQuotaCard: View {
                                 if let text = current.apiText { HistoryLine("api", text) }
                             }.frame(width: 242)
                         }
-                    } else { Text(historyLabel("warmup")).historyNote() }
+                    } else {
+                        Text(historyLabel(weekly.cycles.last?.mostlyOtherDevices == true ? "otherDevices" : "warmup")).historyNote()
+                    }
                 }
                 if showAccount, let model {
                     HistoryQuotaDetails(model: model, provider: provider).id(provider)

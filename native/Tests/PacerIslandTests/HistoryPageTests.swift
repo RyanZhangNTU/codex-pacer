@@ -118,6 +118,61 @@ private struct HistoryExample: Sendable {
 
 @MainActor
 final class HistoryPageTests: XCTestCase {
+    func testTaskDurationAndToolPrecision() {
+        XCTAssertEqual(HistoryFormat.duration(46950), historyLabel("sec", "47"))
+        XCTAssertEqual(HistoryFormat.duration(31540), historyLabel("sec", "32"))
+        XCTAssertEqual(HistoryFormat.duration(10500), historyLabel("sec", "11"))
+        XCTAssertEqual(HistoryFormat.duration(6720), historyLabel("sec", HistoryFormat.number(6.7, 1)))
+        XCTAssertEqual(HistoryFormat.duration(0), historyLabel("sec", "0"))
+        XCTAssertEqual(HistoryFormat.toolDuration(46950), historyLabel("sec", HistoryFormat.number(46.95, 2)))
+        XCTAssertEqual(HistoryFormat.seconds(6720), historyLabel("sec", HistoryFormat.number(6.72, 2)))
+    }
+
+    func testUnsplitModelLegendAndOtherDeviceExplanation() throws {
+        _ = NSApplication.shared
+        let state = HistoryPageState()
+        state.update { $0.provider = .codex }
+        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
+        let now = (base + 2 * HistoryShard.span).historyDate
+        let samples = (0...192).map { i in
+            HistoryQuota(provider: .codex, scope: "scope", window: "w", minutes: 10080,
+                         reset: base + 7 * HistoryShard.span, at: base + i * 900000, used: Double(i / 10))
+        }
+        var segment = HistorySegment(id: "s", session: "s", provider: .codex, start: base, last: base + 12000,
+                                     partial: false, marks: [.init(at: base, state: .running)])
+        var request = HistoryRequest(id: "r", at: segment.last, tokens: .init(output: 120))
+        request.setImportWindow(from: base, after: nil, through: segment.last)
+        segment.requests[request.id] = request
+        let data = try HistoryAnalytics(days: [.init(segments: [segment.id: segment], quota: samples)],
+                                        query: .init(.week, anchor: now), now: now, pricing: .bundled())
+        let page = try XCTUnwrap(data.taskPage(segment.session))
+        let summary = data.periodPage().summary
+        let contents = VStack {
+            HistoryTaskView(state: state, page: page)
+            HistoryQuotaCard(state: state, summary: summary, model: nil)
+        }.frame(width: 695).environment(\.accessibilityEnabled, true)
+        let host = NSHostingView(rootView: contents)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func labels(_ node: AnyObject) -> [String] {
+            if node.accessibilityRole?() == .staticText, let value: String = node.accessibilityValue?() { return [value] }
+            return (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
+        }
+        let texts = labels(host)
+        XCTAssertTrue(texts.contains(historyLabel("model") + " " + HistoryFormat.duration(12000)))
+        XCTAssertFalse(texts.contains(historyLabel("generating") + " " + HistoryFormat.duration(0)))
+        XCTAssertFalse(texts.contains(historyLabel("firstShort") + " " + HistoryFormat.duration(0)))
+        XCTAssertFalse(texts.contains(historyLabel("waitLegend")))
+        XCTAssertTrue(texts.contains(historyLabel("otherDevices")))
+        XCTAssertFalse(texts.contains(historyLabel("warmup")))
+        XCTAssertEqual(L10n.text("history.otherDevices", language: .simplifiedChinese),
+                       "这个周期的额度大多用在别的设备上，暂时估不出上限。")
+    }
+
     func testCompactTokensAndSeparateComparisonLabels() {
         XCTAssertEqual(HistoryFormat.tokens(15_800_000), HistoryFormat.number(15.8, 1) + "M")
         XCTAssertEqual(L10n.text("history.comparison.week", language: .english), "Same time last week")

@@ -111,6 +111,7 @@ extension HistoryImportJob {
                 let bytes: Data
                 do { bytes = try readBytes(file, offset: offset, count: min(512 << 10, Int(file.info.size - offset))) }
                 catch {
+                    parser.finish()
                     try checkpoint(file, parser: parser, offset: boundary)
                     throw error
                 }
@@ -153,7 +154,9 @@ extension HistoryImportJob {
                 offset += UInt64(bytes.count)
             }
         }
-        if !recorder.imports.stopping {
+        // A stop on the final newline leaves no next read to close the
+        // pending Claude response. Finish it before publishing an EOF offset.
+        if !recorder.imports.stopping || boundary == file.info.size {
             if file.provider == .deepseek {
                 if !compressed.isEmpty { parser.skipped["frame", default: 0] += 1 }
             } else { line.finish(parser) }

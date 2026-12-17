@@ -134,6 +134,71 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(segments.first?.requests.values.first?.tokens.total, 300)
     }
 
+    func testClaudeWindowsSurviveResumeAndPowerOnlyThroughput() async throws {
+        let first = recorder()
+        func block(_ at: Int, _ id: String, usage: Bool = true) -> String {
+            let counts = usage ? #","usage":{"input_tokens":100,"output_tokens":60}"# : ""
+            return claude(at, "assistant", #""requestId":"\#(id)","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"text","text":"SENTINEL"}]\#(counts)}"#)
+        }
+        func result(_ at: Int, _ id: String) -> String {
+            claude(at, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\#(id)"}]}"#)
+        }
+        try write("projects/a/\(thread).jsonl", [
+            prompt(-100), block(-97, "SENTINEL-first"), String(repeating: "x", count: 700000),
+            reply(-94, id: "SENTINEL-first"), result(-85, "c"), result(-83, "z"),
+            block(-78, "second"), block(-75, "second", usage: false)
+        ])
+        files.onRead = { if $0 > 0 { first.stopImport() } }
+        let stopped = try await first.startImport(sources)
+        XCTAssertTrue(stopped.stopped)
+        XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL".utf8)) != nil })
+        files.onRead = nil
+        let resumed = try await recorder().startImport(sources)
+        XCTAssertEqual(resumed.requests, 2)
+        let reader = recorder()
+        let days = await reader.records(in: interval)
+        let requests = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(requests.map(\.start), [now.historyMS - 100000, now.historyMS - 83000])
+        XCTAssertEqual(requests.map(\.end), [now.historyMS - 94000, now.historyMS - 75000])
+        XCTAssertTrue(requests.allSatisfy { $0.imported && $0.timing == .reported && $0.firstOutput == .unavailable && $0.ttft == nil })
+        let anchor = now.addingTimeInterval(-60)
+        let data = try await reader.analytics(.init(.day, anchor: anchor), now: now)
+        let row = try XCTUnwrap(data.dayPage().tasks.first)
+        let task = try XCTUnwrap(data.taskPage(row.id))
+        XCTAssertEqual(task.lanes.filter { $0.kind == .model && $0.firstOutput == nil }.count, 2)
+        XCTAssertEqual(task.split.model, 14000)
+        XCTAssertEqual(task.split.tools, 9000)
+        XCTAssertEqual(task.split.other, 2000)
+        XCTAssertEqual(task.split.total, 25000)
+        XCTAssertEqual(task.requests.map(\.throughput), [10, 7.5])
+        XCTAssertTrue(task.requests.allSatisfy { $0.generationRate == nil && $0.generationMS == nil && $0.ttftMS == nil })
+        XCTAssertEqual(row.rate.basis, .throughput)
+        for period in [HistoryPeriod.week, .month] {
+            let page = try await reader.analytics(.init(period, anchor: anchor), now: now).periodPage()
+            XCTAssertEqual(page.speed.map(\.basis), [.throughput])
+            let speed = try XCTUnwrap(page.speed.first)
+            XCTAssertNil(speed.overall.median); XCTAssertNil(speed.overall.ttftMS)
+            XCTAssertEqual(speed.overall.samples, 0)
+            XCTAssertEqual(speed.byDate.compactMap { $0?.median }, [8.75])
+            XCTAssertEqual(speed.byHour.compactMap { $0?.median }, [8.75])
+        }
+    }
+
+    func testImportedWindowsClampStartsAndRejectRegressionsAndLongGaps() async throws {
+        try write("projects/a/\(thread).jsonl", [
+            prompt(-4000), reply(-2200, id: "limit"), reply(-399, id: "long"),
+            prompt(-300, id: "next"), reply(-295, id: "a"),
+            claude(-297, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c"}]}"#),
+            reply(-290, id: "b"), reply(-260, id: "regressed"), reply(-265, id: "regressed"),
+            prompt(-80, id: "last"), reply(-81, id: "negative")
+        ])
+        _ = try await recorder().startImport(sources)
+        let days = await recorder().records(in: interval)
+        let requests = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(requests.map(\.duration), [1800000, nil, 5000, 5000, nil, nil])
+        XCTAssertTrue(requests.filter { $0.duration == nil }.allSatisfy { $0.timing == .unavailable })
+    }
+
     func testClaudeHistoryEstimateWindowChildGapHugeLineAndLiveJoin() async throws {
         let recorder = recorder()
         try await recorder.setRetention(.month)
@@ -168,7 +233,8 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(root.tools.values.first?.end, now.historyMS - 900000)
         XCTAssertEqual(root.requests.values.first?.tokens.total, 300)
         XCTAssertEqual(root.requests.values.first?.tokens.write1h, 10)
-        XCTAssertTrue(root.requests.values.allSatisfy { $0.duration == nil && $0.timing == .unavailable })
+        XCTAssertEqual(root.requests.values.compactMap(\.duration).sorted(), [10000, 880000])
+        XCTAssertTrue(root.requests.values.allSatisfy { $0.timing == .reported && $0.firstOutput == .unavailable })
         XCTAssertEqual(root.compactions.first?.trigger, .manual)
         XCTAssertEqual(root.marks.last?.state, .completed); XCTAssertTrue(root.partial)
         let work = HistoryWork(root, root: root.session, project: nil, gaps: days.flatMap { $0.gaps[.claude] ?? [] })
@@ -262,6 +328,42 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(HistoryDay.joinedSegments(days).first?.last, now.historyMS - 70000)
     }
 
+    func testCodexWindowsUseLastInputAndTokenCountInEitherAccountingOrder() async throws {
+        let usage = #"{"input_tokens":90,"cached_input_tokens":10,"output_tokens":20}"#
+        func line(_ at: Int, _ type: String, _ fields: String) -> String {
+            #"{"timestamp":"\#(stamp(at))","type":"\#(type)","payload":{\#(fields)}}"#
+        }
+        func exact(_ at: Int, _ id: String) -> String {
+            line(at, "token_usage_record", #""turn_id":"t","thread_id":"\#(thread)","response_id":"\#(id)","usage":\#(usage)"#)
+        }
+        func count(_ at: Int, _ total: Int) -> String {
+            line(at, "event_msg", #""type":"token_count","info":{"total_token_usage":{"output_tokens":\#(total)},"last_token_usage":\#(usage)}"#)
+        }
+        try write("archived_sessions/rollout-\(thread).jsonl", [
+            line(-101, "session_meta", #""id":"\#(thread)","originator":"Codex Desktop""#),
+            line(-99, "event_msg", #""type":"task_started","turn_id":"t""#),
+            line(-98, "turn_context", #""model":"gpt-6.3-astra","turn_id":"t""#),
+            line(-90, "response_item", #""type":"message","role":"user""#),
+            line(-87, "response_item", #""type":"function_call","call_id":"c","name":"read""#),
+            exact(-86, "one"), count(-85, 20),
+            line(-79, "response_item", #""type":"function_call_output","call_id":"c""#),
+            line(-76, "response_item", #""type":"function_call_output","call_id":"d""#),
+            line(-73, "response_item", #""type":"message","role":"assistant""#),
+            count(-72, 40), exact(-71, "two"),
+            line(-68, "response_item", #""type":"function_call_output","call_id":"e""#),
+            exact(-67, "three"), line(-66, "event_msg", #""type":"token_count","rate_limits":{}"#)
+        ])
+        let result = try await recorder().startImport(sources)
+        XCTAssertEqual(result.requests, 3)
+        let days = await recorder().records(in: interval)
+        let rows = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(rows.map(\.start), [now.historyMS - 90000, now.historyMS - 76000, now.historyMS - 68000])
+        XCTAssertEqual(rows.map(\.end), [now.historyMS - 85000, now.historyMS - 72000, now.historyMS - 66000])
+        XCTAssertEqual(rows.map(\.tokensPerSecond), [4, 5, 10])
+        XCTAssertTrue(rows.allSatisfy { $0.tokens.total == 110 })
+        XCTAssertTrue(rows.allSatisfy { $0.timing == .reported && $0.firstOutput == .unavailable && $0.generation == nil })
+    }
+
     func testHistoryCodexJoinWithPairedUsageAcrossResume() async throws {
         let recorder = recorder(), source = recorder.bind(.codex, home: home)
         let path = "sessions/2026/12/17/rollout-\(thread).jsonl"
@@ -270,6 +372,7 @@ final class HistoryImportTests: XCTestCase {
             #"{"timestamp":"\#(stamp(-200))","type":"session_meta","payload":{"id":"\#(thread)","cwd":"/tmp/project"}}"#,
             #"{"timestamp":"\#(stamp(-100))","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}"#,
             #"{"timestamp":"\#(stamp(-99))","type":"turn_context","payload":{"turn_id":"turn","model":"gpt-6.3-astra"}}"#,
+            #"{"timestamp":"\#(stamp(-95))","type":"event_msg","payload":{"type":"user_message"}}"#,
             #"{"timestamp":"\#(stamp(-90))","type":"token_usage_record","payload":{"turn_id":"turn","thread_id":"\#(thread)","response_id":"SENTINEL-id","usage":\#(usage)}}"#,
             #"{"timestamp":"\#(stamp(-90))","type":"ignored","payload":{"text":"\#(String(repeating: "x", count: 800000))"}}"#,
             #"{"timestamp":"\#(stamp(-89))","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":\#(usage),"last_token_usage":\#(usage)}}}"#
@@ -290,6 +393,7 @@ final class HistoryImportTests: XCTestCase {
         let task = try XCTUnwrap(segments.first)
         XCTAssertEqual(task.requests.count, 1)
         XCTAssertEqual(task.requests.values.first?.model, "gpt-6.3-astra")
+        XCTAssertEqual(task.requests.values.first?.duration, 6000)
         XCTAssertEqual(task.marks.last?.state, .completed)
         XCTAssertEqual(HistoryWork(task, root: task.session, project: nil, gaps: []).running.reduce(0) { $0 + $1.count }, 105000)
         XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL".utf8)) != nil })

@@ -93,6 +93,31 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertLessThan(errors.max()!, 5)
     }
 
+    func testOtherDeviceExplanationRequiresMatureWeeklyCycleAndMajorityEmptySpans() throws {
+        func cycle(_ local: Int, rises: Int = 11, ticks: Int = 192, scoped: Bool = true) throws -> HistoryCycle {
+            var points = [HistoryQuota](), requests = [HistoryRequest]()
+            for i in 0...ticks {
+                let t = base + i * 900_000
+                points.append(.init(provider: .codex, scope: "a", window: "w", minutes: 10080,
+                                    reset: base + week, at: t, used: Double(min(i, rises)), rollout: true))
+                if i > 1, i <= local + 1 {
+                    requests.append(.init(id: String(i), at: t, model: "gpt-6.3-astra",
+                        tokens: .init(input: 1000, read: 100, write: 0, output: 30), scope: scoped ? "a" : nil))
+                }
+            }
+            let end = base + ticks * 900_000
+            let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: points, requests: requests,
+                gaps: [], pricing: .bundled(), calendar: calendar, now: end))
+            return try XCTUnwrap(estimator.presentation(in: base..<(end + 1), bins: []).cycles.last)
+        }
+        XCTAssertTrue(try cycle(4).mostlyOtherDevices)
+        XCTAssertFalse(try cycle(4, ticks: 191).mostlyOtherDevices)
+        XCTAssertFalse(try cycle(5).mostlyOtherDevices)
+        XCTAssertFalse(try cycle(7, scoped: false).mostlyOtherDevices)
+        XCTAssertFalse(try cycle(8, rises: 20).mostlyOtherDevices)
+        XCTAssertFalse(try cycle(0, rises: 1).mostlyOtherDevices)
+    }
+
     func testMissingHoursBreakOnlyCrossingChains() throws {
         let result = try fixture(.codex, seed: 5, caps: [100, 100, 85], missing: true)
         XCTAssertTrue(result.cycles.allSatisfy { $0.hasGap })

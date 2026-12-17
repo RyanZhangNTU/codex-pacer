@@ -107,8 +107,12 @@ struct HistoryTaskView: View {
     }
     private var timeSplit: some View {
         let s = page.split, tint = row.provider.tint
-        let parts: [(String, Int, Color)] = [("generating", s.generation, tint), ("firstShort", s.firstOutput, tint.opacity(0.45)),
-            ("toolCount", s.tools, .primary.opacity(0.60)), ("waitShort", s.backgroundWait, .primary.opacity(0.3)),
+        var parts: [(String, Int, Color)] = []
+        if s.model == nil || s.generation + s.firstOutput > 0 {
+            parts += [("generating", s.generation, tint), ("firstShort", s.firstOutput, tint.opacity(0.45))]
+        }
+        if let model = s.model { parts.append(("model", model, tint)) }
+        parts += [("toolCount", s.tools, .primary.opacity(0.60)), ("waitShort", s.backgroundWait, .primary.opacity(0.3)),
             ("uncategorized", s.other, .primary.opacity(0.14))]
         return HistoryCard {
             HistoryHeading("split", F.duration(s.total))
@@ -153,7 +157,7 @@ struct HistoryTaskView: View {
                 stat("hit", F.percent(r.tokens.hitPercent))
             }
             if let next, let name = state.live.commands[next.id] ?? next.tool {
-                HistoryLine("after", name + " · " + F.duration(next.end - next.start))
+                HistoryLine("after", name + " · " + F.toolDuration(next.end - next.start))
             }
         }.padding(14).background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 10))
     }
@@ -176,8 +180,8 @@ struct HistoryTaskView: View {
             Spacer()
             Text(historyLabel(tool?.mode.rawValue ?? "mode")).frame(width: 97, alignment: .leading)
             Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 55)
-            Text(tool.map { $0.totalMS.map(F.duration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .leading)
-            Text(tool.map { $0.longestMS.map(F.duration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .leading)
+            Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .leading)
+            Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .leading)
         }.historyTableRow().foregroundStyle(tool == nil ? Color.secondary : Color.primary)
     }
 }

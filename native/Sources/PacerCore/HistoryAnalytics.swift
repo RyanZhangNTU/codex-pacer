@@ -113,20 +113,37 @@ package struct HistoryRate: Codable, Sendable {
     package let ttftMS: Double?
     package let ttftSamples: Int
 
-    init(_ requests: [HistoryRequest], basis: HistoryRateBasis) {
-        self.basis = basis
-        let speeds = requests.compactMap { r -> Double? in
-            guard !r.partial, let out = r.tokens.output, out > 0, r.timing != .unavailable,
-                  let ms = basis == .generation ? r.generation : r.duration, ms > 0 else { return nil }
-            return Double(out) * 1000 / Double(ms)
+    // The hour and date curves share lightweight samples, including imported
+    // throughput. Avoid copying full requests into every bin of both curves.
+    struct Sample {
+        let at, hourAt: Int
+        let generation, throughput, ttft: Double?
+        let imported: Bool
+
+        init?(_ r: HistoryRequest) {
+            guard !r.partial else { return nil }
+            func rate(_ ms: Int?) -> Double? {
+                guard r.timing != .unavailable, let out = r.tokens.output, out > 0, let ms, ms > 0 else { return nil }
+                return Double(out) * 1000 / Double(ms)
+            }
+            at = r.at; hourAt = r.start ?? r.at; imported = r.imported
+            generation = rate(r.generation); throughput = rate(r.duration)
+            ttft = r.firstOutput == .unavailable ? nil : r.ttft.map(Double.init)
+            if generation == nil && throughput == nil && ttft == nil { return nil }
         }
-        let times = requests.filter { !$0.partial && $0.firstOutput != .unavailable }.compactMap { $0.ttft.map(Double.init) }
+    }
+    init(_ values: [Sample], basis: HistoryRateBasis) {
+        self.basis = basis
+        let speeds = values.compactMap { basis == .generation ? $0.generation : $0.throughput }
+        let times = values.compactMap(\.ttft)
         median = historyMedian(speeds); samples = speeds.count
         ttftMS = historyMedian(times); ttftSamples = times.count
     }
     static func preferred(_ requests: [HistoryRequest]) -> Self {
-        let generation = Self(requests, basis: .generation)
-        return generation.median == nil ? Self(requests, basis: .throughput) : generation
+        let samples = requests.compactMap(Sample.init)
+        if samples.contains(where: \.imported) { return Self(samples, basis: .throughput) }
+        let generation = Self(samples, basis: .generation)
+        return generation.median == nil ? Self(samples, basis: .throughput) : generation
     }
 }
 

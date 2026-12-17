@@ -439,7 +439,7 @@ extension HistoryImportJob {
                     let part = try HistoryShard.decode(bytes, base: day)
                     parts.append(part)
                 }
-                let bytes = try HistoryShard.encode(.joinedImports(parts), base: day)
+                let bytes = try HistoryShard.encode(.importedDay(parts), base: day)
                 if recorder.imports.stopping { return }
                 let token = key.digest("import-merge", names.joined(separator: "\n")).replacingOccurrences(of: "/", with: "_")
                 let replacement = "import.\(generation).\(day).merged-\(token)"

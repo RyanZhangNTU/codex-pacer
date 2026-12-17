@@ -54,7 +54,8 @@ package struct HistoryToolSummary: Codable, Sendable {
 }
 package struct HistoryTimeSplit: Codable, Sendable {
     package var generation = 0, firstOutput = 0, tools = 0, backgroundWait = 0, other = 0
-    package var total: Int { generation + firstOutput + tools + backgroundWait + other }
+    package var model: Int?
+    package var total: Int { generation + firstOutput + (model ?? 0) + tools + backgroundWait + other }
 }
 package struct HistoryTaskPage: Codable, Sendable {
     package let task: HistoryTaskRow
@@ -115,6 +116,7 @@ extension HistoryAnalytics {
         var lanes: [HistoryLane] = [], messages: [HistoryMessage] = []
         var details: [HistoryRequestDetail] = [], automatic = 0, total = 0, commands = 0
         var stats: [String: HistoryToolSummary] = [:]
+        var unsplit = Set<String>()
         let users = items.filter { !$0.child && !$0.segment.continuation && current.contains($0.segment.start) }
         for (i, user) in users.enumerated() {
             let at = user.segment.start, end = i + 1 < users.count ? users[i + 1].segment.start : task.last
@@ -165,6 +167,7 @@ extension HistoryAnalytics {
                 let following = nextTool < tools.count && (tools[nextTool].start ?? 0) <= next ? tools[nextTool].id : nil
                 if let start = r.start, let end = r.end, end > start, let span = (start..<end).overlap(current) {
                     let first = r.ttft.flatMap { (0...end - start).contains($0) ? min(span.upperBound, max(span.lowerBound, start + $0)) : nil }
+                    if r.imported && first == nil { unsplit.insert(r.id) }
                     lanes.append(.init(kind: .model, id: r.id, start: span.lowerBound, end: span.upperBound, firstOutput: first))
                 }
                 var tokens = HistoryTokenBreakdown()
@@ -194,7 +197,7 @@ extension HistoryAnalytics {
             return ($0.name ?? "", $0.mode.rawValue) < ($1.name ?? "", $1.mode.rawValue)
         }
         return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
-                     split: Self.split(running, lanes), requests: visible, offset: offset, count: details.count,
+                     split: Self.split(running, lanes, unsplit: unsplit), requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
                      peakContextPercent: details.compactMap(\.contextPercent).max(),
                      truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256)
@@ -202,8 +205,9 @@ extension HistoryAnalytics {
 
     /// Sweep simultaneous activities once. Foreground generation outranks TTFT,
     /// then tool work, then a verified wait. Background jobs do not consume a
-    /// second copy of wall time. Unknown TTFT leaves model time unclassified.
-    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane]) -> HistoryTimeSplit {
+    /// second copy of wall time. Imported envelopes fill only otherwise
+    /// unclassified time, so an overlapping tool keeps its measured duration.
+    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane], unsplit: Set<String>) -> HistoryTimeSplit {
         var edges: [(Int, Int, Int)] = []
         func add(_ type: Int, _ start: Int, _ end: Int) {
             guard end > start else { return }
@@ -214,12 +218,13 @@ extension HistoryAnalytics {
             switch lane.kind {
             case .model:
                 if let first = lane.firstOutput { add(2, lane.start, first); add(1, first, lane.end) }
+                else if unsplit.contains(lane.id) { add(5, lane.start, lane.end) }
             case .tool: add(3, lane.start, lane.end)
             case .backgroundWait: add(4, lane.start, lane.end)
             default: break
             }
         }
-        var result = HistoryTimeSplit(), counts = [Int](repeating: 0, count: 5), last = 0
+        var result = HistoryTimeSplit(model: unsplit.isEmpty ? nil : 0), counts = [Int](repeating: 0, count: 6), last = 0
         for (at, kind, delta) in edges.sorted(by: { $0.0 < $1.0 }) {
             let ms = at - last
             if counts[0] > 0 {
@@ -227,6 +232,7 @@ extension HistoryAnalytics {
                 else if counts[2] > 0 { result.firstOutput += ms }
                 else if counts[3] > 0 { result.tools += ms }
                 else if counts[4] > 0 { result.backgroundWait += ms }
+                else if counts[5] > 0 { result.model? += ms }
                 else { result.other += ms }
             }
             counts[kind] += delta; last = at

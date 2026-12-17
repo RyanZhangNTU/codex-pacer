@@ -170,13 +170,11 @@ extension HistoryAnalytics {
 
     private struct Model: Hashable { let provider: AgentProvider; let id: String }
     func speed() -> [HistoryModelSpeed] {
-        var groups: [Model: [HistoryRequest]] = [:]
+        var groups: [Model: [HistoryRate.Sample]] = [:]
         for item in work {
-            for r in item.segment.requests.values where !r.accountingOnly && !r.partial &&
-                (r.timing != .unavailable || r.firstOutput != .unavailable) &&
-                (current.contains(r.at) || bounds.previous.contains(r.at)) {
-                guard let model = r.model else { continue }
-                groups[.init(provider: item.provider, id: model), default: []].append(r)
+            for r in item.segment.requests.values where !r.accountingOnly && (current.contains(r.at) || bounds.previous.contains(r.at)) {
+                guard let model = r.model, let sample = HistoryRate.Sample(r) else { continue }
+                groups[.init(provider: item.provider, id: model), default: []].append(sample)
             }
         }
         let keys = groups.keys.sorted { ($0.provider.rawValue, $0.id) < ($1.provider.rawValue, $1.id) }
@@ -186,13 +184,15 @@ extension HistoryAnalytics {
             let values = groups[key] ?? []
             let requests = values.filter { current.contains($0.at) }
             guard !requests.isEmpty else { continue }
-            let prior = values.filter { bounds.previous.contains($0.at) }
-            let hours = Dictionary(grouping: requests) { calendar.component(.hour, from: ($0.start ?? $0.at).historyDate) }
+            let live = requests.filter { !$0.imported }
+            let prior = values.filter { !$0.imported && bounds.previous.contains($0.at) }
+            let hours = Dictionary(grouping: requests) { calendar.component(.hour, from: $0.hourAt.historyDate) }
             let dates = bounds.bins.map { slot in requests.filter { slot.contains($0.at) } }
             for basis in [HistoryRateBasis.generation, .throughput] {
-                let overall = HistoryRate(requests, basis: basis)
-                guard overall.samples > 0 || overall.ttftSamples > 0 && basis == .generation else { continue }
-                func rate(_ items: [HistoryRequest]) -> HistoryRate? {
+                let overall = HistoryRate(live, basis: basis)
+                guard overall.samples > 0 || overall.ttftSamples > 0 && basis == .generation ||
+                    basis == .throughput && requests.contains(where: { $0.throughput != nil }) else { continue }
+                func rate(_ items: [HistoryRate.Sample]) -> HistoryRate? {
                     let value = HistoryRate(items, basis: basis)
                     return value.samples > 0 || value.ttftSamples > 0 ? value : nil
                 }

@@ -2105,6 +2105,7 @@
 "history.exportFailed" = "Pacer couldn’t save the CSV file.";
 "history.quotaOff" = "Quota tracking is off for this service.";
 "history.noQuota" = "There are no quota readings for this period.";
+"history.otherDevices" = "Most of this cycle's quota was used on other devices, so the cap can't be estimated yet.";
 "history.warmup" = "It usually takes two or three days of usage to estimate your weekly limit.";
 "history.back" = "Back";
 "history.prev" = "Previous";
@@ -2150,7 +2151,7 @@
 "history.emptyTask" = "There’s no detail for this task in this period.";
 "history.extraCost" = "Extra cost";
 "history.earlyTime" = "Used up on %@";
-"history.requestSpeed" = "Response throughput";
+"history.requestSpeed" = "Speed including wait";
 "history.load" = "Loading History…";
 "history.samples" = "%@ measurements";
 "history.offset" = "%1$@–%2$@ of %3$@";

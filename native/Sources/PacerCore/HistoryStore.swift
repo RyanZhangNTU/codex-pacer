@@ -356,7 +356,7 @@ final class HistoryStore {
         while day < until {
             defer { day += HistoryShard.span }
             let parts = importParts(day).compactMap { read(day, name: $0) }
-            if !parts.isEmpty { result.append(HistoryDay.joinedImports(parts)) }
+            if !parts.isEmpty { result.append(HistoryDay.importedDay(parts)) }
             for part in index[day] ?? [] {
                 let pending = part == index[day]?.last ? active[day] : nil
                 if let shard = pending ?? read(day, part: part) { result.append(shard) }

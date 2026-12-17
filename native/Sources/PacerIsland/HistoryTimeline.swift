@@ -48,7 +48,9 @@ struct HistoryTimeline: View {
                 }
             }.frame(height: 387)
             FlowRow(spacing: 10) {
-                HistoryLegendItem(color: tint, title: historyLabel("waitLegend"))
+                if page.split.model == nil || page.split.firstOutput > 0 {
+                    HistoryLegendItem(color: tint, title: historyLabel("waitLegend"))
+                }
                 HistoryLegendItem(color: .secondary, title: historyLabel("waitShort"), outline: waitStroke)
                 HistoryLegendItem(color: .teal, title: historyLabel("read"))
                 HistoryLegendItem(color: .orange, title: historyLabel("write"))

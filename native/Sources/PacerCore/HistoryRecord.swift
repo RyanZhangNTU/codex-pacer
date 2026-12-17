@@ -12,10 +12,10 @@ package enum HistoryState: Int, Sendable {
 }
 package enum HistoryQuality: Int, Sendable { case unavailable, observed, reported }
 package enum HistoryToolMode: Int, Sendable { case unknown, foreground, background }
-package enum HistorySpeed: Int, Sendable { case unspecified, standard, fast }
+package enum HistorySpeed: Int, Codable, Sendable { case unspecified, standard, fast }
 package enum HistoryTrigger: Int, Sendable { case unknown, manual, automatic }
 
-package struct HistoryTokens: Equatable, Sendable {
+package struct HistoryTokens: Codable, Equatable, Sendable {
     package var input: Int?
     package var read: Int?
     package var write: Int?
@@ -54,6 +54,15 @@ package struct HistoryRequest: Equatable, Sendable {
     package var scope: String?
     package var partial = false
     package var origin: HistoryOrigin = .direct
+    var imported = false
+
+    mutating func setImportWindow(from boundary: Int?, after previous: Int?, through finish: Int) {
+        imported = true
+        guard let boundary, boundary >= 0 else { return }
+        let begin = max(boundary, previous ?? boundary)
+        guard finish > begin, finish - begin <= 30 * 60_000 else { return }
+        start = begin; end = finish; timing = .reported
+    }
 
     /// Include these tokens in pricing coverage, without exposing an internal-review task.
     package var accountingOnly: Bool { origin == .delegated || model?.lowercased().hasPrefix("codex-auto-review") == true }
@@ -72,14 +81,16 @@ package struct HistoryRequest: Equatable, Sendable {
     mutating func merge(_ next: Self) {
         // Usage and OTLP arrive independently, sometimes in the opposite order.
         if next.tokens.input != nil, tokens.input == nil || next.at >= at {
-            let exactOutput = timing == .reported ? tokens.output : nil
+            let exactOutput = timing == .reported && !imported ? tokens.output : nil
             tokens = next.tokens
             if let exactOutput { tokens.output = exactOutput }
             at = next.at
             speed = next.speed
         }
-        if next.timing >= timing, next.start != nil {
-            start = next.start; end = next.end; timing = next.timing
+        // A live observation wins over an imported envelope of the same response.
+        let preferNext = imported == next.imported ? next.timing >= timing : !next.imported || start == nil
+        if next.start != nil, preferNext {
+            start = next.start; end = next.end; timing = next.timing; imported = next.imported
             if let output = next.tokens.output { tokens.output = output }
         }
         if next.firstOutput >= firstOutput, let latency = next.ttft {
@@ -187,6 +198,39 @@ package struct HistoryDay: Equatable, Sendable {
         }
         day.quota.sort { $0.at < $1.at }
         for (provider, gaps) in day.gaps { day.gaps[provider] = Set(gaps).sorted() }
+        return day
+    }
+
+    /// Only import parts enter here. Pre-window Claude shards retained the
+    /// prompt mark, tool results, compactions and last block's accounting time.
+    /// Recover them in memory, without reopening a transcript or changing live data.
+    static func importedDay(_ parts: [Self]) -> Self {
+        var day = joinedImports(parts)
+        guard day.segments.values.contains(where: { segment in
+            segment.provider == .claude && segment.requests.values.contains { !$0.imported }
+        }) else { return day }
+        var previous = [String: Int]()
+        let ids = day.segments.values.filter { $0.provider == .claude && !$0.requests.isEmpty }
+            .sorted { ($0.start, $0.id) < ($1.start, $1.id) }.map(\.id)
+        for id in ids {
+            guard var segment = day.segments.removeValue(forKey: id) else { continue }
+            let session = segment.session
+            var starts = segment.tools.values.compactMap(\.end) + segment.compactions.map(\.at)
+            if segment.marks.contains(where: { $0.state == .running && $0.at == segment.start }) {
+                starts.append(segment.start)
+            }
+            starts.sort(by: >)
+            var boundary: Int?
+            let order = segment.requests.values.map { ($0.at, $0.id) }.sorted(by: <)
+            for (at, key) in order {
+                while let start = starts.last, start <= at { boundary = starts.removeLast() }
+                if let request = segment.requests[key], !request.imported, request.timing == .unavailable {
+                    segment.requests[key]?.setImportWindow(from: boundary, after: previous[session], through: at)
+                }
+                previous[session] = max(previous[session] ?? 0, at)
+            }
+            day.segments[id] = segment
+        }
         return day
     }
 

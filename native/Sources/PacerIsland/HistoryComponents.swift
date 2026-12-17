@@ -28,8 +28,15 @@ enum HistoryFormat {
     static func seconds(_ value: Double?) -> String {
         value.map { historyLabel("sec", number($0 / 1000, 2)) } ?? "—"
     }
+    static func toolDuration(_ ms: Int) -> String {
+        ms < 60000 ? seconds(Double(ms)) : duration(ms)
+    }
     static func duration(_ ms: Int) -> String {
-        if ms < 60000 { return seconds(Double(ms)) }
+        if ms < 60000 {
+            let unit = ms < 10000 ? 100.0 : 1000.0
+            let shown = (Double(ms) / unit).rounded() * unit / 1000
+            return historyLabel("sec", number(shown, 1))
+        }
         let minutes = ms / 60000
         let h = minutes / 60, m = minutes % 60
         return [h > 0 ? historyLabel("hr", count(h)) : nil, m > 0 ? historyLabel("min", count(m)) : nil]

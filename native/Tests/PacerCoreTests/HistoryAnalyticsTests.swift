@@ -94,6 +94,52 @@ final class HistoryAnalyticsTests: XCTestCase {
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
     }
 
+    func testImportedThroughputChangesCurveOnlyAndLiveReportWithoutTTFTStaysLive() throws {
+        var s = segment("mixed", 120, 20)
+        s.requests["a"] = request("a", s.start)
+        s.requests["b"] = request("b", s.start + 8000, ttft: nil)
+        var imported = request("c", s.start + 16000, output: 600, ttft: nil)
+        imported.imported = true
+        s.requests["c"] = imported
+        let data = try source([s], .init(.week, anchor: now))
+        let rows = data.periodPage().speed
+        let throughput = try XCTUnwrap(rows.first { $0.basis == .throughput })
+        XCTAssertEqual(throughput.overall.samples, 2)
+        XCTAssertEqual(throughput.overall.median, 100.0 / 3)
+        XCTAssertEqual(throughput.overall.ttftSamples, 1)
+        XCTAssertEqual(throughput.byDate[0]?.samples, 3)
+        XCTAssertEqual(throughput.byHour[2]?.samples, 3)
+        let generation = try XCTUnwrap(rows.first { $0.basis == .generation })
+        XCTAssertEqual(generation.byDate[0]?.samples, 1)
+        let task = try XCTUnwrap(data.taskPage(s.session))
+        XCTAssertEqual(task.split.model, 3000)
+        XCTAssertEqual(task.split.firstOutput, 1000)
+        XCTAssertEqual(task.split.generation, 2000)
+        XCTAssertEqual(task.split.total, task.task.usage.runningMS)
+    }
+
+    func testLegacyImportReconstructsOnlyClaudeWindowsFromRetainedEvidence() throws {
+        var s = segment("legacy", 120, 20)
+        for (index, id) in ["a", "b", "c"].enumerated() {
+            var r = request(id, s.start + index * 10000, ttft: nil)
+            r.start = nil; r.end = nil; r.timing = .unavailable
+            s.requests[id] = r
+        }
+        s.tools["tool"] = .init(id: "tool", start: s.start + 3000, end: s.start + 9000)
+        s.compactions = [.init(at: s.start + 18000, trigger: .automatic)]
+        let original = HistoryDay(segments: [s.id: s])
+        let restored = HistoryDay.importedDay([original])
+        let requests = try XCTUnwrap(restored.segments[s.id]?.requests)
+        XCTAssertEqual(requests["a"]?.duration, 3000)
+        XCTAssertEqual(requests["b"]?.duration, 4000)
+        XCTAssertEqual(requests["c"]?.duration, 5000)
+        XCTAssertEqual(HistoryDay.importedDay([restored]), restored)
+        XCTAssertTrue(try source([s], .init(.week, anchor: now)).periodPage().speed.isEmpty)
+        s.provider = .codex
+        let codex = HistoryDay.importedDay([.init(segments: [s.id: s])])
+        XCTAssertNil(codex.segments[s.id]?.requests["a"]?.duration)
+    }
+
     func testCalendarEdgesAndInProgressComparison() throws {
         var cal = Calendar(identifier: .gregorian); cal.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
         for (month, day, count) in [(3,8,23),(11,1,25)] {

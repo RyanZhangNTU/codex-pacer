@@ -24,6 +24,7 @@ package struct HistoryCycle: Codable, Sendable {
     package let possibleReduction: Bool
     package let support: Int
     package let observations: [HistoryCrossing]
+    package var mostlyOtherDevices = false
 }
 package struct HistoryQuotaBar: Codable, Sendable {
     package let start: Int
@@ -117,6 +118,8 @@ struct HistoryQuotaEstimator: Sendable {
         var last: HistoryQuota
         var steps: [Step] = []
         var spans: [Span] = []
+        var candidates = 0, withoutLocalUsage = 0
+        var mostlyOtherDevices = false
         var excluded: [Span] = []
         var interrupted = false
         var shiftedStart = false
@@ -215,6 +218,9 @@ struct HistoryQuotaEstimator: Sendable {
             if let crossing {
                 let measured = weights.between(crossing.upper, q.at)
                 let shifted = weights.between(crossing.lower, lower)
+                list[i].candidates += 1
+                // Unscoped, partial and unpriced local requests are still local.
+                if measured.requests == 0 { list[i].withoutLocalUsage += 1 }
                 if measured.eligible, shifted.eligible, abs(shifted.usd - measured.usd) <= 0.15 * measured.usd {
                     list[i].spans.append(.init(at: q.at, weight: measured))
                 } else if measured.incomplete == 0 && measured.unknown <= measured.raw / 50 {
@@ -246,8 +252,11 @@ struct HistoryQuotaEstimator: Sendable {
                     if dates.count >= 3 { break }
                 }
             }
-            guard !weekly || age >= 48 * 3_600_000 && dates.count >= 3,
-                  let cluster = Self.cluster(cycle.spans, weekly: weekly) else { baseline.removeAll(); continue }
+            guard !weekly || age >= 48 * 3_600_000 && dates.count >= 3 else { baseline.removeAll(); continue }
+            if weekly, cycle.spans.count < Self.minimumWeeklySpans, cycle.withoutLocalUsage * 2 > cycle.candidates {
+                list[i].mostlyOtherDevices = true
+            }
+            guard let cluster = Self.cluster(cycle.spans, weekly: weekly) else { baseline.removeAll(); continue }
             list[i].point = cluster.center
             list[i].members = cluster.members
             guard comparable else { continue }
@@ -259,8 +268,9 @@ struct HistoryQuotaEstimator: Sendable {
         cycles = list
     }
 
+    private static let minimumWeeklySpans = 8
     private static func cluster(_ spans: [Span], weekly: Bool) -> (center: Double, members: Set<Int>)? {
-        guard spans.count >= (weekly ? 8 : 4) else { return nil }
+        guard spans.count >= (weekly ? minimumWeeklySpans : 4) else { return nil }
         let support = max(weekly ? 4 : 3, (spans.count + 3) / 4)
         let sorted = spans.map(\.weight.usd).sorted()
         // Choose the highest *supported* mode. Recenter once to avoid using
@@ -346,7 +356,8 @@ struct HistoryQuotaEstimator: Sendable {
             return .init(start: c.start, last: c.last.at, reset: c.reset, used: c.last.used, projected: projected,
                          exhaustedAt: c.exhausted, provisional: live, interrupted: c.interrupted, partial: partial, coverageGap: gap,
                          capTokens: c.point.flatMap { converted($0 * 100) }, apiDollars: dollars, apiText: apiText,
-                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count, observations: Array(dots.suffix(100)))
+                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count,
+                         observations: Array(dots.suffix(100)), mostlyOtherDevices: c.mostlyOtherDevices)
         }
         let finished = cycles.filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
         let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)

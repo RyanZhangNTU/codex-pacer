@@ -3,6 +3,18 @@ import Foundation
 /// Resume state contains only public metadata, measurements and keyed IDs.
 /// A partial line is never written to the journal.
 struct HistoryImportCursor: Codable {
+    // Claude writes several blocks per response. Hold one keyed request
+    // across checkpoints so only its final block closes the window.
+    struct Response: Codable {
+        let id: String
+        var model: String
+        var tokens: HistoryTokens
+        var speed: HistorySpeed
+        var begin: Int?
+        var end: Int
+    }
+    var response: Response?
+    var boundary, previousEnd: Int?
     var segment, parent, project, model: String?
     var start: Int?
     var last: Int?
@@ -82,11 +94,13 @@ final class HistoryImportParser {
         let observation = HistoryObservation(thread: file.thread, turn: "", parent: nil, project: accounting ? nil : state.project,
             model: state.model, started: state.start, continuation: false, at: at, fact: fact)
         change(at) { segment in
-            segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider == .codex)
+            segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider != .deepseek)
         }
     }
     private func begin(_ id: String, at: Int) {
         guard state.segment != id else { return }
+        finishResponse()
+        state.boundary = nil
         state.segment = id; state.start = at; state.last = nil; state.ended = false; state.failed = false
         evidence(at)
     }
@@ -108,7 +122,19 @@ final class HistoryImportParser {
         state.last = at
         if !accounting { change(at) { $0.last = max(at, $0.last) } }
     }
+    private func finishResponse() {
+        guard let response = state.response else { return }
+        state.response = nil
+        let capacity = TaskContextLevel.claudeCapacity(model: response.model, extended: (response.tokens.total ?? 0) > 200000)
+        var request = HistoryRequest(id: response.id, at: response.end, model: response.model,
+                                     tokens: response.tokens, speed: response.speed, context: response.tokens.total, capacity: capacity)
+        request.setImportWindow(from: response.begin, after: state.previousEnd, through: response.end)
+        state.previousEnd = max(state.previousEnd ?? 0, response.end)
+        emit(.request(request), at: response.end)
+    }
+
     func finish() {
+        finishResponse()
         if !state.ended, let last = state.last, until - last > 600_000 { stopEvidence(last) }
     }
 
@@ -123,6 +149,15 @@ final class HistoryImportParser {
         let rows = ClaudeActivityRecord.transcriptRows(fields, sessionID: file.thread, parentID: file.parent,
             promptID: owner, stopHookFailuresOnly: claude.stopHookFailuresOnly(fields), history: true)
         let type = fields.values["type"]?.string()
+        // Some final content blocks repeat only the request ID, without
+        // another usage snapshot. They still close the same response.
+        if type == "assistant", !rows.isEmpty, let segment = state.segment, let response = state.response,
+           !rows.contains(where: { $0["kind"] as? String == "modelBlock" && $0["historyModel"] != nil }),
+           let id = ClaudeActivityRecord.identifier(fields.values["requestId"]?.string()),
+           key.digest("request", segment, id) == response.id {
+            if at < response.end { state.response?.begin = nil }
+            else { state.response?.end = at; evidence(at) }
+        }
         for row in rows {
             guard let kind = row["kind"] as? String else { continue }
             if kind == "metadata" {
@@ -135,6 +170,7 @@ final class HistoryImportParser {
             }
             if kind == "prompt", let prompt = row["promptId"] as? String {
                 begin(key.digest("segment", session, prompt), at: at)
+                state.boundary = at >= floor ? at : nil
                 continue
             }
             guard at >= floor, state.segment != nil else { continue }
@@ -148,19 +184,34 @@ final class HistoryImportParser {
                 guard tokens.valid else { continue }
                 let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
                     row["speed"] as? String == "standard" ? .standard : .unspecified
-                let capacity = TaskContextLevel.claudeCapacity(model: model, extended: (tokens.total ?? 0) > 200000)
-                emit(.request(.init(id: id, at: at, model: model, tokens: tokens, speed: speed,
-                                    context: tokens.total, capacity: capacity)), at: at)
+                guard let segment = state.segment else { continue }
+                let digest = key.digest("request", segment, id)
+                if state.response?.id != digest {
+                    finishResponse()
+                    let boundary = state.boundary.flatMap { $0 <= at && at >= (state.previousEnd ?? 0) ? $0 : nil }
+                    state.response = .init(id: digest, model: model, tokens: tokens, speed: speed,
+                                           begin: boundary, end: at)
+                } else if let end = state.response?.end, at >= end {
+                    state.response?.tokens = tokens
+                    state.response?.speed = speed
+                    state.response?.model = model
+                    state.response?.end = at
+                } else {
+                    state.response?.begin = nil
+                }
             case "thinking", "response": evidence(at)
             case "toolStart", "toolEnd":
                 guard let id = row["itemId"] as? String else { continue }
                 evidence(at)
-                if kind == "toolEnd" { emit(.tool(.init(id: id, end: at)), at: at) }
-                else {
+                if kind == "toolEnd" {
+                    state.boundary = at
+                    emit(.tool(.init(id: id, end: at)), at: at)
+                } else {
                     let mode: HistoryToolMode = row["isBackground"] as? Bool == true ? .background : .foreground
                     emit(.tool(.init(id: id, name: row["historyTool"] as? String, start: at, mode: mode)), at: at)
                 }
             case "compactBoundary":
+                state.boundary = at
                 evidence(at)
                 let trigger = try? fields.values["compactMetadata"]?.fields(["trigger"])["trigger"]?.string()
                 emit(.compact(.init(at: at, trigger: trigger == "manual" ? .manual : trigger == "auto" ? .automatic : .unknown,
@@ -231,6 +282,11 @@ final class HistoryImportParser {
             }
         }
         guard at >= floor, let id = state.segment, activity.turnID == id, turn == nil || turn == id else { return }
+        if outer == "event_msg" && kind == "user_message" ||
+            outer == "response_item" && (kind == "message" && payload["role"] as? String == "user" ||
+                                         kind == "function_call_output" || kind == "custom_tool_call_output") {
+            state.boundary = at
+        }
         var batch = HistoryBatch()
         codex.consume(value, activity: activity, since: floor, into: &batch, importKey: key, parsedDate: date)
         var toolStart: Int?
@@ -247,13 +303,33 @@ final class HistoryImportParser {
         if outer == "event_msg" || outer == "response_item" || outer == "compacted" || outer == "token_usage_record" {
             evidence(at, toolStart: toolStart)
         }
+        // A quota-only token_count may follow the exact usage record without
+        // repeating its counters. Close only the pending response from this
+        // input, using the same pairing interval as the accounting cursor.
+        if outer == "event_msg", kind == "token_count", let start = state.boundary,
+           (payload["info"] as? [String: Any])?["last_token_usage"] == nil {
+            let pending = codex.resume
+            if pending.exact, !pending.seen, let response = pending.id, let sent = pending.at,
+               sent >= start, (0...30_000).contains(at - sent) {
+                batch.add(activity, at: date, .request(.init(id: response, at: sent, tokens: .init(output: pending.output))))
+            }
+        }
         for row in batch.rows {
             switch row.fact {
             case .state(let ending):
                 if ending.terminal {
                     emit(row.fact, at: at); state.ended = true
                 }
-            case .request: emit(row.fact, at: row.at)
+            case .request(var request):
+                request.imported = true
+                if outer == "event_msg", kind == "token_count" {
+                    let start = state.boundary.flatMap { $0 <= request.at ? $0 : nil }
+                    request.setImportWindow(from: start, after: state.previousEnd, through: at)
+                    state.previousEnd = max(state.previousEnd ?? 0, at)
+                    state.boundary = nil
+                }
+                // A paired token_usage_record can belong to the preceding UTC day.
+                emit(.request(request), at: request.at)
             default: emit(row.fact, at: at)
             }
         }

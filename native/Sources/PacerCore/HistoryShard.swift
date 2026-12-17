@@ -58,6 +58,9 @@ struct HistoryShard {
     }
     private struct Wire: Codable {
         var version = HistoryShard.version
+        // Imported shards are always separate from live shards. This also
+        // distinguishes deliberately skipped windows from legacy imports.
+        var importWindows: Bool?
         var credits: [String: Int]?
         var reasoning: [String: Int]?
         var evidenceEnds: [String: [Int]]?
@@ -97,6 +100,7 @@ struct HistoryShard {
                 wire.evidenceEnds?[s.id] = stops
             }
             for r in s.requests.values {
+                if r.imported { wire.importWindows = true }
                 if let n = r.tokens.reasoning {
                     if wire.reasoning == nil { wire.reasoning = [:] }
                     wire.reasoning?[r.id] = n
@@ -211,7 +215,8 @@ struct HistoryShard {
             day.segments[id]?.requests[request] = try HistoryRequest(id: request, at: at, model: label(r[3]), tokens: tokens,
                 speed: speed, start: relative(r[11]), end: relative(r[12]), ttft: count(r[13]), timing: timing,
                 firstOutput: first, context: count(r[16]), capacity: count(r[17]), costNanoCNY: count(r[18]),
-                scope: r[19] == 0 ? nil : key(r[19]), partial: r[20] & 1 != 0, origin: r[20] & 2 != 0 ? .delegated : .direct)
+                scope: r[19] == 0 ? nil : key(r[19]), partial: r[20] & 1 != 0, origin: r[20] & 2 != 0 ? .delegated : .direct,
+                imported: wire.importWindows == true)
         }
         for r in wire.tools {
             let id = try segment(r, 8), tool = try key(r[1])

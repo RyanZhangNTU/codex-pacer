@@ -2105,6 +2105,7 @@
 "history.exportFailed" = "没能保存 CSV 文件。";
 "history.quotaOff" = "这个服务的额度记录已关闭。";
 "history.noQuota" = "这段时间还没有额度读数。";
+"history.otherDevices" = "这个周期的额度大多用在别的设备上，暂时估不出上限。";
 "history.warmup" = "通常用上两三天后，就能估算每周上限。";
 "history.back" = "返回";
 "history.prev" = "上一个";
