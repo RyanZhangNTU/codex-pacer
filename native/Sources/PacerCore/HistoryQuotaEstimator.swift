@@ -57,21 +57,38 @@ extension Int {
     var historyDate: Date { Date(timeIntervalSince1970: Double(self) / 1000) }
 }
 
+/// A quota calculation needs the price and timestamp, never the full request
+/// or its tools. The same projection feeds both window lengths.
+struct HistoryCharge: Sendable {
+    let at: Int
+    let scope: String?
+    let weight: HistoryWeight
+
+    init(_ r: HistoryRequest, provider: AgentProvider, pricing: HistoryPricing) {
+        at = r.at
+        scope = r.scope
+        var value = pricing.weight(r, provider: provider)
+        if scope == nil { value = HistoryWeight(raw: value.raw, incomplete: 1) }
+        value.requests = 1
+        if value.incomplete > 0 { value.uncertainRaw = value.raw - value.unknown }
+        weight = value
+    }
+}
+
 /// Prefix totals allow a crossing to be queried twice, once at each edge
 /// of the time bracket. A reporting request belongs to the rise it reports.
 private struct HistoryWeights {
     let times: [Int]
     var sums: [HistoryWeight] = [.init()]
-    init(_ requests: [HistoryRequest], provider: AgentProvider, scope: String, pricing: HistoryPricing) {
-        let local = requests.filter { $0.scope == scope || $0.scope == nil }.sorted { $0.at < $1.at }
-        times = local.map(\.at)
-        for r in local {
-            var weight = pricing.weight(r, provider: provider)
-            if r.scope == nil { weight = HistoryWeight(raw: weight.raw, incomplete: 1) }
-            weight.requests = 1
-            if weight.incomplete > 0 { weight.uncertainRaw = weight.raw - weight.unknown }
-            sums.append(sums[sums.count - 1] + weight)
+    init(_ charges: [HistoryCharge], scope: String) {
+        var times = [Int]()
+        times.reserveCapacity(charges.count)
+        sums.reserveCapacity(charges.count + 1)
+        for charge in charges where charge.scope == scope || charge.scope == nil {
+            times.append(charge.at)
+            sums.append(sums[sums.count - 1] + charge.weight)
         }
+        self.times = times
     }
     private func through(_ at: Int) -> HistoryWeight {
         var lo = 0, hi = times.count
@@ -120,11 +137,21 @@ struct HistoryQuotaEstimator: Sendable {
     let minutes: Int
     let scope: String
     let cycles: [Cycle]
+    // Later crossings can inform attribution, but cannot turn an empty
+    // historical period into a period with readings.
+    let lastReadingAt: Int
     private let mix: HistoryWeight
     private let weights: HistoryWeights
     private let now: Int
 
     init?(samples: [HistoryQuota], requests: [HistoryRequest], gaps: [Int], pricing: HistoryPricing,
+          calendar: Calendar, now: Int, through: Int? = nil) {
+        guard let provider = samples.first?.provider else { return nil }
+        let charges = requests.map { HistoryCharge($0, provider: provider, pricing: pricing) }.sorted { $0.at < $1.at }
+        self.init(samples: samples, sortedCharges: charges, gaps: gaps, calendar: calendar, now: now, through: through)
+    }
+
+    init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], gaps: [Int],
           calendar: Calendar, now: Int, through: Int? = nil) {
         let cutoff = min(now, through ?? now)
         let usable = samples.filter { $0.serviceWide && $0.at <= now && ($0.reset ?? 0) > $0.at &&
@@ -132,7 +159,8 @@ struct HistoryQuotaEstimator: Sendable {
         guard let latest = usable.last(where: { $0.at <= cutoff }), let reset = latest.reset else { return nil }
         let provider = latest.provider, minutes = latest.minutes, scope = latest.scope
         self.provider = provider; self.minutes = minutes; self.scope = scope; self.now = now
-        let weights = HistoryWeights(requests, provider: provider, scope: scope, pricing: pricing)
+        lastReadingAt = latest.at
+        let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
         var list: [Cycle] = []
         var crossing: (lower: Int, upper: Int)?

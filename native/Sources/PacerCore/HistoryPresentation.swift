@@ -134,8 +134,11 @@ extension HistoryAnalytics {
             title = L10n.text("history.range", first, last)
         }
         let monthDays = query.period == .month ? bounds.bins.filter { $0.lowerBound < current.upperBound }.count : nil
-        let quota = allowances.map { $0.presentation(in: current, bins: bounds.quarters,
-                                                       previous: comparable ? bounds.previous : nil, monthDays: monthDays) }
+        let quota = allowances.compactMap { series -> HistoryAllowance? in
+            guard bounds.end > clock || current.contains(series.lastReadingAt) else { return nil }
+            return series.presentation(in: current, bins: bounds.quarters,
+                                       previous: comparable ? bounds.previous : nil, monthDays: monthDays)
+        }
         return .init(period: query.period, start: current.lowerBound, end: bounds.end, through: current.upperBound,
                      back: bounds.back, next: bounds.next <= clock ? bounds.next : nil, title: title, provider: query.provider,
                      metric: metric, grouping: query.grouping, usage: live.isEmpty ? nil : usage(live, in: current),
@@ -169,7 +172,9 @@ extension HistoryAnalytics {
     func speed() -> [HistoryModelSpeed] {
         var groups: [Model: [HistoryRequest]] = [:]
         for item in work {
-            for r in item.segment.requests.values where !r.accountingOnly && (current.contains(r.at) || bounds.previous.contains(r.at)) {
+            for r in item.segment.requests.values where !r.accountingOnly && !r.partial &&
+                (r.timing != .unavailable || r.firstOutput != .unavailable) &&
+                (current.contains(r.at) || bounds.previous.contains(r.at)) {
                 guard let model = r.model else { continue }
                 groups[.init(provider: item.provider, id: model), default: []].append(r)
             }
@@ -212,9 +217,18 @@ extension HistoryAnalytics {
                 }
             }
             guard let provider = items.first?.provider else { continue }
-            let requests = items.flatMap { $0.segment.requests.values }.sorted { $0.at < $1.at }
+            // A resumed session can contain thousands of requests. Sort
+            // references into this immutable snapshot, then compare each pair.
+            var order: [(at: Int, item: Int, id: String)] = []
+            for (index, item) in items.enumerated() {
+                for (id, request) in item.segment.requests where request.at < range.upperBound {
+                    order.append((request.at, index, id))
+                }
+            }
+            order.sort { $0.at < $1.at }
             var prior: HistoryRequest?
-            for r in requests {
+            for entry in order {
+                guard let r = items[entry.item].segment.requests[entry.id] else { continue }
                 defer { prior = r }
                 guard range.contains(r.at), !r.partial, r.tokens.total != nil, let write = r.tokens.write else { continue }
                 hasEvidence = true; result.eligible += 1

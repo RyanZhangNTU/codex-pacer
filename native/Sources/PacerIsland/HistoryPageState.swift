@@ -77,6 +77,12 @@ struct HistorySourceActions: Sendable {
     }
 }
 
+/// Only the import controls need to redraw as the byte count changes.
+@MainActor
+final class HistoryImportStatus: ObservableObject {
+    @Published var row: HistoryImportRow?
+}
+
 @MainActor
 final class HistoryPageState: ObservableObject {
     @Published private(set) var route = HistoryRoute(query: .init(.week, anchor: Date()))
@@ -88,7 +94,11 @@ final class HistoryPageState: ObservableObject {
     @Published var confirmsClear = false
     @Published var quotaProvider: AgentProvider?
     @Published var resetDetails = false
-    @Published var importRow: HistoryImportRow?
+    let importStatus = HistoryImportStatus()
+    var importRow: HistoryImportRow? {
+        get { importStatus.row }
+        set { importStatus.row = newValue }
+    }
     private var observingImport: Task<Void, Never>?
     private var sizing: Task<Void, Never>?
     private var importHomes: [AgentProvider: [URL]]?

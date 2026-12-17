@@ -121,6 +121,15 @@ package final class HistoryRecorder: @unchecked Sendable {
     // Yield the recorder queue between days so a cold query cannot put months
     // of decoding ahead of lifecycle cleanup. Never join different generations.
     func snapshot(in interval: DateInterval, calendar: Calendar, pricingRevision: String) async throws -> (days: [HistoryDay], epoch: Epoch) {
+        var days: [HistoryDay] = []
+        let expected = try await visitDays(in: interval, calendar: calendar, pricingRevision: pricingRevision) { _, parts, _ in
+            days += parts
+        }
+        return (days, expected)
+    }
+
+    func visitDays(in interval: DateInterval, calendar: Calendar, pricingRevision: String,
+                   consume: (Int, [HistoryDay], Epoch) -> Void) async throws -> Epoch {
         let (expected, keys) = await withCheckedContinuation { next in
             queue.async {
                 let keys = self.store.dayKeys(from: interval.start.historyMS, until: interval.end.historyMS)
@@ -128,7 +137,6 @@ package final class HistoryRecorder: @unchecked Sendable {
             }
         }
         let context = HistoryCacheContext(calendar: calendar, pricingRevision: pricingRevision, scopes: expected.scopes)
-        var days: [HistoryDay] = []
         for key in keys {
             try Task.checkCancellation()
             let parts: [HistoryDay]? = await withCheckedContinuation { next in
@@ -137,9 +145,9 @@ package final class HistoryRecorder: @unchecked Sendable {
                 }
             }
             guard let parts else { throw CancellationError() }
-            days += parts
+            consume(key, parts, expected)
         }
-        return (days, expected)
+        return expected
     }
 
     func lookupKey() async -> HistoryKey? {

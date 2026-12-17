@@ -187,6 +187,53 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertNil(reopened.usage)
     }
 
+    func testPastQuotaCardOmitsLiveControlsWhenNoReadingsInPeriod() throws {
+        let now = Date(), (model, _, _) = try demo(at: now)
+        XCTAssertTrue(model.enabledProviders.contains(.codex))
+        let state = HistoryPageState()
+        for period in [HistoryPeriod.week, .month] {
+            state.update {
+                $0.period = period
+                $0.anchor = now.addingTimeInterval(-45 * 86400)
+                $0.provider = .codex
+            }
+            let bounds = HistoryBounds(state.query, calendar: .current, now: now)
+            let before = bounds.current.lowerBound - 60000
+            // Earlier and later readings can inform attribution. Neither
+            // belongs in this card, including the instant at the upper edge.
+            func point(_ at: Int) -> HistoryQuota {
+                .init(provider: .codex, scope: "a", window: "weekly", minutes: 10080,
+                      reset: at + 86400000, at: at, used: 40)
+            }
+            func summary(_ samples: [HistoryQuota]) throws -> HistorySummary {
+                try HistoryAnalytics(days: [.init(quota: samples)], query: state.query,
+                                     now: now, pricing: .bundled()).periodPage().summary
+            }
+            let past = try summary([point(before), point(bounds.end)])
+            XCTAssertNotNil(past.next)
+            XCTAssertTrue(past.quota.isEmpty)
+            XCTAssertEqual(try summary([point(bounds.current.lowerBound)]).quota.count, 1)
+            let card = HistoryQuotaCard(state: state, summary: past, model: model)
+            let host = NSHostingView(rootView: card.frame(width: 695).environment(\.accessibilityEnabled, true))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 695, height: 300), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            func elements(_ node: AnyObject) -> [AnyObject] {
+                [node] + (node.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject) }
+            }
+            let items = elements(host)
+            let values = items.compactMap { item -> String? in
+                guard item.accessibilityRole?() == .staticText else { return nil }
+                return item.accessibilityValue?()
+            }
+            XCTAssertTrue(values.contains(historyLabel("noQuota")))
+            XCTAssertFalse(items.contains { $0.accessibilityRole?() == .button })
+        }
+    }
+
     func testWalletOnlyDisclosureExpandsWithoutRecordedSpend() async throws {
         let (model, _, _) = try demo(at: Date())
         let state = HistoryPageState()
@@ -340,7 +387,7 @@ extension HistoryPageTests {
         let ready = expectation(description: "size"), done = expectation(description: "done")
         let again = expectation(description: "cleared")
         var hasRun = false
-        let changes = state.$importRow.sink { row in
+        let changes = state.importStatus.$row.sink { row in
             if case .idle = row { (hasRun ? again : ready).fulfill() }
             if case .done = row { hasRun = true; done.fulfill() }
         }

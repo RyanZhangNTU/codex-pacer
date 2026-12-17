@@ -295,6 +295,81 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL".utf8)) != nil })
     }
 
+    func testRolloutScopeAndCrossingsSurviveCheckpointsAndMidnight() async throws {
+        let recorder = recorder(), source = recorder.bind(.codex, home: home)
+        let reset = Int(now.timeIntervalSince1970) + 86_400
+        let window = QuotaWindow(id: "codex/secondary", usedPercent: 11, durationMinutes: 10080,
+                                 resetsAt: Date(timeIntervalSince1970: Double(reset)))
+        source.quota(.init(buckets: [.init(id: "codex", name: nil, plan: "pro", windows: [window], credits: nil)],
+                           capturedAt: now, accountScope: "fixture", resetCredits: nil))
+        let midnight = (HistoryStore.day(now.historyMS) - now.historyMS) / 1000 - 86400
+        func line(_ t: Int, _ type: String, _ fields: String) -> String {
+            #"{"timestamp":"\#(stamp(midnight + t))","type":"\#(type)","payload":{\#(fields)}}"#
+        }
+        func request(_ t: Int, _ i: Int) -> String {
+            line(t, "token_usage_record", #""thread_id":"\#(thread)","turn_id":"t","response_id":"r\#(i)","usage":{"input_tokens":5000,"cached_input_tokens":3000,"output_tokens":100}"#)
+        }
+        // The first part has only usage. Force a second checkpoint between
+        // two rises, then split the remaining chain over two UTC shards.
+        let padding = line(-390, "event_msg", #""type":"agent_message""#)
+        var lines = [line(-420, "session_meta", #""id":"\#(thread)","originator":"Codex Desktop""#),
+                     line(-410, "event_msg", #""type":"task_started","turn_id":"t""#),
+                     line(-409, "turn_context", #""turn_id":"t","model":"gpt-6.3-astra""#),
+                     request(-400, -1)]
+        lines += Array(repeating: padding, count: 520)
+        for i in 0...11 {
+            let t = (i - 6) * 60
+            lines.append(request(t - 1, i))
+            lines.append(line(t, "event_msg", #""type":"token_count","rate_limits":{"limit_id":"codex","plan_type":"pro","secondary":{"window_minutes":10080,"used_percent":\#(i),"resets_at":\#(reset + i % 3)}}"#))
+            if i == 3 { lines += Array(repeating: line(t, "event_msg", #""type":"agent_message""#), count: 520) }
+        }
+        try write("sessions/2026/12/15/rollout-\(thread).jsonl", lines)
+        let result = try await recorder.startImport(sources)
+        XCTAssertTrue(result.unlinkedCycles.isEmpty)
+        let days = await recorder.records(in: interval)
+        let readings = days.flatMap(\.quota).filter(\.rollout)
+        XCTAssertEqual(readings.count, 12)
+        let scope = try XCTUnwrap(readings.first?.scope)
+        let requests = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }
+        XCTAssertEqual(requests.count, 13)
+        XCTAssertTrue(requests.allSatisfy { $0.scope == scope })
+        let query = HistoryQuery(.day, anchor: now, provider: .codex)
+        let data = try await recorder.analytics(query, now: now)
+        let cycle = try XCTUnwrap(data.weekly(.codex)?.cycles.last)
+        XCTAssertEqual(cycle.spans.count, 10)
+        let full = try HistoryAnalytics(days: days, query: query, now: now, pricing: .bundled())
+        XCTAssertEqual(cycle.spans.map(\.weight.raw), full.weekly(.codex)?.cycles.last?.spans.map(\.weight.raw))
+        XCTAssertLessThan(data.work.reduce(0) { $0 + $1.segment.requests.count }, requests.count)
+    }
+
+    func testResetJitterDoesNotOrphanLinkedFilesOrHideConflictingAccounts() {
+        let live = HistoryQuota(provider: .codex, scope: "a", window: "weekly", minutes: 10080,
+                                reset: 900000000, at: 400000000, used: 1)
+        var older = live
+        older.reset = 850000000
+        var peer = older
+        peer.reset = 850003000
+        var graph = HistoryImportQuota()
+        graph.observe(live)
+        graph.observe(live, file: "bridge")
+        graph.observe(older, file: "bridge")
+        graph.observe(peer, file: "peer")
+        var conflict = graph
+        graph.resolve(scope: "a") { false }
+        XCTAssertEqual(graph.linkedFiles, ["bridge", "peer"])
+        peer.scope = "b"
+        conflict.observe(peer)
+        conflict.resolve(scope: "a") { false }
+        XCTAssertTrue(conflict.linkedFiles.isEmpty)
+        XCTAssertTrue(conflict.linked.isEmpty)
+
+        var request = HistoryRequest(id: "r", at: 1, tokens: .init())
+        var correction = request
+        correction.scope = "a"
+        request.merge(correction)
+        XCTAssertEqual(request.scope, "a")
+    }
+
     func testShortWindowLinksAndAmbiguousPredecessor() {
         var graph = HistoryImportQuota()
         let length = 300 * 60000

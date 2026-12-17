@@ -40,6 +40,7 @@ struct HistoryShard {
                 let length = Int(data[i]); i += 1
                 guard (2...21).contains(length), values.count < 65536 else { throw Failure.corrupt }
                 var row: [Int] = []
+                row.reserveCapacity(length)
                 for _ in 0..<length {
                     var bits: UInt = 0, shift = 0
                     while true {

@@ -210,6 +210,11 @@ package struct HistoryAnalytics: Sendable {
 
     package init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current,
                  pricing: HistoryPricing, since: Int = 0) {
+        self.init(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: since, earlier: [:])
+    }
+
+    fileprivate init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar,
+                     pricing: HistoryPricing, since: Int, earlier: [AgentProvider: [HistoryCharge]]) {
         self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         self.bounds = bounds
@@ -221,12 +226,18 @@ package struct HistoryAnalytics: Sendable {
         gaps = breaks
         let segments = HistoryDay.joinedSegments(days)
         let roots = Dictionary(grouping: segments, by: \.session)
-        var local: [AgentProvider: [HistoryRequest]] = [:], tasks: [HistoryWork] = []
+        let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
+        let metered = Set(samples.map(\.provider))
+        var local = earlier, tasks: [HistoryWork] = []
         var services = Set<AgentProvider>(), projects = Set<HistoryFolder>()
         for s in segments {
             if s.start < bounds.current.upperBound && s.last >= bounds.current.lowerBound { services.insert(s.provider) }
             if let choice = query.provider, choice != s.provider { continue }
-            if s.host == nil { local[s.provider, default: []] += s.requests.values }
+            if s.host == nil, metered.contains(s.provider) {
+                for request in s.requests.values {
+                    local[s.provider, default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
+                }
+            }
             guard s.start < bounds.current.upperBound else { continue }
             var root = s.session, folder = s.project, parent = s.parent
             for _ in 0..<16 {
@@ -243,12 +254,12 @@ package struct HistoryAnalytics: Sendable {
         providers = services.sorted(by: HarnessRegistry.orderedBefore)
         folders = Array(projects.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }.prefix(512))
         work = tasks
-        let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
+        for p in local.keys { local[p]?.sort { $0.at < $1.at } }
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            return HistoryQuotaEstimator(samples: values, requests: local[p] ?? [], gaps: breaks[p] ?? [],
-                                         pricing: pricing, calendar: calendar, now: now.historyMS, through: asOf)
+            return HistoryQuotaEstimator(samples: values, sortedCharges: local[p] ?? [], gaps: breaks[p] ?? [],
+                                         calendar: calendar, now: now.historyMS, through: asOf)
         }
     }
 
@@ -332,9 +343,40 @@ extension HistoryRecorder {
         let until = min(now.historyMS, bounds.end + 7 * HistoryShard.span)
         let interval = DateInterval(start: max(0, from).historyDate, end: until.historyDate)
         try Task.checkCancellation()
-        let (days, epoch) = try await snapshot(in: interval, calendar: calendar, pricingRevision: pricing.revision)
+        var days = [HistoryDay](), earlier = [AgentProvider: [HistoryCharge]]()
+        var metered = Set<AgentProvider>()
+        let epoch = try await visitDays(in: interval, calendar: calendar, pricingRevision: pricing.revision) { key, parts, epoch in
+            // The comparison cannot predate the recording generation. Older
+            // days still supply complete crossing chains and cache predecessors.
+            let end = key + HistoryShard.span
+            let compare = bounds.previous.lowerBound >= epoch.since && bounds.previous.overlaps(key..<end)
+            for part in parts {
+                for q in part.quota where q.serviceWide && (query.provider == nil || query.provider == q.provider) {
+                    metered.insert(q.provider)
+                }
+            }
+            guard end <= bounds.current.lowerBound, !compare else { days += parts; return }
+            var day = HistoryDay.joinedImports(parts)
+            for id in Array(day.segments.keys) {
+                guard var segment = day.segments.removeValue(forKey: id) else { continue }
+                // Keep the final request for cache reuse across the boundary,
+                // plus unfinished calls and the last tool end as gap evidence.
+                let last = segment.requests.values.max { $0.at < $1.at }
+                if segment.host == nil, metered.contains(segment.provider) {
+                    for r in segment.requests.values where r.id != last?.id {
+                        earlier[segment.provider, default: []].append(HistoryCharge(r, provider: segment.provider, pricing: pricing))
+                    }
+                }
+                segment.requests = last.map { [$0.id: $0] } ?? [:]
+                let lastEnd = segment.tools.values.lazy.compactMap(\.end).max()
+                segment.tools = segment.tools.filter { $0.value.end == nil || $0.value.end == lastEnd }
+                day.segments[id] = segment
+            }
+            days.append(day)
+        }
         try Task.checkCancellation()
-        let result = HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: epoch.since)
+        let result = HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: pricing,
+                                      since: epoch.since, earlier: earlier)
         try await checkEpoch(epoch)
         return result
     }

@@ -29,6 +29,24 @@ struct HistoryImportQuota {
         } else if !q.rollout { anchors[cycle, default: []].insert(q.scope) }
     }
 
+    // A cycle linked through a rollout can appear in another file with
+    // a few seconds of reset jitter. Require the entire group to agree
+    // within one minute so a series of small offsets cannot bridge a shift.
+    private func matchingDeadlines() -> [Set<Cycle>] {
+        let ordered = cycles.sorted { ($0.window, $0.minutes, $0.deadline) < ($1.window, $1.minutes, $1.deadline) }
+        var groups = [Set<Cycle>]()
+        var start = 0
+        while start < ordered.count {
+            var end = start + 1
+            while end < ordered.count, ordered[end - 1].matches(ordered[end]) { end += 1 }
+            if end > start + 1, ordered[start].matches(ordered[end - 1]) {
+                groups.append(Set(ordered[start..<end]))
+            }
+            start = end
+        }
+        return groups
+    }
+
     mutating func resolve(scope: String, stop: () -> Bool) {
         var owners = [Cycle: Set<String>]()
         for cycle in cycles {
@@ -37,10 +55,11 @@ struct HistoryImportQuota {
         // Propagate every scope. Never pick the first visiting account when
         // two verified accounts have conflicting claims to a component.
         let all = cycles.union(anchors.keys)
+        let components = Array(files.values) + matchingDeadlines()
         var changed = true
         while changed && !stop() {
             changed = false
-            for members in files.values {
+            for members in components {
                 var scopes = Set<String>()
                 for c in members { scopes.formUnion(owners[c] ?? []) }
                 for c in members where !scopes.isEmpty && owners[c] != scopes {

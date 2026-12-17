@@ -196,7 +196,9 @@ final class HistoryImportJob {
             for home in homes where home.isFileURL {
                 let roots = provider == .codex ? ["sessions", "archived_sessions"] : [provider == .claude ? "projects" : "sessions"]
                 for root in roots {
-                    discover(home.appendingPathComponent(root), home: home, provider: provider, depth: 0, starting: starting)
+                    recorder.store.files.withImportBatch {
+                        discover(home.appendingPathComponent(root), home: home, provider: provider, depth: 0, starting: starting)
+                    }
                 }
             }
         }
@@ -212,55 +214,64 @@ final class HistoryImportJob {
             journal.result.skippedFiles["directory", default: 0] += 1
             return
         }
-        for url in children.sorted(by: { $0.path < $1.path }) {
+        // Extract each path component once. Repeated URL conversions during
+        // sorting otherwise live in the worker's pool for the entire scan.
+        let entries = children.map { ($0.lastPathComponent, $0) }.sorted { $0.0 < $1.0 }
+        for (_, url) in entries {
             if starting && recorder.imports.stopping { return }
-            guard let info = fs.metadata(url) else { continue }
-            if info.isDirectory {
-                discover(url, home: home, provider: provider, depth: depth + 1, starting: starting)
-                continue
+            recorder.store.files.withImportBatch {
+                inspect(url, home: home, provider: provider, depth: depth, starting: starting)
             }
-            guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max),
-                  info.modified.historyMS >= floor else { continue }
-            let name = url.deletingPathExtension().lastPathComponent
-            let folder = url.deletingLastPathComponent()
-            var thread: String?, parent: String?
-            if provider == .deepseek {
-                guard url.lastPathComponent == DeepSeekSessionReader.logName else { continue }
-                thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
-            } else if url.pathExtension == "jsonl" {
-                if provider == .codex {
-                    guard name.hasPrefix("rollout-") else { continue }
-                    thread = CodexRolloutName.threadID(of: url)
-                } else if folder.lastPathComponent == "subagents" {
-                    parent = ClaudeActivityRecord.identifier(folder.deletingLastPathComponent().lastPathComponent)
-                    guard parent != nil else { continue }
-                    thread = ClaudeActivityRecord.identifier(name.hasPrefix("agent-") ? String(name.dropFirst(6)) : name)
-                } else { thread = ClaudeActivityRecord.identifier(name) }
-            }
-            guard let thread else { continue }
-            // Archiving moves a rollout without changing its file name.
-            let nameKey = provider == .codex ? url.lastPathComponent : url.path
-            let id = key.digest("import-file", provider.rawValue, home.standardizedFileURL.path, nameKey)
-            guard seen.insert(id).inserted else { continue }
-            let identity = key.digest("import-inode", info.identity)
-            var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified)
-            if let old = journal.files[id], old.identity == identity, old.size <= info.size {
-                // Appends after a completed scan are the live reader's responsibility.
-                if old.offset == old.size { continue }
-                if old.size < info.size || old.modified == info.modified {
-                    cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
-                        offset: old.offset, cursor: old.cursor, countedSession: old.countedSession, recentRequests: old.recentRequests)
-                }
-            }
-            let file = HistoryImportFile(provider: provider, home: home, url: url, info: info, id: id,
-                                         thread: thread, parent: parent, checkpoint: cp)
-            // A completed checkpoint wins even on hosts without birth times.
-            // Keep an unreadable or undated prefix eligible for the normal reader.
-            let boundary = journal.boundaries[provider.rawValue] ?? now
-            if let first = info.created ?? firstTimestamp(in: file), first.historyMS >= boundary { continue }
-            candidates.append(file)
-            estimate.bytes += file.remaining; estimate.files += 1; estimate.providers.insert(provider)
         }
+    }
+
+    private func inspect(_ url: URL, home: URL, provider: AgentProvider, depth: Int, starting: Bool) {
+        guard let info = sources.files.metadata(url) else { return }
+        if info.isDirectory {
+            discover(url, home: home, provider: provider, depth: depth + 1, starting: starting)
+            return
+        }
+        guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max),
+              info.modified.historyMS >= floor else { return }
+        let name = url.deletingPathExtension().lastPathComponent
+        let folder = url.deletingLastPathComponent()
+        var thread: String?, parent: String?
+        if provider == .deepseek {
+            guard url.lastPathComponent == DeepSeekSessionReader.logName else { return }
+            thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
+        } else if url.pathExtension == "jsonl" {
+            if provider == .codex {
+                guard name.hasPrefix("rollout-") else { return }
+                thread = CodexRolloutName.threadID(of: url)
+            } else if folder.lastPathComponent == "subagents" {
+                parent = ClaudeActivityRecord.identifier(folder.deletingLastPathComponent().lastPathComponent)
+                guard parent != nil else { return }
+                thread = ClaudeActivityRecord.identifier(name.hasPrefix("agent-") ? String(name.dropFirst(6)) : name)
+            } else { thread = ClaudeActivityRecord.identifier(name) }
+        }
+        guard let thread else { return }
+        // Archiving moves a rollout without changing its file name.
+        let nameKey = provider == .codex ? url.lastPathComponent : url.path
+        let id = key.digest("import-file", provider.rawValue, home.standardizedFileURL.path, nameKey)
+        guard seen.insert(id).inserted else { return }
+        let identity = key.digest("import-inode", info.identity)
+        var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified)
+        if let old = journal.files[id], old.identity == identity, old.size <= info.size {
+            // Appends after a completed scan are the live reader's responsibility.
+            if old.offset == old.size { return }
+            if old.size < info.size || old.modified == info.modified {
+                cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
+                    offset: old.offset, cursor: old.cursor, countedSession: old.countedSession, recentRequests: old.recentRequests)
+            }
+        }
+        let file = HistoryImportFile(provider: provider, home: home, url: url, info: info, id: id,
+                                     thread: thread, parent: parent, checkpoint: cp)
+        // A completed checkpoint wins even on hosts without birth times.
+        // Keep an unreadable or undated prefix eligible for the normal reader.
+        let boundary = journal.boundaries[provider.rawValue] ?? now
+        if let first = info.created ?? firstTimestamp(in: file), first.historyMS >= boundary { return }
+        candidates.append(file)
+        estimate.bytes += file.remaining; estimate.files += 1; estimate.providers.insert(provider)
     }
 
     private func ordered<T>(_ body: (HistoryStore) throws -> T) throws -> T {
@@ -321,7 +332,9 @@ final class HistoryImportJob {
             for file in candidates {
                 if recorder.imports.stopping { break }
                 if file.provider == .claude {
-                    if exclusions[file.home] == nil { exclusions[file.home] = sources.excludedClaude(file.home) }
+                    if exclusions[file.home] == nil {
+                        recorder.store.files.withImportBatch { exclusions[file.home] = sources.excludedClaude(file.home) }
+                    }
                     if exclusions[file.home]?.contains(file.parent ?? file.thread) == true {
                         finish(file); continue
                     }
@@ -342,7 +355,7 @@ final class HistoryImportJob {
             if !recorder.imports.stopping {
                 progress.phase = .linking
                 report()
-                try linkQuota()
+                try recorder.store.files.withImportBatch { try linkQuota() }
                 try consolidateImports()
             }
             journal.finished = !recorder.imports.stopping

@@ -23,6 +23,8 @@ struct HistoryQuotaCard: View {
             let readings = summary?.quota.filter { $0.provider == provider } ?? []
             let weekly = readings.first { $0.minutes == 10080 }
             let short = readings.first { $0.minutes == 300 }
+            let historical = summary?.next != nil
+            let showAccount = !historical && model?.enabledProviders.contains(provider) == true
             HistoryCard {
                 HStack {
                     HistoryHeading("quota", choices.count == 1 ? provider.displayName : nil)
@@ -38,10 +40,13 @@ struct HistoryQuotaCard: View {
                 }
                 if let weekly {
                     HistoryCycles(allowance: weekly, short: short)
+                } else if historical {
+                    if let short { HistoryLine("shortUsed", F.count(short.exhaustedCount)) }
+                    else { Text(historyLabel("noQuota")).historyNote() }
                 } else if model?.enabledProviders.contains(provider) == false {
                     Text(historyLabel("quotaOff")).historyNote()
                 }
-                if let model, model.enabledProviders.contains(provider) {
+                if showAccount, let model {
                     Divider()
                     HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails).id(provider).id("history-current")
                 }
@@ -75,7 +80,7 @@ struct HistoryQuotaCard: View {
                         }
                     } else { Text(historyLabel("warmup")).historyNote() }
                 }
-                if let model, model.enabledProviders.contains(provider) {
+                if showAccount, let model {
                     HistoryQuotaDetails(model: model, provider: provider).id(provider)
                 }
             }

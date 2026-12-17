@@ -89,6 +89,9 @@ package struct HistoryRequest: Equatable, Sendable {
         if model == nil || next.tokens.input != nil { model = next.model ?? model }
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
+        // A later block or a linked import fragment can supply attribution
+        // missing from the first observation of this request.
+        if scope == nil { scope = next.scope }
         partial = partial || next.partial
         if next.origin == .delegated { origin = .delegated }
     }

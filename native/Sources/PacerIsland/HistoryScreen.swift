@@ -125,8 +125,16 @@ struct HistoryScreen: View {
     }
 
     var records: some View {
+        HistoryRecordingCard(state: state, status: state.importStatus)
+    }
+}
+
+private struct HistoryRecordingCard: View {
+    @ObservedObject var state: HistoryPageState
+    @ObservedObject var status: HistoryImportStatus
+    var body: some View {
         MainCard(title: historyLabel("record"), footer: historyLabel("privacy")) {
-            if let row = state.importRow {
+            if let row = status.row {
                 VStack(alignment: .leading, spacing: 5) {
                     CardRow(title: historyLabel("importTitle"), detail: row.detail) {
                         if let action = row.action {
