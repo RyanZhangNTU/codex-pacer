@@ -118,26 +118,18 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.split.total, task.task.usage.runningMS)
     }
 
-    func testLegacyImportReconstructsOnlyClaudeWindowsFromRetainedEvidence() throws {
-        var s = segment("legacy", 120, 20)
-        for (index, id) in ["a", "b", "c"].enumerated() {
-            var r = request(id, s.start + index * 10000, ttft: nil)
-            r.start = nil; r.end = nil; r.timing = .unavailable
-            s.requests[id] = r
-        }
+    func testMissingRequestTimingLeavesSpeedAndModelLanesEmpty() throws {
+        var s = segment("untimed", 120, 20)
+        s.requests["a"] = .init(id: "a", at: s.start + 3000, model: "claude-opus-5-5",
+                                tokens: .init(input: 100, output: 20))
         s.tools["tool"] = .init(id: "tool", start: s.start + 3000, end: s.start + 9000)
         s.compactions = [.init(at: s.start + 18000, trigger: .automatic)]
-        let original = HistoryDay(segments: [s.id: s])
-        let restored = HistoryDay.importedDay([original])
-        let requests = try XCTUnwrap(restored.segments[s.id]?.requests)
-        XCTAssertEqual(requests["a"]?.duration, 3000)
-        XCTAssertEqual(requests["b"]?.duration, 4000)
-        XCTAssertEqual(requests["c"]?.duration, 5000)
-        XCTAssertEqual(HistoryDay.importedDay([restored]), restored)
-        XCTAssertTrue(try source([s], .init(.week, anchor: now)).periodPage().speed.isEmpty)
-        s.provider = .codex
-        let codex = HistoryDay.importedDay([.init(segments: [s.id: s])])
-        XCTAssertNil(codex.segments[s.id]?.requests["a"]?.duration)
+        let data = try source([s], .init(.week, anchor: now))
+        XCTAssertTrue(data.periodPage().speed.isEmpty)
+        let task = try XCTUnwrap(data.taskPage(s.session))
+        XCTAssertFalse(task.lanes.contains { $0.kind == .model })
+        XCTAssertNil(task.split.model)
+        XCTAssertNil(task.requests.first?.throughput)
     }
 
     func testCalendarEdgesAndInProgressComparison() throws {

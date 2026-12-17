@@ -1899,9 +1899,18 @@ final class IslandModel: ObservableObject {
     // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
     var historyRecorder: HistoryRecorder?
     var historyImportSources: HistoryImportSources {
-        var homes: [AgentProvider: [URL]] = [.codex: [home], .claude: [claudeHome]]
+        var homes: [AgentProvider: [URL]] = [:]
+        var cycles: [AgentProvider: QuotaCycleHistory] = [:]
+        if isModuleEnabled(.codex) {
+            homes[.codex] = [home]
+            cycles[.codex] = codexHistory
+        }
+        if isModuleEnabled(.claude) {
+            homes[.claude] = [claudeHome]
+            cycles[.claude] = claudeHistory
+        }
         if isModuleEnabled(.deepseek) { homes[.deepseek] = [deepseekHome] }
-        return HistoryImportSources(homes: homes, files: MacFileSystem(), currentCycles: [.codex: codexHistory, .claude: claudeHistory]) {
+        return HistoryImportSources(homes: homes, files: MacFileSystem(), currentCycles: cycles) {
             ClaudeApplicationResolver.remoteMirrorSessionIDs(claudeHome: $0)
                 .union(ClaudeApplicationResolver.desktopCloudSessionIDs())
         }
@@ -3538,7 +3547,13 @@ final class IslandModel: ObservableObject {
         PacerAccent.current = PacerAccent(defaults: defaults)
         // Light Liquid Glass turns the whole island light before it redraws.
         syncTone()
-        enabledProviders = configuredProviders
+        // An active import holds the homes selected when it started, even if
+        // the History pane has closed. Stop before disabling one of them.
+        let nextProviders = configuredProviders
+        if HarnessRegistry.legacyIDs.contains(where: { isModuleEnabled($0) && !nextProviders.contains($0) }) {
+            historyRecorder?.stopImport()
+        }
+        enabledProviders = nextProviders
         syncCodexProgressSwitch()
         syncCodexHooks()
         syncDeepSeekProgressSwitch()

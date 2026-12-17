@@ -1,5 +1,7 @@
 import XCTest
-import PacerCore
+import PacerMacSupport
+import PacerTestSupport
+@testable import PacerCore
 @testable import PacerIsland
 
 @MainActor
@@ -10,5 +12,59 @@ final class HistoryWiringTests: XCTestCase {
         XCTAssertNil(model.historyLookup)
         for provider in AgentProvider.allCases { XCTAssertNil(model.historySource(provider)) }
         await model.shutdown()
+    }
+
+    func testEstimateAndImportFollowEnabledModulesAndAutomaticDetection() async throws {
+        let name = testDefaultsName("history-modules")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = URL(fileURLWithPath: name).deletingLastPathComponent()
+        for key in ["codexHome", "claudeHome", "deepseekHome"] {
+            defaults.set(root.appendingPathComponent(key).path, forKey: key)
+        }
+        ProviderModules(claudeMode: .disabled).save(to: defaults)
+        let model = IslandModel(demo: true, demoArguments: [], defaults: defaults,
+                                installation: .init(installed: [.codex, .claude]),
+                                historyDirectory: root.appendingPathComponent("cycles"))
+        addTeardownBlock {
+            await model.shutdown()
+            removeTestDefaults(name)
+        }
+
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        let id = UUID().uuidString.lowercased()
+        let rollout = Data("""
+        {"timestamp":"\(stamp)","type":"session_meta","payload":{"id":"\(id)","originator":"Codex Desktop"}}
+        {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+        """.utf8)
+        let transcript = Data("""
+        {"timestamp":"\(stamp)","type":"user","sessionId":"\(id)","promptId":"turn","message":{"role":"user"}}
+        """.utf8)
+        func write(_ data: Data, to url: URL) throws {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+        }
+        try write(rollout, to: model.home.appendingPathComponent("archived_sessions/rollout-\(id).jsonl"))
+        try write(transcript, to: model.claudeHome.appendingPathComponent("projects/example/\(id).jsonl"))
+        let now = Date().addingTimeInterval(1)
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { now })
+        let sources = model.historyImportSources
+        XCTAssertEqual(sources.homes, [.codex: [model.home]])
+        XCTAssertEqual(Set(sources.currentCycles.keys), [.codex])
+        let estimate = try await recorder.estimateImport(sources)
+        XCTAssertEqual(estimate.providers, [.codex])
+        XCTAssertEqual(estimate.bytes, Int64(rollout.count))
+        let result = try await recorder.startImport(sources)
+        XCTAssertEqual(result.tasks, 1)
+        let days = await recorder.records(in: .init(start: now.addingTimeInterval(-120), end: now))
+        XCTAssertEqual(HistoryDay.joinedSegments(days).map(\.provider), [.codex])
+
+        ProviderModules(codexMode: .disabled, deepseekMode: .enabled).save(to: defaults)
+        model.applySettings(sourceChanged: false)
+        let changed = model.historyImportSources
+        XCTAssertEqual(changed.homes, [.claude: [model.claudeHome], .deepseek: [model.deepseekHome]])
+        XCTAssertEqual(Set(changed.currentCycles.keys), [.claude])
+        let remaining = try await recorder.estimateImport(changed)
+        XCTAssertEqual(remaining.providers, [.claude])
+        XCTAssertEqual(remaining.bytes, Int64(transcript.count))
     }
 }

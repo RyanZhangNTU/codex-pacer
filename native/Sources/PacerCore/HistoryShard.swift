@@ -58,8 +58,8 @@ struct HistoryShard {
     }
     private struct Wire: Codable {
         var version = HistoryShard.version
-        // Imported shards are always separate from live shards. This also
-        // distinguishes deliberately skipped windows from legacy imports.
+        // Import parts are separate from live parts. Their windows supply
+        // throughput curves while the speed card's medians stay live-only.
         var importWindows: Bool?
         var credits: [String: Int]?
         var reasoning: [String: Int]?

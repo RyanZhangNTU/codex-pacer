@@ -201,39 +201,6 @@ package struct HistoryDay: Equatable, Sendable {
         return day
     }
 
-    /// Only import parts enter here. Pre-window Claude shards retained the
-    /// prompt mark, tool results, compactions and last block's accounting time.
-    /// Recover them in memory, without reopening a transcript or changing live data.
-    static func importedDay(_ parts: [Self]) -> Self {
-        var day = joinedImports(parts)
-        guard day.segments.values.contains(where: { segment in
-            segment.provider == .claude && segment.requests.values.contains { !$0.imported }
-        }) else { return day }
-        var previous = [String: Int]()
-        let ids = day.segments.values.filter { $0.provider == .claude && !$0.requests.isEmpty }
-            .sorted { ($0.start, $0.id) < ($1.start, $1.id) }.map(\.id)
-        for id in ids {
-            guard var segment = day.segments.removeValue(forKey: id) else { continue }
-            let session = segment.session
-            var starts = segment.tools.values.compactMap(\.end) + segment.compactions.map(\.at)
-            if segment.marks.contains(where: { $0.state == .running && $0.at == segment.start }) {
-                starts.append(segment.start)
-            }
-            starts.sort(by: >)
-            var boundary: Int?
-            let order = segment.requests.values.map { ($0.at, $0.id) }.sorted(by: <)
-            for (at, key) in order {
-                while let start = starts.last, start <= at { boundary = starts.removeLast() }
-                if let request = segment.requests[key], !request.imported, request.timing == .unavailable {
-                    segment.requests[key]?.setImportWindow(from: boundary, after: previous[session], through: at)
-                }
-                previous[session] = max(previous[session] ?? 0, at)
-            }
-            day.segments[id] = segment
-        }
-        return day
-    }
-
     /// A query may intersect several UTC days or a sealed part. Join before
     /// counting, so a tool straddling midnight is still one invocation.
     package static func joinedSegments(_ days: [Self]) -> [HistorySegment] {
