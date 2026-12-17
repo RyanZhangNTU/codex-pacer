@@ -157,6 +157,69 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertEqual(days.first?.gaps[.codex]?.last, start.historyMS + 5000)
     }
 
+    func testClaudeHistoryAttachRunningFinishedAndQuit() async throws {
+        for ending in [-1, 0, 10] {
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+            let source = recorder.bind(.claude, home: home())
+            var state = ClaudeActivityState()
+            state.history = HistoryBatch()
+            state.historySince = source.since
+            func send(_ kind: String, _ offset: Int) {
+                let record: [String: Any] = ["kind": kind, "sessionId": thread, "origin": "transcript",
+                    "promptId": "p", "itemId": "call", "at": start.timeIntervalSince1970 + Double(offset)]
+                state.consume(ClaudeActivityRecord.encode(record)!, now: start.addingTimeInterval(15), attaching: offset < 0)
+            }
+            send("prompt", -30)
+            if ending < 0 { send("stopVerified", -1) }
+            state.finalizeHistoricalBaseline(now: start)
+            if ending >= 0 { send("toolStart", 4) }
+            if ending > 0 { send("stopVerified", ending) }
+            source.submit(try XCTUnwrap(state.history))
+            try await checkAttach(recorder, ending: ending)
+        }
+    }
+
+    func testCodexHistoryAttachRunningFinishedAndQuit() async throws {
+        for ending in [-1, 0, 10] {
+            let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+            let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+            func line(_ offset: Double, _ kind: String, _ payload: [String: String]) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(offset)),
+                    "type": kind, "payload": payload]) + Data([10])
+            }
+            let stop = ["type": "task_complete", "turn_id": "t"]
+            var log = try line(-40, "session_meta", ["id": thread]) + line(-30, "event_msg", ["type": "task_started", "turn_id": "t"])
+            if ending < 0 { log += try line(-1, "event_msg", stop) }
+            try log.write(to: file)
+            try CodexHookFixture.announce([file], home: root, turn: "t", at: start)
+            _ = await reader.read(home: root, now: start, history: source)
+            if ending >= 0 {
+                let handle = try FileHandle(forWritingTo: file)
+                try handle.seekToEnd()
+                try handle.write(contentsOf: line(4, "response_item", ["type": "function_call", "name": "Read", "call_id": "c"]))
+                if ending > 0 { try handle.write(contentsOf: line(10, "event_msg", stop)) }
+                try handle.close()
+                _ = await reader.read(home: root, now: start.addingTimeInterval(15), history: source)
+            }
+            try await checkAttach(recorder, ending: ending)
+        }
+    }
+
+    private func checkAttach(_ recorder: HistoryRecorder, ending: Int) async throws {
+        await recorder.flush()
+        let days = await recorder.records(in: interval)
+        let segments = HistoryDay.joinedSegments(days)
+        if ending < 0 { XCTAssertTrue(segments.isEmpty); return }
+        let s = try XCTUnwrap(segments.first)
+        XCTAssertTrue(s.partial)
+        XCTAssertEqual(s.marks.filter { $0.state == .running }, [.init(at: start.historyMS, state: .running)])
+        let work = HistoryWork(s, root: s.session, project: nil, gaps: [])
+        XCTAssertEqual(work.running, [start.historyMS..<(start.historyMS + max(4, ending) * 1000)])
+    }
+
     func testClaude118RepeatedBlocksAndLateExactSpan() async throws {
         let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
         let source = recorder.bind(.claude, home: home())

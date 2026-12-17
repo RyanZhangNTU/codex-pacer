@@ -167,7 +167,7 @@ struct HistoryWork: Sendable {
         for (i, mark) in s.marks.enumerated() where mark.state == .running || mark.state == .waitingForBackground {
             let next = i + 1 < s.marks.count ? s.marks[i + 1] : nil
             var stop = next?.at ?? s.last
-            if next?.state == .gap || gaps.contains(where: { $0 > mark.at && $0 < stop }) {
+            if next?.state == .gap && next?.evidenceEnd != true || gaps.contains(where: { $0 > mark.at && $0 < stop }) {
                 let cutoff = min(stop, gaps.first { $0 > mark.at } ?? stop)
                 let evidence = s.requests.values.map(\.at) + s.tools.values.compactMap(\.end)
                 stop = evidence.filter { $0 >= mark.at && $0 < cutoff }.max() ?? mark.at

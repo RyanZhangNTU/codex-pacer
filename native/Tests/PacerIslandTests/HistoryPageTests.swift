@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import XCTest
 import PacerTestSupport
@@ -326,6 +327,74 @@ final class HistoryPageTests: XCTestCase {
 /// Opt-in only. Run this test alone once per language so L10n starts in that
 /// language. No app, local account or history file is needed.
 extension HistoryPageTests {
+    func testImportButtonReloadsAndClearOffersItAgain() async throws {
+        let (_, _, root) = try demo(at: Date())
+        let folder = root.appendingPathComponent("projects/example")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let timestamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        try Data(#"{"type":"user","timestamp":"\#(timestamp)","promptId":"turn","message":{"role":"user"}}"#.utf8)
+            .write(to: folder.appendingPathComponent("test.jsonl"))
+        let observation = Date().addingTimeInterval(1)
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { observation })
+        let state = HistoryPageState()
+        let ready = expectation(description: "size"), done = expectation(description: "done")
+        let again = expectation(description: "cleared")
+        var hasRun = false
+        let changes = state.$importRow.sink { row in
+            if case .idle = row { (hasRun ? again : ready).fulfill() }
+            if case .done = row { hasRun = true; done.fulfill() }
+        }
+        defer { changes.cancel(); state.leave() }
+        state.connect(.local(recorder, lookup: nil, sources: .init(homes: [.claude: [root]], files: MacFileSystem())), hidden: false)
+        await fulfillment(of: [ready], timeout: 3)
+        let host = NSHostingView(rootView: HistoryScreen(state: state).records.frame(width: 695, height: 360)
+            .environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 695, height: 360), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        func elements(_ node: AnyObject) -> [AnyObject] {
+            [node] + (node.accessibilityChildren?() ?? []).flatMap { elements($0 as AnyObject) }
+        }
+        let button = try XCTUnwrap(elements(host).first {
+            $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == historyLabel("importStart")
+        })
+        XCTAssertEqual(button.accessibilityPerformPress?(), true)
+        await fulfillment(of: [done], timeout: 3)
+        await state.work?.value
+        XCTAssertEqual(state.page?.summary?.usage?.tasks, 1)
+        await state.clear()
+        await fulfillment(of: [again], timeout: 3)
+        await state.work?.value
+        XCTAssertNil(state.page?.summary?.usage)
+    }
+
+    func testHistoryImportRowStates() throws {
+        XCTAssertNil(HistoryImportRow(.init()))
+        var estimate = HistoryImportEstimate()
+        estimate.bytes = 8_200_000_000; estimate.files = 2; estimate.providers = [.codex, .claude]
+        let idle = try XCTUnwrap(HistoryImportRow(estimate))
+        XCTAssertEqual(idle.action, "importStart")
+        XCTAssertTrue(idle.detail.contains("Codex") && idle.detail.contains("Claude Code"))
+        XCTAssertEqual(HistoryImportRow.providerNames(estimate.providers, language: .simplifiedChinese), "Codex 和 Claude Code")
+        XCTAssertEqual(HistoryImportRow.providerNames(estimate.providers, language: .english), "Codex and Claude Code")
+        let three = estimate.providers.union([.deepseek])
+        XCTAssertEqual(HistoryImportRow.providerNames(three, language: .simplifiedChinese), "Codex、Claude Code 和 DeepSeek")
+        XCTAssertEqual(HistoryImportRow.providerNames(three, language: .english), "Codex, Claude Code and DeepSeek")
+        let reading = HistoryImportRow.running(3100, 8200)
+        XCTAssertEqual(reading.action, "importStop")
+        XCTAssertEqual(try XCTUnwrap(reading.fraction), 31.0 / 82, accuracy: 0.001)
+        estimate.stopped = true
+        XCTAssertEqual(HistoryImportRow(estimate)?.action, "importResume")
+        var result = HistoryImportResult()
+        result.first = 1800000000000; result.last = 1800100000000
+        result.skippedFiles = ["unreadable": 3]
+        let done = HistoryImportRow.done(result)
+        XCTAssertNil(done.action); XCTAssertNil(done.fraction)
+        XCTAssertTrue(done.detail.contains("3"))
+    }
+
     func testRenderHistoryExamples() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["PACER_HISTORY_RENDERS"], let language = env["PACER_HISTORY_LANGUAGE"] else { return }
@@ -357,7 +426,10 @@ extension HistoryPageTests {
                                       isDisabled: { _ in false }, needsAttention: { _ in false })
                         .background(MainPalette.fill)
                     Divider()
-                    if full { contents.frame(maxWidth: .infinity) } else { detail }
+                    if page.hasPrefix("import-") {
+                        contents.fixedSize(horizontal: false, vertical: true).frame(height: height, alignment: .bottom).clipped()
+                            .frame(maxWidth: .infinity)
+                    } else if full { contents.frame(maxWidth: .infinity) } else { detail }
                 }
                 .frame(width: size.width, height: height)
                 .background(MainPalette.page)
@@ -390,6 +462,23 @@ extension HistoryPageTests {
             }
         }
         state.update { $0.anchor = sample.anchor }
+        if env["PACER_HISTORY_IMPORT_ONLY"] == "1" {
+            state.connect(sample.actions(empty: true), hidden: false)
+            var result = HistoryImportResult()
+            result.first = Calendar.current.date(from: DateComponents(year: 2026, month: 10, day: 10))!.historyMS
+            result.last = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17))!.historyMS
+            let states: [(String, HistoryImportRow)] = [
+                ("idle", .idle(8_200_000_000, [.codex, .claude])),
+                ("idle-three", .idle(8_200_000_000, [.codex, .claude, .deepseek])),
+                ("running", .running(3_100_000_000, 8_200_000_000)),
+                ("stopped", .stopped(5_100_000_000)), ("done", .done(result))]
+            for (name, row) in states {
+                state.importRow = row
+                try await render("import-" + name)
+            }
+            state.leave()
+            return
+        }
         try await render("Week")
         try await render("Week-full", full: true)
         state.update { $0.period = .month; $0.metric = .tokens; $0.grouping = .type }

@@ -90,6 +90,12 @@ enum ClaudeActivityRecord {
     ///   is a Stop hook that failed without blocking, so the turn still ended.
     static func transcript(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil, promptID: String? = nil,
                            stopHookFailuresOnly: Bool = false, history: Bool = false) -> [Data] {
+        transcriptRows(parsed, sessionID: sessionID, parentID: parentID, promptID: promptID,
+                       stopHookFailuresOnly: stopHookFailuresOnly, history: history).compactMap(encode)
+    }
+    static func transcriptRows(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil,
+                               promptID: String? = nil, stopHookFailuresOnly: Bool = false,
+                               history: Bool) -> [[String: Any]] {
         let fields = parsed.values
         guard let kind = fields["type"]?.string(),
               let session = identifier(fields["sessionId"]?.string() ?? sessionID), session == (parentID ?? sessionID) else { return [] }
@@ -100,7 +106,7 @@ enum ClaudeActivityRecord {
         guard fileAgent == nil || fileAgent == sessionID || fileAgent == "agent-" + sessionID else { return [] }
         let thread = parentID == nil ? session : sessionID
         if kind == "custom-title", let title = fields["customTitle"]?.string(limit: 240) {
-            return [encode(["origin": "transcript", "sessionId": thread, "at": Date().timeIntervalSince1970, "kind": "metadata", "title": title])].compactMap { $0 }
+            return [["origin": "transcript", "sessionId": thread, "at": Date().timeIntervalSince1970, "kind": "metadata", "title": title]]
         }
         guard let at = parsed.timestamp else { return [] }
         guard fields["serverClassifierRequest"]?.boolean() != true else { return [] }
@@ -162,7 +168,7 @@ enum ClaudeActivityRecord {
             if let raw = text?.string(limit: 65_537), let notification = ClaudeAgentNotification(raw) {
                 var value = base; value["kind"] = "agentNotification"; value["agentId"] = notification.agentID
                 value["itemId"] = notification.itemID; value["agentStatus"] = notification.status
-                return [encode(value)].compactMap { $0 }
+                return [value]
             }
             return []
         }
@@ -182,7 +188,7 @@ enum ClaudeActivityRecord {
             guard let raw = attachment["prompt"]?.string(limit: 65_537), let notification = ClaudeAgentNotification(raw) else { return [] }
             var value = base; value["kind"] = "agentNotification"; value["agentId"] = notification.agentID
             value["itemId"] = notification.itemID; value["agentStatus"] = notification.status
-            return [encode(value)].compactMap { $0 }
+            return [value]
         }
         if kind == "user", !humanOrigin, !legacyHuman, !sdkPrompt { return [] }
         // Verified in the bundled Claude Code 2.1.293 schema and a controlled
@@ -195,7 +201,7 @@ enum ClaudeActivityRecord {
            (marker["text"]?.matchesStringLiteral("[Request interrupted by user]") == true ||
             marker["text"]?.matchesStringLiteral("[Request interrupted by user for tool use]") == true) {
             var value = base; value["kind"] = "interrupt"; value["promptId"] = prompt; value["engineInterrupt"] = true
-            result.append(value); return result.compactMap(encode)
+            result.append(value); return result
         }
         var toolStarts: [(String, String)] = [], toolEnds: [String] = [], modelKinds: Set<String> = []
         // A self-reported estimate (`⟦62%⟧`) opens a reply. Only the first few
@@ -307,7 +313,7 @@ enum ClaudeActivityRecord {
         } else if kind == "attachment", stopHookError(parsed)?.blocked == true {
             var value = base; value["kind"] = "stopUnconfirmed"; result.append(value)
         }
-        return result.compactMap(encode)
+        return result
     }
 }
 
@@ -324,6 +330,7 @@ private final class ClaudeActivityDateParser: @unchecked Sendable {
 /// Local and SSH collectors deliver the same allowlisted envelope here.
 struct ClaudeActivityState: Sendable {
     var history: HistoryBatch?
+    var historySince: Int?
     let sourceID: String?
     let sourceName: String?
     // The monitor projects these three collections in their original
@@ -461,6 +468,7 @@ struct ClaudeActivityState: Sendable {
         endOutlivedChildren(Array(sessions.keys), now: now, historical: true, drained: true)
         for id in historicalRunning where [.running, .waitingForInput].contains(sessions[id]?.phase ?? .unknown) {
             guard let observed = sessions[id]?.lastObserved, now.timeIntervalSince(observed) <= 900 else { sessions[id]?.markSourceUnavailable(); continue }
+            if let historySince, let value = sessions[id] { history?.attach(value, since: historySince) }
             unconfirmedBaseline[id] = observed
         }
         historicalRunning.removeAll()
@@ -575,6 +583,10 @@ struct ClaudeActivityState: Sendable {
            sessions[key]?.turnID == nil, kind != "subagentStart" { return }
         var value = sessions[key] ?? SessionActivity(id: thread, project: sourceName ?? "Claude Code", sourceHost: sourceName,
             sourceHostID: sourceID, phaseAwareRate: true, provider: .claude, sessionID: thread)
+        // A live append can arrive before the baseline drains.
+        if !attaching, let historySince, date.historyMS >= historySince, historicalRunning.remove(key) != nil {
+            history?.attach(value, since: historySince)
+        }
         // A child's hooks, transcript and telemetry carry its parent's current
         // prompt, which moves on while a background child keeps working. Until
         // it ends, the child's records belong to the turn its SubagentStart opened,

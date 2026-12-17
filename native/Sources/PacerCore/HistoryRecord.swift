@@ -23,12 +23,14 @@ package struct HistoryTokens: Equatable, Sendable {
     package var write5m: Int?
     package var write1h: Int?
     package var output: Int?
+    // Reasoning is already included in output.
+    package var reasoning: Int?
     package var total: Int? {
         guard let input, let read, let write, let output else { return nil }
         return input + read + write + output
     }
     var valid: Bool {
-        guard [input, read, write, write5m, write1h, output].compactMap({ $0 }).allSatisfy({ (0...1_000_000_000_000).contains($0) }) else { return false }
+        guard [input, read, write, write5m, write1h, output, reasoning].compactMap({ $0 }).allSatisfy({ (0...1_000_000_000_000).contains($0) }) else { return false }
         return (write5m ?? 0) + (write1h ?? 0) <= (write ?? 0)
     }
 }
@@ -117,6 +119,7 @@ package struct HistoryTool: Equatable, Sendable {
 package struct HistoryMark: Equatable, Hashable, Sendable {
     package var at: Int
     package var state: HistoryState
+    var evidenceEnd = false
 }
 package struct HistoryCompaction: Equatable, Sendable {
     package var at: Int
@@ -148,7 +151,7 @@ package struct HistorySegment: Equatable, Sendable {
     /// Matched charge per conversation request, supplied by credit-based collectors.
     package var creditMicros: Int?
 }
-package struct HistoryQuota: Equatable, Sendable {
+package struct HistoryQuota: Hashable, Sendable {
     package var provider: AgentProvider
     package var scope: String
     package var window: String
@@ -166,6 +169,23 @@ package struct HistoryDay: Equatable, Sendable {
     package var segments: [String: HistorySegment] = [:]
     package var quota: [HistoryQuota] = []
     package var gaps: [AgentProvider: [Int]] = [:]
+
+    /// Used by both consolidation and reads after an interrupted replacement.
+    /// Segment identities cover requests, tools and marks. Quota and source
+    /// gaps have no segment, so deduplicate their observations separately.
+    static func joinedImports(_ parts: [Self]) -> Self {
+        if parts.count == 1 { return parts[0] }
+        var day = Self()
+        for segment in joinedSegments(parts) { day.segments[segment.id] = segment }
+        var seen = Set<HistoryQuota>()
+        for part in parts {
+            for q in part.quota where seen.insert(q).inserted { day.quota.append(q) }
+            for (provider, gaps) in part.gaps { day.gaps[provider, default: []] += gaps }
+        }
+        day.quota.sort { $0.at < $1.at }
+        for (provider, gaps) in day.gaps { day.gaps[provider] = Set(gaps).sorted() }
+        return day
+    }
 
     /// A query may intersect several UTC days or a sealed part. Join before
     /// counting, so a tool straddling midnight is still one invocation.
@@ -198,7 +218,10 @@ package struct HistoryDay: Equatable, Sendable {
         }
         return result.values.map { s in
             var value = s
-            value.marks.sort { $0.at < $1.at }
+            value.marks.sort { lhs, rhs in
+                if lhs.at != rhs.at { return lhs.at < rhs.at }
+                return !lhs.evidenceEnd && rhs.evidenceEnd
+            }
             return value
         }.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
     }
@@ -273,6 +296,10 @@ struct HistoryBatch: Sendable {
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),
                           started: activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact))
+    }
+    mutating func attach(_ activity: SessionActivity, since: Int) {
+        guard activity.phase == .running, (activity.turnStartedAt?.historyMS ?? 0) < since else { return }
+        state(activity, at: Date(timeIntervalSince1970: Double(since) / 1000))
     }
     mutating func state(_ activity: SessionActivity, at date: Date, continuation: Bool = false) {
         let state: HistoryState

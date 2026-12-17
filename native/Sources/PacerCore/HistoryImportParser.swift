@@ -1,0 +1,303 @@
+import Foundation
+
+/// Resume state contains only public metadata, measurements and keyed IDs.
+/// A partial line is never written to the journal.
+struct HistoryImportCursor: Codable {
+    var segment, parent, project, model: String?
+    var start: Int?
+    var last: Int?
+    var ended = false
+    var delegated = false, ignored = false, inherited = false
+    var usage: CodexHistoryCursor.Resume?
+    var deepTurn: Int?
+    var official = true
+    var harnessHeader = false
+    var failed = false
+}
+
+final class HistoryImportParser {
+    let file: HistoryImportFile
+    private let key: HistoryKey
+    private let session: String
+    private let floor, until: Int
+    private var state: HistoryImportCursor
+    private var activity: SessionActivity
+    private var codex = CodexHistoryCursor()
+    private var claude = ClaudeTranscriptContext()
+    private(set) var days: [Int: HistoryDay] = [:]
+    private(set) var count = 0
+    var skipped = [String: Int]()
+    var resume: HistoryImportCursor {
+        var result = state
+        if file.provider == .codex { result.usage = codex.resume }
+        return result
+    }
+    init(file: HistoryImportFile, key: HistoryKey, floor: Int, until: Int) {
+        self.file = file; self.key = key; self.floor = floor; self.until = until
+        session = key.session(file.provider, home: file.home, thread: file.thread)
+        state = file.checkpoint.cursor ?? .init()
+        if let parent = file.parent { state.parent = key.session(file.provider, home: file.home, thread: parent) }
+        activity = SessionActivity(id: file.thread, sessionID: file.thread)
+        if let saved = state.usage {
+            codex.restore(saved, turn: state.segment)
+            if let id = state.segment, let start = state.start {
+                let stamp = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(start) / 1000))
+                activity.consume(["type": "event_msg", "timestamp": stamp, "payload": ["type": "task_started", "turn_id": id]])
+                if let model = state.model {
+                    activity.consume(["type": "turn_context", "timestamp": stamp, "payload": ["turn_id": id, "model": model]])
+                }
+            }
+        }
+    }
+    func drain() { days.removeAll(); skipped.removeAll(); count = 0 }
+    func consume(_ data: Data) {
+        switch file.provider {
+        case .claude: transcript(data)
+        case .codex: rollout(data)
+        case .deepseek: harness(data)
+        default: break
+        }
+    }
+
+    private var accounting: Bool { state.delegated || state.model?.lowercased().hasPrefix("codex-auto-review") == true }
+
+    private func change(_ at: Int, _ body: (inout HistorySegment) -> Void) {
+        guard let id = state.segment, at >= floor, at < until else { return }
+        let day = HistoryStore.day(at)
+        if days[day]?.segments[id] == nil {
+            days[day, default: .init()].segments[id] = HistorySegment(id: id, session: session, provider: file.provider,
+                parent: state.parent, project: accounting ? nil : state.project, model: state.model,
+                start: max(day, floor, min(at, state.start ?? at)), last: at, partial: (state.start ?? 0) < floor)
+        }
+        body(&days[day]!.segments[id]!)
+        count += 1
+    }
+    private func emit(_ fact: HistoryObservation.Fact, at: Int) {
+        var fact = fact
+        if accounting {
+            guard case .request(var r) = fact else { return }
+            if state.delegated { r.origin = .delegated }
+            fact = .request(r)
+        }
+        let observation = HistoryObservation(thread: file.thread, turn: "", parent: nil, project: accounting ? nil : state.project,
+            model: state.model, started: state.start, continuation: false, at: at, fact: fact)
+        change(at) { segment in
+            segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider == .codex)
+        }
+    }
+    private func begin(_ id: String, at: Int) {
+        guard state.segment != id else { return }
+        state.segment = id; state.start = at; state.last = nil; state.ended = false; state.failed = false
+        evidence(at)
+    }
+    private func stopEvidence(_ last: Int) {
+        guard !accounting else { return }
+        change(last) { segment in
+            segment.partial = true
+            segment.marks.append(.init(at: last, state: .gap, evidenceEnd: true))
+        }
+    }
+    private func evidence(_ at: Int, toolStart: Int? = nil) {
+        guard !state.ended, state.segment != nil, at >= floor, at < until, at >= (state.last ?? 0) else { return }
+        if let last = state.last, at - last > 600_000, (toolStart ?? at) > last {
+            stopEvidence(last)
+            emit(.state(.running), at: max(last, toolStart ?? at))
+        } else if state.last == nil {
+            emit(.state(.running), at: at)
+        }
+        state.last = at
+        if !accounting { change(at) { $0.last = max(at, $0.last) } }
+    }
+    func finish() {
+        if !state.ended, let last = state.last, until - last > 600_000 { stopEvidence(last) }
+    }
+
+    private func transcript(_ data: Data) {
+        guard let fields = ClaudeTranscriptFields(data) else { skipped["malformed", default: 0] += 1; return }
+        guard let date = fields.timestamp, date.historyMS < until else { return }
+        let at = date.historyMS
+        if file.parent != nil && fields.values["agentId"] == nil { return }
+        if file.parent == nil && fields.values["isSidechain"]?.boolean() == true { return }
+        claude.noteStopHookError(fields)
+        let owner = claude.promptID(for: fields, sessionID: file.thread, parentID: file.parent)
+        let rows = ClaudeActivityRecord.transcriptRows(fields, sessionID: file.thread, parentID: file.parent,
+            promptID: owner, stopHookFailuresOnly: claude.stopHookFailuresOnly(fields), history: true)
+        let type = fields.values["type"]?.string()
+        for row in rows {
+            guard let kind = row["kind"] as? String else { continue }
+            if kind == "metadata" {
+                if let project = HistoryMetadata.project(row["project"] as? String) { state.project = project }
+                if let model = HistoryMetadata.identifier(row["model"] as? String) { state.model = model }
+                if type == "assistant", state.segment == nil, let prompt = row["promptId"] as? String {
+                    state.segment = key.digest("segment", session, prompt)
+                }
+                continue
+            }
+            if kind == "prompt", let prompt = row["promptId"] as? String {
+                begin(key.digest("segment", session, prompt), at: at)
+                continue
+            }
+            guard at >= floor, state.segment != nil else { continue }
+            switch kind {
+            case "modelBlock":
+                guard let id = row["requestId"] as? String, let model = row["historyModel"] as? String,
+                      let output = row["outputTokens"] as? Int else { continue }
+                evidence(at)
+                let tokens = HistoryTokens(input: row["input"] as? Int, read: row["read"] as? Int, write: row["write"] as? Int,
+                    write5m: row["write5m"] as? Int, write1h: row["write1h"] as? Int, output: output)
+                guard tokens.valid else { continue }
+                let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
+                    row["speed"] as? String == "standard" ? .standard : .unspecified
+                let capacity = TaskContextLevel.claudeCapacity(model: model, extended: (tokens.total ?? 0) > 200000)
+                emit(.request(.init(id: id, at: at, model: model, tokens: tokens, speed: speed,
+                                    context: tokens.total, capacity: capacity)), at: at)
+            case "thinking", "response": evidence(at)
+            case "toolStart", "toolEnd":
+                guard let id = row["itemId"] as? String else { continue }
+                evidence(at)
+                if kind == "toolEnd" { emit(.tool(.init(id: id, end: at)), at: at) }
+                else {
+                    let mode: HistoryToolMode = row["isBackground"] as? Bool == true ? .background : .foreground
+                    emit(.tool(.init(id: id, name: row["historyTool"] as? String, start: at, mode: mode)), at: at)
+                }
+            case "compactBoundary":
+                evidence(at)
+                let trigger = try? fields.values["compactMetadata"]?.fields(["trigger"])["trigger"]?.string()
+                emit(.compact(.init(at: at, trigger: trigger == "manual" ? .manual : trigger == "auto" ? .automatic : .unknown,
+                    before: TaskContextLevel.count(row["preTokens"]), after: TaskContextLevel.count(row["contextUsed"]))), at: at)
+            case "stopRequested": state.failed = row["apiError"] as? Bool == true
+            case "stop", "stopVerified", "interrupt", "failure":
+                evidence(at)
+                let result: HistoryState = kind == "interrupt" ? .interrupted : kind == "failure" || state.failed ? .failed : .completed
+                emit(.state(result), at: at); state.ended = true
+            default: break
+            }
+        }
+    }
+
+    private static let iso = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private func rollout(_ data: Data) {
+        guard var value = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let outer = value["type"] as? String, var payload = value["payload"] as? [String: Any],
+              let stamp = value["timestamp"] as? String, let date = (try? Self.iso.parse(stamp)) ?? SessionActivity.parseDate(stamp) else {
+            skipped["malformed", default: 0] += 1; return
+        }
+        let at = date.historyMS
+        guard at < until else { return }
+        if outer == "session_meta" {
+            state.inherited = (payload["id"] as? String)?.lowercased() != file.thread
+            guard !state.inherited else { return }
+            activity.consume(value)
+            state.ignored = activity.isIgnoredCodexSession
+            state.delegated = activity.isCodexDelegation
+            state.parent = activity.parentThreadID.map { key.session(.codex, home: file.home, thread: $0) }
+            if payload["cwd"] != nil { state.project = HistoryMetadata.project(activity.project) }
+            return
+        }
+        guard !state.ignored else { return }
+        if let thread = payload["thread_id"] as? String {
+            guard thread.lowercased() == file.thread else { return }
+            state.inherited = false
+        }
+        guard !state.inherited else { return }
+        let kind = payload["type"] as? String
+        if let raw = payload["turn_id"] as? String {
+            guard (1...256).contains(raw.utf8.count) else { return }
+            // Substitute the final digest before giving the live cursor its
+            // transient turn, so resuming never requires an original ID.
+            payload["turn_id"] = key.digest("segment", session, raw)
+            value["payload"] = payload
+        }
+        let turn = payload["turn_id"] as? String
+        // Only lifecycle and model events need the activity state machine.
+        // The cursor handles tools, usage and compactions directly.
+        if outer == "turn_context" || kind == "task_started" || kind == "task_complete" || kind == "turn_aborted" {
+            activity.consume(value)
+        }
+        if outer == "turn_context" || kind == "task_started" {
+            state.model = HistoryMetadata.identifier(activity.modelName) ?? state.model
+            if let turn, activity.turnID == turn { begin(turn, at: at) }
+        }
+        // A standalone quota update can precede the first visible turn.
+        if at >= floor, outer == "event_msg", kind == "token_count" {
+            for case let .rollout(window, minutes, reset, used) in CodexHistoryCursor.quota(payload) {
+                guard [300, 10080].contains(minutes), reset > at, reset - at <= 31 * HistoryShard.span else { continue }
+                let limits = payload["rate_limits"] as? [String: Any]
+                let plan = HistoryMetadata.identifier(limits?["plan_type"] as? String).map { key.digest("plan", $0) }
+                days[HistoryStore.day(at), default: .init()].quota.append(.init(provider: .codex,
+                    scope: file.id, window: key.digest("window", window), minutes: minutes, reset: reset, at: at,
+                    used: used, serviceWide: window.hasPrefix("codex/"), rollout: true, plan: plan))
+                count += 1
+            }
+        }
+        guard at >= floor, let id = state.segment, activity.turnID == id, turn == nil || turn == id else { return }
+        var batch = HistoryBatch()
+        codex.consume(value, activity: activity, since: floor, into: &batch, importKey: key, parsedDate: date)
+        var toolStart: Int?
+        if kind == "exec_command_end", let call = CodexProgressEvidence.identifier(payload["call_id"]) {
+            let duration = payload["duration"] as? [String: Any]
+            let seconds = ClaudeQuotaDecoder.number(duration?["secs"]) ?? 0
+            let nanos = ClaudeQuotaDecoder.number(duration?["nanos"]) ?? 0
+            let ms = ClaudeQuotaDecoder.number(payload["duration_ms"]) ?? (seconds * 1000 + nanos / 1_000_000)
+            if ms > 0 && ms <= Double(HistoryShard.span) {
+                toolStart = max(floor, state.start ?? 0, at - Int(ms.rounded()))
+            }
+            emit(.tool(.init(id: call, name: "exec_command", start: toolStart, end: at, mode: .foreground)), at: at)
+        }
+        if outer == "event_msg" || outer == "response_item" || outer == "compacted" || outer == "token_usage_record" {
+            evidence(at, toolStart: toolStart)
+        }
+        for row in batch.rows {
+            switch row.fact {
+            case .state(let ending):
+                if ending.terminal {
+                    emit(row.fact, at: at); state.ended = true
+                }
+            case .request: emit(row.fact, at: row.at)
+            default: emit(row.fact, at: at)
+            }
+        }
+    }
+
+    private func harness(_ data: Data) {
+        guard let record = DeepSeekSessionLog.parse(data, light: true) else { return }
+        let at = record.at.historyMS
+        guard at < until else { return }
+        switch record.event {
+        case .header(let header):
+            state.harnessHeader = header.session == file.thread
+            state.parent = header.parent.map { key.session(.deepseek, home: file.home, thread: $0) }
+            if let path = header.project { state.project = HistoryMetadata.project(URL(fileURLWithPath: path).lastPathComponent) }
+        case .model(let model, _, _, let provider):
+            state.model = HistoryMetadata.identifier(model)
+            if let provider { state.official = DeepSeekPricing.isOfficial(provider: provider) }
+        case .turnStart(let turn) where state.harnessHeader:
+            state.deepTurn = turn
+            let id = String(turn) + "." + String(record.seq ?? Int(record.at.timeIntervalSince1970 * 1000))
+            begin(key.digest("segment", session, id), at: at)
+        case .response(let r) where state.deepTurn == r.turn:
+            guard let usage = r.usage else { return }
+            evidence(at)
+            let model = HistoryMetadata.identifier(r.model) ?? state.model
+            let cost = state.official ? DeepSeekPricing.cost(model: model, usage: usage, at: record.at) : nil
+            let id = file.thread + ":" + String(record.seq ?? Int(record.at.timeIntervalSince1970 * 1000))
+            emit(.request(.init(id: id, at: at, model: model, tokens: .init(input: usage.input, read: usage.cacheRead,
+                write: usage.cacheWrite, output: usage.output), costNanoCNY: cost.flatMap { Int(exactly: ($0 * 1e9).rounded()) })), at: at)
+        case .toolCall(let turn, let call, let kind) where turn == state.deepTurn:
+            evidence(at)
+            var tool = HistoryTool(id: call, name: record.toolName, start: at, mode: .foreground)
+            if case .search(let name) = kind, state.official, let cost = DeepSeekPricing.toolCost(name, at: record.at) {
+                tool.costNanoCNY = Int((cost * 1e9).rounded())
+            }
+            emit(.tool(tool), at: at)
+        case .toolResult(let call):
+            evidence(at); emit(.tool(.init(id: call, end: at)), at: at)
+        case .stepStart: evidence(at)
+        case .turnEnd(let turn, let outcome) where turn == state.deepTurn:
+            evidence(at)
+            emit(.state(outcome == .completed ? .completed : outcome == .failed ? .failed : .interrupted), at: at)
+            state.ended = true
+        default: break
+        }
+    }
+}

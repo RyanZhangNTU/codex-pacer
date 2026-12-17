@@ -3,11 +3,16 @@ import Foundation
 /// Relative operations in a private directory. Implementations must reject links,
 /// non-owned files and non-regular files and replace atomically with owner-only access.
 package protocol HistoryStorage: Sendable {
+    func withImportBatch(_ body: () throws -> Void) rethrows
     func prepare() throws
     func names() throws -> Set<String>
     func read(_ name: String) throws -> Data
     func replace(_ name: String, with bytes: Data) throws
     func remove(_ name: String) throws
+}
+
+extension HistoryStorage {
+    package func withImportBatch(_ body: () throws -> Void) rethrows { try body() }
 }
 
 package struct HistoryStatus: Sendable {
@@ -33,8 +38,62 @@ final class HistoryStore {
         let since: Int
         let retention: HistoryRetention
         let generation: String
+        var live: [String: Int]?
     }
-    private let files: any HistoryStorage
+    let files: any HistoryStorage
+    private(set) var live: [String: Int] = [:]
+    private var imported: [Int: Set<String>] = [:]
+    private var hasCheckpoint = false
+    private var checkpointName: String { "import." + generation + ".checkpoints" }
+    func checkpoint() throws -> Data? { try hasCheckpoint ? files.read(checkpointName) : nil }
+    func saveCheckpoint(_ data: Data) throws {
+        try files.replace(checkpointName, with: data)
+        hasCheckpoint = true
+    }
+
+    func bind(_ provider: AgentProvider, at: Int) {
+        guard !blocked, live[provider.rawValue] == nil else { return }
+        live[provider.rawValue] = at
+        do { try save(since: status.since, retention: status.retention, generation: generation) }
+        catch { status.unsaved = true }
+    }
+    func releaseCache() { decoded.removeAll() }
+    // The importer obtains one immutable value or one encoded part at a
+    // time. A cold decode must not block live submissions on this queue.
+    var liveParts: [(Int, Int)] {
+        index.flatMap { day, parts in parts.map { (day, $0) } }
+    }
+    func livePart(_ day: Int, part: Int) -> (HistoryDay?, Data?) {
+        if index[day]?.last == part, let value = active[day] { return (value, nil) }
+        return (nil, try? files.read(path(day, part)))
+    }
+
+    // Immutable import parts never compete with the live day's writable tail.
+    func publishImport(_ bytes: Data, day: Int, name: String) throws {
+        guard !blocked, day >= lastPrune - (status.retention.rawValue - 1) * HistoryShard.span else { return }
+        try files.replace(name, with: bytes)
+        imported[day, default: []].insert(name)
+        status.revision &+= 1
+        dayRevision[day] = status.revision
+        decoded[day] = nil
+    }
+
+    var importDays: [Int] { imported.keys.sorted() }
+    func importParts(_ day: Int) -> [String] { (imported[day] ?? []).sorted() }
+
+    func retireImport(_ name: String, day: Int, replacedBy replacement: String) throws {
+        guard name != replacement, imported[day]?.contains(replacement) == true,
+              imported[day]?.contains(name) == true else { return }
+        try files.remove(name)
+        imported[day]?.remove(name)
+    }
+
+    private func importDay(_ name: String) -> Int? {
+        let fields = name.split(separator: ".")
+        guard fields.count == 4, fields[0] == "import", fields[1] == generation,
+              let day = Int(fields[2]), (0...253_402_300_799_999).contains(day), day == Self.day(day) else { return nil }
+        return day
+    }
     private(set) var status = HistoryStatus()
     private(set) var key: HistoryKey?
     private(set) var generation = ""
@@ -70,8 +129,10 @@ final class HistoryStore {
     }
     private static func newGeneration() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "") }
     private func save(since: Int, retention: HistoryRetention, generation: String) throws {
-        let manifest = Manifest(version: 1, since: since, retention: retention, generation: generation)
+        let manifest = Manifest(version: 1, since: since, retention: retention, generation: generation,
+                                live: generation == self.generation ? live : [:])
         try files.replace(Self.manifest, with: JSONEncoder().encode(manifest))
+        live = manifest.live ?? [:]
         status.since = since; status.retention = retention; self.generation = generation
     }
 
@@ -88,6 +149,7 @@ final class HistoryStore {
                 if let m = try? JSONDecoder().decode(Manifest.self, from: data), m.version == 1,
                    (1...253_402_300_799_999).contains(m.since), m.generation.count == 32, m.generation.allSatisfy(\.isHexDigit) {
                     generation = m.generation; status.since = m.since; status.retention = m.retention
+                    live = m.live ?? [:]
                 } else {
                     try files.replace("damaged-manifest", with: data)
                     status.damaged += 1
@@ -102,8 +164,13 @@ final class HistoryStore {
             }
             // A lost installation key makes every old identity unmatchable. Commit
             // the new epoch before deleting any old data or installing a fresh key.
-            if !names.contains(Self.secret), !entries.isEmpty {
+            if !names.contains(Self.secret), !entries.isEmpty || names.contains(where: { $0.hasPrefix("import.") }) {
                 try save(since: now, retention: status.retention, generation: Self.newGeneration())
+            }
+            hasCheckpoint = names.contains(checkpointName)
+            for name in names where name.hasPrefix("import.") || name.hasPrefix("stage.") {
+                if let day = importDay(name) { imported[day, default: []].insert(name) }
+                else if !name.contains("." + generation + ".") { try? files.remove(name) }
             }
             for (g, day, part) in entries {
                 if g == generation { index[day, default: []].append(part) }
@@ -132,7 +199,9 @@ final class HistoryStore {
     }
 
     private func read(_ day: Int, part: Int) -> HistoryDay? {
-        let name = path(day, part)
+        read(day, name: path(day, part))
+    }
+    private func read(_ day: Int, name: String) -> HistoryDay? {
         guard !quarantined.contains(name) else { return nil }
         do {
             let data = try files.read(name)
@@ -195,6 +264,14 @@ final class HistoryStore {
     private func prune(now: Int) {
         lastPrune = Self.day(now)
         let cutoff = lastPrune - (status.retention.rawValue - 1) * HistoryShard.span
+        for day in Array(imported.keys) where day < cutoff {
+            for name in imported[day] ?? [] {
+                do { try files.remove(name); imported[day]?.remove(name) }
+                catch { status.unsaved = true }
+            }
+            if imported[day]?.isEmpty == true { imported[day] = nil }
+            decoded[day] = nil; status.revision &+= 1
+        }
         for day in Array(index.keys) where day < cutoff {
             var remaining: [Int] = []
             for part in index[day] ?? [] {
@@ -219,11 +296,12 @@ final class HistoryStore {
         let names = try files.names()
         // Commit the new epoch first. A crash during removal can never make the old rows current.
         try save(since: now, retention: status.retention, generation: Self.newGeneration())
+        hasCheckpoint = false
         dayRevision.removeAll(); decoded.removeAll()
-        active.removeAll(); index.removeAll(); dirty.removeAll(); quarantined.removeAll()
+        active.removeAll(); index.removeAll(); imported.removeAll(); dirty.removeAll(); quarantined.removeAll()
         status.damaged = 0; status.revision &+= 1; changes = 0; flushed = now
         var failed = false
-        for name in names where Self.components(name) != nil || name == "damaged-manifest" {
+        for name in names where Self.components(name) != nil || name == "damaged-manifest" || name.hasPrefix("import.") || name.hasPrefix("stage.") {
             do { try files.remove(name) } catch { failed = true }
         }
         status.unsaved = failed
@@ -233,7 +311,7 @@ final class HistoryStore {
     // Only user queries populate this cache. Maintenance, recovery and appends
     // always validate the actual on-disk bytes.
     func dayKeys(from: Int, until: Int) -> [Int] {
-        index.keys.filter { $0 < until && $0 + HistoryShard.span > from }.sorted()
+        Set(index.keys).union(imported.keys).filter { $0 < until && $0 + HistoryShard.span > from }.sorted()
     }
 
     func records(from: Int, until: Int, context: HistoryCacheContext) -> [HistoryDay] {
@@ -275,6 +353,8 @@ final class HistoryStore {
         var day = Self.day(from)
         while day < until {
             defer { day += HistoryShard.span }
+            let parts = importParts(day).compactMap { read(day, name: $0) }
+            if !parts.isEmpty { result.append(HistoryDay.joinedImports(parts)) }
             for part in index[day] ?? [] {
                 let pending = part == index[day]?.last ? active[day] : nil
                 if let shard = pending ?? read(day, part: part) { result.append(shard) }

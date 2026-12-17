@@ -1898,6 +1898,14 @@ final class IslandModel: ObservableObject {
     private var lastRemoteDiscovery = Date.distantPast
     // Only the real app installs a recorder. Demo, tests and diagnostics stay isolated.
     var historyRecorder: HistoryRecorder?
+    var historyImportSources: HistoryImportSources {
+        var homes: [AgentProvider: [URL]] = [.codex: [home], .claude: [claudeHome]]
+        if isModuleEnabled(.deepseek) { homes[.deepseek] = [deepseekHome] }
+        return HistoryImportSources(homes: homes, files: MacFileSystem(), currentCycles: [.codex: codexHistory, .claude: claudeHistory]) {
+            ClaudeApplicationResolver.remoteMirrorSessionIDs(claudeHome: $0)
+                .union(ClaudeApplicationResolver.desktopCloudSessionIDs())
+        }
+    }
     var historyLookup: HistoryDetailLookup? {
         guard let historyRecorder else { return nil }
         return HistoryDetailLookup(recorder: historyRecorder, homes: [.codex: home, .claude: claudeHome, .deepseek: deepseekHome],
@@ -3674,6 +3682,7 @@ final class IslandModel: ObservableObject {
         stopCodexHookWatch()
         codexHookGeneration += 1
         let hookCoordinator = codexHookRequestedTarget.map { _ in codexHookCoordinator }
+        historyRecorder?.stopImport()
         observations.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); DistributedNotificationCenter.default().removeObserver($0) }
         networkChanges = nil
         performLifecycle(plan)
@@ -3692,7 +3701,8 @@ final class IslandModel: ObservableObject {
             .localQuota: { [localHistoryStores] in for store in localHistoryStores.values { await store.flush() } },
             .cloud: { await cloud?.stop() }, .remoteSetup: { await setup.shutdown() }, .balance: { await balance?.stop() },
             .harnesses: { for task in localProgress { await task.value } }
-        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() }, { await hookCoordinator?.shutdown() }] +
+        ], activity: [{ [historyRecorder] in await historyRecorder?.flush() },
+                      { [historyRecorder] in await historyRecorder?.finishImportOnQuit() }, { await hookCoordinator?.shutdown() }] +
             activityAdapters.cleanup(.shutdown, deadline: deadline, detached: harnesses), deadline: deadline)
         if !completed { OwnedProcessTermination.terminateAll() }
     }

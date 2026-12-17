@@ -124,8 +124,21 @@ struct HistoryScreen: View {
         }
     }
 
-    private var records: some View {
+    var records: some View {
         MainCard(title: historyLabel("record"), footer: historyLabel("privacy")) {
+            if let row = state.importRow {
+                VStack(alignment: .leading, spacing: 5) {
+                    CardRow(title: historyLabel("importTitle"), detail: row.detail) {
+                        if let action = row.action {
+                            Button(historyLabel(action)) { state.importAction() }.buttonStyle(.main)
+                        }
+                    }
+                    if let fraction = row.fraction {
+                        ProgressView(value: fraction).progressViewStyle(.linear).controlSize(.small)
+                            .accessibilityLabel(historyLabel("importTitle")).accessibilityValue(row.detail)
+                    }
+                }
+            }
             CardPicker(title: historyLabel("keep"), selection: Binding(get: { state.retention },
                 set: { choice in Task { await state.setRetention(choice) } }),
                 options: HistoryRetention.allCases.map { value in
@@ -219,5 +232,60 @@ struct HistoryTasks: View {
             Text(historyLabel(row?.result.rawValue ?? "result")).frame(width: 66, alignment: .leading)
                 .foregroundStyle(row?.result == .completed ? Color.green : Color.secondary)
         }.historyTableRow()
+    }
+}
+
+enum HistoryImportRow {
+    case idle(Int64, Set<AgentProvider>)
+    case running(Int64, Int64)
+    case stopped(Int64)
+    case done(HistoryImportResult)
+
+    init?(_ estimate: HistoryImportEstimate) {
+        if let result = estimate.completed { self = .done(result) }
+        else if estimate.stopped { self = .stopped(estimate.bytes) }
+        else if estimate.available { self = .idle(estimate.bytes, estimate.providers) }
+        else { return nil }
+    }
+    var action: String? {
+        switch self {
+        case .idle: "importStart"
+        case .running: "importStop"
+        case .stopped: "importResume"
+        case .done: nil
+        }
+    }
+    var fraction: Double? {
+        if case .running(let read, let total) = self { return total > 0 ? min(1, Double(read) / Double(total)) : 1 }
+        return nil
+    }
+    static func providerNames(_ providers: Set<AgentProvider>, language: AppLanguage = L10n.language) -> String {
+        let names = [AgentProvider.codex, .claude, .deepseek].filter(providers.contains)
+            .map { $0 == .claude ? "Claude Code" : $0.displayName }
+        switch names.count {
+        case 3: return L10n.text("history.importThree", names[0], names[1], names[2], language: language)
+        case 2: return L10n.text("history.importTwo", names[0], names[1], language: language)
+        default: return names.first ?? ""
+        }
+    }
+    var detail: String {
+        func size(_ n: Int64) -> String { ByteCountFormatter.string(fromByteCount: n, countStyle: .file) }
+        func day(_ n: Int) -> String { L10n.format(HistoryFormat.date(n), .dateTime.month(.abbreviated).day()) }
+        switch self {
+        case .idle(let n, let providers):
+            return historyLabel("importIdle", Self.providerNames(providers), size(n))
+        case .running(let read, let total): return historyLabel("importReading", size(read), size(total))
+        case .stopped(let n): return historyLabel("importStopped", size(n))
+        case .done(let result):
+            let failures = result.skippedFiles.values.reduce(0, +)
+            var label = historyLabel("importEmpty")
+            if let first = result.first, let last = result.last {
+                label = historyLabel("importDone", day(first), day(last))
+            }
+            if failures > 0 {
+                label += historyLabel(failures == 1 ? "importMissOne" : "importMiss", HistoryFormat.count(failures))
+            }
+            return label
+        }
     }
 }

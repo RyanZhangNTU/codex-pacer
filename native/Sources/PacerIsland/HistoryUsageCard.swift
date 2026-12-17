@@ -38,7 +38,7 @@ struct HistoryBars: View {
                 if bar.group.isEmpty { mark }
                 else { mark.position(by: .value(historyLabel("service"), bar.group)) }
             }
-            if let average {
+            if let average, bars.contains(where: { $0.value != 0 }) {
                 RuleMark(y: .value(historyLabel("average"), average))
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4,4])).foregroundStyle(.secondary)
             }
@@ -168,7 +168,7 @@ struct HistoryUsageCard: View {
     }
     private func average(_ value: Double) -> String {
         switch metric {
-        case .time: historyLabel(period == .day ? "min" : "hr", F.number(value, 1))
+        case .time: F.duration(Int((value * (period == .day ? 60000 : 3600000)).rounded()))
         case .tokens: F.tokens(value)
         case .hit, .quota: F.percent(value)
         }

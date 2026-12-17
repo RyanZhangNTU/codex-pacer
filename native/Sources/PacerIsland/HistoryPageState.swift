@@ -51,7 +51,10 @@ struct HistorySourceActions: Sendable {
     var clear: @Sendable () async throws -> Void
     var export: @Sendable (HistoryQuery, DateInterval) async throws -> Data
 
-    static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?) -> Self {
+    var importer: (HistoryRecorder, HistoryImportSources)?
+    var releaseCache: (@Sendable () -> Void)?
+
+    static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?, sources: HistoryImportSources? = nil) -> Self {
         Self(load: { route in
             let data = try await recorder.analytics(route.query, now: Date())
             try Task.checkCancellation()
@@ -70,7 +73,7 @@ struct HistorySourceActions: Sendable {
             try await recorder.clear()
         }, export: { query, interval in
             try await recorder.csv(query, interval: interval)
-        })
+        }, importer: sources.map { (recorder, $0) }, releaseCache: { recorder.releaseHistoryCache() })
     }
 }
 
@@ -85,6 +88,54 @@ final class HistoryPageState: ObservableObject {
     @Published var confirmsClear = false
     @Published var quotaProvider: AgentProvider?
     @Published var resetDetails = false
+    @Published var importRow: HistoryImportRow?
+    private var observingImport: Task<Void, Never>?
+    private var sizing: Task<Void, Never>?
+    private var importHomes: [AgentProvider: [URL]]?
+
+    private func connectImport() {
+        guard let (recorder, sources) = actions?.importer, importHomes != sources.homes else { return }
+        importHomes = sources.homes
+        observingImport?.cancel()
+        let stream = recorder.importEvents()
+        observingImport = Task { [weak self] in
+            for await event in stream {
+                guard let self, !Task.isCancelled else { return }
+                sizing?.cancel()
+                switch event {
+                case .progress(let p): importRow = .running(p.bytes, p.total)
+                case .finished(let result):
+                    if result.stopped { refreshEstimate() }
+                    else { importRow = .done(result) }
+                    reload()
+                case .failed: failure = "writeFailed"; refreshEstimate()
+                }
+            }
+        }
+        refreshEstimate()
+    }
+
+    private func refreshEstimate() {
+        guard let (recorder, sources) = actions?.importer else { return }
+        sizing?.cancel()
+        sizing = Task { [weak self] in
+            do {
+                let estimate = try await recorder.estimateImport(sources)
+                guard !Task.isCancelled else { return }
+                self?.importRow = HistoryImportRow(estimate)
+            } catch { if !Task.isCancelled { self?.failure = "readFailed" } }
+        }
+    }
+
+    func importAction() {
+        guard let (recorder, sources) = actions?.importer, let importRow else { return }
+        switch importRow {
+        case .running: recorder.stopImport()
+        case .idle, .stopped:
+            Task { _ = try? await recorder.startImport(sources) }
+        case .done: break
+        }
+    }
     private var origin: HistoryRoute?
     private var actions: HistorySourceActions?
     private var generation = 0
@@ -98,6 +149,7 @@ final class HistoryPageState: ObservableObject {
     func connect(_ source: HistorySourceActions?, hidden: Bool) {
         page = nil
         actions = source
+        connectImport()
         if hidden {
             route.query.project = nil
             route.query.host = nil
@@ -119,6 +171,10 @@ final class HistoryPageState: ObservableObject {
         saving = nil
         busy = false
         page = nil
+        observingImport?.cancel(); observingImport = nil
+        sizing?.cancel(); sizing = nil
+        importHomes = nil; importRow = nil
+        actions?.releaseCache?()
         actions = nil
     }
 
@@ -208,7 +264,7 @@ final class HistoryPageState: ObservableObject {
         guard let actions, !busy else { return }
         busy = true
         defer { busy = false }
-        do { retention = try await actions.retention(value); reload() }
+        do { retention = try await actions.retention(value); refreshEstimate(); reload() }
         catch { failure = "writeFailed" }
     }
     func clear() async {
@@ -220,6 +276,8 @@ final class HistoryPageState: ObservableObject {
         origin = nil
         do {
             try await actions.clear()
+            importRow = nil
+            refreshEstimate()
             let hidden = query.hideProjectNames
             route = HistoryRoute(query: .init(.week, anchor: Date()))
             route.query.hideProjectNames = hidden

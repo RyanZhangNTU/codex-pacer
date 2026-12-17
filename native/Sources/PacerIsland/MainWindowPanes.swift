@@ -238,7 +238,7 @@ struct HistoryPane: View {
             state.quotaProvider = .codex
             state.resetDetails = true
         }
-        state.connect(model.historyRecorder.map { .local($0, lookup: model.historyLookup) }, hidden: model.hideProjects)
+        state.connect(model.historyRecorder.map { .local($0, lookup: model.historyLookup, sources: model.historyImportSources) }, hidden: model.hideProjects)
     }
 
     var body: some View {

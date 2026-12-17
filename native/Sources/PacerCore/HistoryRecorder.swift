@@ -17,9 +17,12 @@ public struct HistorySource: Sendable {
 /// A single FIFO orders publication, revocation, Clear and durable writes. A flush
 /// joins earlier batches without ever blocking the host's main actor.
 package final class HistoryRecorder: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "pacer.history", qos: .utility)
-    private let clock: @Sendable () -> Date
-    private let store: HistoryStore
+    let queue = DispatchQueue(label: "pacer.history", qos: .utility)
+    let clock: @Sendable () -> Date
+    let store: HistoryStore
+    let imports = HistoryImportControl()
+
+    package func releaseHistoryCache() { queue.async { self.store.releaseCache() } }
     private var bindings: [AgentProvider: UUID] = [:]
     private struct Account {
         let scope: String
@@ -41,6 +44,7 @@ package final class HistoryRecorder: @unchecked Sendable {
     package func bind(_ provider: AgentProvider, home: URL) -> HistorySource {
         let source = HistorySource(provider: provider, home: home, id: UUID(), since: clock().historyMS, recorder: self)
         queue.async {
+            self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
             self.accounts[provider] = nil
             self.gap(provider, at: source.since)
@@ -72,14 +76,22 @@ package final class HistoryRecorder: @unchecked Sendable {
     }
     package func setRetention(_ retention: HistoryRetention) async throws {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
-            queue.async { next.resume(with: Result { try self.store.setRetention(retention, now: self.clock().historyMS) }) }
+            queue.async {
+                if self.store.status.retention != retention { self.stopImport() }
+                next.resume(with: Result { try self.store.setRetention(retention, now: self.clock().historyMS) })
+            }
         }
     }
     package func clear() async throws {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
             queue.async {
+                self.stopImport()
                 self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll()
-                next.resume(with: Result { try self.store.clear(now: self.clock().historyMS) })
+                next.resume(with: Result {
+                    let now = self.clock().historyMS
+                    try self.store.clear(now: now)
+                    for provider in self.bindings.keys { self.store.bind(provider, at: now) }
+                })
             }
         }
     }
@@ -132,6 +144,9 @@ package final class HistoryRecorder: @unchecked Sendable {
 
     func lookupKey() async -> HistoryKey? {
         await withCheckedContinuation { next in queue.async { next.resume(returning: self.store.key) } }
+    }
+    func verifiedAccount(_ provider: AgentProvider) -> (scope: String, plan: String?, windows: [QuotaWindow])? {
+        accounts[provider].map { ($0.scope, $0.plan, Array($0.windows.values)) }
     }
     private func gap(_ provider: AgentProvider, at: Int) {
         guard at >= store.status.since else { return }
@@ -209,7 +224,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             account.captured = at; account.windows.removeAll()
             for bucket in reading.buckets.prefix(64) {
                 let plan = bucket.plan.map { key.digest("plan", $0) }
-                if bucket.id == "codex" { account.plan = plan }
+                if bucket.id == provider.rawValue { account.plan = plan }
                 for w in bucket.windows.prefix(8) {
                     guard let minutes = w.durationMinutes, (1...44640).contains(minutes),
                           let used = w.usedPercent, (0...100).contains(used) else { continue }
@@ -249,7 +264,7 @@ package final class HistoryRecorder: @unchecked Sendable {
 }
 
 extension HistorySegment {
-    mutating func apply(_ row: HistoryObservation, key: HistoryKey, floor: Int, scope: String?) {
+    mutating func apply(_ row: HistoryObservation, key: HistoryKey, floor: Int, scope: String?, requestKeyed: Bool = false) {
         last = max(last, row.at)
         if let name = HistoryMetadata.identifier(row.model) { model = name }
         if let folder = HistoryMetadata.project(row.project) { project = folder }
@@ -262,7 +277,7 @@ extension HistorySegment {
             if state == .gap { partial = true }
         case .request(var request):
             guard request.at >= floor, request.tokens.valid, request.id.utf8.count <= 512 else { return }
-            request.id = key.digest("request", id, request.id)
+            if !requestKeyed { request.id = key.digest("request", id, request.id) }
             request.model = HistoryMetadata.identifier(request.model) ?? model
             request.scope = scope
             if request.partial { partial = true }

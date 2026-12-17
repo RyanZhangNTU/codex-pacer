@@ -12,6 +12,11 @@ package struct MacHistoryStorage: HistoryStorage {
         files = MacProgressPluginStorage(profile: root)
     }
 
+    // Bound the lifetime of Foundation's temporary file buffers and JSON objects.
+    package func withImportBatch(_ body: () throws -> Void) rethrows {
+        try autoreleasepool(invoking: body)
+    }
+
     package func prepare() throws {
         try files.validate(directory)
         if !files.exists(directory) { try files.createDirectory(directory, permissions: 0o700) }

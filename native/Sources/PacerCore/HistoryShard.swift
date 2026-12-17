@@ -58,6 +58,8 @@ struct HistoryShard {
     private struct Wire: Codable {
         var version = HistoryShard.version
         var credits: [String: Int]?
+        var reasoning: [String: Int]?
+        var evidenceEnds: [String: [Int]]?
         var strings = [""]
         var segments = Rows()
         var marks = Rows()
@@ -88,7 +90,16 @@ struct HistoryShard {
                                   index(s.project), index(s.model), time(s.start), time(s.last), s.partial ? 1 : 0,
                                   s.continuation ? 1 : 0, s.context ?? -1, s.capacity ?? -1, time(s.contextAt)])
             for m in s.marks { wire.marks.append([id, time(m.at), m.state.rawValue]) }
+            let stops = s.marks.filter(\.evidenceEnd).map(\.at)
+            if !stops.isEmpty {
+                if wire.evidenceEnds == nil { wire.evidenceEnds = [:] }
+                wire.evidenceEnds?[s.id] = stops
+            }
             for r in s.requests.values {
+                if let n = r.tokens.reasoning {
+                    if wire.reasoning == nil { wire.reasoning = [:] }
+                    wire.reasoning?[r.id] = n
+                }
                 let t = r.tokens
                 var row = [id, index(r.id), time(r.at), index(r.model), t.input ?? -1, t.read ?? -1, t.write ?? -1]
                 row += [t.write5m ?? -1, t.write1h ?? -1, t.output ?? -1, r.speed.rawValue,
@@ -113,6 +124,10 @@ struct HistoryShard {
         for (provider, gaps) in day.gaps {
             for at in gaps { wire.gaps.append([index(provider.rawValue), time(at)]) }
         }
+        // Consolidated days must also fit the decoder's column and table limits.
+        guard wire.strings.count <= 65536,
+              [wire.segments, wire.marks, wire.requests, wire.tools, wire.compactions, wire.quota, wire.gaps]
+                .allSatisfy({ $0.values.count <= 65536 }) else { throw Failure.oversized }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(wire)
@@ -176,12 +191,14 @@ struct HistoryShard {
         for r in wire.marks {
             let id = try segment(r, 3)
             guard let state = HistoryState(rawValue: r[2]) else { throw bad }
-            day.segments[id]?.marks.append(.init(at: try date(r[1]), state: state))
+            let at = try date(r[1])
+            day.segments[id]?.marks.append(.init(at: at, state: state,
+                evidenceEnd: state == .gap && wire.evidenceEnds?[id]?.contains(at) == true))
         }
         for r in wire.requests {
             let id = try segment(r, 21), request = try key(r[1]), at = try date(r[2])
             let tokens = try HistoryTokens(input: count(r[4]), read: count(r[5]), write: count(r[6]),
-                                           write5m: count(r[7]), write1h: count(r[8]), output: count(r[9]))
+                                           write5m: count(r[7]), write1h: count(r[8]), output: count(r[9]), reasoning: count(wire.reasoning?[request] ?? -1))
             guard (0...(version == 1 ? 1 : 3)).contains(r[20]), tokens.valid,
                   let speed = HistorySpeed(rawValue: r[10]), let timing = HistoryQuality(rawValue: r[14]),
                   let first = HistoryQuality(rawValue: r[15]) else { throw bad }

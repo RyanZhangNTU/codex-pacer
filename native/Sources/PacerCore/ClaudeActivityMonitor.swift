@@ -92,6 +92,7 @@ public actor ClaudeActivityMonitor {
         if self.home != home {
             stopLocal(); self.home = home; localReader.reset(); local = ClaudeActivityState()
             historySource = history
+            local.historySince = history?.since
             local.history = history == nil ? nil : HistoryBatch()
             localReader.projectsHistory = history != nil
             let generation = localGeneration

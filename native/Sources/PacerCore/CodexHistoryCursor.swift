@@ -3,6 +3,31 @@ import Foundation
 /// Observes the dictionary already consumed by SessionActivity. The live meter owns
 /// window timing. Accounting can still be useful when no window was measurable.
 struct CodexHistoryCursor {
+    // Imports resume within a turn. Only keyed response IDs and numeric
+    // accounting state can leave the cursor.
+    struct Resume: Codable {
+        var cumulative: Int?
+        var seen = false
+        var partial = false
+        var id: String?
+        var at: Int?
+        var output: Int?
+        var exact = false
+        var lastBoundary: Int?
+    }
+    var resume: Resume {
+        .init(cumulative: previous, seen: seenOutput, partial: partial, id: pending?.request.id,
+              at: pending?.request.at, output: pending?.request.tokens.output, exact: pending?.exact ?? false,
+              lastBoundary: lastBoundary)
+    }
+    mutating func restore(_ state: Resume, turn: String?) {
+        self.turn = turn
+        previous = state.cumulative; seenOutput = state.seen; partial = state.partial
+        lastBoundary = state.lastBoundary
+        if let id = state.id, let at = state.at {
+            pending = (HistoryRequest(id: id, at: at, tokens: .init(output: state.output)), state.exact)
+        }
+    }
     var partial = false
     var pendingHooks: [CodexHookEvent] = []
     private var turn: String?
@@ -27,10 +52,11 @@ struct CodexHistoryCursor {
             }
         }
     }
-    mutating func consume(_ value: [String: Any], activity a: SessionActivity, since: Int, into batch: inout HistoryBatch) {
+    mutating func consume(_ value: [String: Any], activity a: SessionActivity, since: Int, into batch: inout HistoryBatch,
+                          importKey: HistoryKey? = nil, parsedDate: Date? = nil) {
         guard a.ownsHistorySegment, let current = a.turnID, let p = value["payload"] as? [String: Any],
               let outer = value["type"] as? String, let stamp = value["timestamp"] as? String,
-              let date = SessionActivity.parseDate(stamp), date.historyMS >= since,
+              let date = parsedDate ?? SessionActivity.parseDate(stamp), date.historyMS >= since,
               (p["turn_id"] as? String).map({ $0 == current }) ?? true,
               (p["thread_id"] as? String).map({ $0.lowercased() == a.threadID }) ?? true else { return }
         let kind = p["type"] as? String, ms = date.historyMS
@@ -80,7 +106,7 @@ struct CodexHistoryCursor {
             guard a.phaseChangedAt == date || a.awaitsCodexGoal else { return }
             batch.state(a, at: date)
             let reported = ClaudeQuotaDecoder.number(p["time_to_first_token_ms"]).map { $0 / 1000 }
-            if var r = first, !r.partial, r.ttft == nil || reported != nil,
+            if importKey == nil, var r = first, !r.partial, r.ttft == nil || reported != nil,
                let latency = reported ?? a.firstTokenLatency, latency.isFinite, latency >= 0, latency <= 3600,
                let duration = r.duration, Int(latency * 1000) <= duration {
                 r.ttft = Int(latency * 1000); r.firstOutput = reported != nil ? .reported : .observed
@@ -89,14 +115,8 @@ struct CodexHistoryCursor {
         }
         let exact = outer == "token_usage_record"
         guard exact || outer == "event_msg" && kind == "token_count" else { return }
-        if !exact, let limits = p["rate_limits"] as? [String: Any] {
-            for lane in ["primary", "secondary"] {
-                guard let w = limits[lane] as? [String: Any], let minutes = TaskContextLevel.count(w["window_minutes"]),
-                      let reset = TaskContextLevel.count(w["resets_at"]), reset < 253_402_300_800,
-                      let used = ClaudeQuotaDecoder.number(w["used_percent"]), (0...100).contains(used) else { continue }
-                guard let bucket = HistoryMetadata.identifier(limits["limit_id"] as? String ?? "codex") else { continue }
-                batch.add(a, at: date, .rollout(window: bucket + "/" + lane, minutes: minutes, reset: reset * 1000, used: used))
-            }
+        if !exact, importKey == nil {
+            for fact in Self.quota(p) { batch.add(a, at: date, fact) }
         }
         let info = p["info"] as? [String: Any]
         guard let usage = (exact ? p["usage"] : info?["last_token_usage"]) as? [String: Any],
@@ -122,8 +142,11 @@ struct CodexHistoryCursor {
                   prev.request.tokens.output == output || a.responsePerformance?.responseID == rawID else { return nil }
             return prev.request
         }
-        var r = pair ?? HistoryRequest(id: rawID, at: ms, tokens: .init(), partial: partial)
+        // The importer uses the segment digest as the transient activity's turn ID.
+        let requestID = importKey?.digest("request", current, rawID) ?? rawID
+        var r = pair ?? HistoryRequest(id: requestID, at: ms, tokens: .init(), partial: partial)
         if exact || pair == nil { r.tokens.output = output }
+        r.tokens.reasoning = TaskContextLevel.count(usage["reasoning_output_tokens"]) ?? r.tokens.reasoning
         if let input = TaskContextLevel.count(usage["input_tokens"]), let read = TaskContextLevel.count(usage["cached_input_tokens"]),
            input >= read, r.tokens.input == nil {
             let write = TaskContextLevel.count(usage["cache_write_input_tokens"]) ?? 0
@@ -133,7 +156,7 @@ struct CodexHistoryCursor {
         }
         r.context = TaskContextLevel.count(usage["total_tokens"]) ?? r.context
         r.capacity = TaskContextLevel.count(info?["model_context_window"]) ?? r.capacity
-        if let sample = a.responsePerformance, sample.turnID == current,
+        if importKey == nil, let sample = a.responsePerformance, sample.turnID == current,
            sample.responseID == rawID || (!exact && sample.responseID == nil && sample.outputTokens == output &&
               (0...30_000).contains(ms - sample.completedAt.historyMS)) {
             r.start = sample.startedAt.historyMS; r.end = sample.completedAt.historyMS; r.timing = .observed
@@ -145,5 +168,18 @@ struct CodexHistoryCursor {
         pending = pair == nil ? (r, exact) : nil
         firstOutput = nil; seenOutput = false
         batch.add(a, at: date, .request(r))
+    }
+
+    static func quota(_ payload: [String: Any]) -> [HistoryObservation.Fact] {
+        guard let limits = payload["rate_limits"] as? [String: Any] else { return [] }
+        var result: [HistoryObservation.Fact] = []
+        for lane in ["primary", "secondary"] {
+            guard let w = limits[lane] as? [String: Any], let minutes = TaskContextLevel.count(w["window_minutes"]),
+                  let reset = TaskContextLevel.count(w["resets_at"]), reset < 253_402_300_800,
+                  let used = ClaudeQuotaDecoder.number(w["used_percent"]), (0...100).contains(used) else { continue }
+            guard let bucket = HistoryMetadata.identifier(limits["limit_id"] as? String ?? "codex") else { continue }
+            result.append(.rollout(window: bucket + "/" + lane, minutes: minutes, reset: reset * 1000, used: used))
+        }
+        return result
     }
 }

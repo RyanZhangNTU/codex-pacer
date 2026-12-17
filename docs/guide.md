@@ -147,6 +147,8 @@ Pacer compares your local token use each time quota rises 1%. It looks for simil
 
 Recording starts when you upgrade. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this Mac. History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
 
+To bring in earlier records, check the size under **Recording** and click **Import**. You can stop and resume. Pacer reads local Claude Code conversations and subagents, Codex threads including archived ones, and dated requests from DeepSeek Harness when enabled. SSH, other remote and cloud tasks, WorkBuddy, Antigravity and Claude quota readings from earlier cycles are excluded. Response speed and time to first token are available only for requests Pacer measures live.
+
 Under **Recording**, keep records for 30, 90 or 180 days, one year (the default) or two years. Older records expire automatically. **Export CSV…** saves the selected period and filters. **Clear…** removes all History records across services. Original conversations, current quota curves, wallet history and your exports stay in place.
 
 ## Services

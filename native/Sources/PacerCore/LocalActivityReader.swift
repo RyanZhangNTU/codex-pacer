@@ -73,7 +73,7 @@ public actor LocalActivityReader {
     public func read(home: URL, now: Date = Date(), phaseAwareRate: Bool = false,
                      metricsOnly: Bool = false,
                      subagentStates: [String: SessionActivity.SubagentEvidence] = [:], history: HistorySource? = nil) -> (activities: [SessionActivity], watchURLs: [URL], excludedIDs: Set<String>, requests: [PendingAttentionRequest]) {
-        var batch = HistoryBatch(), accounting = Set<String>()
+        var batch = HistoryBatch(), accounting = Set<String>(), attachingFiles = Set<URL>()
         let baseline = observingSince ?? now
         observingSince = baseline
         func retainingCompletion(_ cursor: Cursor) -> Cursor {
@@ -222,7 +222,10 @@ public actor LocalActivityReader {
                 cursor = Cursor(offset: 0, fragment: Data(), activity: activity, identity: identity)
             }
             guard var current = cursor else { continue }
-            if history != nil, attaching { current.historyCursor.pendingHooks = hooks.historyEvents }
+            if history != nil, attaching {
+                attachingFiles.insert(file)
+                current.historyCursor.pendingHooks = hooks.historyEvents
+            }
             var dropPartial = false
             let budget = current.offset == 0 ? startupBytes : maxBytes
             if size - current.offset > UInt64(budget) {
@@ -326,7 +329,7 @@ public actor LocalActivityReader {
                 if expiry > now { nextRunningExpiry = min(nextRunningExpiry ?? next, next) }
             }
             if expiry <= now {
-                if history != nil { batch.add(activity, at: now, .state(.gap)) }
+                if history != nil, !attachingFiles.contains(file) { batch.add(activity, at: now, .state(.gap)) }
                 cursors[file]?.activity.markUnconfirmed(); writerChecks.removeValue(forKey: file)
             }
             else { nextRunningExpiry = min(nextRunningExpiry ?? expiry, expiry) }
@@ -345,6 +348,10 @@ public actor LocalActivityReader {
         // Questions follow the same closed state as their tasks.
         let requests = cursors.values.flatMap { $0.attention.requests(for: closedBySessionEnd(projected($0))) } + activities.compactMap { approval(for: $0) }
         if let history {
+            for file in attachingFiles {
+                guard let cursor = cursors[file], cursor.activity.ownsHistorySegment else { continue }
+                batch.attach(closedBySessionEnd(projected(cursor)), since: history.since)
+            }
             for value in unavailable where value.phase == .unknown && value.ownsHistorySegment {
                 batch.add(value, at: now, .state(.gap))
             }

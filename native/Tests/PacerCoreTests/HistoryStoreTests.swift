@@ -5,6 +5,7 @@ import XCTest
 final class HistoryMemoryFiles: HistoryStorage, @unchecked Sendable {
     var files: [String: Data] = [:]
     var failWrites = false
+    var failRemovals = false
     var shardReads = 0
     var onShardWrite: (@Sendable () -> Void)?
     func prepare() throws {}
@@ -19,7 +20,10 @@ final class HistoryMemoryFiles: HistoryStorage, @unchecked Sendable {
         if name.hasSuffix(".json"), name != "manifest.json" { onShardWrite?() }
         files[name] = bytes
     }
-    func remove(_ name: String) throws { files[name] = nil }
+    func remove(_ name: String) throws {
+        if failRemovals { throw CocoaError(.fileWriteNoPermission) }
+        files[name] = nil
+    }
 }
 
 final class HistoryStoreTests: XCTestCase {
