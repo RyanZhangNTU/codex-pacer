@@ -19,6 +19,12 @@ package struct HistoryStatus: Sendable {
     package var revision: UInt64 = 0
 }
 
+struct HistoryCacheContext: Equatable, Sendable {
+    let calendar: Calendar
+    let pricingRevision: String
+    let scopes: Set<String>
+}
+
 /// Serialized by HistoryRecorder. File names form the recoverable UTC day index.
 /// One day can have several parts. Sealed parts are immutable.
 final class HistoryStore {
@@ -31,10 +37,19 @@ final class HistoryStore {
     private let files: any HistoryStorage
     private(set) var status = HistoryStatus()
     private(set) var key: HistoryKey?
-    private var generation = ""
+    private(set) var generation = ""
     private var index: [Int: [Int]] = [:]
     private var active: [Int: HistoryDay] = [:]
     private var dirty = Set<Int>()
+    private struct CachedDay {
+        let revision: UInt64
+        let context: HistoryCacheContext
+        let parts: [HistoryDay]
+        var access: UInt64
+    }
+    private var dayRevision: [Int: UInt64] = [:]
+    private var decoded: [Int: CachedDay] = [:]
+    private var access: UInt64 = 0
     private var changes = 0
     private var flushed = 0
     private var lastPrune = 0
@@ -85,13 +100,18 @@ final class HistoryStore {
                 try save(since: recovered == nil ? now : entries.map { $0.1 }.min() ?? now,
                          retention: .year, generation: recovered ?? Self.newGeneration())
             }
+            // A lost installation key makes every old identity unmatchable. Commit
+            // the new epoch before deleting any old data or installing a fresh key.
+            if !names.contains(Self.secret), !entries.isEmpty {
+                try save(since: now, retention: status.retention, generation: Self.newGeneration())
+            }
             for (g, day, part) in entries {
                 if g == generation { index[day, default: []].append(part) }
                 else {
                     // Finish removal after an interrupted Clear. Skip files from unknown versions.
                     let old = "\(g)-\(day)-\(part).json"
                     if let bytes = try? files.read(old),
-                       let h = try? JSONDecoder().decode(HistoryShard.Header.self, from: bytes), h.version == 1 {
+                       let h = try? JSONDecoder().decode(HistoryShard.Header.self, from: bytes), (1...HistoryShard.version).contains(h.version) {
                         try? files.remove(old)
                     }
                 }
@@ -102,7 +122,6 @@ final class HistoryStore {
                 secret = try files.read(Self.secret)
                 guard secret.count == 32 else { throw HistoryShard.Failure.corrupt }
             } else {
-                guard entries.isEmpty else { throw HistoryShard.Failure.unavailable }
                 secret = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
                 try files.replace(Self.secret, with: secret)
             }
@@ -140,6 +159,8 @@ final class HistoryStore {
         }
         body(&active[day]!)
         dirty.insert(day); changes += 1; status.revision &+= 1
+        dayRevision[day] = status.revision
+        decoded[day] = nil
     }
 
     var needsFlush: Bool { changes >= 512 && changes.isMultiple(of: 512) }
@@ -181,7 +202,7 @@ final class HistoryStore {
                 do {
                     // Automatic retention must not remove a newer schema.
                     let bytes = try files.read(name)
-                    if let h = try? JSONDecoder().decode(HistoryShard.Header.self, from: bytes), h.version > 1 {
+                    if let h = try? JSONDecoder().decode(HistoryShard.Header.self, from: bytes), h.version > HistoryShard.version {
                         status.newer = true; remaining.append(part); continue
                     }
                     try files.remove(name)
@@ -189,6 +210,7 @@ final class HistoryStore {
             }
             index[day] = remaining.isEmpty ? nil : remaining
             dirty.remove(day); active[day] = nil; status.revision &+= 1
+            dayRevision[day] = nil; decoded[day] = nil
         }
     }
 
@@ -197,6 +219,7 @@ final class HistoryStore {
         let names = try files.names()
         // Commit the new epoch first. A crash during removal can never make the old rows current.
         try save(since: now, retention: status.retention, generation: Self.newGeneration())
+        dayRevision.removeAll(); decoded.removeAll()
         active.removeAll(); index.removeAll(); dirty.removeAll(); quarantined.removeAll()
         status.damaged = 0; status.revision &+= 1; changes = 0; flushed = now
         var failed = false
@@ -207,9 +230,51 @@ final class HistoryStore {
         if failed { throw HistoryShard.Failure.unavailable }
     }
 
+    // Only user queries populate this cache. Maintenance, recovery and appends
+    // always validate the actual on-disk bytes.
+    func dayKeys(from: Int, until: Int) -> [Int] {
+        index.keys.filter { $0 < until && $0 + HistoryShard.span > from }.sorted()
+    }
+
+    func records(from: Int, until: Int, context: HistoryCacheContext) -> [HistoryDay] {
+        records(days: dayKeys(from: from, until: until), context: context)
+    }
+
+    func records(days: [Int], context: HistoryCacheContext) -> [HistoryDay] {
+        var result: [HistoryDay] = []
+        for day in days {
+            access &+= 1
+            let revision = dayRevision[day] ?? 0
+            if let cached = decoded[day], cached.revision == revision, cached.context == context {
+                decoded[day]?.access = access
+                result += cached.parts
+                continue
+            }
+            var parts = snapshots(from: day, until: day + HistoryShard.span)
+            for i in parts.indices {
+                parts[i].quota.removeAll { !context.scopes.contains($0.scope) }
+                for (id, segment) in parts[i].segments {
+                    for (request, row) in segment.requests where row.scope.map({ !context.scopes.contains($0) }) == true {
+                        parts[i].segments[id]?.requests[request]?.scope = nil
+                    }
+                }
+            }
+            if !parts.isEmpty, !status.unsaved {
+                decoded[day] = CachedDay(revision: revision, context: context, parts: parts, access: access)
+                if decoded.count > 128, let oldest = decoded.min(by: { $0.value.access < $1.value.access }) {
+                    decoded[oldest.key] = nil
+                }
+            }
+            result += parts
+        }
+        return result
+    }
+
     func snapshots(from: Int, until: Int) -> [HistoryDay] {
         var result: [HistoryDay] = []
-        for day in index.keys.sorted() where day < until && day + HistoryShard.span > from {
+        var day = Self.day(from)
+        while day < until {
+            defer { day += HistoryShard.span }
             for part in index[day] ?? [] {
                 let pending = part == index[day]?.last ? active[day] : nil
                 if let shard = pending ?? read(day, part: part) { result.append(shard) }

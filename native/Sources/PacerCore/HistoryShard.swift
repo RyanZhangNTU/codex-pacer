@@ -3,6 +3,7 @@ import Foundation
 /// Integer columns are frozen by version. IDs, labels and model names are interned
 /// once per shard. Times are relative to UTC midnight, -1 denotes a missing count.
 struct HistoryShard {
+    static let version = 2
     static let span = 86_400_000
     static let maximum = 2 * 1024 * 1024
     enum Failure: Error { case corrupt, newer, oversized, unavailable }
@@ -55,7 +56,8 @@ struct HistoryShard {
         }
     }
     private struct Wire: Codable {
-        var version = 1
+        var version = HistoryShard.version
+        var credits: [String: Int]?
         var strings = [""]
         var segments = Rows()
         var marks = Rows()
@@ -78,6 +80,10 @@ struct HistoryShard {
         func time(_ value: Int?) -> Int { value.map { $0 - base } ?? Int.min }
         for s in day.segments.values {
             let id = index(s.id)
+            if let credits = s.creditMicros {
+                if wire.credits == nil { wire.credits = [:] }
+                wire.credits?[s.id] = credits
+            }
             wire.segments.append([id, index(s.session), index(s.provider.rawValue), index(s.parent), index(s.host),
                                   index(s.project), index(s.model), time(s.start), time(s.last), s.partial ? 1 : 0,
                                   s.continuation ? 1 : 0, s.context ?? -1, s.capacity ?? -1, time(s.contextAt)])
@@ -88,7 +94,7 @@ struct HistoryShard {
                 row += [t.write5m ?? -1, t.write1h ?? -1, t.output ?? -1, r.speed.rawValue,
                         r.start.map { r.at - $0 } ?? Int.min, r.end.map { r.at - $0 } ?? Int.min]
                 row += [r.ttft ?? -1, r.timing.rawValue, r.firstOutput.rawValue, r.context ?? -1,
-                        r.capacity ?? -1, r.costNanoCNY ?? -1, index(r.scope), r.partial ? 1 : 0]
+                        r.capacity ?? -1, r.costNanoCNY ?? -1, index(r.scope), (r.partial ? 1 : 0) | (r.origin == .delegated ? 2 : 0)]
                 wire.requests.append(row)
             }
             for t in s.tools.values {
@@ -118,9 +124,10 @@ struct HistoryShard {
         guard data.count <= maximum else { throw Failure.oversized }
         let decoder = JSONDecoder()
         let version = try decoder.decode(Header.self, from: data).version
-        guard version <= 1 else { throw Failure.newer }
-        guard version == 1, base >= 0, base <= 253_402_300_799_999 else { throw Failure.corrupt }
+        guard version <= Self.version else { throw Failure.newer }
+        guard version >= 1, base >= 0, base <= 253_402_300_799_999 else { throw Failure.corrupt }
         let wire = try decoder.decode(Wire.self, from: data)
+        guard version >= 2 || wire.credits == nil else { throw Failure.corrupt }
         var day = HistoryDay()
         let bad = Failure.corrupt
         guard wire.strings.first == "", wire.strings.count <= 65536 else { throw bad }
@@ -164,7 +171,7 @@ struct HistoryShard {
             day.segments[id] = try HistorySegment(id: id, session: key(r[1]), provider: provider(r[2]),
                 parent: r[3] == 0 ? nil : key(r[3]), host: r[4] == 0 ? nil : key(r[4]), project: p,
                 model: label(r[6]), start: date(r[7]), last: date(r[8]), partial: r[9] == 1, continuation: r[10] == 1,
-                context: count(r[11]), capacity: count(r[12]), contextAt: optional(r[13]))
+                context: count(r[11]), capacity: count(r[12]), contextAt: optional(r[13]), creditMicros: count(wire.credits?[id] ?? -1))
         }
         for r in wire.marks {
             let id = try segment(r, 3)
@@ -175,7 +182,8 @@ struct HistoryShard {
             let id = try segment(r, 21), request = try key(r[1]), at = try date(r[2])
             let tokens = try HistoryTokens(input: count(r[4]), read: count(r[5]), write: count(r[6]),
                                            write5m: count(r[7]), write1h: count(r[8]), output: count(r[9]))
-            guard tokens.valid, let speed = HistorySpeed(rawValue: r[10]), let timing = HistoryQuality(rawValue: r[14]),
+            guard (0...(version == 1 ? 1 : 3)).contains(r[20]), tokens.valid,
+                  let speed = HistorySpeed(rawValue: r[10]), let timing = HistoryQuality(rawValue: r[14]),
                   let first = HistoryQuality(rawValue: r[15]) else { throw bad }
             func relative(_ n: Int) throws -> Int? {
                 if n == Int.min { return nil }
@@ -185,7 +193,7 @@ struct HistoryShard {
             day.segments[id]?.requests[request] = try HistoryRequest(id: request, at: at, model: label(r[3]), tokens: tokens,
                 speed: speed, start: relative(r[11]), end: relative(r[12]), ttft: count(r[13]), timing: timing,
                 firstOutput: first, context: count(r[16]), capacity: count(r[17]), costNanoCNY: count(r[18]),
-                scope: r[19] == 0 ? nil : key(r[19]), partial: r[20] == 1)
+                scope: r[19] == 0 ? nil : key(r[19]), partial: r[20] & 1 != 0, origin: r[20] & 2 != 0 ? .delegated : .direct)
         }
         for r in wire.tools {
             let id = try segment(r, 8), tool = try key(r[1])

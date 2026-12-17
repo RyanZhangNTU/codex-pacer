@@ -348,12 +348,21 @@ public actor LocalActivityReader {
             for value in unavailable where value.phase == .unknown && value.ownsHistorySegment {
                 batch.add(value, at: now, .state(.gap))
             }
-            let eligible = Set(activities.filter { $0.codexOrigin?.delegated != true }.compactMap(\.threadID))
-            batch.rows.removeAll { row in
-                if eligible.contains(row.thread) { return false }
-                guard accounting.contains(row.thread), row.model?.lowercased().hasPrefix("codex-auto-review") == true else { return true }
-                if case .request = row.fact { return false }
-                return true
+            let eligible = Set(activities.compactMap(\.threadID))
+            let delegated = Set(activities.filter(\.isCodexDelegation).compactMap(\.threadID))
+            batch.rows = batch.rows.compactMap { row in
+                // Resolve inherited ownership before admitting anything from a runner.
+                // Only request accounting and opaque IDs survive for a later ledger join.
+                if delegated.contains(row.thread) {
+                    guard case .request(var r) = row.fact else { return nil }
+                    r.origin = .delegated
+                    return HistoryObservation(thread: row.thread, turn: row.turn, parent: row.parent,
+                        project: nil, model: row.model, started: row.started, continuation: false, at: row.at, fact: .request(r))
+                }
+                if eligible.contains(row.thread) { return row }
+                guard accounting.contains(row.thread), row.model?.lowercased().hasPrefix("codex-auto-review") == true,
+                      case .request = row.fact else { return nil }
+                return row
             }
             history.submit(batch)
         }

@@ -5,10 +5,12 @@ import XCTest
 final class HistoryMemoryFiles: HistoryStorage, @unchecked Sendable {
     var files: [String: Data] = [:]
     var failWrites = false
+    var shardReads = 0
     var onShardWrite: (@Sendable () -> Void)?
     func prepare() throws {}
     func names() throws -> Set<String> { Set(files.keys) }
     func read(_ name: String) throws -> Data {
+        if name.hasSuffix(".json") && name != "manifest.json" { shardReads += 1 }
         guard let data = files[name] else { throw CocoaError(.fileNoSuchFile) }
         return data
     }
@@ -178,6 +180,86 @@ final class HistoryStoreTests: XCTestCase {
         let combined = try XCTUnwrap(rows.first?.tools[tool])
         XCTAssertEqual(combined.start, next - 1000); XCTAssertEqual(combined.end, next + 1000)
         XCTAssertEqual(combined.name, "Bash")
+    }
+
+    func testLegacyRequestFlagsAndCreditRoundTrip() throws {
+        let base = HistoryStore.day(now.historyMS)
+        let key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let id = key.digest("segment", "1"), request = key.digest("request", "2")
+        var segment = HistorySegment(id: id, session: key.digest("session", "3"), provider: .workbuddy,
+                                     start: base, last: base, partial: false)
+        segment.requests[request] = .init(id: request, at: base, tokens: .init(), partial: true)
+        var data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        legacy["version"] = 1
+        data = try JSONSerialization.data(withJSONObject: legacy)
+        XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
+        segment.creditMicros = 1_250_000
+        data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
+        XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
+    }
+
+    func testMissingInstallationKeyStartsFreshAndStillAllowsClear() throws {
+        let files = HistoryMemoryFiles(), base = HistoryStore.day(now.historyMS)
+        let a = HistoryStore(files)
+        a.open(now: base)
+        try a.setRetention(.quarter, now: base)
+        a.edit(base) { $0.gaps[.codex] = [base] }; a.flush(now: base)
+        let oldKey = files.files.removeValue(forKey: "key-v1.bin")
+        let b = HistoryStore(files)
+        b.open(now: base + 100)
+        XCTAssertFalse(b.status.unsaved); XCTAssertEqual(b.status.since, base + 100)
+        XCTAssertEqual(b.status.retention, .quarter)
+        XCTAssertNotNil(b.key); XCTAssertNotEqual(files.files["key-v1.bin"], oldKey)
+        XCTAssertTrue(b.snapshots(from: base, until: base + 200).isEmpty)
+        b.edit(base) { $0.gaps[.codex] = [base + 150] }; b.flush(now: base + 200)
+        let c = HistoryStore(files); c.open(now: base + 300)
+        XCTAssertEqual(c.snapshots(from: base, until: base + 200).first?.gaps[.codex], [base + 150])
+        try c.clear(now: base + 400)
+        XCTAssertEqual(Set(files.files.keys), ["manifest.json", "key-v1.bin"])
+    }
+
+    func testLazyAnalyticsRejectsObsoleteSnapshots() async throws {
+        let files = HistoryMemoryFiles()
+        let recorder = HistoryRecorder(storage: files, clock: { [now] in now })
+        let source = recorder.bind(.codex, home: home)
+        source.submit(batch())
+        let q = HistoryQuery(.day, anchor: now)
+        let analytics = try await recorder.analytics(q, now: now.addingTimeInterval(12))
+        XCTAssertEqual(analytics.dayPage().summary.usage?.tokens.total, 130)
+        let snapshot = try await recorder.snapshot(in: interval, calendar: .current, pricingRevision: "a")
+        try await recorder.clear()
+        do {
+            try await recorder.checkEpoch(snapshot.epoch)
+            XCTFail("Accepted a snapshot from before Clear")
+        } catch is CancellationError {}
+        let empty = try await recorder.analytics(q, now: now.addingTimeInterval(12))
+        XCTAssertTrue(empty.dayPage().tasks.isEmpty)
+    }
+
+    func testReadCacheInvalidatesOnlyEditedDayAndSeparatesQueryContexts() throws {
+        let files = HistoryMemoryFiles(), base = HistoryStore.day(now.historyMS), span = HistoryShard.span
+        let writer = HistoryStore(files); writer.open(now: base)
+        for i in 0..<3 {
+            writer.edit(base + i * span) { $0.gaps[.codex] = [base + i * span] }
+        }
+        writer.flush(now: base + 2 * span)
+        let store = HistoryStore(files); store.open(now: base + 2 * span)
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        func read(_ revision: String = "a", _ scopes: Set<String> = []) -> [HistoryDay] {
+            store.records(from: base, until: base + 3 * span, context: .init(calendar: cal, pricingRevision: revision, scopes: scopes))
+        }
+        XCTAssertEqual(files.shardReads, 0)
+        XCTAssertEqual(read().count, 3); XCTAssertEqual(read().count, 3); XCTAssertEqual(files.shardReads, 3)
+        store.edit(base + span) { $0.gaps[.claude] = [base + span] }
+        XCTAssertEqual(read()[1].gaps[.claude], [base + span])
+        XCTAssertEqual(files.shardReads, 4)
+        cal.timeZone = TimeZone(secondsFromGMT: 3600)!
+        _ = read(); XCTAssertEqual(files.shardReads, 6)
+        _ = read("b"); XCTAssertEqual(files.shardReads, 8)
+        _ = read("b", ["other"]); XCTAssertEqual(files.shardReads, 10)
+        try store.clear(now: base + 3 * span)
+        XCTAssertTrue(read().isEmpty)
     }
 
     func testSyntheticYearFitsFortyDecimalMegabytes() throws {

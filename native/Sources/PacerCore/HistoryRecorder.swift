@@ -85,22 +85,49 @@ package final class HistoryRecorder: @unchecked Sendable {
     }
     /// Returns overlapping UTC shards. Clip to calendar boundaries in the query.
     /// Account-derived fields are available only for currently verified scopes.
-    package func records(in interval: DateInterval) async -> [HistoryDay] {
-        await withCheckedContinuation { next in
+    package func records(in interval: DateInterval, calendar: Calendar = .current, pricingRevision: String = "") async -> [HistoryDay] {
+        (try? await snapshot(in: interval, calendar: calendar, pricingRevision: pricingRevision).days) ?? []
+    }
+
+    struct Epoch: Equatable, Sendable {
+        let generation: String
+        let since: Int
+        let retention: HistoryRetention
+        let bindings: [AgentProvider: UUID]
+        let scopes: Set<String>
+    }
+    private var epoch: Epoch {
+        Epoch(generation: store.generation, since: store.status.since, retention: store.status.retention,
+              bindings: bindings, scopes: Set(accounts.values.map(\.scope)))
+    }
+    func checkEpoch(_ expected: Epoch) async throws {
+        let valid = await withCheckedContinuation { next in queue.async { next.resume(returning: self.epoch == expected) } }
+        guard valid else { throw CancellationError() }
+        try Task.checkCancellation()
+    }
+
+    // Yield the recorder queue between days so a cold query cannot put months
+    // of decoding ahead of lifecycle cleanup. Never join different generations.
+    func snapshot(in interval: DateInterval, calendar: Calendar, pricingRevision: String) async throws -> (days: [HistoryDay], epoch: Epoch) {
+        let (expected, keys) = await withCheckedContinuation { next in
             queue.async {
-                let scopes = Set(self.accounts.values.map(\.scope))
-                var days = self.store.snapshots(from: interval.start.historyMS, until: interval.end.historyMS)
-                for i in days.indices {
-                    days[i].quota.removeAll { !scopes.contains($0.scope) }
-                    for (id, segment) in days[i].segments {
-                        for (request, row) in segment.requests where row.scope.map({ !scopes.contains($0) }) == true {
-                            days[i].segments[id]?.requests[request]?.scope = nil
-                        }
-                    }
-                }
-                next.resume(returning: days)
+                let keys = self.store.dayKeys(from: interval.start.historyMS, until: interval.end.historyMS)
+                next.resume(returning: (self.epoch, keys))
             }
         }
+        let context = HistoryCacheContext(calendar: calendar, pricingRevision: pricingRevision, scopes: expected.scopes)
+        var days: [HistoryDay] = []
+        for key in keys {
+            try Task.checkCancellation()
+            let parts: [HistoryDay]? = await withCheckedContinuation { next in
+                queue.async {
+                    next.resume(returning: self.epoch == expected ? self.store.records(days: [key], context: context) : nil)
+                }
+            }
+            guard let parts else { throw CancellationError() }
+            days += parts
+        }
+        return (days, expected)
     }
 
     func lookupKey() async -> HistoryKey? {

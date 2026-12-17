@@ -75,6 +75,57 @@ final class HistoryCaptureTests: XCTestCase {
         try checkPrivacy(files, days: days)
     }
 
+    func testDelegatedLocalUsageContributesToQuotaOnlyAndSurvivesReload() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        var data = Data()
+        func line(_ seconds: Double, _ type: String, _ payload: [String: Any]) throws {
+            data += try JSONSerialization.data(withJSONObject: ["type": type, "payload": payload,
+                "timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(seconds))])
+            data.append(10)
+        }
+        try line(0, "session_meta", ["id": thread, "originator": ClaudeCodexDelegation.originator,
+            "cwd": "/SENTINEL-worktree/SENTINEL-project", "title": "SENTINEL-label"])
+        try line(1, "event_msg", ["type": "task_started", "turn_id": "t"])
+        try line(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "t"])
+        try line(3, "response_item", ["type": "message", "role": "user", "content": "SENTINEL-brief"])
+        try line(4, "response_item", ["type": "function_call", "name": "SENTINEL-tool", "arguments": "SENTINEL-command", "call_id": "call"])
+        let usage = ["input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 60]
+        try line(5, "event_msg", ["type": "token_count", "info": ["last_token_usage": usage, "total_token_usage": usage]])
+        try line(6, "response_item", ["type": "function_call_output", "call_id": "call", "output": "SENTINEL-output"])
+        try line(7, "event_msg", ["type": "task_complete", "turn_id": "t"])
+        try data.write(to: file)
+        try CodexHookFixture.announce([file], home: root, turn: "t", at: start)
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root)
+        let window = QuotaWindow(id: "codex/primary", usedPercent: 42, durationMinutes: 10080, resetsAt: start.addingTimeInterval(90000))
+        source.quota(.init(buckets: [.init(id: "codex", name: nil, plan: nil, windows: [window], credits: nil)],
+                           capturedAt: start, accountScope: "SENTINEL", resetCredits: nil))
+        _ = await LocalActivityReader().read(home: root, now: start.addingTimeInterval(8), phaseAwareRate: true, history: source)
+        await recorder.flush()
+        let recorded = await recorder.records(in: interval)
+        XCTAssertNotNil(recorded.first?.segments.values.first?.requests.values.first?.scope)
+        let reload = HistoryRecorder(storage: files, clock: { [start] in start })
+        let days = await reload.records(in: interval)
+        let s = try XCTUnwrap(days.first?.segments.values.first)
+        XCTAssertNil(s.project); XCTAssertTrue(s.tools.isEmpty); XCTAssertTrue(s.marks.isEmpty)
+        let r = try XCTUnwrap(s.requests.values.first)
+        XCTAssertEqual(r.origin, .delegated); XCTAssertEqual(r.model, "gpt-6.3-astra")
+        XCTAssertEqual(r.tokens.total, 160); XCTAssertNotNil(r.duration)
+        let day = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: interval.end, pricing: .bundled()).dayPage()
+        XCTAssertTrue(day.tasks.isEmpty); XCTAssertEqual(day.summary.usage?.tokens.total, 160)
+        var tasks = Data(), requests = Data()
+        try HistoryCSV.export(days, in: interval) { table, part in
+            if table == .tasks { tasks += part }
+            if table == .requests { requests += part }
+        }
+        XCTAssertEqual(String(decoding: tasks, as: UTF8.self).components(separatedBy: "\r\n").count, 2)
+        XCTAssertTrue(String(decoding: requests, as: UTF8.self).contains(#""delegated","codex""#))
+        XCTAssertNil(try JSONEncoder().encode(day).range(of: Data("SENTINEL".utf8)))
+        try checkPrivacy(files, days: days)
+    }
+
     func testCodexSkippedAppendMarksGapWithoutRepairingOrReplayingHistory() async throws {
         let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

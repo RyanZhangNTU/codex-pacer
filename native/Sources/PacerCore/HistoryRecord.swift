@@ -33,6 +33,8 @@ package struct HistoryTokens: Equatable, Sendable {
     }
 }
 
+package enum HistoryOrigin: String, Codable, Sendable { case direct, delegated }
+
 package struct HistoryRequest: Equatable, Sendable {
     package var id: String
     package var at: Int             // Accounting time, even when timing is absent.
@@ -49,9 +51,10 @@ package struct HistoryRequest: Equatable, Sendable {
     package var costNanoCNY: Int?
     package var scope: String?
     package var partial = false
+    package var origin: HistoryOrigin = .direct
 
     /// Include these tokens in pricing coverage, without exposing an internal-review task.
-    package var accountingOnly: Bool { model?.lowercased().hasPrefix("codex-auto-review") == true }
+    package var accountingOnly: Bool { origin == .delegated || model?.lowercased().hasPrefix("codex-auto-review") == true }
     package var duration: Int? {
         guard let start, let end, end > start else { return nil }
         return end - start
@@ -85,6 +88,7 @@ package struct HistoryRequest: Equatable, Sendable {
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
         partial = partial || next.partial
+        if next.origin == .delegated { origin = .delegated }
     }
 }
 
@@ -139,6 +143,10 @@ package struct HistorySegment: Equatable, Sendable {
     package var context: Int?
     package var capacity: Int?
     package var contextAt: Int?
+    var accountingOnly: Bool { !requests.isEmpty && requests.values.allSatisfy(\.accountingOnly) }
+
+    /// Matched charge per conversation request, supplied by credit-based collectors.
+    package var creditMicros: Int?
 }
 package struct HistoryQuota: Equatable, Sendable {
     package var provider: AgentProvider
@@ -170,6 +178,7 @@ package struct HistoryDay: Equatable, Sendable {
                 old.partial = old.partial || next.partial; old.continuation = old.continuation || next.continuation
                 old.project = next.project ?? old.project; old.model = next.model ?? old.model
                 old.parent = next.parent ?? old.parent
+                old.creditMicros = next.creditMicros ?? old.creditMicros
                 if let at = next.contextAt, at >= (old.contextAt ?? 0) {
                     old.context = next.context; old.contextAt = at; old.capacity = next.capacity
                 }
@@ -256,7 +265,10 @@ struct HistoryBatch: Sendable {
     var gaps: [Int] = []
     mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false) {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
-        let raw = activity.project
+        if activity.isCodexDelegation {
+            guard case .request = fact else { return }
+        }
+        let raw = activity.isCodexDelegation ? "" : activity.project
         let folder = raw == activity.provider.displayName || raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),

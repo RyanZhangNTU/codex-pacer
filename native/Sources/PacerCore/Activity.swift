@@ -372,7 +372,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     // contain copied ancestor turns, including when the reader attaches mid-file.
     private var ownsRolloutSegment = false
     var ownsHistorySegment: Bool {
-        !ignoringInheritedHistory && !isIgnoredCodexSession && codexOrigin?.delegated != true &&
+        !ignoringInheritedHistory && !isIgnoredCodexSession &&
             (!isInternalReview || historyAccountingOnly) && (parentThreadID == nil || ownsRolloutSegment)
     }
     // An auto-review seen in the ordinary read may consume quota. It never

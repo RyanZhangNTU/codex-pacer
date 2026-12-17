@@ -1,0 +1,233 @@
+import Foundation
+
+package enum HistoryResult: String, Codable, Sendable {
+    case completed, interrupted, failed, unconfirmed, running, waiting
+}
+package struct HistoryTaskRow: Codable, Sendable {
+    package let id: String
+    package let provider: AgentProvider
+    package let project, host, model: String?
+    package let start, last: Int
+    package let result: HistoryResult
+    package let usage: HistoryUsage
+    package let rate: HistoryRate
+}
+package struct HistoryDayPage: Codable, Sendable {
+    package let summary: HistorySummary
+    package let tasks: [HistoryTaskRow]
+    package let count, offset: Int
+}
+package struct HistoryMessage: Codable, Sendable {
+    package let id: String
+    package let at, end: Int
+    package let label: String
+}
+package struct HistoryLane: Codable, Sendable {
+    package enum Kind: String, Codable, Sendable { case user, model, tool, background, backgroundWait }
+    package let kind: Kind
+    package let id: String
+    package let start, end: Int
+    package var firstOutput: Int?
+    package var tool: String?
+}
+package struct HistoryRequestDetail: Codable, Sendable {
+    package let id, segment: String
+    package var number: Int
+    package let at: Int
+    package let model: String?
+    package let sent, end, ttftMS, generationMS: Int?
+    package let generationRate, throughput: Double?
+    package let tokens: HistoryTokenBreakdown
+    package let context, capacity: Int?
+    package let contextPercent: Double?
+    package let compaction, afterCompaction: Bool
+    package let nextTool: String?
+    package let estimated, partial: Bool
+}
+package struct HistoryToolSummary: Codable, Sendable {
+    package enum Mode: String, Codable, Sendable { case foreground, background, unknown }
+    package let name: String?
+    package let mode: Mode
+    package var count = 0, measured = 0
+    package var totalMS, longestMS: Int?
+}
+package struct HistoryTimeSplit: Codable, Sendable {
+    package var generation = 0, firstOutput = 0, tools = 0, backgroundWait = 0, other = 0
+    package var total: Int { generation + firstOutput + tools + backgroundWait + other }
+}
+package struct HistoryTaskPage: Codable, Sendable {
+    package let task: HistoryTaskRow
+    package let messages: [HistoryMessage]
+    package let lanes: [HistoryLane]
+    package let split: HistoryTimeSplit
+    package let requests: [HistoryRequestDetail]
+    package let offset, count: Int
+    package let tools: [HistoryToolSummary]
+    package let toolCount, commandCount, automatic: Int
+    package let peakContextPercent: Double?
+    package let truncated: Bool
+}
+
+extension HistoryAnalytics {
+    private func taskWork(_ root: String) -> [HistoryWork] {
+        work.filter { $0.root == root && !$0.accounting && $0.intersects(current) }
+    }
+    /// For the local, cancellable title/command lookup only. Never serialize
+    /// these collector records in a page DTO.
+    package func taskSegments(_ id: String) -> [HistorySegment] {
+        guard !query.hideProjectNames else { return [] }
+        return taskWork(id).map(\.segment)
+    }
+    private func row(_ items: [HistoryWork]) -> HistoryTaskRow? {
+        guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
+        let segment = latest.segment
+        let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
+        let state = segment.marks.last(where: { $0.at < current.upperBound })?.state
+        let result: HistoryResult
+        switch state {
+        case .completed: result = .completed
+        case .failed: result = .failed
+        case .interrupted: result = .interrupted
+        case .waitingForUser, .paused: result = .waiting
+        case .running, .waitingForBackground:
+            let ended = gaps[segment.provider]?.contains { $0 > segment.start && $0 <= clock } == true
+            result = ended || bounds.end <= clock ? .unconfirmed : .running
+        default: result = .unconfirmed
+        }
+        let last = items.map(\.segment.last).max() ?? segment.last
+        return .init(id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
+                     host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
+                     start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
+                     result: result, usage: usage(items, in: current), rate: .preferred(requests))
+    }
+
+    package func dayPage(offset: Int = 0) -> HistoryDayPage {
+        let tasks = Dictionary(grouping: work.filter { !$0.accounting && $0.intersects(current) }, by: \.root)
+        let rows = tasks.values.compactMap(row).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        let start = max(0, min(offset, rows.count))
+        return .init(summary: summary(), tasks: Array(rows.dropFirst(start).prefix(60)), count: rows.count, offset: start)
+    }
+
+    package func taskPage(_ id: String, requestOffset: Int = 0) -> HistoryTaskPage? {
+        let items = taskWork(id)
+        guard let task = row(items) else { return nil }
+        var lanes: [HistoryLane] = [], messages: [HistoryMessage] = []
+        var details: [HistoryRequestDetail] = [], automatic = 0, total = 0, commands = 0
+        var stats: [String: HistoryToolSummary] = [:]
+        let users = items.filter { !$0.child && !$0.segment.continuation && current.contains($0.segment.start) }
+        for (i, user) in users.enumerated() {
+            let at = user.segment.start, end = i + 1 < users.count ? users[i + 1].segment.start : task.last
+            messages.append(.init(id: user.segment.id, at: at, end: end, label: L10n.date(at.historyDate, date: .omitted, calendar: calendar)))
+            lanes.append(.init(kind: .user, id: user.segment.id, start: at, end: at))
+        }
+        let running = HistoryRange.union(items.flatMap(\.running).compactMap { $0.overlap(current) })
+        for item in items {
+            let s = item.segment
+            for wait in item.background.compactMap({ $0.overlap(current) }) {
+                lanes.append(.init(kind: .backgroundWait, id: s.id + "-" + String(wait.lowerBound), start: wait.lowerBound, end: wait.upperBound))
+            }
+            let tools = s.tools.values.sorted { ($0.start ?? 0, $0.id) < ($1.start ?? 0, $1.id) }
+            for tool in tools {
+                guard let start = tool.start, start < current.upperBound, (tool.end ?? start) >= current.lowerBound else { continue }
+                // A DeepSeek job is the continuation of an existing call.
+                // Keep its lane but do not count the same invocation twice.
+                if let parent = tool.parent, let owner = s.tools[parent] {
+                    if let end = tool.end, end > start, let span = (start..<end).overlap(current) {
+                        lanes.append(.init(kind: .background, id: tool.id, start: span.lowerBound, end: span.upperBound, tool: owner.name))
+                    }
+                    continue
+                }
+                let mode: HistoryToolSummary.Mode = tool.mode == .background ? .background : tool.mode == .foreground ? .foreground : .unknown
+                let key = mode.rawValue + "/" + (tool.name ?? "")
+                var stat = stats[key] ?? HistoryToolSummary(name: tool.name, mode: mode)
+                if current.contains(start) {
+                    total += 1; stat.count += 1
+                    if ["bash", "exec_command", "shell_command"].contains(tool.name?.lowercased() ?? "") { commands += 1 }
+                }
+                if let end = tool.end, end >= start, let span = (start..<end).overlap(current) {
+                    lanes.append(.init(kind: mode == .background ? .background : .tool, id: tool.id,
+                                       start: span.lowerBound, end: span.upperBound, tool: tool.name))
+                    stat.measured += 1; stat.totalMS = (stat.totalMS ?? 0) + span.count
+                    stat.longestMS = max(stat.longestMS ?? 0, span.count)
+                }
+                stats[key] = stat
+            }
+            let requests = s.requests.values.filter { current.contains($0.at) }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
+            let compactions = s.compactions.filter { $0.trigger == .automatic && current.contains($0.at) }
+            automatic += compactions.count
+            let before = Set(compactions.compactMap { c in requests.lastIndex { ($0.start ?? $0.at) <= c.at } })
+            var nextTool = 0
+            for (i, r) in requests.enumerated() {
+                let time = r.end ?? r.at
+                while nextTool < tools.count && (tools[nextTool].start ?? 0) < time { nextTool += 1 }
+                let next = i + 1 < requests.count ? (requests[i+1].start ?? requests[i+1].at) : current.upperBound
+                let following = nextTool < tools.count && (tools[nextTool].start ?? 0) <= next ? tools[nextTool].id : nil
+                if let start = r.start, let end = r.end, end > start, let span = (start..<end).overlap(current) {
+                    let first = r.ttft.flatMap { (0...end - start).contains($0) ? min(span.upperBound, max(span.lowerBound, start + $0)) : nil }
+                    lanes.append(.init(kind: .model, id: r.id, start: span.lowerBound, end: span.upperBound, firstOutput: first))
+                }
+                var tokens = HistoryTokenBreakdown()
+                tokens.add(r.tokens)
+                var fraction: Double?
+                if let context = r.context, let capacity = r.capacity, capacity > 0 {
+                    fraction = TaskContextLevel(used: context, capacity: capacity, at: r.at.historyDate, codex: s.provider == .codex).map { $0.fraction * 100 }
+                }
+                let throughput = r.duration.flatMap { d in r.tokens.output.map { Double($0) * 1000 / Double(d) } }
+                details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
+                    sent: r.start, end: r.end, ttftMS: r.ttft, generationMS: r.generation,
+                    generationRate: r.generation == nil ? nil : r.tokensPerSecond, throughput: throughput,
+                    tokens: tokens, context: r.context, capacity: r.capacity, contextPercent: fraction,
+                    compaction: before.contains(i), afterCompaction: before.contains(i - 1),
+                    nextTool: following, estimated: r.timing == .observed || r.firstOutput == .observed, partial: r.partial))
+            }
+        }
+        details.sort { ($0.at, $0.id) < ($1.at, $1.id) }
+        lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+        let offset = max(0, min(requestOffset, details.count))
+        var visible = Array(details.dropFirst(offset).prefix(256))
+        for i in visible.indices { visible[i].number = offset + i + 1 }
+        let summary = stats.values.sorted {
+            if $0.totalMS != $1.totalMS { return ($0.totalMS ?? -1) > ($1.totalMS ?? -1) }
+            return ($0.name ?? "", $0.mode.rawValue) < ($1.name ?? "", $1.mode.rawValue)
+        }
+        return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
+                     split: Self.split(running, lanes), requests: visible, offset: offset, count: details.count,
+                     tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
+                     peakContextPercent: details.compactMap(\.contextPercent).max(),
+                     truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256)
+    }
+
+    /// Sweep simultaneous activities once. Foreground generation outranks TTFT,
+    /// then tool work, then a verified wait. Background jobs do not consume a
+    /// second copy of wall time. Unknown TTFT leaves model time unclassified.
+    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane]) -> HistoryTimeSplit {
+        var edges: [(Int, Int, Int)] = []
+        func add(_ type: Int, _ start: Int, _ end: Int) {
+            guard end > start else { return }
+            edges += [(start, type, 1), (end, type, -1)]
+        }
+        for r in running { add(0, r.lowerBound, r.upperBound) }
+        for lane in lanes {
+            switch lane.kind {
+            case .model:
+                if let first = lane.firstOutput { add(2, lane.start, first); add(1, first, lane.end) }
+            case .tool: add(3, lane.start, lane.end)
+            case .backgroundWait: add(4, lane.start, lane.end)
+            default: break
+            }
+        }
+        var result = HistoryTimeSplit(), counts = [Int](repeating: 0, count: 5), last = 0
+        for (at, kind, delta) in edges.sorted(by: { $0.0 < $1.0 }) {
+            let ms = at - last
+            if counts[0] > 0 {
+                if counts[1] > 0 { result.generation += ms }
+                else if counts[2] > 0 { result.firstOutput += ms }
+                else if counts[3] > 0 { result.tools += ms }
+                else if counts[4] > 0 { result.backgroundWait += ms }
+                else { result.other += ms }
+            }
+            counts[kind] += delta; last = at
+        }
+        return result
+    }
+}

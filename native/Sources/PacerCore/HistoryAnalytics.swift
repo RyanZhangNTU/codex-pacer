@@ -1,0 +1,325 @@
+import Foundation
+
+package enum HistoryPeriod: String, Codable, Sendable { case day, week, month }
+package enum HistoryMetric: String, Codable, Sendable { case time, tokens, hit, quota }
+package enum HistoryTokenGrouping: String, Codable, Sendable { case service, type }
+package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
+package enum HistoryRateBasis: String, Codable, Sendable { case generation, throughput }
+
+package struct HistoryQuery: Sendable {
+    package let period: HistoryPeriod
+    package let anchor: Date
+    package var provider: AgentProvider?
+    package var project: String?
+    package var host: String?
+    package var metric: HistoryMetric = .time
+    package var grouping: HistoryTokenGrouping = .service
+    package var axis: HistorySpeedAxis = .date
+    package var hideProjectNames = false
+    package init(_ period: HistoryPeriod, anchor: Date, provider: AgentProvider? = nil, project: String? = nil) {
+        self.period = period; self.anchor = anchor; self.provider = provider; self.project = project
+    }
+}
+
+struct HistoryBounds {
+    let current, previous: Range<Int>
+    let end: Int
+    let bins: [Range<Int>]
+    let quarters: [Range<Int>]
+    let next, back: Int
+
+    init(_ query: HistoryQuery, calendar: Calendar, now: Date) {
+        var cal = calendar
+        cal.firstWeekday = 2
+        let unit: Calendar.Component
+        switch query.period {
+        case .day: unit = .day
+        case .week: unit = .weekOfYear
+        case .month: unit = .month
+        }
+        let period = cal.dateInterval(of: unit, for: min(query.anchor, now))!
+        let start = period.start
+        let cutoff = min(period.end, now)
+        current = start.historyMS..<max(start.historyMS, cutoff.historyMS)
+        end = period.end.historyMS
+        back = cal.date(byAdding: unit, value: -1, to: start)!.historyMS
+        next = end
+        let before = query.period == .day ? cal.date(byAdding: .day, value: -7, to: start)! : back.historyDate
+        let lastEnd = cal.date(byAdding: unit, value: 1, to: before)!
+        // Compare the same wall-clock time, even on 23/25-hour days. A shorter
+        // preceding month ends at its own final midnight.
+        let days = cal.dateComponents([.day], from: start, to: cal.startOfDay(for: cutoff)).day ?? 0
+        let previousDate = cal.date(byAdding: .day, value: days, to: before) ?? lastEnd
+        let time = cal.dateComponents([.hour, .minute, .second, .nanosecond], from: cutoff)
+        let sameClock = cal.date(bySettingHour: time.hour ?? 0, minute: time.minute ?? 0, second: time.second ?? 0,
+                                 of: previousDate)?.addingTimeInterval(Double(time.nanosecond ?? 0) / 1e9)
+        let previousEnd = cutoff == period.end ? lastEnd : min(lastEnd, sameClock ?? previousDate)
+        previous = before.historyMS..<max(before.historyMS, previousEnd.historyMS)
+        func intervals(_ component: Calendar.Component, _ step: Int) -> [Range<Int>] {
+            var array: [Range<Int>] = [], date = start
+            while date < period.end, array.count < 128 {
+                guard let to = cal.date(byAdding: component, value: step, to: date), to > date else { break }
+                array.append(date.historyMS..<min(period.end, to).historyMS)
+                date = to
+            }
+            return array
+        }
+        bins = query.period == .day ? intervals(.hour, 1) : intervals(.day, 1)
+        quarters = query.period == .day ? intervals(.minute, 15) : bins
+    }
+}
+
+package struct HistoryTokenBreakdown: Codable, Sendable {
+    package var read = 0, write = 0, input = 0, output = 0
+    package var write5m = 0, write1h = 0
+    package var incomplete = false
+    package var newInput: Int { write + input }
+    package var total: Int { read + newInput + output }
+    package var hitPercent: Double? {
+        guard !incomplete, read + newInput > 0 else { return nil }
+        return Double(read) * 100 / Double(read + newInput)
+    }
+    mutating func add(_ t: HistoryTokens) {
+        guard t.valid else { incomplete = true; return }
+        if t.total == nil { incomplete = true }
+        read += t.read ?? 0; write += t.write ?? 0; input += t.input ?? 0; output += t.output ?? 0
+        write5m += t.write5m ?? 0; write1h += t.write1h ?? 0
+    }
+}
+package struct HistoryUsage: Codable, Sendable {
+    package var runningMS = 0, tasks = 0, requests = 0, peak = 0
+    package var tokens = HistoryTokenBreakdown()
+    package var partial = false
+    package var cny: Double?
+    package var credits: Double?
+    /// Estimated points against one provider's weekly cap. Mixed totals leave it blank.
+    package var estimatedPoints: Double?
+    package var tokensPerTask: Double? { tasks > 0 ? Double(tokens.total) / Double(tasks) : nil }
+}
+package struct HistoryServiceUsage: Codable, Sendable {
+    package let provider: AgentProvider
+    package let usage: HistoryUsage
+}
+package struct HistoryBucket: Codable, Sendable {
+    package let start, end: Int
+    package let label: String
+    package let usage: HistoryUsage?
+    package let services: [HistoryServiceUsage]
+}
+package struct HistoryRate: Codable, Sendable {
+    package let basis: HistoryRateBasis
+    package let median: Double?
+    package let samples: Int
+    package let ttftMS: Double?
+    package let ttftSamples: Int
+
+    init(_ requests: [HistoryRequest], basis: HistoryRateBasis) {
+        self.basis = basis
+        let speeds = requests.compactMap { r -> Double? in
+            guard !r.partial, let out = r.tokens.output, out > 0, r.timing != .unavailable,
+                  let ms = basis == .generation ? r.generation : r.duration, ms > 0 else { return nil }
+            return Double(out) * 1000 / Double(ms)
+        }
+        let times = requests.filter { !$0.partial && $0.firstOutput != .unavailable }.compactMap { $0.ttft.map(Double.init) }
+        median = historyMedian(speeds); samples = speeds.count
+        ttftMS = historyMedian(times); ttftSamples = times.count
+    }
+    static func preferred(_ requests: [HistoryRequest]) -> Self {
+        let generation = Self(requests, basis: .generation)
+        return generation.median == nil ? Self(requests, basis: .throughput) : generation
+    }
+}
+
+typealias HistoryRange = Range<Int>
+extension Range where Bound == Int {
+    func overlap(_ other: Self) -> Self? {
+        let from = Swift.max(lowerBound, other.lowerBound), to = Swift.min(upperBound, other.upperBound)
+        return to > from ? from..<to : nil
+    }
+    static func union(_ spans: [Self]) -> [Self] {
+        var result: [Self] = []
+        for span in spans.sorted(by: { $0.lowerBound < $1.lowerBound }) where !span.isEmpty {
+            if let last = result.last, last.upperBound >= span.lowerBound {
+                result[result.count - 1] = last.lowerBound..<Swift.max(last.upperBound, span.upperBound)
+            } else { result.append(span) }
+        }
+        return result
+    }
+}
+
+struct HistoryWork: Sendable {
+    let segment: HistorySegment
+    let root: String
+    let project: String?
+    let running, background: [HistoryRange]
+    let accounting: Bool
+    let partial: Bool
+    var provider: AgentProvider { segment.provider }
+    var child: Bool { segment.parent != nil }
+
+    init(_ s: HistorySegment, root: String, project: String?, gaps: [Int]) {
+        segment = s; self.root = root; self.project = project
+        accounting = s.accountingOnly
+        var active: [HistoryRange] = [], waiting: [HistoryRange] = []
+        var partial = s.partial
+        // Advance only to observed evidence. Source disappearance cannot close a
+        // task, and a persisted unfinished task cannot run forever on relaunch.
+        for (i, mark) in s.marks.enumerated() where mark.state == .running || mark.state == .waitingForBackground {
+            let next = i + 1 < s.marks.count ? s.marks[i + 1] : nil
+            var stop = next?.at ?? s.last
+            if next?.state == .gap || gaps.contains(where: { $0 > mark.at && $0 < stop }) {
+                let cutoff = min(stop, gaps.first { $0 > mark.at } ?? stop)
+                let evidence = s.requests.values.map(\.at) + s.tools.values.compactMap(\.end)
+                stop = evidence.filter { $0 >= mark.at && $0 < cutoff }.max() ?? mark.at
+                partial = true
+            }
+            if stop > mark.at {
+                active.append(mark.at..<stop)
+                if mark.state == .waitingForBackground { waiting.append(mark.at..<stop) }
+            }
+        }
+        if !accounting && s.marks.isEmpty { partial = true }
+        self.partial = partial
+        running = active; background = waiting
+    }
+    func intersects(_ range: HistoryRange) -> Bool {
+        segment.start < range.upperBound && segment.last >= range.lowerBound &&
+            (running.contains { $0.overlaps(range) } || segment.marks.contains { range.contains($0.at) } ||
+             segment.requests.values.contains { range.contains($0.at) } || segment.tools.values.contains { range.contains($0.start ?? $0.end ?? 0) } ||
+             segment.compactions.contains { range.contains($0.at) })
+    }
+}
+
+package struct HistoryAnalytics: Sendable {
+    let query: HistoryQuery
+    let bounds: HistoryBounds
+    let calendar: Calendar
+    let pricing: HistoryPricing
+    let work: [HistoryWork]
+    let allowances: [HistoryQuotaEstimator]
+    let gaps: [AgentProvider: [Int]]
+    let since: Int
+    let clock: Int
+
+    package init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current,
+                 pricing: HistoryPricing, since: Int = 0) {
+        self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since
+        let bounds = HistoryBounds(query, calendar: calendar, now: now)
+        self.bounds = bounds
+        let asOf = min(bounds.end - 1, now.historyMS)
+        clock = now.historyMS
+        var breaks: [AgentProvider: [Int]] = [:]
+        for day in days { for (p, times) in day.gaps { breaks[p, default: []] += times } }
+        for p in breaks.keys { breaks[p]?.sort() }
+        gaps = breaks
+        let segments = HistoryDay.joinedSegments(days)
+        let roots = Dictionary(grouping: segments, by: \.session)
+        var local: [AgentProvider: [HistoryRequest]] = [:], tasks: [HistoryWork] = []
+        for s in segments where query.provider == nil || s.provider == query.provider {
+            if s.host == nil { local[s.provider, default: []] += s.requests.values }
+            guard s.start < bounds.current.upperBound else { continue }
+            var root = s.session, folder = s.project, parent = s.parent
+            for _ in 0..<16 {
+                guard let id = parent, let owner = roots[id]?.last(where: { $0.start <= s.start }) ?? roots[id]?.first else { break }
+                root = id; folder = owner.project ?? folder; parent = owner.parent
+            }
+            if let project = query.project, folder != project || s.host != query.host { continue }
+            tasks.append(HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? []))
+        }
+        work = tasks
+        let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
+        let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
+        allowances = grouped.keys.sorted().compactMap { key in
+            guard let values = grouped[key], let p = values.first?.provider else { return nil }
+            return HistoryQuotaEstimator(samples: values, requests: local[p] ?? [], gaps: breaks[p] ?? [],
+                                         pricing: pricing, calendar: calendar, now: now.historyMS, through: asOf)
+        }
+    }
+
+    func weekly(_ p: AgentProvider) -> HistoryQuotaEstimator? {
+        allowances.first { $0.provider == p && $0.minutes == 10080 }
+    }
+    func usage(_ items: [HistoryWork], in range: HistoryRange) -> HistoryUsage {
+        var value = HistoryUsage()
+        var intervals: [String: [HistoryRange]] = [:]
+        var tasks = Set<String>(), providers = Set<AgentProvider>()
+        var points = 0.0, measured = false, missing = false
+        var weight = HistoryWeight()
+        for item in items where item.intersects(range) {
+            let s = item.segment
+            providers.insert(s.provider)
+            value.partial = value.partial || item.partial
+            if !item.accounting {
+                let spans = item.running.compactMap { $0.overlap(range) }
+                intervals[item.root, default: []] += spans
+                var dates = Set(spans.map { calendar.startOfDay(for: $0.lowerBound.historyDate) })
+                for span in spans {
+                    var day = calendar.startOfDay(for: span.lowerBound.historyDate)
+                    while let next = calendar.date(byAdding: .day, value: 1, to: day), next.historyMS < span.upperBound {
+                        dates.insert(next); day = next
+                    }
+                }
+                if dates.isEmpty { dates.insert(calendar.startOfDay(for: max(s.start, range.lowerBound).historyDate)) }
+                for day in dates { tasks.insert(item.root + "/" + String(day.historyMS)) }
+            }
+            let cycle = weekly(item.provider)
+            for r in s.requests.values where range.contains(r.at) {
+                value.requests += 1; value.tokens.add(r.tokens)
+                if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
+                else if s.provider == .deepseek { value.partial = true }
+                if let cycle {
+                    let w = pricing.weight(r, provider: s.provider)
+                    weight = weight + w
+                    if let point = cycle.point(at: r.at, scope: r.scope), s.host == nil {
+                        points += w.usd / point; measured = true
+                    } else { missing = true }
+                }
+            }
+            for tool in s.tools.values where range.contains(tool.start ?? 0) {
+                if let cost = tool.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
+            }
+            if range.contains(s.start), let credits = s.creditMicros {
+                value.credits = (value.credits ?? 0) + Double(credits) / 1e6
+            }
+        }
+        value.tasks = tasks.count
+        var edges: [(Int, Int)] = []
+        for spans in intervals.values {
+            for span in HistoryRange.union(spans) {
+                value.runningMS += span.count
+                edges.append((span.lowerBound, 1)); edges.append((span.upperBound, -1))
+            }
+        }
+        var active = 0
+        for (_, delta) in edges.sorted(by: <) { active += delta; value.peak = max(active, value.peak) }
+        if providers.count == 1 && measured && !missing && weight.eligible { value.estimatedPoints = points }
+        value.partial = value.partial || value.tokens.incomplete
+        return value
+    }
+    func services(_ items: [HistoryWork], in range: HistoryRange) -> [HistoryServiceUsage] {
+        let grouped = Dictionary(grouping: items.filter { $0.intersects(range) }, by: \.provider)
+        return grouped.keys.sorted(by: HarnessRegistry.orderedBefore).map { p in
+            .init(provider: p, usage: usage(grouped[p] ?? [], in: range))
+        }
+    }
+}
+
+extension HistoryRecorder {
+    /// Call only on demand. The returned snapshot is immutable and safe to project
+    /// off the main actor. The lookback covers seven preceding cycles and comparisons.
+    package func analytics(_ query: HistoryQuery, now: Date, calendar: Calendar = .current) async throws -> HistoryAnalytics {
+        let pricing = try HistoryPricing.bundled()
+        let bounds = HistoryBounds(query, calendar: calendar, now: now)
+        let from = min(bounds.previous.lowerBound, bounds.current.lowerBound - 56 * HistoryShard.span) - HistoryShard.span
+        // A historical day can precede its cycle's first reliable estimate.
+        // Read at most the rest of a week so the Day split agrees with Week.
+        let until = min(now.historyMS, bounds.end + 7 * HistoryShard.span)
+        let interval = DateInterval(start: max(0, from).historyDate, end: until.historyDate)
+        try Task.checkCancellation()
+        let (days, epoch) = try await snapshot(in: interval, calendar: calendar, pricingRevision: pricing.revision)
+        try Task.checkCancellation()
+        let result = HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: epoch.since)
+        try await checkEpoch(epoch)
+        return result
+    }
+}
