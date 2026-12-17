@@ -75,9 +75,15 @@ final class EngineProtocolTests: XCTestCase {
             let bytes = try JSONEncoder().encode(plan), decoded = try JSONDecoder().decode(EngineNavigationPlan.self, from: bytes)
             let row = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
             XCTAssertEqual(row["terminal"] as? String, "e30="); XCTAssertEqual(row["kind"] as? String, kind)
-            XCTAssertNil(row["hostApplication"]); XCTAssertNil(row["pid"]); XCTAssertNil(row["started"])
-            XCTAssertEqual(decoded, plan); XCTAssertNil(decoded.hostApplication)
+            XCTAssertNil(row["hostApplication"]); XCTAssertNil(row["pid"]); XCTAssertNil(row["started"]); XCTAssertNil(row["sshHost"])
+            XCTAssertEqual(decoded, plan); XCTAssertNil(decoded.hostApplication); XCTAssertNil(decoded.sshHost)
         }
+        let sshPlan = EngineNavigationPlan(applicationContext: UUID().uuidString, provider: .antigravity, sshHost: "dev-box")
+        let sshBytes = try JSONEncoder().encode(sshPlan)
+        let sshRow = try XCTUnwrap(JSONSerialization.jsonObject(with: sshBytes) as? [String: Any])
+        XCTAssertEqual(sshRow["kind"] as? String, "application")
+        XCTAssertEqual(sshRow["sshHost"] as? String, "dev-box")
+        XCTAssertEqual(try JSONDecoder().decode(EngineNavigationPlan.self, from: sshBytes), sshPlan)
     }
     private func command(_ method: String, _ params: [String: Any] = [:], version: Int = 1,
                          harnessModules: Bool? = nil) throws -> Data {

@@ -803,7 +803,7 @@ actor EngineRuntime {
             do {
                 var input = ActivityNavigationServices.Input(context: context, activity: target, home: home, transcript: transcript)
                 input.cachedHost = hostTracking.application(for: target, activities: activities, inbox: inbox)
-                input.remoteTarget = (target.provider == .claude ? claudeRemoteTargets : codexRemoteTargets).first { $0.id == target.sourceHostID }
+                input.remoteTarget = remoteTargets(for: target.provider).first { $0.id == target.sourceHostID }
                 input.allowsDurable = allowsRemoteSource(DurableActivityCatalog.hostID, provider: target.provider)
                 input.wslProfile = target.sourceHostID.flatMap { wslServices?.registry.profile(id: $0, provider: target.provider) }
                 if let profile = input.wslProfile, let services = wslServices,
@@ -819,7 +819,14 @@ actor EngineRuntime {
                     plan = .init(context: context, provider: target.provider, host: host)
                 } else if target.provider == .antigravity {
                     // A demo shows its own chat window; opening the real app could record private conversations.
-                    plan = demo ? try await navigationServices.resolve(input) : .init(applicationContext: context, provider: target.provider)
+                    if demo {
+                        plan = try await navigationServices.resolve(input)
+                    } else if target.sourceHostID != nil {
+                        guard let remote = input.remoteTarget else { throw ActivityNavigationError.unavailable }
+                        plan = .init(applicationContext: context, provider: target.provider, sshHost: antigravitySSHHost(for: remote))
+                    } else {
+                        plan = .init(applicationContext: context, provider: target.provider)
+                    }
                 } else if localHarnesses.definition(for: target.provider) != nil {
                     guard let url = harnessActivities[target.provider]?.conversationURLs[target.id] else {
                         throw ActivityNavigationError.unavailable
@@ -3040,13 +3047,23 @@ actor EngineRuntime {
             activityState.rememberCodexEndings(rows)
         }
     }
+    private func remoteTargets(for provider: AgentProvider) -> [RemoteActivityTarget] {
+        provider == .claude ? claudeRemoteTargets : provider == .antigravity ? antigravityRemoteHosts.targets : codexRemoteTargets
+    }
+    private func antigravitySSHHost(for remote: RemoteActivityTarget) -> String {
+        if let listed = antigravitySSHDestinations.first(where: {
+            $0 == remote.alias || $0 == remote.effectiveSSHHost || remote.sameMachineIDs.contains(ConnectionSource.sshPrefix + $0)
+        }) {
+            return listed
+        }
+        return remote.effectiveSSHHost
+    }
     private func allowsRemoteSource(_ source: String?, provider: AgentProvider) -> Bool {
         guard let source else { return true }
         if source == DurableActivityCatalog.hostID { return provider == .codex && monitorDurable && durableAccountScope != nil }
         if source.hasPrefix(ConnectionSource.wslPrefix) { return monitorWSL && wslServices?.registry.profile(id: source, provider: provider) != nil }
         if source == ClaudeCloudProjectState.sourceID { return provider == .claude && showClaudeCloudProjects }
-        let targets = provider == .claude ? claudeRemoteTargets : provider == .antigravity ? antigravityRemoteHosts.targets : codexRemoteTargets
-        return monitorSSH && targets.contains { $0.id == source }
+        return monitorSSH && remoteTargets(for: provider).contains { $0.id == source }
     }
 
     private func scheduleRemoteDiscovery() {
@@ -4159,7 +4176,7 @@ actor EngineRuntime {
         else if let source = entry.target.sourceHostID, source.hasPrefix(ConnectionSource.wslPrefix) {
             sourceIsCurrent = monitorWSL && wslServices?.registry.profile(id: source, provider: entry.target.provider) != nil
         } else {
-            sourceIsCurrent = monitorSSH && (entry.target.provider == .claude ? claudeRemoteTargets : codexRemoteTargets).contains { $0.id == entry.target.sourceHostID }
+            sourceIsCurrent = monitorSSH && remoteTargets(for: entry.target.provider).contains { $0.id == entry.target.sourceHostID }
         }
         return active && projectionReady && navigationEntry(context: entry.link.context)?.link == entry.link && enabled.contains(entry.target.provider) && sourceIsCurrent &&
             entry.members.allSatisfy({ inbox.isCurrentSource($0.source) }) &&
