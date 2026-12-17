@@ -21,7 +21,8 @@ struct WindowsSSHResume: Codable, Equatable, Sendable {
         case .claude:
             guard let resume = ClaudeRemoteResume.command(sessionID: session) else { return nil }
             command = resume
-        case .codex: command = "exec codex resume " + session.lowercased()
+        case .codex:
+            command = #"exec sh -c 'c=$(command -v codex 2>/dev/null || true); if [ -z "$c" ]; then for p in "$HOME/.local/bin/codex" "$HOME/.npm-global/bin/codex" "$HOME/.npm/bin/codex" "$HOME/.volta/bin/codex" "$HOME/.bun/bin/codex" "$HOME/.nvm/versions/node"/*/bin/codex; do [ -x "$p" ] && c="$p"; done; fi; if [ -n "$c" ]; then PATH="${c%/*}:$PATH"; export PATH; exec "$c" resume "$1"; fi; exec codex resume "$1"' sh "# + session.lowercased()
         default: return nil
         }
         return args + [command]

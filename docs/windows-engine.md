@@ -177,7 +177,7 @@ Windows reads hosts already saved by Codex or Claude, with the shared discovery,
 - **ssh.exe:** `%SystemRoot%\System32\OpenSSH\ssh.exe` first, then absolute PATH entries. Routes resolve through bounded `ssh -G` output.
 - **Connection policy:** `BatchMode=yes` and `StrictHostKeyChecking=yes`; password prompts, host-key updates, local commands, agent and port forwarding and connection sharing are off. Pacer never edits SSH config or `known_hosts`. A host without access stays unavailable until the user sets access up.
 - **Commands:** the shared collector command travels in a bounded, length-prefixed stdin frame that a small remote Python bootstrap reads before running it. This avoids the Windows command-line limit without writing a helper to the remote host.
-- **Opening a task:** a base64 plan goes to a console mode of `PacerEngine.exe` (`--ssh-terminal`), which revalidates the route and UUID before launching SSH with a TTY, in Windows Terminal or else a normal console. Codex runs `codex resume <UUID>`, Claude the shared `ClaudeRemoteResume` program; neither sends a prompt.
+- **Opening a task:** official Codex SSH tasks on the default profile open directly in Codex Desktop (`codex://threads/<UUID>?hostId=...`) when Codex Desktop is installed; otherwise a base64 plan goes to a console mode of `PacerEngine.exe` (`--ssh-terminal`), which revalidates the route and UUID before launching SSH with a TTY, in Windows Terminal or else a normal console. Codex runs `codex resume <UUID>` (also checking user-local and nvm `bin` directories), Claude the shared `ClaudeRemoteResume` program; neither sends a prompt.
 
 ### Claude remote hooks
 

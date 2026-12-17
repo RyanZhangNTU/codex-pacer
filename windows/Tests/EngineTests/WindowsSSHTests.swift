@@ -239,6 +239,41 @@ final class WindowsSSHTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(EngineNavigationPlan.self, from: encoded), plan)
         input.remoteTarget = .init(id: "other", name: "", alias: "alias-a", home: "")
         XCTAssertThrowsError(try WindowsActivityNavigation.resolve(input))
+
+        let userHome = URL(fileURLWithPath: "C:/fixture-user"), defaultCodexHome = userHome.appendingPathComponent(".codex")
+        let codexSSH = SessionActivity(id: "codex-ssh", sourceHostID: target().id, provider: .codex, sessionID: thread)
+        var codexInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: codexSSH, home: defaultCodexHome, transcript: nil)
+        codexInput.remoteTarget = target()
+        let desktopPlan = try WindowsActivityNavigation.resolve(codexInput, userHome: userHome, hasCodexDesktop: { true })
+        XCTAssertEqual(desktopPlan.kind, "application")
+        XCTAssertEqual(desktopPlan.url, "codex://threads/\(thread)?hostId=remote-ssh-discovered:alias-a")
+
+        let managedTarget = RemoteActivityTarget(id: "remote-ssh-codex-managed:host1", name: "Host 1", alias: "host1", home: "~/.codex")
+        let managedSSH = SessionActivity(id: "codex-managed-ssh", sourceHostID: managedTarget.id, provider: .codex, sessionID: thread)
+        var managedInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: managedSSH, home: defaultCodexHome, transcript: nil)
+        managedInput.remoteTarget = managedTarget
+        let managedPlan = try WindowsActivityNavigation.resolve(managedInput, userHome: userHome, hasCodexDesktop: { true })
+        XCTAssertEqual(managedPlan.kind, "application")
+        XCTAssertEqual(managedPlan.url, "codex://threads/\(thread)?hostId=remote-ssh-codex-managed:host1")
+
+        let noDesktopPlan = try WindowsActivityNavigation.resolve(codexInput, userHome: userHome, hasCodexDesktop: { false })
+        XCTAssertEqual(noDesktopPlan.kind, "terminal")
+
+        var customHomeInput = codexInput
+        customHomeInput = .init(context: codexInput.context, activity: codexSSH, home: userHome.appendingPathComponent("custom-codex"), transcript: nil)
+        customHomeInput.remoteTarget = target()
+        XCTAssertEqual(try WindowsActivityNavigation.resolve(customHomeInput, userHome: userHome, hasCodexDesktop: { true }).kind, "terminal")
+
+        var embeddedSSH = codexSSH
+        embeddedSSH.setCodexOrigin(.init(embedded: true, ignored: false))
+        var embeddedInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: embeddedSSH, home: defaultCodexHome, transcript: nil)
+        embeddedInput.remoteTarget = target()
+        XCTAssertEqual(try WindowsActivityNavigation.resolve(embeddedInput, userHome: userHome, hasCodexDesktop: { true }).kind, "terminal")
+
+        let codexCommand = try XCTUnwrap(WindowsSSHResume(provider: .codex, session: thread, target: target()).arguments?.last)
+        XCTAssertTrue(codexCommand.contains(".nvm/versions/node"))
+        XCTAssertTrue(codexCommand.contains("resume \"$1\"' sh " + thread))
+        XCTAssertFalse(codexCommand.contains("--prompt"))
     }
     func testClaudeOnlySSHSourceProjectsADelegatedCodexRunAndRevokesItOnDisable() async throws {
         let (root, ssh, environment) = try fixture(), capture = SSHEngineCapture()

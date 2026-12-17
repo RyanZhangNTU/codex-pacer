@@ -21,7 +21,8 @@ enum WindowsActivityNavigation {
                         environment: [String: String] = ProcessInfo.processInfo.environment,
                         records: [ClaudeDesktopRecords.Record]? = nil,
                         writers: (URL, URL) -> [WindowsProcessIdentity]? = { WindowsProcessOwnership.writers(of: $0, within: $1) },
-                        host: (WindowsProcessIdentity) -> WindowsProcessHost? = { WindowsProcessHost.nearest(to: $0) }) throws -> EngineNavigationPlan {
+                        host: (WindowsProcessIdentity) -> WindowsProcessHost? = { WindowsProcessHost.nearest(to: $0) },
+                        hasCodexDesktop: () -> Bool = { !WindowsPackageLocations.find(family: "OpenAI.Codex_2p2nqsd0c76g0").isEmpty }) throws -> EngineNavigationPlan {
         let activity = input.activity, provider = activity.provider
         guard provider == .claude || provider == .codex, !activity.isInternalReview, !activity.isIgnoredCodexSession else { throw ActivityNavigationError.unavailable }
         if activity.claudeCloud != nil, let url = activity.threadURL, let web = activity.claudeCloudWebURL {
@@ -33,17 +34,21 @@ enum WindowsActivityNavigation {
             return .init(context: input.context, provider: provider, terminal: token, kind: "wslTerminal")
         }
         guard let session = activity.threadID, UUID(uuidString: session) != nil else { throw ActivityNavigationError.unavailable }
+        let defaultProfile = isDefaultProfile(input.home, provider: provider, userHome: userHome)
         if activity.sourceHostID == DurableActivityCatalog.hostID {
-            guard provider == .codex, input.allowsDurable, isDefaultProfile(input.home, provider: provider, userHome: userHome),
+            guard provider == .codex, input.allowsDurable, defaultProfile,
                   let url = activity.threadURL else { throw ActivityNavigationError.unavailable }
             return .init(context: input.context, provider: provider, url: url)
         }
         if let source = activity.sourceHostID {
-            guard let target = input.remoteTarget, target.id == source,
-                  let token = WindowsSSHResume(provider: provider, session: session, target: target).token else { throw ActivityNavigationError.unavailable }
+            guard let target = input.remoteTarget, target.id == source else { throw ActivityNavigationError.unavailable }
+            if provider == .codex, !activity.launchedByEmbeddingApp, defaultProfile, hasCodexDesktop(),
+               let url = activity.threadURL {
+                return .init(context: input.context, provider: provider, url: url)
+            }
+            guard let token = WindowsSSHResume(provider: provider, session: session, target: target).token else { throw ActivityNavigationError.unavailable }
             return .init(context: input.context, provider: provider, terminal: token)
         }
-        let defaultProfile = isDefaultProfile(input.home, provider: provider, userHome: userHome)
         if provider == .codex, !activity.launchedByEmbeddingApp {
             guard defaultProfile, let url = activity.threadURL else { throw ActivityNavigationError.unavailable }
             return .init(context: input.context, provider: provider, url: url)

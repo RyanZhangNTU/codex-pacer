@@ -19,6 +19,8 @@ internal static class ConversationApplicationChecks
         string local = "claude://code/continue?session=local_" + session;
         Check(await apps.OpenConversationAsync(Local(local)) && launched[0].Family == "Claude_pzs8sxrjxfjjc", "Claude links must target the registered Claude package");
         Check(await apps.OpenConversationAsync(Local("codex://threads/" + session, provider: "codex")) && launched[1].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex links must target the registered Codex package");
+        Check(await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-discovered:dev-box", provider: "codex")) && launched[2].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex discovered SSH links must target the registered Codex package");
+        Check(await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-codex-managed:host1", provider: "codex")) && launched[3].Family == "OpenAI.Codex_2p2nqsd0c76g0", "Codex managed SSH links must target the registered Codex package");
         succeeds = false;
         Check(!await apps.OpenConversationAsync(Local(local)) && pages.Count == 0, "A failed local open cannot fall back to an unrelated web chat");
         string cloud = "claude://code/project/chan_fixture123?thread=session_thread123", web = "https://claude.ai/code/project/chan_fixture123?thread=session_thread123";
@@ -40,6 +42,8 @@ internal static class ConversationApplicationChecks
         Check(!await apps.OpenConversationAsync(Local(cloud, "https://claude.ai/code/project/chan_another123")), "Cloud fallback must match its exact destination");
         Check(!await apps.OpenConversationAsync(Local("codex://threads//" + session, provider: "codex")), "Codex must reject extra path segments");
         Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?config=anything", provider: "codex")), "Codex navigation cannot pass configuration or prompts");
+        Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-unknown:dev-box", provider: "codex")), "Codex must reject unknown SSH hostId prefixes");
+        Check(!await apps.OpenConversationAsync(Local("codex://threads/" + session + "?hostId=remote-ssh-discovered:../bad", provider: "codex")), "Codex must reject unsafe SSH hostId values");
         Check(launched.Count == before && pages.Count == browserBefore, "Rejected plans must not reach any OS launch callback");
         Check(await apps.OpenConversationAsync(new(context, "claude", "host", null, null, 12, 34)) && hosts.Count == 1, "An owner plan may activate its existing process instance");
         Check(!await apps.OpenConversationAsync(new(context, "claude", "host", local, null, 12, 34)), "An owner plan cannot contain an executable or URI");
