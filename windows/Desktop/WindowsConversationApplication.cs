@@ -163,7 +163,7 @@ internal sealed class WindowsConversationApplication
         Path.Combine(AppContext.BaseDirectory, "Engine"), "pacer_host_window_activate"));
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int ActivateHost(uint pid, ulong started);
 
-    internal async Task<bool> OpenAsync(EngineNavigationPlan plan)
+    internal async Task<bool> OpenAsync(EngineNavigationPlan plan, Func<string, Task<bool>>? resumeCodexSsh = null)
     {
         if (!Guid.TryParse(plan.Context, out _)) return false;
         try
@@ -195,6 +195,9 @@ internal sealed class WindowsConversationApplication
             var app = WindowsDesktopApplications.KnownApplication(plan.Provider);
             try { if (app != null && registered(app.Family) && await protocol(app.Family, uri!)) return true; }
             catch (Exception error) when (Recoverable(error)) { }
+            if (plan.Provider == "codex" && resumeCodexSsh != null &&
+                Uri.UnescapeDataString(uri!.Query).StartsWith("?hostId=remote-ssh-", StringComparison.Ordinal))
+                return await resumeCodexSsh(plan.Context);
             return fallback != null && await web(fallback);
         }
         catch (Exception error) when (Recoverable(error)) { return false; }
@@ -310,7 +313,7 @@ internal sealed class WindowsConversationApplication
         if (provider == "codex")
         {
             if (candidate.Scheme != "codex" || candidate.Host != "threads" || !candidate.AbsolutePath.StartsWith("/", StringComparison.Ordinal) || !Guid.TryParseExact(candidate.AbsolutePath[1..], "D", out _) ||
-                (key != null && (key != "hostId" || !Regex.IsMatch(argument!, @"\A(?:durable|remote-(?:ssh-discovered:[A-Za-z0-9][A-Za-z0-9._-]{0,128}|control:[A-Za-z0-9_-]{1,128}))\z"))) || fallbackValue != null) return false;
+                (key != null && (key != "hostId" || !Regex.IsMatch(argument!, @"\A(?:durable|remote-(?:ssh-(?:discovered|codex-managed):[A-Za-z0-9][A-Za-z0-9._-]{0,128}|control:[A-Za-z0-9_-]{1,128}))\z"))) || fallbackValue != null) return false;
         }
         else if (provider == "claude")
         {

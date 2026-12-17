@@ -339,9 +339,18 @@ public partial class App : Application
             async link =>
             {
                 var plan = await engine.QueryAsync<EngineNavigationPlan>("prepareActivityOpen", new { context = link.Context });
-                if (quitting || !settingsSession.Current.SystemNotifications || plan.Context != link.Context || plan.Provider != link.Provider ||
-                    !await applications.OpenConversationAsync(plan, context => engine.QueryAsync<bool>("activateActivityHost", new { context }))) return false;
-                await engine.SendAsync("completeActivityOpen", new { context = link.Context }); return true;
+                bool Current() => !quitting && settingsSession.Current.SystemNotifications;
+                bool opened = false;
+                try
+                {
+                    opened = Current() && plan.Context == link.Context && plan.Provider == link.Provider &&
+                        await applications.OpenConversationAsync(plan, engine, Current);
+                    return opened;
+                }
+                finally
+                {
+                    await engine.SendAsync(opened ? "completeActivityOpen" : "cancelActivityOpen", new { context = link.Context });
+                }
             },
             provider => { Dispatcher.Invoke(() => OpenProviderSettings(provider)); return true; },
             () => WindowsConversationApplication.OpenApplicationAsync("antigravity"));

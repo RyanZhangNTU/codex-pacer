@@ -49,10 +49,18 @@ internal sealed class WindowsDesktopApplications
         harnessScanned = true; nextHarnessScan = now + 60_000; return cachedHarness;
     }
     internal bool CanOpenHarness => Harness() != null;
-    internal Task<bool> OpenConversationAsync(EngineNavigationPlan plan, Func<string, Task<bool>>? activatePreparedHost = null) =>
+    internal Task<bool> OpenConversationAsync(EngineNavigationPlan plan, EngineClient engine, Func<bool> isCurrent) =>
+        OpenConversationAsync(plan, context => engine.QueryAsync<bool>("activateActivityHost", new { context }), async context =>
+        {
+            if (!isCurrent()) return false;
+            string token = await engine.QueryAsync<string>("prepareCodexSSHResume", new { context });
+            return isCurrent() && await WindowsSshTerminal.OpenAsync(new(context, "codex", "terminal", null, null, null, null, token));
+        });
+    internal Task<bool> OpenConversationAsync(EngineNavigationPlan plan, Func<string, Task<bool>>? activatePreparedHost = null,
+        Func<string, Task<bool>>? resumeCodexSsh = null) =>
         plan.Kind == "host" && activatePreparedHost != null
             ? WindowsConversationApplication.IsHostPlan(plan) ? activatePreparedHost(plan.Context) : Task.FromResult(false)
-            : conversations.OpenAsync(plan);
+            : conversations.OpenAsync(plan, resumeCodexSsh);
     internal IReadOnlyList<DesktopApplication> Available()
     {
         var apps = Known.Where(value => registered(value.Family)).ToList();

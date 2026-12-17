@@ -35,6 +35,14 @@ private final class SSHEngineCapture: @unchecked Sendable {
     private var data: [Data] = []
     func append(_ bytes: Data) { lock.lock(); data.append(bytes); lock.unlock() }
     func snapshot() -> EngineSnapshot? { lock.lock(); defer { lock.unlock() }; return data.reversed().compactMap { try? JSONDecoder().decode(EngineSnapshot.self, from: $0) }.first }
+    func reply(to command: Data) throws -> [String: Any] {
+        let id = try EngineCommand.decode(command).id
+        let frames = lock.withLock { data }
+        for frame in frames.reversed() {
+            if let row = try? JSONSerialization.jsonObject(with: frame) as? [String: Any], row["id"] as? String == id { return row }
+        }
+        throw CodexClientError.invalidResponse
+    }
 }
 
 final class WindowsSSHTests: XCTestCase {
@@ -239,6 +247,75 @@ final class WindowsSSHTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(EngineNavigationPlan.self, from: encoded), plan)
         input.remoteTarget = .init(id: "other", name: "", alias: "alias-a", home: "")
         XCTAssertThrowsError(try WindowsActivityNavigation.resolve(input))
+
+        let userHome = URL(fileURLWithPath: "C:/fixture-user"), defaultCodexHome = userHome.appendingPathComponent(".codex")
+        let codexSSH = SessionActivity(id: "codex-ssh", sourceHostID: target().id, provider: .codex, sessionID: thread)
+        var codexInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: codexSSH, home: defaultCodexHome, transcript: nil)
+        codexInput.remoteTarget = target()
+        let desktopPlan = try WindowsActivityNavigation.resolve(codexInput, userHome: userHome, hasCodexDesktop: { true })
+        XCTAssertEqual(desktopPlan.kind, "application")
+        XCTAssertEqual(desktopPlan.url, "codex://threads/\(thread)?hostId=remote-ssh-discovered:alias-a")
+
+        let managedTarget = RemoteActivityTarget(id: "remote-ssh-codex-managed:host1", name: "Host 1", alias: "host1", home: "~/.codex")
+        let managedSSH = SessionActivity(id: "codex-managed-ssh", sourceHostID: managedTarget.id, provider: .codex, sessionID: thread)
+        var managedInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: managedSSH, home: defaultCodexHome, transcript: nil)
+        managedInput.remoteTarget = managedTarget
+        let managedPlan = try WindowsActivityNavigation.resolve(managedInput, userHome: userHome, hasCodexDesktop: { true })
+        XCTAssertEqual(managedPlan.kind, "application")
+        XCTAssertEqual(managedPlan.url, "codex://threads/\(thread)?hostId=remote-ssh-codex-managed:host1")
+
+        let noDesktopPlan = try WindowsActivityNavigation.resolve(codexInput, userHome: userHome, hasCodexDesktop: { false })
+        XCTAssertEqual(noDesktopPlan.kind, "terminal")
+
+        var customHomeInput = codexInput
+        customHomeInput = .init(context: codexInput.context, activity: codexSSH, home: userHome.appendingPathComponent("custom-codex"), transcript: nil)
+        customHomeInput.remoteTarget = target()
+        XCTAssertEqual(try WindowsActivityNavigation.resolve(customHomeInput, userHome: userHome, hasCodexDesktop: { true }).kind, "terminal")
+
+        var embeddedSSH = codexSSH
+        embeddedSSH.setCodexOrigin(.init(embedded: true, ignored: false))
+        var embeddedInput = ActivityNavigationServices.Input(context: UUID().uuidString, activity: embeddedSSH, home: defaultCodexHome, transcript: nil)
+        embeddedInput.remoteTarget = target()
+        XCTAssertEqual(try WindowsActivityNavigation.resolve(embeddedInput, userHome: userHome, hasCodexDesktop: { true }).kind, "terminal")
+
+        let codexCommand = try XCTUnwrap(WindowsSSHResume(provider: .codex, session: thread, target: target()).arguments?.last)
+        XCTAssertTrue(codexCommand.contains(".nvm/versions/node"))
+        XCTAssertTrue(codexCommand.contains("resume \"$1\"' sh " + thread))
+        XCTAssertFalse(codexCommand.contains("--prompt"))
+    }
+    func testCodexResumeHonorsPathThenLocalBinsThenNumericNvmVersion() async throws {
+        let (root, _, environment) = try fixture()
+        let git = WindowsEnvironment.value("ProgramFiles", in: environment) ?? "C:/Program Files"
+        let shell = URL(fileURLWithPath: git).appendingPathComponent("Git/bin/sh.exe")
+        guard FileManager.default.fileExists(atPath: shell.path) else { throw XCTSkip("Requires Git for Windows sh") }
+        let resume = try XCTUnwrap(WindowsSSHResume(provider: .codex, session: thread, target: target()).arguments?.last)
+        let script = #"""
+        HOME=$(cygpath -u "$PACER_SSH_FIXTURE_ROOT") || exit 1
+        PATH=/usr/bin:/bin
+        export HOME PATH
+        if command -v codex >/dev/null 2>&1; then exit 1; fi
+        PATH="$HOME/preferred:$PATH"
+        """# + "\n" + resume
+        func install(_ bin: String) throws {
+            let directory = root.appendingPathComponent(bin)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try Data("#!/bin/sh\nprintf '%s\\n' \"\(bin)|$#|$1|$2\"\n".utf8).write(to: directory.appendingPathComponent("codex"))
+        }
+        func check(_ expected: String, line: UInt = #line) async {
+            let data = await WindowsSubprocess.capture(executable: shell, arguments: ["-c", script], timeout: 10, limit: 1024, environment: environment)
+            XCTAssertEqual(data.flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .newlines),
+                           "\(expected)|2|resume|\(thread)", line: line)
+        }
+        let best = ".nvm/versions/node/v22.14.0/bin"
+        try install(best)
+        try install(".nvm/versions/node/v22.9.0/bin")
+        try install(".nvm/versions/node/v99.0.0-beta/bin")
+        await check(best)
+        try install(".local/bin")
+        try install(".npm-global/bin")
+        await check(".local/bin")
+        try install("preferred")
+        await check("preferred")
     }
     func testClaudeOnlySSHSourceProjectsADelegatedCodexRunAndRevokesItOnDisable() async throws {
         let (root, ssh, environment) = try fixture(), capture = SSHEngineCapture()
@@ -298,7 +375,7 @@ final class WindowsSSHTests: XCTestCase {
     }
 
     func testEngineSettingClosesAndReopensSSHProjectionAcrossSleepAndWake() async throws {
-        let (root, ssh, environment) = try fixture(), codex = root.appendingPathComponent("codex"), capture = SSHEngineCapture()
+        let (root, ssh, environment) = try fixture(), codex = root.appendingPathComponent(".codex"), capture = SSHEngineCapture()
         let id = target().id
         try write(["codex-managed-remote-connections": [["hostId": id, "alias": "alias-a", "source": "discovered"]],
             "remote-connection-auto-connect-by-host-id": [id: true]], to: codex.appendingPathComponent(".codex-global-state.json"))
@@ -309,7 +386,9 @@ final class WindowsSSHTests: XCTestCase {
         let services = WindowsSSHServices(ssh: ssh, userHome: root, desktopFile: root.appendingPathComponent("desktop.json"), environment: environment,
             resolve: { _, port in .init(hostname: "same.example", user: "fixture", port: port ?? 22) })
         let runtime = EngineRuntime(demo: false, dismissalStore: nil,
-            desktopServices: .init(), sshServices: services, output: { capture.append($0) })
+            desktopServices: .init(), sshServices: services, navigationServices: .init { input in
+                try WindowsActivityNavigation.resolve(input, userHome: root, hasCodexDesktop: { true })
+            }, output: { capture.append($0) })
         func command(_ method: String, _ params: [String: Any] = [:]) throws -> Data {
             try JSONSerialization.data(withJSONObject: ["protocolVersion": 1, "id": UUID().uuidString, "method": method, "params": params])
         }
@@ -319,6 +398,23 @@ final class WindowsSSHTests: XCTestCase {
         XCTAssertFalse(String(describing: capture.snapshot()).contains("PRIVATE TASK SENTINEL"))
         let helpers = helperPIDs(root)
         XCTAssertFalse(helpers.isEmpty)
+        let link = try XCTUnwrap(capture.snapshot()?.activityLinks?.first { $0.provider == "codex" })
+        func request(_ method: String) async throws -> [String: Any] {
+            let data = try command(method, ["context": link.context])
+            _ = await runtime.receive(data)
+            return try capture.reply(to: data)
+        }
+        let prepared = try await request("prepareActivityOpen")
+        let plan = try XCTUnwrap(prepared["value"] as? [String: Any])
+        XCTAssertEqual(plan["kind"] as? String, "application")
+        XCTAssertNil(plan["terminal"])
+        let fallback = try await request("prepareCodexSSHResume")
+        let token = try XCTUnwrap(fallback["value"] as? String)
+        XCTAssertEqual(WindowsSSHResume.decode(token), WindowsSSHResume(provider: .codex, session: thread, target: target()))
+        let replay = try await request("prepareCodexSSHResume")
+        XCTAssertEqual(replay["code"] as? String, "staleActivityOpen")
+        _ = await runtime.receive(try command("cancelActivityOpen", ["context": link.context]))
+        _ = try await request("prepareActivityOpen")
         _ = await runtime.receive(try command("configure", ["sshHostsOff": [id, "wsl:ignored", 42] as [Any]]))
         try await wait {
             guard let snapshot = capture.snapshot(), let page = snapshot.connections else { return false }
@@ -330,6 +426,8 @@ final class WindowsSSHTests: XCTestCase {
         try await wait { helpers.allSatisfy { !self.running($0) } }
         #endif
         let attemptsWhileOff = helperPIDs(root).count
+        let revoked = try await request("prepareCodexSSHResume")
+        XCTAssertEqual(revoked["code"] as? String, "staleActivityOpen")
         _ = await runtime.receive(try command("refreshTaskSources"))
         XCTAssertFalse(capture.snapshot()?.sources.contains { $0.transport == "ssh" } == true)
         XCTAssertEqual(helperPIDs(root).count, attemptsWhileOff, "A host turned off is not connected again")
