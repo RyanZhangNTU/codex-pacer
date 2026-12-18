@@ -50,7 +50,12 @@ public actor ClaudeActivityMonitor {
         let target: RemoteActivityTarget
         let identity: UUID
         let process: any ChildProcessConnection
-        let history: RemoteHistoryConnection?
+        var history: RemoteHistoryConnection?
+        var recordsClaude: Bool
+        var recordsRunner: Bool
+        var handshake: RemoteHistoryHandshake?
+        var ticket: RemoteHistoryTicket?
+        var lastRoot: String?
         var runnerFeed = RemoteCodexFeed()
         var buffer = Data()
         var state: ClaudeActivityState
@@ -58,6 +63,21 @@ public actor ClaudeActivityMonitor {
         var delegationSnapshot: ClaudeCodexDelegation.RemoteSnapshot?
         var lastFrame: Date
         var retainedTranscripts: Set<String> = []
+
+        mutating func drainHistory() {
+            guard let batch = state.history else { return }
+            ticket?.submit(batch)
+            state.history = HistoryBatch()
+        }
+
+        mutating func detachHistory() {
+            drainHistory()
+            ticket?.reset()
+            ticket = nil
+            handshake = nil
+            state.historySince = nil
+            state.history = nil
+        }
     }
     private var connections: [String: Connection] = [:]
     private var disconnected: [String: ClaudeActivityState] = [:] { didSet { projectedRemotes = nil } }
@@ -94,10 +114,9 @@ public actor ClaudeActivityMonitor {
                       retryingRemoteSources: Set<String> = [], update: @escaping DelegationUpdate) async {
         // A (re)start always delivers: the host may have cleared its copy.
         let revision = targetRevision
-        if self.remoteHistory !== remoteHistory {
-            for id in Array(connections.keys) { stopRemote(id) }
-        }
+        let replaced = self.remoteHistory !== remoteHistory
         self.remoteHistory = remoteHistory
+        updateRemoteHistory(replaced: replaced)
         callback = update; policy = refreshPolicy; lastPublication = nil
         if self.home != home {
             stopLocal(); self.home = home; localReader.reset(); local = ClaudeActivityState()
@@ -197,12 +216,34 @@ public actor ClaudeActivityMonitor {
                 let (sum, overflow) = partial.addingReportingOverflow(value.state.unmatchedRequests); return overflow ? Int.max : sum
             }]
     }
-    /// Codex can be switched while a Claude helper remains connected.
-    package func updateRunnerHistory() {
-        let enabled = remoteHistory?.recordsCodex == true
-        guard var data = try? JSONSerialization.data(withJSONObject: ["runnerHistory": enabled]) else { return }
-        data.append(10)
-        for (id, connection) in connections where !id.hasPrefix(ConnectionSource.wslPrefix) {
+    /// Recording switches travel on the live pipe. Enabling Claude requires
+    /// a fresh handshake before any more rows can reach its recorder.
+    package func updateRemoteHistory() { updateRemoteHistory(replaced: false) }
+    private func updateRemoteHistory(replaced: Bool) {
+        guard !connections.isEmpty else { return }
+        let claude = remoteHistory?.recordsClaude == true
+        let codex = remoteHistory?.recordsCodex == true
+        for (id, var connection) in connections {
+            let ssh = !id.hasPrefix(ConnectionSource.wslPrefix)
+            var settings = [String: Bool]()
+            if replaced || connection.recordsClaude != claude {
+                connection.detachHistory()
+                connection.recordsClaude = claude
+                settings["claudeHistory"] = claude
+            }
+            if ssh && (replaced || connection.recordsRunner != codex) {
+                connection.runnerFeed.lost()
+                connection.runnerFeed = RemoteCodexFeed()
+                connection.recordsRunner = codex
+                settings["runnerHistory"] = codex
+            }
+            if replaced {
+                connection.history?.close()
+                connection.history = remoteHistory?.connect(wanted[id] ?? connection.target, id: UUID())
+            }
+            guard !settings.isEmpty, var data = ClaudeActivityRecord.encode(settings) else { continue }
+            connections[id] = connection
+            data.append(10)
             try? connection.process.write(data)
         }
     }
@@ -241,6 +282,7 @@ public actor ClaudeActivityMonitor {
         for id in Array(connections.keys) {
             connections[id]?.state.expireUnconfirmedBaseline(now: clock())
             if var connection = connections[id] {
+                connection.drainHistory()
                 retainRemoteTranscripts(&connection)
                 connections[id] = connection
             }
@@ -313,11 +355,13 @@ public actor ClaudeActivityMonitor {
         let home = Data(remoteHome(target).utf8).base64EncodedString()
         let command: String
         let recording = !target.id.hasPrefix(ConnectionSource.wslPrefix) && remoteHistory?.recordsCodex == true
+        let claude = remoteHistory?.recordsClaude == true
+        let capabilities = (claude ? " claude-history-v1" : "") + (recording ? " history-v1" : "")
         if target.id.hasPrefix(ConnectionSource.wslPrefix) {
             let program = Data(ClaudeActivityProbe.script.utf8).base64EncodedString()
-            command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(home) \(policy.interval)"
+            command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(home) \(policy.interval)" + capabilities
         } else {
-            command = ClaudeActivityProbe.sshCommand + " " + home + " " + String(policy.interval) + (recording ? " history-v1" : "")
+            command = ClaudeActivityProbe.sshCommand + " " + home + " " + String(policy.interval) + capabilities
         }
         guard command.utf8.count < 128 * 1024, let arguments = makeSSHArguments(target) else { return }
         do {
@@ -326,7 +370,7 @@ public actor ClaudeActivityMonitor {
                     await self?.receiveRemote(bytes, id: target.id, identity: identity)
                 }, ended: { [weak self] in await self?.remoteEOF(target.id, identity: identity) })
             connections[target.id] = Connection(target: target, identity: identity, process: process,
-                history: remoteHistory?.connect(target, id: identity),
+                history: remoteHistory?.connect(target, id: identity), recordsClaude: claude, recordsRunner: recording,
                 state: disconnected.removeValue(forKey: target.id) ?? ClaudeActivityState(sourceID: target.id, sourceName: target.name), lastFrame: clock())
         } catch {
             retry[target.id] = clock().addingTimeInterval(backoff(target.id))
@@ -349,20 +393,54 @@ public actor ClaudeActivityMonitor {
         let previousStatus = connection.state.status
         while let end = connection.buffer.firstIndex(of: 10) {
             let frame = Data(connection.buffer.prefix(upTo: end)); connection.buffer.removeSubrange(...end)
-            guard let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
-                connection.runnerFeed.lost(); continue
+            guard frame.count <= ClaudeActivityRecord.maximumBytes,
+                  let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
+                connection.runnerFeed.lost()
+                connection.detachHistory()
+                continue
             }
             if let kind = value["kind"] as? String, kind.hasPrefix("delegation") {
-                if !id.hasPrefix(ConnectionSource.wslPrefix), let history = connection.history {
-                    await connection.runnerFeed.receive(value, bytes: frame.count, from: history, reader: .delegation)
-                    guard connections[id]?.identity == identity else { return }
+                if connection.recordsRunner, let history = connection.history {
+                    var feed = connection.runnerFeed
+                    connections[id] = connection
+                    await feed.receive(value, bytes: frame.count, from: history, reader: .delegation)
+                    guard let current = connections[id], current.identity == identity else { return }
+                    connection = current
+                    if connection.history?.id == history.id && connection.recordsRunner { connection.runnerFeed = feed }
                 }
-                if !id.hasPrefix(ConnectionSource.wslPrefix), frame.count <= 1 << 20 {
+                if !id.hasPrefix(ConnectionSource.wslPrefix) {
                     connection.delegation.consume(value, target: connection.target)
                     receivedDelegation = true
                     urgent = urgent || kind == "delegationLedger"
                 }
-            } else { connection.state.consume(value, byteCount: frame.count, now: clock()) }
+            } else {
+                let hello = value["kind"] as? String == "claudeHistory"
+                if hello {
+                    connection.detachHistory()
+                    if connection.recordsClaude, let history = connection.history {
+                        connection.handshake = RemoteHistoryHandshake(value, now: history.now)
+                    }
+                }
+                if let handshake = connection.handshake, let history = connection.history, connection.ticket?.isCurrent != true {
+                    connections[id] = connection
+                    let ticket = await history.attach(.claude, root: handshake.root, version: 1, earliest: handshake.at)
+                    guard let current = connections[id], current.identity == identity else { ticket?.reset(); return }
+                    connection = current
+                    if connection.history?.id == history.id, connection.handshake != nil, let ticket {
+                        // A replacement home cannot inherit an open turn from
+                        // the previous directory just because it shares a pipe.
+                        let sameRoot = connection.lastRoot == nil || connection.lastRoot == handshake.root
+                        connection.lastRoot = handshake.root
+                        connection.ticket = ticket
+                        connection.state.beginRemoteHistory(since: ticket.since, resume: sameRoot)
+                    } else {
+                        ticket?.reset()
+                        connection.detachHistory()
+                    }
+                }
+                if !hello { connection.state.consume(value, byteCount: frame.count, now: clock()) }
+                connection.drainHistory()
+            }
             connection.lastFrame = clock(); received = true; failureCounts[id] = nil
             if value["kind"] as? String == "status" { missingHome = value["claudeHome"] as? Bool == false }
             else { urgent = urgency.isUrgent(value, source: id) || urgent }
@@ -395,7 +473,8 @@ public actor ClaudeActivityMonitor {
         // Invalidate at the final park boundary too: lifecycle records may
         // have followed the missing-home status in the same pipe chunk.
         connection.state.sourceMissing()
-        disconnected[id] = connection.state; retry[id] = clock().addingTimeInterval(1800); stopRemote(id)
+        retry[id] = clock().addingTimeInterval(1800)
+        retainDisconnected(connection)
     }
     private func remoteEOF(_ id: String, identity: UUID) async {
         guard connections[id]?.identity == identity else { return }
@@ -403,7 +482,15 @@ public actor ClaudeActivityMonitor {
     }
     private func closed(_ id: String, identity: UUID) {
         guard var connection = connections[id], connection.identity == identity else { return }
-        connection.state.unavailable(); disconnected[id] = connection.state; retry[id] = clock().addingTimeInterval(backoff(id)); stopRemote(id)
+        connection.state.unavailable()
+        retry[id] = clock().addingTimeInterval(backoff(id))
+        retainDisconnected(connection)
+    }
+    private func retainDisconnected(_ closed: Connection) {
+        var connection = closed
+        connection.detachHistory()
+        disconnected[connection.target.id] = connection.state
+        stopRemote(connection.target.id)
     }
     private func stopRemote(_ id: String) {
         guard let connection = connections.removeValue(forKey: id) else { return }
@@ -494,12 +581,18 @@ enum ClaudeActivityProbe {
         guard let ledger = ClaudeRemoteSetup.delegationLedgerScript,
               let url = Bundle.module.url(forResource: "claude_delegation_activity", withExtension: "py"),
               let observer = try? String(contentsOf: url, encoding: .utf8) else { return script }
-        return [SessionLogProbe.projection, RequestLogProbe.library, ledger, observer, script].joined(separator: "\n")
+        return [SessionLogProbe.projection, RequestLogProbe.library, ledger, observer, activity].joined(separator: "\n")
     }()
     // A base64 copy of the combined program can exceed Linux's 128 KiB
     // per-argument limit when /bin/sh opens the SSH command.
-    private static let commandSource = sshScript.split(separator: "\n")
-        .filter { !$0.drop(while: { $0 == " " }).hasPrefix("#") }.joined(separator: "\n")
+    // The bundled Python uses four spaces per indentation level. Keep
+    // relative indentation with one space per level in the wire copy.
+    static let commandSource = sshScript.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line -> String? in
+        let code = line.drop(while: { $0 == " " })
+        guard !code.hasPrefix("#") else { return nil }
+        return String(repeating: " ", count: (line.count - code.count) / 4) + code
+    }.joined(separator: "\n")
     static let sshCommand = "python3 -u -c '" + commandSource.replacingOccurrences(of: "'", with: "'\\''") + "'"
-    static var script: String { (try? String(contentsOf: Bundle.module.url(forResource: "claude_activity", withExtension: "py")!, encoding: .utf8)) ?? "" }
+    static var script: String { SessionLogProbe.historyFields + "\n" + activity }
+    private static var activity: String { (try? String(contentsOf: Bundle.module.url(forResource: "claude_activity", withExtension: "py")!, encoding: .utf8)) ?? "" }
 }

@@ -900,3 +900,14 @@ extension HistoryImportTests {
         XCTAssertTrue(try XCTUnwrap(a.taskPage(row.id)).messages.isEmpty)
     }
 }
+
+extension HistoryImportTests {
+    func testRemoteClaudeMirrorAndItsAgentsStayOutOfLocalImport() async throws {
+        let path = "projects/demo/\(thread)"
+        try write(path + ".jsonl", [prompt(-10), reply(-8, id: "one")])
+        try write(path + "/subagents/agent-child.jsonl", [prompt(-9, child: true), reply(-7, id: "two", child: true)])
+        let source = HistoryImportSources(homes: [.claude: [home]], files: files, excludedClaude: { [thread] _ in [thread] })
+        let result = try await recorder().startImport(source)
+        XCTAssertEqual(result.requests, 0)
+    }
+}

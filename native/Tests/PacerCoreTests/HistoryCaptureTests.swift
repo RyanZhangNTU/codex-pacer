@@ -413,3 +413,95 @@ extension HistoryCaptureTests {
         XCTAssertTrue(batch.rows.allSatisfy { $0.turn == "owned" })
     }
 }
+
+extension HistoryCaptureTests {
+    func testClaudeRemoteTicketMatchesLocalFactsAfterSplitReadAndLateTelemetry() async throws {
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.claude, home: home())
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let target = RemoteActivityTarget(id: "remote-ssh-discovered:fixture", name: "SENTINEL-host", alias: "fixture", home: "")
+        let connection = factory.connect(target, id: UUID())
+        let attached = await connection.attach(.claude, root: String(repeating: "a", count: 64), version: 1)
+        let ticket = try XCTUnwrap(attached)
+        var local = ClaudeActivityState(), remote = ClaudeActivityState(sourceID: target.id, sourceName: target.name)
+        var mirror = ClaudeActivityState()
+        mirror.history = HistoryBatch()
+        mirror.setExcludedSessionIDs([thread])
+        local.history = HistoryBatch()
+        local.historySince = source.since
+        remote.beginRemoteHistory(since: ticket.since)
+        remote.setExcludedSessionIDs([thread])
+        func batch(_ rows: [[String: Any]], final: Bool = true) throws {
+            let data = try JSONSerialization.data(withJSONObject: ["kind": "claudeBatch", "records": rows, "baselineFinal": final])
+            let now = start.addingTimeInterval(20)
+            local.consume(data, now: now)
+            remote.consume(data, now: now)
+            mirror.consume(data, now: now)
+            source.submit(try XCTUnwrap(local.history))
+            ticket.submit(try XCTUnwrap(remote.history))
+            remote.history = HistoryBatch()
+            local.history = HistoryBatch()
+        }
+        func row(_ kind: String, _ offset: Int, _ fields: [String: Any] = [:]) -> [String: Any] {
+            ["origin": "transcript", "kind": kind, "sessionId": thread, "promptId": "SENTINEL-turn",
+             "at": start.timeIntervalSince1970 + Double(offset), "title": "SENTINEL-title", "path": "SENTINEL-path",
+             "arguments": "SENTINEL-args", "prompt": "SENTINEL-prompt", "command": "SENTINEL-command", "text": "SENTINEL-response",
+             "output": "SENTINEL-output", "scope": "SENTINEL-scope", "host": "SENTINEL-host", "account": "SENTINEL-account"]
+                .merging(fields) { _, new in new }
+        }
+        func block(_ id: String, _ offset: Int, tool: Bool) -> [String: Any] {
+            row("modelBlock", offset, ["requestId": id, "messageId": "m-" + id, "outputTokens": 80,
+                "toolIds": tool ? ["SENTINEL-tool"] : [], "historyModel": "claude-haiku-5-5", "input": 101, "read": 100000,
+                "write": 5000, "write1h": 4900, "write5m": 100, "speed": tool ? "fast" : "standard", "terminal": true])
+        }
+        try batch([row("metadata", 0, ["project": "demo", "model": "claude-haiku-5-5"]), row("prompt", 0),
+                   block("SENTINEL-one", 1, tool: true)], final: false)
+        try batch([block("SENTINEL-one", 2, tool: true), block("SENTINEL-one", 2, tool: true),
+                   row("toolStart", 2, ["itemId": "SENTINEL-tool", "historyTool": "Bash", "isBackground": true])], final: false)
+        try batch([])
+        let settled = HistoryDay.joinedSegments(await recorder.records(in: interval))
+        XCTAssertEqual(settled.count, 2)
+        XCTAssertTrue(settled.allSatisfy { $0.requests.values.first?.duration == 2000 })
+        try batch([row("toolEnd", 4, ["itemId": "SENTINEL-tool", "historyEnd": true]),
+                   row("compactBoundary", 5, ["autoCompact": true, "preTokens": 90000, "contextUsed": 100]),
+                   block("SENTINEL-two", 6, tool: false), row("stopVerified", 7)])
+        try batch([row("request", 2, ["origin": "telemetry", "requestId": "SENTINEL-one", "outputTokens": 81,
+            "startedAt": start.timeIntervalSince1970 + 0.2, "durationMs": 1800, "ttftMs": 200])])
+        XCTAssertTrue(mirror.history?.rows.isEmpty == true)
+        XCTAssertEqual(remote.activities.first?.title, "SENTINEL-title")
+        XCTAssertEqual(remote.activities.first?.project, "demo")
+        connection.close()
+        await recorder.flush()
+        let days = await recorder.records(in: interval)
+        let rows = HistoryDay.joinedSegments(days)
+        let a = try XCTUnwrap(rows.first { $0.host == nil }), b = try XCTUnwrap(rows.first { $0.host != nil })
+        XCTAssertEqual(b.host, ticket.host)
+        XCTAssertEqual(b.transport, .ssh)
+        XCTAssertNotEqual(a.session, b.session)
+        XCTAssertEqual(a.marks, b.marks)
+        XCTAssertEqual(b.marks.last?.state, .completed)
+        XCTAssertEqual(a.compactions, b.compactions)
+        XCTAssertEqual(b.compactions, [.init(at: start.historyMS + 5000, trigger: .automatic, before: 90000, after: 100)])
+        XCTAssertEqual(b.project, "demo")
+        XCTAssertEqual(b.requests.count, 2)
+        XCTAssertEqual(b.tools.count, 1)
+        for segment in [a,b] {
+            let exact = try XCTUnwrap(segment.requests.values.first { $0.timing == .reported })
+            XCTAssertEqual(exact.tokens, .init(input: 101, read: 100000, write: 5000, write5m: 100, write1h: 4900, output: 81))
+            XCTAssertEqual(exact.ttft, 200)
+            XCTAssertEqual(exact.generation, 1600)
+            XCTAssertEqual(exact.speed, .fast)
+            XCTAssertEqual(exact.context, 105181)
+            XCTAssertNil(exact.scope)
+            let observed = try XCTUnwrap(segment.requests.values.first { $0.timing == .observed })
+            XCTAssertEqual(observed.duration, 2000)
+            XCTAssertEqual(observed.speed, .standard)
+            let tool = try XCTUnwrap(segment.tools.values.first)
+            XCTAssertEqual(tool.mode, .background)
+            XCTAssertEqual(tool.name, "Bash")
+            XCTAssertEqual(tool.start, start.historyMS + 2000)
+            XCTAssertEqual(tool.end, start.historyMS + 4000)
+        }
+        try checkPrivacy(files, days: days)
+    }
+}

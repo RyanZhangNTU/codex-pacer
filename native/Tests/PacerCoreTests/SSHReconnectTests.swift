@@ -421,3 +421,114 @@ extension SSHReconnectTests {
         pipe.close()
     }
 }
+
+extension SSHReconnectTests {
+    func testClaudeWSLRebaselinesAfterParkAndClearWithoutReplayingOrLosingDisplay() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { now.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let launcher = Launcher(), host = target("distro", id: ConnectionSource.wslPrefix + "distro")
+        let monitor = ClaudeActivityMonitor(sshExecutable: URL(fileURLWithPath: "/fixture/wsl"), processes: launcher,
+            fileEvents: NoEvents(), telemetryTransport: NoTelemetry(), remoteMirrorSessionIDs: { _ in ["s"] },
+            files: TestFileSystem(), clock: { now.addingTimeInterval(clock.now) }, sshArguments: { ["--", $0.alias] })
+        await monitor.start(home: home(), remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        func rows() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now, duration: 60)))
+        }
+        func batch(_ kind: String, _ time: Int, _ fields: [String: Any] = [:], final: Bool = true) throws -> Data {
+            let row: [String: Any] = ["kind": kind, "origin": "transcript", "sessionId": "s", "promptId": "p", "at": 1_800_000_000 + time]
+            return try line(["kind": "claudeBatch", "baselineFinal": final, "records": [row.merging(fields) { _, new in new }]])
+        }
+        func hello(_ at: Int) throws -> Data {
+            try line(["kind": "claudeHistory", "version": 1, "at": at, "root": String(repeating: "a", count: 64)])
+        }
+        func request(_ time: Int, historical: Bool = false) throws -> Data {
+            try batch("modelBlock", time, ["historyModel": "claude-haiku-5-5", "input": 100, "write": 0, "read": 0, "outputTokens": time,
+                "requestId": "r\(time)", "messageId": "m\(time)", "toolIds": [], "historical": historical])
+        }
+        let first = try XCTUnwrap(launcher.children.first)
+        await first.output(try hello(now.historyMS) + batch("prompt", -5, ["historical": true], final: false))
+        let pending = await rows()
+        XCTAssertTrue(pending.isEmpty)
+        await first.output(try request(1, historical: true))
+        let baseline = await rows()
+        XCTAssertEqual(baseline.first?.marks, [.init(at: now.historyMS, state: .running)])
+        XCTAssertEqual(baseline.first?.transport, .wsl)
+        XCTAssertTrue(baseline.first?.requests.isEmpty == true)
+        await first.output(try request(2) + batch("toolStart", 3, ["itemId": "ask", "attention": "input", "historyTool": "AskUserQuestion", "isBackground": false]))
+        let waiting = await monitor.activities()
+        XCTAssertEqual(waiting.first?.phase, .waitingForInput)
+        await first.output(try line(["kind": "status", "connected": true, "claudeHome": false]))
+        let parked = await rows()
+        XCTAssertEqual(parked.first?.marks.last?.state, .gap)
+        XCTAssertEqual(first.closeCount, 1)
+        clock.advance(10)
+        await monitor.refresh(remoteTargetID: host.id)
+        let second = try XCTUnwrap(launcher.children.last)
+        await first.output(try request(11))
+        await second.output(try batch("metadata", 10, ["title": "Live"]) + request(12))
+        let display = await monitor.activities()
+        XCTAssertEqual(display.first?.title, "Live")
+        await second.output(try hello(now.historyMS + 10000) + batch("prompt", -5, ["historical": true]) + request(9) + request(13))
+        let restored = await rows()
+        XCTAssertEqual(restored.count, 1)
+        XCTAssertEqual(restored.first?.requests.values.compactMap(\.tokens.output).sorted(), [2, 13])
+        clock.advance(10)
+        try await recorder.clear()
+        await second.output(try request(19) + request(21))
+        let after = await rows()
+        XCTAssertEqual(after.first?.requests.values.compactMap(\.tokens.output), [21])
+        await monitor.shutdown()
+    }
+}
+
+extension SSHReconnectTests {
+    func testBusyClaudeHostReplacesRootWithoutCopyingOpenTurnsOrRepeatedUsage() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), files = HistoryMemoryFiles()
+        let recorder = HistoryRecorder(storage: files, clock: { now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let launcher = Launcher(), host = target("fixture")
+        let monitor = ClaudeActivityMonitor(sshExecutable: URL(fileURLWithPath: "/fixture/ssh"), processes: launcher,
+            fileEvents: NoEvents(), telemetryTransport: NoTelemetry(), remoteMirrorSessionIDs: { _ in [] },
+            files: TestFileSystem(), clock: { now }, sshArguments: { ["--", $0.alias] })
+        await monitor.start(home: home(), remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        let child = try XCTUnwrap(launcher.children.first)
+        func handshake(_ root: String) throws -> Data {
+            try line(["kind": "claudeHistory", "version": 1, "at": now.historyMS, "root": String(repeating: root, count: 64)])
+        }
+        let prompt = try line(["origin": "transcript", "kind": "prompt", "sessionId": "s", "promptId": "p", "at": now.timeIntervalSince1970])
+        await child.output(try handshake("a") + prompt)
+        await recorder.flush()
+        let base = files.files.values.reduce(0) { $0 + $1.count }
+        let facts: [[String: Any]] = (1...128).map { index in
+            ["origin": "transcript", "kind": "modelBlock", "sessionId": "s", "promptId": "p",
+             "at": now.timeIntervalSince1970 + Double(index), "messageId": "m\(index)", "requestId": "r\(index)",
+             "historyModel": "claude-haiku-5-5", "input": 10, "read": 90, "write": 0, "outputTokens": 15,
+             "toolIds": [String](), "speed": "standard", "terminal": true]
+        }
+        let batch = try line(["kind": "claudeBatch", "baselineFinal": true, "records": facts + facts])
+        await child.output(batch)
+        await recorder.flush()
+        let growth = files.files.values.reduce(0) { $0 + $1.count } - base
+        print("CLAUDE WIRE stored 128 observed requests bytes", growth)
+        XCTAssertGreaterThan(growth, 0)
+        func rows() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now, duration: 3600)))
+        }
+        let busy = await rows()
+        XCTAssertEqual(busy.first?.requests.count, 128)
+        XCTAssertEqual(busy.first?.requests.values.filter { $0.duration == 1000 }.count, 128)
+        await child.output(try handshake("b"))
+        let replaced = await rows()
+        XCTAssertEqual(replaced.count, 1)
+        XCTAssertTrue(replaced.first?.marks.contains { $0.state == .gap } == true)
+        await child.output(try line(["origin": "transcript", "kind": "prompt", "sessionId": "s", "promptId": "fresh", "at": 1_800_000_130]))
+        let fresh = await rows()
+        XCTAssertEqual(Set(fresh.map(\.session)).count, 2)
+        XCTAssertEqual(Set(fresh.compactMap(\.host)).count, 1)
+        XCTAssertEqual(fresh.flatMap { $0.requests.values }.count, 128)
+        XCTAssertEqual(launcher.children.count, 1)
+        await monitor.shutdown()
+    }
+}

@@ -329,3 +329,123 @@ extension ClaudeActivityMonitorTests {
         await monitor.shutdown()
     }
 }
+
+extension ClaudeActivityMonitorTests {
+    func testClaudeAndRunnerSwitchOnOnePipeAndEOFDrainsHistoryWithoutPublication() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: { now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let script = #"""
+        import sys,json,pathlib
+        cmd=sys.argv[-1]
+        assert cmd.endswith(' history-v1') and not cmd.endswith(' claude-history-v1 history-v1')
+        with pathlib.Path(__file__).with_name('starts').open('a') as f:f.write('1')
+        def send(kind,**fields):print(json.dumps(dict(fields,kind=kind)),flush=True)
+        def status(n):send('status',connected=True,claudeHome=True,scans=n)
+        def block(r):
+            send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='modelBlock',
+                messageId='m'+r,requestId=r,at=1800000003,outputTokens=80,toolIds=[],historyModel='claude-haiku-5-5',input=10,read=1,write=0)])
+        # Legacy activity followed by incompatible, skewed and disabled handshakes.
+        send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='metadata',
+             title='Live title',project='demo',model='claude-haiku-5-5',at=1800000000),
+             dict(origin='transcript',sessionId='s',promptId='p',kind='prompt',at=1800000000)])
+        block('old')
+        send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+        block('disabled')
+        thread='019a0000-0000-7000-8000-000000000001'
+        send('delegationHistory',version=1,root='b'*64,at=1800000000000)
+        send('delegationThreads',threads=[thread])
+        def record(pos,kind,**fields):return dict(pos=pos,type=kind,timestamp='2027-01-15T08:00:00Z',payload=fields)
+        send('delegationActivity',thread=thread,start=0,end=30,reset=True,generation='b'*32,prelude=0,
+             records=[record(10,'session_meta',id=thread,delegated=True,embedded=True,ignoredSession=False),
+                      record(20,'event_msg',type='task_started',turn_id='t'),
+                      record(30,'token_usage_record',thread_id=thread,turn_id='t',response_id='r',usage=dict(output_tokens=12))])
+        status(1)
+        for line in sys.stdin:
+            setting=json.loads(line)
+            if setting.get('claudeHistory') is True and setting.get('runnerHistory') is False:
+                for version,at in [(0,1800000000000),(1,1800000005001)]:
+                    send('claudeHistory',version=version,root='c'*64,at=at);block('bad')
+                send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+                block('accepted');status(2)
+            elif setting.get('claudeHistory') is False and setting.get('runnerHistory') is True:
+                block('after');status(3)
+            elif setting.get('claudeHistory') is True:
+                send('claudeHistory',version=1,root='c'*64,at=1800000000000)
+                send('claudeBatch',baselineFinal=True,records=[dict(origin='hook',kind='prompt',sessionId='s',promptId='last',at=1800000004)])
+                break
+        """#
+        let monitor = ClaudeActivityMonitor(sshExecutable: try executable(in: fixture.root, script: script), clock: { now })
+        let host = target("fixture")
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        func waitFor(_ n: Int) async throws {
+            let done = try await TestWait.until { await monitor.statuses()[host.id]?.fallbackScans == n }
+            XCTAssertTrue(done)
+        }
+        func segments() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now, duration: 60)))
+        }
+        try await waitFor(1)
+        let live = await monitor.activities().first { $0.sourceHostID == host.id }
+        XCTAssertEqual(live?.title, "Live title")
+        XCTAssertEqual(live?.project, "demo")
+        XCTAssertEqual(live?.modelName, "claude-haiku-5-5")
+        XCTAssertEqual(live?.phase, .running)
+        let runner = await segments()
+        XCTAssertEqual(runner.map(\.provider), [.codex])
+        XCTAssertEqual(runner.first?.requests.values.first?.tokens.output, 12)
+        factory.update(providers: [.claude])
+        await monitor.updateRemoteHistory()
+        try await waitFor(2)
+        let recorded = await segments().filter { $0.provider == .claude }
+        XCTAssertEqual(recorded.flatMap { $0.requests.values }.compactMap(\.tokens.total), [91])
+        factory.update(providers: [.codex])
+        await monitor.updateRemoteHistory()
+        try await waitFor(3)
+        factory.update(providers: [.codex, .claude])
+        await monitor.updateRemoteHistory()
+        let ended = try await TestWait.until { await monitor.statuses()[host.id]?.connected == false }
+        XCTAssertTrue(ended)
+        let all = await segments().filter { $0.provider == .claude }
+        XCTAssertEqual(all.count, 2)
+        XCTAssertEqual(all.flatMap { $0.requests.values }.count, 1)
+        XCTAssertTrue(all.contains { $0.marks.last?.state == .gap })
+        XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent("starts")), "1")
+        await monitor.shutdown()
+    }
+
+    func testShippedSSHCommandStartsWithIndependentClaudeHandshakeAndFitsBudget() throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let encoded = Data("~/.claude".utf8).base64EncodedString()
+        let command = ClaudeActivityProbe.sshCommand + " " + encoded + " 5.0 claude-history-v1 history-v1"
+        print("CLAUDE WIRE command bytes with both capabilities", command.utf8.count)
+        XCTAssertLessThanOrEqual(command.utf8.count + 8192, 128 * 1024)
+        let child = Process(), input = Pipe(), output = Pipe()
+        child.environment = ["HOME": fixture.root.path, "PATH": "/usr/bin:/bin"]
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
+        child.arguments = ["-c", command]
+        child.standardInput = input
+        child.standardOutput = output
+        try child.run()
+        try input.fileHandleForWriting.write(contentsOf: Data("""
+        {"claudeHistory":false,"runnerHistory":false}
+        {"claudeHistory":true}
+
+        """.utf8))
+        try input.fileHandleForWriting.close()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        let frames = try bytes.split(separator: 10).map { try XCTUnwrap(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any]) }
+        let handshakes = frames.filter { $0["kind"] as? String == "claudeHistory" }
+        XCTAssertEqual(handshakes.count, 3)
+        let root = try XCTUnwrap(handshakes.first?["root"] as? String)
+        XCTAssertEqual(root.count, 64)
+        XCTAssertTrue(handshakes[1]["root"] is NSNull)
+        XCTAssertEqual(handshakes.last?["root"] as? String, root)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains(fixture.root.path))
+    }
+}

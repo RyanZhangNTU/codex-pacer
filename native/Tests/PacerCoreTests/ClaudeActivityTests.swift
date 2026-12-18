@@ -750,3 +750,111 @@ final class ClaudeActivityTests: XCTestCase {
         XCTAssertFalse(try launch(["sdk-ts", "cli"]), "Resuming in a terminal shows the session again")
     }
 }
+
+extension ClaudeActivityTests {
+    func testHistoryProjectionParityOwnershipAndWireBudget() throws {
+        let message: [String: Any] = ["id": "m", "model": "claude-haiku-5-5", "role": "assistant",
+            "usage": ["input_tokens": 11, "output_tokens": 31, "cache_read_input_tokens": 20,
+                      "cache_creation_input_tokens": 60, "speed": "fast",
+                      "cache_creation": ["ephemeral_5m_input_tokens": 50, "ephemeral_1h_input_tokens": 10]],
+            "content": [["type": "text", "text": "PRIVATE reply"], ["type": "thinking", "thinking": "PRIVATE reasoning"],
+                        ["type": "tool_use", "id": "cmd", "name": "Bash", "input": ["run_in_background": true, "command": "PRIVATE command"]],
+                        ["type": "tool_use", "id": "ask", "name": "AskUserQuestion", "input": ["question": "PRIVATE question"]]]]
+        let fixture: [String: Any] = ["sessionId": session, "promptId": turn, "timestamp": "2027-01-15T08:00:01Z",
+                                      "type": "assistant", "sessionTitle": "Live Title", "requestId": "r", "message": message]
+        let source = try XCTUnwrap(ClaudeTranscriptFields(JSONSerialization.data(withJSONObject: fixture)))
+        let local = ClaudeActivityRecord.transcriptRows(source, sessionID: session, history: true)
+        let body = #"""
+        import base64,json,sys,ast
+        __name__='fixture'
+        program=base64.b64decode(sys.argv[1]).decode()
+        ast.parse(program,feature_version=(3,6));exec(program)
+        v=json.loads(base64.b64decode(sys.argv[2]));s=v['sessionId']
+        def project(value,owner=s,parent=None):return transcript_record(value,owner,parent,history=True)
+        def extra(rows):return any(any(k in row for k in HISTORY_FIELDS) for row in rows)
+        on=project(v);off=transcript_record(v,s)
+        assert not extra(off)
+        assert [dict((k,val) for k,val in r.items() if k not in HISTORY_FIELDS) for r in on]==off
+        copied=dict(v,isSidechain=True)
+        unowned=dict(v);del unowned['promptId']
+        for rows in [project(copied),project(dict(v,agentId='other')),project(unowned),project(v,'other'),
+                     project(copied,'child',s),project(dict(copied,agentId='other'),'child',s)]:
+            assert not extra(rows)
+        child=project(dict(copied,agentId='agent-child'),'child',s)
+        assert [r.get('agentId') for r in child if 'historyModel' in r or 'historyTool' in r]==['child']*3
+        deferred=transcript_record(unowned,s,prompt=PENDING_OWNER,history=True)
+        assert extra(deferred) and not extra(unowned_rows(deferred))
+        hook=dict(on[-1],origin='hook',input='PRIVATE',speed='fast',historyModel='PRIVATE',write=99)
+        assert not extra(sanitized(json.dumps(hook)))
+        for field in (True,1.25,-1,10**12+1):
+            bad=dict(v['message']['usage'],input_tokens=field)
+            assert not any('historyModel' in r for r in project(dict(v,message=dict(v['message'],usage=bad))))
+        badtool=dict(v['message']['content'][-1],name='/PRIVATE path')
+        assert not any('historyTool' in r for r in project(dict(v,message=dict(v['message'],content=[badtool]))))
+        def sizes(enabled):
+            rows=[]
+            for i in range(128):
+                sample=dict(v,requestId='request-%03d'%i,cwd='/PRIVATE/project',message=dict(v['message'],id='message-%03d'%i,stop_reason='tool_use'))
+                rows.extend(dict(r,historical=False) for r in transcript_record(sample,s,history=enabled))
+            frames=list(batch_frames(rows,True))
+            return [sum(len(f)+1 for f in frames),max(len(f)+1 for f in frames)]
+        stress=[dict(on[0],title='😀'*240,project='測'*240) for i in range(1025)]
+        frames=list(batch_frames(stress,True));decoded=[json.loads(f) for f in frames]
+        assert [r for f in decoded for r in f['records']]==stress
+        assert all(len(f['records'])<=512 for f in decoded)
+        assert [f['baselineFinal'] for f in decoded]==[False]*(len(frames)-1)+[True]
+        print(json.dumps(dict(on=on,sizes=sizes(False)+sizes(True)+[max(len(f)+1 for f in frames)])))
+        """#
+        let child = Process(), output = Pipe()
+        child.arguments = ["-c", body, Data(ClaudeActivityProbe.script.utf8).base64EncodedString(),
+                           try JSONSerialization.data(withJSONObject: fixture).base64EncodedString()]
+        child.standardOutput = output
+        let temporary = try PythonFixture.prepare(child)
+        defer { temporary.remove() }
+        try child.run()
+        let bytes = output.fileHandleForReading.readDataToEndOfFile()
+        child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("PRIVATE"))
+        let result = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        let remote = try XCTUnwrap(result["on"] as? [[String: Any]])
+        XCTAssertTrue(NSArray(array: remote).isEqual(to: local))
+        let sizes = try XCTUnwrap(result["sizes"] as? [Int])
+        print("CLAUDE WIRE 128 requests live bytes/peak, recorded bytes/peak, stress peak", sizes)
+        XCTAssertLessThanOrEqual(sizes.max() ?? .max, 1 << 20)
+        var state = ClaudeActivityState(sourceID: "fixture", sourceName: "Synthetic")
+        state.beginRemoteHistory(since: now.historyMS)
+        let prompt: [String: Any] = ["kind": "prompt", "origin": "transcript", "sessionId": session, "promptId": turn, "at": now.timeIntervalSince1970]
+        state.consume(try JSONSerialization.data(withJSONObject: ["kind": "claudeBatch", "records": [prompt] + remote]), now: now)
+        XCTAssertEqual(state.activities.first?.title, "Live Title")
+        XCTAssertEqual(state.activities.first?.modelName, "claude-haiku-5-5")
+        XCTAssertEqual(state.attention.first?.kind, .input)
+        XCTAssertEqual(state.activities.first?.phase, .waitingForInput)
+    }
+
+    func testRemoteHistoryRejectsCopiedAndMalformedFactsEvenWhenLiveMeterSettles() throws {
+        var state = ClaudeActivityState(sourceID: "fixture", sourceName: "SENTINEL")
+        state.beginRemoteHistory(since: now.historyMS)
+        consume("prompt", state: &state, offset: 0)
+        let usage: [String: Any] = ["origin": "transcript", "messageId": "msg", "outputTokens": 12, "toolIds": [],
+            "historyModel": "claude-haiku-5-5", "input": 1, "read": 2, "write": 3, "terminal": true]
+        let invalid: [[String: Any]] = [["input": true], ["write5m": -1], ["write1h": 4], ["outputTokens": 1.25],
+            ["historyModel": "/SENTINEL"], ["agentId": "other"], ["parentId": "foreign"], ["isSidechain": true],
+            ["promptId": "old"], ["unownedTurn": true], ["origin": "hook"], ["promptId": NSNull()]]
+        for (index, fields) in invalid.enumerated() {
+            var block = usage.merging(fields) { _, new in new }
+            block["requestId"] = "r\(index)"
+            consume("modelBlock", state: &state, offset: Double(index + 1), extra: block)
+        }
+        consume("toolStart", state: &state, offset: 14, extra: ["origin": "transcript", "itemId": "c", "historyTool": "Bash", "isBackground": 1])
+        consume("toolEnd", state: &state, offset: 15, extra: ["origin": "transcript", "itemId": "c"])
+        state.releaseCompletedRequests(now: now.addingTimeInterval(16))
+        consume("stopVerified", state: &state, offset: 17, extra: ["origin": "transcript"])
+        let batch = try XCTUnwrap(state.history)
+        XCTAssertFalse(batch.rows.isEmpty)
+        for row in batch.rows {
+            XCTAssertNil(row.project)
+            guard case .state = row.fact else { return XCTFail("Ineligible block supplied a History fact") }
+        }
+    }
+}

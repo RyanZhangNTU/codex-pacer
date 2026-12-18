@@ -369,6 +369,7 @@ struct HistoryBatch: Sendable {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
         let raw = activity.project
         let folder = activity.historyAccountingOnly || raw == activity.provider.displayName ||
+            (activity.provider == .claude && raw == activity.sourceHost) ||
             raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),
@@ -376,7 +377,8 @@ struct HistoryBatch: Sendable {
                           origin: activity.isCodexDelegation ? .delegated : .direct))
     }
     mutating func attach(_ activity: SessionActivity, since: Int) {
-        guard activity.phase == .running, (activity.turnStartedAt?.historyMS ?? 0) < since else { return }
+        guard activity.phase == .running || (activity.sourceHostID != nil && activity.phase == .waitingForInput),
+              (activity.turnStartedAt?.historyMS ?? 0) < since else { return }
         state(activity, at: Date(timeIntervalSince1970: Double(since) / 1000))
     }
     mutating func state(_ activity: SessionActivity, at date: Date, continuation: Bool = false, partial: Bool = false) {

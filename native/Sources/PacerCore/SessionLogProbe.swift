@@ -2,22 +2,28 @@ import Foundation
 
 enum SessionLogProbe {
     // Only sanitized lifecycle and counters leave the remote host.
-    static let projection = CodexSessionOrigin.python + "\n" + #"""
-    import base64, datetime, hashlib, json, math, os, pathlib, re, stat, sys, time, unicodedata, uuid
-    history_enabled=sys.argv[-1:] == ['history-v1']
-    def history_root(root):
-        if history_enabled and root:
+    // Included in the WSL Claude helper as well as both SSH programs.
+    static let historyFields = #"""
+    import hashlib, os, re, stat
+    def owned_root(root):
+        if root:
             try:
                 real=root.resolve();a=real.stat()
                 if stat.S_ISDIR(a.st_mode) and a.st_uid==os.getuid():
                     return hashlib.sha256(os.fsencode(real)+b'\0'+str((a.st_dev,a.st_ino)).encode()).hexdigest()
             except (ValueError,OSError,RuntimeError):pass
+    def tool_name(raw):
+        if isinstance(raw,str) and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',raw):return raw
+    """#
+    static let projection = historyFields + "\n" + CodexSessionOrigin.python + "\n" + #"""
+    import base64, datetime, hashlib, json, math, os, pathlib, re, stat, sys, time, unicodedata, uuid
+    history_enabled=sys.argv[-1:] == ['history-v1']
+    def history_root(root):
+        if history_enabled:return owned_root(root)
     def folder_leaf(raw):
         if not isinstance(raw,str) or not raw.startswith('/'):return None
         leaf=raw.rstrip('/').rsplit('/',1)[-1]
         if leaf not in ('','.','..') and len(leaf.encode())<=240 and not any(c in '@\\' or unicodedata.category(c) in ('Cc','Cf') for c in leaf):return leaf
-    def tool_name(raw):
-        if isinstance(raw,str) and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',raw):return raw
     def usage_fields(usage,fields):
         if history_enabled:fields+=('input_tokens','cached_input_tokens','cache_write_input_tokens','total_tokens')
         return {k:usage[k] for k in fields if type(usage.get(k)) is int and 0<=usage[k]<=10**12}

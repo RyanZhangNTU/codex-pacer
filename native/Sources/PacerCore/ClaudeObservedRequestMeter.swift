@@ -14,6 +14,7 @@ struct ClaudeObservedRequestMeter: Sendable {
         var outputTokens: Int
         var requiredTools: Set<String>
         var terminal: Bool
+        var historyEligible: Bool
     }
     let turnID: String
     private(set) var observedStart: Date?
@@ -59,19 +60,25 @@ struct ClaudeObservedRequestMeter: Sendable {
         // A later background result cannot move the first required result.
         toolEnds[id] = min(toolEnds[id] ?? date, date)
     }
-    mutating func modelBlock(id: String, messageID: String, outputTokens: Int, toolIDs: [String], terminal: Bool = false, at date: Date) {
+    mutating func modelBlock(id: String, messageID: String, outputTokens: Int, toolIDs: [String], terminal: Bool = false, at date: Date, historyEligible: Bool = true) {
         guard let start = observedStart, date >= start, outputTokens > 0, outputTokens <= 1_000_000_000_000 else { return }
         guard requests[id] != nil || requests.count < limit else { ambiguous = true; return }
         if var previous = requests[id] {
             guard previous.messageID == messageID else { ambiguous = true; return }
+            previous.historyEligible = previous.historyEligible && historyEligible
             previous.firstBlock = min(previous.firstBlock, date)
             if date >= previous.lastBlock { previous.lastBlock = date; previous.outputTokens = outputTokens }
             previous.requiredTools.formUnion(toolIDs); previous.terminal = previous.terminal || terminal
             requests[id] = previous
         } else {
             requests[id] = Request(id: id, messageID: messageID, firstBlock: date, lastBlock: date,
-                outputTokens: outputTokens, requiredTools: Set(toolIDs), terminal: terminal)
+                outputTokens: outputTokens, requiredTools: Set(toolIDs), terminal: terminal, historyEligible: historyEligible)
         }
+    }
+    // A display sample alone cannot turn a copied or baseline block into usage.
+    func canRecord(_ sample: ResponsePerformance) -> Bool {
+        guard let id = sample.responseID else { return false }
+        return requests[id]?.historyEligible == true
     }
     /// Samples for responses that have ended, in order up to the first that
     /// has not, each returned once. Claude Code writes a response's blocks in

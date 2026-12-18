@@ -28,6 +28,28 @@ final class RequestLogProbeTests: XCTestCase {
         XCTAssertEqual(child.terminationStatus, 0, String(decoding: data, as: UTF8.self))
         XCTAssertLessThan(ClaudeActivityProbe.sshCommand.utf8.count + 1024, 128 * 1024, "The remote shell takes the command as one argument")
     }
+    func testClaudeSSHCommandSendsTheSameProgramAsTheBundle() throws {
+        // The wire copy drops comment lines and narrows indentation to fit one
+        // shell argument. That is safe only while every block and string survives.
+        let folder = URL(fileURLWithPath: "/private/tmp/pacer-ssh-wire-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let bundled = folder.appendingPathComponent("bundled.py"), sent = folder.appendingPathComponent("sent.py")
+        try ClaudeActivityProbe.sshScript.write(to: bundled, atomically: true, encoding: .utf8)
+        try ClaudeActivityProbe.commandSource.write(to: sent, atomically: true, encoding: .utf8)
+        XCTAssertEqual(ClaudeActivityProbe.sshCommand,
+                       "python3 -u -c '" + ClaudeActivityProbe.commandSource.replacingOccurrences(of: "'", with: "'\\''") + "'")
+        let child = Process(), output = Pipe()
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        child.arguments = ["-S", "-c", """
+            import ast,sys
+            bundled,sent=(ast.dump(ast.parse(open(p,encoding='utf-8').read())) for p in sys.argv[1:])
+            sys.exit(0 if bundled==sent else 'the SSH copy changed the program')
+            """, bundled.path, sent.path]
+        child.standardOutput = output; child.standardError = output
+        try child.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); child.waitUntilExit()
+        XCTAssertEqual(child.terminationStatus, 0, String(decoding: data, as: UTF8.self))
+    }
     private static let delegation = #"""
     import tempfile, unittest.mock
     seed='PRIVATE sentinel do not forward'

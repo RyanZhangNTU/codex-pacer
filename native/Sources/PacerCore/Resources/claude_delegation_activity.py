@@ -227,7 +227,8 @@ class DelegationActivity:
 
     def set_history(self, enabled):
         global history_enabled
-        if history_enabled == enabled: return
+        # A new recorder on the same pipe also needs a handshake.
+        if not history_enabled and not enabled: return
         history_enabled = enabled
         self.identity = history_root(self.home)
         self.emit(dict(kind='delegationHistory',version=1,root=self.identity,at=int(time.time()*1000)))

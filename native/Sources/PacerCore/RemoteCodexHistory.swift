@@ -29,10 +29,8 @@ struct RemoteCodexFeed {
         let kind = frame["kind"] as? String
         if kind == (delegation ? "delegationHistory" : "history") {
             lost(); root = nil; followed.removeAll(); anchors.removeAll()
-            guard TaskContextLevel.count(frame["version"]) == 1,
-                  let fingerprint = frame["root"] as? String, Self.hex(fingerprint, count: 64),
-                  let at = TaskContextLevel.count(frame["at"]), abs(at - connection.now) <= 5_000 else { return }
-            root = fingerprint; handshake = at
+            guard let hello = RemoteHistoryHandshake(frame, now: connection.now) else { return }
+            root = hello.root; handshake = hello.at
         }
         guard let root else { return }
         if delegation && kind == "delegationThreads" {
@@ -108,9 +106,6 @@ struct RemoteCodexFeed {
         }
     }
 
-    static func hex(_ value: String, count: Int) -> Bool {
-        value.utf8.count == count && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
-    }
 }
 
 /// A ticket can be revoked while the helper keeps tailing (notably Clear).
@@ -150,7 +145,7 @@ struct RemoteCodexRange {
         guard let raw = row[delegation ? "thread" : "threadId"] as? String,
               let thread = AgentProvider.codex.validatedSessionID(raw),
               row["id"].map({ $0 as? String == thread }) ?? true,
-              let file = row["generation"] as? String, RemoteCodexFeed.hex(file, count: 32),
+              let file = row["generation"] as? String, RemoteHistoryHandshake.hex(file, count: 32),
               let start = TaskContextLevel.count(row["start"]), let end = TaskContextLevel.count(row["end"]),
               start <= end, end < 1 << 53, end - start <= 2 << 20,
               let records = row["records"] as? [[String: Any]], records.count <= (delegation ? 128 : 512),

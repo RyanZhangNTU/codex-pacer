@@ -241,3 +241,36 @@ final class ClaudeActivityTelemetryTests: XCTestCase {
         XCTAssertFalse(frames.all().contains { String(decoding: $0, as: UTF8.self).contains("PRIVATE") })
     }
 }
+
+extension ClaudeActivityTelemetryTests {
+    func testRemoteHistoryAcceptsOnlyCorrelatedLiveTelemetryAfterTranscriptDrain() throws {
+        let body = try payload([span(["gen_ai.prompt": "SENTINEL", "result": "SENTINEL"])], resource: ["host.name": "SENTINEL"])
+        let bytes = try python(#"""
+        import sys,base64
+        __name__='fixture'
+        exec(base64.b64decode(sys.argv[1]))
+        print(next(batch_frames(otlp_records(sys.stdin.buffer.read()),True)))
+        """#, input: body)
+        XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("SENTINEL"))
+        let now = Date(timeIntervalSince1970: 1_790_000_005)
+        var remote = ClaudeActivityState(sourceID: "fixture", sourceName: "SENTINEL")
+        remote.beginRemoteHistory(since: now.historyMS - 6000)
+        remote.consume(bytes, now: now)
+        XCTAssertTrue(remote.history?.rows.isEmpty == true)
+        let start: [String: Any] = ["origin": "hook", "kind": "prompt", "sessionId": "session-1",
+                                    "promptId": "prompt-1", "at": 1_790_000_000.0]
+        remote.consume(try JSONSerialization.data(withJSONObject: start), now: now)
+        remote.history = HistoryBatch()
+        remote.consume(bytes, now: now, attaching: true)
+        XCTAssertTrue(remote.history?.rows.isEmpty == true)
+        remote.consume(bytes, now: now)
+        let rows = try XCTUnwrap(remote.history?.rows)
+        XCTAssertEqual(rows.count, 1)
+        guard case let .request(request) = rows[0].fact else { return XCTFail("Expected correlated telemetry") }
+        XCTAssertEqual(request.timing, .reported)
+        XCTAssertEqual(request.ttft, 240)
+        XCTAssertEqual(request.duration, 2000)
+        XCTAssertEqual(request.tokens.output, 160)
+        XCTAssertNil(request.tokens.input)
+    }
+}

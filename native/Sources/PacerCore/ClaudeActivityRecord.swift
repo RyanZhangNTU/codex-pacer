@@ -428,6 +428,48 @@ struct ClaudeActivityState: Sendable {
     }
     var knownStartedSessionIDs: Set<String> { excludedSessions.union(sessions.values.filter { $0.turnID != nil }.compactMap(\.threadID)) }
     var excludedActivityIDs: Set<String> { Set(excludedSessions.map { AgentProvider.claude.activityID(sessionID: $0, sourceHostID: nil) }) }
+
+    mutating func beginRemoteHistory(since: Int, resume: Bool = false) {
+        historySince = since
+        history = HistoryBatch()
+        guard resume else { return }
+        // A settings change or Clear can attach mid-turn without another
+        // transcript read. An unfinished baseline still waits for its drain.
+        for (key, value) in sessions where !historicalRunning.contains(key) {
+            history?.attach(value, since: since)
+        }
+    }
+
+    private func ownsHistoryFact(_ record: [String: Any], for value: SessionActivity) -> Bool {
+        guard sourceID != nil else { return true }
+        guard record["promptId"] as? String == value.turnID, value.turnID != nil,
+              record["unownedTurn"] as? Bool != true, record["isSidechain"] as? Bool != true || value.parentThreadID != nil,
+              record["sessionId"] as? String == value.threadID,
+              record["parentId"] as? String == value.parentThreadID else { return false }
+        if record["origin"] as? String == "hook" { return record["agentId"] == nil }
+        if value.parentThreadID != nil { return record["agentId"] as? String == value.threadID }
+        return record["agentId"] == nil && record["parentId"] == nil
+    }
+
+    private static func historyFlag(_ raw: Any?) -> Bool? {
+        guard let number = raw as? NSNumber, String(cString: number.objCType) == "c" else { return nil }
+        return number.boolValue
+    }
+
+    private static func historyUsage(_ row: [String: Any], id: String, at: Int, capacity: Int?) -> HistoryRequest? {
+        guard let model = HistoryMetadata.identifier(row["historyModel"] as? String),
+              let input = TaskContextLevel.count(row["input"]), let read = TaskContextLevel.count(row["read"]),
+              let write = TaskContextLevel.count(row["write"]), let output = TaskContextLevel.count(row["outputTokens"]),
+              output > 0 else { return nil }
+        let tokens = HistoryTokens(input: input, read: read, write: write, write5m: TaskContextLevel.count(row["write5m"]),
+                                   write1h: TaskContextLevel.count(row["write1h"]), output: output)
+        guard tokens.valid, row["write5m"] == nil || tokens.write5m != nil,
+              row["write1h"] == nil || tokens.write1h != nil else { return nil }
+        let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
+            row["speed"] as? String == "standard" ? .standard : .unspecified
+        return .init(id: id, at: at, model: model, tokens: tokens, speed: speed, context: tokens.total, capacity: capacity)
+    }
+
     /// Applies only to default-home Desktop mirrors, not independent SSH data.
     mutating func setExcludedSessionIDs(_ ids: Set<String>) {
         guard sourceID == nil else { return }
@@ -497,6 +539,7 @@ struct ClaudeActivityState: Sendable {
                 unconfirmedBaseline.removeValue(forKey: id); continue
             }
             guard now.timeIntervalSince(observed) > 900 else { continue }
+            if sourceID != nil { history?.add(value, at: now, .state(.gap)) }
             sessions[id]?.markSourceUnavailable(); unconfirmedBaseline.removeValue(forKey: id)
         }
         // A live turn of a session without hooks that the model ended and that
@@ -649,7 +692,8 @@ struct ClaudeActivityState: Sendable {
         }
         if ["preCompact", "postCompact", "compactBoundary"].contains(kind) {
             if kind == "compactBoundary", origin == "transcript" {
-                if !attaching, record["unownedTurn"] as? Bool != true, record["promptId"] as? String == value.turnID {
+                if !attaching, record["unownedTurn"] as? Bool != true, record["promptId"] as? String == value.turnID,
+                   ownsHistoryFact(record, for: value) {
                     history?.add(value, at: date, .compact(.init(at: date.historyMS,
                         trigger: record["autoCompact"] as? Bool == true ? .automatic : .unknown,
                         before: TaskContextLevel.count(record["preTokens"]), after: TaskContextLevel.count(record["contextUsed"]))))
@@ -767,6 +811,10 @@ struct ClaudeActivityState: Sendable {
                   let durationMs = record["durationMs"] as? Double, durationMs.isFinite, durationMs >= 10, durationMs <= 3_600_000,
                   let sample = ResponsePerformance(responseID: responseID, turnID: turn, outputTokens: output,
                     startedAt: date.addingTimeInterval(-durationMs / 1000), completedAt: date, source: .requestUsage) else { return }
+            let ownsSpan = sourceID == nil || (origin == "telemetry" && record["unownedTurn"] as? Bool != true &&
+                TaskContextLevel.count(record["outputTokens"]) == output && output <= 1_000_000_000_000 &&
+                (thread == session ? record["agentId"] == nil && value.parentThreadID == nil :
+                    value.parentThreadID != nil && rootThread(thread) == session))
             if thread != session {
                 let parent = ClaudeActivityRecord.identifier(record["parentAgentId"] as? String) ?? session
                 value.applyRuntime(["method": "metadata", "threadId": thread, "parentThreadId": parent, "at": seconds])
@@ -779,7 +827,7 @@ struct ClaudeActivityState: Sendable {
                 metrics[key] = SessionPerformanceUpdate(value)
                 lastExactSample = now; status.exactRequestSpans = true
             }
-            if !attaching {
+            if !attaching, ownsSpan {
                 let spanDate = Date(timeIntervalSince1970: spanStart)
                 if let exact = ResponsePerformance(responseID: responseID, turnID: turn, outputTokens: output,
                     startedAt: spanDate, completedAt: date, source: .requestUsage) {
@@ -797,17 +845,14 @@ struct ClaudeActivityState: Sendable {
                   let messageID = ClaudeActivityRecord.identifier(record["messageId"] as? String),
                   let output = record["outputTokens"] as? Int, let tools = record["toolIds"] as? [String], tools.count <= 128,
                   tools.allSatisfy({ ClaudeActivityRecord.identifier($0) != nil }) else { return }
-            if history != nil, !attaching, origin == "transcript", let model = record["historyModel"] as? String {
-                let tokens = HistoryTokens(input: record["input"] as? Int, read: record["read"] as? Int,
-                    write: record["write"] as? Int, write5m: record["write5m"] as? Int, write1h: record["write1h"] as? Int, output: output)
-                let speed: HistorySpeed = record["speed"] as? String == "fast" ? .fast :
-                    record["speed"] as? String == "standard" ? .standard : .unspecified
-                if tokens.valid {
-                    history?.add(value, at: date, .request(.init(id: requestID, at: date.historyMS, model: model,
-                        tokens: tokens, speed: speed, context: tokens.total, capacity: value.contextLevel?.capacityTokens)))
-                }
+            var recorded = false
+            if history != nil, !attaching, origin == "transcript", ownsHistoryFact(record, for: value),
+               let usage = Self.historyUsage(record, id: requestID, at: date.historyMS, capacity: value.contextLevel?.capacityTokens) {
+                history?.add(value, at: date, .request(usage))
+                recorded = true
             }
-            meter.modelBlock(id: requestID, messageID: messageID, outputTokens: output, toolIDs: tools, terminal: record["terminal"] as? Bool == true, at: date)
+            meter.modelBlock(id: requestID, messageID: messageID, outputTokens: output, toolIDs: tools,
+                             terminal: record["terminal"] as? Bool == true, at: date, historyEligible: sourceID == nil || recorded)
             observedMeters[key] = meter
             if value.phase == .completed, agentEnds[key]?.childTurn == meter.turnID, let end = value.phaseChangedAt {
                 settleAgentUsage(key, at: end)
@@ -823,11 +868,18 @@ struct ClaudeActivityState: Sendable {
         }
         if let item = ClaudeActivityRecord.identifier(record["itemId"] as? String), var meter = observedMeters[key],
            meter.turnID == value.turnID, (record["promptId"] as? String).map({ $0 == value.turnID }) ?? true {
-            if !attaching, record["unownedTurn"] as? Bool != true {
+            if history != nil, !attaching, record["unownedTurn"] as? Bool != true, ownsHistoryFact(record, for: value) {
+                // Hooks can establish edges. Only owned transcript projections
+                // may supply a tool identifier or its background flag.
+                let hook = origin == "hook"
                 if kind == "toolStart" {
-                    let mode: HistoryToolMode = record["isBackground"] as? Bool == true ? .background : .foreground
-                    history?.add(value, at: date, .tool(.init(id: item, name: record["historyTool"] as? String, start: date.historyMS, mode: mode)))
-                } else if kind == "toolEnd" {
+                    let name = hook ? nil : HistoryMetadata.identifier(record["historyTool"] as? String)
+                    let background = Self.historyFlag(record["isBackground"])
+                    if sourceID == nil || hook || (origin == "transcript" && name != nil && background != nil) {
+                        let mode: HistoryToolMode = !hook && background == true ? .background : .foreground
+                        history?.add(value, at: date, .tool(.init(id: item, name: name, start: date.historyMS, mode: mode)))
+                    }
+                } else if kind == "toolEnd", sourceID == nil || hook || (origin == "transcript" && Self.historyFlag(record["historyEnd"]) == true) {
                     history?.add(value, at: date, .tool(.init(id: item, end: date.historyMS)))
                 }
             }
@@ -911,6 +963,9 @@ struct ClaudeActivityState: Sendable {
         let observedTerminal = ["stopVerified", "stop", "interrupt", "failure", "subagentStop"].contains(kind) && value.liveTurnStarted && value.hasLiveEvidence
         let observedModel = ["thinking", "response"].contains(kind) && value.liveTurnStarted && value.hasLiveEvidence && (record["promptId"] as? String) == value.turnID
         let historical = attaching && !observedTerminal && !observedModel
+        // Live display can reconcile an earlier baseline with later hooks.
+        // A remote ticket still excludes the whole historical row.
+        let recordHistory = sourceID == nil ? !historical : !attaching
         func event(_ method: String, _ extra: [String: Any] = [:]) -> [String: Any] {
             ["method": method, "threadId": thread, "turnId": turn, "at": seconds].merging(extra) { _, value in value }
         }
@@ -1022,7 +1077,7 @@ struct ClaudeActivityState: Sendable {
             if ["stop", "stopVerified", "subagentStop"].contains(kind), [.completed, .interrupted].contains(value.phase),
                let meter = observedMeters[key], meter.turnID == turn {
                 for sample in meter.settled(at: value.phaseChangedAt ?? date) {
-                    if !historical { history?.timing(sample, for: value) }
+                    if recordHistory, meter.canRecord(sample) { history?.timing(sample, for: value) }
                     if let update = SessionPerformanceUpdate(id: key, turnID: turn, response: sample, firstTokenLatency: nil, firstTokenReportedAt: nil) { update.apply(to: &value) }
                 }
                 if let update = SessionPerformanceUpdate(value) { metrics[key] = update }
@@ -1032,7 +1087,7 @@ struct ClaudeActivityState: Sendable {
             requests = requests.filter { $0.value.threadID != thread }
         default: return
         }
-        if !historical, earlierTurn != value.turnID || earlierPhase != value.phase || background != (value.currentBackgroundWait != nil) {
+        if recordHistory, earlierTurn != value.turnID || earlierPhase != value.phase || background != (value.currentBackgroundWait != nil) {
             history?.state(value, at: date, continuation: record["wake"] as? Bool == true || background && earlierTurn != value.turnID)
         }
         // A whole baseline must reach its explicit end before deciding that an
@@ -1172,7 +1227,7 @@ struct ClaudeActivityState: Sendable {
                   [.running, .waitingForInput].contains(value.phase) else { continue }
             let samples = meter.releaseCompleted()
             if history != nil {
-                for sample in samples {
+                for sample in samples where meter.canRecord(sample) {
                     let first = value.firstTokenReportedAt.flatMap { date in
                         date >= sample.startedAt && date <= sample.completedAt ? date.timeIntervalSince(sample.startedAt) : nil
                     }

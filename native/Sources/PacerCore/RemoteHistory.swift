@@ -19,8 +19,7 @@ public final class RemoteHistoryFactory: Sendable {
         recorder.queue.async { [recorder, id] in
             guard recorder.remote.factory == id else { return }
             recorder.remote.providers = providers
-            recorder.retireRemote { !providers.contains($0.reader.provider) || resetting.contains($0.reader.provider) ||
-                ($0.reader == .delegation && (!providers.contains(.claude) || resetting.contains(.claude))) }
+            recorder.retireRemote { !providers.contains($0.reader.provider) || resetting.contains($0.reader.provider) }
         }
     }
 
@@ -30,9 +29,12 @@ public final class RemoteHistoryFactory: Sendable {
         }
     }
 
-    var recordsCodex: Bool {
+    var recordsCodex: Bool { records(.codex) }
+    var recordsClaude: Bool { records(.claude) }
+
+    private func records(_ provider: AgentProvider) -> Bool {
         recorder.queue.sync {
-            recorder.remote.factory == id && recorder.remote.providers.contains(.codex) && recorder.store.key != nil
+            recorder.remote.factory == id && recorder.remote.providers.contains(provider) && recorder.store.key != nil
         }
     }
 
@@ -49,6 +51,23 @@ public final class RemoteHistoryFactory: Sendable {
 enum RemoteHistoryReader: Sendable {
     case codex, delegation, claude
     var provider: AgentProvider { self == .claude ? .claude : .codex }
+}
+
+struct RemoteHistoryHandshake: Sendable {
+    let root: String
+    let at: Int
+
+    init?(_ frame: [String: Any], now: Int) {
+        guard TaskContextLevel.count(frame["version"]) == 1,
+              let root = frame["root"] as? String, Self.hex(root, count: 64),
+              let at = TaskContextLevel.count(frame["at"]), abs(at - now) <= 5_000 else { return nil }
+        self.root = root
+        self.at = at
+    }
+
+    static func hex(_ value: String, count: Int) -> Bool {
+        value.utf8.count == count && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
 }
 
 struct RemoteHistoryConnection: Sendable {
@@ -70,15 +89,14 @@ struct RemoteHistoryConnection: Sendable {
 
     /// Call at the capability/baseline boundary, including after a reset.
     /// A new root on this pipe supersedes the previous root for this reader.
-    func attach(_ reader: RemoteHistoryReader, root: String, version: Int) async -> RemoteHistoryTicket? {
-        let since = recorder.clock().historyMS
+    func attach(_ reader: RemoteHistoryReader, root: String, version: Int, earliest: Int = 0) async -> RemoteHistoryTicket? {
+        let since = max(earliest, now)
         return await withCheckedContinuation { next in
             recorder.queue.async {
                 let state = recorder.remote
                 guard let host = state.connections[id], let key = recorder.store.key else { next.resume(returning: nil); return }
                 recorder.retireRemote(at: since) { $0.connection == id && $0.reader == reader }
                 guard version == 1, !host.retired.contains(reader), state.providers.contains(reader.provider),
-                      reader != .delegation || state.providers.contains(.claude),
                       HistoryMetadata.identifier(root) != nil else { next.resume(returning: nil); return }
                 let slot = RemoteHistorySlot(host: host.digest, root: key.digest("history-root", root), reader: reader)
                 if let old = state.owners[slot] {
@@ -119,7 +137,8 @@ struct RemoteHistoryTicket: Sendable {
 
     func submit(_ batch: HistoryBatch) {
         guard !batch.rows.isEmpty || !batch.gaps.isEmpty else { return }
-        recorder.queue.async {
+        // Bound the backlog to the current decoded frame, as for Codex ranges.
+        recorder.queue.sync {
             guard recorder.remote.owners[owner.slot] === owner else { return }
             recorder.recordRemote(batch, owner: owner)
         }

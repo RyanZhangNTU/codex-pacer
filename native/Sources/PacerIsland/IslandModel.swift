@@ -3823,8 +3823,8 @@ final class IslandModel: ObservableObject {
             for provider in Array(historySources.keys) { retireHistory(provider) }
         } else if !plan.changedProviders.isEmpty {
             remoteHistoryFactory?.update(providers: Set(enabledProviders), resetting: plan.changedProviders)
-            if plan.changedProviders.contains(.codex), remoteHistoryFactory != nil {
-                Task { [claudeMonitor] in await claudeMonitor.updateRunnerHistory() }
+            if !plan.changedProviders.isDisjoint(with: [.codex, .claude]), remoteHistoryFactory != nil {
+                Task { [claudeMonitor] in await claudeMonitor.updateRemoteHistory() }
             }
         }
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
