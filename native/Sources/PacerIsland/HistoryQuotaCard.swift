@@ -134,26 +134,32 @@ private struct HistoryCycles: View {
             ForEach(Array(rows.indices), id: \.self) { i in
                 let row = rows[i]
                 let x = PlottableValue.value(historyLabel("cycle"), String(i))
-                BarMark(x: x, yStart: .value("", 0.0), yEnd: .value("", row.used), width: .ratio(0.55))
-                    .foregroundStyle(color.opacity(row.interrupted || row.coverageGap ? 0.35 : 0.86))
-                    .annotation(position: .top, spacing: 4) { Text(F.percent(row.used)).font(.caption2) }
-                if let end = row.projected, end > row.used {
-                    BarMark(x: x, yStart: .value("", row.used), yEnd: .value("", end), width: .ratio(0.55))
-                        .foregroundStyle(color.opacity(0.13))
-                    RuleMark(x: x, yStart: .value("", row.used), yEnd: .value("", end))
-                        .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [3,3])).foregroundStyle(color)
+                let hasProjection = (row.projected ?? 0) > row.used
+                if let end = row.projected, hasProjection {
+                    BarMark(x: x, yStart: .value("", row.used), yEnd: .value("", end), width: .fixed(28))
+                        .clipShape(HistoryBarShape(maximumWidth: 28))
+                        .foregroundStyle(color.opacity(HistoryChart.secondaryOpacity))
                 }
+                BarMark(x: x, yStart: .value("", 0.0), yEnd: .value("", row.used), width: .fixed(28))
+                    .clipShape(HistoryBarShape(maximumWidth: 28))
+                    .foregroundStyle(color.opacity(row.interrupted || row.coverageGap ? HistoryChart.secondaryOpacity : 1))
+                    .annotation(position: .top, spacing: 4) {
+                        HistoryChart.label(F.percent(row.used))
+                            .offset(x: hasProjection ? 32 : 0)
+                    }
             }
         }
-        .chartYScale(domain: 0.0...115.0)
+        .chartYAxis(.hidden)
+        .chartYScale(domain: 0...100, range: .plotDimension(startPadding: 0, endPadding: 16))
+        .chartXScale(range: .plotDimension(startPadding: 0, endPadding: rows.count > 4 ? 26 : 0))
         .chartXAxis {
             AxisMarks(values: rows.indices.map(String.init)) { v in
                 if let key = v.as(String.self), let i = Int(key), rows.indices.contains(i) {
-                    AxisValueLabel { Text(rows[i].provisional ? historyLabel("cycle") : F.day(rows[i].start)) }
+                    AxisValueLabel { HistoryChart.label(rows[i].provisional ? historyLabel("cycle") : F.day(rows[i].start)) }
                 }
             }
         }
-        .chartYAxis(.hidden).frame(height: 133)
+        .frame(height: 133)
     }
 }
 
@@ -163,20 +169,34 @@ private struct HistoryDots: View {
     var body: some View {
         let rows = allowance.cycles
         let color = allowance.provider.tint
+        let maximum = rows.map { row in
+            max((row.capTokens ?? 0) / 100, row.observations.compactMap(\.tokensPerPoint).max() ?? 0)
+        }.max() ?? 0
+        let top = HistoryChart.top(maximum)
         Chart {
             ForEach(Array(rows.indices), id: \.self) { i in
                 let row = rows[i]
-                ForEach(row.observations, id: \.at) { dot in
+                if let cap = row.capTokens {
+                    RuleMark(xStart: .value("", Double(i)), xEnd: .value("", Double(i+1)),
+                             y: .value("", cap / 100)).foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                ForEach(row.observations.indices, id: \.self) { index in
+                    let dot = row.observations[index]
                     if let tokens = dot.tokensPerPoint {
                         let fraction = Double(dot.at - row.start) / Double(max(1, row.reset - row.start))
                         PointMark(x: .value(historyLabel("cycle"), Double(i) + min(1, max(0, fraction))),
                                   y: .value(historyLabel("point"), tokens))
-                            .symbolSize(14).foregroundStyle(dot.included ? color : Color.secondary.opacity(0.42))
+                            .symbol {
+                                if dot.included {
+                                    Circle().fill(color).frame(width: 6, height: 6)
+                                        .overlay(Circle().stroke(MainPalette.card, lineWidth: 0.8))
+                                } else if tokens < top * 0.02 {
+                                    Circle().fill(Color.gray.opacity(0.18)).frame(width: 2, height: 2)
+                                } else {
+                                    Circle().fill(Color.gray.opacity(0.5)).frame(width: 3.5, height: 3.5)
+                                }
+                            }
                     }
-                }
-                if let cap = row.capTokens {
-                    RuleMark(xStart: .value("", Double(i)), xEnd: .value("", Double(i+1)),
-                             y: .value("", cap / 100)).foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 1.5))
                 }
             }
         }
@@ -184,19 +204,15 @@ private struct HistoryDots: View {
         .chartXAxis {
             AxisMarks(values: rows.indices.map { Double($0) + 0.5 }) { value in
                 if let f = value.as(Double.self), rows.indices.contains(Int(f)) {
-                    AxisValueLabel { Text(F.day(rows[Int(f)].start)) }
+                    AxisValueLabel { HistoryChart.label(F.day(rows[Int(f)].start)) }
                 }
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 4)) { axis in
-                AxisGridLine()
-                AxisValueLabel { Text(F.tokens(axis.as(Double.self))) }
-            }
-        }.frame(height: 154)
+        .historyYAxis(top: top, padding: 4) { F.tokens($0) }
+        .frame(height: 154)
         VStack(alignment: .leading, spacing: 4) {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))
-            HistoryLegendItem(color: .secondary.opacity(0.5), title: historyLabel("alsoOther"))
+            HistoryLegendItem(color: .gray.opacity(0.5), title: historyLabel("alsoOther"))
             Text(historyLabel("point")).historyNote()
         }
     }

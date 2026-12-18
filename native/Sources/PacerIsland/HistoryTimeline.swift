@@ -7,7 +7,7 @@ import PacerCore
 struct HistoryTimeline: View {
     let page: HistoryTaskPage
     let zoom: HistoryMessage?
-    let selection: String?
+    let selection: Int?
     let commands: [String: String]
     let pick: (Int) -> Void
     private var start: Int { zoom?.at ?? page.task.start }
@@ -16,34 +16,49 @@ struct HistoryTimeline: View {
     private typealias F = HistoryFormat
     private let waitStroke = StrokeStyle(lineWidth: 1, dash: [3, 2])
     private func fraction(_ time: Int) -> Double { Double(time - start) / Double(max(1, end - start)) }
-    private var visible: [Int] {
-        page.requests.indices.filter { i in
-            let r = page.requests[i]
-            return (r.sent ?? r.at) < end && (r.end ?? r.at) >= start
+
+    struct SpeedScale {
+        let top: Double
+
+        init(_ visible: [HistoryTimelineSample]) {
+            let rates = visible.compactMap(\.rate).sorted()
+            guard !rates.isEmpty else { top = 0; return }
+            // Nearest-rank p95. A singleton run draws a dot but no trend line.
+            let p95 = rates[rates.count - 1 - rates.count / 20]
+            var peak = p95
+            for (a, b) in zip(visible, visible.dropFirst()) where b.follows(a) {
+                if let left = a.trend, let right = b.trend { peak = max(peak, left, right) }
+            }
+            // Leave 25% headroom so ordinary fast requests fit; only rarer
+            // values well above the robust peak are clamped as hollow dots.
+            top = HistoryChart.top(min(rates[rates.count - 1], peak * 1.25).nextUp)
+        }
+
+        func y(_ rate: Double) -> CGFloat {
+            222 - 62 * rate / max(1, top)
+        }
+
+        func dot(_ rate: Double) -> (y: CGFloat, hollow: Bool) {
+            (y(min(rate, top)), rate > top)
         }
     }
-    private func rate(_ r: HistoryRequestDetail) -> Double? {
-        page.task.rate.basis == .generation ? r.generationRate : r.throughput
-    }
+
     var body: some View {
-        let indices = visible
-        let speed = indices.compactMap { rate(page.requests[$0]) }.max() ?? 0
-        let output = indices.map { page.requests[$0].tokens.output }.max() ?? 0
-        let capacity = indices.compactMap { page.requests[$0].capacity }.max() ??
-            indices.map { page.requests[$0].tokens.read + page.requests[$0].tokens.newInput }.max() ?? 0
+        let requests = page.timeline.filter { $0.start < end && $0.end >= start }
+        let speed = SpeedScale(requests)
+        let output = requests.map(\.output).max() ?? 0
+        let capacity = requests.map { max($0.capacity, $0.read + $0.write + $0.input) }.max() ?? 0
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { proxy in
                 let w = max(1, proxy.size.width - 90)
                 Canvas { context, size in
-                    draw(&context, width: w, indices: indices, maxSpeed: speed, capacity: capacity, output: output)
+                    draw(&context, width: w, requests: requests, speed: speed, capacity: capacity, output: output)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { p in
                     let at = start + Int((p.x - 78) / w * Double(end - start))
-                    if let lane = page.lanes.first(where: { $0.kind == .model && $0.start <= at && $0.end >= at }),
-                       let number = lane.requestNumber { pick(number - 1) }
-                    else if let index = indices.min(by: { distance(page.requests[$0], at) < distance(page.requests[$1], at) }) {
-                        pick(page.offset + index)
+                    if let request = requests.min(by: { distance($0, at) < distance($1, at) }) {
+                        pick(request.number - 1)
                     }
                 }
             }.frame(height: 387)
@@ -54,18 +69,20 @@ struct HistoryTimeline: View {
                 HistoryLegendItem(color: .secondary, title: historyLabel("waitShort"), outline: waitStroke)
                 HistoryLegendItem(color: .teal, title: historyLabel("read"))
                 HistoryLegendItem(color: .orange, title: historyLabel("write"))
+                HistoryLegendItem(color: .indigo, title: historyLabel("input"))
                 HistoryLegendItem(color: .blue, title: historyLabel("output"))
             }
         }.accessibilityElement(children: .contain).accessibilityLabel(historyLabel("timeline"))
     }
-    private func distance(_ r: HistoryRequestDetail, _ time: Int) -> Int {
-        max(0, (r.sent ?? r.at) - time, time - (r.end ?? r.at))
+    private func distance(_ r: HistoryTimelineSample, _ time: Int) -> (Int, Int) {
+        (max(0, r.start - time, time - r.end), abs(r.midpoint - time))
     }
-    private func draw(_ ctx: inout GraphicsContext, width: CGFloat, indices: [Int], maxSpeed: Double, capacity: Int, output: Int) {
+    private func draw(_ ctx: inout GraphicsContext, width: CGFloat, requests: [HistoryTimelineSample],
+                      speed: SpeedScale, capacity: Int, output: Int) {
         let left = 78.0
         func x(_ at: Int) -> CGFloat { left + min(1, max(0, fraction(at))) * width }
         func label(_ value: String, _ a: CGFloat, _ b: CGFloat, _ anchor: UnitPoint = .leading, _ color: Color = .secondary) {
-            ctx.draw(Text(value).font(.system(size: 10.5)).foregroundColor(color), at: CGPoint(x: a, y: b), anchor: anchor)
+            ctx.draw(Text(value).font(HistoryChart.labelFont).foregroundColor(color), at: CGPoint(x: a, y: b), anchor: anchor)
         }
         func block(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ c: Color, round: CGFloat = 0) {
             if w > 0 && h > 0 {
@@ -78,15 +95,14 @@ struct HistoryTimeline: View {
             label(historyLabel(key), 0, centers[i])
             if i < 4 { block(left, centers[i] - 12, width, 24, MainPalette.fill, round: 4) }
         }
-        label(F.number(maxSpeed) + " t/s", 0, 207)
+        label(F.rate(speed.top), 0, 207)
         label(F.tokens(Double(capacity)), 0, 291)
         label(F.tokens(Double(output)), 0, 371)
         for i in 0...6 {
             let t = start + (end - start) * i / 6
-            block(x(t), 0, 1, 378, MainPalette.separator)
             label(F.time(t), x(t), 132, i == 0 ? .leading : i == 6 ? .trailing : .center)
         }
-        for y: CGFloat in [222,317,378] { block(left, y, width, 1, MainPalette.separator) }
+        for y: CGFloat in [222,317,378] { block(left, y, width, HistoryChart.hairline, HistoryChart.grid) }
         for lane in page.lanes where lane.start <= end && lane.end >= start {
             let a = x(lane.start), b = x(lane.end), span = max(1, b - a)
             switch lane.kind {
@@ -107,30 +123,88 @@ struct HistoryTimeline: View {
             let box = CGRect(x: x(lane.start), y: 30, width: x(lane.end) - x(lane.start), height: 24)
             ctx.stroke(Path(roundedRect: box, cornerRadius: 2), with: .color(.secondary), style: waitStroke)
         }
-        var path = Path(), previous: String?
-        for i in indices {
-            let r = page.requests[i]
-            guard let begin = r.sent, let finish = r.end else { previous = nil; continue }
-            let a = x(begin), b = x(finish), w = max(1, b - a)
-            if let rate = rate(r) {
-                let p = CGPoint(x: (a+b)/2, y: 222 - 62 * rate / max(1,maxSpeed))
-                if previous == r.segment { path.addLine(to: p) } else { path.move(to: p) }
-                previous = r.segment
-                block(p.x - 1.5, p.y - 1.5, 3, 3, tint, round: 1.5)
-            } else { previous = nil }
-            var y = 317.0
-            for (n, c) in [(r.tokens.read, Color.teal), (r.tokens.write, .orange), (r.tokens.input, .indigo)] {
-                let h = min(y - 236, 81 * Double(n) / Double(max(1,capacity)))
-                y -= h
-                block(a, y, w, h, c)
+        drawContext(&ctx, requests: requests, capacity: capacity, x: x)
+        var run: [CGPoint] = [], selectedX: CGFloat?
+        var dots = Path(), rings = Path()
+        var lastLabel = -CGFloat.infinity
+        let compact = historyLabel("compaction")
+        let labelWidth = ctx.resolve(Text(compact).font(HistoryChart.labelFont))
+            .measure(in: .init(width: width, height: 20)).width
+        for (i, r) in requests.enumerated() {
+            if let at = r.compactionAt, at >= start, at <= end {
+                let marker = x(at)
+                block(marker - 0.5, 240, 1, 77, .orange)
+                let center = min(left + width - labelWidth / 2, max(left + labelWidth / 2, marker))
+                if center - lastLabel > labelWidth + 6 {
+                    label(compact, center, 232, .center, .orange)
+                    lastLabel = center
+                }
             }
-            let h = 46 * Double(r.tokens.output) / Double(max(1,output))
-            block(a, 378 - h, w, h, .blue)
-            if r.compaction {
-                label(historyLabel("compaction"), min(left + width - 58, max(left + 58, a)), 232, .center, .orange)
+            let mid = x(r.midpoint)
+            if r.trend == nil || (i > 0 && !r.follows(requests[i - 1])) {
+                drawSpeed(&ctx, points: run)
+                run.removeAll(keepingCapacity: true)
             }
-            if selection == r.id { block((a+b)/2, 30, 1.5, 348, Color.primary.opacity(0.7)) }
+            if let rate = r.rate {
+                let dot = speed.dot(rate)
+                if dot.hollow {
+                    rings.addEllipse(in: CGRect(x: mid - 2, y: dot.y - 2, width: 4, height: 4))
+                } else {
+                    dots.addEllipse(in: CGRect(x: mid - 1.25, y: dot.y - 1.25, width: 2.5, height: 2.5))
+                }
+            }
+            if let trend = r.trend {
+                run.append(CGPoint(x: mid, y: speed.y(trend)))
+            }
+            if r.output > 0 {
+                let h = 46 * Double(r.output) / Double(max(1, output))
+                let bar = CGRect(x: mid - 1, y: 378 - h, width: 2, height: h)
+                ctx.fill(HistoryBarShape().path(in: bar), with: .color(.blue))
+            }
+            if selection == r.number { selectedX = mid }
         }
-        ctx.stroke(path, with: .color(tint), lineWidth: 1.4)
+        drawSpeed(&ctx, points: run)
+        ctx.fill(dots, with: .color(tint.opacity(0.35)))
+        if let selectedX { block(selectedX - 0.5, 30, 1, 348, Color.primary.opacity(0.6)) }
+        ctx.fill(rings, with: .color(MainPalette.card))
+        ctx.stroke(rings, with: .color(tint), lineWidth: 1)
+    }
+
+    // Hold each input sample until the next request in this turn. End the
+    // step at a compaction, a turn boundary or the end of the visible range.
+    private func drawContext(_ ctx: inout GraphicsContext, requests: [HistoryTimelineSample],
+                             capacity: Int, x: (Int) -> CGFloat) {
+        guard capacity > 0 else { return }
+        var reads = Path(), writes = Path(), inputs = Path()
+        for (i, r) in requests.enumerated() {
+            let a = x(r.start)
+            let next = i + 1 < requests.count ? requests[i + 1] : nil
+            let until = next?.segment == r.segment ? next?.start ?? r.end : r.end
+            let b = x(min(r.compactionAt ?? until, until))
+            guard b > a else { continue }
+            func y(_ count: Int) -> CGFloat { 317 - 77 * min(1, Double(count) / Double(capacity)) }
+            let read = y(r.read)
+            let write = y(r.read + r.write)
+            let input = y(r.read + r.write + r.input)
+            reads.addRect(CGRect(x: a, y: read, width: b - a, height: 317 - read))
+            writes.addRect(CGRect(x: a, y: write, width: b - a, height: read - write))
+            inputs.addRect(CGRect(x: a, y: input, width: b - a, height: write - input))
+        }
+        ctx.fill(reads, with: .color(.teal))
+        ctx.fill(writes, with: .color(.orange))
+        ctx.fill(inputs, with: .color(.indigo))
+    }
+
+    private func drawSpeed(_ ctx: inout GraphicsContext, points: [CGPoint]) {
+        guard points.count > 1, let first = points.first, let last = points.last else { return }
+        var line = Path()
+        line.addLines(points)
+        var area = line
+        area.addLine(to: CGPoint(x: last.x, y: 222))
+        area.addLine(to: CGPoint(x: first.x, y: 222))
+        area.closeSubpath()
+        ctx.fill(area, with: .linearGradient(Gradient(colors: [tint.opacity(0.15), tint.opacity(0.015)]),
+                                            startPoint: CGPoint(x: 0, y: 160), endPoint: CGPoint(x: 0, y: 222)))
+        ctx.stroke(line, with: .color(tint), style: HistoryChart.line)
     }
 }

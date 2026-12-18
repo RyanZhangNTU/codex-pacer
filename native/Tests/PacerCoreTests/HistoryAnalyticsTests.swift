@@ -30,6 +30,62 @@ final class HistoryAnalyticsTests: XCTestCase {
         return try .init(days: [day], query: query, now: now, calendar: calendar, pricing: .bundled())
     }
 
+    func testWholeTimelineIsIndependentOfRequestPagesAndBreaksTrendAcrossGaps() throws {
+        var s = segment("long", 0, 100)
+        for i in 0..<898 {
+            let id = "r\(i)"
+            let at = s.start + i * 4000 + (i >= 600 ? 120_000 : 0)
+            let tokens = i >= 600 ? 80 : i.isMultiple(of: 2) ? 300 : 6
+            s.requests[id] = request(id, at, output: tokens, ttft: i == 510 ? 2990 : 1000)
+        }
+        s.compactions = [.init(at: s.start + 300 * 4000 + 3500, trigger: .automatic)]
+        let data = try source([s], .init(.day, anchor: monday.historyDate))
+        let page = try XCTUnwrap(data.taskPage(s.session))
+        XCTAssertEqual(page.requests.count, 256)
+        XCTAssertEqual(page.timeline.count, 898)
+        XCTAssertEqual(page.timeline[300].compactionAt, s.compactions.first?.at)
+        XCTAssertEqual(page.timeline[255].rate, 3)
+        XCTAssertEqual(page.timeline[256].rate, 150)
+        XCTAssertEqual(page.timeline[255].trend, 76.5)
+        XCTAssertEqual(page.timeline[256].trend, 76.5)
+        XCTAssertNil(page.timeline[510].trend)
+        XCTAssertFalse(page.timeline[600].follows(page.timeline[599]))
+        XCTAssertEqual(page.timeline[600].trend, 40)
+        XCTAssertEqual(page.timeline.last?.read, 9000)
+        XCTAssertEqual(page.timeline.last?.output, 80)
+        for offset in [256, 512, 768] {
+            let other = try XCTUnwrap(data.taskPage(s.session, requestOffset: offset))
+            XCTAssertEqual(other.timeline, page.timeline)
+            XCTAssertEqual(other.requests.first?.number, page.timeline[offset].number)
+            XCTAssertEqual(other.requests.first?.sent, page.timeline[offset].start)
+        }
+    }
+
+    func testCacheHitUsesOnlyCompleteSplitsAndKeepsIncompleteUsage() throws {
+        var s = segment("mixed", 0, 2)
+        s.requests["a"] = request("a", s.start, read: 80, write: 20)
+        s.requests["b"] = request("b", s.start + 5000, read: 20, write: 80)
+        var missing = request("missing", s.start + 10000, read: 300, write: 20)
+        missing.tokens.input = nil
+        s.requests[missing.id] = missing
+        let data = try source([s], .init(.week, anchor: now))
+        let page = data.periodPage()
+        let usage = try XCTUnwrap(page.summary.usage)
+        XCTAssertTrue(usage.partial && usage.tokens.incomplete)
+        XCTAssertEqual(usage.tokens.read, 400)
+        XCTAssertEqual(usage.tokens.write, 120)
+        XCTAssertEqual(usage.tokens.hitPercent, 50)
+        XCTAssertEqual(page.projects.first?.usage.tokens.hitPercent, 50)
+        XCTAssertEqual(data.taskPage(s.session)?.task.usage.tokens.hitPercent, 50)
+        XCTAssertNil(data.taskPage(s.session)?.requests.last?.tokens.hitPercent)
+        XCTAssertEqual(data.pricing.weight(missing, provider: .claude).incomplete, 1)
+        var empty = HistoryTokenBreakdown()
+        empty.add(missing.tokens)
+        XCTAssertNil(empty.hitPercent)
+        empty.add(.init(input: 0, read: 0, write: 0, output: 10))
+        XCTAssertEqual(empty.hitPercent, 0)
+    }
+
     func testWeekDayTaskProjectionsAndExclusiveIntervals() throws {
         var a = segment("a", 9 * 60, 60), b = segment("b", 9 * 60, 60, project: "second")
         let start = a.start
@@ -85,6 +141,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.tools.first?.name, "Bash")
         XCTAssertEqual(task.requests[0].nextTool, "read")
         XCTAssertTrue(task.requests[0].compaction && task.requests[1].afterCompaction)
+        XCTAssertEqual(task.requests[0].compactionAt, start + 4000)
         XCTAssertEqual(task.requests[2].generationRate, 150)
         XCTAssertEqual(task.requests[2].throughput, 100)
         XCTAssertEqual(task.lanes.filter { $0.kind == .model }.count, 3)
@@ -92,6 +149,152 @@ final class HistoryAnalyticsTests: XCTestCase {
         let encoded = try JSONEncoder().encode(task)
         XCTAssertEqual(try JSONDecoder().decode(HistoryTaskPage.self, from: encoded).count, 3)
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
+    }
+
+    func testBothRatesRejectShortOrImplausibleWindowsWithoutClipping() throws {
+        func timed(_ id: String, _ offset: Int, _ duration: Int, _ output: Int, ttft: Int? = nil) -> HistoryRequest {
+            var r = request(id, monday + offset, output: output, ttft: ttft)
+            r.at = monday + offset + duration
+            r.end = r.at
+            r.imported = ttft == nil
+            return r
+        }
+        // Even a plausible 100 t/s cannot be measured over just 10 ms.
+        let short = timed("short", 0, 10, 1)
+        XCTAssertNil(short.throughput)
+        XCTAssertNil(short.tokensPerSecond)
+        XCTAssertEqual(short.duration, 10)
+        let fast = timed("fast", 1000, 300, 601, ttft: 0)
+        XCTAssertNil(fast.throughput)
+        XCTAssertNil(fast.generationRate)
+        XCTAssertEqual(HistoryRate.Sample(fast)?.ttft, 0)
+        let boundary = timed("limit", 2000, 250, 500, ttft: 0)
+        XCTAssertEqual(boundary.throughput, 2000)
+        XCTAssertEqual(boundary.generationRate, 2000)
+        let batch = timed("batch", 3000, 1000, 601, ttft: 700)
+        XCTAssertNil(batch.generationRate)
+        XCTAssertEqual(batch.throughput, 601)
+        let normal = timed("normal", 4000, 2000, 180, ttft: 500)
+        XCTAssertEqual(normal.throughput, 90)
+        XCTAssertEqual(normal.generationRate, 120)
+
+        var s = segment("codex", 0, 1, provider: .codex)
+        let spike = timed("spike", 7000, 10, 1300)
+        let valid = timed("ok", 8000, 1000, 95)
+        for r in [short, fast, spike, valid] { s.requests[r.id] = r }
+        let day = try source([s], .init(.day, anchor: monday.historyDate))
+        let row = try XCTUnwrap(day.dayPage().tasks.first)
+        XCTAssertEqual(row.rate.basis, .throughput)
+        XCTAssertEqual(row.rate.samples, 1)
+        XCTAssertEqual(row.rate.median, 95)
+        let page = try XCTUnwrap(day.taskPage(row.id))
+        XCTAssertEqual(page.task.rate.median, 95)
+        XCTAssertEqual(page.requests.map(\.throughput), [nil, nil, nil, 95])
+        XCTAssertEqual(page.timeline.map(\.rate), [nil, nil, nil, 95])
+        let period = try source([s], .init(.week, anchor: now)).periodPage()
+        let rates = try XCTUnwrap(period.speed.first { $0.basis == .throughput })
+        XCTAssertEqual(rates.byDate[0]?.median, 95)
+        XCTAssertEqual(rates.byHour[0]?.median, 95)
+        XCTAssertEqual(rates.byDate[0]?.samples, 1)
+    }
+
+    func testStateOnlyTouchesDoNotCreateTasksOrIncreaseConcurrency() throws {
+        var prior = segment("prior", -60, 60, project: "yesterday")
+        prior.last = monday + 11 * hour
+        prior.marks = [.init(at: prior.start, state: .running), .init(at: monday, state: .waitingForUser),
+                       .init(at: prior.last, state: .completed)]
+        let instant = segment("instant", 90, 0, project: "empty")
+        let active = segment("active", 90, 10)
+        let items = [prior, instant, active]
+        for period in [HistoryPeriod.day, .week] {
+            let data = try source(items, .init(period, anchor: monday.historyDate))
+            let summary = data.summary()
+            XCTAssertEqual(summary.usage?.tasks, 1)
+            XCTAssertEqual(summary.usage?.peak, 1)
+            XCTAssertEqual(summary.usage?.runningMS, 600_000)
+            XCTAssertEqual(data.dayPage().tasks.map(\.id), [active.session])
+            XCTAssertNil(data.taskPage(prior.session))
+            XCTAssertEqual(data.projects().map(\.project), ["demo"])
+            XCTAssertEqual(data.folders.map(\.name), ["demo"])
+        }
+        let month = try source(items, .init(.month, anchor: monday.historyDate)).summary()
+        XCTAssertEqual(month.usage?.tasks, 2)
+        XCTAssertEqual(month.buckets[12].usage?.tasks, 1)
+        XCTAssertEqual(month.buckets[13].usage?.tasks, 1)
+    }
+
+    func testActivityOnlyDaysCountOncePerRootEvenWithoutRunningSpans() throws {
+        var sparse = segment("sparse", 0, 10)
+        sparse.last = monday + 49 * hour
+        sparse.requests["later"] = request("later", monday + 48 * hour)
+        var tool = segment("tool", 0, 0)
+        tool.last = monday + 25 * hour
+        tool.tools["call"] = .init(id: "call", start: monday + 23 * hour, end: tool.last)
+        var compact = segment("compact", 0, 0)
+        compact.last = monday + 24 * hour
+        compact.compactions = [.init(at: compact.last, trigger: .automatic)]
+        let items = [sparse, tool, compact]
+        for period in [HistoryPeriod.week, .month] {
+            let summary = try source(items, .init(period, anchor: monday.historyDate)).summary()
+            XCTAssertEqual(summary.usage?.tasks, 5)
+            XCTAssertEqual(summary.buckets.compactMap { $0.usage?.tasks }, [2, 2, 1])
+            XCTAssertEqual(summary.usage?.peak, 1)
+        }
+        let day = try source(items, .init(.day, anchor: (monday + 24 * hour).historyDate)).dayPage()
+        XCTAssertEqual(Set(day.tasks.map(\.id)), ["tool", "compact"])
+        XCTAssertEqual(day.summary.usage?.peak, 0)
+        XCTAssertEqual(day.summary.usage?.tasks, 2)
+    }
+
+    func testGenerationRateRequiresBothMinimumWindows() throws {
+        func timed(_ duration: Int, window: Int) -> HistoryRequest {
+            var r = request("r", monday, output: 50, ttft: duration - window)
+            r.at = monday + duration
+            r.end = r.at
+            return r
+        }
+        // Both thresholds are inclusive. Cross each independently by one millisecond.
+        XCTAssertEqual(timed(5000, window: 250).generationRate, 200)
+        XCTAssertEqual(try XCTUnwrap(timed(5000, window: 251).generationRate), 50_000.0 / 251)
+        XCTAssertNil(timed(4000, window: 249).generationRate)
+        XCTAssertNil(timed(5001, window: 250).generationRate)
+        XCTAssertEqual(timed(6000, window: 300).generationRate, 50_000.0 / 300)
+        XCTAssertNil(timed(6000, window: 299).generationRate)
+    }
+
+    func testBatchedOutputPreservesTimeSplitAndThroughputWithoutSpeedSpike() throws {
+        var s = segment("batch", 120, 1)
+        var r = request("r", s.start, output: 492, ttft: 5147)
+        r.at = s.start + 5155
+        r.end = r.at
+        s.requests[r.id] = r
+        let throughput = 492_000.0 / 5155
+        XCTAssertNil(r.generationRate)
+        XCTAssertEqual(r.tokensPerSecond, throughput)
+        let task = try XCTUnwrap(source([s], .init(.day, anchor: monday.historyDate)).taskPage(s.id))
+        XCTAssertEqual(task.split.firstOutput, 5147)
+        XCTAssertEqual(task.split.generation, 8)
+        XCTAssertEqual(task.split.total, 60_000)
+        XCTAssertEqual(task.task.rate.basis, .throughput)
+        let detail = try XCTUnwrap(task.requests.first)
+        XCTAssertEqual(detail.ttftMS, 5147)
+        XCTAssertEqual(detail.generationMS, 8)
+        XCTAssertNil(detail.generationRate)
+        XCTAssertEqual(detail.throughput, throughput)
+
+        var normal = segment("normal", 1440 + 180, 1)
+        normal.requests["ok"] = request("ok", normal.start)
+        let rows = try source([s, normal], .init(.week, anchor: now)).periodPage().speed
+        let generation = try XCTUnwrap(rows.first { $0.basis == .generation })
+        XCTAssertEqual(generation.overall.median, 50)
+        XCTAssertEqual(generation.overall.samples, 1)
+        XCTAssertEqual(generation.byDate[0]?.ttftMS, 5147)
+        XCTAssertNil(generation.byDate[0]?.median)
+        XCTAssertNil(generation.byHour[2]?.median)
+        XCTAssertEqual(generation.byHour[3]?.median, 50)
+        let requestSpeed = try XCTUnwrap(rows.first { $0.basis == .throughput })
+        XCTAssertEqual(requestSpeed.byDate[0]?.median, throughput)
+        XCTAssertEqual(requestSpeed.byHour[2]?.median, throughput)
     }
 
     func testImportedThroughputChangesCurveOnlyAndLiveReportWithoutTTFTStaysLive() throws {

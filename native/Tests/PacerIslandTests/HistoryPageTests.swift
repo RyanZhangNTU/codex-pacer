@@ -128,6 +128,61 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertEqual(HistoryFormat.seconds(6720), historyLabel("sec", HistoryFormat.number(6.72, 2)))
     }
 
+    private func labels(_ node: AnyObject) -> [String] {
+        if node.accessibilityRole?() == .staticText, let value: String = node.accessibilityValue?() { return [value] }
+        return (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
+    }
+
+    private func speedTask(_ rates: [Int], gapAt: Int? = nil) throws -> HistoryTaskPage {
+        let base = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14, hour: 9))!.historyMS
+        let end = base + 600_000
+        var s = HistorySegment(id: "s", session: "s", provider: .claude, start: base, last: end, partial: false,
+                               marks: [.init(at: base, state: .running), .init(at: end, state: .completed)])
+        for (i, rate) in rates.enumerated() {
+            let start = base + i * 2000 + (i >= (gapAt ?? rates.count) ? 120_000 : 0)
+            var r = HistoryRequest(id: String(i), at: start + 1000, tokens: .init(input: 20, read: 0, write: 0, output: rate))
+            r.setImportWindow(from: start, after: nil, through: r.at)
+            s.requests[r.id] = r
+        }
+        let data = try HistoryAnalytics(days: [.init(segments: [s.id: s])], query: .init(.day, anchor: base.historyDate),
+                                        now: end.historyDate, pricing: .bundled())
+        return try XCTUnwrap(data.taskPage(s.session))
+    }
+
+    func testTimelineClampsOneFastDotButKeepsTheRequestCardRate() throws {
+        _ = NSApplication.shared
+        let page = try speedTask([1700] + Array(repeating: 100, count: 39))
+        let scale = HistoryTimeline.SpeedScale(page.timeline)
+        XCTAssertEqual(scale.top, 140)
+        let fast = try XCTUnwrap(page.timeline.first?.rate)
+        XCTAssertEqual(fast, 1700)
+        XCTAssertTrue(scale.dot(fast).hollow)
+        XCTAssertEqual(scale.dot(fast).y, scale.y(scale.top))
+        XCTAssertFalse(scale.dot(scale.top).hollow)
+        XCTAssertEqual(scale.dot(100).y, scale.y(100))
+        XCTAssertEqual(page.requests.first?.throughput, 1700)
+
+        let host = NSHostingView(rootView: VStack { HistoryTaskView(state: HistoryPageState(), page: page) }
+            .frame(width: 695).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(labels(host).contains(HistoryFormat.rate(1700)))
+    }
+
+    func testTimelineScaleUsesVisiblePercentileAndKeepsTheWholeTrend() throws {
+        let rates = (0..<60).map { $0.isMultiple(of: 10) ? 145 : 100 }
+        let page = try speedTask(rates + [340, 340], gapAt: 60)
+        let visible = page.timeline.filter { $0.number <= 60 }
+        XCTAssertEqual(visible.compactMap(\.trend).max(), 100)
+        XCTAssertEqual(HistoryTimeline.SpeedScale(visible).top, 160)
+        XCTAssertEqual(HistoryTimeline.SpeedScale(page.timeline).top, 400)
+        XCTAssertEqual(HistoryTimeline.SpeedScale([]).top, 0)
+    }
+
     func testUnsplitModelLegendAndWeeklyReadingsWithoutEstimate() throws {
         _ = NSApplication.shared
         let state = HistoryPageState()
@@ -168,10 +223,6 @@ final class HistoryPageTests: XCTestCase {
         window.contentView = host
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
-        func labels(_ node: AnyObject) -> [String] {
-            if node.accessibilityRole?() == .staticText, let value: String = node.accessibilityValue?() { return [value] }
-            return (node.accessibilityChildren?() ?? []).flatMap { labels($0 as AnyObject) }
-        }
         let texts = labels(host)
         XCTAssertTrue(texts.contains(historyLabel("model") + " " + HistoryFormat.duration(12000)))
         XCTAssertFalse(texts.contains(historyLabel("generating") + " " + HistoryFormat.duration(0)))
@@ -240,8 +291,9 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertTrue(empty.spending.isEmpty)
 
         let at = start.historyMS
+        let request = HistoryRequest(id: "request", at: at, tokens: .init(input: 20, read: 0, write: 0, output: 10))
         source.submit(.init(rows: [.init(thread: "test", turn: "one", parent: nil, project: "notes-app", model: nil,
-                                         started: at, continuation: false, at: at, fact: .state(.completed))]))
+                                         started: at, continuation: false, at: at, fact: .request(request))]))
         await recorder.flush()
         XCTAssertNil(state.page?.summary?.usage)
         host.rootView = pane(active: true)
@@ -450,8 +502,12 @@ extension HistoryPageTests {
         let folder = root.appendingPathComponent("projects/example")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let timestamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
-        try Data(#"{"type":"user","timestamp":"\#(timestamp)","promptId":"turn","message":{"role":"user"}}"#.utf8)
-            .write(to: folder.appendingPathComponent("test.jsonl"))
+        let end = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-55))
+        let lines = [
+            #"{"type":"user","timestamp":"\#(timestamp)","promptId":"turn","message":{"role":"user"}}"#,
+            #"{"type":"assistant","timestamp":"\#(end)","requestId":"r","message":{"id":"m","model":"claude-opus-5-5","usage":{"input_tokens":20,"output_tokens":10}}}"#
+        ]
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: folder.appendingPathComponent("test.jsonl"))
         let observation = Date().addingTimeInterval(1)
         let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { observation })
         let state = HistoryPageState()

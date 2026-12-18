@@ -210,14 +210,18 @@ private struct HistorySpeedCard: View {
                 ForEach(samples.indices, id: \.self) { i in
                     let point = samples[i]
                     LineMark(x: .value("", point.i), y: .value("t/s", point.speed), series: .value("", point.group))
-                        .foregroundStyle(point.color).symbol(.circle).symbolSize(15)
+                        .interpolationMethod(.monotone)
+                        .lineStyle(HistoryChart.line).foregroundStyle(point.color)
+                        .symbol {
+                            Circle().fill(point.color).frame(width: HistoryChart.dot, height: HistoryChart.dot)
+                        }
                 }
             }
-            .chartXScale(domain: 0...max(1, axis.count - 1))
-            .chartYAxis { AxisMarks(position: .leading) }
+            .chartXScale(domain: 0...max(1, axis.count - 1), range: .plotDimension(padding: 3))
+            .historyYAxis(top: HistoryChart.top((samples.map(\.speed).max() ?? 0).nextUp), padding: 3) { F.rate($0) }
             .chartXAxis {
                 AxisMarks(values: Array(stride(from: 0, to: axis.count, by: max(1, axis.count / 9)))) { value in
-                    if let i = value.as(Int.self), axis.indices.contains(i) { AxisValueLabel { Text(axis[i]) } }
+                    if let i = value.as(Int.self), axis.indices.contains(i) { AxisValueLabel { HistoryChart.label(axis[i]) } }
                 }
             }.frame(height: 146)
             row(nil, 0)

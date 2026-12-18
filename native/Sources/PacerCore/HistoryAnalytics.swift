@@ -73,15 +73,21 @@ package struct HistoryTokenBreakdown: Codable, Sendable {
     package var read = 0, write = 0, input = 0, output = 0
     package var write5m = 0, write1h = 0
     package var incomplete = false
+    // Keep all known counts in the totals. Only complete requests can
+    // contribute to both sides of the cache-hit ratio.
+    private var splitRead, splitInput: Int?
     package var newInput: Int { write + input }
     package var total: Int { read + newInput + output }
     package var hitPercent: Double? {
-        guard !incomplete, read + newInput > 0 else { return nil }
-        return Double(read) * 100 / Double(read + newInput)
+        guard let splitRead, let splitInput else { return nil }
+        return splitInput == 0 ? 0 : Double(splitRead) * 100 / Double(splitInput)
     }
     mutating func add(_ t: HistoryTokens) {
         guard t.valid else { incomplete = true; return }
-        if t.total == nil { incomplete = true }
+        if let read = t.read, let write = t.write, let input = t.input, t.output != nil {
+            splitRead = (splitRead ?? 0) + read
+            splitInput = (splitInput ?? 0) + read + write + input
+        } else { incomplete = true }
         read += t.read ?? 0; write += t.write ?? 0; input += t.input ?? 0; output += t.output ?? 0
         write5m += t.write5m ?? 0; write1h += t.write1h ?? 0
     }
@@ -122,12 +128,10 @@ package struct HistoryRate: Codable, Sendable {
 
         init?(_ r: HistoryRequest) {
             guard !r.partial else { return nil }
-            func rate(_ ms: Int?) -> Double? {
-                guard r.timing != .unavailable, let out = r.tokens.output, out > 0, let ms, ms > 0 else { return nil }
-                return Double(out) * 1000 / Double(ms)
-            }
+            let measured = r.timing != .unavailable && (r.tokens.output ?? 0) > 0
             at = r.at; hourAt = r.start ?? r.at; imported = r.imported
-            generation = rate(r.generation); throughput = rate(r.duration)
+            generation = measured ? r.generationRate : nil
+            throughput = measured ? r.throughput : nil
             ttft = r.firstOutput == .unavailable ? nil : r.ttft.map(Double.init)
             if generation == nil && throughput == nil && ttft == nil { return nil }
         }
@@ -199,11 +203,18 @@ struct HistoryWork: Sendable {
         self.partial = partial
         running = active; background = waiting
     }
+    // A state change can close yesterday's work without adding any
+    // activity today. Only positive spans and in-range events qualify.
     func intersects(_ range: HistoryRange) -> Bool {
-        segment.start < range.upperBound && segment.last >= range.lowerBound &&
-            (running.contains { $0.overlaps(range) } || segment.marks.contains { range.contains($0.at) } ||
-             segment.requests.values.contains { range.contains($0.at) } || segment.tools.values.contains { range.contains($0.start ?? $0.end ?? 0) } ||
-             segment.compactions.contains { range.contains($0.at) })
+        guard !range.isEmpty, segment.start < range.upperBound, segment.last >= range.lowerBound else { return false }
+        return running.contains { $0.overlaps(range) } ||
+            segment.requests.values.contains { range.contains($0.at) } ||
+            segment.tools.values.contains { tool in
+                guard let start = tool.start else { return tool.end.map(range.contains) ?? false }
+                if let end = tool.end, end > start { return (start..<end).overlaps(range) }
+                return range.contains(start)
+            } ||
+            segment.compactions.contains { range.contains($0.at) }
     }
 }
 
@@ -248,24 +259,29 @@ package struct HistoryAnalytics: Sendable {
         var local = earlier, tasks: [HistoryWork] = []
         var services = Set<AgentProvider>(), projects = Set<HistoryFolder>()
         for s in segments {
-            if s.start < bounds.current.upperBound && s.last >= bounds.current.lowerBound { services.insert(s.provider) }
-            if let choice = query.provider, choice != s.provider { continue }
-            if s.host == nil, metered.contains(s.provider) {
+            let selected = query.provider == nil || query.provider == s.provider
+            if selected, s.host == nil, metered.contains(s.provider) {
                 for request in s.requests.values {
                     local[s.provider, default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
                 }
             }
             guard s.start < bounds.current.upperBound else { continue }
+            if !selected && (services.contains(s.provider) || s.last < bounds.current.lowerBound) { continue }
             var root = s.session, folder = s.project, parent = s.parent
             for _ in 0..<16 {
                 guard let id = parent, let owner = roots[id]?.last(where: { $0.start <= s.start }) ?? roots[id]?.first else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
-            if !query.hideProjectNames, let folder, !s.accountingOnly && s.last >= bounds.current.lowerBound {
-                projects.insert(.init(name: folder, host: s.host))
+            let item = HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? [])
+            if item.intersects(bounds.current) {
+                services.insert(s.provider)
+                if selected, !query.hideProjectNames, let folder, !item.accounting {
+                    projects.insert(.init(name: folder, host: s.host))
+                }
             }
+            guard selected else { continue }
             if let project = query.project, folder != project || s.host != query.host { continue }
-            tasks.append(HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? []))
+            tasks.append(item)
         }
         for day in days { for row in day.quota where bounds.current.contains(row.at) { services.insert(row.provider) } }
         providers = services.sorted(by: HarnessRegistry.orderedBefore)
@@ -296,15 +312,17 @@ package struct HistoryAnalytics: Sendable {
             if !item.accounting {
                 let spans = item.running.compactMap { $0.overlap(range) }
                 intervals[item.root, default: []] += spans
-                var dates = Set(spans.map { calendar.startOfDay(for: $0.lowerBound.historyDate) })
-                for span in spans {
-                    var day = calendar.startOfDay(for: span.lowerBound.historyDate)
-                    while let next = calendar.date(byAdding: .day, value: 1, to: day), next.historyMS < span.upperBound {
-                        dates.insert(next); day = next
+                // Task identity is a root conversation on one local day.
+                // A later day can have events even if only the first has a span.
+                var start = max(s.start, range.lowerBound)
+                while start < range.upperBound, start <= s.last,
+                      let day = calendar.dateInterval(of: .day, for: start.historyDate) {
+                    let end = min(range.upperBound, day.end.historyMS)
+                    if item.intersects(start..<end) {
+                        tasks.insert(item.root + "/" + String(day.start.historyMS))
                     }
+                    start = end
                 }
-                if dates.isEmpty { dates.insert(calendar.startOfDay(for: max(s.start, range.lowerBound).historyDate)) }
-                for day in dates { tasks.insert(item.root + "/" + String(day.historyMS)) }
             }
             let cycle = weekly(item.provider)
             for r in s.requests.values where range.contains(r.at) {

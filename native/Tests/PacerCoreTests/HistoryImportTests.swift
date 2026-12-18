@@ -184,6 +184,93 @@ final class HistoryImportTests: XCTestCase {
         }
     }
 
+    func testInjectedClaudeInputsStartTheNextWindowWithoutStartingNewTurns() async throws {
+        try write("projects/a/\(thread).jsonl", [
+            prompt(-1100), reply(-1090, id: "first"),
+            claude(-802, "user", #""origin":{"kind":"task-notification","producer":"session-task"},"message":{"role":"user","content":"SENTINEL"}"#),
+            reply(-800, id: "notification"),
+            claude(-505, "attachment", #""attachment":{"type":"hook_blocking_error","hookEvent":"Stop","toolUseID":"hook"}"#),
+            reply(-500, id: "hook"),
+            claude(-206, "attachment", #""attachment":{"type":"queued_command","commandMode":"prompt","prompt":"SENTINEL"}"#),
+            reply(-200, id: "queued"),
+            claude(-125, "user", #""isMeta":true,"message":{"role":"user","content":"SENTINEL"}"#),
+            reply(-120, id: "meta"),
+            claude(-76, "system", #""subtype":"hook_feedback""#),
+            claude(-74, "assistant", #""requestId":"blocks","message":{"id":"m","content":[{"type":"thinking"}]}"#),
+            claude(-72, "system", #""subtype":"status""#),
+            reply(-70, id: "blocks"),
+            claude(-60, "system", #""subtype":"status""#).replacingOccurrences(of: thread, with: "copied"),
+            reply(-50, id: "last")
+        ])
+        let reader = recorder()
+        _ = try await reader.startImport(sources)
+        let days = await reader.records(in: interval)
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 1)
+        let rows = segments.flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(rows.map(\.duration), [10000, 2000, 5000, 6000, 5000, 6000, 20000])
+        XCTAssertTrue(rows.allSatisfy { $0.imported && $0.ttft == nil })
+    }
+
+    func testCodexInjectedInputsAndCompactionRespectFirstOutputAndAccounting() async throws {
+        func line(_ at: Int, _ type: String, _ fields: String) -> String {
+            #"{"timestamp":"\#(stamp(at))","type":"\#(type)","payload":{\#(fields)}}"#
+        }
+        func count(_ at: Int, _ total: Int) -> String {
+            line(at, "event_msg", #""type":"token_count","info":{"total_token_usage":{"output_tokens":\#(total)},"last_token_usage":{"output_tokens":20}}"#)
+        }
+        try write("sessions/rollout-\(thread).jsonl", [
+            line(-210, "session_meta", #""id":"\#(thread)","originator":"Codex Desktop""#),
+            line(-209, "event_msg", #""type":"task_started","turn_id":"t""#),
+            line(-205, "turn_context", #""model":"gpt-6.3-astra","turn_id":"t""#),
+            line(-200, "event_msg", #""type":"user_message""#),
+            line(-102, "response_item", #""type":"message","role":"developer""#),
+            line(-101, "response_item", #""type":"reasoning""#),
+            line(-100, "response_item", #""type":"message","role":"system""#),
+            count(-98, 20),
+            line(-96, "response_item", #""type":"message","role":"assistant""#),
+            count(-94, 40),
+            line(-26, "compacted", ""),
+            line(-24, "response_item", #""type":"message","role":"assistant""#),
+            line(-22, "event_msg", #""type":"agent_message""#),
+            count(-20, 60)
+        ])
+        let reader = recorder()
+        _ = try await reader.startImport(sources)
+        let days = await reader.records(in: interval)
+        let rows = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(rows.map(\.duration), [4000, 4000, 6000])
+    }
+
+    func testCodexToolResultBeforeTokenCountBelongsToNextRequest() async throws {
+        func event(_ at: Int, _ type: String, _ fields: String) -> String {
+            #"{"timestamp":"\#(stamp(at))","type":"\#(type)","payload":{\#(fields)}}"#
+        }
+        func count(_ at: Int, _ total: Int) -> String {
+            event(at, "event_msg", #""type":"token_count","info":{"total_token_usage":{"output_tokens":\#(total)},"last_token_usage":{"output_tokens":60}}"#)
+        }
+        try write("sessions/rollout-\(thread).jsonl", [
+            event(-99, "session_meta", #""id":"\#(thread)","originator":"Codex Desktop""#),
+            event(-97, "event_msg", #""type":"task_started","turn_id":"t""#),
+            event(-96, "turn_context", #""model":"gpt-6.3-astra","turn_id":"t""#),
+            event(-80, "response_item", #""type":"function_call","call_id":"c","name":"read""#),
+            event(-78, "response_item", #""type":"function_call_output","call_id":"c""#),
+            count(-77, 60),
+            event(-70, "response_item", #""type":"custom_tool_call","call_id":"d","name":"edit""#),
+            event(-69, "token_usage_record", #""turn_id":"t","thread_id":"\#(thread)","response_id":"two","usage":{"output_tokens":60}"#),
+            event(-68, "response_item", #""type":"custom_tool_call_output","call_id":"d""#),
+            count(-67, 120),
+            event(-65, "response_item", #""type":"message","role":"assistant""#),
+            count(-64, 180)
+        ])
+        let reader = recorder()
+        _ = try await reader.startImport(sources)
+        let days = await reader.records(in: interval)
+        let rows = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
+        XCTAssertEqual(rows.map(\.duration), [nil, 10000, 3000])
+        XCTAssertEqual(rows.map(\.at), [-77, -69, -64].map { now.historyMS + $0 * 1000 })
+    }
+
     func testImportedWindowsClampStartsAndRejectRegressionsAndLongGaps() async throws {
         try write("projects/a/\(thread).jsonl", [
             prompt(-4000), reply(-2200, id: "limit"), reply(-399, id: "long"),

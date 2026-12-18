@@ -185,19 +185,43 @@ struct HistoryTasks: View {
     @ObservedObject var state: HistoryPageState
     let day: HistoryDayPage
     private typealias F = HistoryFormat
+    private let spacing: CGFloat = 6
+
+    // Size each column once from the localized values on this page. The
+    // title can wrap, and the whole table can scroll in a narrow window.
+    private func values(_ row: HistoryTaskRow?) -> [String] {
+        guard let row else {
+            return ["at", "model", "run", "speed", "tokens", "hitShort", "quota", "result"].map { historyLabel($0) }
+        }
+        return [F.time(row.start) + "–" + F.time(row.last), ModelDisplay.name(row.model ?? "—", provider: row.provider),
+                F.duration(row.usage.runningMS), F.rate(row.rate.median), F.tokens(Double(row.usage.tokens.total)),
+                F.percent(row.usage.tokens.hitPercent), F.amount(row.usage), historyLabel(row.result.rawValue)]
+    }
+    private func widths(_ rows: [[String]]) -> [CGFloat] {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        return rows[0].indices.map { i in
+            let maximum = rows.map { ($0[i] as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+            return ceil(maximum) + 2
+        }
+    }
+
     var body: some View {
         HistoryCard {
             HistoryHeading("tasks", day.count == 1 ? historyLabel("singleTask") : historyLabel("tasksHint", F.count(day.count)))
+            let header = values(nil)
+            let rows = day.tasks.map { values($0) }
+            let widths = widths([header] + rows)
             ScrollView(.horizontal) {
                 VStack(alignment: .leading, spacing: 0) {
-                    cells(nil).foregroundStyle(.secondary).padding(.bottom, 6)
-                    ForEach(day.tasks, id: \.id) { task in
+                    cells(nil, header, widths).foregroundStyle(.secondary).padding(.bottom, 6)
+                    ForEach(day.tasks.indices, id: \.self) { i in
+                        let task = day.tasks[i]
                         Divider()
                         Button { state.openTask(task.id) } label: {
-                            cells(task).frame(minHeight: 46).contentShape(Rectangle())
+                            cells(task, rows[i], widths).padding(.vertical, 5).frame(minHeight: 46).contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
-                }.frame(minWidth: 656, alignment: .leading)
+                }
             }
             if day.count > 60 {
                 HStack {
@@ -209,37 +233,34 @@ struct HistoryTasks: View {
         }
     }
 
-    private func cells(_ row: HistoryTaskRow?) -> some View {
-        HStack(spacing: 3.5) {
-            Text(row.map { F.time($0.start) + "–" + F.time($0.last) } ?? historyLabel("at")).frame(width: 76, alignment: .leading)
+    private func cells(_ row: HistoryTaskRow?, _ values: [String], _ widths: [CGFloat]) -> some View {
+        HStack(spacing: spacing) {
+            Text(values[0]).frame(width: widths[0], alignment: .leading)
             HStack(spacing: 5) {
                 if let row {
                     Circle().fill(row.provider.tint).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name"))
-                            .lineLimit(1)
-                        HStack(spacing: 0) {
-                            if let project = row.project, let title = state.live.titles[row.id], title != project {
-                                Text(project)
-                                Text(" · ")
-                            }
-                            if row.host != nil { Text(historyLabel("remote") + " · ") }
-                            Text(row.usage.requests == 1 ? historyLabel("singleRequest") : historyLabel("requestCount", F.count(row.usage.requests)))
-                                .layoutPriority(1)
-                        }.foregroundStyle(.secondary)
+                        let count = row.usage.requests == 1 ? historyLabel("singleRequest") : historyLabel("requestCount", F.count(row.usage.requests))
+                        let project = state.live.titles[row.id].flatMap { $0 == row.project ? nil : row.project }
+                        Text([project, row.host == nil ? nil : historyLabel("remote"), count].compactMap { $0 }.joined(separator: " · "))
+                            .foregroundStyle(.secondary)
                     }
                 } else { Text(historyLabel("tasks")) }
-            }.frame(width: 170, alignment: .leading)
-            Text(row.map { ModelDisplay.name($0.model ?? "—", provider: $0.provider) } ?? historyLabel("model")).frame(width: 58, alignment: .leading)
-            Text(row.map { F.duration($0.usage.runningMS) } ?? historyLabel("run")).frame(width: 67, alignment: .leading)
-            Text(row.map { F.rate($0.rate.median) } ?? historyLabel("speed")).frame(width: 46, alignment: .leading)
-                .help(historyLabel(row?.rate.basis.rawValue ?? "speed"))
-            Text(row.map { F.tokens(Double($0.usage.tokens.total)) } ?? historyLabel("tokens")).frame(width: 42, alignment: .leading)
-            Text(row.map { F.percent($0.usage.tokens.hitPercent) } ?? historyLabel("hitShort")).frame(width: 49, alignment: .leading)
-            Text(row.map { F.amount($0.usage) } ?? historyLabel("quota")).frame(width: 54, alignment: .leading)
-            Text(historyLabel(row?.result.rawValue ?? "result")).frame(width: 66, alignment: .leading)
-                .foregroundStyle(row?.result == .completed ? Color.green : Color.secondary)
-        }.historyTableRow()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .containerRelativeFrame(.horizontal) { width, _ in
+                max(104, width - widths.reduce(0,+) - CGFloat(widths.count) * spacing)
+            }
+            ForEach(1..<values.count, id: \.self) { i in
+                let cell = Text(values[i]).frame(width: widths[i], alignment: .leading)
+                if i == 3 {
+                    cell.help(historyLabel(row?.rate.basis.rawValue ?? "speed"))
+                } else if i == values.count - 1 {
+                    cell.foregroundStyle(row?.result == .completed ? Color.green : Color.secondary)
+                } else { cell }
+            }
+        }.font(.system(size: 12)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
     }
 }
 

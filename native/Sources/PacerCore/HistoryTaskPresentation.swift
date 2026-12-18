@@ -42,9 +42,52 @@ package struct HistoryRequestDetail: Codable, Sendable {
     package let context, capacity: Int?
     package let contextPercent: Double?
     package let compaction, afterCompaction: Bool
+    package let compactionAt: Int?
     package let nextTool: String?
     package let estimated, partial: Bool
 }
+/// A task-wide plot point, independent of the page of request cards.
+/// Its number refers to accounting order even when windows overlap.
+package struct HistoryTimelineSample: Codable, Sendable, Equatable {
+    package let number: Int
+    package let segment: String
+    package let start, end: Int
+    package let read, write, input, output, capacity: Int
+    package let compactionAt: Int?
+    package let rate: Double?
+    package private(set) var trend: Double?
+    package var midpoint: Int { start + (end - start) / 2 }
+
+    package func follows(_ prior: Self) -> Bool {
+        segment == prior.segment && start - prior.end <= 60_000 && midpoint > prior.midpoint
+    }
+
+    static func series(_ requests: [HistoryRequestDetail], basis: HistoryRateBasis) -> [Self] {
+        var points = requests.enumerated().map { index, r in
+            Self(number: index + 1, segment: r.segment, start: r.sent ?? r.at, end: r.end ?? r.at,
+                 read: r.tokens.read, write: r.tokens.write, input: r.tokens.input,
+                 output: r.tokens.output, capacity: r.capacity ?? 0, compactionAt: r.compactionAt,
+                 rate: basis == .generation ? r.generationRate : r.throughput)
+        }
+        points.sort { ($0.start, $0.number) < ($1.start, $1.number) }
+        // An even window keeps alternating fast and slow requests from
+        // flipping the median at every point. Never cross a gap or turn.
+        var first = 0
+        while first < points.count {
+            guard points[first].rate != nil else { first += 1; continue }
+            var end = first + 1
+            while end < points.count, points[end].rate != nil, points[end].follows(points[end - 1]) { end += 1 }
+            let width = min(8, end - first)
+            for i in first..<end {
+                let lo = min(end - width, max(first, i - width / 2))
+                points[i].trend = historyMedian(points[lo..<(lo + width)].compactMap(\.rate))
+            }
+            first = end
+        }
+        return points
+    }
+}
+
 package struct HistoryToolSummary: Codable, Sendable {
     package enum Mode: String, Codable, Sendable { case foreground, background, unknown }
     package let name: String?
@@ -62,6 +105,7 @@ package struct HistoryTaskPage: Codable, Sendable {
     package let messages: [HistoryMessage]
     package let lanes: [HistoryLane]
     package let split: HistoryTimeSplit
+    package let timeline: [HistoryTimelineSample]
     package let requests: [HistoryRequestDetail]
     package let offset, count: Int
     package let tools: [HistoryToolSummary]
@@ -158,7 +202,12 @@ extension HistoryAnalytics {
             let requests = s.requests.values.filter { current.contains($0.at) }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
             let compactions = s.compactions.filter { $0.trigger == .automatic && current.contains($0.at) }
             automatic += compactions.count
-            let before = Set(compactions.compactMap { c in requests.lastIndex { ($0.start ?? $0.at) <= c.at } })
+            var before: [Int: Int] = [:]
+            for c in compactions {
+                if let i = requests.lastIndex(where: { ($0.start ?? $0.at) <= c.at }) {
+                    before[i] = min(c.at, before[i] ?? c.at)
+                }
+            }
             var nextTool = 0
             for (i, r) in requests.enumerated() {
                 let time = r.end ?? r.at
@@ -176,12 +225,11 @@ extension HistoryAnalytics {
                 if let context = r.context, let capacity = r.capacity, capacity > 0 {
                     fraction = TaskContextLevel(used: context, capacity: capacity, at: r.at.historyDate, codex: s.provider == .codex).map { $0.fraction * 100 }
                 }
-                let throughput = r.duration.flatMap { d in r.tokens.output.map { Double($0) * 1000 / Double(d) } }
                 details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
                     sent: r.start, end: r.end, ttftMS: r.ttft, generationMS: r.generation,
-                    generationRate: r.generation == nil ? nil : r.tokensPerSecond, throughput: throughput,
+                    generationRate: r.generationRate, throughput: r.throughput,
                     tokens: tokens, context: r.context, capacity: r.capacity, contextPercent: fraction,
-                    compaction: before.contains(i), afterCompaction: before.contains(i - 1),
+                    compaction: before[i] != nil, afterCompaction: before[i - 1] != nil, compactionAt: before[i],
                     nextTool: following, estimated: r.timing == .observed || r.firstOutput == .observed, partial: r.partial))
             }
         }
@@ -197,7 +245,9 @@ extension HistoryAnalytics {
             return ($0.name ?? "", $0.mode.rawValue) < ($1.name ?? "", $1.mode.rawValue)
         }
         return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
-                     split: Self.split(running, lanes, unsplit: unsplit), requests: visible, offset: offset, count: details.count,
+                     split: Self.split(running, lanes, unsplit: unsplit),
+                     timeline: HistoryTimelineSample.series(details, basis: task.rate.basis),
+                     requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
                      peakContextPercent: details.compactMap(\.contextPercent).max(),
                      truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256)

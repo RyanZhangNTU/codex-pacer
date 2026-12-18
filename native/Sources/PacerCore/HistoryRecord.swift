@@ -74,9 +74,19 @@ package struct HistoryRequest: Equatable, Sendable {
         guard let duration, let ttft, duration > ttft else { return nil }
         return duration - ttft
     }
-    package var tokensPerSecond: Double? {
-        guard let output = tokens.output, let ms = generation ?? duration else { return nil }
-        return Double(output) * 1000 / Double(ms)
+    var generationRate: Double? {
+        guard let ms = generation, let duration, ms * 20 >= duration else { return nil }
+        return rate(over: ms)
+    }
+    var throughput: Double? { duration.flatMap(rate) }
+    package var tokensPerSecond: Double? { generationRate ?? throughput }
+
+    // Reject implausible speeds on either basis without losing measured
+    // intervals used for the time split, request details and CSV.
+    private func rate(over ms: Int) -> Double? {
+        guard ms >= 250, let output = tokens.output else { return nil }
+        let speed = Double(output) * 1000 / Double(ms)
+        return speed <= 2_000 ? speed : nil
     }
     mutating func merge(_ next: Self) {
         // Usage and OTLP arrive independently, sometimes in the opposite order.

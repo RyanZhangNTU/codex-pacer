@@ -32,10 +32,11 @@ struct HistoryTaskView: View {
                     let options = [(String?.none, historyLabel("all"))] + page.messages.map { (Optional($0.id), F.time($0.at)) }
                     let choice = Binding<String?>(get: { message }, set: { id in
                         message = id
-                        if let i = page.requests.firstIndex(where: { $0.segment == id }) { index = i }
-                        else if let msg = page.messages.first(where: { $0.id == id }),
-                                let n = page.lanes.first(where: { $0.kind == .model && $0.start >= msg.at && $0.start < msg.end })?.requestNumber {
-                            selectRequest(n - 1)
+                        if let id, let sample = page.timeline.first(where: { $0.segment == id }) {
+                            selectRequest(sample.number - 1)
+                        } else if let msg = page.messages.first(where: { $0.id == id }),
+                                  let sample = page.timeline.first(where: { $0.start >= msg.at && $0.start < msg.end }) {
+                            selectRequest(sample.number - 1)
                         }
                     })
                     if options.count <= 6 {
@@ -45,7 +46,7 @@ struct HistoryTaskView: View {
                     }
                 }
             }
-            HistoryTimeline(page: page, zoom: zoom, selection: selected?.id, commands: state.live.commands, pick: selectRequest)
+            HistoryTimeline(page: page, zoom: zoom, selection: selected?.number, commands: state.live.commands, pick: selectRequest)
             if let request = selected { detail(request) }
         }
         if !page.tools.isEmpty { tools }
@@ -107,13 +108,11 @@ struct HistoryTaskView: View {
     }
     private var timeSplit: some View {
         let s = page.split, tint = row.provider.tint
-        var parts: [(String, Int, Color)] = []
-        if s.model == nil || s.generation + s.firstOutput > 0 {
-            parts += [("generating", s.generation, tint), ("firstShort", s.firstOutput, tint.opacity(0.45))]
-        }
-        if let model = s.model { parts.append(("model", model, tint)) }
-        parts += [("toolCount", s.tools, .primary.opacity(0.60)), ("waitShort", s.backgroundWait, .primary.opacity(0.3)),
-            ("uncategorized", s.other, .primary.opacity(0.14))]
+        let parts: [(String, Int, Color)] = [
+            ("generating", s.generation, tint), ("firstShort", s.firstOutput, tint.opacity(0.45)),
+            ("model", s.model ?? 0, tint), ("toolCount", s.tools, .primary.opacity(0.60)),
+            ("waitShort", s.backgroundWait, .primary.opacity(0.3)), ("uncategorized", s.other, .primary.opacity(0.14))
+        ].filter { $0.1 > 0 }
         return HistoryCard {
             HistoryHeading("split", F.duration(s.total))
             GeometryReader { geo in

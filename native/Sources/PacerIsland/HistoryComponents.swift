@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 import PacerCore
 
@@ -55,6 +56,70 @@ enum HistoryFormat {
         guard let current, let prior, prior > 0 else { return nil }
         let diff = current / prior - 1
         return (diff > 0 ? "+" : "") + percent(100 * diff)
+    }
+}
+
+enum HistoryChart {
+    static let labelFont = Font.system(size: 10).monospacedDigit()
+    static let grid = MainPalette.separator.opacity(0.8)
+    static let hairline: CGFloat = 0.5
+    static let weekWidth = MarkDimension.ratio(0.44)
+    static let secondaryOpacity = 0.32
+    static let reference = Color.secondary.opacity(0.55)
+    static let dashed = StrokeStyle(lineWidth: 1, dash: [4, 4])
+    static let line = StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+    static let dot: CGFloat = 4
+
+    // Round the half-step so both nonzero labels are easy to read.
+    static func top(_ maximum: Double, minimumStep: Double = 1) -> Double {
+        let half = max(minimumStep, maximum / 2)
+        let unit = pow(10, floor(log10(half)))
+        var step = ceil(half / unit) * unit
+        if unit > 1 {
+            for factor in [1.2, 1.5, 2.5] where factor * unit >= half {
+                step = min(step, factor * unit)
+            }
+        }
+        return 2 * step
+    }
+
+    static func label(_ text: String) -> some View {
+        Text(text).font(labelFont).foregroundStyle(Color.secondary).lineLimit(1)
+    }
+}
+
+extension View {
+    func historyYAxis(top: Double, width: CGFloat? = nil, padding: CGFloat = 0,
+                      label: @escaping (Double) -> String) -> some View {
+        chartYScale(domain: 0...top, range: .plotDimension(padding: padding))
+            .chartYAxis {
+                AxisMarks(position: .trailing, values: [0, top / 2, top]) { tick in
+                    AxisGridLine(stroke: StrokeStyle(lineWidth: HistoryChart.hairline))
+                        .foregroundStyle(HistoryChart.grid)
+                    if let value = tick.as(Double.self) {
+                        AxisValueLabel(horizontalSpacing: 6) {
+                            HistoryChart.label(value == 0 ? "0" : label(value)).frame(width: width, alignment: .leading)
+                        }
+                    }
+                }
+            }
+    }
+}
+
+/// Clip only the exposed end of a stack. Keep thin segments visible even
+/// when a full separator would be taller than the segment itself.
+struct HistoryBarShape: Shape {
+    var rounded = true
+    var separated = false
+    var maximumWidth: CGFloat = 26
+
+    func path(in rect: CGRect) -> Path {
+        let width = min(maximumWidth, rect.width)
+        let gap = separated ? min(HistoryChart.hairline, rect.height / 2) : 0
+        let box = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height - gap)
+        let radius = rounded ? min(3.5, width / 2, box.height) : 0
+        return UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
+            .path(in: box)
     }
 }
 

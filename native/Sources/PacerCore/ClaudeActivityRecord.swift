@@ -93,18 +93,22 @@ enum ClaudeActivityRecord {
         transcriptRows(parsed, sessionID: sessionID, parentID: parentID, promptID: promptID,
                        stopHookFailuresOnly: stopHookFailuresOnly, history: history).compactMap(encode)
     }
+    static func matchesSession(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String?) -> Bool {
+        let fields = parsed.values
+        guard identifier(fields["sessionId"]?.string() ?? sessionID) == (parentID ?? sessionID) else { return false }
+        // Subagent files share the parent's sessionId, but have their own agent ID.
+        guard parentID != nil, let agent = fields["agentId"] else { return true }
+        guard let id = identifier(agent.string()) else { return false }
+        return id == sessionID || id == "agent-" + sessionID
+    }
+
     static func transcriptRows(_ parsed: ClaudeTranscriptFields, sessionID: String, parentID: String? = nil,
                                promptID: String? = nil, stopHookFailuresOnly: Bool = false,
                                history: Bool) -> [[String: Any]] {
         let fields = parsed.values
         guard let kind = fields["type"]?.string(),
-              let session = identifier(fields["sessionId"]?.string() ?? sessionID), session == (parentID ?? sessionID) else { return [] }
-        // Subagent files have the parent's sessionId. Their own opaque ID comes
-        // from the validated file name and never from a user's prompt.
-        let fileAgent = parentID == nil ? nil : identifier(fields["agentId"]?.string())
-        guard parentID == nil || fields["agentId"] == nil || fileAgent != nil else { return [] }
-        guard fileAgent == nil || fileAgent == sessionID || fileAgent == "agent-" + sessionID else { return [] }
-        let thread = parentID == nil ? session : sessionID
+              matchesSession(parsed, sessionID: sessionID, parentID: parentID) else { return [] }
+        let thread = sessionID
         if kind == "custom-title", let title = fields["customTitle"]?.string(limit: 240) {
             return [["origin": "transcript", "sessionId": thread, "at": Date().timeIntervalSince1970, "kind": "metadata", "title": title]]
         }
@@ -127,7 +131,7 @@ enum ClaudeActivityRecord {
         let usage = message["usage"].flatMap { try? $0.fields(history ? usageKeys.union(["cache_creation", "speed"]) : usageKeys) }
         // Copied conversation history can appear in a child's file. Only the
         // matching agent's own records can measure that child's window.
-        let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fileAgent != nil
+        let ownsContext = parentID == nil ? fields["isSidechain"]?.boolean() != true : fields["agentId"] != nil
         if ownsContext {
             if kind == "assistant", metadata["model"] != nil, let usage,
                let used = contextTokens(usage) { metadata["contextUsed"] = used }
