@@ -14,16 +14,18 @@ struct CodexHistoryCursor {
         var output: Int?
         var exact = false
         var lastBoundary: Int?
+        var recent: [String]?
     }
     var resume: Resume {
         .init(cumulative: previous, seen: seenOutput, partial: partial, id: pending?.request.id,
               at: pending?.request.at, output: pending?.request.tokens.output, exact: pending?.exact ?? false,
-              lastBoundary: lastBoundary)
+              lastBoundary: lastBoundary, recent: recent)
     }
     mutating func restore(_ state: Resume, turn: String?) {
         self.turn = turn
         previous = state.cumulative; seenOutput = state.seen; partial = state.partial
         lastBoundary = state.lastBoundary
+        recent = Array((state.recent ?? []).suffix(64))
         if let id = state.id, let at = state.at {
             pending = (HistoryRequest(id: id, at: at, tokens: .init(output: state.output)), state.exact)
         }
@@ -42,6 +44,43 @@ struct CodexHistoryCursor {
     private var background = false
     private var seenOutput = false
     private var recent = [String]()
+
+    // The display can recover a turn from a prelude or a terminal duration.
+    // History needs an owned anchor in the contiguous read, even on attach.
+    private var needsOwner = true
+    private var ownedTurn: String?
+
+    mutating func skip() {
+        needsOwner = true
+        ownedTurn = nil
+        partial = true
+    }
+
+    func owns(_ activity: SessionActivity) -> Bool {
+        !needsOwner && ownedTurn != nil && ownedTurn == activity.turnID && activity.ownsHistorySegment
+    }
+
+    mutating func live(_ value: [String: Any], activity: SessionActivity, since: Int, into batch: inout HistoryBatch) {
+        guard let thread = activity.threadID, let outer = value["type"] as? String,
+              let payload = value["payload"] as? [String: Any] else { return }
+        if outer == "session_meta" {
+            if (payload["id"] as? String)?.lowercased() == thread { needsOwner = false }
+            else { skip() }
+            return
+        }
+        guard let current = activity.turnID,
+              payload["thread_id"].map({ ($0 as? String)?.lowercased() == thread }) ?? true,
+              payload["turn_id"].map({ $0 as? String == current }) ?? true else { return }
+        if payload["turn_id"] != nil {
+            let anchor = outer == "turn_context" || outer == "event_msg" && payload["type"] as? String == "task_started"
+            if payload["thread_id"] != nil || !needsOwner && anchor {
+                needsOwner = false
+                ownedTurn = current
+            }
+        }
+        guard owns(activity) else { return }
+        consume(value, activity: activity, since: since, into: &batch)
+    }
 
     mutating func hooks(_ events: [CodexHookEvent], activity: SessionActivity, into batch: inout HistoryBatch) {
         for e in events where (e.agent ?? e.thread) == activity.threadID && e.turn != nil && e.turn == activity.turnID {
@@ -122,10 +161,13 @@ struct CodexHistoryCursor {
         guard let usage = (exact ? p["usage"] : info?["last_token_usage"]) as? [String: Any],
               let output = TaskContextLevel.count(usage["output_tokens"]), output > 0 else { return }
         let rawID: String
+        let requestID: String
         if exact {
             guard let id = p["response_id"] as? String, !id.isEmpty, id.utf8.count <= 256,
-                  p["thread_id"] as? String == a.threadID, p["turn_id"] as? String == current, !recent.contains(id) else { return }
-            recent.append(id); if recent.count > 64 { recent.removeFirst() }
+                  p["thread_id"] as? String == a.threadID, p["turn_id"] as? String == current else { return }
+            requestID = importKey?.digest("request", current, id) ?? id
+            guard !recent.contains(requestID) else { return }
+            recent.append(requestID); if recent.count > 64 { recent.removeFirst() }
             rawID = id
         } else {
             let total = info?["total_token_usage"] as? [String: Any]
@@ -135,6 +177,7 @@ struct CodexHistoryCursor {
             guard seenOutput || pending?.exact == true || reconciled || a.historyAccountingOnly else { return }
             if let before, cumulative < before || cumulative - before < output { partial = true; return }
             rawID = "count-\(cumulative)"
+            requestID = importKey?.digest("request", current, rawID) ?? rawID
         }
         // The same response may have both accounting records in either order.
         let pair = pending.flatMap { prev -> HistoryRequest? in
@@ -142,8 +185,6 @@ struct CodexHistoryCursor {
                   prev.request.tokens.output == output || a.responsePerformance?.responseID == rawID else { return nil }
             return prev.request
         }
-        // The importer uses the segment digest as the transient activity's turn ID.
-        let requestID = importKey?.digest("request", current, rawID) ?? rawID
         var r = pair ?? HistoryRequest(id: requestID, at: ms, tokens: .init(), partial: partial)
         if exact || pair == nil { r.tokens.output = output }
         r.tokens.reasoning = TaskContextLevel.count(usage["reasoning_output_tokens"]) ?? r.tokens.reasoning

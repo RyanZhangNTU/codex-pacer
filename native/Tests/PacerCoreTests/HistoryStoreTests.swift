@@ -196,6 +196,9 @@ final class HistoryStoreTests: XCTestCase {
         var data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
         var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         legacy["version"] = 1
+        var row = try XCTUnwrap(Data(base64Encoded: legacy["segments"] as! String))
+        row[0] = 14; row.removeLast(2)
+        legacy["segments"] = row.base64EncodedString()
         data = try JSONSerialization.data(withJSONObject: legacy)
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
         segment.creditMicros = 1_250_000
@@ -347,5 +350,58 @@ final class HistoryStoreTests: XCTestCase {
                 print("open time \(period) \(pass) \(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) ms")
             }
         }
+    }
+}
+
+extension HistoryStoreTests {
+    func testV2DelegationUpgradesWithoutInventingTaskEvidenceOrChangingPrice() throws {
+        let key = HistoryKey(secret: Data(repeating: 42, count: 32))
+        let base = HistoryStore.day(now.historyMS)
+        let id = key.digest("segment", "t"), request = key.digest("request", "r")
+        let session = key.digest("session", "s")
+        let r = HistoryRequest(id: request, at: now.historyMS, model: "gpt-6.3-astra",
+            tokens: .init(input: 80, read: 10, write: 0, output: 40),
+            start: now.historyMS - 2000, end: now.historyMS, timing: .observed,
+            context: 130, capacity: 400000, scope: key.digest("quota", "scope"), origin: .delegated)
+        var s = HistorySegment(id: id, session: session, provider: .codex, start: now.historyMS - 5000,
+            last: now.historyMS, partial: false, requests: [request: r], origin: .delegated)
+        let v3 = try HistoryShard.encode(.init(segments: [id: s]), base: base)
+        var wire = try XCTUnwrap(JSONSerialization.jsonObject(with: v3) as? [String: Any])
+        XCTAssertEqual(wire["version"] as? Int, 3)
+        let row = try XCTUnwrap(Data(base64Encoded: wire["segments"] as! String))
+        for index in [row.count - 1, row.count - 2] {
+            var bad = row
+            bad[index] = 8
+            wire["segments"] = bad.base64EncodedString()
+            XCTAssertThrowsError(try HistoryShard.decode(JSONSerialization.data(withJSONObject: wire), base: base))
+        }
+        wire["segments"] = row.base64EncodedString()
+        wire["version"] = 2
+        XCTAssertThrowsError(try HistoryShard.decode(JSONSerialization.data(withJSONObject: wire), base: base))
+        var old = row.dropLast(2)
+        old[0] = 14
+        wire["segments"] = old.base64EncodedString()
+        let legacy = try HistoryShard.decode(JSONSerialization.data(withJSONObject: wire), base: base)
+        wire["version"] = 1
+        XCTAssertThrowsError(try HistoryShard.decode(JSONSerialization.data(withJSONObject: wire), base: base))
+        let upgraded = try HistoryShard.encode(legacy, base: base)
+        let restored = try HistoryShard.decode(upgraded, base: base)
+        s.partial = true
+        XCTAssertEqual(restored.segments[id], s)
+        let pricing = try HistoryPricing.bundled()
+        XCTAssertEqual(pricing.weight(r, provider: .codex).incomplete, 0)
+        let a = HistoryAnalytics(days: [legacy, restored], query: .init(.day, anchor: now),
+                                 now: now.addingTimeInterval(1), pricing: pricing)
+        let task = try XCTUnwrap(a.taskPage(session))
+        XCTAssertEqual(task.task.origin, .delegated); XCTAssertEqual(task.task.transport, .local)
+        XCTAssertEqual(task.task.result, .unconfirmed); XCTAssertTrue(task.task.usage.partial)
+        XCTAssertTrue(task.messages.isEmpty); XCTAssertTrue(task.tools.isEmpty)
+        XCTAssertEqual(task.task.usage.runningMS, 0); XCTAssertEqual(task.split.total, 0)
+        XCTAssertEqual(task.task.usage.tokens.total, 130); XCTAssertEqual(task.count, 1)
+        XCTAssertEqual(task.requests.first?.throughput, 20); XCTAssertEqual(task.requests.first?.context, 130)
+        XCTAssertEqual(task.requests.first?.partial, false)
+        s.transport = .ssh; s.host = key.digest("host", "fixture")
+        let bytes = try HistoryShard.encode(.init(segments: [id: s]), base: base)
+        XCTAssertEqual(try HistoryShard.decode(bytes, base: base).segments[id], s)
     }
 }

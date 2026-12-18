@@ -140,6 +140,14 @@ struct HistoryImportFile {
     var remaining: Int64 { Int64(info.size - checkpoint.offset) }
 }
 
+/// Keep exclusions and parent edges even for files that produced no requests
+/// (or no segments). All identifiers here are installation-local digests.
+struct HistoryImportOwner: Codable {
+    let session: String
+    let parent: String?
+    let delegated, ignored, review, guardian: Bool
+}
+
 struct HistoryImportCheckpoint: Codable {
     let identity: String
     let size: UInt64
@@ -148,6 +156,8 @@ struct HistoryImportCheckpoint: Codable {
     var cursor: HistoryImportCursor?
     var countedSession: String?
     var recentRequests: [String]?
+    var owner: HistoryImportOwner?
+    var stagedRequests: Int?
 }
 
 private struct HistoryImportJournal: Codable {
@@ -261,7 +271,8 @@ final class HistoryImportJob {
             if old.offset == old.size { return }
             if old.size < info.size || old.modified == info.modified {
                 cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
-                    offset: old.offset, cursor: old.cursor, countedSession: old.countedSession, recentRequests: old.recentRequests)
+                    offset: old.offset, cursor: old.cursor, countedSession: old.countedSession, recentRequests: old.recentRequests,
+                    owner: old.owner, stagedRequests: old.stagedRequests)
             }
         }
         let file = HistoryImportFile(provider: provider, home: home, url: url, info: info, id: id,
@@ -320,6 +331,7 @@ final class HistoryImportJob {
             return result
         }
         if !estimate.available { return HistoryImportResult() }
+        tasks = Set(journal.files.values.compactMap(\.countedSession))
         journal.finished = false
         if journal.files.isEmpty {
             journal.result.deepSeekSkip = sources.homes[.deepseek]?.isEmpty != false ? "disabled" : "noTimestampedLogs"
@@ -339,7 +351,6 @@ final class HistoryImportJob {
                         finish(file); continue
                     }
                 }
-                if let session = file.checkpoint.countedSession { tasks.insert(session) }
                 requests = Set(file.checkpoint.recentRequests ?? [])
                 let parser = HistoryImportParser(file: file, key: key, floor: floor,
                     until: journal.boundaries[file.provider.rawValue] ?? now)
@@ -371,8 +382,8 @@ final class HistoryImportJob {
     }
 
     private func finish(_ file: HistoryImportFile) {
-        var cp = file.checkpoint
-        cp.offset = file.info.size; cp.cursor = nil
+        var cp = journal.files[file.id] ?? file.checkpoint
+        cp.offset = file.info.size; cp.cursor = nil; cp.recentRequests = nil
         journal.files[file.id] = cp
         progress.files += 1
     }
@@ -380,6 +391,7 @@ final class HistoryImportJob {
     func checkpoint(_ file: HistoryImportFile, parser: HistoryImportParser, offset: UInt64) throws {
         var cp = journal.files[file.id] ?? file.checkpoint
         var recent = cp.recentRequests ?? []
+        cp.owner = parser.owner
         for (day, part) in parser.days {
             let token = key.digest("import-part", file.id, String(offset)).replacingOccurrences(of: "/", with: "_")
             let partID = generation + "." + String(day) + "." + token
@@ -393,12 +405,13 @@ final class HistoryImportJob {
             for s in part.segments.values {
                 journal.result.cover(s.start); journal.result.cover(s.last)
                 if file.provider == .deepseek && !s.requests.isEmpty { journal.result.deepSeekSkip = nil }
-                if !s.accountingOnly, s.parent == nil, tasks.insert(s.session).inserted {
+                if !s.accountingOnly, cp.owner?.guardian != true, s.parent == nil, tasks.insert(s.session).inserted {
                     cp.countedSession = s.session
                     journal.result.tasks += 1
                 }
                 for id in s.requests.keys where requests.insert(id).inserted {
                     journal.result.requests += 1
+                    if file.provider == .codex { cp.stagedRequests = (cp.stagedRequests ?? 0) + 1 }
                     recent.append(id)
                 }
             }
@@ -459,7 +472,13 @@ extension HistoryImportJob {
 
     private func linkQuota() throws {
         var graph = anchors
-        var delegated = Set<String>(), parents = [String: String]()
+        var owners = CodexHistoryGraph()
+        for checkpoint in journal.files.values {
+            guard let owner = checkpoint.owner else { continue }
+            if let parent = owner.parent { owners.parents[owner.session] = parent }
+            if owner.ignored { owners.ignored.insert(owner.session) }
+            if owner.delegated { owners.delegated.insert(owner.session) }
+        }
         let account = recorder.queue.sync { recorder.verifiedAccount(.codex) }
         for provider in [AgentProvider.codex, .claude] {
             guard let verified = provider == .codex ? account : recorder.queue.sync(execute: { recorder.verifiedAccount(provider) }),
@@ -499,6 +518,10 @@ extension HistoryImportJob {
             let bytes = try ordered { try $0.files.read("stage." + name) }
             return (day, try HistoryShard.decode(bytes, base: day))
         }
+        // Read v2 stages too. Finished files in an interrupted old job
+        // already dropped their cursors, so the shard may be the only source.
+        var sessions = [String: String]()
+        var reviews = Set<String>(), guardians = Set<String>(), legacyCounted = Set<String>()
         for (name, file) in journal.stages {
             if recorder.imports.stopping { return }
             report()
@@ -507,26 +530,49 @@ extension HistoryImportJob {
                 guard day >= floor else { return }
                 for q in part.quota { graph.observe(q, file: file) }
                 for s in part.segments.values {
-                    if let parent = s.parent { parents[s.session] = parent }
-                    if s.requests.values.contains(where: { $0.origin == .delegated }) { delegated.insert(s.session) }
+                    sessions[file] = s.session
+                    owners.observe(s)
+                    if s.accountingOnly { guardians.insert(s.session) }
+                    if journal.files[file]?.owner == nil, s.parent == nil, s.origin == .direct, !s.accountingOnly {
+                        legacyCounted.insert(s.session)
+                    }
                 }
             }
         }
-        if let account { graph.resolve(scope: account.scope) { recorder.imports.stopping } }
-        for _ in 0..<64 {
-            let prior = delegated.count
-            for (child, parent) in parents where delegated.contains(parent) { delegated.insert(child) }
-            if delegated.count == prior { break }
+        owners.resolve()
+        let stagedFiles = Set(journal.stages.values)
+        var excluded = Set<String>(), counted = Set<String>(), roots = Set<String>()
+        var dropped = 0
+        for file in stagedFiles {
+            let checkpoint = journal.files[file]
+            if let session = checkpoint?.countedSession { counted.insert(session) }
+            if let owner = checkpoint?.owner {
+                sessions[file] = owner.session
+                if owner.review { reviews.insert(owner.session) }
+                if owner.guardian { guardians.insert(owner.session) }
+            }
         }
+        for file in stagedFiles {
+            if let session = sessions[file] {
+                if owners.ignored.contains(session) || (reviews.contains(session) && !owners.delegated.contains(session)) {
+                    excluded.insert(file)
+                    dropped += journal.files[file]?.stagedRequests ?? 0
+                }
+                if excluded.contains(file) || guardians.contains(session) { graph.files[file] = nil }
+            }
+        }
+        graph.cycles = graph.files.values.reduce(into: []) { $0.formUnion($1) }
+        if let account { graph.resolve(scope: account.scope) { recorder.imports.stopping } }
         for (name, file) in journal.stages {
             if recorder.imports.stopping { return }
             report()
             try recorder.store.files.withImportBatch {
                 let (day, original) = try stage(name)
                 guard day >= floor else { return }
+                guard !excluded.contains(file) else { return }
                 var part = original
                 part.quota = part.quota.compactMap { row in
-                    guard let account, graph.linked.contains(.init(row)) else { return nil }
+                    guard graph.files[file] != nil, let account, graph.linked.contains(.init(row)) else { return nil }
                     var q = row; q.scope = account.scope
                     journal.result.cover(q.at)
                     return q
@@ -534,21 +580,32 @@ extension HistoryImportJob {
                 let scope = graph.linkedFiles.contains(file) ? account?.scope : nil
                 for id in Array(part.segments.keys) {
                     guard var s = part.segments.removeValue(forKey: id) else { continue }
-                    let indirect = delegated.contains(s.session)
-                    if indirect || s.accountingOnly {
+                    s.parent = s.parent ?? owners.parents[s.session]
+                    if owners.delegated.contains(s.session) { s.markDelegated() }
+                    if guardians.contains(s.session) {
+                        s.requests = s.requests.filter { $0.value.accountingOnly }
                         guard !s.requests.isEmpty else { continue }
                         s.project = nil; s.tools.removeAll(); s.marks.removeAll(); s.compactions.removeAll()
+                    } else {
+                        roots.insert(owners.root(of: s.session))
                     }
-                    for request in s.requests.keys {
-                        s.requests[request]?.scope = scope
-                        if indirect { s.requests[request]?.origin = .delegated }
-                    }
+                    for request in s.requests.keys { s.requests[request]?.scope = scope }
                     part.segments[id] = s
                 }
                 let data = try HistoryShard.encode(part, base: day)
                 try ordered { try $0.publishImport(data, day: day, name: "import." + name) }
             }
         }
+        // Reconcile provisional counts only after the entire graph linked.
+        // Older finished checkpoints didn't keep their counted session.
+        let previous = Set(journal.files.compactMap { stagedFiles.contains($0.key) ? nil : $0.value.countedSession })
+        journal.result.tasks += roots.subtracting(previous).count - counted.union(legacyCounted).count
+        for file in stagedFiles {
+            let root = sessions[file].map(owners.root(of:))
+            journal.files[file]?.countedSession = root.flatMap { roots.contains($0) ? $0 : nil }
+            journal.files[file]?.stagedRequests = nil
+        }
+        journal.result.requests -= dropped
         for c in graph.cycles.subtracting(graph.linked) {
             let reason = account == nil ? "unverified" : graph.conflicts.contains(c) ? "conflict" : "unlinked"
             journal.result.unlinkedCycles[reason, default: 0] += 1

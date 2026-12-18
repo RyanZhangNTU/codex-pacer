@@ -204,8 +204,10 @@ package final class HistoryRecorder: @unchecked Sendable {
             if day.segments[id] == nil {
                 day.segments[id] = HistorySegment(id: id, session: session, provider: provider, parent: parent,
                     project: HistoryMetadata.project(row.project), model: HistoryMetadata.identifier(row.model),
-                    start: max(floor, base, started), last: row.at, partial: started < floor || row.started == nil)
+                    start: max(floor, base, started), last: row.at, partial: started < floor || row.started == nil,
+                    origin: row.origin, transport: row.transport)
             }
+            if let parent { day.segments[id]?.parent = parent }
             day.segments[id]?.apply(row, key: key, floor: floor, scope: bound?.scope)
         }
     }
@@ -274,6 +276,8 @@ package final class HistoryRecorder: @unchecked Sendable {
 extension HistorySegment {
     mutating func apply(_ row: HistoryObservation, key: HistoryKey, floor: Int, scope: String?, requestKeyed: Bool = false) {
         last = max(last, row.at)
+        if row.origin == .delegated, origin != .delegated { markDelegated() }
+        if transport == .local { transport = row.transport }
         if let name = HistoryMetadata.identifier(row.model) { model = name }
         if let folder = HistoryMetadata.project(row.project) { project = folder }
         continuation = continuation || row.continuation
@@ -288,6 +292,7 @@ extension HistorySegment {
             if !requestKeyed { request.id = key.digest("request", id, request.id) }
             request.model = HistoryMetadata.identifier(request.model) ?? model
             request.scope = scope
+            if origin == .delegated { request.origin = .delegated }
             if request.partial { partial = true }
             if let start = request.start, start < floor {
                 request.start = nil; request.ttft = nil; request.timing = .unavailable; request.partial = true; partial = true

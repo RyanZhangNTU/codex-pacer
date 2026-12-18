@@ -465,3 +465,31 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertTrue(L10n.text("history.insight.slower", "Opus", "15", "上周同期", language: .simplifiedChinese).contains("15%"))
     }
 }
+
+extension HistoryAnalyticsTests {
+    func testLateRunnerParentLabelsEarlierChildFragmentsWithoutAddingASecondTask() throws {
+        var root = segment("root", 20, 2, project: "worktree", provider: .codex)
+        root.origin = .delegated
+        var child = segment("child", 21, 2, project: "nested", provider: .codex)
+        child.parent = root.session
+        var r = request("one", child.start)
+        r.model = "gpt-6.3-astra"
+        child.requests[r.id] = r
+        var correction = child
+        correction.marks = []
+        correction.requests[r.id]?.ttft = 500
+        let parts = [child, correction, root].map { HistoryDay(segments: [$0.id: $0]) }
+        let merged = HistoryDay.joinedImports(parts)
+        let owned = try XCTUnwrap(merged.segments[child.id])
+        XCTAssertEqual(owned.origin, .delegated); XCTAssertEqual(owned.requests[r.id]?.origin, .delegated)
+        XCTAssertEqual(owned.requests[r.id]?.ttft, 500)
+        let q = HistoryQuery(.day, anchor: monday.historyDate, project: "worktree")
+        let a = try HistoryAnalytics(days: parts, query: q, now: now, calendar: calendar, pricing: .bundled())
+        let page = a.dayPage()
+        XCTAssertEqual(page.count, 1)
+        XCTAssertEqual(page.tasks.first?.origin, .delegated)
+        XCTAssertEqual(page.tasks.first?.usage.runningMS, 180000)
+        XCTAssertEqual(page.tasks.first?.usage.requests, 1)
+        XCTAssertEqual(a.taskPage(root.session)?.task.project, "worktree")
+    }
+}

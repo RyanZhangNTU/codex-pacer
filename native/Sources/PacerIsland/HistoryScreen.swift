@@ -243,7 +243,7 @@ struct HistoryTasks: View {
                         Text(state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name"))
                         let count = row.usage.requests == 1 ? historyLabel("singleRequest") : historyLabel("requestCount", F.count(row.usage.requests))
                         let project = state.live.titles[row.id].flatMap { $0 == row.project ? nil : row.project }
-                        Text([project, row.host == nil ? nil : historyLabel("remote"), count].compactMap { $0 }.joined(separator: " · "))
+                        Text([F.source(row), project, count].compactMap { $0 }.joined(separator: " · "))
                             .foregroundStyle(.secondary)
                     }
                 } else { Text(historyLabel("tasks")) }

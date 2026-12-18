@@ -7,6 +7,8 @@ package struct HistoryTaskRow: Codable, Sendable {
     package let id: String
     package let provider: AgentProvider
     package let project, host, model: String?
+    package let origin: HistoryOrigin
+    package let transport: HistoryTransport
     package let start, last: Int
     package let result: HistoryResult
     package let usage: HistoryUsage
@@ -141,8 +143,11 @@ extension HistoryAnalytics {
         default: result = .unconfirmed
         }
         let last = items.map(\.segment.last).max() ?? segment.last
+        let origin = items.last(where: { !$0.child })?.segment.origin ??
+            (items.contains { $0.segment.origin == .delegated } ? .delegated : .direct)
         return .init(id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
                      host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
+                     origin: origin, transport: segment.transport,
                      start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
                      result: result, usage: usage(items, in: current), rate: .preferred(requests))
     }
@@ -161,7 +166,10 @@ extension HistoryAnalytics {
         var details: [HistoryRequestDetail] = [], automatic = 0, total = 0, commands = 0
         var stats: [String: HistoryToolSummary] = [:]
         var unsplit = Set<String>()
-        let users = items.filter { !$0.child && !$0.segment.continuation && current.contains($0.segment.start) }
+        let users = items.filter {
+            !$0.child && !$0.segment.continuation && current.contains($0.segment.start) &&
+                $0.segment.marks.first?.state == .running && $0.segment.marks.first?.at == $0.segment.start
+        }
         for (i, user) in users.enumerated() {
             let at = user.segment.start, end = i + 1 < users.count ? users[i + 1].segment.start : task.last
             messages.append(.init(id: user.segment.id, at: at, end: end, label: L10n.date(at.historyDate, date: .omitted, calendar: calendar)))

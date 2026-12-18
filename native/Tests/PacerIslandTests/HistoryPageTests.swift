@@ -671,3 +671,28 @@ extension HistoryPageTests {
         state.leave()
     }
 }
+
+extension HistoryPageTests {
+    func testLocalCollaborationTagSurvivesHiddenProjectsInDayAndTaskHeader() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var query = HistoryQuery(.day, anchor: now)
+        query.hideProjectNames = true
+        var day = HistoryDay()
+        for origin in [HistoryOrigin.direct, .delegated] {
+            let id = origin.rawValue, at = now.historyMS
+            day.segments[id] = HistorySegment(id: id, session: id, provider: .codex, project: "demo",
+                start: at, last: at + 2000, partial: false,
+                marks: [.init(at: at, state: .running), .init(at: at + 2000, state: .completed)], origin: origin)
+        }
+        let a = try HistoryAnalytics(days: [day], query: query, now: now.addingTimeInterval(3), pricing: .bundled())
+        let row = try XCTUnwrap(a.dayPage().tasks.first { $0.id == "delegated" })
+        let page = try XCTUnwrap(a.taskPage(row.id))
+        XCTAssertNil(row.project)
+        XCTAssertEqual(HistoryFormat.source(row), historyLabel("viaClaude"))
+        XCTAssertEqual(HistoryFormat.source(page.task), HistoryFormat.source(row))
+        XCTAssertEqual(L10n.text("history.viaClaude", language: .english), "Via Claude")
+        XCTAssertEqual(L10n.text("history.viaClaude", language: .simplifiedChinese), "协作")
+        let direct = try XCTUnwrap(a.dayPage().tasks.first { $0.id == "direct" })
+        XCTAssertNil(HistoryFormat.source(direct))
+    }
+}

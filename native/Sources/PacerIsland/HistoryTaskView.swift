@@ -13,7 +13,7 @@ struct HistoryTaskView: View {
     private var title: String { state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name") }
     private var subtitle: String {
         let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? ""
-        return [row.project == title ? nil : row.project, row.provider.displayName + " " + name,
+        return [row.project == title ? nil : row.project, row.provider.displayName + " " + name, F.source(row),
                 F.day(row.start) + " " + F.time(row.start) + " – " + F.time(row.last), historyLabel(row.result.rawValue)]
             .compactMap { $0 }.joined(separator: " · ")
     }

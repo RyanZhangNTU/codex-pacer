@@ -193,8 +193,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// `/review` works in. A Codex for Claude review run works in such a
     /// sub-thread too; there it is the run itself, so it is not one.
     public var isInternalReview: Bool { autoReviewThread || (reviewSubthread && codexOrigin?.delegated != true) }
-    private var autoReviewThread = false
-    private var reviewSubthread = false
+    private(set) var autoReviewThread = false
+    private(set) var reviewSubthread = false
     /// The sub-thread a Codex for Claude review run works in.
     public var isCodexReviewRun: Bool { reviewSubthread && codexOrigin?.delegated == true }
     struct CodexApprovalReviewer: Equatable, Sendable {
@@ -877,7 +877,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             reviewSubthread = reviewSubthread || rawSubagent as? String == "review" || subagent?["review"] != nil
             autoReviewThread = autoReviewThread || ["guardian", "auto_review", "autoreview"].contains(role ?? "") ||
                 ["guardian_review", "auto_review", "autoreview"].contains(threadSource ?? "")
-            if let cwd = payload["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd).lastPathComponent }
             return
         }
         guard !isIgnoredCodexSession else { return }

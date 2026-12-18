@@ -7,6 +7,10 @@ func historyLabel(_ key: String, _ args: CVarArg...) -> String {
 }
 
 enum HistoryFormat {
+    static func source(_ row: HistoryTaskRow) -> String? {
+        if row.origin == .delegated { return historyLabel("viaClaude") }
+        return row.host == nil ? nil : historyLabel("remote")
+    }
     static func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
     static func time(_ ms: Int, seconds: Bool = false) -> String {
         L10n.historyTime(date(ms), seconds: seconds)

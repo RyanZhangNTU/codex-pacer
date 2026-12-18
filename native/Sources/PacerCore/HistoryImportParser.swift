@@ -24,6 +24,8 @@ struct HistoryImportCursor: Codable {
     var last: Int?
     var ended = false
     var delegated = false, ignored = false, inherited = false
+    // Optional for journals written before segment provenance.
+    var owned, partial, review, guardian: Bool?
     var usage: CodexHistoryCursor.Resume?
     var deepTurn: Int?
     var official = true
@@ -55,7 +57,17 @@ final class HistoryImportParser {
         if let parent = file.parent { state.parent = key.session(file.provider, home: file.home, thread: parent) }
         activity = SessionActivity(id: file.thread, sessionID: file.thread)
         if let saved = state.usage {
-            codex.restore(saved, turn: state.segment)
+            if state.owned == nil {
+                state.owned = !state.inherited && (state.segment != nil || state.delegated || state.parent != nil || state.project != nil)
+                state.partial = state.delegated && state.segment != nil
+            }
+            if state.inherited { discardTurn() }
+            else { codex.restore(saved, turn: state.segment) }
+            var meta: [String: Any] = ["id": file.thread, "embedded": state.delegated,
+                                       "delegated": state.delegated, "ignoredSession": state.ignored]
+            if state.review == true { meta["source"] = ["subagent": "review"] }
+            if state.guardian == true { meta["thread_source"] = "guardian_review" }
+            activity.consume(["type": "session_meta", "payload": meta])
             if let id = state.segment, let start = state.start {
                 let stamp = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double(start) / 1000))
                 activity.consume(["type": "event_msg", "timestamp": stamp, "payload": ["type": "task_started", "turn_id": id]])
@@ -75,7 +87,20 @@ final class HistoryImportParser {
         }
     }
 
-    private var accounting: Bool { state.delegated || state.model?.lowercased().hasPrefix("codex-auto-review") == true }
+    var owner: HistoryImportOwner? {
+        guard file.provider == .codex else { return nil }
+        return .init(session: session, parent: state.parent, delegated: state.delegated,
+                     ignored: state.ignored, review: state.review == true, guardian: state.guardian == true)
+    }
+    private var accounting: Bool { state.guardian == true || state.model?.lowercased().hasPrefix("codex-auto-review") == true }
+    private var origin: HistoryOrigin { state.delegated ? .delegated : .direct }
+
+    private func discardTurn() {
+        state.segment = nil; state.start = nil; state.last = nil; state.model = nil
+        state.boundary = nil; state.codexWindow = nil
+        codex = CodexHistoryCursor()
+        activity.markDiscontinuity()
+    }
 
     private func change(_ at: Int, _ body: (inout HistorySegment) -> Void) {
         guard let id = state.segment, at >= floor, at < until else { return }
@@ -83,20 +108,18 @@ final class HistoryImportParser {
         if days[day]?.segments[id] == nil {
             days[day, default: .init()].segments[id] = HistorySegment(id: id, session: session, provider: file.provider,
                 parent: state.parent, project: accounting ? nil : state.project, model: state.model,
-                start: max(day, floor, min(at, state.start ?? at)), last: at, partial: (state.start ?? 0) < floor)
+                start: max(day, floor, min(at, state.start ?? at)), last: at,
+                partial: (state.start ?? 0) < floor || state.partial == true, origin: origin)
         }
         body(&days[day]!.segments[id]!)
         count += 1
     }
     private func emit(_ fact: HistoryObservation.Fact, at: Int) {
-        var fact = fact
         if accounting {
-            guard case .request(var r) = fact else { return }
-            if state.delegated { r.origin = .delegated }
-            fact = .request(r)
+            guard case .request = fact, state.model?.lowercased().hasPrefix("codex-auto-review") == true else { return }
         }
         let observation = HistoryObservation(thread: file.thread, turn: "", parent: nil, project: accounting ? nil : state.project,
-            model: state.model, started: state.start, continuation: false, at: at, fact: fact)
+            model: state.model, started: state.start, continuation: false, at: at, fact: fact, origin: origin)
         change(at) { segment in
             segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider != .deepseek)
         }
@@ -105,6 +128,7 @@ final class HistoryImportParser {
         guard state.segment != id else { return }
         finishResponse()
         state.boundary = nil; state.codexWindow = nil
+        state.partial = false
         state.segment = id; state.start = at; state.last = nil; state.ended = false; state.failed = false
         evidence(at)
     }
@@ -248,40 +272,58 @@ final class HistoryImportParser {
         guard at < until else { return }
         if outer == "session_meta" {
             state.inherited = (payload["id"] as? String)?.lowercased() != file.thread
-            guard !state.inherited else { return }
+            state.owned = !state.inherited
+            if state.inherited {
+                discardTurn()
+                return
+            }
             activity.consume(value)
             state.ignored = activity.isIgnoredCodexSession
             state.delegated = activity.isCodexDelegation
-            state.parent = activity.parentThreadID.map { key.session(.codex, home: file.home, thread: $0) }
-            if payload["cwd"] != nil { state.project = HistoryMetadata.project(activity.project) }
+            state.review = activity.reviewSubthread
+            state.guardian = activity.autoReviewThread
+            if let parent = activity.parentThreadID { state.parent = key.session(.codex, home: file.home, thread: parent) }
+            if let cwd = payload["cwd"] as? String, !cwd.isEmpty { state.project = HistoryMetadata.project(activity.project) }
             return
         }
         guard !state.ignored else { return }
-        if let thread = payload["thread_id"] as? String {
-            guard thread.lowercased() == file.thread else { return }
-            state.inherited = false
-        }
-        guard !state.inherited else { return }
         let kind = payload["type"] as? String
-        if let raw = payload["turn_id"] as? String {
-            guard (1...256).contains(raw.utf8.count) else { return }
+        let anchor = outer == "turn_context" || outer == "event_msg" && kind == "task_started"
+        if let source = payload["thread_id"] {
+            guard (source as? String)?.lowercased() == file.thread else { return }
+            state.inherited = false
+            state.owned = true
+        }
+        guard state.owned == true, !state.inherited else { return }
+        if let raw = payload["turn_id"] {
+            guard let raw = raw as? String, (1...256).contains(raw.utf8.count) else { return }
             // Substitute the final digest before giving the live cursor its
             // transient turn, so resuming never requires an original ID.
             payload["turn_id"] = key.digest("segment", session, raw)
             value["payload"] = payload
         }
         let turn = payload["turn_id"] as? String
-        // Only lifecycle and model events need the activity state machine.
-        // The cursor handles tools, usage and compactions directly.
-        if outer == "turn_context" || kind == "task_started" || kind == "task_complete" || kind == "turn_aborted" {
-            activity.consume(value)
+        let terminal = outer == "event_msg" && (kind == "task_complete" || kind == "turn_aborted")
+        if !anchor, let turn, turn != state.segment { return }
+        if terminal, turn == nil || state.ended { return }
+        if anchor || terminal { activity.consume(value) }
+        // A review child may precede its runner parent. Keep its owned facts
+        // private in staging until linking proves the parent's origin.
+        var owner = activity
+        if state.review == true, state.parent != nil, !state.delegated {
+            owner.inheritCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
         }
-        if outer == "turn_context" || kind == "task_started" {
+        if anchor {
             state.model = HistoryMetadata.identifier(activity.modelName) ?? state.model
-            if let turn, activity.turnID == turn { begin(turn, at: at) }
+            state.guardian = activity.autoReviewThread
+        }
+        guard owner.ownsHistorySegment else { return }
+        if anchor, let turn {
+            guard owner.turnID == turn else { return }
+            begin(turn, at: at)
         }
         // A standalone quota update can precede the first visible turn.
-        if at >= floor, outer == "event_msg", kind == "token_count" {
+        if !accounting, at >= floor, outer == "event_msg", kind == "token_count" {
             for case let .rollout(window, minutes, reset, used) in CodexHistoryCursor.quota(payload) {
                 guard [300, 10080].contains(minutes), reset > at, reset - at <= 31 * HistoryShard.span else { continue }
                 let limits = payload["rate_limits"] as? [String: Any]
@@ -292,7 +334,8 @@ final class HistoryImportParser {
                 count += 1
             }
         }
-        guard at >= floor, let id = state.segment, activity.turnID == id, turn == nil || turn == id else { return }
+        guard at >= floor, let id = state.segment, owner.turnID == id, turn == nil || turn == id else { return }
+        if terminal, owner.phaseChangedAt != date && !owner.awaitsCodexGoal { return }
         // Only model inputs advance the clock. A rollout also contains
         // telemetry and lifecycle events throughout the response.
         let role = payload["role"] as? String
@@ -303,7 +346,7 @@ final class HistoryImportParser {
             state.boundary = at
         }
         var batch = HistoryBatch()
-        codex.consume(value, activity: activity, since: floor, into: &batch, importKey: key, parsedDate: date)
+        codex.consume(value, activity: owner, since: floor, into: &batch, importKey: key, parsedDate: date)
         // Inputs can arrive between the first output and its token_count.
         // Preserve them for the next request, including across a checkpoint.
         if state.codexWindow == nil, codex.resume.seen || outer == "token_usage_record" && codex.resume.exact {
@@ -311,7 +354,7 @@ final class HistoryImportParser {
             state.boundary = nil
         }
         var toolStart: Int?
-        if kind == "exec_command_end", let call = CodexProgressEvidence.identifier(payload["call_id"]) {
+        if outer == "event_msg", kind == "exec_command_end", let call = CodexProgressEvidence.identifier(payload["call_id"]) {
             let duration = payload["duration"] as? [String: Any]
             let seconds = ClaudeQuotaDecoder.number(duration?["secs"]) ?? 0
             let nanos = ClaudeQuotaDecoder.number(duration?["nanos"]) ?? 0
@@ -332,7 +375,7 @@ final class HistoryImportParser {
             let pending = codex.resume
             if pending.exact, !pending.seen, let response = pending.id, let sent = pending.at,
                sent >= start, (0...30_000).contains(at - sent) {
-                batch.add(activity, at: date, .request(.init(id: response, at: sent, tokens: .init(output: pending.output))))
+                batch.add(owner, at: date, .request(.init(id: response, at: sent, tokens: .init(output: pending.output))))
             }
         }
         for row in batch.rows {

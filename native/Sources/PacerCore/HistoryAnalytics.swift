@@ -268,8 +268,15 @@ package struct HistoryAnalytics: Sendable {
             guard s.start < bounds.current.upperBound else { continue }
             if !selected && (services.contains(s.provider) || s.last < bounds.current.lowerBound) { continue }
             var root = s.session, folder = s.project, parent = s.parent
-            for _ in 0..<16 {
-                guard let id = parent, let owner = roots[id]?.last(where: { $0.start <= s.start }) ?? roots[id]?.first else { break }
+            var visited = Set<String>()
+            while let id = parent, visited.count < 64, visited.insert(root).inserted {
+                guard let owner = roots[id]?.last(where: { $0.start <= s.start }) ?? roots[id]?.first else {
+                    // Siblings still share their known Codex parent when its
+                    // own rollout was cleaned up or lies outside the query.
+                    if s.provider == .codex { root = id }
+                    break
+                }
+                guard owner.provider == s.provider, owner.host == s.host else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
             let item = HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? [])

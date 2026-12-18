@@ -75,7 +75,7 @@ final class HistoryCaptureTests: XCTestCase {
         try checkPrivacy(files, days: days)
     }
 
-    func testDelegatedLocalUsageContributesToQuotaOnlyAndSurvivesReload() async throws {
+    func testDelegatedLocalTaskWithoutLedgerSurvivesReloadAndCountsOnce() async throws {
         let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
@@ -86,15 +86,20 @@ final class HistoryCaptureTests: XCTestCase {
             data.append(10)
         }
         try line(0, "session_meta", ["id": thread, "originator": ClaudeCodexDelegation.originator,
-            "cwd": "/SENTINEL-worktree/SENTINEL-project", "title": "SENTINEL-label"])
+            "cwd": "/SENTINEL-worktree/checkout", "title": "SENTINEL-label"])
         try line(1, "event_msg", ["type": "task_started", "turn_id": "t"])
         try line(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "t"])
         try line(3, "response_item", ["type": "message", "role": "user", "content": "SENTINEL-brief"])
-        try line(4, "response_item", ["type": "function_call", "name": "SENTINEL-tool", "arguments": "SENTINEL-command", "call_id": "call"])
-        let usage = ["input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 60]
-        try line(5, "event_msg", ["type": "token_count", "info": ["last_token_usage": usage, "total_token_usage": usage]])
+        try line(4, "response_item", ["type": "function_call", "name": "exec_command", "arguments": "SENTINEL-command", "call_id": "call"])
+        let usage = ["input_tokens": 100, "cached_input_tokens": 20, "output_tokens": 60, "total_tokens": 160]
+        let limits = ["primary": ["window_minutes": 10080, "used_percent": 43, "resets_at": Int(start.timeIntervalSince1970) + 90000]]
+        try line(5, "event_msg", ["type": "token_count", "info": ["last_token_usage": usage,
+            "total_token_usage": usage, "model_context_window": 400000] as [String: Any], "rate_limits": limits])
+        let exact: [String: Any] = ["thread_id": thread, "turn_id": "t", "response_id": "SENTINEL-id", "usage": usage]
+        try line(5, "token_usage_record", exact)
+        try line(5, "token_usage_record", exact)
         try line(6, "response_item", ["type": "function_call_output", "call_id": "call", "output": "SENTINEL-output"])
-        try line(7, "event_msg", ["type": "task_complete", "turn_id": "t"])
+        try line(7, "event_msg", ["type": "task_complete", "turn_id": "t", "time_to_first_token_ms": 800])
         try data.write(to: file)
         try CodexHookFixture.announce([file], home: root, turn: "t", at: start)
         let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
@@ -109,19 +114,36 @@ final class HistoryCaptureTests: XCTestCase {
         let reload = HistoryRecorder(storage: files, clock: { [start] in start })
         let days = await reload.records(in: interval)
         let s = try XCTUnwrap(days.first?.segments.values.first)
-        XCTAssertNil(s.project); XCTAssertTrue(s.tools.isEmpty); XCTAssertTrue(s.marks.isEmpty)
+        XCTAssertEqual(s.project, "checkout"); XCTAssertEqual(s.origin, .delegated)
+        XCTAssertEqual(s.marks.map(\.state), [.running, .completed])
+        XCTAssertEqual(s.requests.count, 1)
+        XCTAssertEqual(s.tools.count, 1)
+        let tool = try XCTUnwrap(s.tools.values.first)
+        XCTAssertEqual(tool.name, "exec_command")
+        XCTAssertEqual(tool.start, start.historyMS + 4000); XCTAssertEqual(tool.end, start.historyMS + 6000)
+        XCTAssertEqual(recorded.flatMap(\.quota).map(\.used), [42, 43])
         let r = try XCTUnwrap(s.requests.values.first)
         XCTAssertEqual(r.origin, .delegated); XCTAssertEqual(r.model, "gpt-6.3-astra")
         XCTAssertEqual(r.tokens.total, 160); XCTAssertNotNil(r.duration)
-        let day = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: interval.end, pricing: .bundled()).dayPage()
-        XCTAssertTrue(day.tasks.isEmpty); XCTAssertEqual(day.summary.usage?.tokens.total, 160)
+        XCTAssertEqual(r.ttft, 800); XCTAssertFalse(r.accountingOnly)
+        let analytics = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: interval.end, pricing: .bundled())
+        let day = analytics.dayPage()
+        XCTAssertEqual(day.count, 1); XCTAssertEqual(day.summary.usage?.tokens.total, 160)
+        let row = try XCTUnwrap(day.tasks.first)
+        XCTAssertEqual(row.origin, .delegated); XCTAssertEqual(row.transport, .local)
+        XCTAssertEqual(row.result, .completed); XCTAssertEqual(row.project, "checkout")
+        XCTAssertEqual(row.usage.runningMS, 6000); XCTAssertNotNil(row.rate.median)
+        let detail = try XCTUnwrap(analytics.taskPage(row.id))
+        XCTAssertEqual(detail.task.origin, .delegated); XCTAssertEqual(detail.toolCount, 1)
+        XCTAssertEqual(detail.requests.first?.context, 160); XCTAssertEqual(detail.requests.first?.capacity, 400000)
+        XCTAssertEqual(detail.messages.count, 1)
         var tasks = Data(), requests = Data()
         try HistoryCSV.export(days, in: interval) { table, part in
             if table == .tasks { tasks += part }
             if table == .requests { requests += part }
         }
-        XCTAssertEqual(String(decoding: tasks, as: UTF8.self).components(separatedBy: "\r\n").count, 2)
-        XCTAssertTrue(String(decoding: requests, as: UTF8.self).contains(#""delegated","codex""#))
+        XCTAssertEqual(String(decoding: tasks, as: UTF8.self).components(separatedBy: "\r\n").count, 3)
+        XCTAssertTrue(String(decoding: requests, as: UTF8.self).contains(#""false","delegated","codex""#))
         XCTAssertNil(try JSONEncoder().encode(day).range(of: Data("SENTINEL".utf8)))
         try checkPrivacy(files, days: days)
     }
@@ -318,5 +340,76 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertEqual(s.tools.count, 2); XCTAssertEqual(s.tools.values.compactMap(\.costNanoCNY), [5000000])
         XCTAssertEqual(s.marks.map(\.state), [.running, .waitingForBackground, .completed])
         try checkPrivacy(files, days: days)
+    }
+}
+
+extension HistoryCaptureTests {
+    func testLiveRunnerAndUnmarkedChildIgnoreAncestorAndResumeAsOneRoot() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let child = UUID().uuidString.lowercased()
+        let runner = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        let worker = folder.appendingPathComponent("rollout-2027-01-15T08-00-02-\(child).jsonl")
+        func line(_ at: Int, _ type: String, _ fields: String) -> String {
+            let stamp = ISO8601DateFormatter().string(from: start.addingTimeInterval(Double(at)))
+            return #"{"type":"\#(type)","timestamp":"\#(stamp)","payload":{\#(fields)}}"#
+        }
+        let meta = line(0, "session_meta", #""id":"\#(thread)","originator":"Codex Pacer","cwd":"/SENTINEL/root""#)
+        let begin = line(1, "event_msg", #""type":"task_started","turn_id":"first""#)
+        try ([meta, begin,
+              line(9, "event_msg", #""type":"task_complete","turn_id":"first""#),
+              line(10, "event_msg", #""type":"task_started","turn_id":"resume""#),
+              line(15, "event_msg", #""type":"task_complete","turn_id":"resume""#)]
+            .joined(separator: "\n") + "\n").write(to: runner, atomically: false, encoding: .utf8)
+        try ([meta, begin,
+              line(2, "response_item", #""type":"function_call","name":"SENTINEL","call_id":"foreign""#),
+              line(3, "session_meta", #""id":"\#(child)","parent_thread_id":"\#(thread)","cwd":"/SENTINEL/child""#),
+              line(4, "event_msg", #""type":"task_started","turn_id":"work""#),
+              line(5, "response_item", #""type":"function_call","call_id":"call","name":"Read""#),
+              line(6, "response_item", #""type":"function_call_output","call_id":"call","output":"SENTINEL""#),
+              line(7, "event_msg", #""type":"task_complete","turn_id":"work""#)]
+            .joined(separator: "\n") + "\n").write(to: worker, atomically: false, encoding: .utf8)
+        try CodexHookFixture.announce([worker, runner], home: root, at: start)
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root)
+        _ = await LocalActivityReader().read(home: root, now: start.addingTimeInterval(16), history: source)
+        await recorder.flush()
+        let days = await recorder.records(in: interval)
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 3)
+        XCTAssertTrue(segments.allSatisfy { $0.origin == .delegated && $0.requests.isEmpty })
+        XCTAssertEqual(segments.flatMap { $0.tools.values }.compactMap(\.name), ["Read"])
+        let a = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: interval.end, pricing: .bundled())
+        XCTAssertEqual(a.dayPage().count, 1)
+        let row = try XCTUnwrap(a.dayPage().tasks.first)
+        XCTAssertEqual(row.project, "root"); XCTAssertEqual(row.origin, .delegated)
+        XCTAssertEqual(row.usage.runningMS, 13000)
+        XCTAssertEqual(a.taskPage(row.id)?.messages.count, 2)
+        try checkPrivacy(files, days: days)
+    }
+
+    func testRunnerUnownedTailCannotAttachInferCompletionOrAcceptHooks() throws {
+        var a = SessionActivity(id: thread), batch = HistoryBatch(), cursor = CodexHistoryCursor()
+        func read(_ type: String, _ p: [String: Any], _ second: Double) {
+            let value: [String: Any] = ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(second)),
+                                        "type": type, "payload": p]
+            a.consume(value)
+            cursor.live(value, activity: a, since: start.historyMS, into: &batch)
+        }
+        read("session_meta", ["id": thread, "originator": ClaudeCodexDelegation.originator], -5)
+        read("event_msg", ["type": "task_started", "turn_id": "t"], -4)
+        XCTAssertTrue(cursor.owns(a))
+        cursor.skip()
+        read("response_item", ["type": "function_call", "name": "SENTINEL", "call_id": "x"], 1)
+        read("event_msg", ["type": "task_complete", "turn_id": "t", "duration_ms": 5000], 2)
+        XCTAssertFalse(cursor.owns(a)); XCTAssertTrue(batch.rows.isEmpty)
+        read("session_meta", ["id": UUID().uuidString, "originator": ClaudeCodexDelegation.originator], 3)
+        read("event_msg", ["type": "task_started", "turn_id": "copied"], 4)
+        read("compacted", [:], 5)
+        XCTAssertFalse(cursor.owns(a)); XCTAssertTrue(batch.rows.isEmpty)
+        read("event_msg", ["type": "task_started", "thread_id": thread, "turn_id": "owned"], 6)
+        read("event_msg", ["type": "task_complete", "turn_id": "owned"], 7)
+        XCTAssertEqual(batch.rows.map(\.origin), [.delegated, .delegated])
+        XCTAssertTrue(batch.rows.allSatisfy { $0.turn == "owned" })
     }
 }

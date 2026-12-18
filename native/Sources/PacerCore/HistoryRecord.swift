@@ -35,6 +35,7 @@ package struct HistoryTokens: Codable, Equatable, Sendable {
     }
 }
 
+package enum HistoryTransport: Int, Codable, Sendable { case local, ssh, wsl }
 package enum HistoryOrigin: String, Codable, Sendable { case direct, delegated }
 
 package struct HistoryRequest: Equatable, Sendable {
@@ -65,7 +66,7 @@ package struct HistoryRequest: Equatable, Sendable {
     }
 
     /// Include these tokens in pricing coverage, without exposing an internal-review task.
-    package var accountingOnly: Bool { origin == .delegated || model?.lowercased().hasPrefix("codex-auto-review") == true }
+    package var accountingOnly: Bool { model?.lowercased().hasPrefix("codex-auto-review") == true }
     package var duration: Int? {
         guard let start, let end, end > start else { return nil }
         return end - start
@@ -174,6 +175,13 @@ package struct HistorySegment: Equatable, Sendable {
 
     /// Matched charge per conversation request, supplied by credit-based collectors.
     package var creditMicros: Int?
+    package var origin: HistoryOrigin = .direct
+    package var transport: HistoryTransport = .local
+
+    mutating func markDelegated() {
+        origin = .delegated
+        for id in requests.keys where requests[id]?.origin != .delegated { requests[id]?.origin = .delegated }
+    }
 }
 package struct HistoryQuota: Hashable, Sendable {
     package var provider: AgentProvider
@@ -189,6 +197,36 @@ package struct HistoryQuota: Hashable, Sendable {
     package var redeemed = false
     package var plan: String?
 }
+/// One graph per reader or set of home-scoped digests. An ancestor can
+/// arrive after a child, in another file, checkpoint or UTC day.
+struct CodexHistoryGraph {
+    var delegated = Set<String>()
+    var ignored = Set<String>()
+    var parents = [String: String]()
+
+    mutating func observe(_ segment: HistorySegment) {
+        guard segment.provider == .codex else { return }
+        if let parent = segment.parent { parents[segment.session] = parent }
+        if segment.origin == .delegated { delegated.insert(segment.session) }
+    }
+
+    private var roots = [String: String]()
+    func root(of session: String) -> String { roots[session] ?? session }
+
+    mutating func resolve() {
+        let excluded = ignored, runners = delegated
+        for child in parents.keys {
+            var current = child, seen = Set<String>()
+            while seen.count < 64, seen.insert(current).inserted, let parent = parents[current] {
+                if excluded.contains(parent) { ignored.insert(child) }
+                if runners.contains(parent) { delegated.insert(child) }
+                current = parent
+            }
+            roots[child] = current
+        }
+    }
+}
+
 package struct HistoryDay: Equatable, Sendable {
     package var segments: [String: HistorySegment] = [:]
     package var quota: [HistoryQuota] = []
@@ -222,6 +260,8 @@ package struct HistoryDay: Equatable, Sendable {
                 old.partial = old.partial || next.partial; old.continuation = old.continuation || next.continuation
                 old.project = next.project ?? old.project; old.model = next.model ?? old.model
                 old.parent = next.parent ?? old.parent
+                if next.origin == .delegated { old.origin = .delegated }
+                if old.transport == .local { old.transport = next.transport }
                 old.creditMicros = next.creditMicros ?? old.creditMicros
                 if let at = next.contextAt, at >= (old.contextAt ?? 0) {
                     old.context = next.context; old.contextAt = at; old.capacity = next.capacity
@@ -240,8 +280,15 @@ package struct HistoryDay: Equatable, Sendable {
                 result[id] = old
             }
         }
+        var graph = CodexHistoryGraph()
+        for s in result.values { graph.observe(s) }
+        graph.resolve()
         return result.values.map { s in
             var value = s
+            if s.provider == .codex {
+                value.parent = s.parent ?? graph.parents[s.session]
+                if graph.delegated.contains(s.session) { value.markDelegated() }
+            }
             value.marks.sort { lhs, rhs in
                 if lhs.at != rhs.at { return lhs.at < rhs.at }
                 return !lhs.evidenceEnd && rhs.evidenceEnd
@@ -305,6 +352,8 @@ struct HistoryObservation: Sendable {
     let continuation: Bool
     let at: Int
     let fact: Fact
+    var origin: HistoryOrigin = .direct
+    var transport: HistoryTransport = .local
 }
 
 struct HistoryBatch: Sendable {
@@ -312,14 +361,13 @@ struct HistoryBatch: Sendable {
     var gaps: [Int] = []
     mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false) {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
-        if activity.isCodexDelegation {
-            guard case .request = fact else { return }
-        }
-        let raw = activity.isCodexDelegation ? "" : activity.project
-        let folder = raw == activity.provider.displayName || raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
+        let raw = activity.project
+        let folder = activity.historyAccountingOnly || raw == activity.provider.displayName ||
+            raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),
-                          started: activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact))
+                          started: activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact,
+                          origin: activity.isCodexDelegation ? .delegated : .direct))
     }
     mutating func attach(_ activity: SessionActivity, since: Int) {
         guard activity.phase == .running, (activity.turnStartedAt?.historyMS ?? 0) < since else { return }

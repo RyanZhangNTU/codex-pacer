@@ -3,7 +3,7 @@ import Foundation
 /// Integer columns are frozen by version. IDs, labels and model names are interned
 /// once per shard. Times are relative to UTC midnight, -1 denotes a missing count.
 struct HistoryShard {
-    static let version = 2
+    static let version = 3
     static let span = 86_400_000
     static let maximum = 2 * 1024 * 1024
     enum Failure: Error { case corrupt, newer, oversized, unavailable }
@@ -92,7 +92,8 @@ struct HistoryShard {
             }
             wire.segments.append([id, index(s.session), index(s.provider.rawValue), index(s.parent), index(s.host),
                                   index(s.project), index(s.model), time(s.start), time(s.last), s.partial ? 1 : 0,
-                                  s.continuation ? 1 : 0, s.context ?? -1, s.capacity ?? -1, time(s.contextAt)])
+                                  s.continuation ? 1 : 0, s.context ?? -1, s.capacity ?? -1, time(s.contextAt),
+                                  s.origin == .delegated ? 1 : 0, s.transport.rawValue])
             for m in s.marks { wire.marks.append([id, time(m.at), m.state.rawValue]) }
             let stops = s.marks.filter(\.evidenceEnd).map(\.at)
             if !stops.isEmpty {
@@ -185,13 +186,16 @@ struct HistoryShard {
             return id
         }
         for r in wire.segments {
-            guard r.count == 14 else { throw bad }
+            guard r.count == (version == 3 ? 16 : 14), (0...1).contains(r[9]), (0...1).contains(r[10]),
+                  version < 3 || (0...1).contains(r[14]),
+                  let transport = HistoryTransport(rawValue: version == 3 ? r[15] : 0) else { throw bad }
             let id = try key(r[0]), p = r[5] == 0 ? nil : try text(r[5])
             guard HistoryMetadata.project(p) == p, day.segments[id] == nil, r[8] >= r[7] else { throw bad }
             day.segments[id] = try HistorySegment(id: id, session: key(r[1]), provider: provider(r[2]),
                 parent: r[3] == 0 ? nil : key(r[3]), host: r[4] == 0 ? nil : key(r[4]), project: p,
                 model: label(r[6]), start: date(r[7]), last: date(r[8]), partial: r[9] == 1, continuation: r[10] == 1,
-                context: count(r[11]), capacity: count(r[12]), contextAt: optional(r[13]), creditMicros: count(wire.credits?[id] ?? -1))
+                context: count(r[11]), capacity: count(r[12]), contextAt: optional(r[13]), creditMicros: count(wire.credits?[id] ?? -1),
+                origin: version == 3 && r[14] == 1 ? .delegated : .direct, transport: transport)
         }
         for r in wire.marks {
             let id = try segment(r, 3)
@@ -211,6 +215,11 @@ struct HistoryShard {
                 if n == Int.min { return nil }
                 guard (-span...span).contains(n) else { throw bad }
                 return at - n
+            }
+            // Recover v2 provenance before the analytics lookback drops older requests.
+            if version == 2, r[20] & 2 != 0 {
+                day.segments[id]?.origin = .delegated
+                if day.segments[id]?.marks.isEmpty == true { day.segments[id]?.partial = true }
             }
             day.segments[id]?.requests[request] = try HistoryRequest(id: request, at: at, model: label(r[3]), tokens: tokens,
                 speed: speed, start: relative(r[11]), end: relative(r[12]), ttft: count(r[13]), timing: timing,

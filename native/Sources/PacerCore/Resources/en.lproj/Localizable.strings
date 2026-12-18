@@ -2161,6 +2161,7 @@
 "history.firstShort" = "First token";
 "history.waitShort" = "Background wait";
 "history.projects" = "Projects";
+"history.viaClaude" = "Via Claude";
 "history.remote" = "Remote";
 "history.thisWeek" = "This week";
 "history.thisMonth" = "This month";
