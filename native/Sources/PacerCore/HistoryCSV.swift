@@ -117,10 +117,6 @@ extension HistoryRecorder {
     /// Resolve filters on root tasks for each local day, then include their child
     /// requests and tools. A session may match on one day and not the next.
     package func taskCSV(_ query: HistoryTaskQuery, interval: DateInterval, calendar: Calendar = .current) async throws -> Data {
-        guard query.project != nil || query.host != nil || query.source != nil || query.result != nil ||
-                !query.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return try await csv(query.dayQuery(interval.start.historyMS), interval: interval)
-        }
         let pricing = try HistoryPricing.bundled()
         let expected = await currentEpoch()
         var bytes = Data()
@@ -134,7 +130,7 @@ extension HistoryRecorder {
                                         now: interval.end, calendar: calendar, pricing: pricing)
             let matches = Set(data.taskRows().filter(query.matches).map(\.id))
             var day = HistoryDay()
-            for item in data.work where matches.contains(item.root) && item.intersects(data.current) {
+            for item in data.work where !item.accounting && matches.contains(item.root) && item.intersects(data.current) {
                 day.segments[item.segment.id] = item.segment
             }
             try HistoryCSV.export([day], in: slice, hideProjectNames: query.hideProjectNames, combined: true,

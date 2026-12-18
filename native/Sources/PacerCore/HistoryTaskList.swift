@@ -22,22 +22,45 @@ package enum HistoryTaskRange: Hashable, Sendable {
     }
 }
 
-package enum HistoryTaskSource: String, CaseIterable, Sendable {
-    case local, collaboration, remote
+package enum HistoryTaskSource: Hashable, Sendable {
+    case local, collaboration, machine(String)
 
-    package var label: String {
+    func matches(_ row: HistoryTaskRow) -> Bool {
         switch self {
-        case .local: L10n.text("history.onDevice")
-        case .collaboration: L10n.text("history.viaClaude")
-        case .remote: L10n.text("history.remote")
+        case .local: row.isLocal && row.origin == .direct
+        case .collaboration: row.origin == .delegated
+        case .machine(let host): row.host == host
         }
     }
 }
 
+extension HistoryTransport {
+    package var fallback: String { self == .wsl ? "WSL" : "SSH" }
+}
+
+/// An ephemeral snapshot of the recorder's display map, shared by tag search
+/// and presentation. Only digests go into the row and the filter selection.
+package struct HistoryMachineNames: Sendable {
+    private let names: [String: String]
+
+    package init(_ names: [String: String] = [:]) {
+        self.names = names.compactMapValues(HistoryMetadata.machine)
+    }
+
+    package func name(_ host: String, transport: HistoryTransport) -> String {
+        names[host] ?? transport.fallback
+    }
+}
+
 extension HistoryTaskRow {
-    package var source: HistoryTaskSource {
-        if host != nil || transport != .local { return .remote }
-        return origin == .delegated ? .collaboration : .local
+    package var isLocal: Bool { host == nil && transport == .local }
+
+    package func sourceTag(_ names: HistoryMachineNames, language: AppLanguage = L10n.language) -> String? {
+        let via = origin == .delegated ? L10n.text("history.viaClaude", language: language) : nil
+        guard !isLocal else { return via }
+        let machine = host.map { names.name($0, transport: transport) } ?? transport.fallback
+        let wsl = transport == .wsl && machine != "WSL" ? "WSL" : nil
+        return [via, wsl, machine].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -48,6 +71,7 @@ package struct HistoryTaskQuery: Sendable {
     package var source: HistoryTaskSource?
     package var result: HistoryResult?
     package var text = ""
+    package var names = HistoryMachineNames()
     package var hideProjectNames = false
     // The host matches already displayed titles. Only keyed session IDs cross this boundary.
     package var titleMatches = Set<String>()
@@ -55,11 +79,12 @@ package struct HistoryTaskQuery: Sendable {
     package init() {}
 
     func matches(_ row: HistoryTaskRow) -> Bool {
-        if let source, row.source != source { return false }
+        if let source, !source.matches(row) { return false }
         if let result, row.result != result { return false }
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if term.isEmpty || (!hideProjectNames && titleMatches.contains(row.id)) { return true }
-        let labels = [row.project, row.model, row.model.map { ModelDisplay.name($0, provider: row.provider) }, row.source.label]
+        let tag = row.sourceTag(hideProjectNames ? .init() : names) ?? L10n.text("history.onDevice")
+        let labels = [row.project, row.model, row.model.map { ModelDisplay.name($0, provider: row.provider) }, tag]
         return labels.compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) }
     }
 
@@ -83,13 +108,15 @@ package struct HistoryTaskList: Sendable {
     package private(set) var rows = [HistoryTaskRow]()
     package private(set) var next: Cursor?
     package private(set) var providers = [AgentProvider]()
+    package private(set) var machines = [String: HistoryTransport]()
     package private(set) var folders = [HistoryFolder]()
     package private(set) var originals = [HistorySegment]()
 
     // Decode complete local days newest first. A cursor can split a busy day,
     // including ties at midnight. Never read a further day to count the rest.
     static func read(_ query: HistoryTaskQuery, interval: DateInterval, now: Date, calendar: Calendar,
-                     after cursor: Cursor?, load: (DateInterval) async throws -> [HistoryDay]) async throws -> Self {
+                     after cursor: Cursor?, choicesOnly: Bool = false,
+                     load: (DateInterval) async throws -> [HistoryDay]) async throws -> Self {
         var page = Self(now: now, interval: interval)
         let pricing = try HistoryPricing.bundled()
         var providers = Set<AgentProvider>(), folders = Set<HistoryFolder>()
@@ -105,10 +132,12 @@ package struct HistoryTaskList: Sendable {
                                         calendar: calendar, pricing: pricing)
             providers.formUnion(data.providers)
             folders.formUnion(data.folders)
+            page.machines.merge(data.machines) { current, _ in current }
+            if choicesOnly { continue }
             for row in data.taskRows() where query.matches(row) {
                 if let cursor, (row.start, row.id) >= (cursor.start, cursor.id) { continue }
                 page.rows.append(row)
-                if !query.hideProjectNames, row.host == nil {
+                if !query.hideProjectNames, row.isLocal {
                     page.originals.append(HistorySegment(id: row.id, session: row.id, provider: row.provider,
                         project: row.project, start: row.start, last: row.last, partial: row.usage.partial))
                 }
@@ -137,6 +166,22 @@ extension HistoryRecorder {
         }
         try await checkEpoch(expected)
         return result
+    }
+
+    // Finish the menus separately, after displaying the first page. The
+    // cursor day has already contributed all of its machines and folders.
+    package func earlierTaskChoices(_ query: HistoryTaskQuery, page: HistoryTaskList,
+                                    calendar: Calendar = .current) async throws -> HistoryTaskList {
+        guard let cursor = page.next else { return page }
+        let expected = await currentEpoch()
+        let revision = try HistoryPricing.bundled().revision
+        let interval = DateInterval(start: page.interval.start, end: max(page.interval.start, cursor.day.historyDate))
+        let choices = try await HistoryTaskList.read(query, interval: interval, now: page.now, calendar: calendar,
+                                                     after: nil, choicesOnly: true) { day in
+            try await self.taskParts(in: day, calendar: calendar, revision: revision, epoch: expected)
+        }
+        try await checkEpoch(expected)
+        return choices
     }
 
     // A mark in the adjacent UTC shard can start or close a span in this

@@ -20,7 +20,7 @@ package struct HistoryDetailLookup: Sendable {
     }
     package func titles(for visible: [HistorySegment], hideProjectNames: Bool) async -> [String: String] {
         guard !hideProjectNames, !Task.isCancelled else { return [:] }
-        let rows = Array(visible.prefix(60))
+        let rows = visible.prefix(60).filter(\.isLocal)
         let details = await resolve(rows, commands: false)
         guard !Task.isCancelled else { return [:] }
         var titles: [String: String] = [:]
@@ -28,8 +28,8 @@ package struct HistoryDetailLookup: Sendable {
         return titles
     }
     package func detail(for segments: [HistorySegment], hideProjectNames: Bool) async -> HistoryLiveDetail {
-        guard !hideProjectNames, let first = segments.first, !Task.isCancelled else { return .init() }
-        let task = segments.prefix(512).filter { $0.session == first.session }
+        guard !hideProjectNames, let first = segments.first, first.isLocal, !Task.isCancelled else { return .init() }
+        let task = segments.prefix(512).filter { $0.isLocal && $0.session == first.session }
         let result = await resolve(task, commands: true)
         guard !Task.isCancelled else { return .init() }
         return result[first.session] ?? .init(title: first.project)
@@ -66,7 +66,7 @@ package struct HistoryDetailLookup: Sendable {
         guard let key = await recorder.lookupKey() else { return [:] }
         var details: [String: HistoryLiveDetail] = [:]
         var remaining = 8 << 20
-        for (provider, selected) in Dictionary(grouping: rows.filter { $0.host == nil }, by: \.provider) {
+        for (provider, selected) in Dictionary(grouping: rows, by: \.provider) {
             guard let home = homes[provider] else { continue }
             let grouped = Dictionary(grouping: selected, by: \.session)
             var matches: [String: [Candidate]] = [:]

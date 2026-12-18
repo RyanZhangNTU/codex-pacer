@@ -143,15 +143,17 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 **Tasks** starts with the last seven days. Choose the last 30 days or all saved records and scroll down for older tasks. Filter by service, source, project or result. Search finds folders, models, source labels and titles you’ve already seen. Click a task to see its requests, tools and time to first token (TTFT). **Back** returns to your place. **Export CSV…** saves the selected range with your filters.
 
+Pacer records tasks on SSH machines and Codex for Claude runs like other tasks, with tags such as **Via Claude · dev-box** to show where they ran. Pacer records remote work only while connected, and **Import** reads only this Mac.
+
 **Stats** compares task time, tokens, cache hits, quota, speed and spending by week or month. Filter by service or project. Click a bar to open that day in **Tasks**. Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
 
 **Quota** shows one service at a time. Check the current cycle, reset dates, usage over the last 24 hours, past cycles and the estimated weekly limit. When enough readings are available, the bars separate this Mac’s usage from other devices. Select DeepSeek for its wallet or a credit-based service for its balance.
 
 Pacer compares your local token use each time quota rises 1%. It looks for similar readings near the high end, when other devices were less likely to be using the account. It weights tokens by API prices, then shows how many tokens the weekly limit could cover at your recent mix. The chart shows every reading, so you can spot unusual ones. The dollar figure is what that usage would cost at API prices.
 
-Recording starts when you upgrade. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this Mac. History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
+Recording starts when you upgrade. Times, services, project folder names, models, usage, speed, costs, quota readings and tool names stay on this Mac. For local tasks, History reads titles and commands from the original conversation only while you view them. **Hide Project Names** turns that lookup off. History stores no conversation text, titles or commands.
 
-To bring in earlier records, check the size under **General → History** and click **Import**. You can stop and resume. Pacer imports records for enabled services only. These include local Claude Code conversations and subagents, Codex threads including archived ones, and dated requests from DeepSeek Harness. SSH, other remote and cloud tasks, WorkBuddy, Antigravity and Claude quota readings from earlier cycles are excluded. When timestamps are available, imported Claude Code and Codex requests appear on the task timeline and in speed charts that include waiting time. The Week and Month speed cards use only live measurements for the median, generation speed and time to first token.
+To bring in earlier records, check the size under **General → History** and click **Import**. You can stop and resume. Pacer imports records for enabled services only. These include local Claude Code conversations and subagents, Codex threads including archived ones, and dated requests from DeepSeek Harness. Cloud tasks, WorkBuddy, Antigravity and Claude quota readings from earlier cycles are excluded. When timestamps are available, imported Claude Code and Codex requests appear on the task timeline and in speed charts that include waiting time. The Week and Month speed cards use only live measurements for the median, generation speed and time to first token.
 
 Under **General → History**, keep records for 30, 90 or 180 days, one year (the default) or two years. Older records expire automatically. **Clear…** removes all History records across services. Original conversations, current quota curves, wallet history and your exports stay in place.
 
@@ -218,7 +220,7 @@ Changes apply right away. When an update is available, it shows in the sidebar a
 - Pacer reads the logs your agents already write. It never saves prompts or replies. See [History on Mac](#history-on-mac) for what it records.
 - Sign-ins happen in Pacer's own window. Pacer never reads other apps' passwords or browser cookies.
 - **Hide Project Names** replaces task titles on screen and in notifications.
-- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Their local Codex token use counts toward Stats on Mac.
+- Codex for Claude's conversations are cleared when Claude's turn ends, unless you choose a later time or to keep them. Pacer keeps the usage it already recorded in **Stats** on Mac.
 
 ## Troubleshooting
 

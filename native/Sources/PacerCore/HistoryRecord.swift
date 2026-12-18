@@ -180,6 +180,8 @@ package struct HistorySegment: Equatable, Sendable {
     package var origin: HistoryOrigin = .direct
     package var transport: HistoryTransport = .local
 
+    var isLocal: Bool { host == nil && transport == .local }
+
     mutating func markDelegated() {
         origin = .delegated
         for id in requests.keys where requests[id]?.origin != .delegated { requests[id]?.origin = .delegated }
@@ -324,6 +326,12 @@ struct HistoryKey: Sendable {
 }
 
 enum HistoryMetadata {
+    static func machine(_ raw: String) -> String? {
+        guard (1...64).contains(raw.utf8.count), raw == raw.trimmingCharacters(in: .whitespaces),
+              raw.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " _-".unicodeScalars.contains($0) })
+        else { return nil }
+        return raw
+    }
     static func project(_ raw: String?) -> String? {
         guard let raw, !raw.isEmpty, raw != ".", raw != "..", raw.utf8.count <= 240,
               !raw.contains("/"), !raw.contains("\\"), !raw.contains("@"),

@@ -860,3 +860,175 @@ extension HistoryPageTests {
         XCTAssertEqual(scroll.contentView.bounds.minY, position, accuracy: 1)
     }
 }
+
+extension HistoryPageTests {
+    func testTaskTagsInBothLanguagesAndMachineChoices() throws {
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+        let cases: [(HistoryTransport, String?, HistoryOrigin, String?, String?)] = [
+            (.local, nil, .direct, nil, nil),
+            (.local, nil, .delegated, "Via Claude", "协作"),
+            (.ssh, "one", .direct, "dev-box", "dev-box"),
+            (.wsl, "two", .direct, "WSL · Ubuntu", "WSL · Ubuntu"),
+            (.ssh, "one", .delegated, "Via Claude · dev-box", "协作 · dev-box")
+        ]
+        var day = HistoryDay()
+        for (index, (transport, host, origin, _, _)) in cases.enumerated() {
+            let id = String(index), at = base.historyMS + index * 1000
+            day.segments[id] = .init(id: id, session: id, provider: .codex, host: host, project: "sample-app",
+                start: at, last: at + 1000, partial: false, marks: [.init(at: at, state: .running)],
+                origin: origin, transport: transport)
+        }
+        let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: base),
+                                        now: base.addingTimeInterval(10), pricing: .bundled())
+        let names = HistoryMachineNames(["one": "dev-box", "two": "Ubuntu"])
+        for (index, (_, _, _, en, zh)) in cases.enumerated() {
+            let list = try XCTUnwrap(data.dayPage().tasks.first { $0.id == String(index) })
+            let detail = try XCTUnwrap(data.taskPage(list.id))
+            for row in [list, detail.task] {
+                XCTAssertEqual(row.sourceTag(names, language: .english), en)
+                XCTAssertEqual(row.sourceTag(names, language: .simplifiedChinese), zh)
+            }
+        }
+        let combined = try XCTUnwrap(data.taskPage("4")?.task)
+        let linux = try XCTUnwrap(data.taskPage("3")?.task)
+        for map in [HistoryMachineNames(), .init(["one": "user@host", "two": "/invalid"]),
+                    .init(["one": String(repeating: "x", count: 65), "two": "WSL"])] {
+            XCTAssertEqual(combined.sourceTag(map, language: .english), "Via Claude · SSH")
+            XCTAssertEqual(combined.sourceTag(map, language: .simplifiedChinese), "协作 · SSH")
+            XCTAssertEqual(linux.sourceTag(map), "WSL")
+        }
+        let duplicate = HistoryChoices(names: .init(["abcd1": "Box", "abcd2": "Box"]),
+            transports: ["abcd1": .ssh, "abcd2": .ssh, "wxyz": .wsl, "pqrs": .ssh, "rstu": .ssh])
+        XCTAssertEqual(duplicate.sources.prefix(3).map(\.0), [nil, .local, .collaboration])
+        XCTAssertEqual(duplicate.sources.dropFirst(3).map(\.1),
+                       ["Box · abcd1", "Box · abcd2", "SSH · pqrs", "SSH · rstu", "WSL"])
+        XCTAssertEqual(L10n.text("history.importTitle", language: .english), "Import earlier records from this Mac")
+        XCTAssertEqual(L10n.text("history.importTitle", language: .simplifiedChinese), "导入本机以前的记录")
+    }
+
+    func testSourceAndProjectPagingBackRemoteDetailAndPrivacy() async throws {
+        let clock = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 13))!
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { clock })
+        let base = clock.historyMS - 600_000
+        let hosts: [String?] = [nil, nil, "first", "second"]
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(base)) { day in
+                for (j, host) in hosts.enumerated() {
+                    for i in 0...60 {
+                        let at = base + (j * 61 + i) * 2000
+                        let id = String(at)
+                        var row = HistorySegment(id: id, session: id, provider: .codex, host: host, project: "sample-app",
+                            start: at, last: at + 1500, partial: false,
+                            marks: [.init(at: at, state: .running), .init(at: at + 1500, state: .completed)],
+                            origin: j == 1 || j == 2 ? .delegated : .direct,
+                            transport: host == nil ? .local : j == 2 ? .ssh : .wsl)
+                        row.requests[id] = .init(id: id, at: at + 500, tokens: .init(output: 20))
+                        row.tools[id] = .init(id: id, name: "Read", start: at + 500, end: at + 1000)
+                        day.segments[id] = row
+                    }
+                }
+            }
+        }
+        let longName = String(repeating: "dev-", count: 16)
+        var actions = HistorySourceActions.local(recorder, lookup: nil, now: { clock })
+        actions.names = { HistoryMachineNames(["first": longName, "second": "Ubuntu"]) }
+        actions.lookup = { items, _ in
+            XCTAssertTrue(items.allSatisfy { $0.host == nil && $0.transport == .local })
+            return HistoryText()
+        }
+        let stats = HistoryPageState()
+        stats.connect(actions, hidden: false)
+        stats.update { $0.anchor = clock }
+        await stats.work?.value
+        XCTAssertEqual(stats.choices.project("sample-app", host: nil), "sample-app")
+        XCTAssertEqual(stats.choices.project("sample-app", host: "second"), "sample-app · WSL · Ubuntu")
+        stats.update { $0.project = "sample-app"; $0.host = "first" }
+        await stats.work?.value
+        XCTAssertEqual(stats.page?.period?.projects.map(\.host), ["first"])
+        stats.update { $0.host = "second" }
+        XCTAssertNil(stats.page)
+        await stats.work?.value
+        XCTAssertEqual(stats.page?.period?.projects.map(\.host), ["second"])
+        var selection: HistoryTaskQuery?
+        stats.openTasks = { selection = $0 }
+        stats.openDay(base)
+        stats.leave()
+        let state = HistoryPageState(pane: .tasks, tasks: try XCTUnwrap(selection))
+        defer { state.leave() }
+        state.connect(actions, hidden: false)
+        await state.work?.value
+        XCTAssertEqual(state.taskQuery.host, "second")
+        XCTAssertEqual(state.choices.project("sample-app", host: "second"), "sample-app · WSL · Ubuntu")
+        XCTAssertEqual(state.choices.source(.machine("first")), longName)
+        XCTAssertEqual(state.choices.source(.machine("second")), "WSL · Ubuntu")
+        func pageAndBack(_ expected: Int) async throws {
+            XCTAssertEqual(state.rows.count, 60)
+            state.more(try XCTUnwrap(state.next))
+            await state.work?.value
+            XCTAssertEqual(state.rows.count, expected)
+            let ids = state.rows.map(\.id), cursor = state.next, filter = state.taskQuery
+            let row = try XCTUnwrap(state.rows.last)
+            state.openTask(row)
+            await state.work?.value
+            let page = try XCTUnwrap(state.page?.task)
+            XCTAssertEqual(page.requests.count, 1)
+            XCTAssertEqual(page.tools.first?.name, "Read")
+            if row.host != nil {
+                XCTAssertTrue(state.live.titles.isEmpty && state.live.commands.isEmpty)
+                XCTAssertTrue(state.page?.daySnapshot?.taskSegments(row.id).isEmpty == true)
+            }
+            state.back()
+            XCTAssertEqual(state.rows.map(\.id), ids)
+            XCTAssertEqual(state.next, cursor)
+            XCTAssertEqual(state.taskQuery.source, filter.source)
+            XCTAssertEqual(state.taskQuery.host, filter.host)
+            XCTAssertEqual(state.taskQuery.project, filter.project)
+        }
+        try await pageAndBack(61)
+        state.filter { $0.host = "first" }
+        await state.work?.value
+        XCTAssertTrue(state.rows.allSatisfy { $0.host == "first" })
+        try await pageAndBack(61)
+        for source in [HistoryTaskSource.local, .collaboration, .machine("first"), .machine("second")] {
+            state.filter { $0.source = source; $0.project = nil; $0.host = nil }
+            await state.work?.value
+            try await pageAndBack(source == .collaboration ? 120 : 61)
+            XCTAssertTrue(state.rows.allSatisfy(source.matches))
+        }
+        state.filter { $0.source = .machine("first"); $0.project = "sample-app"; $0.host = "first" }
+        await state.work?.value
+        let row = try XCTUnwrap(state.rows.first)
+        let list = HistoryTasks(state: state, day: row.day, tasks: [row], widths: HistoryTasks.widths(for: [row]))
+        let fullTag = historyLabel("viaClaude") + " · " + longName
+        _ = NSApplication.shared
+        // Offscreen AppKit scroll areas expose no children. Host the row buttons directly.
+        let view = NSHostingView(rootView: list.table.frame(width: 690, height: 160).environment(\.accessibilityEnabled, true))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: view.fittingSize), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        view.layoutSubtreeIfNeeded()
+        func hasTag(_ node: AnyObject) -> Bool {
+            if node.accessibilityRole?() == .button, let label: String = node.accessibilityLabel?(),
+               label.contains(fullTag) { return true }
+            return (node.accessibilityChildren?() ?? []).contains { hasTag($0 as AnyObject) }
+        }
+        XCTAssertTrue(hasTag(view))
+        XCTAssertEqual(HistoryFormat.compactTag(fullTag), String(fullTag.prefix(29)) + "…")
+        state.connect(actions, hidden: true)
+        await state.work?.value
+        XCTAssertNil(state.taskQuery.project)
+        XCTAssertNil(state.taskQuery.host)
+        XCTAssertEqual(state.choices.source(.machine("first")), "SSH")
+        XCTAssertEqual(state.choices.source(.machine("second")), "WSL")
+        XCTAssertTrue(state.folders.isEmpty && state.rows.allSatisfy { $0.project == nil })
+        XCTAssertEqual(row.sourceTag(state.choices.names), historyLabel("viaClaude") + " · SSH")
+        state.filter { $0.text = longName }
+        await state.work?.value
+        XCTAssertTrue(state.rows.isEmpty)
+    }
+}

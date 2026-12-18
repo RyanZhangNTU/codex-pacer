@@ -2075,7 +2075,7 @@
 "history.unconfirmed" = "未确认";
 "history.partial" = "数据不完整";
 "history.unknown" = "未知";
-"history.importTitle" = "导入以前的记录";
+"history.importTitle" = "导入本机以前的记录";
 "history.importStart" = "导入";
 "history.importStop" = "停止";
 "history.importResume" = "继续";
@@ -2168,7 +2168,6 @@
 "history.waitShort" = "等后台";
 "history.projects" = "项目";
 "history.viaClaude" = "协作";
-"history.remote" = "远程";
 "history.thisWeek" = "本周";
 "history.thisMonth" = "本月";
 "history.singleRequest" = "1 次请求";

@@ -227,6 +227,7 @@ package struct HistoryFolder: Hashable, Sendable {
 package struct HistoryAnalytics: Sendable {
     package let providers: [AgentProvider]
     package let folders: [HistoryFolder]
+    package private(set) var machines = [String: HistoryTransport]()
     let query: HistoryQuery
     let bounds: HistoryBounds
     let calendar: Calendar
@@ -267,7 +268,7 @@ package struct HistoryAnalytics: Sendable {
                 }
             }
             guard s.start < bounds.current.upperBound else { continue }
-            if !selected && (services.contains(s.provider) || s.last < bounds.current.lowerBound) { continue }
+            if !selected && s.last < bounds.current.lowerBound { continue }
             var root = s.session, folder = s.project, parent = s.parent
             var visited = Set<String>()
             while let id = parent, visited.count < 64, visited.insert(root).inserted {
@@ -283,6 +284,7 @@ package struct HistoryAnalytics: Sendable {
             let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? breaks[s.provider] ?? [] : [])
             if item.intersects(bounds.current) {
                 services.insert(s.provider)
+                if !item.accounting, let host = s.host { machines[host] = s.transport }
                 if selected, !query.hideProjectNames, let folder, !item.accounting {
                     projects.insert(.init(name: folder, host: s.host))
                 }

@@ -704,7 +704,7 @@ extension HistoryAnalyticsTests {
         try await ids(q, ["root"])
         q.source = .local
         try await ids(q, ["local"])
-        q.source = .remote
+        q.source = .machine("server")
         q.host = "server"
         q.project = "Studio"
         q.result = .failed
@@ -722,7 +722,7 @@ extension HistoryAnalyticsTests {
         q.text = ""
         try await ids(q, ["remote"])
         q.host = nil
-        q.text = HistoryTaskSource.collaboration.label
+        q.text = L10n.text("history.viaClaude")
         try await ids(q, ["root"])
         q.text = "OPUS"
         try await ids(q, ["root"])
@@ -752,5 +752,151 @@ extension HistoryAnalyticsTests {
             XCTAssertEqual(total.peak, 1)
             XCTAssertEqual(total.tasks, summary.buckets.compactMap { $0.usage?.tasks }.reduce(0, +))
         }
+    }
+}
+
+extension HistoryAnalyticsTests {
+    func testOverlappingSourcesRootFolderAndTaskCSV() async throws {
+        let clock = now, recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock })
+        let key = HistoryKey(secret: Data(repeating: 1, count: 32))
+        let ssh = key.digest("host", "one"), wsl = key.digest("host", "two")
+        func task(_ id: String, _ offset: Int, _ host: String?, _ origin: HistoryOrigin) -> HistorySegment {
+            var item = segment(id, offset, 2, provider: .codex)
+            item.origin = origin
+            item.host = host
+            item.transport = host == nil ? .local : host == ssh ? .ssh : .wsl
+            item.requests[id] = request(id, item.start)
+            return item
+        }
+        let local = task("localRoot", 500, nil, .direct)
+        let via = task("viaRoot", 510, nil, .delegated)
+        let direct = task("directRoot", 520, ssh, .direct)
+        let linux = task("linuxRoot", 530, wsl, .direct)
+        let runner = task("runnerRoot", 540, ssh, .delegated)
+        var child = task("child", 541, ssh, .direct)
+        child.parent = runner.session
+        child.project = "different"
+        child.tools["read"] = .init(id: "read", name: "Read", start: child.start, end: child.last)
+        var touch = task("touch", 550, nil, .direct)
+        touch.marks.removeFirst()
+        touch.requests = [:]
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(local.start)) { day in
+                for item in [local, via, direct, linux, runner, child, touch] { day.segments[item.id] = item }
+            }
+        }
+        var query = HistoryTaskQuery()
+        query.range = .day(monday)
+        query.names = HistoryMachineNames([ssh: "dev-box", wsl: "Ubuntu"])
+        func rows(_ expected: [String], line: UInt = #line) async throws -> HistoryTaskList {
+            let list = try await recorder.taskList(query, now: now, calendar: calendar)
+            XCTAssertEqual(list.rows.map(\.id), expected, line: line)
+            XCTAssertEqual(list.machines, [ssh: .ssh, wsl: .wsl], line: line)
+            return list
+        }
+        let all = try await rows(["runnerRoot", "linuxRoot", "directRoot", "viaRoot", "localRoot"])
+        XCTAssertEqual(Set(all.originals.map(\.session)), ["viaRoot", "localRoot"])
+        XCTAssertEqual(all.folders.count, 3)
+        let combined = try XCTUnwrap(all.rows.first)
+        XCTAssertEqual(combined.origin, .delegated)
+        XCTAssertEqual(combined.transport, .ssh)
+        XCTAssertEqual(combined.host, ssh)
+        XCTAssertEqual(combined.usage.requests, 2)
+        func csv() async throws -> String {
+            let data = try await recorder.taskCSV(query, interval: all.interval, calendar: calendar)
+            let text = String(decoding: data, as: UTF8.self)
+            for forbidden in ["dev-box", "Ubuntu", "Via Claude", "协作", "SSH", "WSL", "touch"] {
+                XCTAssertFalse(text.contains(forbidden))
+            }
+            return text
+        }
+        let plain = try await csv()
+        XCTAssertTrue(plain.contains("\"local\"") && plain.contains("\"direct\"") && plain.contains(wsl))
+        query.source = .local
+        _ = try await rows(["localRoot"])
+        query.source = .collaboration
+        _ = try await rows(["runnerRoot", "viaRoot"])
+        let delegated = try await csv()
+        XCTAssertTrue(delegated.contains("viaRoot") && delegated.contains("runnerRoot"))
+        XCTAssertFalse(delegated.contains("directRoot") || delegated.contains("linuxRoot"))
+        query.source = .machine(ssh)
+        _ = try await rows(["runnerRoot", "directRoot"])
+        query.text = "DEV-BOX"
+        _ = try await rows(["runnerRoot", "directRoot"])
+        query.text = L10n.text("history.viaClaude") + " · dev"
+        query.project = "demo"
+        query.host = ssh
+        query.result = .completed
+        query.provider = .codex
+        _ = try await rows(["runnerRoot"])
+        let filtered = try await csv()
+        XCTAssertEqual(filtered.components(separatedBy: "tasks,").count - 1, 2)
+        XCTAssertEqual(filtered.components(separatedBy: "requests,").count - 1, 2)
+        XCTAssertEqual(filtered.components(separatedBy: "\"delegated\"").count - 1, 2)
+        XCTAssertTrue(filtered.contains(ssh) && filtered.contains("tools,\"child\""))
+        XCTAssertFalse(filtered.contains("viaRoot") || filtered.contains("localRoot") || filtered.contains(wsl))
+        query.hideProjectNames = true
+        _ = try await rows([])
+        query.text = "SSH"
+        query.source = .collaboration
+        _ = try await rows(["runnerRoot"])
+        let hidden = try await csv()
+        XCTAssertFalse(hidden.contains("demo") || hidden.contains("different"))
+        XCTAssertTrue(hidden.contains(ssh))
+    }
+
+    func testTopProjectAndStatsSelectionUseFolderAndMachine() throws {
+        var rows = [HistorySegment]()
+        for (index, host) in [nil, "a", "b"].enumerated() {
+            var row = segment(String(index), 500 + index, 1)
+            row.host = host
+            row.transport = host == nil ? .local : .ssh
+            row.compactions = (0...index).map { .init(at: row.start + $0, trigger: .automatic) }
+            rows.append(row)
+        }
+        var query = HistoryQuery(.week, anchor: now)
+        let data = try source(rows, query)
+        XCTAssertEqual(data.folders.map(\.host), [nil, "a", "b"])
+        let page = data.periodPage()
+        XCTAssertEqual(page.projects.map(\.host), [nil, "a", "b"])
+        XCTAssertEqual(page.cache?.topProject, "demo")
+        XCTAssertEqual(page.cache?.topHost, "b")
+        XCTAssertEqual(page.cache?.topCount, 3)
+        query.project = "demo"
+        for row in rows {
+            query.host = row.host
+            let filtered = try source(rows, query).periodPage()
+            XCTAssertEqual(filtered.projects.map(\.host), [row.host])
+            XCTAssertEqual(filtered.cache?.topCount, row.compactions.count)
+        }
+        query.hideProjectNames = true
+        let hidden = try source(rows, query).periodPage()
+        XCTAssertTrue(hidden.projects.isEmpty)
+        XCTAssertNil(hidden.cache?.topProject)
+        XCTAssertNil(hidden.cache?.topHost)
+    }
+
+    func testSourceChoicesIncludeEarlierDaysWithoutPagingOrMatchingOtherFilters() async throws {
+        let clock = now, recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock })
+        recorder.queue.sync {
+            for i in 0..<63 {
+                var row = segment(String(i), i < 60 ? 3400 : i == 60 ? 510 : -1440 * 12, 1)
+                if i >= 60 {
+                    row.host = "host-\(i)"
+                    row.transport = .wsl
+                    row.provider = .codex
+                }
+                recorder.store.edit(HistoryStore.day(row.start)) { $0.segments[row.id] = row }
+            }
+        }
+        var query = HistoryTaskQuery()
+        query.provider = .claude
+        query.source = .local
+        let first = try await recorder.taskList(query, now: now, calendar: calendar)
+        XCTAssertEqual(first.rows.count, 60)
+        XCTAssertTrue(first.machines.isEmpty)
+        let older = try await recorder.earlierTaskChoices(query, page: first, calendar: calendar)
+        XCTAssertTrue(older.rows.isEmpty)
+        XCTAssertEqual(older.machines, ["host-60": .wsl])
     }
 }

@@ -16,6 +16,7 @@ struct HistoryDisplay: Sendable {
     var task: HistoryTaskPage?
     var providers: [AgentProvider]
     var folders: [HistoryFolder]
+    var machines: [String: HistoryTransport]
     var originals: [HistorySegment] = []
     var daySnapshot: HistoryAnalytics?
     var summary: HistorySummary? { period?.summary }
@@ -23,6 +24,7 @@ struct HistoryDisplay: Sendable {
     init(_ data: HistoryAnalytics, route: HistoryRoute) {
         providers = data.providers
         folders = data.folders
+        machines = data.machines
         if let id = route.task {
             daySnapshot = data
             task = data.taskPage(id, requestOffset: route.requestOffset)
@@ -49,6 +51,8 @@ struct HistorySourceActions: Sendable {
     var tasks: @Sendable (HistoryTaskQuery, HistoryTaskList.Cursor?) async throws -> HistoryTaskList
     var export: @Sendable (HistoryTaskQuery, DateInterval) async throws -> Data
 
+    var names: @Sendable () async -> HistoryMachineNames = { .init() }
+    var earlierChoices: (@Sendable (HistoryTaskQuery, HistoryTaskList) async throws -> HistoryTaskList)?
     var importer: (HistoryRecorder, HistoryImportSources)?
     var releaseCache: (@Sendable () -> Void)?
 
@@ -76,6 +80,10 @@ struct HistorySourceActions: Sendable {
             try await recorder.taskList(query, now: now(), after: cursor)
         }, export: { query, interval in
             try await recorder.taskCSV(query, interval: interval)
+        }, names: {
+            await HistoryMachineNames(recorder.remoteDisplayNames())
+        }, earlierChoices: { query, page in
+            try await recorder.earlierTaskChoices(query, page: page)
         }, importer: sources.map { (recorder, $0) }, releaseCache: { recorder.releaseHistoryCache() })
     }
 }
@@ -98,6 +106,10 @@ final class HistoryPageState: ObservableObject {
     private(set) var referenceDate: Date?
     private(set) var providers = [AgentProvider]()
     private(set) var folders = [HistoryFolder]()
+    @Published private(set) var choices = HistoryChoices()
+    private var machines = [String: HistoryTransport]()
+    private var loadingChoices: Task<Void, Never>?
+    private var choicesStart: Date?
     var openTasks: ((HistoryTaskQuery) -> Void)?
 
     init(pane: SettingsPane = .stats, tasks: HistoryTaskQuery = .init(), provider: AgentProvider? = nil) {
@@ -244,6 +256,11 @@ final class HistoryPageState: ObservableObject {
                     try await worker.value
                 } onCancel: { worker.cancel() }
                 guard !Task.isCancelled, self?.generation == ticket else { return }
+                if result.period != nil || (result.task != nil && self?.interval == nil) {
+                    let names = route.query.hideProjectNames ? HistoryMachineNames() : await actions.names()
+                    guard !Task.isCancelled, self?.generation == ticket else { return }
+                    self?.choices = HistoryChoices(names: names, transports: result.machines, folders: result.folders)
+                }
                 let records = result.originals
                 result.originals = []
                 self?.page = result
@@ -265,7 +282,7 @@ final class HistoryPageState: ObservableObject {
             route.query.host = nil
             if let provider = query.provider, HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows != true && query.metric == .quota { route.query.metric = .time }
         }
-        if old.provider != query.provider || old.project != query.project || old.period != query.period || old.anchor != query.anchor {
+        if old.provider != query.provider || old.project != query.project || old.host != query.host || old.period != query.period || old.anchor != query.anchor {
             page = nil
         }
         reload()
@@ -297,6 +314,12 @@ final class HistoryPageState: ObservableObject {
         referenceDate = nil
         providers = []
         folders = []
+        machines = [:]
+        choices = HistoryChoices()
+        choicesStart = nil
+        loadingChoices?.cancel()
+        loadingChoices = nil
+        taskQuery.names = .init()
         listTitles = [:]
         taskQuery.titleMatches = []
     }
@@ -304,14 +327,15 @@ final class HistoryPageState: ObservableObject {
     func filter(_ change: (inout HistoryTaskQuery) -> Void) {
         var selection = taskQuery
         change(&selection)
+        if selection.range != taskQuery.range { choicesStart = nil }
+        if selection.provider != taskQuery.provider || selection.range != taskQuery.range {
+            loadingChoices?.cancel()
+            loadingChoices = nil
+        }
         if selection.provider != taskQuery.provider {
             selection.project = nil
             selection.host = nil
             folders = []
-        }
-        if selection.range != taskQuery.range {
-            providers = []
-            folders = folders.filter { $0.name == selection.project && $0.host == selection.host }
         }
         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
         selection.titleMatches = term.isEmpty ? [] : Set(listTitles.compactMap {
@@ -332,6 +356,36 @@ final class HistoryPageState: ObservableObject {
         loadTasks(after: cursor)
     }
 
+    private func mergeChoices(_ batch: HistoryTaskList) {
+        providers = Set(providers + batch.providers).sorted(by: HarnessRegistry.orderedBefore)
+        folders = Set(folders + batch.folders).sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
+        machines.merge(batch.machines) { _, new in new }
+        choices = HistoryChoices(names: taskQuery.names, transports: machines, folders: folders)
+    }
+
+    // An active window can roll into a new day without a range change.
+    // Keep a single menu scan across searches and paging in the same span.
+    private func prepareChoices(_ batch: HistoryTaskList, request: HistoryTaskQuery) {
+        if choicesStart != batch.interval.start {
+            choicesStart = batch.interval.start
+            providers = []
+            machines = [:]
+            folders = folders.filter { $0.name == request.project && $0.host == request.host }
+            loadingChoices?.cancel()
+            loadingChoices = nil
+        }
+        guard batch.next != nil, loadingChoices == nil, let earlier = actions?.earlierChoices else { return }
+        loadingChoices = Task(priority: .utility) { [weak self] in
+            do {
+                let older = try await earlier(request, batch)
+                guard !Task.isCancelled else { return }
+                self?.mergeChoices(older)
+            } catch {
+                if !Task.isCancelled { self?.loadingChoices = nil }
+            }
+        }
+    }
+
     private func loadTasks(after cursor: HistoryTaskList.Cursor? = nil) {
         guard let actions else { return }
         let ticket = generation, selection = taskQuery
@@ -339,11 +393,22 @@ final class HistoryPageState: ObservableObject {
         work = Task { [weak self] in
             do {
                 if cursor == nil, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
-                let batch = try await actions.tasks(selection, cursor)
+                var request = selection
+                if cursor == nil && !request.hideProjectNames { request.names = await actions.names() }
+                try Task.checkCancellation()
+                let batch = try await actions.tasks(request, cursor)
                 guard let self, !Task.isCancelled, generation == ticket else { return }
-                if cursor == nil { interval = batch.interval; referenceDate = batch.now }
-                providers = Set(providers + batch.providers).sorted(by: HarnessRegistry.orderedBefore)
-                folders = Set(folders + batch.folders).sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
+                if cursor == nil {
+                    interval = batch.interval
+                    referenceDate = batch.now
+                    taskQuery.names = request.names
+                    prepareChoices(batch, request: request)
+                }
+                mergeChoices(batch)
+                if case .machine(let host) = request.source, batch.next == nil, cursor == nil, machines[host] == nil {
+                    filter { $0.source = nil }
+                    return
+                }
                 rows += batch.rows
                 pendingCursor = batch.next
                 let unresolved = batch.originals.filter { self.listTitles[$0.session] == nil }

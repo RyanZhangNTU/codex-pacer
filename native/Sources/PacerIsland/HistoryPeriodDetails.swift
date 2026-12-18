@@ -30,7 +30,7 @@ struct HistoryPeriodDetails: View {
                 HistoryHeading("cache")
                 HistoryLine("compaction", F.count(cache.automatic))
                 if let name = cache.topProject, let count = cache.topCount {
-                    HistoryLine("most", name + " · " + F.count(count))
+                    HistoryLine("most", state.choices.project(name, host: cache.topHost) + " · " + F.count(count))
                 }
                 HistoryLine("rewrites", F.count(cache.rewrites))
                 ForEach(cache.extra, id: \.provider) { row in
@@ -50,7 +50,9 @@ struct HistoryPeriodDetails: View {
     }
     private func project(_ item: HistoryProject?, maximum: Double) -> some View {
         HStack(spacing: 8) {
-            Text(item.map { $0.project ?? historyLabel("unknown") } ?? historyLabel("project"))
+            Text(item.map { row in
+                row.project.map { state.choices.project($0, host: row.host) } ?? historyLabel("unknown")
+            } ?? historyLabel("project"))
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let item {
                 VStack(spacing: 2) {

@@ -64,7 +64,7 @@ package struct HistoryCacheCost: Codable, Sendable {
 }
 package struct HistoryCache: Codable, Sendable {
     package var automatic = 0
-    package var topProject: String?
+    package var topProject, topHost: String?
     package var topCount: Int?
     package var rewrites = 0
     package var eligible = 0
@@ -212,7 +212,7 @@ extension HistoryAnalytics {
     }
 
     func cache(in range: HistoryRange) -> HistoryCache? {
-        var result = HistoryCache(), projects: [String: Int] = [:]
+        var result = HistoryCache(), projects: [HistoryFolder: Int] = [:]
         var extra: [AgentProvider: Double] = [:], unavailable = Set<AgentProvider>()
         var hasEvidence = false
         for (_, items) in Dictionary(grouping: work.filter { !$0.accounting }, by: { $0.segment.session }) {
@@ -220,7 +220,9 @@ extension HistoryAnalytics {
             for item in items {
                 for c in item.segment.compactions where range.contains(c.at) && c.trigger == .automatic {
                     hasEvidence = true; result.automatic += 1
-                    if let name = item.project, !query.hideProjectNames { projects[name, default: 0] += 1 }
+                    if let name = item.project, !query.hideProjectNames {
+                        projects[HistoryFolder(name: name, host: item.segment.host), default: 0] += 1
+                    }
                 }
             }
             guard let provider = items.first?.provider else { continue }
@@ -255,8 +257,13 @@ extension HistoryAnalytics {
                 else { unavailable.insert(provider) }
             }
         }
-        if let top = projects.sorted(by: { $0.value == $1.value ? $0.key < $1.key : $0.value > $1.value }).first {
-            result.topProject = top.key; result.topCount = top.value
+        if let top = projects.min(by: {
+            if $0.value != $1.value { return $0.value > $1.value }
+            return ($0.key.name, $0.key.host ?? "") < ($1.key.name, $1.key.host ?? "")
+        }) {
+            result.topProject = top.key.name
+            result.topHost = top.key.host
+            result.topCount = top.value
         }
         result.extra = extra.keys.sorted(by: HarnessRegistry.orderedBefore).compactMap { p in
             guard !unavailable.contains(p) else { return nil }

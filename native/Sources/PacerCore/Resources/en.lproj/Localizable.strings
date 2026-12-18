@@ -2075,7 +2075,7 @@
 "history.unconfirmed" = "Unconfirmed";
 "history.partial" = "Partial data";
 "history.unknown" = "Unknown";
-"history.importTitle" = "Import earlier records";
+"history.importTitle" = "Import earlier records from this Mac";
 "history.importStart" = "Import";
 "history.importStop" = "Stop";
 "history.importResume" = "Continue";
@@ -2168,7 +2168,6 @@
 "history.waitShort" = "Background wait";
 "history.projects" = "Projects";
 "history.viaClaude" = "Via Claude";
-"history.remote" = "Remote";
 "history.thisWeek" = "This week";
 "history.thisMonth" = "This month";
 "history.singleRequest" = "1 request";

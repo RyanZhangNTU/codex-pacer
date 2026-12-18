@@ -74,3 +74,52 @@ final class HistoryMacTests: XCTestCase {
         XCTAssertEqual(missing.title, "project"); XCTAssertTrue(missing.commands.isEmpty)
     }
 }
+
+extension HistoryMacTests {
+    func testRemoteWorkNeverResolvesAMatchingLocalTranscriptOrAddsImportSources() async throws {
+        let root = try folder()
+        let home = root.appendingPathComponent("home")
+        let projects = home.appendingPathComponent("projects/sample-app")
+        try FileManager.default.createDirectory(at: projects, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
+        let text = """
+        {"type":"custom-title","sessionId":"fixture","customTitle":"SENTINEL"}
+        {"timestamp":"\(stamp)","type":"user","sessionId":"fixture","promptId":"turn","message":{"role":"user"}}
+        """ + "\n"
+        try Data(text.utf8).write(to: projects.appendingPathComponent("fixture.jsonl"))
+        let now = Date().addingTimeInterval(1)
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { now })
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.claude: home], files: MacFileSystem())
+        let secret = await recorder.lookupKey()
+        let key = try XCTUnwrap(secret)
+        let session = key.session(.claude, home: home, thread: "fixture")
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        for transport in [HistoryTransport.ssh, .wsl] {
+            let id = transport == .ssh ? "ssh:dev-box" : "wsl:Ubuntu"
+            let pipe = factory.connect(.init(id: id, name: "dev-box", alias: "dev-box", home: home.path), id: UUID())
+            let attached = await pipe.attach(.claude, root: "fixture", version: 1)
+            let ticket = try XCTUnwrap(attached)
+            let item = HistorySegment(id: "turn", session: session, provider: .claude, host: ticket.host,
+                project: "sample-app", start: 1, last: 2, partial: false, transport: transport)
+            let titles = await lookup.titles(for: [item], hideProjectNames: false)
+            let detail = await lookup.detail(for: [item], hideProjectNames: false)
+            XCTAssertTrue(titles.isEmpty)
+            XCTAssertNil(detail.title)
+            XCTAssertTrue(detail.commands.isEmpty)
+        }
+        let remote = try XCTUnwrap(URL(string: "ssh://dev-box" + home.path))
+        let excluded = HistoryImportSources(homes: [.claude: [remote]], files: MacFileSystem())
+        let empty = try await recorder.estimateImport(excluded)
+        XCTAssertEqual(empty.files, 0)
+        let sources = HistoryImportSources(homes: [.claude: [home, remote]], files: MacFileSystem())
+        let estimate = try await recorder.estimateImport(sources)
+        XCTAssertEqual(estimate.files, 1)
+        XCTAssertEqual(estimate.bytes, Int64(text.utf8.count))
+        let result = try await recorder.startImport(sources)
+        XCTAssertEqual(result.tasks, 1)
+        let days = await recorder.records(in: DateInterval(start: now.addingTimeInterval(-120), end: now))
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertTrue(segments.allSatisfy { $0.host == nil && $0.transport == .local })
+    }
+}

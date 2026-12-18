@@ -13,7 +13,8 @@ struct HistoryTaskView: View {
     private var title: String { state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name") }
     private var subtitle: String {
         let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? ""
-        return [row.project == title ? nil : row.project, row.provider.displayName + " " + name, F.source(row),
+        let tag = F.source(row, names: state.choices.names).map(F.compactTag)
+        return [row.project == title ? nil : row.project, row.provider.displayName + " " + name, tag,
                 F.day(row.start) + " " + F.time(row.start) + " – " + F.time(row.last), historyLabel(row.result.rawValue)]
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -163,13 +164,13 @@ struct HistoryTaskView: View {
     private var tools: some View {
         let rows = page.liveTools(commands: state.live.commands)
         return HistoryCard {
-            HistoryHeading("tools", historyLabel("sorted"))
+            HistoryHeading(row.isLocal ? "tools" : "toolCount", historyLabel("sorted"))
             toolRow(nil)
             ForEach(rows.indices, id: \.self) { i in
                 Divider()
                 toolRow(rows[i])
             }
-            if !state.query.hideProjectNames { Text(historyLabel("commandHint")).historyNote() }
+            if row.isLocal && !state.query.hideProjectNames { Text(historyLabel("commandHint")).historyNote() }
         }
     }
     private func toolRow(_ tool: HistoryLiveTool?) -> some View {

@@ -125,7 +125,7 @@ extension HistoryAnalytics {
     /// these collector records in a page DTO.
     package func taskSegments(_ id: String) -> [HistorySegment] {
         guard !query.hideProjectNames else { return [] }
-        return taskWork(id).map(\.segment)
+        return taskWork(id).map(\.segment).filter(\.isLocal)
     }
     private func row(_ items: [HistoryWork]) -> HistoryTaskRow? {
         guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }

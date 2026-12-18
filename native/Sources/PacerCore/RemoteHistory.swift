@@ -223,14 +223,7 @@ private struct RemoteHistoryHost {
             let matches = Set(peers.filter { $0.aliases.contains(alias) }.map(\.digest))
             digest = matches.count == 1 ? matches.first! : key.digest("history-host", "ssh", "configured:" + target.id)
         }
-        name = Self.safe(target.name) ?? Self.safe(target.alias) ?? (wsl ? "WSL" : "SSH")
-    }
-
-    private static func safe(_ raw: String) -> String? {
-        guard (1...64).contains(raw.utf8.count), raw == raw.trimmingCharacters(in: .whitespaces),
-              raw.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || " _-".unicodeScalars.contains($0) })
-        else { return nil }
-        return raw
+        name = HistoryMetadata.machine(target.name) ?? HistoryMetadata.machine(target.alias) ?? (wsl ? "WSL" : "SSH")
     }
 }
 

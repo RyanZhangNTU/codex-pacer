@@ -6,10 +6,62 @@ func historyLabel(_ key: String, _ args: CVarArg...) -> String {
     L10n.text("history." + key, arguments: args)
 }
 
+/// Labels are scoped to the available choices, never used as identities.
+struct HistoryChoices {
+    let names: HistoryMachineNames
+    let sources: [(HistoryTaskSource?, String)]
+    private let machines: [String: String]
+    private let repeated: Set<String>
+
+    init(names: HistoryMachineNames = .init(), transports: [String: HistoryTransport] = [:],
+         folders: [HistoryFolder] = []) {
+        self.names = names
+        repeated = Set(Dictionary(grouping: folders, by: \.name).filter { $0.value.count > 1 }.keys)
+        let fixed: [(HistoryTaskSource?, String)] = [
+            (nil, historyLabel("all")), (.local, historyLabel("onDevice")), (.collaboration, historyLabel("viaClaude"))
+        ]
+        // The same words as the row tag, so a WSL distro never reads like an SSH host.
+        let groups = Dictionary(grouping: transports.keys) { host -> String in
+            let transport = transports[host] ?? .ssh, name = names.name(host, transport: transport)
+            return transport == .wsl && name != "WSL" ? "WSL · " + name : name
+        }
+        var labels = [String: String]()
+        for (label, hosts) in groups {
+            let ambiguous = hosts.count > 1 || fixed.contains { $0.1 == label }
+            // Host keys are opaque digests. Extend the suffix if the first
+            // four characters happen to collide.
+            var length = 4
+            while Set(hosts.map { $0.prefix(length) }).count < hosts.count { length += 1 }
+            for host in hosts {
+                labels[host] = ambiguous ? label + " · " + host.prefix(length) : label
+            }
+        }
+        machines = labels
+        sources = fixed + labels.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }
+            .map { (.machine($0.key), $0.value) }
+    }
+
+    var hasMachines: Bool { !machines.isEmpty }
+
+    func source(_ key: HistoryTaskSource?) -> String? {
+        guard let key else { return nil }
+        return sources.first { $0.0 == key }?.1
+    }
+
+    func project(_ name: String, host: String?) -> String {
+        guard let host, repeated.contains(name), let machine = machines[host] else { return name }
+        return name + " · " + machine
+    }
+}
+
 enum HistoryFormat {
-    /// Only work started elsewhere carries a tag; the Source filter uses the same rule.
-    static func source(_ row: HistoryTaskRow) -> String? {
-        row.source == .local ? nil : row.source.label
+    static func source(_ row: HistoryTaskRow, names: HistoryMachineNames = .init()) -> String? {
+        row.sourceTag(names)
+    }
+    // In page subtitles the date and result follow the tag. Shorten only
+    // its trailing machine name, leaving the collaboration prefix intact.
+    static func compactTag(_ tag: String) -> String {
+        tag.count > 30 ? String(tag.prefix(29)) + "…" : tag
     }
     static func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
     static func time(_ ms: Int, seconds: Bool = false) -> String {
