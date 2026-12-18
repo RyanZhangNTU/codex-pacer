@@ -30,6 +30,12 @@ public final class RemoteHistoryFactory: Sendable {
         }
     }
 
+    var recordsCodex: Bool {
+        recorder.queue.sync {
+            recorder.remote.factory == id && recorder.remote.providers.contains(.codex) && recorder.store.key != nil
+        }
+    }
+
     func connect(_ target: RemoteActivityTarget, id connection: UUID) -> RemoteHistoryConnection {
         recorder.queue.async { [recorder, id] in
             guard recorder.remote.factory == id, let key = recorder.store.key else { return }
@@ -48,6 +54,7 @@ enum RemoteHistoryReader: Sendable {
 struct RemoteHistoryConnection: Sendable {
     fileprivate let recorder: HistoryRecorder
     let id: UUID
+    var now: Int { recorder.clock().historyMS }
 
     /// Claude can launch on the initial configured alias before discovery
     /// finishes. Pin the first resolved route or the first recording identity.
@@ -81,6 +88,9 @@ struct RemoteHistoryConnection: Sendable {
                 }
                 let owner = RemoteHistoryOwner(connection: id, slot: slot, transport: host.transport,
                                                since: max(since, recorder.store.status.since))
+                if reader.provider == .codex {
+                    owner.codex = state.counterpart(slot)?.codex ?? RemoteCodexCoordinator()
+                }
                 state.connections[id]?.pinned = true
                 state.owners[slot] = owner
                 state.remember(host)
@@ -112,6 +122,39 @@ struct RemoteHistoryTicket: Sendable {
         recorder.queue.async {
             guard recorder.remote.owners[owner.slot] === owner else { return }
             recorder.recordRemote(batch, owner: owner)
+        }
+    }
+
+    private func submit(_ batch: HistoryBatch, from cursor: RemoteCodexCoordinator) {
+        dispatchPrecondition(condition: .onQueue(recorder.queue))
+        guard !batch.rows.isEmpty || !batch.gaps.isEmpty, recorder.remote.owners[owner.slot] === owner else { return }
+        recorder.recordRemote(batch, owner: owner, cursor: cursor)
+    }
+
+    // Serialize the two input pipes before publication. One bounded frame
+    // at a time, on the same FIFO as revocation, with stdout backpressure.
+    func accept(_ range: RemoteCodexRange, handshake: Int, reseed: Bool = false) -> Bool {
+        recorder.queue.sync {
+            guard isCurrent, let codex = owner.codex else { return false }
+            var batch = HistoryBatch()
+            guard codex.accept(range, reader: owner.reader, since: max(handshake, since), now: recorder.clock().historyMS,
+                               reseed: reseed, into: &batch) else { return false }
+            submit(batch, from: codex)
+            return true
+        }
+    }
+
+    func follow(_ threads: Set<String>) {
+        recorder.queue.sync {
+            guard isCurrent else { return }
+            recorder.follow(threads, owner: owner)
+        }
+    }
+
+    func socket(_ events: [[String: Any]], handshake: Int) {
+        recorder.queue.sync {
+            guard isCurrent, let codex = owner.codex else { return }
+            submit(codex.socket(events, since: max(handshake, since), now: recorder.clock().historyMS), from: codex)
         }
     }
 
@@ -197,7 +240,8 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     func revoke() { proof = nil; lock.withLock { valid = false } }
     var checkedAt = 0
     var proof: (at: Int, match: String)?
-    var open: [String: (session: String, at: Int)] = [:]
+    var codex: RemoteCodexCoordinator?
+    var open: [String: (session: String, at: Int, thread: String)] = [:]
 
     init(connection: UUID, slot: RemoteHistorySlot, transport: HistoryTransport, since: Int) {
         self.connection = connection; self.slot = slot; self.transport = transport; self.since = since
@@ -247,34 +291,55 @@ extension HistoryRecorder {
         retireRemote { _ in true }
     }
 
+    fileprivate func follow(_ threads: Set<String>, owner: RemoteHistoryOwner) {
+        guard let codex = owner.codex, owner.reader == .delegation, threads != codex.followed else { return }
+        let batch = codex.follow(threads, now: clock().historyMS)
+        if let other = remote.counterpart(owner.slot), !batch.rows.isEmpty || !batch.gaps.isEmpty {
+            recordRemote(batch, owner: other, cursor: codex)
+        }
+        endRemoteTurns(owner, keeping: threads)
+    }
+
     fileprivate func retireRemote(at loss: Int? = nil, where matches: (RemoteHistoryOwner) -> Bool) {
         for (slot, owner) in remote.owners where matches(owner) {
             remote.owners[slot] = nil
             owner.revoke()
             remote.revision &+= 1
-            let now = clock().historyMS, provider = slot.reader.provider
-            remote.coverageLoss[provider] = loss ?? now
-            let other = remote.counterpart(slot)
-            for (id, turn) in owner.open where other?.open[id] == nil {
-                let at = max(loss ?? now, turn.at)
-                store.edit(HistoryStore.day(at)) { day in
-                    if day.segments[id] == nil {
-                        day.segments[id] = HistorySegment(id: id, session: turn.session, provider: provider, host: slot.host,
-                            start: at, last: at, partial: true, transport: owner.transport)
-                    }
-                    guard day.segments[id]?.host == slot.host, day.segments[id]?.provider == provider else { return }
-                    day.segments[id]?.marks.append(.init(at: at, state: .gap))
-                    if let last = day.segments[id]?.last, last < at { day.segments[id]?.last = at }
-                    day.segments[id]?.partial = true
-                }
-                if store.needsFlush { store.flush(now: now) }
-            }
-            owner.open.removeAll()
-            store.maintain(now: now)
+            remote.coverageLoss[slot.reader.provider] = loss ?? clock().historyMS
+            if owner.reader == .delegation { follow([], owner: owner) }
+            owner.codex?.retire(owner.reader)
+            endRemoteTurns(owner, loss: loss)
         }
     }
 
-    fileprivate func recordRemote(_ batch: HistoryBatch, owner: RemoteHistoryOwner) {
+    private func endRemoteTurns(_ owner: RemoteHistoryOwner, keeping: Set<String> = [], loss: Int? = nil) {
+        let slot = owner.slot, other = remote.counterpart(slot)
+        let now = clock().historyMS, provider = slot.reader.provider
+        for (id, turn) in owner.open where !keeping.contains(turn.thread) {
+            owner.open[id] = nil
+            if other?.open[id] != nil { continue }
+            if let other, other.codex?.follows(turn.thread, reader: other.reader) == true {
+                other.open[id] = turn
+                continue
+            }
+            remote.coverageLoss[provider] = loss ?? now
+            let at = max(loss ?? now, turn.at)
+            store.edit(HistoryStore.day(at)) { day in
+                if day.segments[id] == nil {
+                    day.segments[id] = HistorySegment(id: id, session: turn.session, provider: provider, host: slot.host,
+                        start: at, last: at, partial: true, transport: owner.transport)
+                }
+                guard day.segments[id]?.host == slot.host, day.segments[id]?.provider == provider else { return }
+                day.segments[id]?.marks.append(.init(at: at, state: .gap))
+                if let last = day.segments[id]?.last, last < at { day.segments[id]?.last = at }
+                day.segments[id]?.partial = true
+            }
+            if store.needsFlush { store.flush(now: now) }
+        }
+        store.maintain(now: now)
+    }
+
+    fileprivate func recordRemote(_ batch: HistoryBatch, owner: RemoteHistoryOwner, cursor: RemoteCodexCoordinator? = nil) {
         guard let key = store.key else { return }
         let now = clock().historyMS, slot = owner.slot, provider = owner.reader.provider
         let retained = HistoryStore.day(now) - (store.status.retention.rawValue - 1) * HistoryShard.span
@@ -293,9 +358,16 @@ extension HistoryRecorder {
                 return time >= 0 && time <= limit && abs(time - at) <= HistoryShard.span
             }
             func validCount(_ count: Int?) -> Bool { count.map { (0...1_000_000_000_000_000).contains($0) } ?? true }
+            var observationFloor = floor
             switch row.fact {
             case .request(let request):
-                guard request.at >= floor, request.at <= row.at, request.tokens.valid,
+                // Only a cursor correction can refer to a response already
+                // observed by the previous reader before this ticket attached.
+                // The new evidence itself still passed the ticket floor above.
+                if request.at < floor, let first = cursor?.floor(row.thread) {
+                    observationFloor = max(first, store.status.since, retained)
+                }
+                guard request.at >= observationFloor, request.at <= row.at, request.tokens.valid,
                       row.at - request.at <= HistoryShard.span, (1...512).contains(request.id.utf8.count),
                       validTime(request.start, relativeTo: request.at), validTime(request.end, relativeTo: request.at),
                       validCount(request.ttft), validCount(request.context), validCount(request.capacity),
@@ -317,7 +389,7 @@ extension HistoryRecorder {
                         retireRemote { $0 === owner }
                         return
                     }
-                    owner.open[id] = (session, row.at)
+                    owner.open[id] = (session, row.at, row.thread)
                 }
             case .tool(let tool):
                 guard (1...512).contains(tool.id.utf8.count), (tool.parent?.utf8.count ?? 0) <= 512,
@@ -333,7 +405,7 @@ extension HistoryRecorder {
             var observation = row
             if owner.reader == .delegation { observation.origin = .delegated }
             append(observation, provider: provider, session: session, id: id, parent: parent, host: slot.host,
-                   transport: owner.transport, scope: scope, key: key, floor: floor)
+                   transport: owner.transport, scope: scope, key: key, floor: observationFloor)
             if store.needsFlush { store.flush(now: now) }
         }
         if let loss { retireRemote(at: loss) { $0 === owner } }

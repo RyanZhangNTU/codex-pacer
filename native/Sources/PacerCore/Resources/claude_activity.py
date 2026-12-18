@@ -902,6 +902,8 @@ def main():
                         try:settings=json.loads(line)
                         except ValueError:continue
                         if isinstance(settings,dict):
+                            if delegation and type(settings.get('runnerHistory')) is bool:
+                                delegation.set_history(settings['runnerHistory'])
                             retained=settings.get('retainTranscriptIDs')
                             if isinstance(retained,list):
                                 tailer.retained={session for value in retained for session in [ident(value)] if session}

@@ -365,21 +365,21 @@ struct HistoryObservation: Sendable {
 struct HistoryBatch: Sendable {
     var rows: [HistoryObservation] = []
     var gaps: [Int] = []
-    mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false) {
+    mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false, partial: Bool = false) {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
         let raw = activity.project
         let folder = activity.historyAccountingOnly || raw == activity.provider.displayName ||
             raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),
-                          started: activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact,
+                          started: partial ? nil : activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact,
                           origin: activity.isCodexDelegation ? .delegated : .direct))
     }
     mutating func attach(_ activity: SessionActivity, since: Int) {
         guard activity.phase == .running, (activity.turnStartedAt?.historyMS ?? 0) < since else { return }
         state(activity, at: Date(timeIntervalSince1970: Double(since) / 1000))
     }
-    mutating func state(_ activity: SessionActivity, at date: Date, continuation: Bool = false) {
+    mutating func state(_ activity: SessionActivity, at date: Date, continuation: Bool = false, partial: Bool = false) {
         let state: HistoryState
         switch activity.phase {
         case .completed: state = .completed
@@ -388,7 +388,7 @@ struct HistoryBatch: Sendable {
         case .running: state = activity.codexGoalPause != nil ? .paused : activity.currentBackgroundWait == nil ? .running : .waitingForBackground
         case .unknown: state = .gap
         }
-        add(activity, at: date, .state(state), continuation: continuation)
+        add(activity, at: date, .state(state), continuation: continuation, partial: partial)
     }
     mutating func timing(_ sample: ResponsePerformance, for activity: SessionActivity, latency: Double? = nil,
                          quality: HistoryQuality = .observed) {

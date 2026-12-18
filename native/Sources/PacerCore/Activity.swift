@@ -878,6 +878,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             autoReviewThread = autoReviewThread || ["guardian", "auto_review", "autoreview"].contains(role ?? "") ||
                 ["guardian_review", "auto_review", "autoreview"].contains(threadSource ?? "")
             if let cwd = payload["cwd"] as? String, !cwd.isEmpty { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(payload["project"] as? String) { project = leaf }
             return
         }
         guard !isIgnoredCodexSession else { return }
@@ -1307,6 +1308,7 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
             let configured = event["modelScope"] as? String == "threadConfiguration"
             if !configured { updateModel(in: event, effort: "reasoningEffort", at: date) }
             if let cwd = event["cwd"] as? String { project = URL(fileURLWithPath: cwd).lastPathComponent }
+            else if let leaf = HistoryMetadata.project(event["project"] as? String) { project = leaf }
             let source = (event["source"] as? String ?? "").lowercased().replacingOccurrences(of: "_", with: "")
             if provider == .codex {
                 let model = configured ? event["model"] as? String : modelName

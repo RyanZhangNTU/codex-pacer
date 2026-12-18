@@ -119,12 +119,12 @@ struct CodexHistoryCursor {
                 seenOutput = true
             }
             if let call = CodexProgressEvidence.identifier(p["call_id"]) {
-                if kind == "function_call" || kind == "custom_tool_call" {
+                if kind == "function_call" || kind == "custom_tool_call" || kind == "pacer_progress_call" {
                     seenOutput = true
                     let name = HistoryMetadata.identifier(p["name"] as? String)
                     batch.add(a, at: date, .tool(.init(id: call, name: name, start: ms, mode: .foreground)))
                     if a.phase == .waitingForInput { batch.state(a, at: date); waiting = true }
-                } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+                } else if kind == "function_call_output" || kind == "custom_tool_call_output" || kind == "pacer_progress_result" {
                     batch.add(a, at: date, .tool(.init(id: call, end: ms)))
                 }
             }

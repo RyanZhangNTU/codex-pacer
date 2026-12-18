@@ -51,6 +51,7 @@ public actor ClaudeActivityMonitor {
         let identity: UUID
         let process: any ChildProcessConnection
         let history: RemoteHistoryConnection?
+        var runnerFeed = RemoteCodexFeed()
         var buffer = Data()
         var state: ClaudeActivityState
         var delegation = ClaudeSSHDelegationState()
@@ -93,6 +94,9 @@ public actor ClaudeActivityMonitor {
                       retryingRemoteSources: Set<String> = [], update: @escaping DelegationUpdate) async {
         // A (re)start always delivers: the host may have cleared its copy.
         let revision = targetRevision
+        if self.remoteHistory !== remoteHistory {
+            for id in Array(connections.keys) { stopRemote(id) }
+        }
         self.remoteHistory = remoteHistory
         callback = update; policy = refreshPolicy; lastPublication = nil
         if self.home != home {
@@ -192,6 +196,15 @@ public actor ClaudeActivityMonitor {
             "remoteUnmatchedRequests": connections.values.reduce(0) { partial, value in
                 let (sum, overflow) = partial.addingReportingOverflow(value.state.unmatchedRequests); return overflow ? Int.max : sum
             }]
+    }
+    /// Codex can be switched while a Claude helper remains connected.
+    package func updateRunnerHistory() {
+        let enabled = remoteHistory?.recordsCodex == true
+        guard var data = try? JSONSerialization.data(withJSONObject: ["runnerHistory": enabled]) else { return }
+        data.append(10)
+        for (id, connection) in connections where !id.hasPrefix(ConnectionSource.wslPrefix) {
+            try? connection.process.write(data)
+        }
     }
     public func updateRefreshPolicy(_ value: ActivityRefreshPolicy, flushPending: Bool = false) {
         policy = value
@@ -299,13 +312,14 @@ public actor ClaudeActivityMonitor {
         let identity = UUID()
         let home = Data(remoteHome(target).utf8).base64EncodedString()
         let command: String
+        let recording = !target.id.hasPrefix(ConnectionSource.wslPrefix) && remoteHistory?.recordsCodex == true
         if target.id.hasPrefix(ConnectionSource.wslPrefix) {
             let program = Data(ClaudeActivityProbe.script.utf8).base64EncodedString()
             command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(home) \(policy.interval)"
         } else {
-            command = ClaudeActivityProbe.sshCommand + " " + home + " " + String(policy.interval)
+            command = ClaudeActivityProbe.sshCommand + " " + home + " " + String(policy.interval) + (recording ? " history-v1" : "")
         }
-        guard let arguments = makeSSHArguments(target) else { return }
+        guard command.utf8.count < 128 * 1024, let arguments = makeSSHArguments(target) else { return }
         do {
             let process = try processes.launch(ChildProcessRequest(executable: sshExecutable, arguments: arguments + [command],
                 environment: ProcessInfo.processInfo.environment), output: { [weak self] bytes in
@@ -335,8 +349,14 @@ public actor ClaudeActivityMonitor {
         let previousStatus = connection.state.status
         while let end = connection.buffer.firstIndex(of: 10) {
             let frame = Data(connection.buffer.prefix(upTo: end)); connection.buffer.removeSubrange(...end)
-            guard let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else { continue }
+            guard let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
+                connection.runnerFeed.lost(); continue
+            }
             if let kind = value["kind"] as? String, kind.hasPrefix("delegation") {
+                if !id.hasPrefix(ConnectionSource.wslPrefix), let history = connection.history {
+                    await connection.runnerFeed.receive(value, bytes: frame.count, from: history, reader: .delegation)
+                    guard connections[id]?.identity == identity else { return }
+                }
                 if !id.hasPrefix(ConnectionSource.wslPrefix), frame.count <= 1 << 20 {
                     connection.delegation.consume(value, target: connection.target)
                     receivedDelegation = true
@@ -478,6 +498,8 @@ enum ClaudeActivityProbe {
     }()
     // A base64 copy of the combined program can exceed Linux's 128 KiB
     // per-argument limit when /bin/sh opens the SSH command.
-    static let sshCommand = "python3 -u -c '" + sshScript.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    private static let commandSource = sshScript.split(separator: "\n")
+        .filter { !$0.drop(while: { $0 == " " }).hasPrefix("#") }.joined(separator: "\n")
+    static let sshCommand = "python3 -u -c '" + commandSource.replacingOccurrences(of: "'", with: "'\\''") + "'"
     static var script: String { (try? String(contentsOf: Bundle.module.url(forResource: "claude_activity", withExtension: "py")!, encoding: .utf8)) ?? "" }
 }

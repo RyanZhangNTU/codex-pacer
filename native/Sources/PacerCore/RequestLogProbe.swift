@@ -6,6 +6,7 @@ enum RequestLogProbe {
     static let library = #"""
     class RequestLogTailer:
         def __init__(self,root=None,publish=None,private_thread=None,open_log=None,seed_header=None):
+            self.limit=128 if publish else 512
             self.seed_header=seed_header or (lambda f,tid:header(f))
             self.open_log=open_log or (lambda path:path.open('rb'))
             self.root=root if root is not None else home
@@ -76,9 +77,13 @@ enum RequestLogProbe {
                 if entry is None:continue
                 try:
                     stat=entry['path'].stat();old=entry['cursor'];reset=old is None or old[0]!=stat.st_ino or old[1]>stat.st_size
+                    cut=bool(old and reset)
+                    previous=entry.pop('verified',None) if reset else None
                     offset=0 if reset else old[1];fragment=b'' if reset else old[2]
                     budget=512*1024 if reset else 128*1024;gap=stat.st_size-offset>budget;records=[]
                     with self.open_log(entry['path']) as f:
+                        attrs=os.fstat(f.fileno())
+                        if (attrs.st_dev,attrs.st_ino)!=(stat.st_dev,stat.st_ino):continue
                         if gap:
                             meta=self.seed_header(f,tid)
                             if meta:records.append(meta)
@@ -89,11 +94,11 @@ enum RequestLogProbe {
                     if gap:
                         _,sep,fragment=fragment.partition(b'\n')
                         if not sep:fragment=b''
-                    lines=fragment.split(b'\n');fragment=lines.pop()
-                    for line in lines:
-                        if len(line)>1024*1024:continue
-                        value=parse(line)
-                        if value:records.append(value)
+                    start=offset-len(fragment)
+                    fragment=log_lines(records,fragment,offset)
+                    end=offset-len(fragment)
+                    if any(r['type']=='session_meta' and delegation_uuid(r['payload'].get('id'))==tid for r in records):
+                        entry['verified']=True
                     if len(fragment)>1024*1024:fragment=b''
                     entry['cursor']=(stat.st_ino,offset,fragment)
                     if self.private_thread(tid) or any(r['type']=='session_meta' and r['payload'].get('id','').lower()==tid and r['payload'].get('delegated') is True for r in records):
@@ -102,9 +107,14 @@ enum RequestLogProbe {
                         projected=[delegated_record(r) for r in records]
                         prelude=sum(r is not None for r in projected[:prelude])
                         records=[r for r in projected if r is not None]
-                    for start in range(0,len(records),512):
-                        self.publish({'kind':'performance','sessions':[{'threadId':tid,'reset':reset and start==0,
-                            'partial':gap and start==0,'preludeCount':prelude if start==0 else 0,'records':records[start:start+512]}]})
+                    row=dict(threadId=tid,reset=reset,partial=gap,preludeCount=prelude,records=records)
+                    if history_enabled and entry.get('verified'):
+                        entry['path'].relative_to(self.root.resolve()/'sessions')
+                        log_range(row,tid,attrs,start,end,cut)
+                    if history_enabled and previous and not entry.get('verified'):row['lostThread']=tid
+                    if records or 'lostThread' in row or 'generation' in row and (end>start or cut):
+                        for part in log_parts(row,self.limit):
+                            self.publish({'kind':'performance','sessions':[part]})
                     if offset<stat.st_size:self.dirty.add(tid)
                 except (OSError,ValueError,RuntimeError,RecursionError):continue
             if self.dirty:self.due=now+interval

@@ -182,3 +182,242 @@ final class SSHReconnectTests: XCTestCase {
         XCTAssertEqual(launcher.children.count, 6)
     }
 }
+
+extension SSHReconnectTests {
+    private typealias Frame = [String: Any]
+    private static let baseline = Date(timeIntervalSince1970: 1_800_000_000)
+    private static let tid = "019a0000-0000-7000-8000-000000000011"
+    private static let root = String(repeating: "a", count: 64)
+    private func capability(_ runner: Bool = false, root: String = root, version: Int = 1, skew: Int = 0) -> Frame {
+        ["kind": runner ? "delegationHistory" : "history", "root": root, "version": version, "at": Self.baseline.historyMS + skew]
+    }
+    private func entry(_ pos: Int, _ outer: String, _ payload: Frame, seconds: Int = 1) -> Frame {
+        ["pos": pos, "type": outer, "payload": payload,
+         "timestamp": ISO8601DateFormatter().string(from: Self.baseline.addingTimeInterval(Double(seconds)))]
+    }
+    private func log(_ from: Int, _ to: Int, _ records: [Frame], runner: Bool = false, prelude: Int = 0) -> Frame {
+        var row: Frame = ["generation": String(repeating: "b", count: 32), "start": from, "end": to,
+                          "reset": from == 0 || prelude > 0, "records": records, "partial": prelude > 0]
+        if runner {
+            row["thread"] = Self.tid; row["prelude"] = prelude; row["kind"] = "delegationActivity"
+            return row
+        }
+        row["id"] = Self.tid; row["threadId"] = Self.tid; row["preludeCount"] = prelude
+        return ["kind": "performance", "sessions": [row]]
+    }
+    private var anchors: [Frame] {
+        [entry(10, "session_meta", ["id": Self.tid, "project": "fixture"]),
+         entry(20, "event_msg", ["type": "task_started", "turn_id": "turn"]),
+         entry(30, "turn_context", ["turn_id": "turn", "model": "gpt-test"]),
+         entry(40, "response_item", ["type": "message", "role": "assistant"])]
+    }
+    private func exact(_ pos: Int, _ id: String, seconds: Int = 2) -> Frame {
+        entry(pos, "token_usage_record", ["thread_id": Self.tid, "turn_id": "turn", "response_id": id,
+                                          "usage": ["output_tokens": 50, "reasoning_output_tokens": 20]], seconds: seconds)
+    }
+    private func count(_ pos: Int) -> Frame {
+        entry(pos, "event_msg", ["type": "token_count", "info": ["total_token_usage": ["output_tokens": 50],
+            "last_token_usage": ["output_tokens": 50, "input_tokens": 200, "cached_input_tokens": 80,
+                                  "cache_write_input_tokens": 10, "total_tokens": 250], "model_context_window": 500]], seconds: 2)
+    }
+    private func segments(_ recorder: HistoryRecorder) async -> [HistorySegment] {
+        HistoryDay.joinedSegments(await recorder.records(in: .init(start: Self.baseline, duration: 100)))
+    }
+
+    func testRemoteHistoryBothOrdersShareCommittedCursorAndKeepDifferentHomesIndependent() async throws {
+        for runnerFirst in [true, false] {
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline })
+            let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+            let target = target("fixture")
+            let a = factory.connect(target, id: UUID()), b = factory.connect(target, id: UUID())
+            var direct = RemoteCodexFeed(), runner = RemoteCodexFeed()
+            func send(_ frame: Frame, runner usingRunner: Bool) async {
+                if usingRunner { await runner.receive(frame, bytes: 1024, from: b, reader: .delegation) }
+                else { await direct.receive(frame, bytes: 1024, from: a, reader: .codex) }
+            }
+            let follow: Frame = ["kind": "delegationThreads", "threads": [Self.tid]]
+            let stop: Frame = ["kind": "delegationThreads", "threads": [String]()]
+            await send(capability(runnerFirst), runner: runnerFirst)
+            if runnerFirst { await send(follow, runner: true) }
+            let first = anchors + [runnerFirst ? count(50) : exact(50, "r")]
+            await send(log(0, 50, first, runner: runnerFirst), runner: runnerFirst)
+            await send(capability(!runnerFirst), runner: !runnerFirst)
+            if !runnerFirst { await send(follow, runner: true) }
+            // The other reader also opens at byte zero. It must not replay the
+            // first half or replace the ID chosen by the original reader.
+            if runnerFirst {
+                await send(log(0, 50, first), runner: false)
+                await send(stop, runner: true)
+            }
+            let second = first + [runnerFirst ? exact(60, "r") : count(60)]
+            let repeated = log(0, 60, second, runner: !runnerFirst)
+            await send(repeated, runner: !runnerFirst)
+            await send(repeated, runner: !runnerFirst)
+            if !runnerFirst {
+                await send(log(50, 60, [exact(60, "ignored")]), runner: false)
+                await send(stop, runner: true)
+            }
+            await send(log(60, 70, [entry(70, "event_msg", ["type": "task_complete", "turn_id": "turn"], seconds: 3)]), runner: false)
+            let rows = await segments(recorder)
+            XCTAssertEqual(rows.count, 1)
+            let segment = try XCTUnwrap(rows.first)
+            XCTAssertEqual(segment.requests.count, 1)
+            let request = try XCTUnwrap(segment.requests.values.first)
+            XCTAssertEqual(request.tokens, .init(input: 110, read: 80, write: 10, output: 50, reasoning: 20))
+            XCTAssertNil(request.scope); XCTAssertEqual(request.capacity, 500)
+            XCTAssertEqual(segment.marks.map(\.state), [.running, .completed])
+            XCTAssertEqual(segment.origin, .delegated)
+            await send(capability(true, root: String(repeating: "c", count: 64)), runner: true)
+            await send(follow, runner: true)
+            await send(log(0, 60, second, runner: true), runner: true)
+            await send(stop, runner: true)
+            let split = await segments(recorder)
+            XCTAssertEqual(Set(split.map(\.session)).count, 2)
+            XCTAssertEqual(split.filter { $0.marks.last?.state == .gap }.count, 1)
+            a.close(); b.close()
+        }
+    }
+
+    func testHistoryCapabilitiesChunkLossFallbackOverlapClockAndWSL() async throws {
+        let launcher = Launcher(), clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let wsl = target("fixture", id: ConnectionSource.wslPrefix + "fixture")
+        let monitor = RealtimeActivityMonitor(services: .init(processes: launcher, ssh: URL(fileURLWithPath: "/fixture/ssh"),
+            sshTargets: { _ in [wsl] }, sshArguments: { ["--", $0.alias] }))
+        await monitor.startAsync(home: home(), remoteHistory: factory) { _ in }
+        let child = try XCTUnwrap(launcher.children.first)
+        let base = log(0, 50, anchors + [exact(50, "old", seconds: -1)])
+        for frame in [base, capability(version: 9), base, capability(skew: 600_000), base] {
+            await child.output(try line(frame))
+        }
+        let empty = await segments(recorder)
+        XCTAssertTrue(empty.isEmpty)
+        await child.output(try line(capability()) + line(base))
+        func chunk(_ part: Int, _ final: Bool, _ row: Frame) -> Frame {
+            ["kind": "fallbackChunk", "snapshotId": "snapshot", "part": part, "final": final, "sessions": row["sessions"]!]
+        }
+        await child.output(try line(chunk(0, false, log(50, 60, [exact(60, "lost")]))))
+        let uncommitted = await segments(recorder)
+        XCTAssertEqual(uncommitted.first?.requests.count, 0)
+        clock.advance(1)
+        await child.output(try line(chunk(2, true, log(60, 70, [exact(70, "lost-final")]))))
+        let lost = await segments(recorder)
+        XCTAssertEqual(lost.first?.marks.last?.state, .gap)
+        let partial = log(100, 110, Array(anchors.prefix(2)) + [exact(110, "kept")], prelude: 2)
+        await child.output(try line(chunk(0, false, partial)))
+        await child.output(try line(chunk(1, true, log(110, 120, [count(120)]))))
+        await child.output(try line(log(0, 130, anchors + [exact(110, "repeat"), exact(130, "future", seconds: 100)])))
+        let rows = await segments(recorder)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.transport, .wsl)
+        XCTAssertEqual(rows.first?.requests.count, 1)
+        XCTAssertEqual(rows.first?.requests.values.first?.tokens.total, 250)
+        XCTAssertEqual(rows.first?.requests.values.first?.partial, true)
+        await monitor.shutdown()
+    }
+
+    func testLateRunnerAttachmentCorrectionAheadOfLedgerLossAndClearDuringTurn() async throws {
+        let clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        let target = target("fixture")
+        let a = factory.connect(target, id: UUID()), b = factory.connect(target, id: UUID())
+        var direct = RemoteCodexFeed(), runner = RemoteCodexFeed()
+        func ordinary(_ frame: Frame) async {
+            await direct.receive(frame, bytes: 1024, from: a, reader: .codex)
+        }
+        func delegated(_ frame: Frame) async {
+            await runner.receive(frame, bytes: 1024, from: b, reader: .delegation)
+        }
+        await ordinary(capability())
+        await ordinary(log(0, 50, anchors + [exact(50, "r")]))
+        clock.advance(3)
+        await delegated(capability(true, skew: 3000))
+        await delegated(["kind": "delegationThreads", "threads": [Self.tid]])
+        var companion = count(60)
+        companion["timestamp"] = ISO8601DateFormatter().string(from: Self.baseline.addingTimeInterval(4))
+        await delegated(log(50, 60, [companion], runner: true))
+        await ordinary(log(50, 70, [companion, exact(70, "ahead", seconds: 5)]))
+        let preferred = await segments(recorder)
+        XCTAssertEqual(preferred.first?.requests.count, 1)
+        XCTAssertEqual(preferred.first?.requests.values.first?.tokens.input, 110)
+        await delegated(["kind": "delegationThreads", "threads": [String]()])
+        let handedOff = await segments(recorder)
+        XCTAssertEqual(handedOff.first?.requests.count, 2)
+        XCTAssertFalse(handedOff.first?.marks.contains { $0.state == .gap } ?? true)
+        clock.advance(3)
+        try await recorder.clear()
+        await ordinary(log(70, 90, [exact(80, "pre-clear", seconds: 5), exact(90, "post-clear", seconds: 7)]))
+        let after = await segments(recorder)
+        XCTAssertEqual(after.first?.requests.count, 1)
+        XCTAssertEqual(after.first?.requests.values.first?.at, Self.baseline.historyMS + 7000)
+        XCTAssertEqual(after.first?.project, "fixture")
+        a.close(); b.close()
+    }
+
+    func testBusyHostCommitsOnceAcrossRepeatedPositions() async throws {
+        let files = HistoryMemoryFiles()
+        let recorder = HistoryRecorder(storage: files, clock: { Self.baseline })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let pipe = factory.connect(target("fixture"), id: UUID())
+        var feed = RemoteCodexFeed()
+        await feed.receive(capability(), bytes: 150, from: pipe, reader: .codex)
+        await feed.receive(log(0, 40, anchors), bytes: 512, from: pipe, reader: .codex)
+        await recorder.flush()
+        let base = files.files.values.reduce(0) { $0 + $1.count }
+        let rows = (1...128).map { exact(40 + $0, "r" + String($0)) }
+        let frame = log(40, 168, rows)
+        for _ in 0..<3 { await feed.receive(frame, bytes: 60_000, from: pipe, reader: .codex) }
+        await recorder.flush()
+        let growth = files.files.values.reduce(0) { $0 + $1.count } - base
+        let stored = await segments(recorder)
+        XCTAssertEqual(stored.first?.requests.count, 128)
+        XCTAssertGreaterThan(growth, 0)
+        print("WIRE stored 128 exact requests bytes", growth)
+        pipe.close()
+    }
+
+    func testSocketMetadataBeforeLogCanSupplementWaitButCannotReopenAnEnding() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let pipe = factory.connect(target("fixture"), id: UUID())
+        var feed = RemoteCodexFeed()
+        func send(_ frame: Frame) async { await feed.receive(frame, bytes: 1024, from: pipe, reader: .codex) }
+        func event(_ method: String, at: Double) -> Frame {
+            let value: Frame = ["method": method, "threadId": Self.tid, "status": "active",
+                                "flags": ["waitingOnUserInput"], "at": Self.baseline.timeIntervalSince1970 + at]
+            return ["kind": "runtimeBatch", "events": [value]]
+        }
+        await send(capability())
+        await send(event("metadata", at: 0))
+        await send(log(0, 40, anchors))
+        await send(event("thread/status/changed", at: 2))
+        await send(log(40, 50, [entry(50, "event_msg", ["type": "task_complete", "turn_id": "turn"], seconds: 3)]))
+        await send(event("thread/status/changed", at: 4))
+        let rows = await segments(recorder)
+        XCTAssertEqual(rows.first?.marks.map(\.state), [.running, .waitingForUser, .completed])
+        XCTAssertEqual(rows.first?.partial, false)
+        pipe.close()
+    }
+
+    func testSocketStatusOnlyUsesAnOwnedTurnAndNeverCountsTokens() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let pipe = factory.connect(target("fixture"), id: UUID())
+        var feed = RemoteCodexFeed()
+        await feed.receive(capability(), bytes: 150, from: pipe, reader: .codex)
+        let fields: Frame = ["threadId": Self.tid, "turnId": "turn", "at": Self.baseline.timeIntervalSince1970 + 1]
+        let events = [fields.merging(["method": "turn/started"]) { $1 },
+                      fields.merging(["method": "thread/tokenUsage/updated", "outputTokens": 77]) { $1 },
+                      fields.merging(["method": "thread/status/changed", "status": "active", "flags": ["waitingOnApproval"]]) { $1 },
+                      fields.merging(["method": "turn/completed", "status": "completed"]) { $1 }]
+        await feed.receive(["kind": "runtimeBatch", "events": events], bytes: 1024, from: pipe, reader: .codex)
+        let rows = await segments(recorder)
+        XCTAssertEqual(rows.first?.marks.map(\.state), [.running, .waitingForUser, .completed])
+        XCTAssertEqual(rows.first?.partial, true)
+        XCTAssertTrue(rows.flatMap { $0.requests.values }.isEmpty)
+        XCTAssertTrue(rows.flatMap { $0.tools.values }.isEmpty)
+        pipe.close()
+    }
+}

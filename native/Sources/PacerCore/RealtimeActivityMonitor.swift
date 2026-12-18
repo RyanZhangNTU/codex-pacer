@@ -29,6 +29,7 @@ public actor RealtimeActivityMonitor {
         let id: UUID
         let process: any ChildProcessConnection
         let history: RemoteHistoryConnection?
+        var feed = RemoteCodexFeed()
         var buffer = Data()
         var lastFrame = Date()
         var state: RuntimeEventState
@@ -65,6 +66,9 @@ public actor RealtimeActivityMonitor {
                            sshMonitoring: SSHHostMonitoring = .init(), useSSHFallback: Bool = true, refreshPolicy: ActivityRefreshPolicy = .collapsed,
                            update: @escaping @Sendable (RealtimeActivitySnapshot) async -> Void) async {
         guard !Task.isCancelled else { return }
+        if self.remoteHistory !== remoteHistory {
+            for id in Array(connections.keys) { stop(id) }
+        }
         self.remoteHistory = remoteHistory
         self.sshMonitoring = sshMonitoring
         startGeneration += 1
@@ -193,7 +197,9 @@ public actor RealtimeActivityMonitor {
     private func connect(_ source: Source) {
         let program = Data(RealtimeProbe.script.utf8).base64EncodedString()
         let encodedHome = Data(source.home.utf8).base64EncodedString()
-        let command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(encodedHome) ssh-lifetime \(source.refreshPolicy.interval)"
+        let recording = remoteHistory?.recordsCodex == true
+        let command = "python3 -u -c 'import base64;exec(base64.b64decode(\"\(program)\").decode())' \(encodedHome) ssh-lifetime \(source.refreshPolicy.interval)" + (recording ? " history-v1" : "")
+        guard command.utf8.count < 128 * 1024 else { return }
         let arguments: [String]
         if let build = services.sshArguments, let target = source.target {
             guard let route = build(target) else { failed[source.id] = source; return }
@@ -210,7 +216,7 @@ public actor RealtimeActivityMonitor {
                     await self?.receive(bytes, id: source.id, identity: id)
                 }, ended: { [weak self] in await self?.closed(source.id, identity: id) })
             connections[source.id] = Connection(source: source, id: id, process: child,
-                history: source.target.flatMap { remoteHistory?.connect($0, id: id) },
+                history: recording ? source.target.flatMap { remoteHistory?.connect($0, id: id) } : nil,
                 state: RuntimeEventState(sourceID: source.id, sourceName: source.name))
             retryAfter.removeValue(forKey: source.id)
         } catch {
@@ -226,7 +232,14 @@ public actor RealtimeActivityMonitor {
         while let end = connection.buffer.firstIndex(of: 10) {
             let line = connection.buffer.prefix(upTo: end)
             connection.buffer.removeSubrange(...end)
-            guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
+            guard let frame = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+                connection.feed.lost(); continue
+            }
+            if let history = connection.history, frame["kind"] as? String != "status" {
+                await connection.feed.receive(frame, bytes: line.count, from: history, reader: .codex)
+                guard let active = connections[id], active.id == identity else { return }
+                connection.source.refreshPolicy = active.source.refreshPolicy
+            }
             connection.lastFrame = Date()
             let kind = frame["kind"] as? String
             let recovered = failed[id] != nil || disconnected[id] != nil

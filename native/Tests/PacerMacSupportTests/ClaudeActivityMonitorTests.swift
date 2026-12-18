@@ -265,3 +265,67 @@ final class ClaudeActivityMonitorTests: XCTestCase {
         await monitor.shutdown()
     }
 }
+
+extension ClaudeActivityMonitorTests {
+    // Accessed exclusively on the recorder queue.
+    private final class RunnerStore: HistoryStorage, @unchecked Sendable {
+        var files = [String: Data]()
+        func prepare() {}
+        func names() -> Set<String> { Set(files.keys) }
+        func read(_ name: String) throws -> Data {
+            guard let value = files[name] else { throw CocoaError(.fileReadNoSuchFile) }
+            return value
+        }
+        func replace(_ name: String, with bytes: Data) { files[name] = bytes }
+        func remove(_ name: String) { files[name] = nil }
+    }
+
+    func testRunnerHistoryRequiresCodexAndFollowsReviewAndChildUntilLedgerLoss() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: { now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        let script = #"""
+        import sys,json,uuid
+        def send(kind,**data):print(json.dumps(dict(data,kind=kind)),flush=True)
+        enabled=sys.argv[-1].endswith(' history-v1')
+        parent,review,child=[str(uuid.UUID(int=i)) for i in (1,2,3)]
+        run=dict(session='s',run='a'*64,created=1,status='running',mode='review',thread=parent,
+                 childThreads=[review,child],write=False,worktree=False,usage=dict(input_tokens=900,output_tokens=999))
+        send('delegationLedger',removed=[],runs=[run])
+        send('delegationHistory',version=1,root='a'*64,at=1800000000000)
+        send('delegationThreads',threads=[parent,review,child])
+        def record(pos,outer,**p):
+            return dict(pos=pos,type=outer,timestamp='2027-01-15T08:00:00Z',payload=p)
+        for tid in [child,review,parent]:
+            meta=dict(id=tid,embedded=True,delegated=True,ignoredSession=False,project='sample')
+            if tid!=parent:meta['parent_thread_id']=parent
+            if tid==review:meta['source']=dict(subagent='review')
+            records=[record(10,'session_meta',**meta),record(20,'event_msg',type='task_started',turn_id='t'),
+                     record(30,'token_usage_record',thread_id=tid,turn_id='t',response_id='r',usage=dict(output_tokens=12))]
+            send('delegationActivity',thread=tid,start=0,end=30,reset=True,generation='b'*32,prelude=0,records=records)
+        send('delegationLedger',removed=[['s','a'*64]],runs=[])
+        send('delegationThreads',threads=[])
+        send('delegationActivity',thread=tid,start=30,end=40,reset=False,generation='b'*32,prelude=0,
+             records=[record(40,'token_usage_record',thread_id=tid,turn_id='t',response_id='late',usage=dict(output_tokens=120))])
+        send('status',connected=True,claudeHome=True,watchingLogs=enabled)
+        sys.stdin.read()
+        """#
+        let monitor = ClaudeActivityMonitor(sshExecutable: try executable(in: fixture.root, script: script))
+        let host = target("fixture")
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        let delivered = try await TestWait.until { await monitor.statuses()[host.id]?.connected == true }
+        XCTAssertTrue(delivered, "delivered")
+        let status = await monitor.statuses()[host.id]
+        XCTAssertEqual(status?.watchingLogs, true)
+        let rows = HistoryDay.joinedSegments(await recorder.records(in: .init(start: now, duration: 60)))
+        XCTAssertEqual(rows.count, 3)
+        let root = try XCTUnwrap(rows.first { $0.parent == nil })
+        XCTAssertEqual(rows.filter { $0.parent == root.session }.count, 2)
+        XCTAssertTrue(rows.allSatisfy { $0.origin == .delegated && $0.provider == .codex && $0.transport == .ssh }, "origin and transport")
+        XCTAssertEqual(rows.flatMap { $0.requests.values }.compactMap(\.tokens.output), [12,12,12])
+        XCTAssertTrue(rows.allSatisfy { $0.partial && $0.marks.contains { $0.state == .gap } }, "ledger loss")
+        await monitor.shutdown()
+    }
+}
