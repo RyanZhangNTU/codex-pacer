@@ -16,6 +16,9 @@ struct HistoryTimeline: View {
     private typealias F = HistoryFormat
     private let waitStroke = StrokeStyle(lineWidth: 1, dash: [3, 2])
     private func fraction(_ time: Int) -> Double { Double(time - start) / Double(max(1, end - start)) }
+    // Row names sit left of the plot and tick values right of it.
+    static let plotLeft: CGFloat = 78
+    static let axisWidth: CGFloat = 52
 
     struct SpeedScale {
         let top: Double
@@ -46,17 +49,18 @@ struct HistoryTimeline: View {
     var body: some View {
         let requests = page.timeline.filter { $0.start < end && $0.end >= start }
         let speed = SpeedScale(requests)
-        let output = requests.map(\.output).max() ?? 0
+        let peakOutput = requests.map(\.output).max() ?? 0
+        let output = peakOutput > 0 ? HistoryChart.top(Double(peakOutput)) : 0
         let capacity = requests.map { max($0.capacity, $0.read + $0.write + $0.input) }.max() ?? 0
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { proxy in
-                let w = max(1, proxy.size.width - 90)
+                let w = max(1, proxy.size.width - Self.plotLeft - Self.axisWidth)
                 Canvas { context, size in
                     draw(&context, width: w, requests: requests, speed: speed, capacity: capacity, output: output)
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { p in
-                    let at = start + Int((p.x - 78) / w * Double(end - start))
+                    let at = start + Int((p.x - Self.plotLeft) / w * Double(end - start))
                     if let request = requests.min(by: { distance($0, at) < distance($1, at) }) {
                         pick(request.number - 1)
                     }
@@ -78,8 +82,8 @@ struct HistoryTimeline: View {
         (max(0, r.start - time, time - r.end), abs(r.midpoint - time))
     }
     private func draw(_ ctx: inout GraphicsContext, width: CGFloat, requests: [HistoryTimelineSample],
-                      speed: SpeedScale, capacity: Int, output: Int) {
-        let left = 78.0
+                      speed: SpeedScale, capacity: Int, output: Double) {
+        let left = Self.plotLeft
         func x(_ at: Int) -> CGFloat { left + min(1, max(0, fraction(at))) * width }
         func label(_ value: String, _ a: CGFloat, _ b: CGFloat, _ anchor: UnitPoint = .leading, _ color: Color = .secondary) {
             ctx.draw(Text(value).font(HistoryChart.labelFont).foregroundColor(color), at: CGPoint(x: a, y: b), anchor: anchor)
@@ -95,9 +99,19 @@ struct HistoryTimeline: View {
             label(historyLabel(key), 0, centers[i])
             if i < 4 { block(left, centers[i] - 12, width, 24, MainPalette.fill, round: 4) }
         }
-        label(F.rate(speed.top), 0, 207)
-        label(F.tokens(Double(capacity)), 0, 291)
-        label(F.tokens(Double(output)), 0, 371)
+        // Trailing three-tick axes as on the period charts: hairlines at the
+        // middle and top of each row, values beside the plot.
+        func axis(_ top: Double, base: CGFloat, height: CGFloat, _ text: (Double) -> String) {
+            guard top > 0 else { return }
+            for step in 0...2 {
+                let y = base - height * CGFloat(step) / 2
+                if step > 0 { block(left, y, width, HistoryChart.hairline, HistoryChart.grid) }
+                label(step == 0 ? "0" : text(top * Double(step) / 2), left + width + 6, y)
+            }
+        }
+        axis(speed.top, base: 222, height: 62) { F.rate($0) }
+        axis(Double(capacity), base: 317, height: 77) { F.tokens($0) }
+        axis(output, base: 378, height: 46) { F.tokens($0) }
         for i in 0...6 {
             let t = start + (end - start) * i / 6
             label(F.time(t), x(t), 132, i == 0 ? .leading : i == 6 ? .trailing : .center)
@@ -157,7 +171,7 @@ struct HistoryTimeline: View {
                 run.append(CGPoint(x: mid, y: speed.y(trend)))
             }
             if r.output > 0 {
-                let h = 46 * Double(r.output) / Double(max(1, output))
+                let h = 46 * min(1, Double(r.output) / max(1, output))
                 let bar = CGRect(x: mid - 1, y: 378 - h, width: 2, height: h)
                 ctx.fill(HistoryBarShape().path(in: bar), with: .color(.blue))
             }

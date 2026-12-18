@@ -93,9 +93,9 @@ enum HistoryChart {
 }
 
 extension View {
-    func historyYAxis(top: Double, width: CGFloat? = nil, padding: CGFloat = 0,
+    func historyYAxis(top: Double, width: CGFloat? = nil, padding: CGFloat = 0, endPadding: CGFloat? = nil,
                       label: @escaping (Double) -> String) -> some View {
-        chartYScale(domain: 0...top, range: .plotDimension(padding: padding))
+        chartYScale(domain: 0...top, range: .plotDimension(startPadding: padding, endPadding: endPadding ?? padding))
             .chartYAxis {
                 AxisMarks(position: .trailing, values: [0, top / 2, top]) { tick in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: HistoryChart.hairline))

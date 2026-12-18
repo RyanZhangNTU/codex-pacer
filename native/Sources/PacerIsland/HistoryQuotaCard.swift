@@ -149,8 +149,7 @@ private struct HistoryCycles: View {
                     }
             }
         }
-        .chartYAxis(.hidden)
-        .chartYScale(domain: 0...100, range: .plotDimension(startPadding: 0, endPadding: 16))
+        .historyYAxis(top: 100, endPadding: 16) { F.percent($0) }
         .chartXScale(range: .plotDimension(startPadding: 0, endPadding: rows.count > 4 ? 26 : 0))
         .chartXAxis {
             AxisMarks(values: rows.indices.map(String.init)) { v in
