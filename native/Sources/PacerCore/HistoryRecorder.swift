@@ -118,6 +118,10 @@ package final class HistoryRecorder: @unchecked Sendable {
         Epoch(generation: store.generation, since: store.status.since, retention: store.status.retention,
               bindings: bindings, scopes: Set(accounts.values.map(\.scope)), remoteRevision: remote.revision)
     }
+    func currentEpoch() async -> Epoch {
+        await withCheckedContinuation { next in queue.async { next.resume(returning: self.epoch) } }
+    }
+
     func checkEpoch(_ expected: Epoch) async throws {
         let valid = await withCheckedContinuation { next in queue.async { next.resume(returning: self.epoch == expected) } }
         guard valid else { throw CancellationError() }

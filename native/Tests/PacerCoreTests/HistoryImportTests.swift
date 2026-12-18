@@ -83,6 +83,7 @@ final class HistoryImportTests: XCTestCase {
             url.lastPathComponent == thread + ".jsonl" ? date.addingTimeInterval(-91) : date
         }
         let estimate = try await recorder.estimateImport(sources)
+        XCTAssertFalse(estimate.started)
         XCTAssertEqual(estimate.files, 1); XCTAssertEqual(estimate.bytes, Int64(bytes))
         XCTAssertTrue(files.reads.isEmpty)
         let result = try await recorder.startImport(sources)
@@ -95,6 +96,7 @@ final class HistoryImportTests: XCTestCase {
         }
         let reopened = HistoryRecorder(storage: storage, clock: { [now] in now.addingTimeInterval(60) })
         let after = try await reopened.estimateImport(sources)
+        XCTAssertTrue(after.started)
         XCTAssertEqual(after.completed?.requests, 1)
         XCTAssertEqual(after.bytes, 0); XCTAssertFalse(after.available)
         XCTAssertEqual(files.reads, [0])

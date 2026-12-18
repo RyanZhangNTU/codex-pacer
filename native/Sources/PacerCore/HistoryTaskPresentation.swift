@@ -1,9 +1,10 @@
 import Foundation
 
-package enum HistoryResult: String, Codable, Sendable {
+package enum HistoryResult: String, Codable, Sendable, CaseIterable {
     case completed, interrupted, failed, unconfirmed, running, waiting
 }
 package struct HistoryTaskRow: Codable, Sendable {
+    package let day: Int
     package let id: String
     package let provider: AgentProvider
     package let project, host, model: String?
@@ -145,16 +146,21 @@ extension HistoryAnalytics {
         let last = items.map(\.segment.last).max() ?? segment.last
         let origin = items.last(where: { !$0.child })?.segment.origin ??
             (items.contains { $0.segment.origin == .delegated } ? .delegated : .direct)
-        return .init(id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
+        return .init(day: calendar.startOfDay(for: max(current.lowerBound, first.segment.start).historyDate).historyMS,
+                     id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
                      host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
                      origin: origin, transport: segment.transport,
                      start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
                      result: result, usage: usage(items, in: current), rate: .preferred(requests))
     }
 
-    package func dayPage(offset: Int = 0) -> HistoryDayPage {
+    func taskRows() -> [HistoryTaskRow] {
         let tasks = Dictionary(grouping: work.filter { !$0.accounting && $0.intersects(current) }, by: \.root)
-        let rows = tasks.values.compactMap(row).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+        return tasks.values.compactMap(row).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
+    }
+
+    package func dayPage(offset: Int = 0) -> HistoryDayPage {
+        let rows = taskRows()
         let start = max(0, min(offset, rows.count))
         return .init(summary: summary(), tasks: Array(rows.dropFirst(start).prefix(60)), count: rows.count, offset: start)
     }

@@ -3,7 +3,7 @@ import PacerCore
 import SwiftUI
 
 /// Pages of Pacer's main window, which grew out of the Settings window. The
-/// sidebar groups them as data (Overview, History), services, preferences and
+/// sidebar groups them as data (Overview, Tasks, Stats, Quota), services, preferences and
 /// a footer with About and Support. Earlier stored pages open where their
 /// content moved.
 struct SettingsPane: RawRepresentable, Hashable, Identifiable {
@@ -14,7 +14,8 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         self.harness = harness
     }
 
-    static let overview = Self("overview"), history = Self("history"), codex = Self("codex"), claude = Self("claude"), deepseek = Self("deepseek")
+    static let overview = Self("overview"), tasks = Self("tasks"), stats = Self("stats"), quota = Self("quota")
+    static let codex = Self("codex"), claude = Self("claude"), deepseek = Self("deepseek")
     static let remote = Self("remote"), appearance = Self("appearance"), position = Self("position")
     static let layout = Self("layout")
     static let notifications = Self("notifications"), general = Self("general"), about = Self("about"), support = Self("support")
@@ -24,7 +25,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     /// Services lists the modules found here or turned on, in registry order;
     /// the module library holds the rest.
     static func groups(services: [AgentProvider]) -> [[Self]] {
-        [[.overview, .history], services.map(Self.init(provider:)) + [.modules, .collaboration, .remote],
+        [[.overview, .tasks, .stats, .quota], services.map(Self.init(provider:)) + [.modules, .collaboration, .remote],
          [.appearance, .position, .layout, .notifications, .general]]
     }
     static func pages(services: [AgentProvider]) -> [Self] { groups(services: services).flatMap { $0 } + [.about, .support] }
@@ -61,7 +62,9 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     var title: String {
         switch self {
         case .overview: L10n.text("main.pane.overview")
-        case .history: L10n.text("main.pane.history")
+        case .tasks: L10n.text("history.tasks")
+        case .stats: L10n.text("main.pane.stats")
+        case .quota: L10n.text("history.quota")
         case .codex: AgentProvider.codex.displayName
         case .claude: AgentProvider.claude.displayName
         case .deepseek: AgentProvider.deepseek.displayName
@@ -83,7 +86,9 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
     var symbol: String {
         switch self {
         case .overview: "square.grid.2x2"
-        case .history: "chart.xyaxis.line"
+        case .tasks: "checklist"
+        case .stats: "chart.xyaxis.line"
+        case .quota: "gauge.with.dots.needle.50percent"
         case .codex: AgentProvider.codex.glyph
         case .claude: AgentProvider.claude.glyph
         case .deepseek: AgentProvider.deepseek.glyph
@@ -121,7 +126,7 @@ struct SettingsPane: RawRepresentable, Hashable, Identifiable {
         case .remote: Color(red: 0.16, green: 0.5, blue: 1)
         case .collaboration: Color(red: 0.1, green: 0.62, blue: 0.6)
         case .support: Color(red: 0.96, green: 0.36, blue: 0.42)
-        case .overview, .history, .general, .about, .modules: Color(white: 0.52)
+        case .overview, .tasks, .stats, .quota, .general, .about, .modules: Color(white: 0.52)
         default: harness?.brand ?? .gray
         }
     }
@@ -220,12 +225,12 @@ struct MainWindowSidebar: View {
         VStack(alignment: .leading, spacing: 0) {
             searchField.padding(.bottom, 12)
             CueScrollView(fade: .clear) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 1) {
                     if trimmedQuery.isEmpty {
                         ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
                             if let title = groupTitle(index) {
                                 Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
-                                    .padding(.horizontal, 8).padding(.top, 12).padding(.bottom, 3)
+                                    .padding(.horizontal, 8).padding(.top, 9).padding(.bottom, 3)
                                     .accessibilityAddTraits(.isHeader)
                             }
                             ForEach(group) { row(.page($0)) }
@@ -268,7 +273,7 @@ struct MainWindowSidebar: View {
                 .accessibilityLabel(L10n.text("main.search_clear"))
             }
         }
-        .padding(.horizontal, 8).frame(height: 28)
+        .padding(.horizontal, 8).frame(height: 26)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
@@ -296,7 +301,7 @@ struct MainWindowSidebar: View {
                         .accessibilityLabel(attentionHelp(pane) ?? L10n.text("main.needs_attention"))
                 }
             }
-            .padding(.horizontal, 8).frame(height: 28)
+            .padding(.horizontal, 8).frame(height: 26)
             .background(selected ? Color.primary.opacity(0.09) : .clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())
         }

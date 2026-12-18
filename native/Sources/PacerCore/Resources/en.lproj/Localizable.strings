@@ -1043,7 +1043,7 @@
 
 /* Main window */
 "main.pane.overview" = "Overview";
-"main.pane.history" = "History";
+"main.pane.stats" = "Stats";
 "main.pane.remote" = "Remote";
 "main.pane.notifications" = "Alerts & Notifications";
 "main.pane.position_expand" = "Position & Expand";
@@ -1056,7 +1056,9 @@
 "main.search_empty" = "No results";
 "main.search_clear" = "Clear search";
 "main.search.overview" = "home today summary tasks quota rings";
-"main.search.history" = "trend chart usage spend week";
+"main.search.tasks" = "task list search export CSV results";
+"main.search.stats" = "statistics trend usage speed model project tokens cache spending charts week month";
+"main.search.quota" = "quota balance credits resets weekly limit cycle";
 "main.search.codex" = "openai cli sessions quota locations";
 "main.search.claude" = "anthropic account sign in workspace cloud projects progress ring";
 "main.search.deepseek" = "balance budget spend price speed peak";
@@ -1683,7 +1685,7 @@
 "main.panel.codex_resets" = "Banked resets";
 "main.panel.codex_resets_help" = "Shows the available banked resets and a countdown to the next expiry under the Codex quota.";
 "whats_new.banked_resets" = "Codex banked resets at a glance";
-"whats_new.banked_resets_detail" = "See how many resets you have and when the next one expires, in History and under Codex's quota. Pacer reminds you before one expires; choose how early in Notifications.";
+"whats_new.banked_resets_detail" = "See how many resets you have and when the next one expires, on the Quota page and under Codex's quota. Pacer reminds you before one expires; choose how early in Notifications.";
 "whats_new.return_top_center" = "Return to Top Center button";
 "whats_new.return_top_center_detail" = "If you often move the island, add a button to the panel's header that puts it back at the top center.";
 "whats_new.claude_app_access" = "Reminders for Claude's app access requests";
@@ -1980,7 +1982,6 @@
 /* History */
 "history.range" = "%@ – %@";
 "history.estimator.note" = "Compared each time quota rises 1%";
-"history.comparison.day" = "Same day last week";
 "history.comparison.week" = "Same time last week";
 "history.comparison.month" = "Same time last month";
 "history.compare.day" = "the same day last week";
@@ -1996,7 +1997,16 @@
 "history.insight.timeDown" = "Your tasks ran %@%% less compared with %@.";
 "history.insight.slower" = "%@ was %@%% slower compared with %@.";
 "history.insight.rewrites" = "Your tasks had to refill an expired cache %d more times than %@.";
-"history.day" = "Day";
+"history.tasksSubtitle" = "Select a task to see its requests and tools.";
+"history.timeRange" = "Time range";
+"history.recentDays" = "Last %@ days";
+"history.source" = "Source";
+"history.onDevice" = "This Mac";
+"history.searchTasks" = "Search tasks";
+"history.yesterday" = "Yesterday";
+"history.importHint" = "About %@ of earlier records available";
+"history.recentHours" = "Last 24 hours";
+"history.pastCycles" = "Cycle history";
 "history.week" = "Week";
 "history.month" = "Month";
 "history.all" = "All";
@@ -2078,7 +2088,7 @@
 "history.importEmpty" = "No earlier records found";
 "history.importMissOne" = ", %@ file couldn’t be read";
 "history.importMiss" = ", %@ files couldn’t be read";
-"history.record" = "Recording";
+"history.record" = "History";
 "history.keep" = "Keep";
 "history.export" = "Export CSV…";
 "history.clear" = "Clear…";
@@ -2096,7 +2106,6 @@
 "history.remove" = "Clear history";
 "history.confirm" = "Clear all History records on this Mac?";
 "history.consequence" = "This removes all recorded tasks, requests, tool calls and quota readings from History for every service. Original conversations, current quota curves, wallet history and exported files stay in place. This can’t be undone.";
-"history.exportTitle" = "Export";
 "history.days" = "%@ days";
 "history.year" = "1 year";
 "history.twoYears" = "2 years";
@@ -2126,12 +2135,10 @@
 "history.onlyLocal" = "Likely just this Mac";
 "history.alsoOther" = "Other devices may have been in use";
 "history.shortLocal" = "This Mac (estimated)";
-"history.weekAvg" = "Weekly average";
 "history.oneWeek" = "%@ per week";
 "history.at" = "Time";
 "history.result" = "Result";
 "history.run" = "Active";
-"history.tasksHint" = "%@ tasks · Select a task to see what happened";
 "history.requestCount" = "%@ requests";
 "history.toolCount" = "Tools";
 "history.messages" = "%@ messages from you";
@@ -2151,9 +2158,8 @@
 "history.extraCost" = "Extra cost";
 "history.earlyTime" = "Used up on %@";
 "history.requestSpeed" = "Speed including wait";
-"history.load" = "Loading History…";
+"history.load" = "Loading…";
 "history.samples" = "%@ measurements";
-"history.offset" = "%1$@–%2$@ of %3$@";
 "history.minutes" = "min";
 "history.hours" = "hr";
 "history.confidenceTitle" = "Based on";
@@ -2165,5 +2171,4 @@
 "history.remote" = "Remote";
 "history.thisWeek" = "This week";
 "history.thisMonth" = "This month";
-"history.singleTask" = "1 task · Select it to see what happened";
 "history.singleRequest" = "1 request";

@@ -19,7 +19,7 @@ package enum HistoryCSV {
     }
     package static func export(_ days: [HistoryDay], in interval: DateInterval, provider: AgentProvider? = nil,
                                project: String? = nil, host: String? = nil, hideProjectNames: Bool = false, combined: Bool = false,
-                               write: (Table, Data) throws -> Void) throws {
+                               includeHeader: Bool = true, write: (Table, Data) throws -> Void) throws {
         let range = interval.start.historyMS..<interval.end.historyMS
         let utc = ISO8601DateFormatter()
         utc.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -44,7 +44,7 @@ package enum HistoryCSV {
                     indices[table, default: []].append(columns.firstIndex(of: field)!)
                 }
             }
-            try write(.tasks, Data((columns.joined(separator: ",") + "\r\n").utf8))
+            if includeHeader { try write(.tasks, Data((columns.joined(separator: ",") + "\r\n").utf8)) }
         }
         func row(_ table: Table, _ fields: [String]) {
             if combined {
@@ -110,5 +110,38 @@ extension HistoryRecorder {
                               hideProjectNames: query.hideProjectNames, combined: true) { _, bytes in data += bytes }
         try await checkEpoch(epoch)
         return data
+    }
+}
+
+extension HistoryRecorder {
+    /// Resolve filters on root tasks for each local day, then include their child
+    /// requests and tools. A session may match on one day and not the next.
+    package func taskCSV(_ query: HistoryTaskQuery, interval: DateInterval, calendar: Calendar = .current) async throws -> Data {
+        guard query.project != nil || query.host != nil || query.source != nil || query.result != nil ||
+                !query.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return try await csv(query.dayQuery(interval.start.historyMS), interval: interval)
+        }
+        let pricing = try HistoryPricing.bundled()
+        let expected = await currentEpoch()
+        var bytes = Data()
+        var start = interval.start
+        repeat {
+            try Task.checkCancellation()
+            let end = min(interval.end, calendar.dateInterval(of: .day, for: start)!.end)
+            let slice = DateInterval(start: start, end: end)
+            let parts = try await taskParts(in: slice, calendar: calendar, revision: pricing.revision, epoch: expected)
+            let data = HistoryAnalytics(days: parts, query: query.dayQuery(start.historyMS),
+                                        now: interval.end, calendar: calendar, pricing: pricing)
+            let matches = Set(data.taskRows().filter(query.matches).map(\.id))
+            var day = HistoryDay()
+            for item in data.work where matches.contains(item.root) && item.intersects(data.current) {
+                day.segments[item.segment.id] = item.segment
+            }
+            try HistoryCSV.export([day], in: slice, hideProjectNames: query.hideProjectNames, combined: true,
+                                  includeHeader: bytes.isEmpty) { _, chunk in bytes += chunk }
+            start = end
+        } while start < interval.end
+        try await checkEpoch(expected)
+        return bytes
     }
 }

@@ -546,7 +546,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         completionHandler()
     }
 
-    /// Pacer's main window (Overview, History and the settings pages). It
+    /// Pacer's main window (Overview, Tasks, Stats, Quota and settings). It
     /// resizes and remembers its frame; the sidebar runs under the controls.
     @objc private func showSettings() { showSettingsPane(nil) }
 

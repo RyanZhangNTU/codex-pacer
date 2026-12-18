@@ -15,11 +15,12 @@ struct HistoryBars: View {
     let bars: [HistoryBar]
     var average: Double?
     var metric: HistoryMetric?
-    var period: HistoryPeriod?
     var height: CGFloat = 164
     // Keep the plot origin fixed across the per-service quarter-hour strips.
     var axisLabelWidth: CGFloat?
     var onPick: ((Int) -> Void)?
+    /// Columns that carry an x label; by default an even spread.
+    var labeled: Set<Int>?
     @State private var focus: Int?
     private func label(_ value: Double, digits: Int = 1) -> String {
         switch metric {
@@ -63,7 +64,7 @@ struct HistoryBars: View {
     }
     private func axisLabel(_ value: Double) -> String {
         if metric == .time {
-            return historyLabel(period == .day ? "min" : "hr", HistoryFormat.number(value, 1))
+            return historyLabel("hr", HistoryFormat.number(value, 1))
         }
         return label(value, digits: 2)
     }
@@ -98,7 +99,7 @@ struct HistoryBars: View {
         .chartXAxis {
             AxisMarks(values: labels.indices.map(String.init)) { value in
                 if let text = value.as(String.self), let i = Int(text), labels.indices.contains(i),
-                   i.isMultiple(of: labels.count > 60 ? 12 : max(1, labels.count / 9)) {
+                   labeled?.contains(i) ?? i.isMultiple(of: labels.count > 60 ? 12 : max(1, labels.count / 9)) {
                     AxisValueLabel {
                         HistoryChart.label(labels[i]).offset(x: i == 0 && labels.count > 60 ? 11 : 0)
                     }
@@ -153,7 +154,7 @@ struct HistoryUsageCard: View {
     private var period: HistoryPeriod { summary.period }
     private func value(_ u: HistoryUsage) -> Double? {
         switch metric {
-        case .time: return Double(u.runningMS) / (period == .day ? 60000 : 3600000)
+        case .time: return Double(u.runningMS) / 3600000
         case .tokens: return Double(u.tokens.total)
         case .hit: return u.tokens.hitPercent
         case .quota: return u.estimatedPoints
@@ -173,24 +174,13 @@ struct HistoryUsageCard: View {
     }
     private var labels: [String] {
         times.map { t in
-            if period == .day { return F.time(t) }
             return L10n.format(F.date(t), period == .week ? .dateTime.weekday(.abbreviated) : .dateTime.day())
         }
     }
     private var bars: [HistoryBar] {
         var result: [HistoryBar] = []
         if metric == .quota && state.query.project == nil {
-            for a in accounts {
-                let p = a.provider
-                for (i, bar) in a.bars.enumerated() {
-                    guard let total = bar.observed else { continue }
-                    let group = p.rawValue
-                    result.append(.init(index: i, key: p.displayName, color: p.tint, value: bar.local ?? total, group: group))
-                    if let other = bar.other {
-                        result.append(.init(index: i, key: historyLabel("other"), color: p.tint.opacity(HistoryChart.secondaryOpacity), value: other, group: group))
-                    }
-                }
-            }
+            result = accounts.flatMap { HistoryQuotaStrip.bars($0, grouped: true) }
         } else {
             for (i, bucket) in summary.buckets.enumerated() {
                 guard let u = bucket.usage else { continue }
@@ -212,7 +202,7 @@ struct HistoryUsageCard: View {
     }
     private func average(_ value: Double) -> String {
         switch metric {
-        case .time: F.duration(Int((value * (period == .day ? 60000 : 3600000)).rounded()))
+        case .time: F.duration(Int((value * 3600000).rounded()))
         case .tokens: F.tokens(value)
         case .hit, .quota: F.percent(value)
         }
@@ -233,33 +223,13 @@ struct HistoryUsageCard: View {
             }
             if metric == .quota && accounts.isEmpty {
                 Text(historyLabel("noQuota")).historyNote()
-            } else if metric == .quota && period == .day && state.query.project == nil {
-                let data = bars
-                ForEach(accounts, id: \.provider) { a in
-                    HStack(spacing: 12) {
-                        HistoryLegendItem(color: a.provider.tint, title: a.provider.displayName)
-                        Text(F.percent(a.total.observed)).historyValue()
-                        if let local = a.total.local {
-                            Text(historyLabel("shortLocal") + " " + F.percent(local)).historyNote()
-                        }
-                        if let other = a.total.other {
-                            HistoryLegendItem(color: a.provider.tint.opacity(HistoryChart.secondaryOpacity), title: historyLabel("other") + " " + F.percent(other))
-                        }
-                    }
-                    let strip = data.filter { $0.group == a.provider.rawValue }.map { value in
-                        var item = value
-                        item.group = ""
-                        return item
-                    }
-                    HistoryBars(labels: labels, bars: strip, metric: .quota, height: 82, axisLabelWidth: 40)
-                }
             } else {
                 numbers
                 let data = bars
                 let values = summary.buckets.compactMap { $0.usage.flatMap(value) }
                 let mean = metric == .quota || values.isEmpty ? nil : values.reduce(0,+) / Double(values.count)
-                HistoryBars(labels: labels, bars: data, average: mean, metric: metric, period: period) { index in
-                    if period != .day, times.indices.contains(index) { state.openDay(times[index]) }
+                HistoryBars(labels: labels, bars: data, average: mean, metric: metric) { index in
+                    if times.indices.contains(index) { state.openDay(times[index]) }
                 }
                 HStack(spacing: 14) {
                     if split {

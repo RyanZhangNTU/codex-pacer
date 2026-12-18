@@ -77,77 +77,32 @@ struct HistoryPeriodDetails: View {
     }
 }
 
-/// Merge the selected period's spend and the independent account history
-/// into one card per service. Either source can have data before the other.
-struct HistorySpending: View {
-    @ObservedObject var state: HistoryPageState
-    let summary: HistorySummary?
-    let model: IslandModel?
-
-    private var weeks: [AgentProvider: DeepSeekSoloPresentation.Week] {
-        guard let model else { return [:] }
-        var result: [AgentProvider: DeepSeekSoloPresentation.Week] = [:]
-        for p in model.enabledProviders where state.query.provider == nil || state.query.provider == p {
-            if p == .deepseek {
-                result[p] = DeepSeekSoloPresentation.week(model.deepseekWallet)
-            } else if HarnessRegistry.descriptor(for: p)?.reportsAccountCredits == true {
-                result[p] = model.harnessWeek(p)
-            }
-        }
-        return result
-    }
-
-    var body: some View {
-        let history = weeks
-        let recorded = summary?.spending ?? []
-        let providers = Set(recorded.map(\.provider)).union(history.keys).sorted(by: HarnessRegistry.orderedBefore)
-        ForEach(providers, id: \.self) { provider in
-            HistorySpendCard(provider: provider, week: history[provider],
-                             spend: recorded.first { $0.provider == provider }, summary: summary, openDay: state.openDay)
-        }
-    }
-}
-
-private struct HistorySpendCard: View {
-    let provider: AgentProvider
-    let week: DeepSeekSoloPresentation.Week?
-    let spend: HistorySpend?
-    let summary: HistorySummary?
+struct HistorySpendCard: View {
+    let spend: HistorySpend
+    let summary: HistorySummary
     let openDay: (Int) -> Void
-    @State private var showsWallet = false
     private typealias F = HistoryFormat
 
     var body: some View {
         HistoryCard {
-            HistoryHeading("cost", provider.displayName)
-            if let spend, let summary {
-                HStack {
-                    Text(amount(spend.total, spend.unit)).historyValue(26)
-                    if let delta = F.delta(spend.total, spend.previous) {
-                        Text(historyLabel("comparison." + summary.period.rawValue) + " " + delta).historyNote()
-                    }
-                    Spacer()
-                    if spend.partial { Text(historyLabel("partial")).historyNote() }
+            HistoryHeading("cost", spend.provider.displayName)
+            HStack {
+                Text(amount(spend.total, spend.unit)).historyValue(26)
+                if let delta = F.delta(spend.total, spend.previous) {
+                    Text(historyLabel("comparison." + summary.period.rawValue) + " " + delta).historyNote()
                 }
-                let bars: [HistoryBar] = spend.values.indices.compactMap { i in
-                    spend.values[i].map { HistoryBar(index: i, key: spend.provider.displayName, color: spend.provider.tint, value: $0) }
-                }
-                HistoryBars(labels: summary.buckets.map(\.label), bars: bars, average: spend.average) {
-                    openDay(summary.buckets[$0].start)
-                }
-                if let avg = spend.average { HistoryLine("avg", amount(avg, spend.unit)) }
-                if let day = spend.highestAt, let highest = spend.values.compactMap({ $0 }).max() {
-                    HistoryLine("highest", F.day(day) + " · " + amount(highest, spend.unit))
-                }
+                Spacer()
+                if spend.partial { Text(historyLabel("partial")).historyNote() }
             }
-            if let week {
-                if spend != nil { Divider() }
-                if provider == .deepseek {
-                    CardDisclosure(title: historyLabel("wallet"), summary: showsWallet ? nil : week.title, isExpanded: $showsWallet)
-                }
-                if provider != .deepseek || showsWallet {
-                    WeekBarsChart(value: week, tint: provider.tint, onMainPage: true)
-                }
+            let bars: [HistoryBar] = spend.values.indices.compactMap { i in
+                spend.values[i].map { HistoryBar(index: i, key: spend.provider.displayName, color: spend.provider.tint, value: $0) }
+            }
+            HistoryBars(labels: summary.buckets.map(\.label), bars: bars, average: spend.average) {
+                openDay(summary.buckets[$0].start)
+            }
+            if let avg = spend.average { HistoryLine("avg", amount(avg, spend.unit)) }
+            if let day = spend.highestAt, let highest = spend.values.compactMap({ $0 }).max() {
+                HistoryLine("highest", F.day(day) + " · " + amount(highest, spend.unit))
             }
         }
     }

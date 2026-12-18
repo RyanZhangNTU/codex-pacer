@@ -5,33 +5,30 @@ import UniformTypeIdentifiers
 
 struct HistoryRoute: Sendable {
     var query: HistoryQuery
-    var dayOffset = 0
+    var isQuota = false
     var task: String?
     var requestOffset = 0
 }
 
 struct HistoryDisplay: Sendable {
     var period: HistoryPeriodPage?
-    var day: HistoryDayPage?
+    var quota: [HistoryAllowance] = []
     var task: HistoryTaskPage?
     var providers: [AgentProvider]
     var folders: [HistoryFolder]
     var originals: [HistorySegment] = []
     var daySnapshot: HistoryAnalytics?
-    var summary: HistorySummary? { period?.summary ?? day?.summary }
+    var summary: HistorySummary? { period?.summary }
 
     init(_ data: HistoryAnalytics, route: HistoryRoute) {
-        if route.query.period == .day { daySnapshot = data }
         providers = data.providers
         folders = data.folders
         if let id = route.task {
+            daySnapshot = data
             task = data.taskPage(id, requestOffset: route.requestOffset)
             originals = data.taskSegments(id).filter { $0.session == id }
-        } else if route.query.period == .day {
-            day = data.dayPage(offset: route.dayOffset)
-            originals = (day?.tasks ?? []).compactMap { row in
-                data.taskSegments(row.id).first { $0.session == row.id }
-            }
+        } else if route.isQuota {
+            quota = data.recentQuota()
         } else {
             period = data.periodPage()
         }
@@ -49,14 +46,18 @@ struct HistorySourceActions: Sendable {
     var lookup: @Sendable ([HistorySegment], String?) async -> HistoryText
     var retention: @Sendable (HistoryRetention?) async throws -> HistoryRetention
     var clear: @Sendable () async throws -> Void
-    var export: @Sendable (HistoryQuery, DateInterval) async throws -> Data
+    var tasks: @Sendable (HistoryTaskQuery, HistoryTaskList.Cursor?) async throws -> HistoryTaskList
+    var export: @Sendable (HistoryTaskQuery, DateInterval) async throws -> Data
 
     var importer: (HistoryRecorder, HistoryImportSources)?
     var releaseCache: (@Sendable () -> Void)?
 
-    static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?, sources: HistoryImportSources? = nil) -> Self {
+    static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?, sources: HistoryImportSources? = nil,
+                      now: @escaping @Sendable () -> Date = { Date() }) -> Self {
         Self(load: { route in
-            let data = try await recorder.analytics(route.query, now: Date())
+            let clock = now()
+            let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
+            let data = try await recorder.analytics(query, now: clock)
             try Task.checkCancellation()
             return HistoryDisplay(data, route: route)
         }, lookup: { records, id in
@@ -71,8 +72,10 @@ struct HistorySourceActions: Sendable {
             return await recorder.status().retention
         }, clear: {
             try await recorder.clear()
+        }, tasks: { query, cursor in
+            try await recorder.taskList(query, now: now(), after: cursor)
         }, export: { query, interval in
-            try await recorder.csv(query, interval: interval)
+            try await recorder.taskCSV(query, interval: interval)
         }, importer: sources.map { (recorder, $0) }, releaseCache: { recorder.releaseHistoryCache() })
     }
 }
@@ -85,7 +88,25 @@ final class HistoryImportStatus: ObservableObject {
 
 @MainActor
 final class HistoryPageState: ObservableObject {
-    @Published private(set) var route = HistoryRoute(query: .init(.week, anchor: Date()))
+    let pane: SettingsPane
+    @Published private(set) var route: HistoryRoute
+    @Published private(set) var taskQuery: HistoryTaskQuery
+    @Published private(set) var rows: [HistoryTaskRow] = []
+    @Published private(set) var next: HistoryTaskList.Cursor?
+    @Published private(set) var listTitles: [String: String] = [:]
+    private(set) var interval: DateInterval?
+    private(set) var referenceDate: Date?
+    private(set) var providers = [AgentProvider]()
+    private(set) var folders = [HistoryFolder]()
+    var openTasks: ((HistoryTaskQuery) -> Void)?
+
+    init(pane: SettingsPane = .stats, tasks: HistoryTaskQuery = .init(), provider: AgentProvider? = nil) {
+        self.pane = pane
+        taskQuery = tasks
+        route = HistoryRoute(query: .init(pane == .quota ? .day : .week, anchor: Date()), isQuota: pane == .quota)
+        quotaProvider = provider
+    }
+
     @Published private(set) var page: HistoryDisplay?
     @Published private(set) var live = HistoryText()
     @Published private(set) var retention = HistoryRetention.year
@@ -132,7 +153,8 @@ final class HistoryPageState: ObservableObject {
             do {
                 let estimate = try await recorder.estimateImport(sources)
                 guard !Task.isCancelled else { return }
-                self?.importRow = HistoryImportRow(estimate)
+                if self?.pane == .tasks, estimate.started { self?.importRow = nil }
+                else { self?.importRow = HistoryImportRow(estimate) }
             } catch { if !Task.isCancelled { self?.failure = "readFailed" } }
         }
     }
@@ -146,27 +168,34 @@ final class HistoryPageState: ObservableObject {
         case .done: break
         }
     }
-    private var origin: HistoryRoute?
     private var actions: HistorySourceActions?
     private var generation = 0
     private(set) var work: Task<Void, Never>?
     private var saving: Task<Void, Never>?
+    private var pendingCursor: HistoryTaskList.Cursor?
 
     var query: HistoryQuery { route.query }
-    var canGoBack: Bool { route.task != nil || origin != nil }
     var hasStore: Bool { actions != nil }
+
+    func consumeResetRequest(_ model: IslandModel) {
+        guard pane == .quota, model.takeResetExpiryRequest() else { return }
+        quotaProvider = .codex
+        resetDetails = true
+    }
 
     func connect(_ source: HistorySourceActions?, hidden: Bool) {
         page = nil
         actions = source
-        connectImport()
+        if pane == .tasks || pane == .general { connectImport() }
+        resetList()
+        taskQuery.hideProjectNames = hidden
         if hidden {
             route.query.project = nil
             route.query.host = nil
-            origin = nil
+            taskQuery.project = nil
+            taskQuery.host = nil
         }
         route.query.hideProjectNames = hidden
-        origin?.query.hideProjectNames = hidden
         reload()
     }
     func cancel() {
@@ -181,6 +210,7 @@ final class HistoryPageState: ObservableObject {
         saving = nil
         busy = false
         page = nil
+        resetList()
         observingImport?.cancel(); observingImport = nil
         sizing?.cancel(); sizing = nil
         importHomes = nil; importRow = nil
@@ -191,10 +221,20 @@ final class HistoryPageState: ObservableObject {
     func reload(using day: HistoryAnalytics? = nil) {
         cancel()
         failure = nil
+        if pane == .tasks && route.task == nil {
+            loadTasks()
+            return
+        }
         let route = route, ticket = generation
         guard let actions else { page = nil; return }
         work = Task { [weak self] in
             do {
+                if self?.pane == .general {
+                    let keep = try await actions.retention(nil)
+                    guard !Task.isCancelled, self?.generation == ticket else { return }
+                    self?.retention = keep
+                    return
+                }
                 let worker = Task.detached(priority: .userInitiated) {
                     try Task.checkCancellation()
                     if let day { return HistoryDisplay(day, route: route) }
@@ -203,12 +243,10 @@ final class HistoryPageState: ObservableObject {
                 var result = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: { worker.cancel() }
-                let keep = try await actions.retention(nil)
                 guard !Task.isCancelled, self?.generation == ticket else { return }
                 let records = result.originals
                 result.originals = []
                 self?.page = result
-                self?.retention = keep
                 guard !route.query.hideProjectNames, !records.isEmpty else { return }
                 let text = await actions.lookup(records, route.task)
                 guard !Task.isCancelled, self?.generation == ticket else { return }
@@ -225,13 +263,10 @@ final class HistoryPageState: ObservableObject {
         if old.provider != query.provider {
             route.query.project = nil
             route.query.host = nil
-            quotaProvider = query.provider
             if let provider = query.provider, HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows != true && query.metric == .quota { route.query.metric = .time }
         }
-        if old.period != query.period || query.anchor != old.anchor { origin = nil }
         if old.provider != query.provider || old.project != query.project || old.period != query.period || old.anchor != query.anchor {
             page = nil
-            route.dayOffset = 0
         }
         reload()
     }
@@ -246,28 +281,103 @@ final class HistoryPageState: ObservableObject {
         reload()
     }
     func openDay(_ ms: Int) {
-        guard query.period != .day else { return }
-        origin = route
-        route.query.period = .day
-        jump(ms)
+        var selection = HistoryTaskQuery()
+        selection.range = .day(ms)
+        selection.provider = query.provider
+        selection.project = query.project
+        selection.host = query.host
+        openTasks?(selection)
     }
-    func openTask(_ id: String) {
-        let snapshot = page?.daySnapshot
-        route.task = id
+
+    private func resetList() {
+        rows = []
+        next = nil
+        pendingCursor = nil
+        interval = nil
+        referenceDate = nil
+        providers = []
+        folders = []
+        listTitles = [:]
+        taskQuery.titleMatches = []
+    }
+
+    func filter(_ change: (inout HistoryTaskQuery) -> Void) {
+        var selection = taskQuery
+        change(&selection)
+        if selection.provider != taskQuery.provider {
+            selection.project = nil
+            selection.host = nil
+            folders = []
+        }
+        if selection.range != taskQuery.range {
+            providers = []
+            folders = folders.filter { $0.name == selection.project && $0.host == selection.host }
+        }
+        let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        selection.titleMatches = term.isEmpty ? [] : Set(listTitles.compactMap {
+            $0.value.localizedCaseInsensitiveContains(term) ? $0.key : nil
+        })
+        taskQuery = selection
+        reload()
+    }
+
+    func taskBinding<T>(_ key: WritableKeyPath<HistoryTaskQuery, T>) -> Binding<T> {
+        Binding(get: { self.taskQuery[keyPath: key] }, set: { value in self.filter { $0[keyPath: key] = value } })
+    }
+
+    func more(_ cursor: HistoryTaskList.Cursor) {
+        guard next == cursor, route.task == nil else { return }
+        pendingCursor = cursor
+        next = nil
+        loadTasks(after: cursor)
+    }
+
+    private func loadTasks(after cursor: HistoryTaskList.Cursor? = nil) {
+        guard let actions else { return }
+        let ticket = generation, selection = taskQuery
+        if cursor == nil { interval = nil; next = nil; pendingCursor = nil; rows = [] }
+        work = Task { [weak self] in
+            do {
+                if cursor == nil, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
+                let batch = try await actions.tasks(selection, cursor)
+                guard let self, !Task.isCancelled, generation == ticket else { return }
+                if cursor == nil { interval = batch.interval; referenceDate = batch.now }
+                providers = Set(providers + batch.providers).sorted(by: HarnessRegistry.orderedBefore)
+                folders = Set(folders + batch.folders).sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
+                rows += batch.rows
+                pendingCursor = batch.next
+                let unresolved = batch.originals.filter { self.listTitles[$0.session] == nil }
+                if !unresolved.isEmpty {
+                    let text = await actions.lookup(unresolved, nil)
+                    guard !Task.isCancelled, generation == ticket else { return }
+                    listTitles.merge(text.titles) { _, new in new }
+                }
+                next = batch.next
+            } catch {
+                guard !Task.isCancelled, self?.generation == ticket else { return }
+                self?.failure = "readFailed"
+            }
+        }
+    }
+
+    func openTask(_ row: HistoryTaskRow) {
+        route = HistoryRoute(query: taskQuery.dayQuery(row.day), task: row.id)
+        page = nil
+        reload()
+    }
+
+    func back() {
+        cancel()
+        route.task = nil
         route.requestOffset = 0
         page = nil
-        reload(using: snapshot)
+        failure = nil
+        next = pendingCursor
+        if interval == nil { reload() }
     }
-    func back() {
-        let snapshot = route.task == nil ? nil : page?.daySnapshot
-        if route.task != nil { route.task = nil; route.requestOffset = 0 }
-        else if let origin { route = origin; self.origin = nil }
-        page = nil
-        reload(using: snapshot)
-    }
+
     func offset(_ value: Int) {
-        if route.task == nil { route.dayOffset = value }
-        else { route.requestOffset = value }
+        route.requestOffset = value
         reload(using: page?.daySnapshot)
     }
     func setRetention(_ value: HistoryRetention) async {
@@ -283,23 +393,24 @@ final class HistoryPageState: ObservableObject {
         defer { busy = false }
         cancel()
         page = nil
-        origin = nil
+        resetList()
         do {
             try await actions.clear()
             importRow = nil
             refreshEstimate()
             let hidden = query.hideProjectNames
+            taskQuery = HistoryTaskQuery()
+            taskQuery.hideProjectNames = hidden
             route = HistoryRoute(query: .init(.week, anchor: Date()))
             route.query.hideProjectNames = hidden
             reload()
         } catch { failure = "writeFailed" }
     }
     func export(to sink: @escaping @Sendable (Data) throws -> Void) async {
-        guard let actions, !busy, let summary = page?.summary else { return }
+        guard let actions, !busy, let interval else { return }
         busy = true
         defer { busy = false }
-        let interval = DateInterval(start: HistoryFormat.date(summary.start), end: HistoryFormat.date(summary.through))
-        let filter = query
+        let filter = taskQuery
         let job = Task.detached {
             let bytes = try await actions.export(filter, interval)
             try Task.checkCancellation()

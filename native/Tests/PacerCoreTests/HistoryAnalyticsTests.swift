@@ -616,3 +616,141 @@ extension HistoryAnalyticsTests {
         }
     }
 }
+
+extension HistoryAnalyticsTests {
+    func testTaskCursorStopsAtSixtyAndResumesInsideTiedStarts() async throws {
+        let files = HistoryMemoryFiles(), clock = now
+        let writer = HistoryRecorder(storage: files, clock: { clock })
+        let today = monday + 2 * HistoryShard.span
+        let utc = HistoryStore.day(today + 10 * hour)
+        try writer.queue.sync {
+            let key = try XCTUnwrap(writer.store.key)
+            for i in 0..<62 {
+                let id = key.digest("session", String(i))
+                let s = segment(id, (i == 61 ? -20 : 2) * 1440 + 600, 1)
+                writer.store.edit(HistoryStore.day(s.start)) { $0.segments[id] = s }
+            }
+        }
+        await writer.flush()
+        let reader = HistoryRecorder(storage: files, clock: { clock })
+        var query = HistoryTaskQuery()
+        query.range = .all
+        let first = try await reader.taskList(query, now: now, calendar: calendar)
+        XCTAssertEqual(first.rows.count, 60)
+        XCTAssertEqual(first.rows.map(\.id), first.rows.map(\.id).sorted(by: >))
+        XCTAssertTrue(first.rows.allSatisfy { $0.day == today && $0.start >= utc })
+        XCTAssertEqual(files.shardReads, 1, "The older shard must stay unread until scrolling")
+        let second = try await reader.taskList(query, now: now, calendar: calendar, after: XCTUnwrap(first.next))
+        XCTAssertNil(second.next)
+        XCTAssertEqual(second.rows.map(\.day), [today, monday - 20 * HistoryShard.span])
+        XCTAssertEqual(Set((first.rows + second.rows).map(\.id)).count, 62)
+        XCTAssertEqual(files.shardReads, 2)
+        query.range = .sevenDays
+        let lastWeek = try await reader.taskList(query, now: now, calendar: calendar, after: first.next)
+        XCTAssertEqual(lastWeek.rows.count, 1)
+        query.range = .thirtyDays
+        let lastMonth = try await reader.taskList(query, now: now, calendar: calendar, after: first.next)
+        XCTAssertEqual(lastMonth.rows.count, 2)
+    }
+
+    func testTaskListJoinsUTCMidnightAndFiltersSingleLocalDayAndExport() async throws {
+        let clock = now
+        let reader = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock })
+        let midnight = monday + 8 * hour
+        let before = segment("root", 479, 1, project: "Studio", provider: .codex)
+        var a = before
+        a.marks.removeLast()
+        a.requests["a"] = request("a", a.start)
+        var b = segment("root", 480, 1, project: "Studio", provider: .codex)
+        b.marks.removeFirst()
+        b.requests["b"] = request("b", b.start)
+        b.origin = .delegated
+        var r = segment("remote", 540, 1, project: "Studio")
+        r.host = "server"
+        r.transport = .ssh
+        r.marks[1] = .init(at: r.last, state: .failed)
+        let local = segment("local", 660, 1, project: "Other")
+        let later = segment("next", 1440, 1)
+        reader.queue.sync {
+            reader.store.edit(HistoryStore.day(midnight - 1)) { $0.segments[a.id] = a }
+            reader.store.edit(midnight) { $0.segments = [b.id: b, r.id: r, local.id: local, later.id: later] }
+        }
+        var q = HistoryTaskQuery()
+        var utc = calendar
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        for start in [midnight - HistoryShard.span, midnight] {
+            q.range = .day(start)
+            let page = try await reader.taskList(q, now: now, calendar: utc)
+            let part = try XCTUnwrap(page.rows.first { $0.id == "root" })
+            XCTAssertEqual(part.usage.runningMS, 60_000)
+            XCTAssertEqual(part.usage.requests, 1)
+            XCTAssertEqual(part.day, start)
+        }
+        q.range = .day(monday)
+        func ids(_ query: HistoryTaskQuery, _ expected: [String], line: UInt = #line) async throws {
+            let result = try await reader.taskList(query, now: now, calendar: calendar)
+            XCTAssertEqual(result.rows.map(\.id), expected, line: line)
+        }
+        let page = try await reader.taskList(q, now: now, calendar: calendar)
+        XCTAssertEqual(page.rows.map(\.id), ["local", "remote", "root"])
+        XCTAssertTrue(page.rows.allSatisfy { $0.day == monday })
+        XCTAssertEqual(page.rows.last?.usage.requests, 2)
+        XCTAssertEqual(page.rows.last?.usage.runningMS, 120_000)
+        XCTAssertEqual(page.interval.end.historyMS, monday + HistoryShard.span)
+        q.provider = .codex
+        try await ids(q, ["root"])
+        q.provider = nil
+        q.source = .collaboration
+        try await ids(q, ["root"])
+        q.source = .local
+        try await ids(q, ["local"])
+        q.source = .remote
+        q.host = "server"
+        q.project = "Studio"
+        q.result = .failed
+        q.text = "STUD"
+        try await ids(q, ["remote"])
+        let bytes = try await reader.taskCSV(q, interval: page.interval, calendar: calendar)
+        let text = String(decoding: bytes, as: UTF8.self)
+        XCTAssertTrue(text.contains("remote"))
+        XCTAssertFalse(text.contains("root") || text.contains("Other") || text.contains("next"))
+        q.result = .completed
+        try await ids(q, [])
+        q.result = nil
+        q.source = nil
+        q.project = nil
+        q.text = ""
+        try await ids(q, ["remote"])
+        q.host = nil
+        q.text = HistoryTaskSource.collaboration.label
+        try await ids(q, ["root"])
+        q.text = "OPUS"
+        try await ids(q, ["root"])
+        q.text = "title"
+        q.titleMatches = ["local"]
+        try await ids(q, ["local"])
+        q.hideProjectNames = true
+        try await ids(q, [])
+    }
+
+    func testStatsWeekAndMonthKeepDayTotalsIncludingSharedRoots() throws {
+        var s = segment("a", 1439, 2)
+        s.requests["a"] = request("a", s.start)
+        var child = segment("b", 1439, 1)
+        child.parent = s.session
+        child.requests["b"] = request("b", child.start)
+        let lastWeek = segment("last", -60, 5)
+        for period in [HistoryPeriod.week, .month] {
+            let data = try source([s, child, lastWeek], .init(period, anchor: monday.historyDate))
+            let summary = data.periodPage().summary
+            let total = try XCTUnwrap(summary.usage)
+            XCTAssertEqual(total.tasks, period == .week ? 2 : 3)
+            XCTAssertEqual(total.runningMS, period == .week ? 120_000 : 420_000)
+            XCTAssertEqual(total.requests, 2)
+            XCTAssertEqual(total.tokens.total, 20200)
+            XCTAssertEqual(total.tokens.hitPercent, 90)
+            XCTAssertEqual(total.peak, 1)
+            XCTAssertEqual(total.tasks, summary.buckets.compactMap { $0.usage?.tasks }.reduce(0, +))
+        }
+    }
+}

@@ -14,7 +14,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         let (defaults, name) = defaults()
         defer { removeTestDefaults(name) }
         XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview, "A first open lands on Overview")
-        let moved: [String: SettingsPane] = ["connections": .remote, "reminders": .notifications,
+        let moved: [String: SettingsPane] = ["history": .tasks, "connections": .remote, "reminders": .notifications,
                                              "whatsNew": .about, "help": .about, "showExpand": .position, "collapseExpand": .position,
                                              "appearance.position": .position]
         for (stored, pane) in moved {
@@ -30,6 +30,7 @@ final class MainWindowPreferenceTests: XCTestCase {
         }
         defaults.set("removed", forKey: SettingsPane.defaultsKey)
         XCTAssertEqual(SettingsSelection(from: defaults).pane, .overview)
+        XCTAssertEqual(SettingsPane.groups(services: services)[0], [.overview, .tasks, .stats, .quota])
         XCTAssertEqual(SettingsPane.groups(services: services)[1], [.codex, .claude, .deepseek, SettingsPane(provider: workBuddy), .modules, .collaboration, .remote])
         XCTAssertFalse(SettingsPane.pages(services: HarnessRegistry.legacyIDs).contains(SettingsPane(provider: workBuddy)),
                        "A module the library keeps folded is not in the sidebar")
@@ -88,6 +89,8 @@ final class MainWindowPreferenceTests: XCTestCase {
 
     func testPreferenceSearchOpensThePaneAndEditorForEachRow() {
         let routes: [(SettingsDestination, [String])] = [
+            (.page(.tasks), ["history.tasks"]), (.page(.stats), ["main.pane.stats"]), (.page(.quota), ["history.quota"]),
+            (.page(.general), ["history.record", "history.importTitle", "history.keep"]),
             (.page(.appearance), ["appearance.glass_transparency", "appearance.accent", "appearance.bar_size"]),
             (.page(.position), PositionRow.allCases.map(\.rawValue) + ["appearance.free_move", "appearance.menu_bar", "settings.main_display"]),
             (.page(.position), ["show_expand.hide", "main.panel.expand", "main.panel.expand.click", "show_expand.collapse_expand"]),

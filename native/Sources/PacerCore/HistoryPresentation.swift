@@ -18,7 +18,7 @@ package struct HistorySummary: Codable, Sendable {
     package let estimatorNote: String
     package let labels: [String: String]
     static let sharedLabels = Dictionary(uniqueKeysWithValues: [
-        "day", "week", "month", "all", "allProjects", "insights", "usage",
+        "week", "month", "all", "allProjects", "insights", "usage",
         "time", "tokens", "hit", "quota", "service", "type", "input",
         "output", "read", "write", "tasks", "requests", "peak", "date",
         "hour", "speed", "median", "ttft", "generation", "throughput", "project",
@@ -280,5 +280,16 @@ extension L10n {
         let parts = calendar.dateComponents([.hour, .minute, .second], from: date)
         let time = String(format: "%02d:%02d", locale: locale, parts.hour ?? 0, parts.minute ?? 0)
         return seconds ? time + String(format: ":%02d", locale: locale, parts.second ?? 0) : time
+    }
+}
+
+extension HistoryAnalytics {
+    /// Independent of the Stats calendar: 96 clock quarter hours, the last one
+    /// still running, so bars and labels fall on :00, :15, :30 and :45 even across DST.
+    package func recentQuota() -> [HistoryAllowance] {
+        let end = (clock + 899_999) / 900_000 * 900_000
+        let range = (end - HistoryShard.span)..<clock
+        let bins = stride(from: range.lowerBound, to: end, by: 900_000).map { $0..<($0 + 900_000) }
+        return allowances.map { $0.presentation(in: range, bins: bins) }
     }
 }

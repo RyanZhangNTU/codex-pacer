@@ -4,71 +4,75 @@ import PacerCore
 
 struct HistoryQuotaCard: View {
     @ObservedObject var state: HistoryPageState
-    let summary: HistorySummary?
+    let readings: [HistoryAllowance]
     let model: IslandModel?
     private typealias F = HistoryFormat
+
     private var providers: [AgentProvider] {
-        var choices = Set(summary?.quota.map(\.provider) ?? [])
-        for provider in model?.enabledProviders ?? [] where HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true {
-            choices.insert(provider)
-        }
-        if let p = state.query.provider {
-            return HarnessRegistry.descriptor(for: p)?.hasQuotaWindows == true ? [p] : []
+        var choices = Set(readings.map(\.provider))
+        for p in model?.enabledProviders ?? [] where HarnessRegistry.descriptor(for: p)?.balance != nil {
+            choices.insert(p)
         }
         return choices.sorted(by: HarnessRegistry.orderedBefore)
     }
+
     var body: some View {
         let choices = providers
-        if let provider = state.quotaProvider.flatMap({ choices.contains($0) ? $0 : nil }) ?? choices.first {
-            let readings = summary?.quota.filter { $0.provider == provider } ?? []
-            let weekly = readings.first { $0.minutes == 10080 }
-            let short = readings.first { $0.minutes == 300 }
-            let historical = summary?.next != nil
-            let showAccount = !historical && model?.enabledProviders.contains(provider) == true
+        let selected = state.quotaProvider.flatMap { choices.contains($0) ? $0 : nil } ?? choices.first
+        PageHeader(title: SettingsPane.quota.title) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(choices, id: \.self) { p in
+                        HistoryChip(provider: p, selected: selected == p) {
+                            state.quotaProvider = p
+                            state.resetDetails = false
+                        }
+                    }
+                }
+            }.fixedSize(horizontal: choices.count < 4, vertical: true)
+        }
+        if let provider = selected {
+            if HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true {
+                cycles(provider)
+            } else if let model {
+                HistoryBalance(model: model, provider: provider).id(provider)
+            }
+        }
+    }
+
+    @ViewBuilder private func cycles(_ provider: AgentProvider) -> some View {
+        let weekly = readings.first { $0.provider == provider && $0.minutes == 10080 }
+        let short = readings.first { $0.provider == provider && $0.minutes == 300 }
+        if let model, model.enabledProviders.contains(provider) {
             HistoryCard {
-                HStack {
-                    HistoryHeading("quota", choices.count == 1 ? provider.displayName : nil)
-                    Spacer()
-                    if choices.count > 1 {
-                        ForEach(choices, id: \.self) { p in
-                            HistoryChip(provider: p, selected: provider == p) {
-                                state.quotaProvider = p
-                                state.resetDetails = false
-                            }
+                HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails)
+                HistoryQuotaDetails(model: model, provider: provider)
+            }.id(provider)
+        } else if model != nil {
+            MainCard { CardRow(title: historyLabel("quotaOff")) }
+        }
+        if let series = weekly ?? short, series.total.observed != nil {
+            HistoryCard {
+                HistoryHeading("recentHours")
+                HistoryQuotaStrip(allowance: series)
+            }
+        }
+        if let weekly, !weekly.cycles.isEmpty {
+            HistoryCard {
+                HistoryHeading("pastCycles")
+                HistoryCycles(allowance: weekly, short: short)
+            }
+            HistoryCard {
+                HistoryHeading("weekly", historyLabel("estimator.note"))
+                if weekly.cycles.contains(where: { $0.observations.contains { $0.tokensPerPoint != nil } }) {
+                    HStack(alignment: .top, spacing: 22) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HistoryDots(allowance: weekly)
                         }
+                        weeklyFacts(weekly.cycles.last, short: short).frame(width: 242)
                     }
-                }
-                if let weekly {
-                    HistoryCycles(allowance: weekly, short: short)
-                } else if historical {
-                    if let short { HistoryLine("shortUsed", F.count(short.exhaustedCount)) }
-                    else { Text(historyLabel("noQuota")).historyNote() }
-                } else if model?.enabledProviders.contains(provider) == false {
-                    Text(historyLabel("quotaOff")).historyNote()
-                }
-                if showAccount, let model {
-                    Divider()
-                    HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails).id(provider).id("history-current")
-                }
-                if let weekly {
-                    Divider()
-                    HistoryHeading("weekly", summary?.estimatorNote)
-                    let hasDots = weekly.cycles.contains { cycle in
-                        cycle.observations.contains { $0.tokensPerPoint != nil }
-                    }
-                    if hasDots {
-                        HStack(alignment: .top, spacing: 22) {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HistoryDots(allowance: weekly)
-                            }
-                            weeklyFacts(weekly.cycles.last, short: short).frame(width: 242)
-                        }
-                    } else {
-                        Text(historyLabel("warmup")).historyNote()
-                    }
-                }
-                if showAccount, let model {
-                    HistoryQuotaDetails(model: model, provider: provider).id(provider)
+                } else {
+                    Text(historyLabel("warmup")).historyNote()
                 }
             }
         }
@@ -117,7 +121,6 @@ private struct HistoryCycles: View {
                     let label = count == 1 ? historyLabel("oneCycle") : historyLabel("cycles", F.count(count))
                     HistoryFact(title: label, value: F.percent(avg))
                 }
-                if let avg = allowance.weeklyAverage { HistoryLine("weekAvg", F.percent(avg)) }
                 if let ran = rows.last(where: { $0.exhaustedAt != nil })?.exhaustedAt {
                     HistoryLine("runsOut", historyLabel("earlyTime", F.day(ran)))
                 }
@@ -213,6 +216,82 @@ private struct HistoryDots: View {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))
             HistoryLegendItem(color: .gray.opacity(0.5), title: historyLabel("alsoOther"))
             Text(historyLabel("point")).historyNote()
+        }
+    }
+}
+
+struct HistoryQuotaStrip: View {
+    let allowance: HistoryAllowance
+    private typealias F = HistoryFormat
+
+    static func bars(_ allowance: HistoryAllowance, grouped: Bool) -> [HistoryBar] {
+        let p = allowance.provider
+        let group = grouped ? p.rawValue : ""
+        var result = [HistoryBar]()
+        for (i, bar) in allowance.bars.enumerated() {
+            guard let total = bar.observed else { continue }
+            let key = grouped || bar.local == nil ? p.displayName : historyLabel("local")
+            result.append(.init(index: i, key: key, color: p.tint, value: bar.local ?? total, group: group))
+            if let other = bar.other {
+                result.append(.init(index: i, key: historyLabel("other"),
+                                    color: p.tint.opacity(HistoryChart.secondaryOpacity), value: other, group: group))
+            }
+        }
+        return result
+    }
+
+    var body: some View {
+        let total = allowance.total
+        HStack(spacing: 12) {
+            Text(F.percent(total.observed)).historyValue()
+            // A gap can withhold the total split while individual bars still have both shares.
+            if total.local != nil || allowance.bars.contains(where: { $0.local != nil }) {
+                HistoryLegendItem(color: allowance.provider.tint,
+                                  title: historyLabel("shortLocal") + (total.local.map { " " + F.percent($0) } ?? ""))
+                HistoryLegendItem(color: allowance.provider.tint.opacity(HistoryChart.secondaryOpacity),
+                                  title: historyLabel("other") + (total.other.map { " " + F.percent($0) } ?? ""))
+            }
+        }
+        // Label every third whole hour, whatever time the window starts.
+        let calendar = Calendar.current
+        let hours = Set(allowance.bars.indices.filter { i in
+            let time = calendar.dateComponents([.hour, .minute], from: F.date(allowance.bars[i].start))
+            return time.minute == 0 && (time.hour ?? 1).isMultiple(of: 3)
+        })
+        HistoryBars(labels: allowance.bars.map { F.time($0.start) }, bars: Self.bars(allowance, grouped: false),
+                    metric: .quota, height: 82, axisLabelWidth: 40, labeled: hours)
+    }
+}
+
+struct HistoryBalance: View {
+    @ObservedObject var model: IslandModel
+    let provider: AgentProvider
+    @State private var showsWallet = false
+    var body: some View {
+        if provider == .deepseek {
+            HistoryCard {
+                HStack {
+                    Text(L10n.text("deepseek.section.balance")).font(.headline)
+                    Spacer()
+                    if let balance = model.deepseekWallet.balance {
+                        Text(DeepSeekDayDial.amount(balance.total)).historyValue(20)
+                    }
+                    Text(model.deepseekBalanceFreshness).historyNote()
+                }
+                if let week = DeepSeekSoloPresentation.week(model.deepseekWallet) {
+                    CardDisclosure(title: historyLabel("wallet"), summary: showsWallet ? nil : week.title, isExpanded: $showsWallet)
+                    if showsWallet { WeekBarsChart(value: week, tint: provider.tint, onMainPage: true) }
+                }
+            }
+        } else {
+            if let connection = model.harnessAccount(provider) {
+                HistoryCard {
+                    HarnessAccountCard(connection: connection, settings: model.creditSettings(provider), now: model.now)
+                }
+            }
+            if let week = model.harnessWeek(provider) {
+                HistoryCard { WeekBarsChart(value: week, tint: provider.tint, onMainPage: true) }
+            }
         }
     }
 }

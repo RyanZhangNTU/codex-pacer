@@ -356,6 +356,7 @@ struct OutlineMenu<Value: Hashable>: View {
     let options: [(Value, String)]
     var sections: [(String, [(Value, String)])] = []
     var selectionLabel: String? = nil
+    var flexible = false
     /// A sound menu lets the user hear the current choice again.
     var reselectsCurrent = false
     @State private var hovering = false
@@ -387,7 +388,7 @@ struct OutlineMenu<Value: Hashable>: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.16)))
             .contentShape(shape)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty, vertical: true)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty && !flexible, vertical: true)
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
         .accessibilityValue(current)

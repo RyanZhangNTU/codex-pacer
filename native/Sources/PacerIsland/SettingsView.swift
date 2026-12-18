@@ -25,7 +25,8 @@ struct SettingsView: View {
     @State private var deepseekBudgets = DeepSeekBudgetSettings.load()
     @AppStorage(IslandModel.deepseekTurnCostKey) private var showsDeepSeekTurnCost = true
     @AppStorage(IslandModel.deepseekSpeedSourceKey) private var deepseekSpeedSource = DeepSeekSpeedSource.local.rawValue
-    @State private var showsResetExpiryDetails: Set<AgentProvider> = []
+    @State private var taskSelection = HistoryTaskQuery()
+    @State private var quotaSelection: AgentProvider?
     @State private var displayMode = IslandDisplayMode.load()
     /// Nil until chosen, so an unrelated change never stores the center.
     @State private var position = IslandPosition.saved()
@@ -105,7 +106,11 @@ struct SettingsView: View {
     var body: some View {
         HStack(spacing: 0) {
             let library = library
-            MainWindowSidebar(selection: navigation, open: { navigation.open($0) }, services: library.prominent.map(\.provider), searchable: library.entries.map(\.provider),
+            MainWindowSidebar(selection: navigation, open: { destination in
+                if destination.pane == .tasks { taskSelection = .init() }
+                if destination.pane == .quota { quotaSelection = nil }
+                navigation.open(destination)
+            }, services: library.prominent.map(\.provider), searchable: library.entries.map(\.provider),
                 hiddenModules: library.collapsed.count, isDisabled: { $0.provider.map { !moduleEnabled($0) } ?? false },
                 needsAttention: needsAttention, attentionHelp: { $0.provider.flatMap(moduleAttention)?.title },
                 updateVersion: updater.flow.available?.version, updateCheckFailed: updater.flow.failure == .check)
@@ -181,13 +186,16 @@ struct SettingsView: View {
         }
     }
 
-    /// Overview and History lay out their own cards; every other page is one
+    /// The data pages lay out their own cards; every other page is one
     /// centered column of cards under its header.
     private var detail: some View {
         Group {
             switch pane {
             case .overview: OverviewPane(model: model, updater: updater, attention: attentionItems, open: { pane = $0 })
-            case .history: HistoryPane(model: model)
+            case .tasks, .stats, .quota:
+                HistoryPane(model: model, state: HistoryPageState(pane: pane, tasks: taskSelection, provider: quotaSelection),
+                            openTasks: { taskSelection = $0; pane = .tasks },
+                            openRecording: { scrollTarget = HistoryRecordingCard.anchor; pane = .general })
             default:
                 ScrollViewReader { proxy in
                     MainPage(maxWidth: pane == .layout && navigation.layoutTab == .expandedPanel ? 760 : 640) {
@@ -345,6 +353,9 @@ struct SettingsView: View {
             MainCard(title: L10n.text("main.privacy")) {
                 CardToggle(title: L10n.text("settings.hide_projects"), info: L10n.text("settings.hide_projects_help"), isOn: $hideProjects)
             }
+            if model.historyRecorder != nil {
+                HistoryPane(model: model, state: HistoryPageState(pane: .general)).id(HistoryRecordingCard.anchor)
+            }
         case .appearance:
             SettingsAppearancePane(model: model, theme: $theme, appearance: $appearance, accent: $accent, barSize: $barSize, displayMode: displayMode)
         case .position:
@@ -395,7 +406,7 @@ struct SettingsView: View {
         case .modules:
             SettingsModuleLibraryPane(library: library, open: { pane = SettingsPane(provider: $0) },
                 toggle: { provider in modules.setMode(moduleEnabled(provider) ? .disabled : .enabled, for: provider) })
-        case .overview, .history:
+        case .overview, .tasks, .stats, .quota:
             EmptyView()
         default:
             if let provider = pane.provider { providerPane(provider) }
@@ -403,7 +414,7 @@ struct SettingsView: View {
     }
 
     /// A service page: its state, then what it shows, with file locations
-    /// folded away. The quota trend lives on History.
+    /// folded away. The quota trend lives on Quota.
     @ViewBuilder private var layoutEditor: some View {
         switch navigation.layoutTab {
         case .collapsedBar:
@@ -452,7 +463,7 @@ struct SettingsView: View {
                     else { collapsedSelection = deepseekQuotaItem }
                     scrollTarget = Self.gaugeAnchor
                     navigation.open(.editor(.collapsedBar))
-                }, openHistory: { pane = .history }, home: $deepseekHome, homeIssue: textIssues[.deepseekHome],
+                }, openQuota: { quotaSelection = .deepseek; pane = .quota }, home: $deepseekHome, homeIssue: textIssues[.deepseekHome],
                 commitHome: { commit(.deepseekHome) }, chooseHome: chooseDeepSeekHome)
         } else {
             // Task Monitoring, Account and Usage, in that order on every module page.
@@ -468,7 +479,7 @@ struct SettingsView: View {
                     claudeAccountRow
                 }
                 if model.enabledProviders.contains(provider) {
-                    ProviderQuotaRow(model: model, provider: provider, openHistory: { pane = .history })
+                    ProviderQuotaRow(model: model, provider: provider, openQuota: { quotaSelection = provider; pane = .quota })
                 }
             }
             MainCard(title: L10n.text("main.section.display")) {

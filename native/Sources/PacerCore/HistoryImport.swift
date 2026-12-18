@@ -18,6 +18,7 @@ package struct HistoryImportEstimate: Codable, Sendable {
     package var bytes: Int64 = 0
     package var files = 0
     package var providers = Set<AgentProvider>()
+    package var started = false
     package var stopped = false
     package var completed: HistoryImportResult?
     package var available: Bool { files > 0 || stopped }
@@ -212,7 +213,8 @@ final class HistoryImportJob {
                 }
             }
         }
-        estimate.stopped = data != nil && !journal.finished
+        estimate.started = data != nil
+        estimate.stopped = estimate.started && !journal.finished
         if journal.finished && candidates.isEmpty { estimate.completed = journal.result }
         progress = .init(total: estimate.bytes, fileCount: estimate.files)
     }

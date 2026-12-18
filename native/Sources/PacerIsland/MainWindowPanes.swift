@@ -220,6 +220,8 @@ struct HistoryPane: View {
     @ObservedObject var model: IslandModel
     @Environment(\.appearsActive) private var windowActive
     @StateObject var state = HistoryPageState()
+    var openTasks: ((HistoryTaskQuery) -> Void)?
+    var openRecording: () -> Void = {}
 
     private struct Sources: Equatable {
         var hidden: Bool
@@ -234,15 +236,13 @@ struct HistoryPane: View {
     }
 
     private func connect() {
-        if model.takeResetExpiryRequest() {
-            state.quotaProvider = .codex
-            state.resetDetails = true
-        }
+        state.openTasks = openTasks
+        state.consumeResetRequest(model)
         state.connect(model.historyRecorder.map { .local($0, lookup: model.historyLookup, sources: model.historyImportSources) }, hidden: model.hideProjects)
     }
 
     var body: some View {
-        HistoryScreen(state: state, model: model)
+        HistoryScreen(state: state, model: model, openRecording: openRecording)
             .onAppear { connect() }
             .onChange(of: sources) { connect() }
             .onChange(of: windowActive) { _, active in
@@ -290,6 +290,11 @@ struct HistoryAccount: View {
                 if cycles.isEmpty, let placeholder = presentation.placeholder {
                     Text(placeholder).font(.system(size: 12)).foregroundStyle(.secondary)
                 }
+                let weekly = model.dashboardQuota(provider: provider, period: .weekly)
+                if provider.quotaGroups == nil, let projection = weekly.projectionText {
+                    Text(projection).font(.system(size: 12))
+                        .foregroundStyle(weekly.projectionWarns ? MainPalette.attention : .secondary)
+                }
                 if presentation.account != nil {
                     Rectangle().fill(MainPalette.separator).frame(height: 1)
                     AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
@@ -332,11 +337,11 @@ struct HistoryQuotaDetails: View {
 }
 
 /// A service's quota in one line: what is left in each window, or the error
-/// with a retry. Its trend lives on History.
+/// with a retry. Its trend lives on Quota.
 struct ProviderQuotaRow: View {
     @ObservedObject var model: IslandModel
     let provider: AgentProvider
-    let openHistory: () -> Void
+    let openQuota: () -> Void
 
     var body: some View {
         let error = model.providerQuotaError(provider)
@@ -350,7 +355,7 @@ struct ProviderQuotaRow: View {
                     .buttonStyle(.main).disabled(model.providerRefreshing(provider))
             } else {
                 Text(summary).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
-                Button(L10n.text("main.quota.trend"), action: openHistory).buttonStyle(.link).font(.system(size: 12.5))
+                Button(L10n.text("main.quota.trend"), action: openQuota).buttonStyle(.link).font(.system(size: 12.5))
             }
         }
     }

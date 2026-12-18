@@ -1639,11 +1639,11 @@ final class IslandModel: ObservableObject {
     func openSettings(for provider: AgentProvider) {
         onSettings?(.page(SettingsPane(provider: provider)))
     }
-    /// The panel's reset capsule asks History to open on Codex with the deadlines showing.
+    /// The panel's reset capsule asks Quota to open on Codex with the deadlines showing.
     private(set) var opensResetExpiries = false
     func openResetExpiries() {
         opensResetExpiries = true
-        onSettings?(.page(.history))
+        onSettings?(.page(.quota))
     }
     /// History takes the request once, when it appears.
     func takeResetExpiryRequest() -> Bool { defer { opensResetExpiries = false }; return opensResetExpiries }
@@ -3562,7 +3562,7 @@ final class IslandModel: ObservableObject {
         // Light Liquid Glass turns the whole island light before it redraws.
         syncTone()
         // An active import holds the homes selected when it started, even if
-        // the History pane has closed. Stop before disabling one of them.
+        // General has closed. Stop before disabling one of them.
         let nextProviders = configuredProviders
         if HarnessRegistry.legacyIDs.contains(where: { isModuleEnabled($0) && !nextProviders.contains($0) }) {
             historyRecorder?.stopImport()

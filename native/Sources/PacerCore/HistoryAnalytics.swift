@@ -289,6 +289,7 @@ package struct HistoryAnalytics: Sendable {
             }
             guard selected else { continue }
             if let project = query.project, folder != project || s.host != query.host { continue }
+            if let host = query.host, s.host != host { continue }
             tasks.append(item)
         }
         for day in days { for row in day.quota where bounds.current.contains(row.at) { services.insert(row.provider) } }

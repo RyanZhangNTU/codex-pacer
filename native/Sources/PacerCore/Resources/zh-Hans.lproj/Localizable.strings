@@ -1043,7 +1043,7 @@
 
 /* Main window */
 "main.pane.overview" = "概览";
-"main.pane.history" = "历史";
+"main.pane.stats" = "统计";
 "main.pane.remote" = "远程";
 "main.pane.notifications" = "提醒与通知";
 "main.pane.position_expand" = "位置与展开";
@@ -1056,7 +1056,9 @@
 "main.search_empty" = "没有结果";
 "main.search_clear" = "清除搜索";
 "main.search.overview" = "首页 今天 摘要 任务 额度 圆环";
-"main.search.history" = "趋势 曲线 用量 花费 一周";
+"main.search.tasks" = "任务列表 搜索 导出 CSV 结果";
+"main.search.stats" = "用量 速度 项目 模型 趋势 图表 花费 缓存 周 月";
+"main.search.quota" = "额度 余额 积分 重置券 每周上限 周期";
 "main.search.codex" = "OpenAI CLI 会话 额度 路径";
 "main.search.claude" = "Anthropic 账户 登录 工作区 云端项目 进度 圆环";
 "main.search.deepseek" = "余额 预算 花费 价格 速度 高峰";
@@ -1683,7 +1685,7 @@
 "main.panel.codex_resets" = "重置券";
 "main.panel.codex_resets_help" = "在 Codex 额度下方显示可用的重置券和最近一张的到期倒计时。";
 "whats_new.banked_resets" = "Codex 重置券一目了然";
-"whats_new.banked_resets_detail" = "在历史页和 Codex 额度下方，查看还有几张重置券、最近一张多久后过期。快过期时 Pacer 会提醒你，提前几天可以在通知里设置。";
+"whats_new.banked_resets_detail" = "在额度页和 Codex 额度下方，查看还有几张重置券、最近一张多久后过期。快过期时 Pacer 会提醒你，提前几天可以在通知里设置。";
 "whats_new.return_top_center" = "从面板一键回到顶部居中";
 "whats_new.return_top_center_detail" = "常拖动灵动岛的话，可以在展开面板的标题栏加一个按钮，一键放回顶部居中。";
 "whats_new.claude_app_access" = "Claude 请求使用应用时提醒你";
@@ -1980,7 +1982,6 @@
 /* History */
 "history.range" = "%@ – %@";
 "history.estimator.note" = "额度每涨 1% 比一次";
-"history.comparison.day" = "上周同一天";
 "history.comparison.week" = "上周同期";
 "history.comparison.month" = "上月同期";
 "history.compare.day" = "上周同一天";
@@ -1996,7 +1997,16 @@
 "history.insight.timeDown" = "你的任务运行时间比%2$@少了 %1$@%%。";
 "history.insight.slower" = "%1$@ 比%3$@慢了 %2$@%%。";
 "history.insight.rewrites" = "缓存过期后，你的任务比%2$@多写入了 %1$d 次。";
-"history.day" = "日";
+"history.tasksSubtitle" = "点任务查看请求和工具用时。";
+"history.timeRange" = "时间范围";
+"history.recentDays" = "最近 %@ 天";
+"history.source" = "来源";
+"history.onDevice" = "本机";
+"history.searchTasks" = "搜索任务";
+"history.yesterday" = "昨天";
+"history.importHint" = "可导入约 %@ 的早期记录";
+"history.recentHours" = "最近 24 小时";
+"history.pastCycles" = "历史周期";
 "history.week" = "周";
 "history.month" = "月";
 "history.all" = "全部";
@@ -2078,7 +2088,7 @@
 "history.importEmpty" = "没有找到以前的记录";
 "history.importMissOne" = "，有 %@ 个文件没能读取";
 "history.importMiss" = "，有 %@ 个文件没能读取";
-"history.record" = "记录";
+"history.record" = "历史记录";
 "history.keep" = "保留";
 "history.export" = "导出 CSV…";
 "history.clear" = "清除…";
@@ -2096,7 +2106,6 @@
 "history.remove" = "清除记录";
 "history.confirm" = "清除这台 Mac 上的全部历史记录？";
 "history.consequence" = "会删除所有服务在历史里记录的任务、请求、工具调用和额度读数。原对话、本周期额度曲线、余额历史和已导出的文件都会保留。清除后无法恢复。";
-"history.exportTitle" = "导出";
 "history.days" = "%@ 天";
 "history.year" = "1 年";
 "history.twoYears" = "2 年";
@@ -2126,12 +2135,10 @@
 "history.onlyLocal" = "可能只有这台 Mac 在用";
 "history.alsoOther" = "可能有别的设备也在用";
 "history.shortLocal" = "这台 Mac（估算）";
-"history.weekAvg" = "周均";
 "history.oneWeek" = "%@ / 周";
 "history.at" = "时间";
 "history.result" = "结果";
 "history.run" = "运行";
-"history.tasksHint" = "%@ 个 · 点任务看过程";
 "history.requestCount" = "%@ 次请求";
 "history.toolCount" = "工具";
 "history.messages" = "你发了 %@ 条消息";
@@ -2151,9 +2158,8 @@
 "history.extraCost" = "因此多花的钱";
 "history.earlyTime" = "%@ 用完";
 "history.requestSpeed" = "含等待的速度";
-"history.load" = "正在读取历史…";
+"history.load" = "正在读取…";
 "history.samples" = "%@ 次测量";
-"history.offset" = "%1$@–%2$@ / %3$@";
 "history.minutes" = "分";
 "history.hours" = "小时";
 "history.confidenceTitle" = "依据";
@@ -2165,5 +2171,4 @@
 "history.remote" = "远程";
 "history.thisWeek" = "本周";
 "history.thisMonth" = "本月";
-"history.singleTask" = "1 个 · 点任务看过程";
 "history.singleRequest" = "1 次请求";
