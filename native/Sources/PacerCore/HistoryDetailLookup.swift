@@ -20,7 +20,8 @@ package struct HistoryDetailLookup: Sendable {
     }
     package func titles(for visible: [HistorySegment], hideProjectNames: Bool) async -> [String: String] {
         guard !hideProjectNames, !Task.isCancelled else { return [:] }
-        let rows = visible.prefix(60).filter(\.isLocal)
+        // A collaboration run's first message is Claude's brief, so its row keeps the folder name.
+        let rows = visible.prefix(60).filter { $0.isLocal && $0.origin == .direct }
         let details = await resolve(rows, commands: false)
         guard !Task.isCancelled else { return [:] }
         var titles: [String: String] = [:]
@@ -32,7 +33,18 @@ package struct HistoryDetailLookup: Sendable {
         let task = segments.prefix(512).filter { $0.isLocal && $0.session == first.session }
         let result = await resolve(task, commands: true)
         guard !Task.isCancelled else { return .init() }
-        return result[first.session] ?? .init(title: first.project)
+        var detail = result[first.session] ?? .init(title: first.project)
+        if first.origin == .delegated { detail.title = first.project }
+        return detail
+    }
+
+    /// Titles show on one line. A first message that spans lines keeps its
+    /// first non-empty line.
+    package static func titleLine(_ text: String?) -> String? {
+        let line = text?.split(whereSeparator: \.isNewline).lazy
+            .map { $0.components(separatedBy: .controlCharacters).joined(separator: " ").trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty }
+        return line.map { String($0.prefix(240)) }
     }
 
     private struct Candidate { var url: URL; var thread: String; var title: String? }
@@ -40,7 +52,7 @@ package struct HistoryDetailLookup: Sendable {
         if provider == .codex {
             return SessionIndex.entries(home: home, limit: 256).compactMap { entry in
                 guard let thread = CodexRolloutName.threadID(of: entry.url) else { return nil }
-                return Candidate(url: entry.url, thread: thread, title: entry.title.map { String($0.prefix(240)) })
+                return Candidate(url: entry.url, thread: thread, title: Self.titleLine(entry.title))
             }
         }
         guard provider == .claude || provider == .deepseek else { return [] }
@@ -125,7 +137,7 @@ package struct HistoryDetailLookup: Sendable {
         }
         if provider == .claude {
             guard row["sessionId"]?.string().map({ $0 == thread }) ?? true, row["isSidechain"]?.boolean() != true else { return }
-            if let title = display(row["customTitle"] ?? row["sessionTitle"], limit: 240) { live.title = title }
+            if let title = Self.titleLine((row["customTitle"] ?? row["sessionTitle"])?.string(limit: 240)) { live.title = title }
             guard commands, row["type"]?.string() == "assistant",
                   let items = try? row["message"]?.fields(["content"])["content"]?.elements(maximumCount: 128) else { return }
             for item in items {
@@ -136,7 +148,7 @@ package struct HistoryDetailLookup: Sendable {
         } else if provider == .codex {
             guard let p = try? row["payload"]?.fields(["type", "name", "title", "arguments", "call_id", "id"]) else { return }
             if row["type"]?.string() == "session_meta", p["id"]?.string() == thread,
-               let title = display(p["title"], limit: 240) { live.title = title }
+               let title = Self.titleLine(p["title"]?.string(limit: 240)) { live.title = title }
             guard commands, row["type"]?.string() == "response_item", p["type"]?.string() == "function_call",
                   ["exec_command", "shell_command"].contains(p["name"]?.string() ?? ""),
                   let arguments = p["arguments"]?.string(limit: 16_384),
@@ -144,7 +156,7 @@ package struct HistoryDetailLookup: Sendable {
             add(p["call_id"]?.string(), fields["cmd"] ?? fields["command"])
         } else if provider == .deepseek {
             guard let data = try? row["data"]?.fields(["title", "name", "callId", "arguments"]) else { return }
-            if row["type"]?.string() == "session/title", let title = display(data["title"], limit: 240) { live.title = title }
+            if row["type"]?.string() == "session/title", let title = Self.titleLine(data["title"]?.string(limit: 240)) { live.title = title }
             if commands, row["type"]?.string() == "tool/call", data["name"]?.string() == "bash" {
                 add(data["callId"]?.string(), try? data["arguments"]?.fields(["command"])["command"])
             }

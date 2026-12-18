@@ -300,7 +300,7 @@ struct HistoryTasks: View {
     private let spacing: CGFloat = 6
 
     // Size each column once from the localized values of every loaded row.
-    // The title can wrap, and the whole table can scroll in a narrow window.
+    // Titles take one line, and the whole table can scroll in a narrow window.
     static func widths(for rows: [HistoryTaskRow]) -> [CGFloat] {
         widths([values(nil)] + rows.map { values($0) })
     }
@@ -368,7 +368,7 @@ struct HistoryTasks: View {
                 if let row {
                     Circle().fill(row.provider.tint).frame(width: 7, height: 7)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title(row)).lineLimit(row.isLocal ? nil : 1)
+                        Text(title(row)).lineLimit(1)
                         HStack(spacing: 0) {
                             let tag = F.source(row, names: state.choices.names)
                             if let tag {
@@ -383,7 +383,7 @@ struct HistoryTasks: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .containerRelativeFrame(.horizontal) { width, _ in
-                max(state.choices.hasMachines ? 214 : 148, width - widths.reduce(0,+) - CGFloat(widths.count) * spacing)
+                max(148, width - widths.reduce(0,+) - CGFloat(widths.count) * spacing)
             }
             ForEach(1..<values.count, id: \.self) { i in
                 let cell = Text(values[i]).frame(width: widths[i], alignment: .leading)

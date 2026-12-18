@@ -41,8 +41,6 @@ struct HistoryChoices {
             .map { (.machine($0.key), $0.value) }
     }
 
-    var hasMachines: Bool { !machines.isEmpty }
-
     func source(_ key: HistoryTaskSource?) -> String? {
         guard let key else { return nil }
         return sources.first { $0.0 == key }?.1

@@ -73,6 +73,41 @@ final class HistoryMacTests: XCTestCase {
         let missing = await lookup.detail(for: [row], hideProjectNames: false)
         XCTAssertEqual(missing.title, "project"); XCTAssertTrue(missing.commands.isEmpty)
     }
+
+    func testCollaborationRunsKeepTheirFolderAndTitlesKeepTheirFirstLine() async throws {
+        let home = try folder()
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: home))
+        let keyValue = await recorder.lookupKey()
+        let key = try XCTUnwrap(keyValue)
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.claude: home], files: MacFileSystem())
+        let folder = home.appendingPathComponent("projects/demo")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var rows: [HistorySegment] = []
+        for (thread, origin) in [("direct", HistoryOrigin.direct), ("delegated", .delegated)] {
+            let session = key.session(.claude, home: home, thread: thread)
+            let segment = key.digest("segment", session, "prompt")
+            var row = HistorySegment(id: segment, session: session, provider: .claude, project: "project", start: 1, last: 2, partial: false)
+            row.origin = origin
+            row.tools[key.digest("tool", segment, "c")] = HistoryTool(id: key.digest("tool", segment, "c"), name: "Bash")
+            rows.append(row)
+            let text = """
+            {"type":"custom-title","sessionId":"\(thread)","customTitle":"\\n  First line\\n\\nHow this run works"}
+            {"type":"assistant","sessionId":"\(thread)","message":{"content":[{"type":"tool_use","name":"Bash","id":"c","input":{"command":"ls"}}]}}
+            """ + "\n"
+            try Data(text.utf8).write(to: folder.appendingPathComponent(thread + ".jsonl"))
+        }
+        let titles = await lookup.titles(for: rows, hideProjectNames: false)
+        XCTAssertEqual(titles, [rows[0].session: "First line"])
+        let direct = await lookup.detail(for: [rows[0]], hideProjectNames: false)
+        XCTAssertEqual(direct.title, "First line")
+        // The run's own commands still show; only Claude's brief stays out of the title.
+        let delegated = await lookup.detail(for: [rows[1]], hideProjectNames: false)
+        XCTAssertEqual(delegated.title, "project")
+        XCTAssertEqual(Array(delegated.commands.values), ["ls"])
+        XCTAssertEqual(HistoryDetailLookup.titleLine("Run ls\r\n\nHow this run works (set by Codex Pacer):"), "Run ls")
+        XCTAssertEqual(HistoryDetailLookup.titleLine(String(repeating: "x", count: 300))?.count, 240)
+        XCTAssertNil(HistoryDetailLookup.titleLine(" \n\t\n"))
+    }
 }
 
 extension HistoryMacTests {
