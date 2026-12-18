@@ -493,3 +493,126 @@ extension HistoryAnalyticsTests {
         XCTAssertEqual(a.taskPage(root.session)?.task.project, "worktree")
     }
 }
+
+extension HistoryAnalyticsTests {
+    func testDisconnectOnlyCutsItsHostIncludingWaitAndLocalGapOnlyCutsLocal() async throws {
+        let start = monday.historyDate, clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { start.addingTimeInterval(clock.now) })
+        let local = recorder.bind(.claude, home: URL(fileURLWithPath: "/fixture"))
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        func connect(_ name: String) -> RemoteHistoryConnection {
+            factory.connect(.init(id: name, name: name, alias: name, home: ""), id: UUID())
+        }
+        let connection = connect("first")
+        let a = try await connection.ticket(.claude), b = try await connect("second").ticket(.claude)
+        func row(_ offset: Int, _ fact: HistoryObservation.Fact, thread: String = "same") -> HistoryObservation {
+            .init(thread: thread, turn: "turn", parent: nil, project: "fixture", model: nil,
+                  started: monday, continuation: false, at: monday + offset, fact: fact)
+        }
+        let begin = HistoryBatch(rows: [row(0, .state(.running)), row(3000, .request(request("r", monday)))])
+        local.submit(begin); a.submit(begin); b.submit(begin)
+        a.submit(.init(rows: [row(0, .state(.running), thread: "wait"), row(4000, .state(.waitingForUser), thread: "wait")]))
+        clock.advance(6)
+        connection.close()
+        let progress = HistoryBatch(rows: [row(9000, .context(1, 100))])
+        local.submit(progress); b.submit(progress)
+        let query = HistoryQuery(.day, anchor: start)
+        let page = try await recorder.analytics(query, now: start.addingTimeInterval(10), calendar: calendar).dayPage()
+        XCTAssertEqual(page.count, 4)
+        XCTAssertEqual(page.tasks.filter { $0.host == a.host }.map(\.usage.runningMS).sorted(), [3000, 4000])
+        XCTAssertTrue(page.tasks.filter { $0.host == a.host }.allSatisfy { $0.usage.partial && $0.result == .unconfirmed })
+        XCTAssertTrue(page.tasks.filter { $0.host != a.host }.allSatisfy { $0.result == .running && $0.usage.runningMS == 9000 })
+        local.submit(.init(gaps: [monday + 7000]))
+        let next = try await recorder.analytics(query, now: start.addingTimeInterval(10), calendar: calendar).dayPage()
+        XCTAssertEqual(next.tasks.first { $0.host == nil }?.result, .unconfirmed)
+        XCTAssertEqual(next.tasks.first { $0.host == nil }?.usage.runningMS, 3000)
+        XCTAssertEqual(next.tasks.first { $0.host == b.host }?.result, .running)
+        XCTAssertEqual(next.tasks.first { $0.host == b.host }?.usage.runningMS, 9000)
+    }
+
+    func testRemoteProjectComparisonIgnoresLocalAndOtherHostGaps() throws {
+        var current = segment("current", 0, 2), prior = segment("prior", -7 * 1440, 2)
+        current.host = "a"; prior.host = "a"
+        var other = segment("other", 0, 2)
+        other.host = "b"; other.marks[1].state = .gap
+        var day = HistoryDay(segments: ["current": current, "prior": prior, "other": other], gaps: [.claude: [monday + 1000]])
+        var query = HistoryQuery(.day, anchor: monday.historyDate, project: "demo")
+        query.host = "a"
+        func page() throws -> HistoryDayPage {
+            try HistoryAnalytics(days: [day], query: query, now: now, calendar: calendar, pricing: .bundled()).dayPage()
+        }
+        XCTAssertEqual(try page().summary.previous?.runningMS, 120000)
+        day.segments["current"]?.marks[1].state = .gap
+        XCTAssertNil(try page().summary.previous)
+    }
+
+    func testRemoteChargesPrecedeProjectFiltersAndScopedTasksReceivePoints() throws {
+        var local = segment("local", 0, 5), remote = segment("remote", 0, 5)
+        remote.host = "a"; remote.transport = .ssh
+        var samples: [HistoryQuota] = []
+        for i in 0...4 {
+            let at = monday + i * 60_000
+            samples.append(.init(provider: .claude, scope: "active", window: "w", minutes: 10080,
+                                 reset: monday + 7 * HistoryShard.span, at: at, used: Double(i), rollout: true))
+            guard i > 0 else { continue }
+            var r = request(String(i), at - 3000)
+            r.scope = "active"
+            if i == 2 { remote.requests[r.id] = r } else { local.requests[r.id] = r }
+        }
+        func analytics(_ host: String?) throws -> HistoryAnalytics {
+            var query = HistoryQuery(.day, anchor: monday.historyDate, provider: .claude, project: "demo")
+            query.host = host
+            return try HistoryAnalytics(days: [.init(segments: ["local": local, "remote": remote], quota: samples)],
+                                        query: query, now: now, calendar: calendar, pricing: .bundled())
+        }
+        let verified = try analytics("a")
+        XCTAssertEqual(verified.dayPage().count, 1)
+        XCTAssertEqual(try XCTUnwrap(verified.dayPage().tasks.first?.usage.estimatedPoints), 1, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(analytics(nil).summary().usage?.estimatedPoints), 3, accuracy: 1e-9)
+        XCTAssertEqual(verified.weekly(.claude)?.cycles.first?.spans.count, 3)
+        remote.requests["2"]?.scope = nil
+        remote.requests["2"]?.tokens = .init(output: 5)
+        let filtered = try analytics(nil)
+        XCTAssertEqual(filtered.summary().usage?.requests, 3)
+        XCTAssertEqual(filtered.weekly(.claude)?.cycles.first?.spans.count, 2)
+        XCTAssertNil(filtered.summary().quota.first?.total.other)
+        let unverified = try analytics("a").dayPage()
+        XCTAssertEqual(unverified.tasks.first?.usage.tokens.output, 5)
+        XCTAssertNil(unverified.tasks.first?.usage.estimatedPoints)
+    }
+
+    func testStreamedDayIncludesNonFinalUnscopedRemoteRequest() async throws {
+        let base = monday, start = base.historyDate
+        let r = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { start })
+        let source = r.bind(.claude, home: URL(fileURLWithPath: "/fixture"))
+        let factory = RemoteHistoryFactory(recorder: r, providers: [.claude])
+        let c = factory.connect(.init(id: "a", name: "a", alias: "a", home: ""), id: UUID())
+        let ticket = try await c.ticket(.claude)
+        func observation(_ at: Int, incomplete: Bool) -> HistoryObservation {
+            var value = request(String(at), at - 3000)
+            value.start = at - 500
+            value.ttft = nil
+            if incomplete { value.tokens = .init() }
+            return .init(thread: "t", turn: "turn", parent: nil, project: incomplete ? "other" : "demo",
+                         model: nil, started: base, continuation: false, at: at, fact: .request(value))
+        }
+        for i in 0...4 {
+            let window = QuotaWindow(id: "weekly", usedPercent: Double(i), durationMinutes: 10080,
+                                     resetsAt: start.addingTimeInterval(7 * 86400))
+            source.quota(.init(buckets: [.init(id: "claude", name: "fixture", plan: nil, windows: [window], credits: nil)],
+                               capturedAt: start.addingTimeInterval(Double(i)), accountScope: "active", resetCredits: nil))
+            if i > 0 { source.submit(.init(rows: [observation(base + i * 1000, incomplete: false)])) }
+        }
+        let query = HistoryQuery(.day, anchor: now, provider: .claude, project: "demo")
+        let before = try await r.analytics(query, now: now, calendar: calendar)
+        XCTAssertEqual(before.weekly(.claude)?.cycles.first?.spans.count, 3)
+        ticket.submit(.init(rows: [observation(base + 1500, incomplete: true), observation(base + 6000, incomplete: true)]))
+        let streamed = try await r.analytics(query, now: now, calendar: calendar)
+        let days = await r.records(in: DateInterval(start: start, end: now))
+        let full = try HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: .bundled())
+        for value in [streamed, full] {
+            let spans = try XCTUnwrap(value.weekly(.claude)?.cycles.first?.spans)
+            XCTAssertEqual(spans.map(\.at), [base + 4000])
+        }
+    }
+}

@@ -138,7 +138,7 @@ extension HistoryAnalytics {
         case .interrupted: result = .interrupted
         case .waitingForUser, .paused: result = .waiting
         case .running, .waitingForBackground:
-            let ended = gaps[segment.provider]?.contains { $0 > segment.start && $0 <= clock } == true
+            let ended = segment.host == nil && gaps[segment.provider]?.contains { $0 > segment.start && $0 <= clock } == true
             result = ended || bounds.end <= clock ? .unconfirmed : .running
         default: result = .unconfirmed
         }

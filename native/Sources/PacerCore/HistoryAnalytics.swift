@@ -191,7 +191,8 @@ struct HistoryWork: Sendable {
             if next?.state == .gap && next?.evidenceEnd != true || gaps.contains(where: { $0 > mark.at && $0 < stop }) {
                 let cutoff = min(stop, gaps.first { $0 > mark.at } ?? stop)
                 let evidence = s.requests.values.map(\.at) + s.tools.values.compactMap(\.end)
-                stop = evidence.filter { $0 >= mark.at && $0 < cutoff }.max() ?? mark.at
+                // A connection can close in the same millisecond as its last frame.
+                stop = evidence.filter { $0 >= mark.at && (s.host == nil ? $0 < cutoff : $0 <= cutoff) }.max() ?? mark.at
                 partial = true
             }
             if stop > mark.at {
@@ -256,13 +257,13 @@ package struct HistoryAnalytics: Sendable {
         let roots = Dictionary(grouping: segments, by: \.session)
         let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
         let metered = Set(samples.map(\.provider))
-        var local = earlier, tasks: [HistoryWork] = []
+        var charges = earlier, tasks: [HistoryWork] = []
         var services = Set<AgentProvider>(), projects = Set<HistoryFolder>()
         for s in segments {
             let selected = query.provider == nil || query.provider == s.provider
-            if selected, s.host == nil, metered.contains(s.provider) {
+            if selected, metered.contains(s.provider) {
                 for request in s.requests.values {
-                    local[s.provider, default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
+                    charges[s.provider, default: []].append(HistoryCharge(request, provider: s.provider, pricing: pricing))
                 }
             }
             guard s.start < bounds.current.upperBound else { continue }
@@ -279,7 +280,7 @@ package struct HistoryAnalytics: Sendable {
                 guard owner.provider == s.provider, owner.host == s.host else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
-            let item = HistoryWork(s, root: root, project: folder, gaps: breaks[s.provider] ?? [])
+            let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? breaks[s.provider] ?? [] : [])
             if item.intersects(bounds.current) {
                 services.insert(s.provider)
                 if selected, !query.hideProjectNames, let folder, !item.accounting {
@@ -294,11 +295,11 @@ package struct HistoryAnalytics: Sendable {
         providers = services.sorted(by: HarnessRegistry.orderedBefore)
         folders = Array(projects.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }.prefix(512))
         work = tasks
-        for p in local.keys { local[p]?.sort { $0.at < $1.at } }
+        for p in charges.keys { charges[p]?.sort { $0.at < $1.at } }
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            return HistoryQuotaEstimator(samples: values, sortedCharges: local[p] ?? [], gaps: breaks[p] ?? [],
+            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], gaps: breaks[p] ?? [],
                                          calendar: calendar, now: now.historyMS, through: asOf)
         }
     }
@@ -339,7 +340,7 @@ package struct HistoryAnalytics: Sendable {
                 if let cycle {
                     let w = pricing.weight(r, provider: s.provider)
                     weight = weight + w
-                    if let point = cycle.point(at: r.at, scope: r.scope), s.host == nil {
+                    if let point = cycle.point(at: r.at, scope: r.scope) {
                         points += w.usd / point; measured = true
                     } else { missing = true }
                 }
@@ -404,7 +405,7 @@ extension HistoryRecorder {
                 // Keep the final request for cache reuse across the boundary,
                 // plus unfinished calls and the last tool end as gap evidence.
                 let last = segment.requests.values.max { $0.at < $1.at }
-                if segment.host == nil, metered.contains(segment.provider) {
+                if metered.contains(segment.provider) {
                     for r in segment.requests.values where r.id != last?.id {
                         earlier[segment.provider, default: []].append(HistoryCharge(r, provider: segment.provider, pricing: pricing))
                     }

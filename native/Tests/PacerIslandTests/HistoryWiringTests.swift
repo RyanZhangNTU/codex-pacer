@@ -9,6 +9,7 @@ final class HistoryWiringTests: XCTestCase {
     func testDemoNeverOpensARealHistoryStore() async {
         let model = IslandModel(demo: true, demoArguments: nil)
         XCTAssertNil(model.historyRecorder)
+        XCTAssertNil(model.remoteHistory)
         XCTAssertNil(model.historyLookup)
         for provider in AgentProvider.allCases { XCTAssertNil(model.historySource(provider)) }
         await model.shutdown()
@@ -66,5 +67,55 @@ final class HistoryWiringTests: XCTestCase {
         let remaining = try await recorder.estimateImport(changed)
         XCTAssertEqual(remaining.providers, [.claude])
         XCTAssertEqual(remaining.bytes, Int64(transcript.count))
+    }
+}
+
+extension HistoryWiringTests {
+    func testSleepAndQuitRetireRemoteReadersAndWakeRequiresNewBaseline() async throws {
+        let name = testDefaultsName("history-sleep")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = URL(fileURLWithPath: name).deletingLastPathComponent()
+        for key in ["codexHome", "claudeHome", "deepseekHome"] { defaults.set(root.appendingPathComponent(key).path, forKey: key) }
+        defaults.set(false, forKey: "monitorSSH")
+        defaults.set(false, forKey: IslandModel.monitorsDurableKey)
+        defaults.set("/nonexistent/codex", forKey: "codexExecutable")
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
+        let model = IslandModel(defaults: defaults, installation: .init(installed: [.codex]),
+            historyDirectory: root.appendingPathComponent("cycles"),
+            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
+        addTeardownBlock { await model.shutdown(); removeTestDefaults(name) }
+        let now = Date()
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { now })
+        model.historyRecorder = recorder
+        let target = RemoteActivityTarget(id: "fixture", name: "Synthetic", alias: "fixture", home: "")
+        let before = try XCTUnwrap(model.remoteHistory).connect(target, id: UUID())
+        let attached = await before.attach(.codex, root: "root", version: 1)
+        let old = try XCTUnwrap(attached)
+        let thread = UUID().uuidString
+        func batch(_ id: String) -> HistoryBatch {
+            let request = HistoryRequest(id: id, at: now.historyMS, tokens: .init(output: 10))
+            return .init(rows: [.init(thread: thread, turn: "turn", parent: nil, project: nil, model: nil,
+                started: nil, continuation: false, at: now.historyMS, fact: .request(request))])
+        }
+        old.submit(batch("live"))
+        await model.prepareForSleep()
+        XCTAssertFalse(old.isCurrent)
+        XCTAssertNil(model.remoteHistory)
+        await model.resumeAfterSleep()
+        old.submit(batch("stale"))
+        let obsolete = await before.attach(.codex, root: "root", version: 1)
+        XCTAssertNil(obsolete)
+        let after = try XCTUnwrap(model.remoteHistory).connect(target, id: UUID())
+        let resumed = await after.attach(.codex, root: "root", version: 1)
+        let current = try XCTUnwrap(resumed)
+        current.submit(batch("awake"))
+        let page = try await recorder.analytics(.init(.day, anchor: now), now: now.addingTimeInterval(1)).dayPage()
+        let task = try XCTUnwrap(page.tasks.first)
+        XCTAssertEqual(page.count, 1)
+        XCTAssertEqual(task.usage.requests, 2)
+        XCTAssertEqual(HistoryFormat.source(task), historyLabel("remote"))
+        await model.shutdown()
+        XCTAssertFalse(current.isCurrent)
+        XCTAssertNil(model.remoteHistory)
     }
 }

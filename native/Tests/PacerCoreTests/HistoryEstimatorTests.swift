@@ -444,3 +444,32 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertEqual(partial.cycles.first?.support, 18)
     }
 }
+
+extension HistoryEstimatorTests {
+    func testUnscopedRequestAtEitherReportingEdgeExcludesCrossingAndBarSplit() throws {
+        for minutes in [300, 10080] {
+            let samples = (0...4).map { i in
+                HistoryQuota(provider: .codex, scope: "active", window: "w", minutes: minutes,
+                    reset: base + minutes * 60_000, at: base + i * 60_000, used: Double(i))
+            }
+            let requests = samples.dropFirst().map {
+                HistoryRequest(id: String($0.at), at: $0.at, model: "gpt-6.3-astra",
+                               tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: "active")
+            }
+            for edge in [1, 2] {
+                let unknown = HistoryRequest(id: "unknown", at: samples[edge].at, tokens: .init())
+                let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests + [unknown],
+                    gaps: [], pricing: .bundled(), calendar: calendar, now: base + 300_000))
+                let cycle = try XCTUnwrap(estimator.cycles.first)
+                XCTAssertFalse(cycle.spans.contains { $0.at == samples[2].at })
+                XCTAssertEqual(cycle.spans.count, edge == 1 ? 2 : 1)
+                XCTAssertNotNil(cycle.point)
+                let bar = estimator.bar(base..<(base + 300_000))
+                XCTAssertEqual(bar.observed, 4)
+                XCTAssertNil(bar.local); XCTAssertNil(bar.other); XCTAssertNil(bar.rawLocal)
+                XCTAssertNil(estimator.point(at: samples[2].at, scope: nil))
+                XCTAssertNil(estimator.point(at: samples[2].at, scope: "other"))
+            }
+        }
+    }
+}

@@ -21,11 +21,13 @@ package final class HistoryRecorder: @unchecked Sendable {
     let clock: @Sendable () -> Date
     let store: HistoryStore
     let imports = HistoryImportControl()
+    let remote = RemoteHistoryState()
 
     package func releaseHistoryCache() { queue.async { self.store.releaseCache() } }
     private var bindings: [AgentProvider: UUID] = [:]
     private struct Account {
         let scope: String
+        let match: String
         var since: Int
         var captured: Int
         var windows: [String: QuotaWindow] = [:]
@@ -46,6 +48,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         queue.async {
             self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
+            self.remote.forgetProof(provider)
             self.accounts[provider] = nil
             self.gap(provider, at: source.since)
         }
@@ -55,6 +58,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         let now = clock().historyMS
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
+            self.remote.forgetProof(provider)
             self.accounts[provider] = nil
             self.gap(provider, at: now)
         }
@@ -86,6 +90,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
             queue.async {
                 self.stopImport()
+                self.remote.clear()
                 self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll()
                 next.resume(with: Result {
                     let now = self.clock().historyMS
@@ -107,10 +112,11 @@ package final class HistoryRecorder: @unchecked Sendable {
         let retention: HistoryRetention
         let bindings: [AgentProvider: UUID]
         let scopes: Set<String>
+        let remoteRevision: UInt64
     }
     private var epoch: Epoch {
         Epoch(generation: store.generation, since: store.status.since, retention: store.status.retention,
-              bindings: bindings, scopes: Set(accounts.values.map(\.scope)))
+              bindings: bindings, scopes: Set(accounts.values.map(\.scope)), remoteRevision: remote.revision)
     }
     func checkEpoch(_ expected: Epoch) async throws {
         let valid = await withCheckedContinuation { next in queue.async { next.resume(returning: self.epoch == expected) } }
@@ -192,6 +198,13 @@ package final class HistoryRecorder: @unchecked Sendable {
         let session = key.session(provider, home: source.home, thread: row.thread)
         let id = key.digest("segment", session, row.turn)
         let parent = row.parent.map { key.session(provider, home: source.home, thread: $0) }
+        append(row, provider: provider, session: session, id: id, parent: parent, host: nil,
+               transport: row.transport, scope: bound?.scope, key: key, floor: floor)
+    }
+
+    // Both collectors use the same segment, request and tool projection.
+    func append(_ row: HistoryObservation, provider: AgentProvider, session: String, id: String,
+                parent: String?, host: String?, transport: HistoryTransport, scope: String?, key: HistoryKey, floor: Int) {
         let started = min(row.started ?? row.at, row.at)
         // A late latency/accounting correction belongs to the request's day even
         // if the turn finished across midnight.
@@ -202,14 +215,24 @@ package final class HistoryRecorder: @unchecked Sendable {
         } else { base = HistoryStore.day(row.at) }
         store.edit(base) { day in
             if day.segments[id] == nil {
-                day.segments[id] = HistorySegment(id: id, session: session, provider: provider, parent: parent,
+                day.segments[id] = HistorySegment(id: id, session: session, provider: provider, parent: parent, host: host,
                     project: HistoryMetadata.project(row.project), model: HistoryMetadata.identifier(row.model),
                     start: max(floor, base, started), last: row.at, partial: started < floor || row.started == nil,
-                    origin: row.origin, transport: row.transport)
+                    origin: row.origin, transport: transport)
             }
+            guard day.segments[id]?.session == session, day.segments[id]?.provider == provider,
+                  day.segments[id]?.host == host else { return }
             if let parent { day.segments[id]?.parent = parent }
-            day.segments[id]?.apply(row, key: key, floor: floor, scope: bound?.scope)
+            day.segments[id]?.apply(row, key: key, floor: floor, scope: scope)
         }
+    }
+
+    // Only a trusted host-side verification can establish a match. The
+    // activity stream never supplies a scope or an account identifier.
+    func matchingScope(_ provider: AgentProvider, at: Int, match: String) -> String? {
+        guard let account = accounts[provider], account.match == match,
+              at >= account.since, at <= account.captured + 600_000 else { return nil }
+        return account.scope
     }
 
     fileprivate func quota(_ reading: QuotaSnapshot?, from source: HistorySource) {
@@ -217,7 +240,10 @@ package final class HistoryRecorder: @unchecked Sendable {
             let provider = source.provider
             guard self.bindings[provider] == source.id, let key = self.store.key else { return }
             guard let reading, let identity = reading.accountScope, !identity.isEmpty else {
-                if self.accounts.removeValue(forKey: provider) != nil { self.gap(provider, at: self.clock().historyMS) }
+                if self.accounts.removeValue(forKey: provider) != nil {
+                    self.remote.forgetProof(provider)
+                    self.gap(provider, at: self.clock().historyMS)
+                }
                 return
             }
             let at = reading.capturedAt.historyMS, now = self.clock().historyMS
@@ -226,8 +252,12 @@ package final class HistoryRecorder: @unchecked Sendable {
             let old = self.accounts[provider]
             guard old == nil || at >= old!.captured else { return }
             let changed = old?.scope != scope
-            if changed, old != nil { self.gap(provider, at: at) }
-            var account = changed ? Account(scope: scope, since: at, captured: at) : old!
+            if changed, old != nil {
+                self.remote.forgetProof(provider)
+                self.gap(provider, at: at)
+            }
+            var account = changed ? Account(scope: scope, match: key.digest("history-proof", provider.rawValue, identity),
+                                            since: at, captured: at) : old!
             let redeems = Set((reading.resetCredits?.credits ?? []).filter { $0.status == "redeemed" }.map { key.digest("reset", $0.id) })
             let redeemed = !changed && !redeems.subtracting(account.redeemed).isEmpty
             if reading.resetCredits?.credits != nil { account.redeemed.formUnion(redeems) }
@@ -259,6 +289,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         guard prior == nil || q.at > prior!.at else { return }
         var next = q
         next.gap = q.gap || prior.map { q.at - $0.at > 600_000 } != false
+        if let loss = remote.coverageLoss[q.provider], let prior, prior.at < loss, loss <= q.at { next.gap = true }
         let same = prior.map { $0.used == q.used && $0.reset == q.reset && $0.plan == q.plan && $0.at / 900_000 == q.at / 900_000 } == true
         store.edit(HistoryStore.day(q.at)) { day in
             if same, !next.gap, !next.redeemed, let i = seen[id], day.quota.indices.contains(i),
@@ -297,7 +328,7 @@ extension HistorySegment {
             if let start = request.start, start < floor {
                 request.start = nil; request.ttft = nil; request.timing = .unavailable; request.partial = true; partial = true
             }
-            if requests[request.id] != nil { requests[request.id]?.merge(request) }
+            if requests[request.id] != nil { requests[request.id]?.merge(request, remote: host != nil) }
             else { requests[request.id] = request }
         case .tool(var tool):
             tool.id = key.digest("tool", id, tool.id)

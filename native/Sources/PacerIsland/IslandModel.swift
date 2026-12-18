@@ -1920,6 +1920,14 @@ final class IslandModel: ObservableObject {
         return HistoryDetailLookup(recorder: historyRecorder, homes: [.codex: home, .claude: claudeHome, .deepseek: deepseekHome],
                                    files: MacFileSystem())
     }
+    private var remoteHistoryFactory: RemoteHistoryFactory?
+    var remoteHistory: RemoteHistoryFactory? {
+        guard let historyRecorder, !stopped, !sleeping, !demo else { return nil }
+        if let remoteHistoryFactory { return remoteHistoryFactory }
+        let factory = RemoteHistoryFactory(recorder: historyRecorder, providers: Set(enabledProviders))
+        remoteHistoryFactory = factory
+        return factory
+    }
     private var historySources: [AgentProvider: (Int, HistorySource)] = [:]
     func historySource(_ provider: AgentProvider) -> HistorySource? {
         guard let historyRecorder, !stopped, !sleeping, !demo, isModuleEnabled(provider) else { return nil }
@@ -2076,7 +2084,9 @@ final class IslandModel: ObservableObject {
     }
     /// A client-side removal/replacement retires only its owned collector/setup.
     func reconcileClaudeRemoteTargets(_ discovered: [RemoteActivityTarget]) {
-        if discovered != discoveredClaudeTargets { discoveredClaudeTargets = discovered }
+        if discovered != discoveredClaudeTargets || discovered.map(\.historyRoute) != discoveredClaudeTargets.map(\.historyRoute) {
+            discoveredClaudeTargets = discovered
+        }
         let targets = monitorsSSH ? sshMonitoring.monitored(discovered) : []
         for previous in claudeRemoteTargets where !targets.contains(previous) {
             cancelCodexRemoteProgress(targetID: previous.id)
@@ -2090,7 +2100,9 @@ final class IslandModel: ObservableObject {
             claudeRemoteCheckedAt.removeValue(forKey: previous.id)
             claudeStreamStatuses.removeValue(forKey: previous.id)
         }
-        if claudeRemoteTargets != targets { claudeRemoteTargets = targets }
+        if claudeRemoteTargets != targets || claudeRemoteTargets.map(\.historyRoute) != targets.map(\.historyRoute) {
+            claudeRemoteTargets = targets
+        }
         if codexDelegationLedger.remote.contains(where: { !targets.contains($0.target) }) {
             codexDelegationLedger.remote.removeAll { !targets.contains($0.target) }
             combineActivities()
@@ -3071,7 +3083,8 @@ final class IslandModel: ObservableObject {
             guard generation == self.claudeGeneration, !self.stopped else { return }
             // Local collection starts immediately; SSH route lookups cannot
             // hold up local lifecycle or quota presentation.
-            await self.claudeMonitor.start(home: sourceHome, history: self.historySource(.claude), remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
+            await self.claudeMonitor.start(home: sourceHome, history: self.historySource(.claude), remoteHistory: self.remoteHistory,
+                remoteTargets: self.claudeRemoteTargets, refreshPolicy: self.activityRefreshPolicy) { [weak self] values, statuses, requests, performance, delegation, revision in
                 guard let model = self else { return }
                 let excluded = await model.claudeMonitor.excludedLocalActivityIDs()
                 await MainActor.run {
@@ -3271,7 +3284,8 @@ final class IslandModel: ObservableObject {
         launchOwnedWork(.init(.remote, provider: .codex)) { [weak self] workTicket in
             guard let self else { return }
             defer { if generation == self.sourceGeneration { self.ownedWork.finish(workTicket) } }
-            await self.realtimeMonitor.startAsync(home: sourceHome, includeSSH: self.monitorsSSH, sshMonitoring: self.sshMonitoring,
+            await self.realtimeMonitor.startAsync(home: sourceHome, remoteHistory: self.remoteHistory,
+                includeSSH: self.monitorsSSH, sshMonitoring: self.sshMonitoring,
                 refreshPolicy: self.activityRefreshPolicy) { [weak self] snapshot in
                 // The monitor publishes serially. Keep that order on the UI
                 // queue so a later empty snapshot cannot overtake an ending.
@@ -3804,7 +3818,11 @@ final class IslandModel: ObservableObject {
     }
     private func performLifecycle(_ plan: ApplicationLifecycleCoordinator.Plan) {
         if plan.actions.contains(.suspendSources) || plan.actions.contains(.stopSources) {
+            remoteHistoryFactory?.stop()
+            remoteHistoryFactory = nil
             for provider in Array(historySources.keys) { retireHistory(provider) }
+        } else if !plan.changedProviders.isEmpty {
+            remoteHistoryFactory?.update(providers: Set(enabledProviders), resetting: plan.changedProviders)
         }
         if plan.changedProviders.contains(where: { harnessAccounts[$0] != nil }) {
             for provider in plan.changedProviders where harnessAccounts[provider] != nil && !isModuleEnabled(provider) {

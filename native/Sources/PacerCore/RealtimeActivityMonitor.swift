@@ -6,6 +6,7 @@ import Foundation
 /// read from Pacer's hook spool by `LocalActivityReader`.
 public actor RealtimeActivityMonitor {
     private let services: RealtimeActivityServices
+    private var remoteHistory: RemoteHistoryFactory?
     private let retryInterval: TimeInterval
     private var retryTask: Task<Void, Never>?
     private struct Configuration { let home: URL; let includeSSH: Bool; let useSSHFallback: Bool }
@@ -27,6 +28,7 @@ public actor RealtimeActivityMonitor {
         var source: Source
         let id: UUID
         let process: any ChildProcessConnection
+        let history: RemoteHistoryConnection?
         var buffer = Data()
         var lastFrame = Date()
         var state: RuntimeEventState
@@ -52,14 +54,18 @@ public actor RealtimeActivityMonitor {
         self.retryInterval = retryInterval.isFinite ? min(30, max(0.01, retryInterval)) : 30
     }
 
-    public func start(home: URL, includeSSH: Bool = true, sshMonitoring: SSHHostMonitoring = .init(), useSSHFallback: Bool = true, refreshPolicy: ActivityRefreshPolicy = .collapsed,
+    public func start(home: URL, remoteHistory: RemoteHistoryFactory? = nil, includeSSH: Bool = true,
+                      sshMonitoring: SSHHostMonitoring = .init(), useSSHFallback: Bool = true, refreshPolicy: ActivityRefreshPolicy = .collapsed,
                       update: @escaping @Sendable (RealtimeActivitySnapshot) -> Void) async {
-        await startAsync(home: home, includeSSH: includeSSH, sshMonitoring: sshMonitoring, useSSHFallback: useSSHFallback, refreshPolicy: refreshPolicy) { update($0) }
+        await startAsync(home: home, remoteHistory: remoteHistory, includeSSH: includeSSH, sshMonitoring: sshMonitoring,
+                         useSSHFallback: useSSHFallback, refreshPolicy: refreshPolicy) { update($0) }
     }
 
-    public func startAsync(home: URL, includeSSH: Bool = true, sshMonitoring: SSHHostMonitoring = .init(), useSSHFallback: Bool = true, refreshPolicy: ActivityRefreshPolicy = .collapsed,
+    public func startAsync(home: URL, remoteHistory: RemoteHistoryFactory? = nil, includeSSH: Bool = true,
+                           sshMonitoring: SSHHostMonitoring = .init(), useSSHFallback: Bool = true, refreshPolicy: ActivityRefreshPolicy = .collapsed,
                            update: @escaping @Sendable (RealtimeActivitySnapshot) async -> Void) async {
         guard !Task.isCancelled else { return }
+        self.remoteHistory = remoteHistory
         self.sshMonitoring = sshMonitoring
         startGeneration += 1
         let generation = startGeneration
@@ -158,7 +164,7 @@ public actor RealtimeActivityMonitor {
     public func shutdown(deadline: ShutdownDeadline = ShutdownDeadline()) async {
         let children = connections.values.map(\.process)
         startGeneration += 1; configuration = nil; discoveredTargets = []; retryTask?.cancel(); retryTask = nil
-        callback = nil
+        callback = nil; remoteHistory = nil
         for id in Array(connections.keys) { stop(id) }
         failed = [:]; retryAfter = [:]; disconnected = [:]; failureCounts = [:]
         await deadline.finish(readers: [], children: children)
@@ -204,6 +210,7 @@ public actor RealtimeActivityMonitor {
                     await self?.receive(bytes, id: source.id, identity: id)
                 }, ended: { [weak self] in await self?.closed(source.id, identity: id) })
             connections[source.id] = Connection(source: source, id: id, process: child,
+                history: source.target.flatMap { remoteHistory?.connect($0, id: id) },
                 state: RuntimeEventState(sourceID: source.id, sourceName: source.name))
             retryAfter.removeValue(forKey: source.id)
         } catch {
@@ -256,6 +263,7 @@ public actor RealtimeActivityMonitor {
 
     private func stop(_ id: String) {
         guard let connection = connections.removeValue(forKey: id) else { return }
+        connection.history?.close()
         connection.process.close()
     }
 

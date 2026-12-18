@@ -91,9 +91,16 @@ extension HistoryAnalytics {
     private var comparable: Bool {
         guard bounds.previous.lowerBound >= since else { return false }
         let from = bounds.previous, to = current
-        let relevant = Set(work.map(\.provider))
+        func breaksComparison(_ at: Int) -> Bool {
+            (from.contains(at) && at != from.lowerBound) || (to.contains(at) && at != to.lowerBound)
+        }
+        var relevant = Set<AgentProvider>()
+        for item in work {
+            if item.segment.host == nil { relevant.insert(item.provider) }
+            else if item.segment.marks.contains(where: { $0.state == .gap && breaksComparison($0.at) }) { return false }
+        }
         return !gaps.contains { provider, times in
-            relevant.contains(provider) && times.contains { (from.contains($0) && $0 != from.lowerBound) || (to.contains($0) && $0 != to.lowerBound) }
+            relevant.contains(provider) && times.contains(where: breaksComparison)
         }
     }
     func summary() -> HistorySummary {

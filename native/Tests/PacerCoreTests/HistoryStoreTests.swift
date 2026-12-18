@@ -405,3 +405,247 @@ extension HistoryStoreTests {
         XCTAssertEqual(try HistoryShard.decode(bytes, base: base).segments[id], s)
     }
 }
+
+extension RemoteHistoryConnection {
+    func ticket(_ reader: RemoteHistoryReader = .codex, root: String = "SENTINEL-root") async throws -> RemoteHistoryTicket {
+        let ticket = await attach(reader, root: root, version: 1)
+        return try XCTUnwrap(ticket)
+    }
+}
+
+extension HistoryStoreTests {
+    private var thread: String { "019a0000-0000-7000-8000-000000000001" }
+    private func target(_ alias: String, route: String? = nil) -> RemoteActivityTarget {
+        var target = RemoteActivityTarget(id: "remote-ssh-discovered:" + alias, name: "SENTINEL user@address",
+                                          alias: alias, home: "/SENTINEL-home")
+        target.historyRoute = route
+        return target
+    }
+    private func row(_ offset: Int, _ fact: HistoryObservation.Fact, child: Bool = false) -> HistoryObservation {
+        .init(thread: child ? "019a0000-0000-7000-8000-000000000002" : thread, turn: "turn",
+              parent: child ? thread : nil, project: "fixture", model: "gpt-6.3-astra",
+              started: now.historyMS, continuation: false, at: now.historyMS + offset, fact: fact)
+    }
+    private func usage(_ offset: Int, _ id: String, at: Int? = nil, timingOnly: Bool = false) -> HistoryObservation {
+        let tokens = timingOnly ? HistoryTokens(output: 2) : .init(input: 10, read: 0, write: 0, output: 2)
+        return row(offset, .request(.init(id: id, at: now.historyMS + (at ?? offset), tokens: tokens,
+            start: now.historyMS + offset - 1, end: now.historyMS + offset, timing: .reported, scope: "untrusted")))
+    }
+    private func quota(_ provider: AgentProvider = .codex, _ account: String, _ seconds: Double) -> QuotaSnapshot {
+        let window = QuotaWindow(id: "codex/primary", usedPercent: 10, durationMinutes: 10080,
+                                 resetsAt: now.addingTimeInterval(30_000))
+        return .init(buckets: [.init(id: provider.rawValue, name: "fixture", plan: nil, windows: [window], credits: nil)],
+                     capturedAt: now.addingTimeInterval(seconds), accountScope: account, resetCredits: nil)
+    }
+
+    func testRemoteSessionsSeparateMachinesRootsAndProvidersButShareReadersAndParents() async throws {
+        let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [now] in now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex, .claude])
+        var a = target("SENTINEL-a", route: "SENTINEL-route")
+        a.sameMachineIDs = [target("SENTINEL-alias").id]
+        let first = factory.connect(a, id: UUID())
+        let direct = try await first.ticket()
+        let alias = factory.connect(target("SENTINEL-alias"), id: UUID())
+        let runner = try await alias.ticket(.delegation)
+        let second = try await factory.connect(target("SENTINEL-b"), id: UUID()).ticket()
+        let claude = try await alias.ticket(.claude)
+        XCTAssertEqual(direct.host, runner.host)
+        XCTAssertEqual(claude.host, runner.host)
+        XCTAssertNotEqual(direct.host, second.host)
+        XCTAssertEqual(recorder.queue.sync { recorder.store.live }, [:])
+        let local = recorder.bind(.codex, home: home)
+        let batch = HistoryBatch(rows: [row(0, .state(.running)), usage(10, "r"), row(20, .state(.completed)),
+                                        row(1, .state(.running), child: true), row(15, .state(.completed), child: true)])
+        local.submit(batch); direct.submit(batch); second.submit(batch); claude.submit(batch)
+        runner.submit(batch)
+        let changed = try await first.ticket(root: "SENTINEL-replaced")
+        XCTAssertFalse(direct.isCurrent)
+        XCTAssertTrue(runner.isCurrent)
+        direct.submit(.init(rows: [usage(30, "stale")]))
+        changed.submit(batch)
+        await recorder.flush()
+        let key = try XCTUnwrap(recorder.queue.sync { recorder.store.key })
+        let names = await recorder.remoteDisplayNames()
+        XCTAssertEqual(names[second.host], "SENTINEL-b")
+        let read = HistoryRecorder(storage: files, clock: { [now] in now })
+        let days = await read.records(in: interval)
+        let segments = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(segments.count, 10)
+        XCTAssertEqual(Set(segments.map(\.session)).count, 10)
+        let roots = segments.filter { $0.parent == nil }
+        XCTAssertEqual(roots.count, 5)
+        XCTAssertEqual(roots.first { $0.host == nil }?.session, key.session(.codex, home: home, thread: thread))
+        XCTAssertEqual(roots.filter { $0.host == direct.host && $0.provider == .codex }.count, 2)
+        for root in roots {
+            XCTAssertEqual(root.requests.count, 1)
+            XCTAssertEqual(root.transport, root.host == nil ? .local : .ssh)
+            let child = try XCTUnwrap(segments.first { $0.parent == root.session })
+            XCTAssertEqual(child.origin, root.origin)
+            XCTAssertEqual(child.host, root.host)
+        }
+        XCTAssertEqual(roots.filter { $0.origin == .delegated }.count, 1)
+        let reopened = await read.remoteDisplayNames()
+        XCTAssertTrue(reopened.isEmpty)
+        XCTAssertTrue(files.files.values.allSatisfy { $0.range(of: Data("SENTINEL".utf8)) == nil })
+    }
+
+    func testRemoteLabelBoundsRepointAndProfileIdentity() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let original = try await factory.connect(target("one", route: "a"), id: UUID()).ticket()
+        let repointed = try await factory.connect(target("one", route: "b"), id: UUID()).ticket()
+        let fallback = try await factory.connect(target("one"), id: UUID()).ticket()
+        XCTAssertEqual(Set([original.host, repointed.host, fallback.host]).count, 3)
+        let wsl = RemoteActivityTarget(id: "wsl:one", name: "/unsafe", alias: "192.0.2.1", home: "")
+        let profile = try await factory.connect(wsl, id: UUID()).ticket()
+        XCTAssertNotEqual(profile.host, fallback.host)
+        profile.submit(.init(rows: [usage(1, "w")]))
+        let days = await recorder.records(in: interval)
+        XCTAssertEqual(days.first?.segments.values.first?.transport, .wsl)
+        let names = await recorder.remoteDisplayNames()
+        XCTAssertEqual(names[profile.host], "WSL")
+        for i in 0..<70 {
+            let c = factory.connect(.init(id: "fixture-\(i)", name: String(repeating: "x", count: 80),
+                                          alias: "unsafe\n", home: ""), id: UUID())
+            _ = try await c.ticket()
+            c.close()
+        }
+        let bounded = await recorder.remoteDisplayNames()
+        XCTAssertEqual(bounded.count, 64)
+        XCTAssertTrue(bounded.values.allSatisfy { ["one", "SSH", "WSL"].contains($0) })
+    }
+
+    func testRemoteReconnectClearAndResetRevokeQueuedCallbacksWithoutBackfill() async throws {
+        let clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+        let first = factory.connect(target("a"), id: UUID())
+        let old = await first.attach(.codex, root: "root", version: 0)
+        XCTAssertNil(old)
+        let ticket = try await first.ticket()
+        ticket.submit(.init(rows: [row(0, .state(.running)), usage(100, "accepted")]))
+        await recorder.flush()
+        clock.advance(1)
+        let reconnect = factory.connect(target("a"), id: UUID())
+        let replacement = try await reconnect.ticket()
+        XCTAssertFalse(ticket.isCurrent)
+        XCTAssertEqual(replacement.since, now.historyMS + 1000)
+        ticket.submit(.init(rows: [usage(2000, "obsolete")]))
+        first.close()
+        replacement.submit(.init(rows: [usage(999, "early"), usage(1100, "prior", at: 999),
+            row(1000, .state(.running)), usage(1200, "current"), usage(301001, "ahead"), usage(1500, "future", at: 301001)]))
+        let before = await recorder.records(in: interval)
+        let segment = try XCTUnwrap(HistoryDay.joinedSegments(before).first)
+        XCTAssertEqual(segment.requests.count, 2)
+        XCTAssertEqual(segment.marks.map(\.state), [.running, .gap, .running])
+        XCTAssertTrue(segment.partial)
+        XCTAssertTrue(before.allSatisfy { $0.gaps.isEmpty })
+        replacement.submit(.init(gaps: [now.historyMS + 1300]))
+        await recorder.flush()
+        XCTAssertFalse(replacement.isCurrent)
+        let attached = try await reconnect.ticket()
+        clock.advance(2)
+        try await recorder.clear()
+        XCTAssertFalse(attached.isCurrent)
+        attached.submit(.init(rows: [usage(4000, "cleared")]))
+        let fresh = try await reconnect.ticket()
+        fresh.submit(.init(rows: [usage(2999, "pre-clear"), usage(3100, "fresh")]))
+        factory.update(providers: [])
+        fresh.submit(.init(rows: [usage(3200, "disabled")]))
+        let disabled = await reconnect.attach(.codex, root: "root", version: 1)
+        XCTAssertNil(disabled)
+        let after = await recorder.records(in: interval)
+        XCTAssertEqual(HistoryDay.joinedSegments(after).flatMap { $0.requests.values }.map(\.at), [now.historyMS + 3100])
+        XCTAssertTrue(recorder.queue.sync { recorder.store.live.isEmpty })
+    }
+
+    func testRemoteReaderHandoffDoesNotLoseATurnOrBridgeQuotaCoverage() async throws {
+        let clock = HookTestClock()
+        let r = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
+        let local = r.bind(.codex, home: home)
+        local.quota(quota(.codex, "a", 0))
+        let factory = RemoteHistoryFactory(recorder: r, providers: [.codex, .claude])
+        let a = factory.connect(target("a"), id: UUID()), b = factory.connect(target("a"), id: UUID())
+        let direct = try await a.ticket(), runner = try await b.ticket(.delegation)
+        let begin = HistoryBatch(rows: [row(0, .state(.running)), usage(100, "same")])
+        direct.submit(begin); runner.submit(begin)
+        clock.advance(1)
+        a.close()
+        runner.submit(.init(rows: [row(2000, .state(.completed))]))
+        local.quota(quota(.codex, "a", 2))
+        b.close()
+        let days = await r.records(in: interval)
+        let turn = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(turn.requests.count, 1)
+        XCTAssertEqual(turn.marks.map(\.state), [.running, .completed])
+        XCTAssertEqual(days.flatMap { $0.gaps[.codex] ?? [] }, [now.historyMS])
+        XCTAssertEqual(days.flatMap(\.quota).map(\.gap), [true, true])
+    }
+
+    func testRemoteRetentionCannotResurrectPrunedDayOrPersistInvalidNestedTimes() async throws {
+        let clock = HookTestClock()
+        let r = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: r, providers: [.codex])
+        let ticket = try await factory.connect(target("a"), id: UUID()).ticket()
+        ticket.submit(.init(rows: [usage(1, "one"), row(2, .tool(.init(id: "bad", start: Int.min))),
+            row(3, .compact(.init(at: Int.max, trigger: .automatic)))]))
+        let first = await r.records(in: interval)
+        let s = try XCTUnwrap(HistoryDay.joinedSegments(first).first)
+        XCTAssertTrue(s.tools.isEmpty && s.compactions.isEmpty)
+        clock.advance(31 * 86400)
+        try await r.setRetention(.month)
+        ticket.submit(.init(rows: [usage(10, "expired"), usage(31 * HistoryShard.span, "recent")]))
+        let old = await r.records(in: interval)
+        XCTAssertTrue(old.isEmpty)
+        let recent = await r.records(in: DateInterval(start: now.addingTimeInterval(clock.now), duration: 60))
+        XCTAssertEqual(HistoryDay.joinedSegments(recent).first?.requests.count, 1)
+    }
+
+    func testRemoteScopeRequiresProofAtAccountingTimeAndCannotBeUpgradedByReplay() async throws {
+        let clock = HookTestClock()
+        let r = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
+        let source = r.bind(.codex, home: home)
+        source.quota(quota(.codex, "a", 0))
+        let factory = RemoteHistoryFactory(recorder: r, providers: [.codex])
+        let c = factory.connect(target("a"), id: UUID())
+        let t = try await c.ticket()
+        t.submit(.init(rows: [usage(1000, "no-proof"), row(100, .rollout(window: "codex/primary", minutes: 10080,
+            reset: now.historyMS + 30_000_000, used: 20))]))
+        t.verifyAccount("b", capturedAt: now)
+        t.submit(.init(rows: [usage(1100, "mismatch")]))
+        t.verifyAccount("a", capturedAt: now.addingTimeInterval(2))
+        t.submit(.init(rows: [usage(2300, "late", at: 1200), usage(2400, "matched"),
+                              usage(2500, "no-proof", timingOnly: true)]))
+        source.submit(.init(rows: [usage(2500, "local")]))
+        let days = await r.records(in: interval)
+        XCTAssertEqual(days.flatMap(\.quota).map(\.used), [10])
+        let scope = try XCTUnwrap(days.flatMap(\.quota).first?.scope)
+        let roots = HistoryDay.joinedSegments(days)
+        XCTAssertEqual(roots.first { $0.host == nil }?.requests.values.first?.scope, scope)
+        let remote = try XCTUnwrap(roots.first { $0.host != nil })
+        XCTAssertEqual(remote.requests.count, 4)
+        XCTAssertEqual(remote.requests.values.filter { $0.scope == scope }.map(\.at), [now.historyMS + 2400])
+        clock.advance(610)
+        source.quota(quota(.codex, "a", 610))
+        t.submit(.init(rows: [usage(610001, "expired")]))
+        t.verifyAccount("a", capturedAt: now.addingTimeInterval(610))
+        t.submit(.init(rows: [usage(610002, "renewed")]))
+        let renewed = await r.records(in: interval)
+        XCTAssertEqual(HistoryDay.joinedSegments(renewed).first { $0.host != nil }?.requests.values.compactMap(\.scope).count, 2)
+        source.quota(quota(.codex, "b", 611))
+        t.submit(.init(rows: [usage(612000, "after-switch")]))
+        let switched = await r.records(in: interval)
+        XCTAssertEqual(switched.flatMap(\.quota).count, 1)
+        XCTAssertTrue(HistoryDay.joinedSegments(switched).allSatisfy { $0.requests.values.allSatisfy { $0.scope == nil } })
+        source.quota(quota(.codex, "a", 613))
+        t.submit(.init(rows: [usage(614000, "switched-back")]))
+        let replacement = try await c.ticket()
+        replacement.submit(.init(rows: [usage(615000, "no-renewal")]))
+        replacement.verifyAccount("a", capturedAt: now.addingTimeInterval(613))
+        replacement.submit(.init(rows: [usage(615000, "switched-back")]))
+        let final = await r.records(in: interval)
+        let requests = try XCTUnwrap(HistoryDay.joinedSegments(final).first { $0.host != nil }).requests.values
+        XCTAssertEqual(requests.count, 9)
+        XCTAssertEqual(requests.compactMap(\.scope).count, 2)
+    }
+}

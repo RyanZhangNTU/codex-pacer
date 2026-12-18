@@ -15,6 +15,7 @@ public actor ClaudeActivityMonitor {
     private var home: URL?
     private var localReader: ClaudeActivityReader
     private var historySource: HistorySource?
+    private var remoteHistory: RemoteHistoryFactory?
     private var local = ClaudeActivityState()
     private func submitHistory() {
         if let batch = local.history {
@@ -49,6 +50,7 @@ public actor ClaudeActivityMonitor {
         let target: RemoteActivityTarget
         let identity: UUID
         let process: any ChildProcessConnection
+        let history: RemoteHistoryConnection?
         var buffer = Data()
         var state: ClaudeActivityState
         var delegation = ClaudeSSHDelegationState()
@@ -78,16 +80,20 @@ public actor ClaudeActivityMonitor {
         self.maximumRemoteTargets = min(16, max(1, maximumRemoteTargets))
         localReader = ClaudeActivityReader(files: files, clock: clock)
     }
-    public func start(home: URL, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
+    public func start(home: URL, remoteHistory: RemoteHistoryFactory? = nil, remoteTargets: [RemoteActivityTarget] = [],
+                      refreshPolicy: ActivityRefreshPolicy = .collapsed,
                       retryingRemoteSources: Set<String> = [], update: @escaping Update) async {
-        await start(home: home, remoteTargets: remoteTargets, refreshPolicy: refreshPolicy, retryingRemoteSources: retryingRemoteSources) {
+        await start(home: home, remoteHistory: remoteHistory, remoteTargets: remoteTargets, refreshPolicy: refreshPolicy,
+                    retryingRemoteSources: retryingRemoteSources) {
             rows, statuses, attention, performance, _, _ in await update(rows, statuses, attention, performance)
         }
     }
-    public func start(home: URL, history: HistorySource? = nil, remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
+    public func start(home: URL, history: HistorySource? = nil, remoteHistory: RemoteHistoryFactory? = nil,
+                      remoteTargets: [RemoteActivityTarget] = [], refreshPolicy: ActivityRefreshPolicy = .collapsed,
                       retryingRemoteSources: Set<String> = [], update: @escaping DelegationUpdate) async {
         // A (re)start always delivers: the host may have cleared its copy.
         let revision = targetRevision
+        self.remoteHistory = remoteHistory
         callback = update; policy = refreshPolicy; lastPublication = nil
         if self.home != home {
             stopLocal(); self.home = home; localReader.reset(); local = ClaudeActivityState()
@@ -122,7 +128,13 @@ public actor ClaudeActivityMonitor {
             makeSSHArguments(target) != nil
         }.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
         let before = Set(connections.keys).union(disconnected.keys)
-        for (id, connection) in connections where wanted[id] != connection.target { stopRemote(id); disconnected.removeValue(forKey: id) }
+        for (id, connection) in connections {
+            if let target = wanted[id], target == connection.target {
+                if previous[id]?.historyRoute == nil { connection.history?.resolved(target) }
+            } else {
+                stopRemote(id); disconnected.removeValue(forKey: id)
+            }
+        }
         for id in Array(disconnected.keys) where wanted[id] == nil || previous[id] != wanted[id] { disconnected.removeValue(forKey: id); retry.removeValue(forKey: id) }
         retry = retry.filter { wanted[$0.key] != nil }
         failureCounts = failureCounts.filter { wanted[$0.key] != nil }
@@ -192,7 +204,7 @@ public actor ClaudeActivityMonitor {
     }
     public func shutdown(deadline: ShutdownDeadline = ShutdownDeadline()) async {
         let children = connections.values.map(\.process)
-        callback = nil; lastPublication = nil; stopLocal(); home = nil
+        callback = nil; remoteHistory = nil; lastPublication = nil; stopLocal(); home = nil
         for id in Array(connections.keys) { stopRemote(id) }
         wanted.removeAll(); disconnected.removeAll(); retry.removeAll(); localReader.reset(); local = ClaudeActivityState()
         await deadline.finish(readers: [], children: children)
@@ -300,6 +312,7 @@ public actor ClaudeActivityMonitor {
                     await self?.receiveRemote(bytes, id: target.id, identity: identity)
                 }, ended: { [weak self] in await self?.remoteEOF(target.id, identity: identity) })
             connections[target.id] = Connection(target: target, identity: identity, process: process,
+                history: remoteHistory?.connect(target, id: identity),
                 state: disconnected.removeValue(forKey: target.id) ?? ClaudeActivityState(sourceID: target.id, sourceName: target.name), lastFrame: clock())
         } catch {
             retry[target.id] = clock().addingTimeInterval(backoff(target.id))
@@ -375,6 +388,7 @@ public actor ClaudeActivityMonitor {
     private func stopRemote(_ id: String) {
         guard let connection = connections.removeValue(forKey: id) else { return }
         // The host owns stdin EOF, IO cancellation and termination escalation.
+        connection.history?.close()
         connection.process.close()
     }
     private func publish() async {

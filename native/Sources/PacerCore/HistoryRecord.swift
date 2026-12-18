@@ -89,7 +89,7 @@ package struct HistoryRequest: Equatable, Sendable {
         let speed = Double(output) * 1000 / Double(ms)
         return speed <= 2_000 ? speed : nil
     }
-    mutating func merge(_ next: Self) {
+    mutating func merge(_ next: Self, remote: Bool = false) {
         // Usage and OTLP arrive independently, sometimes in the opposite order.
         if next.tokens.input != nil, tokens.input == nil || next.at >= at {
             let exactOutput = timing == .reported && !imported ? tokens.output : nil
@@ -111,9 +111,11 @@ package struct HistoryRequest: Equatable, Sendable {
         if model == nil || next.tokens.input != nil { model = next.model ?? model }
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
-        // A later block or a linked import fragment can supply attribution
-        // missing from the first observation of this request.
-        if scope == nil { scope = next.scope }
+        // A linked local import can supply missing attribution. A remote
+        // correction cannot grant proof retroactively or move it across accounts.
+        if remote {
+            if next.tokens.input != nil && next.scope != scope { scope = nil }
+        } else if scope == nil { scope = next.scope }
         partial = partial || next.partial
         if next.origin == .delegated { origin = .delegated }
     }
@@ -256,6 +258,10 @@ package struct HistoryDay: Equatable, Sendable {
         for day in days {
             for (id, next) in day.segments {
                 guard var old = result.removeValue(forKey: id) else { result[id] = next; continue }
+                guard old.provider == next.provider, old.host == next.host, old.session == next.session else {
+                    result[id] = old
+                    continue
+                }
                 old.start = min(old.start, next.start); old.last = max(old.last, next.last)
                 old.partial = old.partial || next.partial; old.continuation = old.continuation || next.continuation
                 old.project = next.project ?? old.project; old.model = next.model ?? old.model
@@ -270,7 +276,7 @@ package struct HistoryDay: Equatable, Sendable {
                 old.marks += next.marks.filter { known.insert($0).inserted }
                 for item in next.compactions where !old.compactions.contains(item) { old.compactions.append(item) }
                 for (key, request) in next.requests {
-                    if old.requests[key] != nil { old.requests[key]?.merge(request) }
+                    if old.requests[key] != nil { old.requests[key]?.merge(request, remote: old.host != nil) }
                     else { old.requests[key] = request }
                 }
                 for (key, tool) in next.tools {
@@ -280,12 +286,12 @@ package struct HistoryDay: Equatable, Sendable {
                 result[id] = old
             }
         }
-        var graph = CodexHistoryGraph()
-        for s in result.values { graph.observe(s) }
-        graph.resolve()
+        var graphs = [String?: CodexHistoryGraph]()
+        for s in result.values where s.provider == .codex { graphs[s.host, default: .init()].observe(s) }
+        for host in graphs.keys { graphs[host]?.resolve() }
         return result.values.map { s in
             var value = s
-            if s.provider == .codex {
+            if s.provider == .codex, let graph = graphs[s.host] {
                 value.parent = s.parent ?? graph.parents[s.session]
                 if graph.delegated.contains(s.session) { value.markDelegated() }
             }

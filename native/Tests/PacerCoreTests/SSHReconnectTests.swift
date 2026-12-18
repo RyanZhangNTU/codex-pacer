@@ -116,6 +116,32 @@ final class SSHReconnectTests: XCTestCase {
         await monitor.shutdown()
     }
 
+    func testHistoryRouteResolutionLeavesExistingHelperAndTicketIdentityAlone() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles())
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude, .codex])
+        let launcher = Launcher()
+        let monitor = ClaudeActivityMonitor(sshExecutable: URL(fileURLWithPath: "/fixture/ssh"), processes: launcher,
+            fileEvents: NoEvents(), telemetryTransport: NoTelemetry(), remoteMirrorSessionIDs: { _ in [] },
+            files: TestFileSystem(), clock: { Date() }, sshArguments: { ["-T", "--", $0.alias] })
+        var a = target("initial")
+        await monitor.start(home: home(), remoteHistory: factory, remoteTargets: [a]) { _, _, _, _ in }
+        let connection = factory.connect(a, id: UUID())
+        a.historyRoute = "resolved"
+        await monitor.updateRemoteTargets([a])
+        connection.resolved(a)
+        let attached = try await connection.ticket(.claude)
+        let direct = try await factory.connect(a, id: UUID()).ticket()
+        XCTAssertEqual(attached.host, direct.host)
+        a.historyRoute = "repointed"
+        await monitor.updateRemoteTargets([a])
+        connection.resolved(a)
+        let runner = try await connection.ticket(.delegation)
+        XCTAssertEqual(runner.host, attached.host)
+        XCTAssertEqual(launcher.children.count, 1)
+        XCTAssertEqual(launcher.children.first?.closeCount, 0)
+        await monitor.shutdown()
+    }
+
     func testClaudeReconnectsOnlyFailedSSHHostsAndKeepsParkedHostsAndWSL() async throws {
         let launcher = Launcher()
         let targets = [target("down"), target("up"), target("nohome"), target("distro", id: ConnectionSource.wslPrefix + "distro")]
