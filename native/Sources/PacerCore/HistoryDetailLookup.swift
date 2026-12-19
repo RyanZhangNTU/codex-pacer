@@ -11,6 +11,14 @@ package struct HistoryLiveDetail: Sendable {
     package var commands: [String: String] = [:]
 }
 
+/// A task running on this Mac, by its service and thread.
+package struct HistoryLiveCandidate: Sendable, Hashable {
+    package let provider: AgentProvider
+    package let thread: String
+    package let id: String
+    package init(provider: AgentProvider, thread: String, id: String) { self.provider = provider; self.thread = thread; self.id = id }
+}
+
 package struct HistoryDetailLookup: Sendable {
     let recorder: HistoryRecorder
     let homes: [AgentProvider: URL]
@@ -36,6 +44,18 @@ package struct HistoryDetailLookup: Sendable {
         var detail = result[first.session] ?? .init(title: first.project)
         if first.origin == .delegated { detail.title = first.project }
         return detail
+    }
+
+    /// Maps the tasks running on this Mac to their History ids, so a task
+    /// page can show the same live readings as the task list.
+    package func liveTaskIDs(_ sessions: [HistoryLiveCandidate]) async -> [String: String] {
+        guard !sessions.isEmpty, let key = await recorder.lookupKey() else { return [:] }
+        var ids: [String: String] = [:]
+        for session in sessions.prefix(256) {
+            guard let home = homes[session.provider] else { continue }
+            ids[key.session(session.provider, home: home, thread: session.thread)] = session.id
+        }
+        return ids
     }
 
     /// Titles show on one line. A first message that spans lines keeps its

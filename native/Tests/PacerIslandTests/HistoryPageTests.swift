@@ -14,11 +14,14 @@ private struct HistoryExample: Sendable {
     let task = "landing"
     static let projects = ["codex-pacer", "notes-app", "landing-page", "data-pipeline", "research-scripts"]
 
-    init(full: Bool = false) {
+    /// `live` stops the clock at 16:42:30 on Friday, while a Claude task works;
+    /// `finished` ends that task just before.
+    init(full: Bool = false, live: Bool = false, finished: Bool = false) {
         let monday = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 14))!.historyMS
         let span = HistoryShard.span
         anchor = (monday + 2 * span).historyDate
-        now = (monday + 5 * span - 1).historyDate
+        let clock = live ? monday + 4 * span + (16 * 60 + 42) * 60_000 + 30_000 : monday + 5 * span - 1
+        now = clock.historyDate
         var result = HistoryDay()
         for d in (full ? -49 : 2)...(full ? 4 : 2) {
             let date = monday + d * span
@@ -38,6 +41,7 @@ private struct HistoryExample: Sendable {
                     let project = Self.projects[(d + j + hour + 50) % 5]
                     let count = (j + hour + d + 50) % 4 * 8 + 24
                     let length = count * 55_000
+                    if at + length > clock { continue }
                     var s = HistorySegment(id: id, session: id, provider: provider, project: project, model: model,
                         start: at, last: at + length, partial: false,
                         marks: [.init(at: at, state: .running), .init(at: at + length, state: .completed)])
@@ -54,6 +58,7 @@ private struct HistoryExample: Sendable {
                 guard !wallet else { continue }
                 for q in 0..<96 {
                     let at = date + q * 900000
+                    if at > clock { break }
                     let rise = min(10, steps.filter { $0 < at }.count)
                     used = cycle * 10 + rise
                     result.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10080, reset: reset,
@@ -91,10 +96,53 @@ private struct HistoryExample: Sendable {
             }
             result.segments[id] = segment
         }
+        if live { Self.addRunningTask(to: &result, now: clock, finished: finished) }
         day = result
     }
+
+    /// Two turns of a Claude task: the latest started 30 minutes ago, compacted
+    /// once, and now runs a test while a dev server keeps running.
+    private static func addRunningTask(to day: inout HistoryDay, now: Int, finished: Bool) {
+        let first = now - 50 * 60_000, second = now - 30 * 60_000
+        var turns = [HistorySegment(id: "live-0", session: "live", provider: .claude, project: "notes-app", model: "claude-opus-5-5",
+                                    start: first, last: first + 13 * 60_000, partial: false,
+                                    marks: [.init(at: first, state: .running), .init(at: first + 13 * 60_000, state: .completed)]),
+                     HistorySegment(id: "live-1", session: "live", provider: .claude, project: "notes-app", model: "claude-opus-5-5",
+                                    start: second, last: now - 8_000, partial: false, marks: [.init(at: second, state: .running)])]
+        var n = 0
+        for (k, (from, until)) in [(first, first + 12 * 60_000), (second, now - 50_000)].enumerated() {
+            var t = from
+            while t + 15_000 <= until {
+                let key = "live-\(n)", ttft = 1100 + n % 6 * 90
+                let output = 620 + n * 137 % 780, generation = 9_000 + n * 53 % 6_000
+                let end = t + ttft + generation
+                // Context climbs, drops at the compaction 18 minutes ago, then climbs again.
+                let compacted = k == 1 && t >= now - 18 * 60_000
+                let context = compacted ? 61_000 + (t - (now - 18 * 60_000)) / 15_000 * 1_150 : 64_000 + n * 1_350
+                let tokens = HistoryTokens(input: 300 + n % 5 * 90, read: context - 2_600, write: 2_300, write1h: 2_300, output: output)
+                turns[k].requests[key] = .init(id: key, at: end, model: "claude-opus-5-5", tokens: tokens, start: t, end: end,
+                    ttft: ttft, timing: .reported, firstOutput: .reported, context: context, capacity: 200_000, scope: "demo")
+                let tool = "live-tool-\(n)", name = ["Read", "Edit", "Bash", "Grep"][n % 4]
+                let next = end + 4_000 + n * 911 % 18_000
+                turns[k].tools[tool] = .init(id: tool, name: name, start: end + 300, end: next - 400, mode: .foreground)
+                t = next
+                n += 1
+            }
+        }
+        turns[1].compactions = [.init(at: now - 18 * 60_000, trigger: .automatic)]
+        turns[1].tools["live-server"] = .init(id: "live-server", name: "Bash", start: second + 120_000, end: nil, mode: .background)
+        turns[1].tools["live-test"] = .init(id: "live-test", name: "Bash", start: now - 47_000, end: nil, mode: .foreground)
+        let last = turns[1].requests.values.max { ($0.start ?? 0) < ($1.start ?? 0) }
+        turns[1].context = last?.context; turns[1].capacity = 200_000; turns[1].contextAt = last?.end
+        if finished {
+            turns[1].tools["live-server"]?.end = now - 9_000
+            turns[1].tools["live-test"]?.end = now - 9_000
+            turns[1].marks.append(.init(at: now - 8_000, state: .completed))
+        }
+        for turn in turns { day.segments[turn.id] = turn }
+    }
     func actions(empty: Bool = false) -> HistorySourceActions {
-        .init(load: { route in
+        var actions = HistorySourceActions(load: { route in
             let source = try HistoryAnalytics(days: empty ? [] : [day], query: route.query, now: now, pricing: .bundled())
             return HistoryDisplay(source, route: route)
         }, lookup: { records, id in
@@ -123,6 +171,30 @@ private struct HistoryExample: Sendable {
             }
             return HistoryTaskIndex(rows: rows, query: query, interval: interval, now: now, offset: offset, calendar: .current)
         }, export: { _,_ in Data() })
+        let clock = now
+        actions.now = { clock }
+        return actions
+    }
+}
+
+extension HistoryExample {
+    /// The island's row for the running task: its stage, live speed and estimate.
+    func liveActivity() -> SessionActivity {
+        let thread = "00000000-0000-4000-8000-0000000000aa", turn = "live-turn"
+        var activity = SessionActivity(id: AgentProvider.claude.activityID(sessionID: thread, sourceHostID: nil),
+                                       sourceHost: nil, sourceHostID: nil, provider: .claude, sessionID: thread)
+        activity.applyObservedTitle(L10n.text("demo.review_notes"), project: nil)
+        activity.applyObservedTurn(.working(.tool), id: turn, started: now.addingTimeInterval(-1800),
+                                   at: now.addingTimeInterval(-8), live: true, model: "claude-opus-5-5", effort: "high")
+        let last = day.segments["live-1"]?.requests.values.max { ($0.start ?? 0) < ($1.start ?? 0) }
+        activity.context.measure(TaskContextLevel(used: last?.context ?? 0, capacity: 200_000,
+                                                  at: (last?.end ?? now.historyMS).historyDate))
+        activity.reportProgress(64, at: now.addingTimeInterval(-60), turnID: turn)
+        let response = ResponsePerformance(responseID: "live-response", turnID: turn, outputTokens: 1_020,
+            startedAt: now.addingTimeInterval(-62), completedAt: now.addingTimeInterval(-50), source: .requestUsage)
+        SessionPerformanceUpdate(id: activity.id, turnID: turn, response: response,
+                                 firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &activity)
+        return activity
     }
 }
 
@@ -732,6 +804,19 @@ extension HistoryPageTests {
         try await render("Task", full: true)
         state.back()
         state.leave()
+        // A running task: the list keeps it on top, and its page reads live.
+        let running = HistoryExample(full: true, live: true)
+        let activity = running.liveActivity()
+        model.activities = [activity]
+        var liveActions = running.actions()
+        liveActions.liveIDs = { _ in ["live": activity.id] }
+        state = HistoryPageState(pane: .tasks)
+        state.connect(liveActions, hidden: false)
+        try await render("Tasks-running")
+        state.openTask(try XCTUnwrap(state.list?.running.first))
+        try await render("Task-live", full: true)
+        state.leave()
+        model.activities = []
         state = HistoryPageState(pane: .quota)
         state.connect(sample.actions(), hidden: false)
         state.quotaProvider = .codex
@@ -818,6 +903,97 @@ extension HistoryPageTests {
 }
 
 extension HistoryPageTests {
+    func testRunningTasksReadAgainWhileShownAndStopWhenHiddenOrDone() async throws {
+        actor Reads {
+            var revision: UInt64 = 1, lists = 0, loads = 0, done = false
+            func bump() { revision += 1 }
+            func list() { lists += 1 }
+            func load() { loads += 1 }
+            func finish() { done = true }
+        }
+        let reads = Reads(), running = HistoryExample(full: true, live: true)
+        let ended = HistoryExample(full: true, live: true, finished: true).actions()
+        var actions = running.actions()
+        let tasks = actions.tasks, load = actions.load
+        actions.tasks = { query, offset in
+            await reads.list()
+            return await reads.done ? try await ended.tasks(query, offset) : try await tasks(query, offset)
+        }
+        actions.load = { route in
+            await reads.load()
+            return await reads.done ? try await ended.load(route) : try await load(route)
+        }
+        actions.revision = { _ in await reads.revision }
+        HistoryPageState.livePeriod = .milliseconds(20)
+        defer { HistoryPageState.livePeriod = .seconds(2) }
+        /// Whether a write makes the page read again within the wait.
+        func readsAfterWrite(_ count: @escaping () async -> Int) async throws -> Bool {
+            let before = await count()
+            await reads.bump()
+            return try await TestWait.until { await count() > before }
+        }
+        /// Whether the page stays put after a write.
+        func idleAfterWrite(_ count: () async -> Int) async throws -> Bool {
+            let before = await count()
+            await reads.bump()
+            try await Task.sleep(for: .milliseconds(120))
+            return await count() == before
+        }
+        let lists = { await reads.lists }, loads = { await reads.loads }
+
+        let state = HistoryPageState(pane: .tasks)
+        state.connect(actions, hidden: false)
+        defer { state.leave() }
+        await state.work?.value
+        let row = try XCTUnwrap(state.list?.running.first)
+        XCTAssertEqual(state.list?.running.map(\.id), ["live"])
+        XCTAssertTrue(state.rows.contains { $0.id == row.id }, "a running task also keeps its place in the list")
+
+        // The list reads again only after a write, and keeps its rows while it does.
+        let quiet = await lists()
+        try await Task.sleep(for: .milliseconds(120))
+        let unchanged = await lists()
+        XCTAssertEqual(unchanged, quiet)
+        let listed = try await readsAfterWrite(lists)
+        XCTAssertTrue(listed)
+        XCTAssertNotNil(state.list)
+
+        // The running task's page reads again after each write.
+        state.openTask(row)
+        await state.work?.value
+        XCTAssertNotNil(state.page?.task?.live)
+        let loaded = try await readsAfterWrite(loads)
+        XCTAssertTrue(loaded)
+        XCTAssertNotNil(state.page?.task?.live)
+
+        // Hidden, it does not read; shown again, it catches up at once.
+        state.setLiveVisible(false)
+        let hidden = try await idleAfterWrite(loads)
+        XCTAssertTrue(hidden)
+        let before = await loads()
+        state.setLiveVisible(true)
+        let caughtUp = try await TestWait.until { await loads() > before }
+        XCTAssertTrue(caughtUp)
+
+        // Once the task ends, the page shows it ended and stops reading.
+        await reads.finish()
+        await reads.bump()
+        let closed = try await TestWait.until { state.page?.task?.live == nil }
+        XCTAssertTrue(closed)
+        XCTAssertEqual(state.page?.task?.task.result, .completed)
+        let stopped = try await idleAfterWrite(loads)
+        XCTAssertTrue(stopped)
+
+        // Back on the list, the ended task leaves the running card at once
+        // and keeps its place in the list; nothing reads after that.
+        state.back()
+        let left = try await TestWait.until { state.list?.running.isEmpty == true }
+        XCTAssertTrue(left)
+        XCTAssertTrue(state.rows.contains { $0.id == row.id })
+        let settled = try await idleAfterWrite(lists)
+        XCTAssertTrue(settled)
+    }
+
     func testPagesAndBackKeepThePageAndViewport() async throws {
         _ = NSApplication.shared
         let sample = HistoryExample(full: true)

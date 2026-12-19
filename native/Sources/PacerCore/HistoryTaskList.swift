@@ -213,7 +213,9 @@ package struct HistoryTaskIndex: Sendable {
     package let folders: [HistoryFolder]
     package let models: [HistoryModelChoice]
     package let machines: [String: HistoryTransport]
-    /// Local rows of this page, for the cancellable title lookup only.
+    /// Matching tasks still running, newest first, whatever the page.
+    package let running: [HistoryTaskRow]
+    /// Local rows of this page and the running ones, for the cancellable title lookup only.
     package let originals: [HistorySegment]
     package var pages: Int { max(1, (total + Self.pageSize - 1) / Self.pageSize) }
 
@@ -293,11 +295,16 @@ package struct HistoryTaskIndex: Sendable {
         count = Set(parts.map(\.id)).count
         self.offset = max(0, min(offset, max(0, total - 1)) / Self.pageSize * Self.pageSize)
         rows = Array(matching.dropFirst(self.offset).prefix(Self.pageSize))
+        // A task that ran past midnight runs in its latest day part.
+        var live: [String: HistoryTaskRow] = [:]
+        for row in parts where row.result == .running && (live[row.id]?.day ?? .min) < row.day { live[row.id] = row }
+        running = Array(live.values.sorted { ($0.start, $0.id) > ($1.start, $1.id) }.prefix(8))
         self.providers = providers.sorted(by: HarnessRegistry.orderedBefore)
         self.folders = folders.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
         self.models = models.sorted { ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model) }
         self.machines = machines
-        originals = query.hideProjectNames ? [] : rows.filter(\.isLocal).map {
+        let shown = Set(rows.map(\.id))
+        originals = query.hideProjectNames ? [] : (rows + running.filter { !shown.contains($0.id) }).filter(\.isLocal).map {
             HistorySegment(id: $0.id, session: $0.id, provider: $0.provider, project: $0.project,
                            start: $0.start, last: $0.last, partial: $0.usage.partial)
         }

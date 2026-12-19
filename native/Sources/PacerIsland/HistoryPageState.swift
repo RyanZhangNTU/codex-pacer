@@ -55,10 +55,17 @@ struct HistorySourceActions: Sendable {
     var names: @Sendable () async -> HistoryMachineNames = { .init() }
     var importer: (HistoryRecorder, HistoryImportSources)?
     var releaseCache: (@Sendable () -> Void)?
+    /// Changes after any write to the interval's days, so a live page reads
+    /// again only then. Without a store every check reads again.
+    var revision: @Sendable (DateInterval) async -> UInt64 = { _ in UInt64(Date().timeIntervalSince1970 * 1000) }
+    /// The History ids of tasks running on this Mac, mapped to their island rows.
+    var liveIDs: @Sendable ([HistoryLiveCandidate]) async -> [String: String] = { _ in [:] }
+    /// The clock live readings count from.
+    var now: @Sendable () -> Date = { Date() }
 
     static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?, sources: HistoryImportSources? = nil,
                       now: @escaping @Sendable () -> Date = { Date() }) -> Self {
-        Self(load: { route in
+        var actions = Self(load: { route in
             let clock = now()
             let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
             let data = try await recorder.analytics(query, now: clock)
@@ -83,6 +90,10 @@ struct HistorySourceActions: Sendable {
         }, names: {
             await HistoryMachineNames(recorder.remoteDisplayNames())
         }, importer: sources.map { (recorder, $0) }, releaseCache: { recorder.releaseHistoryCache() })
+        actions.revision = { await recorder.revision(in: $0) }
+        actions.now = now
+        actions.liveIDs = { await lookup?.liveTaskIDs($0) ?? [:] }
+        return actions
     }
 }
 
@@ -182,6 +193,105 @@ final class HistoryPageState: ObservableObject {
     private(set) var work: Task<Void, Never>?
     private var saving: Task<Void, Never>?
 
+    // A running task's page and the list's running tasks read again after
+    // each new record while the window is on screen.
+    /// History task ids of tasks running on this Mac, mapped to their island rows.
+    @Published private(set) var liveIDs: [String: String] = [:]
+    private var liveLoop: Task<Void, Never>?
+    private(set) var liveWork: Task<Void, Never>?
+    private var liveVisible = true
+    private var liveTicket = 0
+    private var liveLookupAt = Date.distantPast
+    static var livePeriod: Duration = .seconds(2)
+
+    private var watchesLive: Bool {
+        guard liveVisible, actions != nil else { return false }
+        if route.task != nil { return page?.task?.live != nil }
+        return pane == .tasks && list?.running.isEmpty == false
+    }
+    /// Days whose writes can change what the page shows now.
+    private var liveInterval: DateInterval {
+        let now = now()
+        let start = route.task != nil ? page?.task.map { HistoryFormat.date($0.task.start) } : nil
+        return DateInterval(start: min(now, start ?? now.addingTimeInterval(-2 * 86_400)), end: now.addingTimeInterval(1))
+    }
+
+    /// The window that shows the page went on or off screen.
+    func setLiveVisible(_ visible: Bool) {
+        guard liveVisible != visible else { return }
+        liveVisible = visible
+        if visible {
+            // Catch up on what happened while hidden.
+            if watchesLive { refreshLive() }
+            watchLive()
+        } else { stopLive() }
+    }
+
+    /// The source's clock, for running times on live pages.
+    func now() -> Date { actions?.now() ?? Date() }
+
+    func matchLive(_ candidates: [HistoryLiveCandidate]) async {
+        guard let actions else { return }
+        let ids = await actions.liveIDs(candidates)
+        if ids != liveIDs { liveIDs = ids }
+    }
+
+    private func watchLive() {
+        guard liveLoop == nil, watchesLive, let actions else { return }
+        liveLoop = Task { [weak self] in
+            var known: UInt64?
+            while !Task.isCancelled {
+                guard let self, self.watchesLive else { self?.liveLoop = nil; return }
+                let revision = await actions.revision(self.liveInterval)
+                guard !Task.isCancelled else { return }
+                // A write seen while a read is under way waits for the next
+                // tick, so the write that ends a task is never skipped.
+                if known == nil || known == revision || self.refreshLive() { known = revision }
+                let period = self.route.task != nil ? Self.livePeriod : Self.livePeriod * 2
+                try? await Task.sleep(for: period)
+            }
+        }
+    }
+    private func stopLive() {
+        liveLoop?.cancel(); liveLoop = nil
+        liveWork?.cancel(); liveWork = nil
+    }
+
+    private func finishLive(_ ticket: Int) { if liveTicket == ticket { liveWork = nil } }
+
+    /// Reads the shown page again without clearing it or its titles, unless
+    /// a read is already under way.
+    @discardableResult private func refreshLive() -> Bool {
+        guard liveWork == nil, let actions else { return false }
+        if route.task == nil {
+            guard let list else { return false }
+            loadTasks(offset: list.offset, quietly: true)
+            return true
+        }
+        let ticket = generation, route = route
+        liveTicket &+= 1
+        let mine = liveTicket
+        liveWork = Task { [weak self] in
+            defer { self?.finishLive(mine) }
+            let worker = Task.detached(priority: .utility) { try await actions.load(route) }
+            guard var result = try? await withTaskCancellationHandler(operation: { try await worker.value },
+                                                                       onCancel: { worker.cancel() }),
+                  let self, !Task.isCancelled, self.generation == ticket, result.task != nil else { return }
+            let records = result.originals
+            result.originals = []
+            self.page = result
+            // Read commands again for calls that started since, at most every 10 seconds.
+            let unnamed = result.task?.lanes.contains { $0.open == true && self.live.commands[$0.id] == nil } == true
+            guard !route.query.hideProjectNames, !records.isEmpty, unnamed,
+                  Date().timeIntervalSince(self.liveLookupAt) >= 10 else { return }
+            self.liveLookupAt = Date()
+            let text = await actions.lookup(records, route.task)
+            guard !Task.isCancelled, self.generation == ticket else { return }
+            self.live = text
+        }
+        return true
+    }
+
     var query: HistoryQuery { route.query }
     var hasStore: Bool { actions != nil }
 
@@ -210,10 +320,14 @@ final class HistoryPageState: ObservableObject {
         generation &+= 1
         work?.cancel()
         work = nil
+        liveWork?.cancel()
+        liveWork = nil
         live = HistoryText()
     }
     func leave() {
         cancel()
+        stopLive()
+        liveIDs = [:]
         saving?.cancel()
         saving = nil
         busy = false
@@ -260,6 +374,7 @@ final class HistoryPageState: ObservableObject {
                 let records = result.originals
                 result.originals = []
                 self?.page = result
+                self?.watchLive()
                 guard !route.query.hideProjectNames, !records.isEmpty else { return }
                 let text = await actions.lookup(records, route.task)
                 guard !Task.isCancelled, self?.generation == ticket else { return }
@@ -350,12 +465,17 @@ final class HistoryPageState: ObservableObject {
         loadTasks(offset: offset)
     }
 
-    private func loadTasks(offset: Int = 0) {
+    /// A quiet read refreshes the shown page for running tasks: it keeps the
+    /// page and its titles, and a failure leaves them as they were.
+    private func loadTasks(offset: Int = 0, quietly: Bool = false) {
         guard let actions else { return }
         let ticket = generation, selection = taskQuery
-        work = Task { [weak self] in
+        if quietly { liveTicket &+= 1 }
+        let mine = liveTicket
+        let job = Task { [weak self] in
+            defer { if quietly { self?.finishLive(mine) } }
             do {
-                if offset == 0, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
+                if !quietly, offset == 0, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
                 var request = selection
                 if !request.hideProjectNames { request.names = await actions.names() }
                 try Task.checkCancellation()
@@ -373,6 +493,7 @@ final class HistoryPageState: ObservableObject {
                 models = page.models
                 choices = HistoryChoices(names: request.names, transports: page.machines, folders: page.folders)
                 list = page
+                watchLive()
                 let unresolved = page.originals.filter { self.listTitles[$0.session] == nil }
                 if !unresolved.isEmpty {
                     let text = await actions.lookup(unresolved, nil)
@@ -380,10 +501,11 @@ final class HistoryPageState: ObservableObject {
                     listTitles.merge(text.titles) { _, new in new }
                 }
             } catch {
-                guard !Task.isCancelled, self?.generation == ticket else { return }
+                guard !quietly, !Task.isCancelled, self?.generation == ticket else { return }
                 self?.failure = "readFailed"
             }
         }
+        if quietly { liveWork = job } else { work = job }
     }
 
     func openTask(_ row: HistoryTaskRow) {
@@ -401,6 +523,8 @@ final class HistoryPageState: ObservableObject {
         page = nil
         failure = nil
         if list == nil { reload() }
+        // A task may have ended while its page was open.
+        else if watchesLive { refreshLive(); watchLive() }
     }
 
     func offset(_ value: Int) {

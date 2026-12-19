@@ -162,6 +162,21 @@ package final class HistoryRecorder: @unchecked Sendable {
         return expected
     }
 
+    /// Changes whenever a record in the interval's UTC days changes, so a
+    /// live page reads again only after something happened.
+    package func revision(in interval: DateInterval) async -> UInt64 {
+        await withCheckedContinuation { next in
+            queue.async {
+                let first = HistoryStore.day(interval.start.historyMS)
+                let last = HistoryStore.day(max(interval.start.historyMS, interval.end.historyMS - 1))
+                let days = Array(stride(from: first, through: last, by: HistoryShard.span))
+                var value = UInt64(bitPattern: Int64(self.store.generation.hashValue))
+                for (_, revision) in self.store.revisions(days) { value &+= revision }
+                next.resume(returning: value)
+            }
+        }
+    }
+
     func lookupKey() async -> HistoryKey? {
         await withCheckedContinuation { next in queue.async { next.resume(returning: self.store.key) } }
     }

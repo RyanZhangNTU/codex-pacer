@@ -4,6 +4,7 @@ import PacerCore
 struct HistoryTaskView: View {
     @ObservedObject var state: HistoryPageState
     let page: HistoryTaskPage
+    var model: IslandModel? = nil
     @State private var message: String?
     @State private var index = 0
     private typealias F = HistoryFormat
@@ -23,6 +24,7 @@ struct HistoryTaskView: View {
             HistoryArrow { state.back() }.accessibilityLabel(historyLabel("back"))
         } trailing: { EmptyView() }
         .lineLimit(2)
+        if let live = page.live { HistoryLiveSection(state: state, page: page, live: live, model: model) }
         overview
         timeSplit
         HistoryCard {

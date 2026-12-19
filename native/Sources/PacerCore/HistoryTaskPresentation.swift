@@ -33,6 +33,8 @@ package struct HistoryLane: Codable, Sendable {
     package var requestNumber: Int?
     package var firstOutput: Int?
     package var tool: String?
+    /// A call still running, drawn to the moment the page was read.
+    package var open: Bool?
 }
 package struct HistoryRequestDetail: Codable, Sendable {
     package let id, segment: String
@@ -103,6 +105,36 @@ package struct HistoryTimeSplit: Codable, Sendable {
     package var model: Int?
     package var total: Int { generation + firstOutput + (model ?? 0) + tools + backgroundWait + other }
 }
+/// A tool call or background job that has started and not ended.
+package struct HistoryOpenWork: Codable, Sendable, Equatable {
+    package let id: String
+    package let tool: String?
+    package let background: Bool
+    package let start: Int
+}
+
+/// Readings for a task that is still running: its latest turn, the last
+/// quarter hour and what runs now. Only a page read while the task runs has them.
+package struct HistoryLiveTask: Codable, Sendable {
+    package enum State: String, Codable, Sendable { case working, background }
+    package static let window = 15 * 60_000
+    package let state: State
+    /// The user's latest message, or the start of the latest turn.
+    package let turnStart: Int
+    /// The newest record of any kind, to tell how long the task has been quiet.
+    package let lastEvent: Int
+    package let turn: HistoryUsage
+    /// Usage in the last `window`, for the current pace.
+    package let recent: HistoryUsage
+    package let rate: Double?
+    package let context: Int?
+    package let contextPercent: Double?
+    package let compactions: Int
+    package let open: [HistoryOpenWork]
+    /// When the page was read; the live chart ends here until the next read.
+    package let at: Int
+}
+
 package struct HistoryTaskPage: Codable, Sendable {
     package let task: HistoryTaskRow
     package let messages: [HistoryMessage]
@@ -115,6 +147,7 @@ package struct HistoryTaskPage: Codable, Sendable {
     package let toolCount, commandCount, automatic: Int
     package let peakContextPercent: Double?
     package let truncated: Bool
+    package var live: HistoryLiveTask?
 }
 
 extension HistoryAnalytics {
@@ -248,6 +281,12 @@ extension HistoryAnalytics {
             }
         }
         details.sort { ($0.at, $0.id) < ($1.at, $1.id) }
+        let live = task.result == .running && bounds.end > clock
+            ? liveReadings(items, task: task, users: users.map(\.segment.start), details: details) : nil
+        for work in live?.open ?? [] {
+            lanes.append(.init(kind: work.background ? .background : .tool, id: work.id, start: work.start,
+                               end: max(work.start + 1, clock), tool: work.tool, open: true))
+        }
         lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
         let numbers = Dictionary(details.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: min)
         for i in lanes.indices where lanes[i].kind == .model { lanes[i].requestNumber = numbers[lanes[i].id] }
@@ -264,7 +303,44 @@ extension HistoryAnalytics {
                      requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
                      peakContextPercent: details.compactMap(\.contextPercent).max(),
-                     truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256)
+                     truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256, live: live)
+    }
+
+    private func liveReadings(_ items: [HistoryWork], task: HistoryTaskRow, users: [Int],
+                              details: [HistoryRequestDetail]) -> HistoryLiveTask {
+        let roots = items.filter { !$0.child }
+        let latest = roots.max { ($0.segment.start, $0.segment.id) < ($1.segment.start, $1.segment.id) }?.segment
+        let turnStart = users.last ?? latest?.start ?? task.start
+        var open: [HistoryOpenWork] = []
+        for item in items where item.segment.last >= turnStart {
+            let s = item.segment
+            let sent = s.requests.values.map { $0.start ?? $0.at }
+            for tool in s.tools.values where tool.end == nil && tool.parent == nil {
+                guard let start = tool.start, start >= turnStart, start <= clock else { continue }
+                let background = tool.mode == .background
+                // A later request means a foreground call has returned.
+                if !background, sent.contains(where: { $0 > start }) { continue }
+                open.append(.init(id: tool.id, tool: tool.name, background: background, start: start))
+            }
+        }
+        open.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+        let basis = task.rate.basis
+        let rate = details.last { (basis == .generation ? $0.generationRate : $0.throughput) != nil }
+            .flatMap { basis == .generation ? $0.generationRate : $0.throughput }
+        var context = details.last { $0.contextPercent != nil }.map { ($0.at, $0.context, $0.contextPercent) }
+        if let s = latest, let at = s.contextAt, at >= (context?.0 ?? 0),
+           let level = TaskContextLevel(used: s.context, capacity: s.capacity, at: at.historyDate, codex: s.provider == .codex) {
+            context = (at, s.context, level.fraction * 100)
+        }
+        let state = latest?.marks.last?.state == .waitingForBackground ? HistoryLiveTask.State.background : .working
+        let compactions = items.reduce(0) { sum, item in
+            sum + item.segment.compactions.filter { $0.trigger == .automatic && $0.at >= turnStart }.count
+        }
+        return .init(state: state, turnStart: turnStart, lastEvent: items.map(\.segment.last).max() ?? task.last,
+                     turn: usage(items, in: turnStart..<max(turnStart, clock) + 1),
+                     recent: usage(items, in: (clock - HistoryLiveTask.window)..<clock + 1),
+                     rate: rate, context: context?.1, contextPercent: context?.2,
+                     compactions: compactions, open: Array(open.prefix(16)), at: clock)
     }
 
     /// Sweep simultaneous activities once. Foreground generation outranks TTFT,

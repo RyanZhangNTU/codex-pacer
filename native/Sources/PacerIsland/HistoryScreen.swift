@@ -7,6 +7,10 @@ struct HistoryScreen: View {
     var openRecording: () -> Void = {}
 
     var body: some View {
+        screen.background(HistoryWindowVisibility { state.setLiveVisible($0) }.frame(width: 0, height: 0))
+    }
+
+    @ViewBuilder private var screen: some View {
         if state.pane == .general {
             failure
             records.sheet(isPresented: $state.confirmsClear) { HistoryClearConfirmation(state: state) }
@@ -54,7 +58,7 @@ struct HistoryScreen: View {
     @ViewBuilder private var detail: some View {
         failure
         if let task = state.page?.task {
-            HistoryTaskView(state: state, page: task)
+            HistoryTaskView(state: state, page: task, model: model)
         } else {
             HStack {
                 HistoryArrow { state.back() }
@@ -192,7 +196,12 @@ struct HistoryScreen: View {
         if let list = state.list, !list.rows.isEmpty {
             // One set of column widths keeps every card's columns aligned.
             let flat = query.sort != .newest
-            let widths = HistoryTasks.widths(for: list.rows, flat: flat)
+            let running = list.offset == 0 ? list.running : []
+            let widths = zip(HistoryTasks.widths(for: list.rows, flat: flat), HistoryTasks.widths(for: running)).map { max($0, $1) }
+            if !running.isEmpty {
+                // Running tasks stay on top whatever the sort, and refresh as they work.
+                HistoryTasks(state: state, title: historyLabel("runningNow"), tasks: running, widths: widths, sort: .newest)
+            }
             LazyVStack(alignment: .leading, spacing: 18) {
                 if flat {
                     HistoryTasks(state: state, title: historyLabel("sort." + query.sort.rawValue),
@@ -451,6 +460,7 @@ struct HistoryTasks: View {
             HStack(spacing: 5) {
                 if let row {
                     Circle().fill(row.provider.tint).frame(width: 7, height: 7)
+                        .overlay { if row.result == .running { HistoryLivePulse(color: row.provider.tint).frame(width: 15, height: 15) } }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title(row)).lineLimit(1)
                         HStack(spacing: 0) {
