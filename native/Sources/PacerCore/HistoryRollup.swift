@@ -55,6 +55,9 @@ struct HistoryDayRollup: Sendable {
     var speeds: [HistoryModelKey: [HistorySpeedSample]] = [:]
     /// Observed weekly quota rise per local hour, for each service with readings.
     var quota: [AgentProvider: [HistoryQuotaBar]] = [:]
+    /// When each quota window first reached 100% this day, by service and
+    /// window length in minutes.
+    var exhausted: [AgentProvider: [Int: [Int]]] = [:]
     var gaps: [AgentProvider: [Int]] = [:]
     var cache: HistoryCache?
     var compactions: [HistoryFolder: Int] = [:]
@@ -174,8 +177,11 @@ extension HistoryAnalytics {
             hours.append(from..<to)
             from = to
         }
-        for allowance in allowances where allowance.minutes == 10080 {
-            result.quota[allowance.provider] = hours.map { allowance.bar($0.clamped(to: range)) }
+        for allowance in allowances {
+            if allowance.minutes == 10080 { result.quota[allowance.provider] = hours.map { allowance.bar($0.clamped(to: range)) } }
+            // Only a rise to 100% counts, so a window that is still full from an earlier day is not counted again.
+            let times = allowance.cycles.compactMap(\.exhausted).filter(range.contains)
+            if !times.isEmpty { result.exhausted[allowance.provider, default: [:]][allowance.minutes] = times }
         }
         for (provider, times) in gaps {
             let inside = times.filter { range.contains($0) }

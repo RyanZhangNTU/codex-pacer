@@ -117,6 +117,7 @@ package struct HistoryOverview: Codable, Sendable {
     package let providers: [AgentProvider]
     package let folders: [HistoryFolder]
     package let machines: [String: HistoryTransport]
+    package let insights: [HistoryInsight]
 
     package func metric(_ metric: HistoryMetric) -> HistoryMetricSeries? { metrics.first { $0.metric == metric } }
 }
@@ -239,17 +240,53 @@ struct HistoryOverviewBuilder {
             }
         }
         let projects = query.hideProjectNames ? [] : projectStats(days, bins: bins, index: index)
+        let models = modelStats(days, earlier: earlier, bins: bins, index: index)
+        let cache = cache(days)
         return HistoryOverview(
             period: query.period, start: current.lowerBound, end: bounds.end, through: current.upperBound,
             back: bounds.back, next: bounds.next <= now ? bounds.next : nil, title: title(), bins: bins,
             usage: usage, previous: previous, services: serviceRows, metrics: metrics,
             quota: quotaSeries(days, earlier: earlier, bins: bins, index: index),
-            activity: activity(), models: modelStats(days, earlier: earlier, bins: bins, index: index),
+            activity: activity(), models: models,
             projects: Array(projects.prefix(100)), projectCount: projects.count,
             savings: savings(days, earlier: earlier), spending: spending(days, earlier: earlier, bins: bins, index: index),
-            cache: cache(days), providers: providers.sorted(by: HarnessRegistry.orderedBefore),
+            cache: cache, providers: providers.sorted(by: HarnessRegistry.orderedBefore),
             folders: Array(folders.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }.prefix(512)),
-            machines: machines)
+            machines: machines,
+            insights: insights(days, earlier: earlier, usage: usage, previous: previous, models: models, cache: cache))
+    }
+
+    /// Highlights from the rollups alone. A lower cap needs the whole cycle's
+    /// requests, so Quota shows it instead.
+    private func insights(_ days: [HistoryDayRollup], earlier: [HistoryDayRollup], usage: HistoryUsage?,
+                          previous: HistoryUsage?, models: [HistoryModelStat], cache: HistoryCache?) -> [HistoryInsight] {
+        var list = HistoryInsightList(period: query.period)
+        if query.project == nil, query.host == nil {
+            var counts: [AgentProvider: [Int: Int]] = [:]
+            for day in days {
+                for (p, windows) in day.exhausted where query.provider == nil || query.provider == p {
+                    for (minutes, times) in windows { counts[p, default: [:]][minutes, default: 0] += times.filter(current.contains).count }
+                }
+            }
+            for p in counts.keys.sorted(by: HarnessRegistry.orderedBefore) {
+                for (minutes, count) in (counts[p] ?? [:]).sorted(by: { $0.key < $1.key }) {
+                    list.exhausted(p, minutes: minutes, count: count)
+                }
+            }
+        }
+        if let a = usage, let b = previous, !a.partial, !b.partial {
+            list.compare(.tokens, a.tokens.total, b.tokens.total, minimum: 10000, service: query.provider)
+            list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
+            for row in models {
+                let band = row.basis == .generation ? row.generation : row.throughput
+                guard let band, band.samples >= 10, let prior = row.previous, prior.samples >= 10 else { continue }
+                list.speed(row.provider, model: row.model, name: row.name, rate: band.median, earlier: prior.median)
+            }
+            if let cache, let prior = self.cache(earlier) {
+                list.rewrites(cache, previous: prior, service: query.provider)
+            }
+        }
+        return list.result
     }
 
     private func title() -> String {
@@ -663,5 +700,23 @@ extension HistoryRecorder {
         try Task.checkCancellation()
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
                                       since: expected.since, rollups: rollups).build()
+    }
+}
+
+extension HistoryOverview {
+    /// Stats straight from recorded days, for previews and tests: one rollup
+    /// for each local day from the first record to now.
+    package static func make(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current,
+                             pricing: HistoryPricing, since: Int = 0) -> HistoryOverview {
+        let bounds = HistoryBounds(query, calendar: calendar, now: now)
+        let first = days.flatMap { day in day.segments.values.map(\.start) + day.quota.map(\.at) }.min() ?? now.historyMS
+        let from = max(first, since).historyDate
+        let interval = DateInterval(start: from, end: max(from, now))
+        let rollups = HistoryRecorder.localDays(interval, calendar: calendar).map { day in
+            HistoryAnalytics(days: days, query: HistoryQuery(.day, anchor: day.start), now: now, calendar: calendar,
+                             pricing: pricing, since: since).rollup()
+        }
+        return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
+                                      since: since, rollups: rollups).build()
     }
 }

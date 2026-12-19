@@ -142,7 +142,12 @@ private struct HistoryExample: Sendable {
         for turn in turns { day.segments[turn.id] = turn }
     }
     func actions(empty: Bool = false) -> HistorySourceActions {
+        let first = Calendar.current.startOfDay(for: day.segments.values.map(\.start).min()?.historyDate ?? now).historyMS
         var actions = HistorySourceActions(load: { route in
+            if route.task == nil && !route.isQuota {
+                return try HistoryDisplay(overview: .make(days: empty ? [] : [day], query: route.query, now: now,
+                                                      pricing: .bundled(), since: first))
+            }
             let source = try HistoryAnalytics(days: empty ? [] : [day], query: route.query, now: now, pricing: .bundled())
             return HistoryDisplay(source, route: route)
         }, lookup: { records, id in
@@ -374,11 +379,11 @@ final class HistoryPageTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }
-        func loaded() async throws -> HistorySummary {
+        func loaded() async throws -> HistoryOverview {
             host.layoutSubtreeIfNeeded()
             await Task.yield()
             await state.work?.value
-            return try XCTUnwrap(state.page?.summary)
+            return try XCTUnwrap(state.page?.overview)
         }
         let empty = try await loaded()
         XCTAssertNil(empty.usage)
@@ -389,7 +394,7 @@ final class HistoryPageTests: XCTestCase {
         source.submit(.init(rows: [.init(thread: "test", turn: "one", parent: nil, project: "notes-app", model: nil,
                                          started: at, continuation: false, at: at, fact: .request(request))]))
         await recorder.flush()
-        XCTAssertNil(state.page?.summary?.usage)
+        XCTAssertNil(state.page?.overview?.usage)
         host.rootView = pane(active: true)
         let refreshed = try await loaded()
         XCTAssertEqual(refreshed.usage?.tasks, 1)
@@ -480,15 +485,15 @@ final class HistoryPageTests: XCTestCase {
         stats.connect(sample.actions(), hidden: false)
         stats.update { $0.anchor = sample.anchor }
         await stats.work?.value
-        let summary = try XCTUnwrap(stats.page?.summary)
+        let summary = try XCTUnwrap(stats.page?.overview)
         XCTAssertEqual(summary.period, .week)
         stats.jump(summary.back)
         await stats.work?.value
-        let previous = try XCTUnwrap(stats.page?.summary)
+        let previous = try XCTUnwrap(stats.page?.overview)
         XCTAssertEqual(previous.next, summary.start)
         stats.jump(try XCTUnwrap(previous.next))
         await stats.work?.value
-        XCTAssertEqual(stats.page?.summary?.start, summary.start)
+        XCTAssertEqual(stats.page?.overview?.start, summary.start)
         var selected: HistoryTaskQuery?
         stats.openTasks = { selected = $0 }
         stats.update { $0.provider = .claude }
@@ -783,8 +788,16 @@ extension HistoryPageTests {
             return
         }
         try await render("Stats-week", full: true)
+        state.update { $0.metric = .tokens; $0.grouping = .model }
+        try await render("Stats-week-models", full: true)
+        state.update { $0.axis = .hour }
+        try await render("Stats-week-hours")
+        state.update { $0.axis = .date; $0.metric = .quota }
+        try await render("Stats-week-quota")
         state.update { $0.period = .month; $0.metric = .tokens; $0.grouping = .type }
         try await render("Stats-month", full: true)
+        state.update { $0.period = .year; $0.metric = .value; $0.grouping = .project }
+        try await render("Stats-year", full: true)
         state.leave()
         state = HistoryPageState(pane: .tasks)
         state.connect(sample.actions(), hidden: false)
@@ -867,19 +880,20 @@ extension HistoryPageTests {
         await state.work?.value
         var selection: HistoryTaskQuery?
         state.openTasks = { selection = $0 }
-        let summary = try XCTUnwrap(state.page?.summary)
-        let frame = CGRect(x: 0, y: 0, width: 660, height: 450)
-        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        let overview = try XCTUnwrap(state.page?.overview)
+        XCTAssertEqual(overview.bins.count, 7)
+        let view = HistoryStatsUsage(state: state, overview: overview, metric: state.query.metric).frame(width: 660)
+        let host = NSHostingView(rootView: AnyView(view))
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.setFrameOrigin(.init(x: -16000, y: 0))
-        let host = NSHostingView(rootView: AnyView(HistoryUsageCard(state: state, summary: summary)
-            .frame(width: 660, height: 450)))
         window.contentView = host
         window.orderBack(nil)
         defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
         func click(_ x: CGFloat, _ y: CGFloat) async throws {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(250))
             host.layoutSubtreeIfNeeded()
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let e = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
@@ -887,9 +901,14 @@ extension HistoryPageTests {
                     context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
                 window.sendEvent(e)
             }
-            try await Task.sleep(for: .milliseconds(150))
+            try await Task.sleep(for: .milliseconds(60))
         }
-        try await click(229, 220)
+        // Wednesday's column, from the legend upward until the plot takes the click.
+        var y: CGFloat = 30
+        while selection == nil, y < size.height / 2 {
+            try await click(226, y)
+            y += 12
+        }
         let query = try XCTUnwrap(selection)
         XCTAssertEqual(query.range, .day(sample.anchor.historyMS))
         XCTAssertEqual(state.query.period, .week)
@@ -899,10 +918,14 @@ extension HistoryPageTests {
         await list.work?.value
         XCTAssertFalse(list.rows.isEmpty)
         XCTAssertTrue(list.rows.allSatisfy { $0.day == sample.anchor.historyMS })
+        // A month of a year opens that month.
+        let year = try HistoryOverview.make(days: [sample.day], query: .init(.year, anchor: sample.anchor), now: sample.now,
+                                        pricing: .bundled())
+        XCTAssertEqual(year.bins.count, 12)
+        let december = try XCTUnwrap(year.bins.last)
+        XCTAssertEqual(HistoryStatsUsage.range(year, bin: 11), .span(december.start, december.end))
     }
-}
 
-extension HistoryPageTests {
     func testRunningTasksReadAgainWhileShownAndStopWhenHiddenOrDone() async throws {
         actor Reads {
             var revision: UInt64 = 1, lists = 0, loads = 0, done = false
@@ -1145,11 +1168,11 @@ extension HistoryPageTests {
         XCTAssertEqual(stats.choices.project("sample-app", host: "second"), "sample-app · WSL · Ubuntu")
         stats.update { $0.project = "sample-app"; $0.host = "first" }
         await stats.work?.value
-        XCTAssertEqual(stats.page?.period?.projects.map(\.host), ["first"])
+        XCTAssertEqual(stats.page?.overview?.projects.map(\.host), ["first"])
         stats.update { $0.host = "second" }
         XCTAssertNil(stats.page)
         await stats.work?.value
-        XCTAssertEqual(stats.page?.period?.projects.map(\.host), ["second"])
+        XCTAssertEqual(stats.page?.overview?.projects.map(\.host), ["second"])
         var selection: HistoryTaskQuery?
         stats.openTasks = { selection = $0 }
         stats.openDay(base)

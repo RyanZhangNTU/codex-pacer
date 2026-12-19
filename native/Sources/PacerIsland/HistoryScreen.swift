@@ -68,17 +68,18 @@ struct HistoryScreen: View {
     }
 
     @ViewBuilder private var stats: some View {
-        let summary = state.page?.summary
-        PageHeader(title: SettingsPane.stats.title, subtitle: summary?.title) {
+        let overview = state.page?.overview
+        PageHeader(title: SettingsPane.stats.title, subtitle: overview?.title) {
             HStack(spacing: 6) {
-                MainSegmented(options: [(.week, historyLabel("week")), (.month, historyLabel("month"))],
+                MainSegmented(options: [(.week, historyLabel("week")), (.month, historyLabel("month")),
+                                        (.year, historyLabel("yearPeriod"))],
                               selection: state.binding(\.period), label: SettingsPane.stats.title)
-                HistoryArrow { if let back = summary?.back { state.jump(back) } }.disabled(summary == nil)
-                HistoryArrow(next: true) { if let next = summary?.next { state.jump(next) } }.disabled(summary?.next == nil)
+                HistoryArrow { if let back = overview?.back { state.jump(back) } }.disabled(overview == nil)
+                HistoryArrow(next: true) { if let next = overview?.next { state.jump(next) } }.disabled(overview?.next == nil)
             }
         }
         failure
-        if let data = state.page, let period = data.period, let summary {
+        if let data = state.page, let overview {
             HStack(spacing: 6) {
                 chips(data.providers, selection: state.binding(\.provider))
                 if !state.query.hideProjectNames {
@@ -87,16 +88,7 @@ struct HistoryScreen: View {
                     }
                 }
             }
-            if !period.insights.isEmpty { highlights(period) }
-            if summary.usage != nil || (state.query.project == nil && summary.quota.contains(where: { $0.total.observed != nil })) {
-                HistoryUsageCard(state: state, summary: summary)
-            } else {
-                MainCard { CardRow(title: historyLabel("empty")) }
-            }
-            HistoryPeriodDetails(state: state, page: period)
-            ForEach(summary.spending, id: \.provider) { spend in
-                HistorySpendCard(spend: spend, summary: summary, openDay: state.openDay)
-            }
+            HistoryStatsView(state: state, overview: overview)
         } else if state.hasStore && state.failure == nil {
             ProgressView(historyLabel("load")).controlSize(.small).frame(maxWidth: .infinity)
         }
@@ -258,33 +250,6 @@ struct HistoryScreen: View {
                                ($0, state.choices.project($0.name, host: $0.host))
                            }, selectionLabel: name.map { state.choices.project($0, host: host) }, flexible: true)
             .truncationMode(.middle).frame(maxWidth: 190, alignment: .leading).fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func highlights(_ page: HistoryPeriodPage) -> some View {
-        HistoryCard {
-            HistoryHeading("insights", page.summary.next == nil ? historyLabel(page.summary.period == .week ? "thisWeek" : "thisMonth") : page.summary.title)
-            VStack(spacing: 0) {
-                ForEach(page.insights.indices, id: \.self) { index in
-                    let item = page.insights[index]
-                    if index > 0 { Divider() }
-                    HStack(spacing: 12) {
-                        Image(systemName: symbol(item)).foregroundStyle(item.severity == .attention ? MainPalette.attention : .secondary)
-                            .frame(width: 26, height: 26).background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 7))
-                        Text(item.text).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }.frame(minHeight: 42)
-                }
-            }
-        }
-    }
-    private func symbol(_ item: HistoryInsight) -> String {
-        switch item.kind {
-        case .exhausted, .allowance: "gauge.with.dots.needle.33percent"
-        case .slower: "speedometer"
-        case .rewrites: "arrow.clockwise"
-        case .time: "clock"
-        case .tokens: "chart.bar"
-        }
     }
 
     var records: some View {

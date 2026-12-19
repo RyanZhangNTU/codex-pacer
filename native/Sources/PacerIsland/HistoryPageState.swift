@@ -12,6 +12,8 @@ struct HistoryRoute: Sendable {
 
 struct HistoryDisplay: Sendable {
     var period: HistoryPeriodPage?
+    /// Stats, from each day's rollup.
+    var overview: HistoryOverview?
     var quota: [HistoryAllowance] = []
     var task: HistoryTaskPage?
     var providers: [AgentProvider]
@@ -34,6 +36,13 @@ struct HistoryDisplay: Sendable {
         } else {
             period = data.periodPage()
         }
+    }
+
+    init(overview: HistoryOverview) {
+        self.overview = overview
+        providers = overview.providers
+        folders = overview.folders
+        machines = overview.machines
     }
 }
 
@@ -67,6 +76,11 @@ struct HistorySourceActions: Sendable {
                       now: @escaping @Sendable () -> Date = { Date() }) -> Self {
         var actions = Self(load: { route in
             let clock = now()
+            if route.task == nil && !route.isQuota {
+                let overview = try await recorder.overview(route.query, now: clock)
+                try Task.checkCancellation()
+                return HistoryDisplay(overview: overview)
+            }
             let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
             let data = try await recorder.analytics(query, now: clock)
             try Task.checkCancellation()
@@ -366,7 +380,7 @@ final class HistoryPageState: ObservableObject {
                     try await worker.value
                 } onCancel: { worker.cancel() }
                 guard !Task.isCancelled, self?.generation == ticket else { return }
-                if result.period != nil || (result.task != nil && self?.interval == nil) {
+                if result.period != nil || result.overview != nil || (result.task != nil && self?.interval == nil) {
                     let names = route.query.hideProjectNames ? HistoryMachineNames() : await actions.names()
                     guard !Task.isCancelled, self?.generation == ticket else { return }
                     self?.choices = HistoryChoices(names: names, transports: result.machines, folders: result.folders)

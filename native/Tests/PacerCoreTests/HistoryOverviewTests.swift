@@ -191,6 +191,47 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertTrue(filtered.quota.isEmpty)
     }
 
+    func testOverviewHighlightsMatchThePeriodSummary() async throws {
+        // Twice last week's tokens and time.
+        var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)
+        past.requests = ["p1": request("p1", monday - 7 * day + 9 * hour + 5 * minute, read: 20000)]
+        var a = segment("a", monday + 9 * hour, minutes: 60)
+        a.requests = ["a1": request("a1", monday + 9 * hour + 5 * minute, read: 20000)]
+        var b = segment("b", monday + day + 9 * hour, minutes: 60)
+        b.requests = ["b1": request("b1", monday + day + 9 * hour + 5 * minute, read: 20000)]
+        // Tuesday's five-hour window rises to 100%; Wednesday's starts full and
+        // does not count again.
+        func reading(_ at: Int, used: Double, reset: Int) -> HistoryQuota {
+            .init(provider: .claude, scope: "a", window: "five_hour", minutes: 300, reset: reset, at: at, used: used)
+        }
+        let tuesday = monday + day, wednesday = monday + 2 * day
+        var readings = (0...4).map { reading(tuesday + 9 * hour + $0 * 15 * minute, used: Double(20 + 20 * $0), reset: tuesday + 13 * hour) }
+        readings += (0...2).map { reading(wednesday + 9 * hour + $0 * 15 * minute, used: 100, reset: wednesday + 12 * hour) }
+        // Readings count only for verified accounts, so this builds the
+        // rollups straight from the records.
+        let records = [HistoryDay(segments: Dictionary(uniqueKeysWithValues: [past, a, b].map { ($0.id, $0) }), quota: readings)]
+        func overview(_ change: (inout HistoryQuery) -> Void = { _ in }) throws -> HistoryOverview {
+            var query = HistoryQuery(.week, anchor: now)
+            change(&query)
+            return try HistoryOverview.make(days: records, query: query, now: now, calendar: calendar, pricing: .bundled())
+        }
+        let week = try overview()
+        let summary = try HistoryAnalytics(days: records, query: .init(.week, anchor: now), now: now, calendar: calendar,
+                                           pricing: .bundled()).periodPage()
+        XCTAssertEqual(week.insights.map(\.kind), [.exhausted, .tokens, .time])
+        XCTAssertEqual(week.insights.map(\.text), summary.insights.map(\.text))
+        let full = try XCTUnwrap(week.insights.first)
+        XCTAssertEqual(full.windowMinutes, 300)
+        XCTAssertEqual(full.count, 1)
+        XCTAssertEqual(full.provider, .claude)
+        XCTAssertEqual(week.insights[1].changePercent ?? 0, 100, accuracy: 1e-6)
+
+        // Quota follows the account: a folder or another service has no such line.
+        XCTAssertFalse(try overview { $0.project = "alpha" }.insights.contains { $0.kind == .exhausted })
+        XCTAssertFalse(try overview { $0.provider = .codex }.insights.contains { $0.kind == .exhausted })
+        XCTAssertEqual(try overview { $0.provider = .claude }.insights.first?.kind, .exhausted)
+    }
+
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {
         var segments: [HistorySegment] = []
         for i in 0..<120 {

@@ -104,7 +104,8 @@ struct HistoryTaskView: View {
                     stat("output", F.tokens(Double(u.tokens.output)))
                     stat("context", F.percent(page.peakContextPercent), historyLabel("compaction") + " " + F.count(page.automatic))
                         .frame(width: 146, alignment: .leading)
-                    stat(u.cny != nil ? "cost" : u.credits != nil ? "credits" : "quota", F.amount(u))
+                    stat(u.cny != nil ? "cost" : u.credits != nil ? "credits" : "quota", F.amount(u),
+                         u.apiDollars.map { historyLabel("value") + " " + F.dollars($0) })
                 }
             }
         }
