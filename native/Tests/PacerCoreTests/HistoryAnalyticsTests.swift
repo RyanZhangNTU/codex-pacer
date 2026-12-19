@@ -618,7 +618,7 @@ extension HistoryAnalyticsTests {
 }
 
 extension HistoryAnalyticsTests {
-    func testTaskCursorStopsAtSixtyAndResumesInsideTiedStarts() async throws {
+    func testTaskPagesSplitTiedStartsAndReuseDayRollups() async throws {
         let files = HistoryMemoryFiles(), clock = now
         let writer = HistoryRecorder(storage: files, clock: { clock })
         let today = monday + 2 * HistoryShard.span
@@ -635,22 +635,24 @@ extension HistoryAnalyticsTests {
         let reader = HistoryRecorder(storage: files, clock: { clock })
         var query = HistoryTaskQuery()
         query.range = .all
-        let first = try await reader.taskList(query, now: now, calendar: calendar)
-        XCTAssertEqual(first.rows.count, 60)
+        let first = try await reader.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(first.rows.count, HistoryTaskIndex.pageSize)
+        XCTAssertEqual(first.total, 62)
         XCTAssertEqual(first.rows.map(\.id), first.rows.map(\.id).sorted(by: >))
         XCTAssertTrue(first.rows.allSatisfy { $0.day == today && $0.start >= utc })
-        XCTAssertEqual(files.shardReads, 1, "The older shard must stay unread until scrolling")
-        let second = try await reader.taskList(query, now: now, calendar: calendar, after: XCTUnwrap(first.next))
-        XCTAssertNil(second.next)
-        XCTAssertEqual(second.rows.map(\.day), [today, monday - 20 * HistoryShard.span])
+        let reads = files.shardReads
+        let second = try await reader.taskIndex(query, now: now, calendar: calendar, offset: first.rows.count)
+        XCTAssertEqual(second.rows.count, 12)
+        XCTAssertEqual(second.rows.last?.day, monday - 20 * HistoryShard.span)
         XCTAssertEqual(Set((first.rows + second.rows).map(\.id)).count, 62)
-        XCTAssertEqual(files.shardReads, 2)
+        XCTAssertEqual(files.shardReads, reads, "Later pages reuse the day rollups")
         query.range = .sevenDays
-        let lastWeek = try await reader.taskList(query, now: now, calendar: calendar, after: first.next)
-        XCTAssertEqual(lastWeek.rows.count, 1)
+        let lastWeek = try await reader.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(lastWeek.total, 61)
         query.range = .thirtyDays
-        let lastMonth = try await reader.taskList(query, now: now, calendar: calendar, after: first.next)
-        XCTAssertEqual(lastMonth.rows.count, 2)
+        let lastMonth = try await reader.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(lastMonth.total, 62)
+        XCTAssertEqual(files.shardReads, reads)
     }
 
     func testTaskListJoinsUTCMidnightAndFiltersSingleLocalDayAndExport() async throws {
@@ -680,7 +682,7 @@ extension HistoryAnalyticsTests {
         utc.timeZone = TimeZone(secondsFromGMT: 0)!
         for start in [midnight - HistoryShard.span, midnight] {
             q.range = .day(start)
-            let page = try await reader.taskList(q, now: now, calendar: utc)
+            let page = try await reader.taskIndex(q, now: now, calendar: utc)
             let part = try XCTUnwrap(page.rows.first { $0.id == "root" })
             XCTAssertEqual(part.usage.runningMS, 60_000)
             XCTAssertEqual(part.usage.requests, 1)
@@ -688,10 +690,10 @@ extension HistoryAnalyticsTests {
         }
         q.range = .day(monday)
         func ids(_ query: HistoryTaskQuery, _ expected: [String], line: UInt = #line) async throws {
-            let result = try await reader.taskList(query, now: now, calendar: calendar)
+            let result = try await reader.taskIndex(query, now: now, calendar: calendar)
             XCTAssertEqual(result.rows.map(\.id), expected, line: line)
         }
-        let page = try await reader.taskList(q, now: now, calendar: calendar)
+        let page = try await reader.taskIndex(q, now: now, calendar: calendar)
         XCTAssertEqual(page.rows.map(\.id), ["local", "remote", "root"])
         XCTAssertTrue(page.rows.allSatisfy { $0.day == monday })
         XCTAssertEqual(page.rows.last?.usage.requests, 2)
@@ -788,8 +790,8 @@ extension HistoryAnalyticsTests {
         var query = HistoryTaskQuery()
         query.range = .day(monday)
         query.names = HistoryMachineNames([ssh: "dev-box", wsl: "Ubuntu"])
-        func rows(_ expected: [String], line: UInt = #line) async throws -> HistoryTaskList {
-            let list = try await recorder.taskList(query, now: now, calendar: calendar)
+        func rows(_ expected: [String], line: UInt = #line) async throws -> HistoryTaskIndex {
+            let list = try await recorder.taskIndex(query, now: now, calendar: calendar)
             XCTAssertEqual(list.rows.map(\.id), expected, line: line)
             XCTAssertEqual(list.machines, [ssh: .ssh, wsl: .wsl], line: line)
             return list
@@ -876,7 +878,7 @@ extension HistoryAnalyticsTests {
         XCTAssertNil(hidden.cache?.topHost)
     }
 
-    func testSourceChoicesIncludeEarlierDaysWithoutPagingOrMatchingOtherFilters() async throws {
+    func testChoicesCoverTheWholeRangeWithoutMatchingOtherFilters() async throws {
         let clock = now, recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { clock })
         recorder.queue.sync {
             for i in 0..<63 {
@@ -892,11 +894,11 @@ extension HistoryAnalyticsTests {
         var query = HistoryTaskQuery()
         query.provider = .claude
         query.source = .local
-        let first = try await recorder.taskList(query, now: now, calendar: calendar)
-        XCTAssertEqual(first.rows.count, 60)
-        XCTAssertTrue(first.machines.isEmpty)
-        let older = try await recorder.earlierTaskChoices(query, page: first, calendar: calendar)
-        XCTAssertTrue(older.rows.isEmpty)
-        XCTAssertEqual(older.machines, ["host-60": .wsl])
+        let first = try await recorder.taskIndex(query, now: now, calendar: calendar)
+        XCTAssertEqual(first.rows.count, HistoryTaskIndex.pageSize)
+        XCTAssertEqual(first.total, 60)
+        // An earlier day's machine is a choice on the first page.
+        XCTAssertEqual(first.machines, ["host-60": .wsl])
+        XCTAssertEqual(Set(first.providers), [.claude, .codex])
     }
 }

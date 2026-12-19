@@ -112,13 +112,16 @@ private struct HistoryExample: Sendable {
                 }
             }
             return live
-        }, retention: { $0 ?? .year }, clear: {}, tasks: { query, cursor in
+        }, retention: { $0 ?? .year }, clear: {}, tasks: { query, offset in
+            // Day rows as the recorder's rollups list them.
             let interval = query.range.interval(now: now, retention: .year, calendar: .current)
-            return try await HistoryTaskList.read(query, interval: interval, now: now, calendar: .current, after: cursor) { slice in
-                guard !empty else { return [] }
-                let events = day.segments.filter { $0.value.last >= slice.start.historyMS && $0.value.start < slice.end.historyMS }
-                return events.isEmpty ? [] : [.init(segments: events)]
+            var rows: [HistoryTaskRow] = [], start = Calendar.current.startOfDay(for: interval.start)
+            while !empty, start < interval.end {
+                let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: start), now: now, pricing: .bundled())
+                rows += data.taskRows()
+                start = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? interval.end
             }
+            return HistoryTaskIndex(rows: rows, query: query, interval: interval, now: now, offset: offset, calendar: .current)
         }, export: { _,_ in Data() })
     }
 }
@@ -586,12 +589,12 @@ extension HistoryPageTests {
         XCTAssertEqual(button.accessibilityPerformPress?(), true)
         await fulfillment(of: [done], timeout: 3)
         await state.work?.value
-        let imported = try await recorder.taskList(.init(), now: observation)
+        let imported = try await recorder.taskIndex(.init(), now: observation)
         XCTAssertEqual(imported.rows.count, 1)
         await state.clear()
         await fulfillment(of: [again], timeout: 3)
         await state.work?.value
-        let empty = try await recorder.taskList(.init(), now: observation)
+        let empty = try await recorder.taskIndex(.init(), now: observation)
         XCTAssertTrue(empty.rows.isEmpty)
     }
 
@@ -717,7 +720,13 @@ extension HistoryPageTests {
         try await render("Tasks")
         state.filter { $0.provider = .claude }
         try await render("Tasks-filter")
-        state.filter { $0.provider = nil; $0.range = .day(sample.anchor.historyMS) }
+        state.filter { $0.provider = nil; $0.sort = .value }
+        try await render("Tasks-sorted")
+        state.page(HistoryTaskIndex.pageSize)
+        try await render("Tasks-sorted-page2", full: true)
+        state.filter { $0.sort = .newest; $0.model = "gpt-6.3-astra"; $0.slot = 24 + 8 }
+        try await render("Tasks-narrowed")
+        state.filter { $0.model = nil; $0.slot = nil; $0.range = .day(sample.anchor.historyMS) }
         try await render("Tasks-day")
         state.openTask(try XCTUnwrap(state.rows.first { $0.id == sample.task }))
         try await render("Task", full: true)
@@ -809,7 +818,7 @@ extension HistoryPageTests {
 }
 
 extension HistoryPageTests {
-    func testScrollingLoadsEarlierRowsAndBackKeepsTheViewport() async throws {
+    func testPagesAndBackKeepThePageAndViewport() async throws {
         _ = NSApplication.shared
         let sample = HistoryExample(full: true)
         var query = HistoryTaskQuery()
@@ -818,7 +827,9 @@ extension HistoryPageTests {
         state.connect(sample.actions(), hidden: false)
         defer { state.leave() }
         await state.work?.value
-        XCTAssertEqual(state.rows.count, 60)
+        let total = try XCTUnwrap(state.list?.total)
+        XCTAssertGreaterThan(total, 100)
+        XCTAssertEqual(state.rows.count, HistoryTaskIndex.pageSize)
         let size = CGSize(width: 759, height: 660)
         let host = NSHostingView(rootView: HistoryScreen(state: state).frame(width: size.width, height: size.height))
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
@@ -839,25 +850,36 @@ extension HistoryPageTests {
         try await layout()
         let scroll = try XCTUnwrap(firstScroll(host))
         let document = try XCTUnwrap(scroll.documentView)
-        XCTAssertEqual(state.rows.count, 60)
-        for _ in 0..<4 where state.rows.count == 60 {
-            document.scroll(NSPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
-            try await layout()
-            await state.work?.value
-        }
-        XCTAssertEqual(state.rows.count, 120)
+        // The next page opens at its top.
+        document.scroll(NSPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
+        try await layout()
+        XCTAssertGreaterThan(scroll.contentView.bounds.minY, 0)
+        state.page(HistoryTaskIndex.pageSize)
+        await state.work?.value
+        try await layout()
+        XCTAssertEqual(state.list?.offset, HistoryTaskIndex.pageSize)
+        XCTAssertEqual(scroll.contentView.bounds.minY, 0, accuracy: 1)
+        let ids = state.rows.map(\.id)
+        XCTAssertEqual(ids.count, min(HistoryTaskIndex.pageSize, total - HistoryTaskIndex.pageSize))
+        document.scroll(NSPoint(x: 0, y: document.bounds.maxY - scroll.contentSize.height))
         try await layout()
         let position = scroll.contentView.bounds.minY
         XCTAssertGreaterThan(position, 0)
-        state.openTask(state.rows[59])
+        state.openTask(try XCTUnwrap(state.rows.last))
         await state.work?.value
         try await layout()
         XCTAssertNotNil(state.page?.task)
         state.back()
         try await layout()
-        XCTAssertEqual(state.rows.count, 120)
+        XCTAssertEqual(state.rows.map(\.id), ids)
         XCTAssertEqual(state.taskQuery.range, .thirtyDays)
         XCTAssertEqual(scroll.contentView.bounds.minY, position, accuracy: 1)
+        // A filter starts again from the first page.
+        state.filter { $0.sort = .tokens }
+        await state.work?.value
+        XCTAssertEqual(state.list?.offset, 0)
+        let tokens = state.rows.map(\.usage.tokens.total)
+        XCTAssertEqual(tokens, tokens.sorted(by: >))
     }
 }
 
@@ -965,11 +987,12 @@ extension HistoryPageTests {
         XCTAssertEqual(state.choices.source(.machine("first")), longName)
         XCTAssertEqual(state.choices.source(.machine("second")), "WSL · Ubuntu")
         func pageAndBack(_ expected: Int) async throws {
-            XCTAssertEqual(state.rows.count, 60)
-            state.more(try XCTUnwrap(state.next))
+            XCTAssertEqual(state.rows.count, HistoryTaskIndex.pageSize)
+            XCTAssertEqual(state.list?.total, expected)
+            state.page(HistoryTaskIndex.pageSize)
             await state.work?.value
-            XCTAssertEqual(state.rows.count, expected)
-            let ids = state.rows.map(\.id), cursor = state.next, filter = state.taskQuery
+            XCTAssertEqual(state.rows.count, min(HistoryTaskIndex.pageSize, expected - HistoryTaskIndex.pageSize))
+            let ids = state.rows.map(\.id), offset = state.list?.offset, filter = state.taskQuery
             let row = try XCTUnwrap(state.rows.last)
             state.openTask(row)
             await state.work?.value
@@ -982,7 +1005,7 @@ extension HistoryPageTests {
             }
             state.back()
             XCTAssertEqual(state.rows.map(\.id), ids)
-            XCTAssertEqual(state.next, cursor)
+            XCTAssertEqual(state.list?.offset, offset)
             XCTAssertEqual(state.taskQuery.source, filter.source)
             XCTAssertEqual(state.taskQuery.host, filter.host)
             XCTAssertEqual(state.taskQuery.project, filter.project)
@@ -995,13 +1018,13 @@ extension HistoryPageTests {
         for source in [HistoryTaskSource.local, .collaboration, .machine("first"), .machine("second")] {
             state.filter { $0.source = source; $0.project = nil; $0.host = nil }
             await state.work?.value
-            try await pageAndBack(source == .collaboration ? 120 : 61)
+            try await pageAndBack(source == .collaboration ? 122 : 61)
             XCTAssertTrue(state.rows.allSatisfy(source.matches))
         }
         state.filter { $0.source = .machine("first"); $0.project = "sample-app"; $0.host = "first" }
         await state.work?.value
         let row = try XCTUnwrap(state.rows.first)
-        let list = HistoryTasks(state: state, day: row.day, tasks: [row], widths: HistoryTasks.widths(for: [row]))
+        let list = HistoryTasks(state: state, title: "", tasks: [row], widths: HistoryTasks.widths(for: [row]), sort: .newest)
         let fullTag = historyLabel("viaClaude") + " · " + longName
         _ = NSApplication.shared
         // Offscreen AppKit scroll areas expose no children. Host the row buttons directly.

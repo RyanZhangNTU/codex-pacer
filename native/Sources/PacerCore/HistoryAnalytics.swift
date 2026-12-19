@@ -16,6 +16,8 @@ package struct HistoryQuery: Sendable {
     package var grouping: HistoryTokenGrouping = .service
     package var axis: HistorySpeedAxis = .date
     package var hideProjectNames = false
+    /// Local days a Day query covers, for a task that ran on several days.
+    package var days = 1
     package init(_ period: HistoryPeriod, anchor: Date, provider: AgentProvider? = nil, project: String? = nil) {
         self.period = period; self.anchor = anchor; self.provider = provider; self.project = project
     }
@@ -38,7 +40,10 @@ struct HistoryBounds {
         case .month: unit = .month
         case .year: unit = .year
         }
-        let period = cal.dateInterval(of: unit, for: min(query.anchor, now))!
+        var period = cal.dateInterval(of: unit, for: min(query.anchor, now))!
+        if query.period == .day, query.days > 1, let end = cal.date(byAdding: .day, value: query.days, to: period.start) {
+            period = DateInterval(start: period.start, end: end)
+        }
         let start = period.start
         let cutoff = min(period.end, now)
         current = start.historyMS..<max(start.historyMS, cutoff.historyMS)

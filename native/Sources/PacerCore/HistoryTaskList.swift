@@ -126,102 +126,21 @@ package struct HistoryTaskQuery: Sendable {
         return false
     }
 
-    package func dayQuery(_ day: Int) -> HistoryQuery {
+    /// The Day query for a task row; through its last day for a task listed once.
+    package func dayQuery(_ day: Int, through last: Int? = nil, calendar: Calendar = .current) -> HistoryQuery {
         var query = HistoryQuery(.day, anchor: day.historyDate, provider: provider, project: project)
         query.host = host
         query.hideProjectNames = hideProjectNames
+        if let last {
+            let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day.historyDate),
+                                               to: calendar.startOfDay(for: last.historyDate)).day ?? 0
+            query.days = max(1, days + 1)
+        }
         return query
     }
 }
 
-package struct HistoryTaskList: Sendable {
-    package struct Cursor: Hashable, Sendable {
-        let now: Date
-        let day, start: Int
-        let id: String
-    }
-
-    package let now: Date
-    package let interval: DateInterval
-    package private(set) var rows = [HistoryTaskRow]()
-    package private(set) var next: Cursor?
-    package private(set) var providers = [AgentProvider]()
-    package private(set) var machines = [String: HistoryTransport]()
-    package private(set) var folders = [HistoryFolder]()
-    package private(set) var originals = [HistorySegment]()
-
-    // Decode complete local days newest first. A cursor can split a busy day,
-    // including ties at midnight. Never read a further day to count the rest.
-    static func read(_ query: HistoryTaskQuery, interval: DateInterval, now: Date, calendar: Calendar,
-                     after cursor: Cursor?, choicesOnly: Bool = false,
-                     load: (DateInterval) async throws -> [HistoryDay]) async throws -> Self {
-        var page = Self(now: now, interval: interval)
-        let pricing = try HistoryPricing.bundled()
-        var providers = Set<AgentProvider>(), folders = Set<HistoryFolder>()
-        var until = interval.end
-        if let cursor { until = min(until, calendar.dateInterval(of: .day, for: cursor.day.historyDate)!.end) }
-        while until > interval.start {
-            try Task.checkCancellation()
-            let start = calendar.startOfDay(for: until.addingTimeInterval(-0.001))
-            let days = try await load(DateInterval(start: max(start, interval.start), end: until))
-            until = start
-            guard !days.isEmpty else { continue }
-            let data = HistoryAnalytics(days: days, query: query.dayQuery(start.historyMS), now: now,
-                                        calendar: calendar, pricing: pricing)
-            providers.formUnion(data.providers)
-            folders.formUnion(data.folders)
-            page.machines.merge(data.machines) { current, _ in current }
-            if choicesOnly { continue }
-            for row in data.taskRows() where query.matches(row, calendar: calendar) {
-                if let cursor, (row.start, row.id) >= (cursor.start, cursor.id) { continue }
-                page.rows.append(row)
-                if !query.hideProjectNames, row.isLocal {
-                    page.originals.append(HistorySegment(id: row.id, session: row.id, provider: row.provider,
-                        project: row.project, start: row.start, last: row.last, partial: row.usage.partial))
-                }
-                if page.rows.count == 60 {
-                    page.next = Cursor(now: now, day: row.day, start: row.start, id: row.id)
-                    break
-                }
-            }
-            if page.next != nil { break }
-        }
-        page.providers = providers.sorted(by: HarnessRegistry.orderedBefore)
-        page.folders = folders.sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
-        return page
-    }
-}
-
 extension HistoryRecorder {
-    package func taskList(_ query: HistoryTaskQuery, now: Date, calendar: Calendar = .current,
-                          after cursor: HistoryTaskList.Cursor? = nil) async throws -> HistoryTaskList {
-        let now = cursor?.now ?? now
-        let expected = await currentEpoch()
-        let interval = query.range.interval(now: now, retention: expected.retention, calendar: calendar)
-        let revision = try HistoryPricing.bundled().revision
-        let result = try await HistoryTaskList.read(query, interval: interval, now: now, calendar: calendar, after: cursor) { day in
-            try await self.taskParts(in: day, calendar: calendar, revision: revision, epoch: expected)
-        }
-        try await checkEpoch(expected)
-        return result
-    }
-
-    // Finish the menus separately, after displaying the first page. The
-    // cursor day has already contributed all of its machines and folders.
-    package func earlierTaskChoices(_ query: HistoryTaskQuery, page: HistoryTaskList,
-                                    calendar: Calendar = .current) async throws -> HistoryTaskList {
-        guard let cursor = page.next else { return page }
-        let expected = await currentEpoch()
-        let revision = try HistoryPricing.bundled().revision
-        let interval = DateInterval(start: page.interval.start, end: max(page.interval.start, cursor.day.historyDate))
-        let choices = try await HistoryTaskList.read(query, interval: interval, now: page.now, calendar: calendar,
-                                                     after: nil, choicesOnly: true) { day in
-            try await self.taskParts(in: day, calendar: calendar, revision: revision, epoch: expected)
-        }
-        try await checkEpoch(expected)
-        return choices
-    }
-
     // A mark in the adjacent UTC shard can start or close a span in this
     // local day. Read it only for a boundary turn, before computing its row.
     func taskParts(in day: DateInterval, calendar: Calendar, revision: String, epoch: Epoch) async throws -> [HistoryDay] {
@@ -274,6 +193,7 @@ extension HistoryTaskRow {
 package struct HistoryModelChoice: Codable, Hashable, Sendable {
     package let provider: AgentProvider
     package let model: String
+    package init(provider: AgentProvider, model: String) { self.provider = provider; self.model = model }
 }
 
 /// One page of the task list, sorted over every matching task in the range.

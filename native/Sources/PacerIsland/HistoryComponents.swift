@@ -268,6 +268,26 @@ struct HistoryArrow: View {
     }
 }
 
+/// A filter that Stats added, such as an hour of the week, with a button
+/// that removes it.
+struct HistoryFilterTag: View {
+    let title: String
+    let remove: () -> Void
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12.5)).lineLimit(1)
+            Button(action: remove) {
+                Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
+                    .frame(width: 14, height: 14).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel(historyLabel("clearFilter"))
+        }
+        .padding(.leading, 10).padding(.trailing, 6).frame(height: 26)
+        .overlay(shape.strokeBorder(Color.primary.opacity(0.16)))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct HistoryChip: View {
     let provider: AgentProvider?
     let selected: Bool

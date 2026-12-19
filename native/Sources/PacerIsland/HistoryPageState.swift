@@ -48,11 +48,11 @@ struct HistorySourceActions: Sendable {
     var lookup: @Sendable ([HistorySegment], String?) async -> HistoryText
     var retention: @Sendable (HistoryRetention?) async throws -> HistoryRetention
     var clear: @Sendable () async throws -> Void
-    var tasks: @Sendable (HistoryTaskQuery, HistoryTaskList.Cursor?) async throws -> HistoryTaskList
+    /// One page of the sorted task list, from this offset.
+    var tasks: @Sendable (HistoryTaskQuery, Int) async throws -> HistoryTaskIndex
     var export: @Sendable (HistoryTaskQuery, DateInterval) async throws -> Data
 
     var names: @Sendable () async -> HistoryMachineNames = { .init() }
-    var earlierChoices: (@Sendable (HistoryTaskQuery, HistoryTaskList) async throws -> HistoryTaskList)?
     var importer: (HistoryRecorder, HistoryImportSources)?
     var releaseCache: (@Sendable () -> Void)?
 
@@ -76,14 +76,12 @@ struct HistorySourceActions: Sendable {
             return await recorder.status().retention
         }, clear: {
             try await recorder.clear()
-        }, tasks: { query, cursor in
-            try await recorder.taskList(query, now: now(), after: cursor)
+        }, tasks: { query, offset in
+            try await recorder.taskIndex(query, now: now(), offset: offset)
         }, export: { query, interval in
             try await recorder.taskCSV(query, interval: interval)
         }, names: {
             await HistoryMachineNames(recorder.remoteDisplayNames())
-        }, earlierChoices: { query, page in
-            try await recorder.earlierTaskChoices(query, page: page)
         }, importer: sources.map { (recorder, $0) }, releaseCache: { recorder.releaseHistoryCache() })
     }
 }
@@ -99,17 +97,16 @@ final class HistoryPageState: ObservableObject {
     let pane: SettingsPane
     @Published private(set) var route: HistoryRoute
     @Published private(set) var taskQuery: HistoryTaskQuery
-    @Published private(set) var rows: [HistoryTaskRow] = []
-    @Published private(set) var next: HistoryTaskList.Cursor?
+    /// The shown page of the task list; kept while the next one loads.
+    @Published private(set) var list: HistoryTaskIndex?
     @Published private(set) var listTitles: [String: String] = [:]
+    var rows: [HistoryTaskRow] { list?.rows ?? [] }
     private(set) var interval: DateInterval?
     private(set) var referenceDate: Date?
     private(set) var providers = [AgentProvider]()
     private(set) var folders = [HistoryFolder]()
+    private(set) var models = [HistoryModelChoice]()
     @Published private(set) var choices = HistoryChoices()
-    private var machines = [String: HistoryTransport]()
-    private var loadingChoices: Task<Void, Never>?
-    private var choicesStart: Date?
     var openTasks: ((HistoryTaskQuery) -> Void)?
 
     init(pane: SettingsPane = .stats, tasks: HistoryTaskQuery = .init(), provider: AgentProvider? = nil) {
@@ -184,7 +181,6 @@ final class HistoryPageState: ObservableObject {
     private var generation = 0
     private(set) var work: Task<Void, Never>?
     private var saving: Task<Void, Never>?
-    private var pendingCursor: HistoryTaskList.Cursor?
 
     var query: HistoryQuery { route.query }
     var hasStore: Bool { actions != nil }
@@ -298,27 +294,27 @@ final class HistoryPageState: ObservableObject {
         reload()
     }
     func openDay(_ ms: Int) {
+        openTasks { $0.range = .day(ms) }
+    }
+    /// Opens Tasks with the Stats filters plus the picked range, model or
+    /// hour of the week. Each can be changed there.
+    func openTasks(_ change: (inout HistoryTaskQuery) -> Void) {
         var selection = HistoryTaskQuery()
-        selection.range = .day(ms)
         selection.provider = query.provider
         selection.project = query.project
         selection.host = query.host
+        change(&selection)
         openTasks?(selection)
     }
 
     private func resetList() {
-        rows = []
-        next = nil
-        pendingCursor = nil
+        list = nil
         interval = nil
         referenceDate = nil
         providers = []
         folders = []
-        machines = [:]
+        models = []
         choices = HistoryChoices()
-        choicesStart = nil
-        loadingChoices?.cancel()
-        loadingChoices = nil
         taskQuery.names = .init()
         listTitles = [:]
         taskQuery.titleMatches = []
@@ -327,14 +323,11 @@ final class HistoryPageState: ObservableObject {
     func filter(_ change: (inout HistoryTaskQuery) -> Void) {
         var selection = taskQuery
         change(&selection)
-        if selection.range != taskQuery.range { choicesStart = nil }
-        if selection.provider != taskQuery.provider || selection.range != taskQuery.range {
-            loadingChoices?.cancel()
-            loadingChoices = nil
-        }
         if selection.provider != taskQuery.provider {
             selection.project = nil
             selection.host = nil
+            if let model = selection.model, let provider = selection.provider,
+               !models.contains(HistoryModelChoice(provider: provider, model: model)) { selection.model = nil }
             folders = []
         }
         let term = selection.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -349,75 +342,43 @@ final class HistoryPageState: ObservableObject {
         Binding(get: { self.taskQuery[keyPath: key] }, set: { value in self.filter { $0[keyPath: key] = value } })
     }
 
-    func more(_ cursor: HistoryTaskList.Cursor) {
-        guard next == cursor, route.task == nil else { return }
-        pendingCursor = cursor
-        next = nil
-        loadTasks(after: cursor)
+    /// Shows the page that starts at this row.
+    func page(_ offset: Int) {
+        guard route.task == nil, list?.offset != offset else { return }
+        cancel()
+        failure = nil
+        loadTasks(offset: offset)
     }
 
-    private func mergeChoices(_ batch: HistoryTaskList) {
-        providers = Set(providers + batch.providers).sorted(by: HarnessRegistry.orderedBefore)
-        folders = Set(folders + batch.folders).sorted { ($0.name, $0.host ?? "") < ($1.name, $1.host ?? "") }
-        machines.merge(batch.machines) { _, new in new }
-        choices = HistoryChoices(names: taskQuery.names, transports: machines, folders: folders)
-    }
-
-    // An active window can roll into a new day without a range change.
-    // Keep a single menu scan across searches and paging in the same span.
-    private func prepareChoices(_ batch: HistoryTaskList, request: HistoryTaskQuery) {
-        if choicesStart != batch.interval.start {
-            choicesStart = batch.interval.start
-            providers = []
-            machines = [:]
-            folders = folders.filter { $0.name == request.project && $0.host == request.host }
-            loadingChoices?.cancel()
-            loadingChoices = nil
-        }
-        guard batch.next != nil, loadingChoices == nil, let earlier = actions?.earlierChoices else { return }
-        loadingChoices = Task(priority: .utility) { [weak self] in
-            do {
-                let older = try await earlier(request, batch)
-                guard !Task.isCancelled else { return }
-                self?.mergeChoices(older)
-            } catch {
-                if !Task.isCancelled { self?.loadingChoices = nil }
-            }
-        }
-    }
-
-    private func loadTasks(after cursor: HistoryTaskList.Cursor? = nil) {
+    private func loadTasks(offset: Int = 0) {
         guard let actions else { return }
         let ticket = generation, selection = taskQuery
-        if cursor == nil { interval = nil; next = nil; pendingCursor = nil; rows = [] }
         work = Task { [weak self] in
             do {
-                if cursor == nil, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
+                if offset == 0, !selection.text.isEmpty { try await Task.sleep(for: .milliseconds(180)) }
                 var request = selection
-                if cursor == nil && !request.hideProjectNames { request.names = await actions.names() }
+                if !request.hideProjectNames { request.names = await actions.names() }
                 try Task.checkCancellation()
-                let batch = try await actions.tasks(request, cursor)
+                let page = try await actions.tasks(request, offset)
                 guard let self, !Task.isCancelled, generation == ticket else { return }
-                if cursor == nil {
-                    interval = batch.interval
-                    referenceDate = batch.now
-                    taskQuery.names = request.names
-                    prepareChoices(batch, request: request)
-                }
-                mergeChoices(batch)
-                if case .machine(let host) = request.source, batch.next == nil, cursor == nil, machines[host] == nil {
+                if case .machine(let host) = request.source, page.machines[host] == nil {
                     filter { $0.source = nil }
                     return
                 }
-                rows += batch.rows
-                pendingCursor = batch.next
-                let unresolved = batch.originals.filter { self.listTitles[$0.session] == nil }
+                interval = page.interval
+                referenceDate = page.now
+                taskQuery.names = request.names
+                providers = page.providers
+                folders = page.folders
+                models = page.models
+                choices = HistoryChoices(names: request.names, transports: page.machines, folders: page.folders)
+                list = page
+                let unresolved = page.originals.filter { self.listTitles[$0.session] == nil }
                 if !unresolved.isEmpty {
                     let text = await actions.lookup(unresolved, nil)
                     guard !Task.isCancelled, generation == ticket else { return }
                     listTitles.merge(text.titles) { _, new in new }
                 }
-                next = batch.next
             } catch {
                 guard !Task.isCancelled, self?.generation == ticket else { return }
                 self?.failure = "readFailed"
@@ -426,7 +387,9 @@ final class HistoryPageState: ObservableObject {
     }
 
     func openTask(_ row: HistoryTaskRow) {
-        route = HistoryRoute(query: taskQuery.dayQuery(row.day), task: row.id)
+        // Newest lists each day of a task; the other sorts list the whole task.
+        let last = taskQuery.sort == .newest ? nil : row.last
+        route = HistoryRoute(query: taskQuery.dayQuery(row.day, through: last), task: row.id)
         page = nil
         reload()
     }
@@ -437,8 +400,7 @@ final class HistoryPageState: ObservableObject {
         route.requestOffset = 0
         page = nil
         failure = nil
-        next = pendingCursor
-        if interval == nil { reload() }
+        if list == nil { reload() }
     }
 
     func offset(_ value: Int) {

@@ -2017,6 +2017,8 @@
 "history.tokens" = "Token";
 "history.hit" = "缓存命中";
 "history.quota" = "额度";
+"history.value" = "按 API 价格";
+"history.saved" = "缓存省下";
 "history.service" = "按服务";
 "history.type" = "按类型";
 "history.input" = "新输入";
@@ -2171,3 +2173,14 @@
 "history.thisWeek" = "本周";
 "history.thisMonth" = "本月";
 "history.singleRequest" = "1 次请求";
+"history.allModels" = "所有模型";
+"history.sortTitle" = "排序";
+"history.sort.newest" = "最新";
+"history.sort.value" = "最耗额度";
+"history.sort.tokens" = "Token 最多";
+"history.sort.duration" = "用时最长";
+"history.sort.slowest" = "最慢";
+"history.started" = "开始";
+"history.rangeTotal" = "%1$@，共 %2$@ 个任务";
+"history.page" = "第 %1$@ / %2$@ 页";
+"history.clearFilter" = "去掉这个筛选";

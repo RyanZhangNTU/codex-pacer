@@ -30,14 +30,21 @@ enum MainPalette {
 /// A scrolling page with its content in one centered column.
 struct MainPage<Content: View>: View {
     var maxWidth: CGFloat = 640
+    /// The page scrolls back to its top whenever this value changes.
+    var resetScroll: AnyHashable? = nil
     @ViewBuilder let content: Content
+    private static var top: String { "MainPage.top" }
 
     var body: some View {
-        CueScrollView(fade: .into(MainPalette.page)) {
-            VStack(alignment: .leading, spacing: 22) { content }
-                .frame(maxWidth: maxWidth, alignment: .leading)
-                .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
-                .frame(maxWidth: .infinity)
+        ScrollViewReader { proxy in
+            CueScrollView(fade: .into(MainPalette.page)) {
+                VStack(alignment: .leading, spacing: 22) { content }
+                    .frame(maxWidth: maxWidth, alignment: .leading)
+                    .padding(.horizontal, 32).padding(.top, 22).padding(.bottom, 32)
+                    .frame(maxWidth: .infinity)
+                    .id(Self.top)
+            }
+            .onChange(of: resetScroll) { _, _ in proxy.scrollTo(Self.top, anchor: .top) }
         }
         .background(MainPalette.page)
     }
@@ -357,6 +364,8 @@ struct OutlineMenu<Value: Hashable>: View {
     var sections: [(String, [(Value, String)])] = []
     var selectionLabel: String? = nil
     var flexible = false
+    /// A symbol before the choice, such as the arrows of a sort menu.
+    var icon: String? = nil
     /// A sound menu lets the user hear the current choice again.
     var reselectsCurrent = false
     @State private var hovering = false
@@ -380,6 +389,7 @@ struct OutlineMenu<Value: Hashable>: View {
             }
         } label: {
             HStack(spacing: 6) {
+                if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary) }
                 Text(current).font(.system(size: 12.5)).lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.secondary)
             }

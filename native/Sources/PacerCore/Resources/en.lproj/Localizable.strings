@@ -2017,6 +2017,8 @@
 "history.tokens" = "Tokens";
 "history.hit" = "Cache hit rate";
 "history.quota" = "Quota";
+"history.value" = "At API prices";
+"history.saved" = "Cache savings";
 "history.service" = "By service";
 "history.type" = "By type";
 "history.input" = "New input";
@@ -2171,3 +2173,14 @@
 "history.thisWeek" = "This week";
 "history.thisMonth" = "This month";
 "history.singleRequest" = "1 request";
+"history.allModels" = "All models";
+"history.sortTitle" = "Sort";
+"history.sort.newest" = "Newest";
+"history.sort.value" = "Most quota";
+"history.sort.tokens" = "Most tokens";
+"history.sort.duration" = "Longest";
+"history.sort.slowest" = "Slowest";
+"history.started" = "Started";
+"history.rangeTotal" = "%1$@ · %2$@ tasks";
+"history.page" = "Page %1$@ of %2$@";
+"history.clearFilter" = "Remove this filter";

@@ -174,19 +174,13 @@ extension HistoryBenchmarkTests {
         query.text = "a"
         let (_, search) = try await timed { try await recorder.taskIndex(query, now: now) }
         print("BENCH stored coldYearMS=\(Int(cold)) weekMS=\(Int(week)) monthMS=\(Int(month)) listMS=\(Int(list)) searchMS=\(Int(search))")
-        var old = 0, ids = Set<String>(), cursor: HistoryTaskList.Cursor?
         var plain = HistoryTaskQuery()
         plain.range = .all
-        repeat {
-            let page = try await recorder.taskList(plain, now: now, after: cursor)
-            old += page.rows.count; ids.formUnion(page.rows.map(\.id)); cursor = page.next
-        } while cursor != nil
         let newest = try await recorder.taskIndex(plain, now: now)
-        print("BENCH stored newestRows=\(newest.total) newestTasks=\(newest.count) oldTasks=\(ids.count)")
         let before = heap()
         recorder.rollupCache.removeAll()
         let rollups = before - heap()
-        print("BENCH stored tasks=\(index.count) rows=\(index.total) oldRows=\(old) activeDays=\(year.activity.activeDays) retainedKB=\(retained / 1024) rollupKB=\(rollups / 1024) peakMB=\(usage().peak / 1_048_576)")
+        print("BENCH stored tasks=\(index.count) dayRows=\(newest.total) activeDays=\(year.activity.activeDays) retainedKB=\(retained / 1024) rollupKB=\(rollups / 1024) peakMB=\(usage().peak / 1_048_576)")
     }
 }
 
