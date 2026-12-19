@@ -90,8 +90,11 @@ internal static class ReminderSettingsChecks
             Check(peer?.GetAutomationControlType() == AutomationControlType.Group && peer.GetChildren() is not { Count: > 0 } && peer.GetName().Contains("DeepSeek"), "The warning slot exposes one summary without duplicate glyph names");
             Toggle(lowSwitch); await Until(() => !session.Current.WarningKinds.Contains("lowBalance") && lowSwitch.IsEnabled);
             Check(engine.LatestSnapshot!.Wallet?.Alert == null, "Turning a warning off changes the live header");
-            low.Text = "2.5"; Enter(window, low); spike.Text = "7.25"; Enter(window, spike);
-            await Until(() => session.Current.DeepSeekLowBalanceLine == 2.5 && session.Current.DeepSeekSpikeLimit == 7.25 && spike.IsEnabled);
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ro-RO");
+            low.Text = "2,5"; Enter(window, low); spike.Text = "7.25"; Enter(window, spike);
+            await Until(() => session.Current.DeepSeekLowBalanceLine == 2.5 && session.Current.DeepSeekSpikeLimit != null && spike.IsEnabled);
+            Check(session.Current.DeepSeekSpikeLimit == 7.25, "A decimal point must not inflate the spike threshold in a comma locale");
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(language);
             int before = configurations; spike.Text = "NaN"; Enter(window, spike); await Pump();
             Check(configurations == before && Find<TextBlock>(window, "settings.reminders.amount.issue").Visibility == Visibility.Visible, "Invalid money input does not reach the engine");
             spike.Text = ""; Enter(window, spike); await Until(() => session.Current.DeepSeekSpikeLimit == null && spike.IsEnabled);

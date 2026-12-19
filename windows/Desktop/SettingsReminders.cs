@@ -344,7 +344,7 @@ internal sealed partial class SettingsWindow
         double? value = null;
         if (text.Length > 0)
         {
-            if (!double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out double amount) || !double.IsFinite(amount))
+            if (!SettingsPagePolicy.TryParseDeepSeekAmount(text, CultureInfo.CurrentCulture, out double amount))
             {
                 reminderAmountIssue!.Text = ui.Text("windows.reminders.invalid_amount"); reminderAmountIssue.Visibility = Visibility.Visible;
                 AutomationProperties.SetName(reminderAmountIssue, reminderAmountIssue.Text); AutomationProperties.SetLiveSetting(reminderAmountIssue, AutomationLiveSetting.Assertive); return;
