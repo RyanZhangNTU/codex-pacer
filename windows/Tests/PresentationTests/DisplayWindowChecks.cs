@@ -261,6 +261,17 @@ internal static class DisplayWindowChecks
                 Check(!window.TopmostRepairPending, "The island must have no pending retry while the display is off");
                 presence.ApplyDisplayState(1);
                 await Restored();
+                if (window.GlassVisible)
+                {
+                    var glass = window.BackdropWindowHandle;
+                    int before = window.TopmostRaiseAttempts;
+                    FullscreenFixture.SetZOrder(glass, new(-1)); // HWND_TOPMOST
+                    Check(Above([glass], hwnd) && NativeWindowBounds.IsTopmost(hwnd) == true,
+                        "A reordered backdrop can cover the content without demoting it");
+                    await Until(() => Above([hwnd], glass), "The glass must return behind the content");
+                    Check(window.BackdropWindowHandle == glass && IsWindowVisible(glass) && window.TopmostRaiseAttempts == before,
+                        "Restoring the backdrop must preserve the glass without raising the island");
+                }
             }
             finally { window.Close(); }
         }

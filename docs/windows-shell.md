@@ -189,6 +189,7 @@ Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu
 - Light glass is the same material with a near-white wash (`pacer_surface_tone`, opacity 0.78) and turns the whole island light; without native support it falls back to an opaque light surface. Switching between dark and light glass rebuilds the backdrop. Graphite is drawn by the island and loads no backdrop.
 - Both HWNDs use the same outline, device-pixel origin and DPI, and both get the same native window region. The region is required: WPF's layered bitmap commits later than the backdrop, so without it text briefly drew outside the glass.
 - The backdrop takes no input, is hidden from UI Automation and the taskbar, and clicks never activate the island.
+- If Windows moves the glass above the content while both windows are still topmost, the existing window-order check puts the glass back underneath. This shares the topmost repair limit and leaves focus and the island's position unchanged.
 - Glass falls back to Black, keeping the saved choice, when the build is below 22621 (the DLL is not even loaded), transparency effects are off, high contrast is on, creation fails or the graphics device is lost (a D3D11 event). It is rebuilt when settings recover, after display or DWM change messages, or when the user picks Classic and then Liquid Glass. Nothing polls.
 
 Checks, after building the desktop and in a screen slot of their own (pixel checks need Pillow and NumPy):

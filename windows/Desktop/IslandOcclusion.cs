@@ -78,7 +78,7 @@ public partial class IslandWindow
                 if (value.Occluded) FinishPageTransition();
                 ApplyFullscreenVisibility(); UpdateCompactBar();
                 if (!InTaskbarMode || TaskbarPanelSettled) { RefreshRowMotion(); RefreshPanelRotations(); }
-            }, () => { CheckFullscreenOrder(); CheckTopmost(hwnd); }, Dispatcher);
+            }, () => BackdropWindowHandle, coveringGlass => { CheckFullscreenOrder(); CheckTopmost(hwnd, coveringGlass); }, Dispatcher);
             occlusionSource = HwndSource.FromHwnd(hwnd); occlusionSource?.AddHook(OcclusionMessage);
         };
         Loaded += (_, _) => { if (!TaskbarPreparing) occlusion?.Request(); };
@@ -163,13 +163,16 @@ public partial class IslandWindow
         topmostRepairRetry.Stop();
         occlusion?.Request();
     }
-    private void CheckTopmost(IntPtr hwnd)
+    private void CheckTopmost(IntPtr hwnd, IntPtr coveringGlass)
     {
         if (TaskbarPreparing) return;
         TopmostChecks++;
+        // Both windows can still be topmost while the glass hides the entire face.
+        bool? topmost = NativeWindowBounds.IsTopmost(hwnd);
+        bool repairGlass = topmost == true && coveringGlass != IntPtr.Zero && coveringGlass == BackdropWindowHandle && GlassVisible;
         if (presentationStopped || !presence.Present || !IsVisible
             || WindowState == WindowState.Minimized || (!InTaskbarMode && !ShouldShowIsland(FullscreenOnTarget))
-            || NativeWindowBounds.IsTopmost(hwnd) != false || !NativeWindowBounds.IsShown(hwnd))
+            || (topmost != false && !repairGlass) || !NativeWindowBounds.IsShown(hwnd))
         {
             topmostRepairRetry.Stop();
             return;
@@ -191,6 +194,11 @@ public partial class IslandWindow
         }
         topmostRepairRetry.Stop();
         topmostAttempts.Enqueue(now);
+        if (repairGlass)
+        {
+            SyncBackdrop(force: true);
+            return;
+        }
         TopmostRaiseAttempts++;
         if (!NativeWindowBounds.RestoreTopmost(hwnd)) { occlusion?.Request(); return; }
         NativeWindowBounds.RaiseOwnedSurface(hwnd, Badge.RotationScheduling.Window);
