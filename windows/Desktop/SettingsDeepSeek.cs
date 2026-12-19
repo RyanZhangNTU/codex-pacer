@@ -167,7 +167,7 @@ internal sealed partial class SettingsWindow
         double? value = null;
         if (text.Length > 0)
         {
-            if (!double.TryParse(text, NumberStyles.Float | NumberStyles.AllowThousands, CultureInfo.CurrentCulture, out double parsed) || !double.IsFinite(parsed))
+            if (!SettingsPagePolicy.TryParseDeepSeekAmount(text, CultureInfo.CurrentCulture, out double parsed))
             { if (deepseekBudgetIssue != null) { deepseekBudgetIssue.Text = ui.Text("windows.deepseek.invalid_budget"); AutomationProperties.SetName(deepseekBudgetIssue, deepseekBudgetIssue.Text); deepseekBudgetIssue.Visibility = Visibility.Visible; AutomationProperties.SetLiveSetting(deepseekBudgetIssue, AutomationLiveSetting.Assertive); } return; }
             if (parsed > 0) value = parsed;
         }

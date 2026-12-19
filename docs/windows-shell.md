@@ -293,6 +293,8 @@ Encoding rules:
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
 
+DeepSeek budgets and balance or spike reminders accept a period or comma before one or two decimal places in an ungrouped amount. Grouped amounts still use the Windows regional format. For example, with Romanian number formatting, `12.50` and `12,50` both mean twelve and a half, while `1.234` means 1234.
+
 Writes:
 
 - The engine accepts up to 96 preference keys per acknowledgement. WPF omits `settingsLayoutTab`, `islandHideMode` and `islandAlertPopups` from that request and saves them locally after the engine replies.

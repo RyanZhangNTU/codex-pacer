@@ -66,7 +66,14 @@ internal static class DeepSeekSettingsChecks
                 "First switching to budgets must use the shared Core suggestion");
             Check(engine.LatestSnapshot!.Wallet!.Solo!.Budgets.Count == 2 && Descendants(island).OfType<DeepSeekBudgetDial>().Any(), "Saved amounts must drive the actual solo budget face");
             Check(HasBarClocks() && island.CompactQuotas(false).All(q => q.Ring.RingCount == 0), "The original automatic DeepSeek-only layout retains its clock even with budgets; a budget ring requires an explicit choice");
-            daily.Text = "12.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudget == 12.5 && daily.IsEnabled);
+            var originalCulture = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("ro-RO");
+                daily.Text = "12.50"; Enter(window, daily); await Until(() => session.Current.DeepSeekDailyBudget != suggestion.SuggestedDaily && daily.IsEnabled);
+                Check(session.Current.DeepSeekDailyBudget == 12.5 && daily.Text == "12,5", "A decimal point in a comma locale must not multiply the budget by 100");
+            }
+            finally { CultureInfo.CurrentCulture = originalCulture; }
             weekly.Text = "75"; Enter(window, weekly); await Until(() => session.Current.DeepSeekWeeklyBudget == 75 && weekly.IsEnabled);
             Check(session.Current.DeepSeekDailyBudget == 12.5, "A weekly edit must preserve the independently acknowledged daily amount");
             int beforeInvalid = configurations; daily.Text = "NaN"; Enter(window, daily); await Pump();
