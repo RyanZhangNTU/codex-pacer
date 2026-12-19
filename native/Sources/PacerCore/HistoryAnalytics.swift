@@ -1,8 +1,8 @@
 import Foundation
 
-package enum HistoryPeriod: String, Codable, Sendable { case day, week, month }
-package enum HistoryMetric: String, Codable, Sendable { case time, tokens, hit, quota }
-package enum HistoryTokenGrouping: String, Codable, Sendable { case service, type }
+package enum HistoryPeriod: String, Codable, Sendable { case day, week, month, year }
+package enum HistoryMetric: String, Codable, Sendable, CaseIterable { case tokens, value, time, hit, quota }
+package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { case service, type, model, project, source }
 package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
 package enum HistoryRateBasis: String, Codable, Sendable { case generation, throughput }
 
@@ -36,6 +36,7 @@ struct HistoryBounds {
         case .day: unit = .day
         case .week: unit = .weekOfYear
         case .month: unit = .month
+        case .year: unit = .year
         }
         let period = cal.dateInterval(of: unit, for: min(query.anchor, now))!
         let start = period.start
@@ -64,7 +65,11 @@ struct HistoryBounds {
             }
             return array
         }
-        bins = query.period == .day ? intervals(.hour, 1) : intervals(.day, 1)
+        switch query.period {
+        case .day: bins = intervals(.hour, 1)
+        case .week, .month: bins = intervals(.day, 1)
+        case .year: bins = intervals(.month, 1)
+        }
         quarters = query.period == .day ? intervals(.minute, 15) : bins
     }
 }
@@ -91,6 +96,14 @@ package struct HistoryTokenBreakdown: Codable, Sendable {
         read += t.read ?? 0; write += t.write ?? 0; input += t.input ?? 0; output += t.output ?? 0
         write5m += t.write5m ?? 0; write1h += t.write1h ?? 0
     }
+    package mutating func add(_ other: Self) {
+        read += other.read; write += other.write; input += other.input; output += other.output
+        write5m += other.write5m; write1h += other.write1h
+        incomplete = incomplete || other.incomplete
+        if let r = other.splitRead, let i = other.splitInput {
+            splitRead = (splitRead ?? 0) + r; splitInput = (splitInput ?? 0) + i
+        }
+    }
 }
 package struct HistoryUsage: Codable, Sendable {
     package var runningMS = 0, tasks = 0, requests = 0, peak = 0
@@ -100,7 +113,23 @@ package struct HistoryUsage: Codable, Sendable {
     package var credits: Double?
     /// Estimated points against one provider's weekly cap. Mixed totals leave it blank.
     package var estimatedPoints: Double?
+    /// The same tokens at official API prices.
+    package var api = HistoryValue()
     package var tokensPerTask: Double? { tasks > 0 ? Double(tokens.total) / Double(tasks) : nil }
+    /// The API value, unless too many tokens lack a price.
+    package var apiDollars: Double? { api.shown(tokens: tokens.total) }
+
+    /// Sum independent parts. Running time and tasks add because parts never
+    /// share a root on the same local day; the peak keeps the larger value.
+    package mutating func add(_ other: Self) {
+        runningMS += other.runningMS; tasks += other.tasks; requests += other.requests
+        peak = max(peak, other.peak)
+        tokens.add(other.tokens); api.add(other.api)
+        partial = partial || other.partial
+        if let v = other.cny { cny = (cny ?? 0) + v }
+        if let v = other.credits { credits = (credits ?? 0) + v }
+        if let v = other.estimatedPoints { estimatedPoints = (estimatedPoints ?? 0) + v }
+    }
 }
 package struct HistoryServiceUsage: Codable, Sendable {
     package let provider: AgentProvider
@@ -135,6 +164,10 @@ package struct HistoryRate: Codable, Sendable {
             ttft = r.firstOutput == .unavailable ? nil : r.ttft.map(Double.init)
             if generation == nil && throughput == nil && ttft == nil { return nil }
         }
+    }
+    init(basis: HistoryRateBasis, median: Double?, samples: Int, ttftMS: Double?, ttftSamples: Int) {
+        self.basis = basis; self.median = median; self.samples = samples
+        self.ttftMS = ttftMS; self.ttftSamples = ttftSamples
     }
     init(_ values: [Sample], basis: HistoryRateBasis) {
         self.basis = basis
@@ -219,7 +252,7 @@ struct HistoryWork: Sendable {
     }
 }
 
-package struct HistoryFolder: Hashable, Sendable {
+package struct HistoryFolder: Codable, Hashable, Sendable {
     package let name: String
     package let host: String?
 }
@@ -338,6 +371,7 @@ package struct HistoryAnalytics: Sendable {
             let cycle = weekly(item.provider)
             for r in s.requests.values where range.contains(r.at) {
                 value.requests += 1; value.tokens.add(r.tokens)
+                value.api.add(pricing.value(r, provider: s.provider))
                 if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
                 else if s.provider == .deepseek { value.partial = true }
                 if let cycle {

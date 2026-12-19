@@ -44,6 +44,7 @@ struct HistoryPeriodDetails: View {
         switch page.summary.metric {
         case .time: Double(u.runningMS)
         case .tokens: Double(u.tokens.total)
+        case .value: u.apiDollars ?? 0
         case .quota: u.estimatedPoints ?? 0
         case .hit: u.tokens.hitPercent ?? 0
         }

@@ -58,6 +58,11 @@ final class HistoryStore {
         catch { status.unsaved = true }
     }
     func releaseCache() { decoded.removeAll() }
+    /// In-memory write counters of UTC days. A day without a write since
+    /// launch reads as zero until something changes it.
+    func revisions(_ days: [Int]) -> [Int: UInt64] {
+        Dictionary(days.map { ($0, dayRevision[$0] ?? 0) }, uniquingKeysWith: { first, _ in first })
+    }
     // The importer obtains one immutable value or one encoded part at a
     // time. A cold decode must not block live submissions on this queue.
     var liveParts: [(Int, Int)] {

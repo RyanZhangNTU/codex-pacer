@@ -6,6 +6,10 @@ package struct HistoryCrossing: Codable, Sendable {
     package let tokensPerPoint: Double?
     package let included: Bool
 }
+/// Why a window ended before its deadline: a redeemed reset credit, an early
+/// reset by the service, or a plan change that restarts the estimates.
+package enum HistoryCycleEnd: String, Codable, Sendable { case redeemed, early, plan }
+
 package struct HistoryCycle: Codable, Sendable {
     package let start: Int
     package let last: Int
@@ -24,6 +28,11 @@ package struct HistoryCycle: Codable, Sendable {
     package let possibleReduction: Bool
     package let support: Int
     package let observations: [HistoryCrossing]
+    package let ended: HistoryCycleEnd?
+    /// The first window on a new plan. Averages and the cap restart here.
+    package let planChanged: Bool
+    /// The used share at the estimated API price per point, in US dollars.
+    package let value: Double?
 }
 package struct HistoryQuotaBar: Codable, Sendable {
     package let start: Int
@@ -32,6 +41,16 @@ package struct HistoryQuotaBar: Codable, Sendable {
     package let other: Double?
     package let rawLocal: Double?
     package let partial: Bool
+}
+/// One five-hour window: how much it used, when it ran out, and the
+/// estimated share of this Mac's recorded requests.
+package struct HistoryWindowUse: Codable, Sendable {
+    package let start, reset: Int
+    package let used: Double
+    package let exhaustedAt: Int?
+    package let local, other: Double?
+    package let ended: HistoryCycleEnd?
+    package let interrupted, partial: Bool
 }
 package struct HistoryAllowance: Codable, Sendable {
     package let provider: AgentProvider
@@ -46,6 +65,8 @@ package struct HistoryAllowance: Codable, Sendable {
     package let weeklyAverage: Double?
     package let total: HistoryQuotaBar
     package let bars: [HistoryQuotaBar]
+    /// Five-hour windows of the last seven days, oldest first.
+    package var windows: [HistoryWindowUse] = []
 }
 
 func historyMedian(_ numbers: [Double]) -> Double? {
@@ -121,6 +142,8 @@ struct HistoryQuotaEstimator: Sendable {
         var excluded: [Span] = []
         var interrupted = false
         var shiftedStart = false
+        var ended: HistoryCycleEnd?
+        var planChanged = false
         var hasGap = false
         var exhausted: Int?
         var point: Double?
@@ -139,6 +162,9 @@ struct HistoryQuotaEstimator: Sendable {
     let minutes: Int
     let scope: String
     let cycles: [Cycle]
+    /// Windows before the latest plan change: shown and used for attribution,
+    /// never for averages, the typical cap, comparisons or the token mix.
+    private let archivedCount: Int
     // Later crossings can inform attribution, but cannot turn an empty
     // historical period into a period with readings.
     let lastReadingAt: Int
@@ -164,7 +190,7 @@ struct HistoryQuotaEstimator: Sendable {
         lastReadingAt = latest.at
         let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
-        var list: [Cycle] = []
+        var list: [Cycle] = [], archived: [Cycle] = []
         var crossing: (lower: Int, upper: Int)?
         let breaks = gaps.sorted()
         var gapIndex = 0
@@ -173,27 +199,50 @@ struct HistoryQuotaEstimator: Sendable {
             // Later readings can complete only the window already observed on
             // the selected day. Never switch the historical series to a new plan.
             if q.at > cutoff {
-                guard let last = list.last?.last, let deadline = q.reset, let priorDeadline = last.reset,
+                guard let last = list.last?.last, let deadline = q.reset,
                       q.at < reset, q.scope == scope, q.window == latest.window, !q.redeemed,
                       abs(deadline - reset) <= 60_000, q.plan == nil || plan == nil || q.plan == plan,
-                      !(deadline > priorDeadline && last.used - q.used >= 5) else { break }
+                      last.used - q.used < 5 else { break }
             }
             guard q.scope == scope, q.window == latest.window else {
-                list.removeAll(); crossing = nil; plan = nil; continue
+                list.removeAll(); archived.removeAll(); crossing = nil; plan = nil; continue
             }
+            var planChange = false
             if let known = q.plan {
-                if let plan, plan != known { list.removeAll(); crossing = nil }
+                if let plan, plan != known {
+                    // A change inside a window ends it early; the rest of
+                    // that window continues in the new plan's units.
+                    if let last = list.last, q.at < last.reset - 60_000 {
+                        list[list.count - 1].interrupted = true
+                        list[list.count - 1].ended = .plan
+                    }
+                    archived += list; list.removeAll(); crossing = nil; planChange = true
+                }
                 plan = known
             }
             let prior = list.last?.last
             if let prior, q.at <= prior.at { continue }
             let deadline = q.reset!
             let newDeadline = list.last.map { abs($0.reset - deadline) > 60_000 } ?? true
+            // A drop of five points before the deadline is an early reset,
+            // whether the service starts a new window or keeps the deadline.
+            let dropped = prior.map { $0.used - q.used >= 5 && q.at < $0.reset! - 60_000 } ?? false
             let early = prior.map { deadline > $0.reset! && $0.used - q.used >= 5 } ?? false
-            if newDeadline || early || q.redeemed {
-                let interrupted = q.redeemed || early && !newDeadline || (prior.map { q.at < $0.reset! - 60_000 } ?? false)
-                if interrupted, !list.isEmpty { list[list.count - 1].interrupted = true }
-                list.append(Cycle(first: q, last: q, shiftedStart: interrupted && q.used > 0))
+            if newDeadline || early || q.redeemed || dropped {
+                let cut = prior.map { q.at < $0.reset! - 60_000 } ?? false
+                let interrupted = q.redeemed || (early || dropped) && !newDeadline || cut
+                if interrupted, !list.isEmpty {
+                    list[list.count - 1].interrupted = true
+                    list[list.count - 1].ended = q.redeemed ? .redeemed : dropped ? .early : nil
+                }
+                // A window that keeps the old deadline, or starts above zero,
+                // is shorter than a full window.
+                var next = Cycle(first: q, last: q, shiftedStart: interrupted && (q.used > 0 || !newDeadline))
+                if planChange {
+                    next.planChanged = true
+                    next.shiftedStart = q.used > 0
+                }
+                list.append(next)
                 crossing = nil
                 continue
             }
@@ -233,10 +282,12 @@ struct HistoryQuotaEstimator: Sendable {
         let recent = calendar.date(byAdding: .day, value: -14, to: mixEnd.historyDate)?.historyMS ?? mixEnd
         mix = weights.between(max(recent, (list.first?.first.at ?? mixEnd) - 1), mixEnd)
         let weekly = minutes == 10080
+        archivedCount = archived.count
+        list = archived + list
         var baseline: [Double] = []
         for i in list.indices {
             let cycle = list[i]
-            if i > 0, abs(cycle.start - list[i - 1].reset) > 60_000 { baseline.removeAll() }
+            if i > 0, abs(cycle.start - list[i - 1].reset) > 60_000 || cycle.planChanged { baseline.removeAll() }
             guard let cluster = Self.cluster(cycle.spans, weekly: weekly) else { baseline.removeAll(); continue }
             list[i].point = cluster.center
             list[i].members = cluster.members
@@ -337,6 +388,16 @@ struct HistoryQuotaEstimator: Sendable {
                      partial: partial || covered < range.count || (shown != nil && local > observed + 0.0001))
     }
 
+    func windows(since: Int) -> [HistoryWindowUse] {
+        guard minutes == 300 else { return [] }
+        return cycles.filter { $0.reset > since && $0.first.at <= now }.map { c in
+            let shown = bar(c.start..<max(c.start + 1, min(c.reset, c.last.at + 1)))
+            return HistoryWindowUse(start: c.start, reset: c.reset, used: c.last.used, exhaustedAt: c.exhausted,
+                                    local: shown.local, other: shown.other, ended: c.ended, interrupted: c.interrupted,
+                                    partial: shown.partial || c.coverageGap(at: now))
+        }
+    }
+
     func presentation(in period: Range<Int>, bins: [Range<Int>], previous: Range<Int>? = nil,
                       monthDays: Int? = nil) -> HistoryAllowance {
         let displayed = cycles.filter { $0.first.at < period.upperBound }.suffix(8)
@@ -365,9 +426,10 @@ struct HistoryQuotaEstimator: Sendable {
                          exhaustedAt: c.exhausted, provisional: live, interrupted: c.interrupted, partial: partial, coverageGap: gap,
                          capTokens: dollars.flatMap(converted), apiDollars: dollars, apiText: apiText,
                          changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count,
-                         observations: Array(dots.suffix(100)))
+                         observations: Array(dots.suffix(100)), ended: c.ended, planChanged: c.planChanged,
+                         value: c.point.map { $0 * c.last.used })
         }
-        let finished = cycles.filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
+        let finished = cycles.dropFirst(archivedCount).filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
         let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)
         let average = measured.isEmpty ? nil : measured.map(\.last.used).reduce(0, +) / Double(measured.count)
         let typical = finished.suffix(7).filter(\.established).compactMap { $0.point.flatMap { converted($0 * 100) } }

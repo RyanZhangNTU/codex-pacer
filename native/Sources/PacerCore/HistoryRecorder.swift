@@ -22,6 +22,7 @@ package final class HistoryRecorder: @unchecked Sendable {
     let store: HistoryStore
     let imports = HistoryImportControl()
     let remote = RemoteHistoryState()
+    let rollupCache = HistoryRollupCache()
 
     package func releaseHistoryCache() { queue.async { self.store.releaseCache() } }
     private var bindings: [AgentProvider: UUID] = [:]
@@ -92,6 +93,7 @@ package final class HistoryRecorder: @unchecked Sendable {
                 self.stopImport()
                 self.remote.clear()
                 self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll()
+                self.rollupCache.removeAll()
                 next.resume(with: Result {
                     let now = self.clock().historyMS
                     try self.store.clear(now: now)

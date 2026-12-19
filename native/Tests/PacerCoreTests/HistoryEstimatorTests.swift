@@ -281,6 +281,102 @@ final class HistoryEstimatorTests: XCTestCase {
         }
     }
 
+    // Readings every quarter hour from `from` to `to` at a rising percentage.
+    private func climb(_ from: Int, _ to: Int, start: Double, end: Double, reset: Int, minutes: Int = 10080,
+                       redeemedFirst: Bool = false, plan: String? = nil) -> [HistoryQuota] {
+        let steps = max(1, (to - from) / 900_000)
+        return (0...steps).map { i in
+            HistoryQuota(provider: .codex, scope: "a", window: "w", minutes: minutes, reset: reset,
+                         at: from + i * 900_000, used: (start + (end - start) * Double(i) / Double(steps)).rounded(),
+                         redeemed: redeemedFirst && i == 0, plan: plan)
+        }
+    }
+
+    func testEarlyResetsAndRedeemedCreditsEndTheirWindow() throws {
+        let day = HistoryShard.span
+        // Same deadline: the service clears usage but keeps the window. The
+        // shortened remainder does not count toward the average.
+        var samples = climb(base, base + 3 * day, start: 0, end: 60, reset: base + week)
+        samples += climb(base + 3 * day + 3_600_000, base + week - 3_600_000, start: 0, end: 20, reset: base + week)
+        samples += climb(base + week + 3_600_000, base + 2 * week - 3_600_000, start: 1, end: 40, reset: base + 2 * week)
+        var now = base + 2 * week
+        var e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                    calendar: calendar, now: now))
+        var view = e.presentation(in: base..<now, bins: [base..<(base + week)])
+        XCTAssertEqual(view.cycles.count, 3)
+        XCTAssertEqual(view.cycles[0].ended, .early)
+        XCTAssertTrue(view.cycles[0].interrupted)
+        XCTAssertEqual(view.cycles[0].used, 60)
+        XCTAssertNil(view.cycles[1].ended)
+        XCTAssertEqual(view.averageCycleCount, 1)
+        XCTAssertEqual(try XCTUnwrap(view.averageUsed), 40, accuracy: 1e-9)
+        // The week's observed use adds both parts; the drop is not a rise.
+        XCTAssertEqual(try XCTUnwrap(view.bars.first?.observed), 80, accuracy: 1e-9)
+
+        // A new deadline from zero is a full window that counts once finished.
+        samples = climb(base, base + 3 * day, start: 0, end: 60, reset: base + week)
+        let fresh = base + 3 * day + 3_600_000
+        samples += climb(fresh, fresh + week - 3_600_000, start: 0, end: 30, reset: fresh + week)
+        now = fresh + week
+        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                calendar: calendar, now: now))
+        view = e.presentation(in: base..<now, bins: [])
+        XCTAssertEqual(view.cycles.map(\.ended), [.early, nil])
+        XCTAssertEqual(view.averageCycleCount, 1)
+        XCTAssertEqual(try XCTUnwrap(view.averageUsed), 30, accuracy: 1e-9)
+
+        // A redeemed reset credit names its own reason, even without a drop.
+        samples = climb(base, base + 2 * day, start: 0, end: 100, reset: base + week)
+        samples += climb(base + 2 * day + 3_600_000, base + 4 * day, start: 100, end: 100, reset: base + week, redeemedFirst: true)
+        now = base + 4 * day
+        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                calendar: calendar, now: now))
+        view = e.presentation(in: base..<now, bins: [])
+        XCTAssertEqual(view.cycles.map(\.ended), [.redeemed, nil])
+        XCTAssertEqual(view.cycles.first?.exhaustedAt, base + 2 * day)
+    }
+
+    func testPlanChangeKeepsEarlierWindowsAndRestartsAverages() throws {
+        var samples: [HistoryQuota] = []
+        for i in 0..<3 {
+            let start = base + i * week
+            samples += climb(start, start + week - 3_600_000, start: 0, end: Double(50 + 10 * i), reset: start + week, plan: "plus")
+        }
+        let change = base + 3 * week
+        samples += climb(change, change + 2 * HistoryShard.span, start: 0, end: 30, reset: change + week, plan: "plus")
+        samples += climb(change + 2 * HistoryShard.span + 3_600_000, change + week - 3_600_000, start: 10, end: 20,
+                         reset: change + week, plan: "pro")
+        samples += climb(change + week, change + 2 * week - 3_600_000, start: 0, end: 25, reset: change + 2 * week, plan: "pro")
+        let now = change + 2 * week
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                    calendar: calendar, now: now))
+        let view = e.presentation(in: base..<now, bins: [])
+        XCTAssertEqual(view.cycles.count, 6)
+        XCTAssertEqual(view.cycles.map(\.planChanged), [false, false, false, false, true, false])
+        XCTAssertEqual(view.cycles[3].ended, .plan)
+        // Only the full window after the change counts.
+        XCTAssertEqual(view.averageCycleCount, 1)
+        XCTAssertEqual(try XCTUnwrap(view.averageUsed), 25, accuracy: 1e-9)
+    }
+
+    func testFiveHourWindowsOfTheLastWeek() throws {
+        let hour = 3_600_000
+        var samples: [HistoryQuota] = []
+        for i in 0..<4 {
+            let start = base + i * 6 * hour
+            samples += climb(start, start + 4 * hour, start: 0, end: i == 1 ? 100 : 40, reset: start + 5 * hour, minutes: 300)
+        }
+        let now = base + 24 * hour
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+                                                    calendar: calendar, now: now))
+        let windows = e.windows(since: now - 7 * HistoryShard.span)
+        XCTAssertEqual(windows.map(\.start), (0..<4).map { base + $0 * 6 * hour })
+        XCTAssertEqual(windows.map(\.used), [40, 100, 40, 40])
+        XCTAssertEqual(windows[1].exhaustedAt, base + 6 * hour + 4 * hour)
+        XCTAssertNil(windows[0].exhaustedAt)
+        XCTAssertTrue(e.windows(since: now).isEmpty)
+    }
+
     func testAverageCountUsesAtMostSevenEligibleCycles() throws {
         var samples: [HistoryQuota] = []
         for i in 1...9 {
@@ -407,11 +503,16 @@ final class HistoryEstimatorTests: XCTestCase {
                               tokens: .init(input: 500000, read: 0, write: 0, output: 0), scope: "a"))
         let replacement = try XCTUnwrap(HistoryQuotaEstimator(samples: mixed, requests: requests,
             gaps: [], pricing: .bundled(), calendar: calendar, now: end))
-        XCTAssertEqual(replacement.cycles.count, 1)
-        XCTAssertNil(replacement.cycles.first?.change)
+        // Earlier windows stay for display and attribution; at a rollover
+        // they end normally and the new plan's estimates start fresh.
+        XCTAssertEqual(replacement.cycles.count, 3)
+        XCTAssertEqual(replacement.cycles.map(\.planChanged), [false, false, true])
+        XCTAssertEqual(replacement.cycles.map(\.interrupted), [false, false, false])
+        XCTAssertNil(replacement.cycles.last?.change)
         let newPlan = replacement.presentation(in: start..<end, bins: [])
-        XCTAssertEqual(try XCTUnwrap(newPlan.cycles.first?.capTokens), 400000, accuracy: 0.01)
-        XCTAssertNil(replacement.point(at: start - 60000, scope: "a"))
+        XCTAssertEqual(try XCTUnwrap(newPlan.cycles.last?.capTokens), 400000, accuracy: 0.01)
+        XCTAssertNil(newPlan.cycles.last?.changePercent)
+        XCTAssertNotNil(replacement.point(at: start - 60000, scope: "a"))
     }
 
     func testEarlyWeeklyEstimateExhaustionAndPriceCoverage() throws {

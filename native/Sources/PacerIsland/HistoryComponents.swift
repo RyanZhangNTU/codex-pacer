@@ -98,6 +98,12 @@ enum HistoryFormat {
             .compactMap { $0 }.joined(separator: " ")
     }
     static func rate(_ value: Double?) -> String { value.map { number($0) + " t/s" } ?? "—" }
+    /// API value in US dollars: whole dollars from $100, cents below.
+    static func dollars(_ value: Double?) -> String {
+        guard let value else { return "—" }
+        let digits = value >= 100 ? 0 : value >= 1 ? 2 : value > 0 ? 3 : 0
+        return value.formatted(.currency(code: "USD").locale(L10n.locale).precision(.fractionLength(digits)))
+    }
     static func money(_ value: Double) -> String {
         value.formatted(.currency(code: "CNY").locale(L10n.locale).precision(.fractionLength(2)))
     }

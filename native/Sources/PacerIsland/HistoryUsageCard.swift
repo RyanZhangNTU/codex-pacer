@@ -54,6 +54,7 @@ struct HistoryBars: View {
         switch metric {
         case .tokens: 1
         case .quota: 0.5
+        case .value: 0.01
         case .time, .hit: 0.1
         case nil: 0.01
         }
@@ -156,6 +157,7 @@ struct HistoryUsageCard: View {
         switch metric {
         case .time: return Double(u.runningMS) / 3600000
         case .tokens: return Double(u.tokens.total)
+        case .value: return u.apiDollars
         case .hit: return u.tokens.hitPercent
         case .quota: return u.estimatedPoints
         }
@@ -164,6 +166,7 @@ struct HistoryUsageCard: View {
         switch metric {
         case .time: return F.duration(u.runningMS)
         case .tokens: return F.tokens(Double(u.tokens.total))
+        case .value: return F.dollars(u.apiDollars)
         case .hit: return F.percent(u.tokens.hitPercent)
         case .quota: return F.percent(u.estimatedPoints)
         }
@@ -204,6 +207,7 @@ struct HistoryUsageCard: View {
         switch metric {
         case .time: F.duration(Int((value * 3600000).rounded()))
         case .tokens: F.tokens(value)
+        case .value: F.dollars(value)
         case .hit, .quota: F.percent(value)
         }
     }
@@ -288,6 +292,8 @@ struct HistoryUsageCard: View {
                     HistoryFact("hit", F.tokens(Double(usage.tokens.read)))
                     HistoryFact("input", F.tokens(Double(usage.tokens.newInput)))
                     HistoryFact("low", F.percent(summary.buckets.compactMap { $0.usage?.tokens.hitPercent }.min()))
+                case .value:
+                    HistoryFact("saved", F.dollars(usage.api.saved))
                 case .quota:
                     ForEach(summary.services, id: \.provider) { row in
                         Text(row.provider.displayName + " " + F.percent(row.usage.estimatedPoints))

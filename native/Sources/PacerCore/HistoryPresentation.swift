@@ -112,7 +112,13 @@ extension HistoryAnalytics {
         let day = query.period == .day
         let bins = bounds.bins.map { range -> HistoryBucket in
             let clipped = range.clamped(to: current)
-            let label = L10n.format(range.lowerBound.historyDate, day ? Date.FormatStyle().hour() : Date.FormatStyle().day(), calendar: calendar)
+            let style: Date.FormatStyle
+            switch query.period {
+            case .day: style = Date.FormatStyle().hour()
+            case .week, .month: style = Date.FormatStyle().day()
+            case .year: style = Date.FormatStyle().month(.abbreviated)
+            }
+            let label = L10n.format(range.lowerBound.historyDate, style, calendar: calendar)
             let parts = services(live, in: clipped)
             return .init(start: range.lowerBound, end: range.upperBound, label: label,
                          usage: parts.isEmpty ? nil : usage(live, in: clipped), services: parts)
@@ -135,12 +141,20 @@ extension HistoryAnalytics {
         }
         let title: String
         if day { title = L10n.format(current.lowerBound.historyDate, .dateTime.month().day().weekday(), calendar: calendar) }
+        else if query.period == .year { title = L10n.format(current.lowerBound.historyDate, .dateTime.year(), calendar: calendar) }
         else {
             let first = L10n.date(current.lowerBound.historyDate, time: .omitted, calendar: calendar)
             let last = L10n.date((bounds.end - 1).historyDate, time: .omitted, calendar: calendar)
             title = L10n.text("history.range", first, last)
         }
-        let monthDays = query.period == .month ? bounds.bins.filter { $0.lowerBound < current.upperBound }.count : nil
+        // Month and Year compare weekly usage per elapsed week of local days.
+        let monthDays: Int?
+        switch query.period {
+        case .month: monthDays = bounds.bins.filter { $0.lowerBound < current.upperBound }.count
+        case .year: monthDays = calendar.dateComponents([.day], from: current.lowerBound.historyDate,
+                                                          to: calendar.startOfDay(for: (current.upperBound - 1).historyDate)).day.map { $0 + 1 }
+        default: monthDays = nil
+        }
         let quota = allowances.compactMap { series -> HistoryAllowance? in
             guard bounds.end > clock || current.contains(series.lastReadingAt) else { return nil }
             return series.presentation(in: current, bins: bounds.quarters,
@@ -165,6 +179,7 @@ extension HistoryAnalytics {
             switch metric {
             case .time: return Double(project.usage.runningMS)
             case .tokens: return Double(project.usage.tokens.total)
+            case .value: return project.usage.apiDollars ?? -1
             case .hit: return -(project.usage.tokens.hitPercent ?? 101)
             case .quota: return project.services.compactMap(\.usage.estimatedPoints).max() ?? -1
             }
@@ -297,6 +312,10 @@ extension HistoryAnalytics {
         let end = (clock + 899_999) / 900_000 * 900_000
         let range = (end - HistoryShard.span)..<clock
         let bins = stride(from: range.lowerBound, to: end, by: 900_000).map { $0..<($0 + 900_000) }
-        return allowances.map { $0.presentation(in: range, bins: bins) }
+        return allowances.map { estimator in
+            var allowance = estimator.presentation(in: range, bins: bins)
+            allowance.windows = estimator.windows(since: clock - 7 * HistoryShard.span)
+            return allowance
+        }
     }
 }

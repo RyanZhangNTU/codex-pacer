@@ -28,6 +28,26 @@ struct HistoryWeight: Sendable {
     }
 }
 
+/// A price at official API rates in US dollars, split by token type.
+/// Input includes cache writes. Saved is the extra cost of the cache reads
+/// at the uncached input price. Unpriced tokens have no known rate.
+package struct HistoryValue: Codable, Sendable, Equatable {
+    package var read = 0.0, input = 0.0, output = 0.0, saved = 0.0
+    package var unpriced = 0
+    package var total: Double { read + input + output }
+    package init(read: Double = 0, input: Double = 0, output: Double = 0, saved: Double = 0, unpriced: Int = 0) {
+        self.read = read; self.input = input; self.output = output; self.saved = saved; self.unpriced = unpriced
+    }
+    package mutating func add(_ other: Self) {
+        read += other.read; input += other.input; output += other.output
+        saved += other.saved; unpriced += other.unpriced
+    }
+    /// Shown only when unpriced tokens stay within 2% of all tokens.
+    package func shown(tokens: Int) -> Double? {
+        total > 0 && unpriced <= tokens / 50 ? total : nil
+    }
+}
+
 package struct HistoryPricing: Sendable {
     package let revision: String
     private let models: [AgentProvider: [String: Model]]
@@ -117,9 +137,14 @@ package struct HistoryPricing: Sendable {
         return id
     }
 
-    /// Return the price of this request and the marginal premium for writing
+    private struct Price {
+        let read, input, output, saved, premium: Double
+        var usd: Double { read + input + output }
+    }
+    /// Return the price of this request by token type, what its cache reads
+    /// saved against uncached input, and the marginal premium for writing
     /// one cache token instead of reading it at the same tier.
-    private func price(_ r: HistoryRequest, provider: AgentProvider) -> (usd: Double, premium: Double)? {
+    private func price(_ r: HistoryRequest, provider: AgentProvider) -> Price? {
         let t = r.tokens
         guard let raw = r.model, let model = models[provider]?[raw] ?? models[provider]?[Self.canonical(raw)],
               t.valid, let input = t.input, let read = t.read, let write = t.write, let output = t.output else { return nil }
@@ -132,14 +157,39 @@ package struct HistoryPricing: Sendable {
             guard short + long == write, let five = rate.cacheWrite5m, let hour = rate.cacheWrite1h else { return nil }
             writePrice = (Double(short) * five + Double(long) * hour) / Double(write)
         }
-        let dollars = Double(input) * rate.input + Double(read) * rate.cacheRead + Double(write) * writePrice + Double(output) * rate.output
-        return (dollars * multiplier, max(0, writePrice - rate.cacheRead) * multiplier)
+        return Price(read: Double(read) * rate.cacheRead * multiplier,
+                     input: (Double(input) * rate.input + Double(write) * writePrice) * multiplier,
+                     output: Double(output) * rate.output * multiplier,
+                     saved: Double(read) * max(0, rate.input - rate.cacheRead) * multiplier,
+                     premium: max(0, writePrice - rate.cacheRead) * multiplier)
     }
     func weight(_ r: HistoryRequest, provider: AgentProvider) -> HistoryWeight {
         guard r.tokens.valid, let raw = r.tokens.total else { return .init(incomplete: 1) }
         guard let p = price(r, provider: provider) else { return .init(raw: raw, unknown: raw, incomplete: r.partial ? 1 : 0) }
         return .init(raw: raw, usd: p.usd, incomplete: r.partial ? 1 : 0)
     }
+    /// The request at official API prices in US dollars. DeepSeek uses its own
+    /// CNY price for the same tokens, converted at its USD price list's ratio.
+    func value(_ r: HistoryRequest, provider: AgentProvider) -> HistoryValue {
+        let raw = r.tokens.valid ? r.tokens.total ?? 0 : 0
+        if provider == .deepseek {
+            let t = r.tokens
+            guard let model = r.model, let rate = DeepSeekPricing.rate(for: model), t.valid else {
+                guard let cost = r.costNanoCNY else { return .init(unpriced: raw) }
+                return .init(input: Double(cost) / 1e9 * Self.usdPerCNY)
+            }
+            let scale = (DeepSeekPricing.isPeak(at: r.at.historyDate) ? 2 : 1) * Self.usdPerCNY / 1_000_000
+            let read = Double(t.read ?? 0)
+            return .init(read: read * rate.cacheHit * scale,
+                         input: Double((t.input ?? 0) + (t.write ?? 0)) * rate.cacheMiss * scale,
+                         output: Double(t.output ?? 0) * rate.output * scale,
+                         saved: read * max(0, rate.cacheMiss - rate.cacheHit) * scale)
+        }
+        guard let p = price(r, provider: provider) else { return .init(unpriced: raw) }
+        return .init(read: p.read, input: p.input, output: p.output, saved: p.saved)
+    }
+    /// DeepSeek lists its US dollar prices at 0.14 of its CNY prices.
+    static let usdPerCNY = 0.14
     func rewritePremium(_ request: HistoryRequest, provider: AgentProvider, reused: Int) -> Double? {
         if provider == .deepseek {
             guard request.costNanoCNY != nil, let model = request.model, let rate = DeepSeekPricing.rate(for: model) else { return nil }

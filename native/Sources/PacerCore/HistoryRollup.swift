@@ -1,0 +1,303 @@
+import Foundation
+
+/// The service, model, folder and source that a share of work has in common.
+/// Tokens and prices follow each request's model. Running time and task counts
+/// follow the task's latest model, so a task is never split between models.
+package struct HistoryGroupKey: Hashable, Sendable {
+    package let provider: AgentProvider
+    package let model: String?
+    package let project: String?
+    package let host: String?
+    package let delegated: Bool
+    package let transport: HistoryTransport
+}
+
+struct HistoryRollupCell: Sendable {
+    let key: HistoryGroupKey
+    /// The local clock hour, 0 to 23. A repeated hour on a 25-hour day shares its index.
+    let hour: Int
+    var usage = HistoryUsage()
+    /// Requests of a metered service without an estimated point.
+    var unpointed = 0
+}
+
+/// One response's speeds. Missing values are NaN to keep the sample small.
+struct HistorySpeedSample: Sendable {
+    let hour: UInt8
+    let imported: Bool
+    let generation, throughput, ttft: Float
+
+    init?(_ r: HistoryRequest, hour: Int) {
+        guard let sample = HistoryRate.Sample(r) else { return nil }
+        self.hour = UInt8(clamping: hour); imported = sample.imported
+        generation = sample.generation.map(Float.init) ?? .nan
+        throughput = sample.throughput.map(Float.init) ?? .nan
+        ttft = sample.ttft.map(Float.init) ?? .nan
+    }
+}
+
+struct HistoryModelKey: Hashable, Sendable {
+    let provider: AgentProvider
+    let model: String
+}
+
+/// Stats inputs for one local day. Every field adds across days, so a week, a
+/// month or a year never decodes more than the days it has not seen yet.
+struct HistoryDayRollup: Sendable {
+    static let speedCap = 512
+
+    let day, end: Int
+    /// Built after the day ended. An unfinished day's running tasks become
+    /// unconfirmed once it ends, so it is rebuilt then.
+    let complete: Bool
+    var tasks: [HistoryTaskRow] = []
+    var cells: [HistoryRollupCell] = []
+    var speeds: [HistoryModelKey: [HistorySpeedSample]] = [:]
+    /// Observed weekly quota rise per local hour, for each service with readings.
+    var quota: [AgentProvider: [HistoryQuotaBar]] = [:]
+    var gaps: [AgentProvider: [Int]] = [:]
+    var cache: HistoryCache?
+    var compactions: [HistoryFolder: Int] = [:]
+    var providers = Set<AgentProvider>()
+    var peak = 0
+
+    init(day: Int, end: Int, complete: Bool) {
+        self.day = day; self.end = end; self.complete = complete
+    }
+}
+
+extension HistoryAnalytics {
+    /// The rollup of this Day query's local day. The query must keep project
+    /// names: presentation applies Hide Project Names later.
+    func rollup() -> HistoryDayRollup {
+        let range = current
+        var result = HistoryDayRollup(day: range.lowerBound, end: bounds.end, complete: bounds.end <= clock)
+        guard !range.isEmpty else { return result }
+        let rows = taskRows()
+        result.tasks = rows
+        result.providers = Set(providers)
+        let byRoot = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        struct Slot: Hashable { let key: HistoryGroupKey; let hour: Int }
+        var cells: [Slot: HistoryRollupCell] = [:]
+        func hour(_ at: Int) -> Int { calendar.component(.hour, from: at.historyDate) }
+        func add(_ key: HistoryGroupKey, at: Int, _ change: (inout HistoryRollupCell) -> Void) {
+            let slot = Slot(key: key, hour: hour(at))
+            change(&cells[slot, default: HistoryRollupCell(key: key, hour: slot.hour)])
+        }
+        func rowKey(_ row: HistoryTaskRow) -> HistoryGroupKey {
+            .init(provider: row.provider, model: row.model, project: row.project, host: row.host,
+                  delegated: row.origin == .delegated, transport: row.transport)
+        }
+        var spans: [String: [HistoryRange]] = [:]
+        var samples: [HistoryModelKey: [HistorySpeedSample]] = [:]
+        for item in work where item.intersects(range) {
+            let s = item.segment
+            let row = byRoot[item.root]
+            let delegated = (row?.origin ?? s.origin) == .delegated
+            func key(_ model: String?) -> HistoryGroupKey {
+                .init(provider: s.provider, model: model, project: row?.project ?? item.project, host: s.host,
+                      delegated: delegated, transport: row?.transport ?? s.transport)
+            }
+            let cycle = weekly(s.provider)
+            for r in s.requests.values where range.contains(r.at) {
+                let model = r.model ?? s.model
+                add(key(model), at: r.at) { cell in
+                    cell.usage.requests += 1
+                    cell.usage.tokens.add(r.tokens)
+                    cell.usage.api.add(pricing.value(r, provider: s.provider))
+                    cell.usage.partial = cell.usage.partial || item.partial || !r.tokens.valid
+                    if let cost = r.costNanoCNY { cell.usage.cny = (cell.usage.cny ?? 0) + Double(cost) / 1e9 }
+                    else if s.provider == .deepseek { cell.usage.partial = true }
+                    if let cycle {
+                        if let point = cycle.point(at: r.at, scope: r.scope) {
+                            let usd = pricing.weight(r, provider: s.provider).usd
+                            cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + usd / point
+                        } else { cell.unpointed += 1 }
+                    }
+                }
+                if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
+                    samples[HistoryModelKey(provider: s.provider, model: model), default: []].append(sample)
+                }
+            }
+            for tool in s.tools.values {
+                guard let start = tool.start, range.contains(start), let cost = tool.costNanoCNY else { continue }
+                add(key(s.model), at: start) { $0.usage.cny = ($0.usage.cny ?? 0) + Double(cost) / 1e9 }
+            }
+            if range.contains(s.start), let credits = s.creditMicros {
+                add(key(s.model), at: s.start) { $0.usage.credits = ($0.usage.credits ?? 0) + Double(credits) / 1e6 }
+            }
+            guard !item.accounting else { continue }
+            spans[item.root, default: []] += item.running.compactMap { $0.overlap(range) }
+            for c in s.compactions where range.contains(c.at) && c.trigger == .automatic {
+                if let name = row?.project ?? item.project {
+                    result.compactions[HistoryFolder(name: name, host: s.host), default: 0] += 1
+                }
+            }
+        }
+        // Task time is the union of each root's spans, split at local hours.
+        var edges: [(Int, Int)] = []
+        for (root, list) in spans {
+            guard let row = byRoot[root] else { continue }
+            let key = rowKey(row)
+            for span in HistoryRange.union(list) {
+                edges.append((span.lowerBound, 1)); edges.append((span.upperBound, -1))
+                var from = span.lowerBound
+                while from < span.upperBound {
+                    let next = calendar.dateInterval(of: .hour, for: from.historyDate).map { $0.end.historyMS } ?? span.upperBound
+                    let to = min(span.upperBound, max(next, from + 1))
+                    add(key, at: from) { $0.usage.runningMS += to - from }
+                    from = to
+                }
+            }
+        }
+        for row in rows {
+            add(rowKey(row), at: row.start) { cell in
+                cell.usage.tasks += 1
+                cell.usage.partial = cell.usage.partial || row.usage.partial
+            }
+        }
+        var active = 0
+        for (_, delta) in edges.sorted(by: <) { active += delta; result.peak = max(result.peak, active) }
+        result.cells = Array(cells.values)
+        for (key, unordered) in samples {
+            let list = unordered.sorted { $0.hour < $1.hour }
+            guard list.count > HistoryDayRollup.speedCap else { result.speeds[key] = list; continue }
+            // An even stride keeps the day's shape when a busy model is thinned.
+            let step = Double(list.count) / Double(HistoryDayRollup.speedCap)
+            result.speeds[key] = (0..<HistoryDayRollup.speedCap).map { list[Int(Double($0) * step)] }
+        }
+        var hours: [HistoryRange] = []
+        var from = range.lowerBound
+        while from < bounds.end {
+            let next = calendar.dateInterval(of: .hour, for: from.historyDate).map { $0.end.historyMS } ?? bounds.end
+            let to = min(bounds.end, max(next, from + 1))
+            hours.append(from..<to)
+            from = to
+        }
+        for allowance in allowances where allowance.minutes == 10080 {
+            result.quota[allowance.provider] = hours.map { allowance.bar($0.clamped(to: range)) }
+        }
+        for (provider, times) in gaps {
+            let inside = times.filter { range.contains($0) }
+            if !inside.isEmpty { result.gaps[provider] = inside }
+        }
+        result.cache = cache(in: range)
+        return result
+    }
+}
+
+/// Day rollups stay in memory for the recorder's lifetime. Each entry remembers
+/// the revisions of the UTC shards it read; a write to any of them, an import,
+/// pruning or Clear changes a revision and rebuilds that day on the next read.
+final class HistoryRollupCache: @unchecked Sendable {
+    struct Context: Equatable {
+        let calendar: Calendar
+        let pricing: String
+        let scopes: Set<String>
+        let generation: String
+    }
+    private struct Entry {
+        let context: Context
+        let revisions: [Int: UInt64]
+        let rollup: HistoryDayRollup
+    }
+    private let lock = NSLock()
+    private var entries: [Int: Entry] = [:]
+
+    func lookup(_ day: Int, context: Context, now: Int, revision: (Int) -> UInt64) -> HistoryDayRollup? {
+        lock.lock(); defer { lock.unlock() }
+        guard let entry = entries[day], entry.context == context,
+              entry.rollup.complete || now < entry.rollup.end,
+              entry.revisions.allSatisfy({ revision($0.key) == $0.value }) else { return nil }
+        return entry.rollup
+    }
+    func store(_ rollup: HistoryDayRollup, context: Context, revisions: [Int: UInt64]) {
+        lock.lock(); defer { lock.unlock() }
+        entries[rollup.day] = Entry(context: context, revisions: revisions, rollup: rollup)
+        // Retention bounds the days, but a time zone change leaves stale keys.
+        if entries.count > 800 {
+            let stale = entries.filter { $0.value.context != context }.keys
+            for key in stale { entries[key] = nil }
+        }
+    }
+    func removeAll() {
+        lock.lock(); defer { lock.unlock() }
+        entries.removeAll()
+    }
+}
+
+extension HistoryRecorder {
+    /// The local days of an interval, oldest first, each clipped to it.
+    static func localDays(_ interval: DateInterval, calendar: Calendar) -> [DateInterval] {
+        var days: [DateInterval] = []
+        var start = calendar.startOfDay(for: interval.start)
+        while start < interval.end, days.count < 1200 {
+            guard let day = calendar.dateInterval(of: .day, for: start) else { break }
+            days.append(day)
+            start = day.end
+        }
+        return days
+    }
+
+    /// Rollups for whole local days overlapping the interval, oldest first.
+    /// A cold day reads its UTC shards, the previous day's quota readings for
+    /// the first rise, and adjacent shards for a turn across midnight.
+    func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
+                 epoch expected: Epoch) async throws -> [HistoryDayRollup] {
+        let pricing = try HistoryPricing.bundled()
+        let context = HistoryRollupCache.Context(calendar: calendar, pricing: pricing.revision,
+                                                 scopes: expected.scopes, generation: expected.generation)
+        let floor = HistoryStore.day(now.historyMS) - (expected.retention.rawValue - 1) * HistoryShard.span
+        var result: [HistoryDayRollup] = []
+        for day in Self.localDays(interval, calendar: calendar) {
+            try Task.checkCancellation()
+            let start = day.start.historyMS, end = day.end.historyMS
+            // Imported days can precede the recording boundary; retention cannot.
+            guard end > floor, start <= now.historyMS else { continue }
+            let base = HistoryStore.day(start - HistoryShard.span)
+            let keys = Array(stride(from: base, through: HistoryStore.day(end - 1) + HistoryShard.span, by: HistoryShard.span))
+            let revisions = await dayRevisions(keys)
+            if let cached = rollupCache.lookup(start, context: context, now: now.historyMS,
+                                               revision: { revisions[$0] ?? self.unknownRevision }) {
+                result.append(cached)
+                continue
+            }
+            let parts = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
+            let data = HistoryAnalytics(days: parts, query: HistoryQuery(.day, anchor: day.start), now: now,
+                                        calendar: calendar, pricing: pricing, since: expected.since)
+            let rollup = data.rollup()
+            rollupCache.store(rollup, context: context, revisions: revisions)
+            result.append(rollup)
+        }
+        try await checkEpoch(expected)
+        return result
+    }
+
+    private var unknownRevision: UInt64 { .max }
+
+    func dayRevisions(_ keys: [Int]) async -> [Int: UInt64] {
+        await withCheckedContinuation { next in
+            queue.async { next.resume(returning: self.store.revisions(keys)) }
+        }
+    }
+
+    // The task parts, plus the quota readings and gaps of the preceding UTC
+    // day: the first rise of a day starts from the previous reading.
+    private func rollupParts(_ day: DateInterval, calendar: Calendar, pricing: HistoryPricing,
+                             epoch: Epoch) async throws -> [HistoryDay] {
+        let loaded = try await loadTaskParts(in: day, calendar: calendar, revision: pricing.revision, epoch: epoch)
+        var days = loaded.days
+        let earlier = DateInterval(start: day.start.addingTimeInterval(-86_400), end: day.start)
+        var context: [HistoryDay] = []
+        let snapshot = try await visitDays(in: earlier, calendar: calendar, pricingRevision: pricing.revision) { key, parts, _ in
+            guard !loaded.keys.contains(key) else { return }
+            for var part in parts {
+                part.segments.removeAll()
+                context.append(part)
+            }
+        }
+        guard snapshot == epoch else { throw CancellationError() }
+        days.insert(contentsOf: context, at: 0)
+        return days
+    }
+}

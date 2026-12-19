@@ -128,7 +128,7 @@ extension HistoryRecorder {
             let parts = try await taskParts(in: slice, calendar: calendar, revision: pricing.revision, epoch: expected)
             let data = HistoryAnalytics(days: parts, query: query.dayQuery(start.historyMS),
                                         now: interval.end, calendar: calendar, pricing: pricing)
-            let matches = Set(data.taskRows().filter(query.matches).map(\.id))
+            let matches = Set(data.taskRows().filter { query.matches($0, calendar: calendar) }.map(\.id))
             var day = HistoryDay()
             for item in data.work where !item.accounting && matches.contains(item.root) && item.intersects(data.current) {
                 day.segments[item.segment.id] = item.segment
