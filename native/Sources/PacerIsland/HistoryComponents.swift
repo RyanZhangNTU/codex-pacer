@@ -104,6 +104,8 @@ enum HistoryFormat {
         let digits = value >= 100 ? 0 : value >= 1 ? 2 : value > 0 ? 3 : 0
         return value.formatted(.currency(code: "USD").locale(L10n.locale).precision(.fractionLength(digits)))
     }
+    /// A short API value for chart labels: "$49".
+    static func wholeDollars(_ value: Double) -> String { "$" + String(format: "%.0f", locale: L10n.locale, value) }
     static func money(_ value: Double) -> String {
         value.formatted(.currency(code: "CNY").locale(L10n.locale).precision(.fractionLength(2)))
     }

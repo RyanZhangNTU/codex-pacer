@@ -31,6 +31,8 @@ package struct HistoryCycle: Codable, Sendable {
     package let ended: HistoryCycleEnd?
     /// The first window on a new plan. Averages and the cap restart here.
     package let planChanged: Bool
+    /// The plan the service named in this window's readings, as people know it.
+    package let plan: String?
     /// The used share at the estimated API price per point, in US dollars.
     package let value: Double?
 }
@@ -427,6 +429,7 @@ struct HistoryQuotaEstimator: Sendable {
                          capTokens: dollars.flatMap(converted), apiDollars: dollars, apiText: apiText,
                          changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count,
                          observations: Array(dots.suffix(100)), ended: c.ended, planChanged: c.planChanged,
+                         plan: (c.last.plan ?? c.first.plan).flatMap(CodexAccountState.planName),
                          value: c.point.map { $0 * c.last.used })
         }
         let finished = cycles.dropFirst(archivedCount).filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }

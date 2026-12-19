@@ -2226,6 +2226,15 @@
 "history.column.services" = "Services";
 "history.column.value" = "API value";
 "history.column.hit" = "Cache hits";
+"history.windows" = "5-hour windows";
+"history.windowsNote" = "Last 7 days, split at the quota's reset times";
+"history.cycleValueNote" = "Value at API prices below each cycle";
+"history.ranOutAt" = "Used up at %@";
+"history.redeemed" = "Reset card";
+"history.earlyReset" = "Reset early";
+"history.planChange" = "Plan changed";
+"history.fullWindow" = "Used up";
+"history.openWindow" = "Not used up";
 "history.live" = "Live";
 "history.liveTurn" = "This turn %@";
 "history.liveQuiet" = "Quiet for %@";

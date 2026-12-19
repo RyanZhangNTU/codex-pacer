@@ -56,13 +56,32 @@ private struct HistoryExample: Sendable {
                     result.segments[id] = s
                 }
                 guard !wallet else { continue }
+                // Three weeks back Codex resets early (OpenAI's way) and two
+                // weeks back Claude uses a reset card; the last week Codex
+                // moves to another plan.
+                let restart = date - (d + 49) % 7 * span + 3 * span + 12 * 3_600_000
+                let early = full && codex && (-21 ... -15).contains(d), card = full && !codex && (-14 ... -8).contains(d)
                 for q in 0..<96 {
                     let at = date + q * 900000
                     if at > clock { break }
                     let rise = min(10, steps.filter { $0 < at }.count)
-                    used = cycle * 10 + rise
+                    let restarted = (early || card) && at >= restart
+                    used = cycle * 10 + rise - (restarted ? 30 : 0)
                     result.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10080, reset: reset,
-                                              at: at, used: Double(used), rollout: true))
+                                              at: at, used: Double(used), rollout: true, redeemed: card && at == restart,
+                                              plan: codex ? (d >= -7 ? "pro" : "plus") : nil))
+                }
+                // Five-hour windows of the last week: mornings fill up every third day.
+                guard full, d >= -2 else { continue }
+                for (from, peak) in [(8, (d + 3) % 3 == 0 ? 100 : 55 + (d + 3) * 6), (13, 25 + (d + 3) * 5)] {
+                    let start = date + from * 3_600_000, end = start + 5 * 3_600_000
+                    for k in 1..<20 {
+                        let at = start + k * 900_000
+                        if at > clock { break }
+                        let level = min(peak, Int(Double(peak) * Double(k) / 14 + 0.5))
+                        result.quota.append(.init(provider: provider, scope: "demo", window: "five_hour", minutes: 300, reset: end,
+                                                  at: at, used: Double(level), rollout: true))
+                    }
                 }
             }
         }
@@ -924,6 +943,44 @@ extension HistoryPageTests {
         XCTAssertEqual(year.bins.count, 12)
         let december = try XCTUnwrap(year.bins.last)
         XCTAssertEqual(HistoryStatsUsage.range(year, bin: 11), .span(december.start, december.end))
+    }
+
+    func testFiveHourWindowBarOpensThatWindowsTasks() async throws {
+        _ = NSApplication.shared
+        let sample = HistoryExample(full: true), state = HistoryPageState(pane: .quota)
+        state.connect(sample.actions(), hidden: false)
+        defer { state.leave() }
+        await state.work?.value
+        var selection: HistoryTaskQuery?
+        state.openTasks = { selection = $0 }
+        let readings = try HistoryAnalytics(days: [sample.day], query: .init(.week, anchor: sample.anchor), now: sample.now,
+                                            pricing: .bundled()).recentQuota()
+        let allowance = try XCTUnwrap(readings.first { $0.minutes == 300 && $0.windows.count > 1 })
+        XCTAssertTrue(allowance.windows.contains { $0.exhaustedAt != nil })
+        let host = NSHostingView(rootView: AnyView(VStack(alignment: .leading, spacing: 8) {
+            HistoryWindows(state: state, allowance: allowance)
+        }.frame(width: 660)))
+        let size = host.fittingSize
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.setFrameOrigin(.init(x: -16000, y: 0))
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        // The first column, in the middle of the plot.
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let e = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 12, y: size.height - 70), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            window.sendEvent(e)
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        let query = try XCTUnwrap(selection)
+        let first = allowance.windows[0], now = Int((sample.now.timeIntervalSince1970 * 1000).rounded())
+        XCTAssertEqual(query.range, .span(first.start, max(first.start + 1, min(first.reset, now))))
+        XCTAssertEqual(query.provider, allowance.provider)
     }
 
     func testRunningTasksReadAgainWhileShownAndStopWhenHiddenOrDone() async throws {

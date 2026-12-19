@@ -2226,6 +2226,15 @@
 "history.column.services" = "按服务";
 "history.column.value" = "按 API 价格";
 "history.column.hit" = "缓存命中";
+"history.windows" = "5 小时窗口";
+"history.windowsNote" = "最近 7 天，按额度的重置时间划分";
+"history.cycleValueNote" = "下方是按 API 价格算的价值";
+"history.ranOutAt" = "%@ 用完";
+"history.redeemed" = "用了重置卡";
+"history.earlyReset" = "提前重置";
+"history.planChange" = "换套餐";
+"history.fullWindow" = "用满了";
+"history.openWindow" = "没用满";
 "history.live" = "实时";
 "history.liveTurn" = "本轮 %@";
 "history.liveQuiet" = "%@ 没有新动静";

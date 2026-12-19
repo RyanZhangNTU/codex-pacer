@@ -353,6 +353,7 @@ final class HistoryEstimatorTests: XCTestCase {
         let view = e.presentation(in: base..<now, bins: [])
         XCTAssertEqual(view.cycles.count, 6)
         XCTAssertEqual(view.cycles.map(\.planChanged), [false, false, false, false, true, false])
+        XCTAssertEqual(view.cycles.map(\.plan), ["Plus", "Plus", "Plus", "Plus", "Pro", "Pro"])
         XCTAssertEqual(view.cycles[3].ended, .plan)
         // Only the full window after the change counts.
         XCTAssertEqual(view.averageCycleCount, 1)

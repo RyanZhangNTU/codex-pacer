@@ -496,7 +496,7 @@ struct HistoryModelsCard: View {
 
     private struct Point: Identifiable {
         let id: String
-        let x: Double
+        let x: Int
         let band: HistoryBand
         let series: String
         let color: Color
@@ -508,7 +508,7 @@ struct HistoryModelsCard: View {
             for (i, band) in bands(m).enumerated() {
                 guard let band else { run += 1; continue }
                 let series = m.provider.rawValue + "/" + m.model + "#\(run)"
-                result.append(.init(id: series + "/\(i)", x: Double(i), band: band, series: series, color: color(m)))
+                result.append(.init(id: series + "/\(i)", x: i, band: band, series: series, color: color(m)))
             }
         }
         return result
@@ -517,25 +517,27 @@ struct HistoryModelsCard: View {
     private func chart(_ lines: [HistoryModelStat]) -> some View {
         let data = points(lines)
         let axis = labels
+        let shown = Set(stride(from: 0, to: axis.count, by: byHour ? 3 : max(1, axis.count / 9)))
         let top = HistoryChart.top((data.map(\.band.high).max() ?? 0).nextUp, minimumStep: measure == .ttft ? 100 : 1)
         return Chart {
             ForEach(data) { p in
-                AreaMark(x: .value("", p.x), yStart: .value("", min(p.band.low, top)), yEnd: .value("", min(p.band.high, top)),
+                AreaMark(x: .value("", String(p.x)), yStart: .value("", min(p.band.low, top)), yEnd: .value("", min(p.band.high, top)),
                          series: .value("", p.series))
                     .foregroundStyle(p.color.opacity(0.16)).interpolationMethod(.monotone)
             }
             ForEach(data) { p in
-                LineMark(x: .value("", p.x), y: .value("", min(p.band.median, top)), series: .value("", p.series))
+                LineMark(x: .value("", String(p.x)), y: .value("", min(p.band.median, top)), series: .value("", p.series))
                     .foregroundStyle(p.color).lineStyle(HistoryChart.line).interpolationMethod(.monotone)
                     .symbol { Circle().fill(p.color).frame(width: HistoryChart.dot, height: HistoryChart.dot) }
             }
-            if let focus { RuleMark(x: .value("", Double(focus))).foregroundStyle(HistoryChart.reference).lineStyle(.init(lineWidth: 1)) }
+            if let focus { RuleMark(x: .value("", String(focus))).foregroundStyle(HistoryChart.reference).lineStyle(.init(lineWidth: 1)) }
         }
-        .chartXScale(domain: -0.5...(Double(axis.count) - 0.5))
+        // Days and hours are categories, so points and labels share the band centres.
+        .chartXScale(domain: axis.indices.map(String.init))
         .historyYAxis(top: top, padding: 3) { format($0) }
         .chartXAxis {
-            AxisMarks(values: Array(stride(from: 0, to: axis.count, by: byHour ? 3 : max(1, axis.count / 9))).map(Double.init)) { value in
-                if let x = value.as(Double.self), axis.indices.contains(Int(x)) { AxisValueLabel { HistoryChart.label(axis[Int(x)]) } }
+            AxisMarks(values: axis.indices.map(String.init)) { value in
+                if let key = value.as(String.self), let i = Int(key), shown.contains(i) { AxisValueLabel { HistoryChart.label(axis[i]) } }
             }
         }
         .chartOverlay { proxy in
@@ -544,12 +546,12 @@ struct HistoryModelsCard: View {
                     let rect = geo[anchor]
                     Rectangle().fill(.clear).contentShape(Rectangle())
                         .onContinuousHover { phase in
-                            if case .active(let p) = phase, rect.contains(p), !axis.isEmpty {
-                                focus = max(0, min(axis.count - 1, Int((p.x - rect.minX) / rect.width * CGFloat(axis.count))))
+                            if case .active(let p) = phase, rect.contains(p) {
+                                focus = proxy.value(atX: p.x - rect.minX, as: String.self).flatMap(Int.init)
                             } else { focus = nil }
                         }
                     if let i = focus {
-                        let items = data.filter { Int($0.x) == i }
+                        let items = data.filter { $0.x == i }
                         if !items.isEmpty {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(byHour ? HistoryFormat.count(i) + ":00" : axis[i]).bold()
