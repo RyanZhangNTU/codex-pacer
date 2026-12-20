@@ -45,11 +45,16 @@ internal sealed class IslandDecorationWindow : Window
         protected override List<AutomationPeer>? GetChildrenCore() => null;
     }
 
+    // Only the child visuals paint. A window-wide brush would fill the shadow padding.
+    static IslandDecorationWindow() =>
+        BackgroundProperty.OverrideMetadata(typeof(IslandDecorationWindow),
+            new FrameworkPropertyMetadata(Brushes.Transparent, null, static (_, _) => Brushes.Transparent));
+
     internal IslandDecorationWindow(Window owner)
     {
         AllowsTransparency = true; WindowStyle = WindowStyle.None; ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false; ShowActivated = false; Topmost = true; Focusable = false;
-        Background = Brushes.Transparent; Content = canvas; IsHitTestVisible = false; Owner = owner;
+        Content = canvas; IsHitTestVisible = false; Owner = owner;
         SourceInitialized += (_, _) => NativeWindowBounds.MakeInputTransparent(this);
         // Crossing a DPI boundary makes WPF apply its own size; place the window again.
         DpiChanged += (_, _) => { placed = null; depthFrame = null; };
