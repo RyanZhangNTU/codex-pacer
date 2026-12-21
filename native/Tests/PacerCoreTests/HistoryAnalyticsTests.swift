@@ -459,8 +459,8 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertFalse(try source([a,b], q).periodPage().insights.contains { $0.kind == .slower })
         a.partial = true
         XCTAssertTrue(try source([a,b], q).periodPage().insights.isEmpty)
-        XCTAssertEqual(L10n.text("history.estimator.note", language: .simplifiedChinese), "额度每涨 1% 比一次")
-        XCTAssertEqual(L10n.text("history.estimator.note", language: .english), "Compared each time quota rises 1%")
+        XCTAssertEqual(L10n.text("history.estimator.note", language: .simplifiedChinese), "额度每次上涨时比一次")
+        XCTAssertEqual(L10n.text("history.estimator.note", language: .english), "Compared each time quota rises")
         XCTAssertTrue(L10n.text("history.insight.slower", "Opus", "15", "上周同期", language: .simplifiedChinese).contains("15%"))
     }
 }
@@ -568,13 +568,16 @@ extension HistoryAnalyticsTests {
         XCTAssertEqual(verified.dayPage().count, 1)
         XCTAssertEqual(try XCTUnwrap(verified.dayPage().tasks.first?.usage.estimatedPoints), 1, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(analytics(nil).summary().usage?.estimatedPoints), 3, accuracy: 1e-9)
-        XCTAssertEqual(verified.weekly(.claude)?.cycles.first?.spans.count, 3)
+        XCTAssertEqual(verified.weekly(.claude)?.cycles.first?.observations.filter(\.usable).count, 3)
         remote.requests["2"]?.scope = nil
         remote.requests["2"]?.tokens = .init(output: 5)
         let filtered = try analytics(nil)
         XCTAssertEqual(filtered.summary().usage?.requests, 3)
-        XCTAssertEqual(filtered.weekly(.claude)?.cycles.first?.spans.count, 2)
-        XCTAssertNil(filtered.summary().quota.first?.total.other)
+        XCTAssertEqual(filtered.weekly(.claude)?.cycles.first?.observations.filter(\.usable).count, 2)
+        // The unverified remote request counts as another device's use.
+        let total = try XCTUnwrap(filtered.summary().quota.first?.total)
+        XCTAssertEqual(try XCTUnwrap(total.other), 1, accuracy: 1e-9)
+        XCTAssertTrue(total.partial)
         let unverified = try analytics("a").dayPage()
         XCTAssertEqual(unverified.tasks.first?.usage.tokens.output, 5)
         XCTAssertNil(unverified.tasks.first?.usage.estimatedPoints)
@@ -604,14 +607,16 @@ extension HistoryAnalyticsTests {
         }
         let query = HistoryQuery(.day, anchor: now, provider: .claude, project: "demo")
         let before = try await r.analytics(query, now: now, calendar: calendar)
-        XCTAssertEqual(before.weekly(.claude)?.cycles.first?.spans.count, 3)
+        XCTAssertEqual(before.weekly(.claude)?.cycles.first?.observations.filter(\.usable).count, 3)
         ticket.submit(.init(rows: [observation(base + 1500, incomplete: true), observation(base + 6000, incomplete: true)]))
         let streamed = try await r.analytics(query, now: now, calendar: calendar)
         let days = await r.records(in: DateInterval(start: start, end: now))
         let full = try HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: .bundled())
+        // Unverified requests of unknown size only lower a stretch's price,
+        // so every stretch stays, the same whether streamed or read in full.
         for value in [streamed, full] {
-            let spans = try XCTUnwrap(value.weekly(.claude)?.cycles.first?.spans)
-            XCTAssertEqual(spans.map(\.at), [base + 4000])
+            let spans = try XCTUnwrap(value.weekly(.claude)?.cycles.first?.observations.filter(\.usable))
+            XCTAssertEqual(spans.map(\.at), [base + 2000, base + 3000, base + 4000])
         }
     }
 }

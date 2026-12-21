@@ -1981,7 +1981,7 @@
 
 /* History */
 "history.range" = "%@ – %@";
-"history.estimator.note" = "Compared each time quota rises 1%";
+"history.estimator.note" = "Compared each time quota rises";
 "history.comparison.week" = "Same time last week";
 "history.comparison.month" = "Same time last month";
 "history.compare.day" = "the same day last week";
@@ -2131,7 +2131,7 @@
 "history.limitDown" = "Your weekly limit may have dropped by about %@.";
 "history.relative" = "Compared with earlier cycles";
 "history.point" = "Tokens per 1% of quota";
-"history.confidence" = "%@ increases of 1%%";
+"history.confidence" = "%@ similar results";
 "history.onlyLocal" = "Likely just this Mac";
 "history.alsoOther" = "Other devices may have been in use";
 "history.shortLocal" = "This Mac (estimated)";

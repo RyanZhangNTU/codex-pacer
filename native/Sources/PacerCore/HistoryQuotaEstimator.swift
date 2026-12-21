@@ -31,8 +31,6 @@ package struct HistoryCycle: Codable, Sendable {
     package let ended: HistoryCycleEnd?
     /// The first window on a new plan. Averages and the cap restart here.
     package let planChanged: Bool
-    /// The plan the service named in this window's readings, as people know it.
-    package let plan: String?
     /// The used share at the estimated API price per point, in US dollars.
     package let value: Double?
 }
@@ -132,25 +130,44 @@ struct HistoryQuotaEstimator: Sendable {
         let from, at: Int
         let rise: Double
     }
-    struct Span: Sendable {
+    /// Local usage between two crossings of whole percentages, which can lie
+    /// hours apart because the meter keeps counting while nobody reads it.
+    /// Other devices add usage this Mac never records, so a stretch's price
+    /// per point is at most the real one.
+    struct Observation: Sendable {
         let at: Int
+        let points: Double
         let weight: HistoryWeight
+        /// Moving both crossings to the other end of their reading intervals
+        /// changes the price by at most 15%.
+        let precise: Bool
+        var value: Double { weight.usd / points }
+        /// Most local tokens are priced and come from the verified account.
+        /// Unverified ones, such as an SSH host's, count like another device.
+        var shown: Bool { weight.unknown <= weight.raw / 50 && 2 * (weight.raw - weight.scopedRaw) <= weight.raw }
+        var usable: Bool { shown && precise && weight.usd > 0 }
     }
     struct Cycle: Sendable {
         let first: HistoryQuota
         var last: HistoryQuota
         var steps: [Step] = []
-        var spans: [Span] = []
-        var excluded: [Span] = []
+        var observations: [Observation] = []
         var interrupted = false
         var shiftedStart = false
         var ended: HistoryCycleEnd?
         var planChanged = false
         var hasGap = false
         var exhausted: Int?
+        /// US dollars per point at API prices.
         var point: Double?
+        /// Observations that agree on the point, earlier windows' included.
+        var support = 0
+        /// The window's own observations agree well enough to compare it
+        /// with earlier windows. Its point then comes from them alone.
         var established = false
+        var own: Double?
         var change: Double?
+        /// This window's observations among those that agree on the point.
         var members = Set<Int>()
         var reset: Int { first.reset! }
         var start: Int { reset - first.minutes * 60_000 }
@@ -193,21 +210,21 @@ struct HistoryQuotaEstimator: Sendable {
         let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
         var list: [Cycle] = [], archived: [Cycle] = []
-        var crossing: (lower: Int, upper: Int)?
+        // The latest crossing read within a short interval, and its level.
+        var crossing: (lower: Int, upper: Int, level: Double)?
         let breaks = gaps.sorted()
         var gapIndex = 0
         var plan: String?
-        for q in usable where q.provider == provider && q.minutes == minutes {
+        // One account and window. Readings of other windows are skipped, so
+        // interleaved ones, such as a model's own weekly window, cannot
+        // restart the series.
+        for q in usable where q.provider == provider && q.minutes == minutes && q.scope == scope && q.window == latest.window {
             // Later readings can complete only the window already observed on
             // the selected day. Never switch the historical series to a new plan.
             if q.at > cutoff {
-                guard let last = list.last?.last, let deadline = q.reset,
-                      q.at < reset, q.scope == scope, q.window == latest.window, !q.redeemed,
+                guard let last = list.last?.last, let deadline = q.reset, q.at < reset, !q.redeemed,
                       abs(deadline - reset) <= 60_000, q.plan == nil || plan == nil || q.plan == plan,
                       last.used - q.used < 5 else { break }
-            }
-            guard q.scope == scope, q.window == latest.window else {
-                list.removeAll(); archived.removeAll(); crossing = nil; plan = nil; continue
             }
             var planChange = false
             if let known = q.plan {
@@ -231,6 +248,15 @@ struct HistoryQuotaEstimator: Sendable {
             let dropped = prior.map { $0.used - q.used >= 5 && q.at < $0.reset! - 60_000 } ?? false
             let early = prior.map { deadline > $0.reset! && $0.used - q.used >= 5 } ?? false
             if newDeadline || early || q.redeemed || dropped {
+                // A window nobody has used yet can report a deadline that
+                // moves with the clock. It starts once something uses it.
+                if newDeadline, !q.redeemed, q.used == 0, let last = list.last, last.first.used == 0,
+                   last.last.used == 0, q.at < last.reset - 60_000 {
+                    var moved = Cycle(first: q, last: q, shiftedStart: last.shiftedStart)
+                    moved.planChanged = last.planChanged
+                    list[list.count - 1] = moved
+                    continue
+                }
                 let cut = prior.map { q.at < $0.reset! - 60_000 } ?? false
                 let interrupted = q.redeemed || (early || dropped) && !newDeadline || cut
                 if interrupted, !list.isEmpty {
@@ -256,103 +282,133 @@ struct HistoryQuotaEstimator: Sendable {
             // polling intervals are explicitly marked before this compaction.
             let gap = q.gap || (gapIndex < breaks.count && breaks[gapIndex] <= q.at) || q.at - prior.at > 1_200_000
             let rise = q.used - prior.used
-            guard !gap, rise >= 0 else {
-                list[i].hasGap = true; crossing = nil
-                continue
-            }
+            // A drop leaves earlier levels incomparable. A long interval only
+            // blurs this crossing: the next one still counts every point since
+            // the last clear crossing.
+            guard rise >= 0 else { list[i].hasGap = true; crossing = nil; continue }
+            guard !gap else { list[i].hasGap = true; continue }
             list[i].steps.append(.init(from: prior.at, at: q.at, rise: rise))
             guard rise > 0 else { continue }
             if q.used == 100, list[i].exhausted == nil { list[i].exhausted = q.at }
-            guard rise == 1 else { crossing = nil; continue }
-            let lower = q.rollout ? q.at : prior.at
+            // A reporting request belongs to the rise it reports.
+            let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: q.used)
             if let crossing {
-                let measured = weights.between(crossing.upper, q.at)
-                let shifted = weights.between(crossing.lower, lower)
-                if measured.eligible, shifted.eligible, abs(shifted.usd - measured.usd) <= 0.15 * measured.usd {
-                    list[i].spans.append(.init(at: q.at, weight: measured))
-                } else if measured.incomplete == 0 && measured.unknown <= measured.raw / 50 {
-                    // Keep timing-sensitive and other-device-only observations
-                    // on the scatter plot, outside the cluster calculation.
-                    list[i].excluded.append(.init(at: q.at, weight: measured))
-                }
+                let measured = weights.between(crossing.upper, next.upper)
+                let shifted = weights.between(crossing.lower, next.lower)
+                let precise = measured.usd > 0 && abs(shifted.usd - measured.usd) <= 0.15 * measured.usd
+                list[i].observations.append(.init(at: q.at, points: next.level - crossing.level, weight: measured, precise: precise))
             }
-            crossing = (lower, q.at)
+            crossing = next
         }
         // A plan switch can preserve the same account and window IDs. Keep the
         // conversion mix and comparisons inside the surviving series.
         let mixEnd = max(cutoff, list.last?.last.at ?? cutoff)
         let recent = calendar.date(byAdding: .day, value: -14, to: mixEnd.historyDate)?.historyMS ?? mixEnd
         mix = weights.between(max(recent, (list.first?.first.at ?? mixEnd) - 1), mixEnd)
-        let weekly = minutes == 10080
         archivedCount = archived.count
         list = archived + list
-        var baseline: [Double] = []
-        for i in list.indices {
-            let cycle = list[i]
-            if i > 0, abs(cycle.start - list[i - 1].reset) > 60_000 || cycle.planChanged { baseline.removeAll() }
-            guard let cluster = Self.cluster(cycle.spans, weekly: weekly) else { baseline.removeAll(); continue }
-            list[i].point = cluster.center
-            list[i].members = cluster.members
-
-            // Only established estimates contribute to the typical cap and comparisons.
-            guard cluster.fullSupport else { baseline.removeAll(); continue }
-            let age = cycle.last.at - cycle.first.at
-            var dates = Set<Date>()
-            if weekly {
-                for step in cycle.steps {
-                    dates.insert(calendar.startOfDay(for: step.at.historyDate))
-                    if dates.count >= 3 { break }
-                }
-            }
-            guard !weekly || age >= 48 * 3_600_000 && dates.count >= 3 else { baseline.removeAll(); continue }
-            list[i].established = true
-            let period = weights.between(cycle.first.at - 1, cycle.last.at)
-            guard !cycle.interrupted, period.comparable else { baseline.removeAll(); continue }
-            if baseline.count >= 2, let typical = historyMedian(Array(baseline.suffix(3))) {
-                list[i].change = (cluster.center / typical - 1) * 100
-            }
-            baseline.append(cluster.center)
-        }
+        Self.estimate(&list, weekly: minutes == 10080, calendar: calendar)
         cycles = list
     }
 
-    private static func cluster(_ spans: [Span], weekly: Bool) -> (center: Double, members: Set<Int>, fullSupport: Bool)? {
-        guard !spans.isEmpty else { return nil }
-        let values = spans.map(\.weight.usd)
-        let order = values.indices.sorted { values[$0] > values[$1] }
-        let quarter = (values.count + 3) / 4
-
-        func highestGroup(support: Int, upperHalf: Set<Int>? = nil) -> (center: Double, members: Set<Int>)? {
-            var best: (center: Double, members: Set<Int>)?
-            var previousSeed: Double?
-            for i in order where values[i] != previousSeed {
-                let seed = values[i]
-                previousSeed = seed
-                let initial = values.filter { abs($0 - seed) <= seed * 0.10 }
-                guard initial.count >= support, let median = historyMedian(initial) else { continue }
-                // Recenter over all spans, including those below the upper half.
-                let members = Set(values.indices.filter { abs(values[$0] - median) <= median * 0.10 })
-                guard members.count >= support else { continue }
-                if let upperHalf, members.intersection(upperHalf).count < 2 { continue }
-                guard let center = historyMedian(members.map { values[$0] }),
-                      let mad = historyMedian(members.map { abs(values[$0] - center) }), mad <= center * 0.06 else { continue }
-                if let best, (best.center, best.members.count) >= (center, members.count) { continue }
-                best = (center, members)
+    /// A window decides its own point once a quarter of its stretches agree,
+    /// with at least eight weekly stretches seen over 48 hours on three days,
+    /// or four five-hour ones. Only such windows are compared, and a weekly
+    /// cap more than 10% below the earlier ones starts afresh, like a plan
+    /// change. Other windows take the level that the recent windows of the
+    /// same plan agree on (four weeks, or seven days of five-hour windows),
+    /// else their own best guess.
+    private static func estimate(_ list: inout [Cycle], weekly: Bool, calendar: Calendar) {
+        let lookback = (weekly ? 28 : 7) * HistoryShard.span
+        var first = 0, baseline: [Double] = []
+        for i in list.indices {
+            if list[i].planChanged { first = i; baseline.removeAll() }
+            let cycle = list[i]
+            let usable = cycle.observations.indices.filter { cycle.observations[$0].usable }
+            let own = cluster(usable.map { cycle.observations[$0].value })
+            var established = false
+            if let own, own.confirmed, usable.count >= (weekly ? 8 : 4),
+               own.members.count >= max(weekly ? 4 : 3, (usable.count + 3) / 4) {
+                established = !weekly
+                if weekly, cycle.last.at - cycle.first.at >= 48 * 3_600_000 {
+                    var dates = Set<Date>()
+                    for step in cycle.steps where dates.count < 3 { dates.insert(calendar.startOfDay(for: step.at.historyDate)) }
+                    established = dates.count >= 3
+                }
             }
-            return best
+            if established, let own {
+                list[i].established = true
+                list[i].own = own.center
+                list[i].point = own.center
+                list[i].support = own.members.count
+                list[i].members = Set(own.members.map { usable[$0] })
+                if baseline.count >= 2, let typical = historyMedian(Array(baseline.suffix(3))) {
+                    let change = own.center / typical - 1
+                    list[i].change = change * 100
+                    if weekly, change < -0.1 { first = i; baseline.removeAll() }
+                }
+                baseline.append(own.center)
+                continue
+            }
+            var values: [Double] = [], owners: [(cycle: Int, index: Int)] = []
+            for j in first...i where j == i || list[j].reset > cycle.start - lookback {
+                for (k, o) in list[j].observations.enumerated() where o.usable {
+                    values.append(o.value); owners.append((j, k))
+                }
+            }
+            let pooled = cluster(values)
+            if let pooled, pooled.confirmed || own == nil {
+                list[i].point = pooled.center
+                list[i].support = pooled.members.count
+                list[i].members = Set(pooled.members.compactMap { owners[$0].cycle == i ? owners[$0].index : nil })
+            } else if let own {
+                list[i].point = own.center
+                list[i].support = own.members.count
+                list[i].members = Set(own.members.map { usable[$0] })
+            }
         }
+    }
 
-        if values.count >= (weekly ? 8 : 4), let group = highestGroup(support: max(weekly ? 4 : 3, quarter)) {
-            return (group.center, group.members, true)
+    /// Prices per point within 10% of each other. Other devices only lower a
+    /// stretch's price, so the answer is the best-supported group near the
+    /// top, with at least two members in the upper half. Without one, the
+    /// median of the top quarter is a provisional guess.
+    static func cluster(_ values: [Double]) -> (center: Double, members: [Int], confirmed: Bool)? {
+        guard !values.isEmpty else { return nil }
+        let order = values.indices.sorted { values[$0] < values[$1] }
+        let sorted = order.map { values[$0] }
+        let upper = max(0, sorted.count - max(2, (sorted.count + 1) / 2))
+        func index(_ x: Double, after: Bool) -> Int {
+            var lo = 0, hi = sorted.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if after ? sorted[mid] <= x : sorted[mid] < x { lo = mid + 1 } else { hi = mid }
+            }
+            return lo
         }
-        // A low group can reach the upper half with a single reading at the boundary.
-        let upperHalf = Set(order.prefix(max(2, (values.count + 1) / 2)))
-        if let group = highestGroup(support: 2, upperHalf: upperHalf) {
-            return (group.center, group.members, false)
+        func around(_ x: Double) -> Range<Int> { index(x * 0.9, after: false)..<index(x * 1.1, after: true) }
+        func median(_ r: Range<Int>) -> Double {
+            let mid = r.lowerBound + r.count / 2
+            return r.count % 2 == 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
         }
-        let top = order.prefix(quarter)
-        guard let center = historyMedian(top.map { values[$0] }) else { return nil }
-        return (center, Set(top), false)
+        var groups: [(center: Double, range: Range<Int>)] = []
+        var top = 0.0, seed = sorted.count - 1
+        while seed >= 0 {
+            let value = sorted[seed]
+            // A group around a seed centers at most 21% above it.
+            if value * 1.21 * 1.1 < top { break }
+            let range = around(median(around(value)))
+            if range.count >= 2, range.upperBound - max(range.lowerBound, upper) >= 2 {
+                let center = median(range)
+                groups.append((center, range)); top = max(top, center)
+            }
+            seed = index(value, after: false) - 1
+        }
+        if let best = groups.filter({ $0.center * 1.1 >= top }).max(by: { ($0.range.count, $0.center) < ($1.range.count, $1.center) }) {
+            return (best.center, best.range.map { order[$0] }, true)
+        }
+        let quarter = (sorted.count - (sorted.count + 3) / 4)..<sorted.count
+        return (median(quarter), quarter.map { order[$0] }, false)
     }
 
     func point(at: Int, scope: String?) -> Double? {
@@ -372,7 +428,8 @@ struct HistoryQuotaEstimator: Sendable {
                 guard let first, let last, first < last else { return }
                 let value = weights.between(first - 1, last - 1)
                 covered += last - first
-                guard let point = c.point, value.incomplete == 0, value.unknown <= value.raw / 50 else { split = false; return }
+                // Unverified requests count like another device's usage.
+                guard let point = c.point, value.unknown <= value.raw / 50 else { split = false; return }
                 local += value.usd / point; partial = partial || value.partial
             }
             for s in c.steps where s.at >= range.lowerBound && s.from < range.upperBound {
@@ -414,28 +471,27 @@ struct HistoryQuotaEstimator: Sendable {
                 default: break
                 }
             }
-            var dots = c.spans.indices.suffix(100).map { index in
-                HistoryCrossing(at: c.spans[index].at, tokensPerPoint: converted(c.spans[index].weight.usd), included: c.members.contains(index))
+            let dots = c.observations.indices.filter { c.observations[$0].shown }.map { index in
+                HistoryCrossing(at: c.observations[index].at, tokensPerPoint: converted(c.observations[index].value),
+                                included: c.members.contains(index))
             }
-            dots += c.excluded.suffix(100).map { HistoryCrossing(at: $0.at, tokensPerPoint: converted($0.weight.usd), included: false) }
-            dots.sort { $0.at < $1.at }
             let dollars = c.point.map { $0 * 100 }
             let apiText = minutes == 10080 ? dollars.map { L10n.text("history.api.week", String(format: "%.0f", locale: L10n.locale, $0)) } : nil
             let gap = c.coverageGap(at: now)
             let change = c.change
-            let partial = gap || c.interrupted || weights.between(c.first.at - 1, c.last.at).partial
+            // Unverified usage only lowers the estimate, like other devices.
+            let partial = gap || c.interrupted || weights.between(c.first.at - 1, c.last.at).unknown != 0
             return .init(start: c.start, last: c.last.at, reset: c.reset, used: c.last.used, projected: projected,
                          exhaustedAt: c.exhausted, provisional: live, interrupted: c.interrupted, partial: partial, coverageGap: gap,
                          capTokens: dollars.flatMap(converted), apiDollars: dollars, apiText: apiText,
-                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.members.count,
+                         changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.support,
                          observations: Array(dots.suffix(100)), ended: c.ended, planChanged: c.planChanged,
-                         plan: (c.last.plan ?? c.first.plan).flatMap(CodexAccountState.planName),
                          value: c.point.map { $0 * c.last.used })
         }
         let finished = cycles.dropFirst(archivedCount).filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
         let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)
         let average = measured.isEmpty ? nil : measured.map(\.last.used).reduce(0, +) / Double(measured.count)
-        let typical = finished.suffix(7).filter(\.established).compactMap { $0.point.flatMap { converted($0 * 100) } }
+        let typical = finished.suffix(7).compactMap { $0.own.flatMap { converted($0 * 100) } }
         let total = bar(period), bars = bins.map(bar)
         let peakAt = bars.filter { ($0.observed ?? 0) > 0 }.max { ($0.observed ?? 0) < ($1.observed ?? 0) }?.start
         var weeklyAverage: Double?

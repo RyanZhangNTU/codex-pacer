@@ -544,9 +544,9 @@ final class HistoryImportTests: XCTestCase {
         let query = HistoryQuery(.day, anchor: now, provider: .codex)
         let data = try await recorder.analytics(query, now: now)
         let cycle = try XCTUnwrap(data.weekly(.codex)?.cycles.last)
-        XCTAssertEqual(cycle.spans.count, 10)
+        XCTAssertEqual(cycle.observations.filter(\.usable).count, 10)
         let full = try HistoryAnalytics(days: days, query: query, now: now, pricing: .bundled())
-        XCTAssertEqual(cycle.spans.map(\.weight.raw), full.weekly(.codex)?.cycles.last?.spans.map(\.weight.raw))
+        XCTAssertEqual(cycle.observations.map(\.weight.raw), full.weekly(.codex)?.cycles.last?.observations.map(\.weight.raw))
         XCTAssertLessThan(data.work.reduce(0) { $0 + $1.segment.requests.count }, requests.count)
     }
 

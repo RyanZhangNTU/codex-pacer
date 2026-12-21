@@ -195,7 +195,7 @@ private struct HistoryCycles: View {
                                 p.move(to: CGPoint(x: x, y: rect.minY))
                                 p.addLine(to: CGPoint(x: x, y: rect.maxY))
                             }.stroke(HistoryChart.reference, style: HistoryChart.dashed)
-                            HistoryChart.label(rows[i].plan ?? historyLabel("planChange")).fixedSize()
+                            HistoryChart.label(historyLabel("planChange")).fixedSize()
                                 .offset(x: x + 4, y: rect.minY)
                         }
                     }
@@ -222,7 +222,7 @@ private struct HistoryDots: View {
                 if row.planChanged, i > 0 {
                     RuleMark(x: .value("", Double(i))).lineStyle(HistoryChart.dashed).foregroundStyle(HistoryChart.reference)
                         .annotation(position: .top, alignment: .leading, spacing: 2) {
-                            HistoryChart.label(row.plan ?? historyLabel("planChange"))
+                            HistoryChart.label(historyLabel("planChange"))
                         }
                 }
                 if let cap = row.capTokens {

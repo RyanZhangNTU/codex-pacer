@@ -1981,7 +1981,7 @@
 
 /* History */
 "history.range" = "%@ – %@";
-"history.estimator.note" = "额度每涨 1% 比一次";
+"history.estimator.note" = "额度每次上涨时比一次";
 "history.comparison.week" = "上周同期";
 "history.comparison.month" = "上月同期";
 "history.compare.day" = "上周同一天";
@@ -2131,7 +2131,7 @@
 "history.limitDown" = "你的每周上限可能减少了约 %@。";
 "history.relative" = "和之前比";
 "history.point" = "每 1% 对应的 Token";
-"history.confidence" = "额度上涨 1%% 共 %@ 次";
+"history.confidence" = "%@ 次相近的结果";
 "history.onlyLocal" = "可能只有这台 Mac 在用";
 "history.alsoOther" = "可能有别的设备也在用";
 "history.shortLocal" = "这台 Mac（估算）";
