@@ -410,7 +410,7 @@ extension HistoryRecorder {
     /// Call only on demand. The returned snapshot is immutable and safe to project
     /// off the main actor. The lookback covers seven preceding cycles and comparisons.
     package func analytics(_ query: HistoryQuery, now: Date, calendar: Calendar = .current) async throws -> HistoryAnalytics {
-        let pricing = try HistoryPricing.bundled()
+        let pricing = try HistoryPricing.current()
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         let from = min(bounds.previous.lowerBound, bounds.current.lowerBound - 56 * HistoryShard.span) - HistoryShard.span
         // A historical day can precede its cycle's first reliable estimate.

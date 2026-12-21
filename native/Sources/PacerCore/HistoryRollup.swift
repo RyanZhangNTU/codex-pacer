@@ -248,7 +248,7 @@ extension HistoryRecorder {
     /// the first rise, and adjacent shards for a turn across midnight.
     func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
                  epoch expected: Epoch) async throws -> [HistoryDayRollup] {
-        let pricing = try HistoryPricing.bundled()
+        let pricing = try HistoryPricing.current()
         let context = HistoryRollupCache.Context(calendar: calendar, pricing: pricing.revision,
                                                  scopes: expected.scopes, generation: expected.generation)
         let floor = HistoryStore.day(now.historyMS) - (expected.retention.rawValue - 1) * HistoryShard.span

@@ -153,6 +153,11 @@ package struct HistoryPricing: Sendable {
         revision = table.revision; models = lookup; self.latest = latest
     }
 
+    /// Every priced model, by service.
+    var modelIDs: Set<String> {
+        Set(models.flatMap { provider, ids in ids.keys.map { provider.rawValue + "/" + $0 } })
+    }
+
     /// The service's newest models, newest first, with how many times as
     /// much included plan usage each gets as its API price suggests.
     func newest(_ provider: AgentProvider) -> [(id: String, times: Double)] {

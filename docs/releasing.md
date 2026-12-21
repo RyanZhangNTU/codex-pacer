@@ -132,3 +132,13 @@ Unsigned output has an ad-hoc app signature, an unsigned DMG and no notarization
 Locally, passwords stay in Keychain, never in Git, assets, logs, environment files or command arguments; in CI they stay in the `release` environment and the job's temporary keychain. Sparkle update signatures are required in both modes and do not establish Apple notarization. Installed ad-hoc versions accept the first Developer ID update because its archive still validates with the unchanged EdDSA key; keep that key, `SUPublicEDKey`, the bundle ID and `SUFeedURL` compatible with installed clients.
 
 Give a concise completion report with release/PR links, version/build/source, checks actually passed and material limitations. Keep detailed logs/receipts local. Record known validation downloads; GitHub counts are downloads, not unique users. Promotion/marketing assets are optional work, regenerated only when requested or affected, not a release gate.
+
+## Price table updates
+
+Installed apps check a signed copy of the API price table once a day ([details](development.md#pricing-and-allowance-estimates)), so a reviewed price or model change reaches them without a release. Merge the change to `develop` with a newer `revision` (one per day), then run:
+
+```sh
+python3 scripts/release/publish-pricing.py --tools SPARKLE_TOOLS
+```
+
+`SPARKLE_TOOLS` is the folder holding Sparkle's `sign_update`, such as `artifacts/sparkle/Sparkle/bin` in a native build's scratch folder. The script signs the table on `origin/develop` with the update key and checks the signature against `SUPublicEDKey`. It refuses a revision that is not newer than the published one and a table without a model that the published table or `main` prices. It commits the result to the local `pricing` branch. Pushing it (`--push`, or `git push origin pricing`) reaches every installed app, so it needs the same authorization as a release. Afterwards confirm that `https://raw.githubusercontent.com/RyanZhangNTU/codex-pacer/pricing/history-pricing-v1.signed` serves the new revision. A change that needs new app behavior, such as a new required field, ships in a release; a format older apps cannot read takes a new file name.

@@ -104,7 +104,7 @@ package enum HistoryCSV {
 
 extension HistoryRecorder {
     package func csv(_ query: HistoryQuery, interval: DateInterval) async throws -> Data {
-        let (days, epoch) = try await snapshot(in: interval, calendar: .current, pricingRevision: try HistoryPricing.bundled().revision)
+        let (days, epoch) = try await snapshot(in: interval, calendar: .current, pricingRevision: try HistoryPricing.current().revision)
         var data = Data()
         try HistoryCSV.export(days, in: interval, provider: query.provider, project: query.project, host: query.host,
                               hideProjectNames: query.hideProjectNames, combined: true) { _, bytes in data += bytes }
@@ -117,7 +117,7 @@ extension HistoryRecorder {
     /// Resolve filters on root tasks for each local day, then include their child
     /// requests and tools. A session may match on one day and not the next.
     package func taskCSV(_ query: HistoryTaskQuery, interval: DateInterval, calendar: Calendar = .current) async throws -> Data {
-        let pricing = try HistoryPricing.bundled()
+        let pricing = try HistoryPricing.current()
         let expected = await currentEpoch()
         var bytes = Data()
         var start = interval.start

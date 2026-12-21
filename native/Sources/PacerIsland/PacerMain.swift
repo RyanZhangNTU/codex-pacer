@@ -263,6 +263,7 @@ enum PacerMain {
 private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate, NSMenuItemValidation {
     private var model: IslandModel!
     private var updater: AppUpdater!
+    private var pricing: MacPricingUpdater?
     private var panel: PanelController!
     private lazy var notificationPreference = SystemNotificationPreference()
     private lazy var launchAtLogin = LaunchAtLoginPreference(demo: model.isDemo)
@@ -284,6 +285,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelega
         if !model.isDemo { model.historyRecorder = HistoryRecorder(storage: MacHistoryStorage()) }
         model.makeClaudeCloudMonitor = { PacerMain.makeClaudeCloudMonitor() }
         updater = AppUpdater(enabled: !model.isDemo)
+        if !model.isDemo {
+            // Price tables follow the automatic update check setting.
+            pricing = MacPricingUpdater()
+            pricing?.start { [updater] in await updater?.automaticallyChecks ?? false }
+        }
         panel = PanelController(model: model)
         reopenObserver = DistributedNotificationCenter.default().addObserver(forName: showExistingIsland,
             object: nil, queue: .main) { [weak self] _ in
