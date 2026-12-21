@@ -926,6 +926,20 @@ extension HistoryImportTests {
 }
 
 extension HistoryImportTests {
+    func testWorkflowAgentsImportUnderTheirSession() async throws {
+        let path = "projects/demo/\(thread)"
+        try write(path + ".jsonl", [prompt(-10), reply(-8, id: "one")])
+        try write(path + "/subagents/workflows/wf_run/agent-child.jsonl", [prompt(-9, child: true), reply(-7, id: "two", child: true)])
+        let recorder = recorder()
+        let result = try await recorder.startImport(sources)
+        XCTAssertEqual(result.requests, 2)
+        let segments = HistoryDay.joinedSegments(await recorder.records(in: interval))
+        let root = try XCTUnwrap(segments.first { $0.parent == nil })
+        let agent = try XCTUnwrap(segments.first { $0.parent != nil })
+        XCTAssertEqual(agent.parent, root.session)
+        XCTAssertEqual(agent.requests.count, 1)
+    }
+
     func testRemoteClaudeMirrorAndItsAgentsStayOutOfLocalImport() async throws {
         let path = "projects/demo/\(thread)"
         try write(path + ".jsonl", [prompt(-10), reply(-8, id: "one")])

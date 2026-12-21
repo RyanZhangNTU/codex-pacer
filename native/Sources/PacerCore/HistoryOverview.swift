@@ -3,7 +3,7 @@ import Foundation
 /// One share of a stacked chart: a service, token type, model, folder or source.
 package struct HistoryGroup: Codable, Sendable, Hashable {
     package enum Kind: String, Codable, Sendable {
-        case service, read, input, output, model, project, local, collaboration, machine, other
+        case service, read, input, output, model, project, local, collaboration, machine, main, subagent, other
     }
     package let kind: Kind
     package var provider: AgentProvider?
@@ -347,6 +347,7 @@ struct HistoryOverviewBuilder {
             if key.delegated { return HistoryGroup(kind: .collaboration) }
             if let host = key.host { return HistoryGroup(kind: .machine, host: host, transport: key.transport) }
             return HistoryGroup(kind: .local)
+        case .agent: return HistoryGroup(kind: key.subagent ? .subagent : .main)
         }
     }
 
@@ -358,7 +359,8 @@ struct HistoryOverviewBuilder {
         var grouped: [HistoryTokenGrouping: [HistoryGroup: [Double]]] = [:]
         var hits: [AgentProvider: [HistoryTokenBreakdown]] = [:]
         let groupings: [HistoryTokenGrouping] = metric == .hit ? [] :
-            HistoryTokenGrouping.allCases.filter { !(metric == .time && $0 == .type) && !(query.hideProjectNames && $0 == .project) }
+            // Task time belongs to the task, not to one of its conversations.
+            HistoryTokenGrouping.allCases.filter { !(metric == .time && ($0 == .type || $0 == .agent)) && !(query.hideProjectNames && $0 == .project) }
         for day in days {
             let w = weekday(day.day)
             guard let bin = index(day.day) else { continue }
@@ -410,8 +412,8 @@ struct HistoryOverviewBuilder {
         }
         for (grouping, map) in grouped {
             var rows = map.map { HistorySeries(group: $0.key, values: $0.value, total: $0.value.reduce(0, +)) }
-            if grouping == .type {
-                let order: [HistoryGroup.Kind] = [.read, .input, .output]
+            if grouping == .type || grouping == .agent {
+                let order: [HistoryGroup.Kind] = [.read, .input, .output, .main, .subagent]
                 rows.sort { (order.firstIndex(of: $0.group.kind) ?? 9) < (order.firstIndex(of: $1.group.kind) ?? 9) }
             } else if grouping == .service {
                 rows.sort { HarnessRegistry.orderedBefore($0.group.provider ?? .codex, $1.group.provider ?? .codex) }

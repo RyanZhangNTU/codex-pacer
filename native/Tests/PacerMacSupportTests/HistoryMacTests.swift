@@ -74,6 +74,53 @@ final class HistoryMacTests: XCTestCase {
         XCTAssertEqual(missing.title, "project"); XCTAssertTrue(missing.commands.isEmpty)
     }
 
+    func testSubagentNamesAreReadLiveFromTheirOwnFiles() async throws {
+        let home = try folder(), codex = try folder()
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: try folder()))
+        let keyValue = await recorder.lookupKey()
+        let key = try XCTUnwrap(keyValue)
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.claude: home, .codex: codex], files: MacFileSystem())
+        func write(_ path: String, _ text: String, in root: URL) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        func row(_ provider: AgentProvider, _ home: URL, _ thread: String, parent: String? = nil) -> HistorySegment {
+            let session = key.session(provider, home: home, thread: thread), now = Date().historyMS
+            var segment = HistorySegment(id: session + "-s", session: session, provider: provider, project: "project",
+                                         start: now, last: now + 1, partial: false)
+            segment.parent = parent
+            return segment
+        }
+        // Claude Code: a description beside each transcript, also in a Workflow run.
+        try write("projects/demo/fixture.jsonl", #"{"type":"custom-title","sessionId":"fixture","customTitle":"Main"}"# + "\n", in: home)
+        try write("projects/demo/fixture/subagents/agent-helper.meta.json", #"{"agentType":"Explore","description":"Check the old format"}"#, in: home)
+        try write("projects/demo/fixture/subagents/workflows/wf_1/agent-flow.meta.json",
+                  #"{"agentType":"general-purpose","description":"Write the summary"}"#, in: home)
+        let main = row(.claude, home, "fixture")
+        let helper = row(.claude, home, "helper", parent: main.session), flow = row(.claude, home, "flow", parent: main.session)
+        let claude = await lookup.detail(for: [main, helper, flow], hideProjectNames: false)
+        XCTAssertEqual(claude.title, "Main")
+        XCTAssertEqual(claude.agents[helper.session], HistoryAgentName(title: "Check the old format", type: "Explore"))
+        XCTAssertEqual(claude.agents[flow.session], HistoryAgentName(title: "Write the summary", type: nil))
+        let hidden = await lookup.detail(for: [main, helper], hideProjectNames: true)
+        XCTAssertTrue(hidden.agents.isEmpty)
+
+        // Codex: the first line of the subagent's own rollout, even without the main one.
+        let day = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: Date())
+        let folder = String(format: "sessions/%04d/%02d/%02d/", day.year!, day.month!, day.day!)
+        let parent = UUID().uuidString.lowercased(), first = UUID().uuidString.lowercased(), second = UUID().uuidString.lowercased()
+        for (thread, path) in [(first, "root/fix_login"), (second, "root/add_tests")] {
+            try write(folder + "rollout-2026-12-14T09-00-00-\(thread).jsonl",
+                      #"{"type":"session_meta","payload":{"id":"\#(thread)","source":{"subagent":{"thread_spawn":{"parent_thread_id":"\#(parent)","depth":1,"agent_path":"\#(path)","agent_role":"explorer"}}}}}"# + "\n",
+                      in: codex)
+        }
+        let left = row(.codex, codex, first, parent: parent), right = row(.codex, codex, second, parent: parent)
+        let codexNames = await lookup.detail(for: [left, right], hideProjectNames: false)
+        XCTAssertEqual(codexNames.agents[left.session], HistoryAgentName(title: "Fix login", type: "explorer"))
+        XCTAssertEqual(codexNames.agents[right.session], HistoryAgentName(title: "Add tests", type: "explorer"))
+    }
+
     func testCollaborationRunsKeepTheirFolderAndTitlesKeepTheirFirstLine() async throws {
         let home = try folder()
         let recorder = HistoryRecorder(storage: MacHistoryStorage(root: home))

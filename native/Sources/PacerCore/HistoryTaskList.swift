@@ -187,7 +187,7 @@ extension HistoryRecorder {
 extension HistoryTaskRow {
     var hidingProject: Self {
         HistoryTaskRow(day: day, id: id, provider: provider, project: nil, host: host, model: model, origin: origin,
-                       transport: transport, start: start, last: last, result: result, usage: usage, rate: rate)
+                       transport: transport, start: start, last: last, result: result, usage: usage, rate: rate, agents: agents)
     }
 }
 
@@ -247,7 +247,9 @@ package struct HistoryTaskIndex: Sendable {
                                   model: first.model, origin: first.origin, transport: first.transport,
                                   start: list.map(\.start).min() ?? first.start, last: list.map(\.last).max() ?? last.last,
                                   result: last.result, usage: usage,
-                                  rate: HistoryRate(median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples))
+                                  rate: HistoryRate(median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples),
+                                  // A subagent can run on both days; the larger day is the nearest count.
+                                  agents: list.map(\.agents).max() ?? 0)
         }
     }
 

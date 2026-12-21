@@ -246,15 +246,40 @@ struct HistoryLegendItem: View {
     let color: Color
     let title: String
     var outline: StrokeStyle?
+    /// A thin bar, like the timeline's subagents.
+    var bar = false
+    var hatched = false
     var body: some View {
         HStack(spacing: 5) {
             if let outline {
                 RoundedRectangle(cornerRadius: 2).strokeBorder(color, style: outline).frame(width: 16, height: 10)
+            } else if hatched {
+                HistoryHatch(color: color, gap: 3).frame(width: 10, height: 8).clipShape(RoundedRectangle(cornerRadius: 2))
+            } else if bar {
+                RoundedRectangle(cornerRadius: 1).fill(color).frame(width: 10, height: 3)
             } else {
                 Circle().fill(color).frame(width: 7, height: 7)
             }
             Text(title).historyNote().lineLimit(1).truncationMode(.tail)
         }
+    }
+}
+
+/// Diagonal stripes, for time the task handed to its subagents.
+struct HistoryHatch: View {
+    let color: Color
+    var gap: CGFloat = 4.5
+    var body: some View {
+        Canvas { context, size in
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(color.opacity(0.16)))
+            var x = -size.height
+            while x < size.width {
+                var line = Path()
+                line.move(to: CGPoint(x: x, y: size.height)); line.addLine(to: CGPoint(x: x + size.height, y: 0))
+                context.stroke(line, with: .color(color.opacity(0.8)), lineWidth: 1.3)
+                x += gap
+            }
+        }.accessibilityHidden(true)
     }
 }
 

@@ -160,8 +160,12 @@ struct HistoryLiveCard: View {
         state.live.commands[work.id] ?? work.tool ?? "—"
     }
 
+    private var subagents: [HistoryAgent] { page.agents.filter { !$0.main } }
+
     private func stage(_ presentation: ActivityTaskRowPresentation?) -> String {
         if let status = presentation?.status, !status.isEmpty { return status }
+        let running = subagents.filter { $0.result == .running }.count
+        if running > 0 { return L10n.text(running == 1 ? "activity.subagent_running" : "activity.subagents_running", running) }
         if live.state == .background { return L10n.text("activity.background_wait") }
         if let call = live.open.last(where: { !$0.background }) { return historyLabel("liveTool", name(call)) }
         return historyLabel("liveWorking")
@@ -194,6 +198,9 @@ struct HistoryLiveCard: View {
                 amountTile
             }
             HistoryLiveChart(page: page, live: live, now: at, commands: state.live.commands)
+            if !subagents.isEmpty {
+                HistoryLiveAgents(page: page, names: HistoryAgentNames(agents: page.agents, names: state.live.agents), now: at)
+            }
             if !live.open.isEmpty { openWork(at) }
         }
         .accessibilityElement(children: .contain)
@@ -215,9 +222,10 @@ struct HistoryLiveCard: View {
 
     private func speedTile(_ presentation: ActivityTaskRowPresentation?, at: Int) -> some View {
         let fresh = presentation?.rate.flatMap { $0.isFresh ? $0.value : nil }
-        let recent = Array(page.timeline.suffix(24))
+        let recent = Array(live.timeline.suffix(24))
+        let when = historyLabel(fresh != nil ? "liveNow" : "liveLastRequest")
         return tile(historyLabel("speed"), F.rate(fresh ?? live.rate),
-                    historyLabel(fresh != nil ? "liveNow" : "liveLastRequest")) {
+                    subagents.isEmpty ? when : historyLabel("mainNote", when)) {
             HistorySparkline(samples: recent, tint: tint)
         }
     }
@@ -226,7 +234,7 @@ struct HistoryLiveCard: View {
         let level = presentation?.contextLevel
         let percent = level.map { $0.fraction * 100 } ?? live.contextPercent
         let compacting = presentation?.isCompacting == true
-        let used = level?.usedTokens ?? live.context, capacity = level?.capacityTokens ?? page.timeline.last?.capacity
+        let used = level?.usedTokens ?? live.context, capacity = level?.capacityTokens ?? live.timeline.last?.capacity
         var note: String?
         if live.compactions > 0 { note = historyLabel("liveCompactions", F.count(live.compactions)) }
         else if let used, let capacity, capacity > 0 { note = F.tokens(Double(used)) + " / " + F.tokens(Double(capacity)) }
@@ -237,8 +245,10 @@ struct HistoryLiveCard: View {
 
     private var tokenTile: some View {
         let t = live.turn.tokens
-        return tile(historyLabel("liveTurnTokens"), F.tokens(Double(t.total)),
-                    t.total > 0 ? historyLabel("hitShort") + " " + F.percent(t.hitPercent) : nil) {
+        let share = t.total > 0 ? min(100, Double(live.agentTokens) * 100 / Double(t.total)) : nil
+        let note = !subagents.isEmpty ? historyLabel("subagentShare", F.percent(share))
+            : t.total > 0 ? historyLabel("hitShort") + " " + F.percent(t.hitPercent) : nil
+        return tile(historyLabel("liveTurnTokens"), F.tokens(Double(t.total)), note) {
             HistoryStackBar(parts: [(t.read, .teal), (t.write, .orange), (t.input, .indigo), (t.output, .blue)])
         }
     }
@@ -363,8 +373,14 @@ struct HistoryLiveChart: View {
     private var tint: Color { page.task.provider.tint }
     private static let left = HistoryTimeline.plotLeft, axis = HistoryTimeline.axisWidth
     private let waitStroke = StrokeStyle(lineWidth: 1, dash: [3, 2])
+    /// The subagents of the window, in the row under background work.
+    private var agents: [HistoryAgent] {
+        page.agents.filter { !$0.main && ($0.result == .running || $0.last >= start) && $0.start <= now }
+    }
+    private var shift: CGFloat { page.agents.isEmpty ? 0 : 36 }
 
-    private var visible: [HistoryTimelineSample] { page.timeline.filter { $0.end >= start && $0.start <= now } }
+    // The main conversation's own work, also while a subagent is shown below.
+    private var visible: [HistoryTimelineSample] { live.timeline.filter { $0.end >= start && $0.start <= now } }
 
     var body: some View {
         let requests = visible
@@ -381,7 +397,14 @@ struct HistoryLiveChart: View {
                         if case .active(let p) = phase, p.x >= Self.left, p.x <= Self.left + width { hover = (p.x - Self.left) / width }
                         else { hover = nil }
                     }
-            }.frame(height: 196)
+            }.frame(height: 196 + shift)
+            if shift > 0 {
+                FlowRow(spacing: 10) {
+                    HistoryLegendItem(color: tint, title: historyLabel("mainRequests"))
+                    HistoryLegendItem(color: Color.secondary.opacity(0.52), title: historyLabel("toolCount"))
+                    HistoryLegendItem(color: tint, title: historyLabel("agentsLiveLegend"), bar: true)
+                }
+            }
         }.accessibilityElement(children: .ignore).accessibilityLabel(historyLabel("liveWindow"))
     }
 
@@ -414,9 +437,7 @@ struct HistoryLiveChart: View {
             label(historyLabel(key), 0, y + h / 2)
             block(CGRect(x: left, y: y, width: width, height: h), MainPalette.fill, round: 4)
         }
-        label(historyLabel("speed"), 0, 81)
-        label(historyLabel("context"), 0, 150)
-        for lane in page.lanes where lane.kind != .user && lane.start <= now && max(lane.end, lane.open == true ? now : lane.end) >= start {
+        for lane in live.lanes where lane.kind != .user && lane.start <= now && max(lane.end, lane.open == true ? now : lane.end) >= start {
             let end = lane.open == true ? now : lane.end
             let a = x(lane.start), b = max(a + 1.5, x(end))
             switch lane.kind {
@@ -440,6 +461,25 @@ struct HistoryLiveChart: View {
             case .user: break
             }
         }
+        if shift > 0 {
+            // Rows 49–78: one bar per subagent, bright while it runs.
+            label(historyLabel("subagents"), 0, 63.5)
+            block(CGRect(x: left, y: 49, width: width, height: 29), MainPalette.fill, round: 4)
+            let slots = HistoryAgentNames.slots(agents, rows: 9)
+            var running = Path(), done = Path()
+            for agent in agents {
+                let on = agent.result == .running
+                let a = x(agent.start), b = max(a + 2, x(on ? now : agent.last))
+                let bar = CGRect(x: a, y: 51 + 3 * CGFloat(slots[agent.id] ?? 0), width: b - a, height: 2)
+                if on { running.addRect(bar) } else { done.addRect(bar) }
+            }
+            ctx.fill(done, with: .color(Color.secondary.opacity(0.4)))
+            ctx.fill(running, with: .color(tint))
+        }
+        // The rows below move down past the subagents' row.
+        ctx.translateBy(x: 0, y: shift)
+        label(historyLabel("speed"), 0, 81)
+        label(historyLabel("context"), 0, 150)
         // Speed: dots under the rolling median, with the history chart's scale.
         let scale = HistoryTimeline.SpeedScale(requests)
         func speedY(_ v: Double) -> CGFloat { 108 - 54 * CGFloat(min(v, scale.top) / max(1, scale.top)) }
@@ -490,11 +530,11 @@ struct HistoryLiveChart: View {
             label(F.time(tick), x(tick), 188, .center)
         }
         label(historyLabel("liveNowMark"), left + width, 188, .trailing, tint)
-        block(CGRect(x: left + width - 0.75, y: 0, width: 1.5, height: 172), tint.opacity(0.55))
+        block(CGRect(x: left + width - 0.75, y: -shift, width: 1.5, height: 172 + shift), tint.opacity(0.55))
         if let r = hovered(requests) {
-            block(CGRect(x: x(r.midpoint) - 0.5, y: 0, width: 1, height: 172), Color.primary.opacity(0.5))
+            block(CGRect(x: x(r.midpoint) - 0.5, y: -shift, width: 1, height: 172 + shift), Color.primary.opacity(0.5))
         }
-        if requests.isEmpty, !page.lanes.contains(where: { $0.end >= start || $0.open == true }) {
+        if requests.isEmpty, !live.lanes.contains(where: { $0.end >= start || $0.open == true }) {
             label(historyLabel("liveEmpty"), left + width / 2, 81, .center)
         }
     }

@@ -39,6 +39,24 @@ final class HistoryOverviewTests: XCTestCase {
         return recorder
     }
 
+    func testTokensSplitBetweenMainConversationAndSubagents() async throws {
+        let start = monday + 9 * hour
+        var main = segment("m", start, minutes: 30)
+        main.requests["m1"] = request("m1", start, output: 400)
+        var child = segment("c", start + minute, minutes: 5)
+        child.parent = "m"
+        child.requests["c1"] = request("c1", start + minute, output: 600)
+        let week = try await recorder([main, child]).overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        let agents = try XCTUnwrap(week.metric(.tokens)?.groups[HistoryTokenGrouping.agent.rawValue])
+        XCTAssertEqual(agents.map(\.group.kind), [.main, .subagent])
+        XCTAssertEqual(agents.map(\.total), [9900, 10_100])
+        XCTAssertEqual(try XCTUnwrap(week.metric(.value)?.groups[HistoryTokenGrouping.agent.rawValue]).count, 2)
+        // Task time is the task's: no share for subagents, and one task.
+        XCTAssertNil(week.metric(.time)?.groups[HistoryTokenGrouping.agent.rawValue])
+        XCTAssertEqual(week.usage?.tasks, 1)
+        XCTAssertEqual(week.usage?.runningMS, 30 * minute)
+    }
+
     func testValueSplitsPriceCacheSavingsAndDeepSeekSpend() throws {
         let pricing = try HistoryPricing.bundled()
         func value(_ tokens: HistoryTokens, model: String = "claude-opus-5-5", provider: AgentProvider = .claude,

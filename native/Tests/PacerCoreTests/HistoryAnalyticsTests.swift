@@ -156,6 +156,70 @@ final class HistoryAnalyticsTests: XCTestCase {
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
     }
 
+    func testSubagentsGetTheirOwnRowsFocusAndTime() throws {
+        var main = segment("m", 9 * 60, 30)
+        let start = main.start
+        main.requests["m1"] = request("m1", start)
+        main.requests["m2"] = request("m2", start + 1_200_000)
+        main.tools["call"] = .init(id: "call", name: "Agent", start: start + 3000, end: start + 600_000, mode: .foreground)
+        var first = segment("c1", 9 * 60 + 1, 8), second = segment("c2", 9 * 60 + 2, 5)
+        first.parent = "m"; second.parent = "m"
+        first.requests["c1a"] = request("c1a", first.start, output: 300)
+        first.requests["c1b"] = request("c1b", first.start + 60_000, output: 300)
+        first.tools["read"] = .init(id: "read", name: "Read", start: first.start + 3000, end: first.start + 5000, mode: .foreground)
+        var haiku = request("c2a", second.start, output: 900)
+        haiku.model = "claude-haiku-5-5"
+        second.requests["c2a"] = haiku
+        let data = try source([main, first, second], .init(.day, anchor: monday.historyDate))
+        XCTAssertEqual(data.dayPage().tasks.map(\.agents), [2])
+
+        let page = try XCTUnwrap(data.taskPage("m"))
+        XCTAssertNil(page.focus)
+        XCTAssertEqual(page.agents.map(\.id), ["m", "c1", "c2"])
+        XCTAssertEqual(page.agents.map(\.main), [true, false, false])
+        XCTAssertEqual(page.agents.map(\.requests), [2, 2, 1])
+        XCTAssertEqual(page.agents.map(\.tokens), [20_200, 20_600, 10_900])
+        XCTAssertEqual(page.agents.map(\.tools), [1, 1, 0])
+        XCTAssertEqual(page.agents[2].model, "claude-haiku-5-5")
+        XCTAssertEqual(page.agents[1].result, .completed)
+        XCTAssertEqual(page.agents[1].spans, [.init(start: first.start, end: first.last)])
+        // The page's requests are the main conversation's; tools count every conversation's.
+        XCTAssertEqual(page.count, 2)
+        XCTAssertEqual(page.toolCount, 2)
+        XCTAssertEqual(page.messages.count, 1)
+        // The call that waits for the subagents is their time, not tool time,
+        // and is not the main conversation's own running time.
+        XCTAssertEqual(page.split.subagents, 597_000)
+        XCTAssertEqual(page.split.tools, 0)
+        XCTAssertEqual(page.split.generation, 4000)
+        XCTAssertEqual(page.split.total, page.task.usage.runningMS)
+        XCTAssertEqual(page.agents[0].runningMS, 1_800_000 - 597_000)
+        XCTAssertEqual(page.agents[0].spans, [.init(start: start, end: start + 3000), .init(start: start + 600_000, end: main.last)])
+
+        let focused = try XCTUnwrap(data.taskPage("m", agent: "c1"))
+        XCTAssertEqual(focused.focus, "c1")
+        XCTAssertEqual(focused.count, 2)
+        XCTAssertEqual(focused.requests.map(\.id), ["c1a", "c1b"])
+        XCTAssertEqual(focused.timeline.count, 2)
+        XCTAssertTrue(focused.messages.isEmpty)
+        XCTAssertFalse(focused.lanes.contains { $0.kind == .user })
+        XCTAssertEqual(focused.tools.map(\.name), ["Read"])
+        // The task's own numbers stay.
+        XCTAssertEqual(focused.agents, page.agents)
+        XCTAssertEqual(focused.split.subagents, page.split.subagents)
+        XCTAssertEqual(focused.toolCount, page.toolCount)
+        XCTAssertNil(try XCTUnwrap(data.taskPage("m", agent: "elsewhere")).focus)
+
+        // Codex siblings whose parent rollout is gone show the first of them.
+        var left = segment("x1", 10 * 60, 5, provider: .codex), right = segment("x2", 10 * 60 + 1, 5, provider: .codex)
+        left.parent = "gone"; right.parent = "gone"
+        let orphans = try source([left, right], .init(.day, anchor: monday.historyDate))
+        let shared = try XCTUnwrap(orphans.taskPage("gone"))
+        XCTAssertEqual(shared.focus, "x1")
+        XCTAssertEqual(shared.agents.map(\.id), ["x1", "x2"])
+        XCTAssertEqual(shared.agents.map(\.main), [false, false])
+    }
+
     func testSpeedRejectsShortOrImplausibleWindowsWithoutClipping() throws {
         func timed(_ id: String, _ offset: Int, _ duration: Int, _ output: Int, ttft: Int? = nil) -> HistoryRequest {
             var r = request(id, monday + offset, output: output, ttft: ttft)

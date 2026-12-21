@@ -415,7 +415,8 @@ struct HistoryTasks: View {
     }
 
     private func accessibilityLabel(_ row: HistoryTaskRow, values: [String]) -> String {
-        let details = [title(row), F.source(row, names: state.choices.names), project(row), count(row)].compactMap { $0 }
+        let agents = row.agents > 0 ? historyLabel("subagentTotal", F.count(row.agents)) : nil
+        let details = [title(row), agents, F.source(row, names: state.choices.names), project(row), count(row)].compactMap { $0 }
         return (values.prefix(1) + details + values.dropFirst()).joined(separator: ", ")
     }
 
@@ -427,7 +428,10 @@ struct HistoryTasks: View {
                     Circle().fill(row.provider.tint).frame(width: 7, height: 7)
                         .overlay { if row.result == .running { HistoryLivePulse(color: row.provider.tint).frame(width: 15, height: 15) } }
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(title(row)).lineLimit(1)
+                        HStack(spacing: 6) {
+                            Text(title(row)).lineLimit(1)
+                            if row.agents > 0 { HistoryAgentCount(count: row.agents) }
+                        }
                         HStack(spacing: 0) {
                             let tag = F.source(row, names: state.choices.names)
                             if let tag {

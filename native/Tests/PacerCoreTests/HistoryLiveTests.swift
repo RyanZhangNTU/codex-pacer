@@ -90,6 +90,22 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertEqual(live.state, .background)
     }
 
+    /// Codex subagents whose main conversation is gone read live from the one shown.
+    func testSubagentsWithoutTheirMainConversationReadLive() throws {
+        var orphaned = day()
+        for id in ["s1", "s2"] {
+            orphaned.segments[id]?.provider = .codex
+            orphaned.segments[id]?.session = "child"
+            orphaned.segments[id]?.parent = "gone"
+        }
+        let page = try page(orphaned, now: noon)
+        XCTAssertEqual(page.focus, "child")
+        XCTAssertEqual(page.agents.map(\.main), [false])
+        let live = try XCTUnwrap(page.live)
+        XCTAssertEqual(live.turnStart, noon - 20 * minute)
+        XCTAssertEqual(live.open.map(\.id), ["server", "test"])
+    }
+
     func testFinishedAndPastTasksHaveNoLiveReadings() throws {
         XCTAssertNil(try page(day(finished: true), now: noon).live)
         // The same task read the next day is history, not live.

@@ -5,10 +5,19 @@ package protocol HistoryOriginalFiles: PlatformFileSystem {
     func original(_ file: URL, under home: URL, identity: String, offset: UInt64, limit: Int) throws -> Data
 }
 
+/// A subagent's name, as Claude Code or Codex described it when it started.
+package struct HistoryAgentName: Sendable, Equatable {
+    package let title: String?
+    package let type: String?
+    package init(title: String?, type: String?) { self.title = title; self.type = type }
+}
+
 /// These ephemeral UI values deliberately have no Codable, log or cache path.
 package struct HistoryLiveDetail: Sendable {
     package var title: String?
     package var commands: [String: String] = [:]
+    /// By the subagent's History id.
+    package var agents: [String: HistoryAgentName] = [:]
 }
 
 /// A task running on this Mac, by its service and thread.
@@ -36,13 +45,26 @@ package struct HistoryDetailLookup: Sendable {
         for row in rows { titles[row.session] = details[row.session]?.title ?? row.project }
         return titles
     }
+    /// The first segment is the task's main conversation; segments of other
+    /// conversations are its subagents, which get their names.
     package func detail(for segments: [HistorySegment], hideProjectNames: Bool) async -> HistoryLiveDetail {
         guard !hideProjectNames, let first = segments.first, first.isLocal, !Task.isCancelled else { return .init() }
         let task = segments.prefix(512).filter { $0.isLocal && $0.session == first.session }
-        let result = await resolve(task, commands: true)
+        var agents: [String: HistorySegment] = [:]
+        // Without its main conversation, the first subagent is named as well.
+        for segment in segments where segment.isLocal && (segment.session != first.session || first.parent != nil) && agents.count < 256 {
+            if let earlier = agents[segment.session], earlier.start <= segment.start { continue }
+            agents[segment.session] = segment
+        }
+        let result = await resolve(task, commands: true, agents: Array(agents.values))
         guard !Task.isCancelled else { return .init() }
         var detail = result[first.session] ?? .init(title: first.project)
         if first.origin == .delegated { detail.title = first.project }
+        // A Codex subagent's own rollout says what started it, also when the
+        // main conversation's rollout is gone.
+        if first.provider == .codex, !agents.isEmpty, let home = homes[.codex], let key = await recorder.lookupKey() {
+            detail.agents = codexAgents(Array(agents.values), home: home, key: key)
+        }
         return detail
     }
 
@@ -94,7 +116,7 @@ package struct HistoryDetailLookup: Sendable {
         return found
     }
 
-    private func resolve(_ rows: [HistorySegment], commands: Bool) async -> [String: HistoryLiveDetail] {
+    private func resolve(_ rows: [HistorySegment], commands: Bool, agents: [HistorySegment] = []) async -> [String: HistoryLiveDetail] {
         guard let key = await recorder.lookupKey() else { return [:] }
         var details: [String: HistoryLiveDetail] = [:]
         var remaining = 8 << 20
@@ -112,6 +134,9 @@ package struct HistoryDetailLookup: Sendable {
                 let source = choices[0]
                 guard let task = grouped[id], let meta = files.metadata(source.url), meta.isRegularFile else { continue }
                 var live = HistoryLiveDetail(title: source.title ?? task.first?.project)
+                if provider == .claude, !agents.isEmpty {
+                    live.agents = claudeAgents(of: source.url, home: home, key: key, wanted: Set(agents.map(\.session)))
+                }
                 if commands || provider != .codex {
                     let limit = min(remaining, commands ? 8 << 20 : 128 << 10)
                     guard limit > 0 else { continue }
@@ -138,6 +163,73 @@ package struct HistoryDetailLookup: Sendable {
             }
         }
         return details
+    }
+
+    /// Claude Code describes each subagent beside its transcript, under
+    /// `<session>/subagents`, or a Workflow run's folder there.
+    private func claudeAgents(of transcript: URL, home: URL, key: HistoryKey, wanted: Set<String>) -> [String: HistoryAgentName] {
+        let folder = transcript.deletingPathExtension().appendingPathComponent("subagents")
+        guard files.metadata(folder)?.isDirectory == true else { return [:] }
+        var folders = [folder]
+        let runs = folder.appendingPathComponent("workflows")
+        if files.metadata(runs)?.isDirectory == true, let entries = try? files.entries(in: runs, maximum: 256) {
+            folders += entries.prefix(64).filter { files.metadata($0)?.isDirectory == true }
+        }
+        var names: [String: HistoryAgentName] = [:]
+        for dir in folders {
+            guard let entries = try? files.entries(in: dir, maximum: 4096) else { continue }
+            for entry in entries {
+                let file = entry.lastPathComponent
+                guard !Task.isCancelled, names.count < wanted.count else { return names }
+                guard file.hasPrefix("agent-"), file.hasSuffix(".meta.json"),
+                      let thread = ClaudeActivityRecord.identifier(String(file.dropFirst(6).dropLast(10))) else { continue }
+                let id = key.session(.claude, home: home, thread: thread)
+                guard wanted.contains(id), let meta = files.metadata(entry), meta.isRegularFile, meta.size <= 16_384,
+                      let bytes = try? files.original(entry, under: home, identity: meta.identity, offset: 0, limit: 16_384),
+                      let fields = try? JSONFieldView.document(bytes, maximumBytes: 16_384).fields(["agentType", "description"]) else { continue }
+                let display = SubagentDisplay(claudeType: fields["agentType"]?.string(limit: 256),
+                                              description: fields["description"]?.string(limit: 1024))
+                names[id] = HistoryAgentName(title: display.title, type: display.typeTag)
+            }
+        }
+        return names
+    }
+
+    /// A Codex subagent is a rollout of its own; its first line says what
+    /// started it. Rollouts sit in folders by the day they began.
+    private func codexAgents(_ agents: [HistorySegment], home: URL, key: HistoryKey) -> [String: HistoryAgentName] {
+        let wanted = Set(agents.map(\.session))
+        var days: [String] = []
+        let calendar = Calendar(identifier: .gregorian)
+        for agent in agents {
+            for shift in [-1, 0, 1] {
+                let parts = calendar.dateComponents([.year, .month, .day], from: (agent.start + shift * 86_400_000).historyDate)
+                guard let year = parts.year, let month = parts.month, let day = parts.day else { continue }
+                let path = String(format: "%04d/%02d/%02d", year, month, day)
+                if !days.contains(path) { days.append(path) }
+            }
+        }
+        var names: [String: HistoryAgentName] = [:]
+        for path in days.prefix(12) {
+            let folder = home.appendingPathComponent("sessions").appendingPathComponent(path)
+            guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder, maximum: 4096) else { continue }
+            for entry in entries where entry.pathExtension == "jsonl" {
+                guard !Task.isCancelled, names.count < wanted.count else { return names }
+                guard let thread = CodexRolloutName.threadID(of: entry) else { continue }
+                let id = key.session(.codex, home: home, thread: thread)
+                guard wanted.contains(id), let meta = files.metadata(entry), meta.isRegularFile,
+                      let bytes = try? files.original(entry, under: home, identity: meta.identity, offset: 0, limit: 65_536),
+                      let line = bytes.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false).first,
+                      let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                      row["type"] as? String == "session_meta", let payload = row["payload"] as? [String: Any] else { continue }
+                let source = payload["source"] as? [String: Any]
+                let subagent = (source?["subagent"] ?? source?["subAgent"]) as? [String: Any]
+                guard let spawn = (subagent?["thread_spawn"] ?? subagent?["threadSpawn"]) as? [String: Any] else { continue }
+                let display = SubagentDisplay(spawn: spawn, header: payload)
+                names[id] = HistoryAgentName(title: display.title, type: display.title == nil ? display.typeTag : display.nameTag)
+            }
+        }
+        return names
     }
 
     private func project(_ line: Data, provider: AgentProvider, thread: String, task: [HistorySegment],

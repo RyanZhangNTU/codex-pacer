@@ -2,7 +2,7 @@ import Foundation
 
 package enum HistoryPeriod: String, Codable, Sendable { case day, week, month, year }
 package enum HistoryMetric: String, Codable, Sendable, CaseIterable { case tokens, value, time, hit, quota }
-package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { case service, type, model, project, source }
+package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { case service, type, model, project, source, agent }
 package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
 
 package struct HistoryQuery: Sendable {

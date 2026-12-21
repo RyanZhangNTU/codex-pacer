@@ -13,7 +13,10 @@ package struct HistoryTaskRow: Codable, Sendable {
     package let start, last: Int
     package let result: HistoryResult
     package let usage: HistoryUsage
+    /// The main conversation's speed when it has requests, else all of them.
     package let rate: HistoryRate
+    /// Subagents the task started, counted once each.
+    package var agents = 0
 }
 package struct HistoryDayPage: Codable, Sendable {
     package let summary: HistorySummary
@@ -105,8 +108,32 @@ package struct HistoryToolSummary: Codable, Sendable {
 }
 package struct HistoryTimeSplit: Codable, Sendable {
     package var generation = 0, firstOutput = 0, tools = 0, backgroundWait = 0, other = 0
+    /// Time the main conversation waited on its subagents, or only they ran.
+    package var subagents = 0
     package var model: Int?
-    package var total: Int { generation + firstOutput + (model ?? 0) + tools + backgroundWait + other }
+    package var total: Int { generation + firstOutput + (model ?? 0) + tools + subagents + backgroundWait + other }
+}
+package struct HistorySpan: Codable, Sendable, Equatable {
+    package let start, end: Int
+}
+/// One conversation of a task: the main one, or a subagent it started.
+package struct HistoryAgent: Codable, Sendable, Equatable {
+    /// The conversation's History id; the main one has the task's id.
+    package let id: String
+    package let main: Bool
+    package let model: String?
+    /// The first and last record in the range.
+    package let start, last: Int
+    /// When it worked. The main conversation leaves out its waits for subagents.
+    package let spans: [HistorySpan]
+    package let runningMS: Int
+    package let requests, tools, tokens: Int
+    /// Median speed of its requests.
+    package let rate: Double?
+    package let result: HistoryResult
+    /// Only on a live page: the newest request's speed and the call that runs now.
+    package var latestRate: Double?
+    package var running: String?
 }
 /// A tool call or background job that has started and not ended.
 package struct HistoryOpenWork: Codable, Sendable, Equatable {
@@ -136,6 +163,11 @@ package struct HistoryLiveTask: Codable, Sendable {
     package let open: [HistoryOpenWork]
     /// When the page was read; the live chart ends here until the next read.
     package let at: Int
+    /// Tokens of the turn that subagents used.
+    package let agentTokens: Int
+    /// The main conversation's recent work, whichever conversation the page shows.
+    package let lanes: [HistoryLane]
+    package let timeline: [HistoryTimelineSample]
 }
 
 package struct HistoryTaskPage: Codable, Sendable {
@@ -151,6 +183,10 @@ package struct HistoryTaskPage: Codable, Sendable {
     package let peakContextPercent: Double?
     package let truncated: Bool
     package var live: HistoryLiveTask?
+    /// The main conversation first, then each subagent; empty without subagents.
+    package let agents: [HistoryAgent]
+    /// The subagent that lanes, requests and tools describe; nil for the main conversation.
+    package let focus: String?
 }
 
 extension HistoryAnalytics {
@@ -163,35 +199,42 @@ extension HistoryAnalytics {
         guard !query.hideProjectNames else { return [] }
         return taskWork(id).map(\.segment).filter(\.isLocal)
     }
-    private func row(_ items: [HistoryWork]) -> HistoryTaskRow? {
-        guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
-        let segment = latest.segment
-        let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
-        // The task's latest known state, also for the part of a day it ran
-        // before midnight.
-        let result: HistoryResult
+    /// A conversation's latest known state, also for the part of a day it ran
+    /// before midnight.
+    private func result(_ segment: HistorySegment) -> HistoryResult {
         switch segment.outcome?.state {
-        case .completed: result = .completed
-        case .failed: result = .failed
-        case .interrupted: result = .interrupted
-        case .waitingForUser, .paused: result = .waiting
+        case .completed: return .completed
+        case .failed: return .failed
+        case .interrupted: return .interrupted
+        case .waitingForUser, .paused: return .waiting
         case .running, .waitingForBackground:
             // Recording broke after the task was last seen, or a past range
             // has no later sighting: the ending was not observed.
             let seen = segment.lastSeen
             let lost = segment.host == nil && breaks[segment.provider]?.contains { $0 > seen && $0 <= clock } == true
-            result = lost || bounds.end <= clock && seen < bounds.end ? .unconfirmed : .running
-        default: result = .unconfirmed
+            return lost || bounds.end <= clock && seen < bounds.end ? .unconfirmed : .running
+        default: return .unconfirmed
         }
+    }
+    private func row(_ items: [HistoryWork]) -> HistoryTaskRow? {
+        guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
+        let segment = latest.segment
+        let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
+        // Subagents often run another model, so the task's speed is the main conversation's.
+        let own = requests.isEmpty ? [] : items.filter { $0.segment.session == first.root }
+            .flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
         let last = items.map(\.segment.last).max() ?? segment.last
         let origin = items.last(where: { !$0.child })?.segment.origin ??
             (items.contains { $0.segment.origin == .delegated } ? .delegated : .direct)
-        return .init(day: calendar.startOfDay(for: max(current.lowerBound, first.segment.start).historyDate).historyMS,
-                     id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
-                     host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
-                     origin: origin, transport: segment.transport,
-                     start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
-                     result: result, usage: usage(items, in: current), rate: HistoryRate(requests: requests))
+        var row = HistoryTaskRow(day: calendar.startOfDay(for: max(current.lowerBound, first.segment.start).historyDate).historyMS,
+                                 id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
+                                 host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
+                                 origin: origin, transport: segment.transport,
+                                 start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
+                                 result: result(segment), usage: usage(items, in: current),
+                                 rate: HistoryRate(requests: own.isEmpty ? requests : own))
+        row.agents = Set(items.lazy.filter { $0.segment.session != first.root }.map(\.segment.session)).count
+        return row
     }
 
     func taskRows() -> [HistoryTaskRow] {
@@ -226,27 +269,25 @@ extension HistoryAnalytics {
         return .init(summary: summary(), tasks: Array(rows.dropFirst(start).prefix(60)), count: rows.count, offset: start)
     }
 
-    package func taskPage(_ id: String, requestOffset: Int = 0) -> HistoryTaskPage? {
-        let items = taskWork(id)
-        guard let task = row(items) else { return nil }
-        var lanes: [HistoryLane] = [], messages: [HistoryMessage] = []
-        var details: [HistoryRequestDetail] = [], automatic = 0, total = 0, commands = 0
+    /// Calls with which a main conversation waits for its subagents.
+    static let agentCalls: Set<String> = ["Agent", "Task", "wait_agent"]
+    private static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
+
+    /// The lanes, requests and tools of one conversation.
+    private struct Projection {
+        var lanes: [HistoryLane] = []
+        var details: [HistoryRequestDetail] = []
         var stats: [String: HistoryToolSummary] = [:]
         var unsplit = Set<String>()
-        let users = items.filter {
-            !$0.child && !$0.segment.continuation && current.contains($0.segment.start) &&
-                $0.segment.marks.first?.state == .running && $0.segment.marks.first?.at == $0.segment.start
-        }
-        for (i, user) in users.enumerated() {
-            let at = user.segment.start, end = i + 1 < users.count ? users[i + 1].segment.start : task.last
-            messages.append(.init(id: user.segment.id, at: at, end: end, label: L10n.date(at.historyDate, date: .omitted, calendar: calendar)))
-            lanes.append(.init(kind: .user, id: user.segment.id, start: at, end: at))
-        }
-        let running = HistoryRange.union(items.flatMap(\.running).compactMap { $0.overlap(current) })
+        var automatic = 0, total = 0, commands = 0
+    }
+
+    private func project(_ items: [HistoryWork]) -> Projection {
+        var p = Projection()
         for item in items {
             let s = item.segment
             for wait in item.background.compactMap({ $0.overlap(current) }) {
-                lanes.append(.init(kind: .backgroundWait, id: s.id + "-" + String(wait.lowerBound), start: wait.lowerBound, end: wait.upperBound))
+                p.lanes.append(.init(kind: .backgroundWait, id: s.id + "-" + String(wait.lowerBound), start: wait.lowerBound, end: wait.upperBound))
             }
             let tools = s.tools.values.sorted { ($0.start ?? 0, $0.id) < ($1.start ?? 0, $1.id) }
             for tool in tools {
@@ -255,28 +296,28 @@ extension HistoryAnalytics {
                 // Keep its lane but do not count the same invocation twice.
                 if let parent = tool.parent, let owner = s.tools[parent] {
                     if let end = tool.end, end > start, let span = (start..<end).overlap(current) {
-                        lanes.append(.init(kind: .background, id: tool.id, start: span.lowerBound, end: span.upperBound, tool: owner.name))
+                        p.lanes.append(.init(kind: .background, id: tool.id, start: span.lowerBound, end: span.upperBound, tool: owner.name))
                     }
                     continue
                 }
                 let mode: HistoryToolSummary.Mode = tool.mode == .background ? .background : tool.mode == .foreground ? .foreground : .unknown
                 let key = mode.rawValue + "/" + (tool.name ?? "")
-                var stat = stats[key] ?? HistoryToolSummary(name: tool.name, mode: mode)
+                var stat = p.stats[key] ?? HistoryToolSummary(name: tool.name, mode: mode)
                 if current.contains(start) {
-                    total += 1; stat.count += 1
-                    if ["bash", "exec_command", "shell_command"].contains(tool.name?.lowercased() ?? "") { commands += 1 }
+                    p.total += 1; stat.count += 1
+                    if Self.commandTools.contains(tool.name?.lowercased() ?? "") { p.commands += 1 }
                 }
                 if let end = tool.end, end >= start, let span = (start..<end).overlap(current) {
-                    lanes.append(.init(kind: mode == .background ? .background : .tool, id: tool.id,
-                                       start: span.lowerBound, end: span.upperBound, tool: tool.name))
+                    p.lanes.append(.init(kind: mode == .background ? .background : .tool, id: tool.id,
+                                         start: span.lowerBound, end: span.upperBound, tool: tool.name))
                     stat.measured += 1; stat.totalMS = (stat.totalMS ?? 0) + span.count
                     stat.longestMS = max(stat.longestMS ?? 0, span.count)
                 }
-                stats[key] = stat
+                p.stats[key] = stat
             }
             let requests = s.requests.values.filter { current.contains($0.at) }.sorted { ($0.at, $0.id) < ($1.at, $1.id) }
             let compactions = s.compactions.filter { $0.trigger == .automatic && current.contains($0.at) }
-            automatic += compactions.count
+            p.automatic += compactions.count
             var before: [Int: Int] = [:]
             for c in compactions {
                 if let i = requests.lastIndex(where: { ($0.start ?? $0.at) <= c.at }) {
@@ -291,8 +332,8 @@ extension HistoryAnalytics {
                 let following = nextTool < tools.count && (tools[nextTool].start ?? 0) <= next ? tools[nextTool].id : nil
                 if let start = r.start, let end = r.end, end > start, let span = (start..<end).overlap(current) {
                     let first = r.ttft.flatMap { (0...end - start).contains($0) ? min(span.upperBound, max(span.lowerBound, start + $0)) : nil }
-                    if r.imported && first == nil { unsplit.insert(r.id) }
-                    lanes.append(.init(kind: .model, id: r.id, start: span.lowerBound, end: span.upperBound, firstOutput: first))
+                    if r.imported && first == nil { p.unsplit.insert(r.id) }
+                    p.lanes.append(.init(kind: .model, id: r.id, start: span.lowerBound, end: span.upperBound, firstOutput: first))
                 }
                 var tokens = HistoryTokenBreakdown()
                 tokens.add(r.tokens)
@@ -300,57 +341,147 @@ extension HistoryAnalytics {
                 if let context = r.context, let capacity = r.capacity, capacity > 0 {
                     fraction = TaskContextLevel(used: context, capacity: capacity, at: r.at.historyDate, codex: s.provider == .codex).map { $0.fraction * 100 }
                 }
-                details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
+                p.details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
                     sent: r.start, end: r.end, ttftMS: r.ttft, durationMS: r.duration, rate: r.tokensPerSecond,
                     tokens: tokens, context: r.context, capacity: r.capacity, contextPercent: fraction,
                     compaction: before[i] != nil, afterCompaction: before[i - 1] != nil, compactionAt: before[i],
                     nextTool: following, estimated: r.timing == .observed || r.firstOutput == .observed, partial: r.partial))
             }
         }
-        details.sort { ($0.at, $0.id) < ($1.at, $1.id) }
+        p.details.sort { ($0.at, $0.id) < ($1.at, $1.id) }
+        return p
+    }
+
+    /// Calls that started since a moment and have not ended. A later request
+    /// means a foreground call has returned.
+    private func openWork(_ items: [HistoryWork], since: Int) -> [HistoryOpenWork] {
+        var open: [HistoryOpenWork] = []
+        for item in items where item.segment.last >= since {
+            let s = item.segment
+            let sent = s.requests.values.map { $0.start ?? $0.at }
+            for tool in s.tools.values where tool.end == nil && tool.parent == nil {
+                guard let start = tool.start, start >= since, start <= clock else { continue }
+                let background = tool.mode == .background
+                if !background, sent.contains(where: { $0 > start }) { continue }
+                open.append(.init(id: tool.id, tool: tool.name, background: background, start: start))
+            }
+        }
+        return open.sorted { ($0.start, $0.id) < ($1.start, $1.id) }
+    }
+
+    /// `agent` picks a subagent for the lanes, requests and tools. The summary,
+    /// time split and live readings always cover the task and its main conversation.
+    package func taskPage(_ id: String, agent: String? = nil, requestOffset: Int = 0) -> HistoryTaskPage? {
+        let items = taskWork(id)
+        guard let task = row(items) else { return nil }
+        var order: [String] = [], groups: [String: [HistoryWork]] = [:]
+        for item in items {
+            if groups[item.segment.session] == nil { order.append(item.segment.session) }
+            groups[item.segment.session, default: []].append(item)
+        }
+        let mainItems = groups[id] ?? []
+        let projections = groups.mapValues { project($0) }
+        func first(_ key: String) -> Int { groups[key]?.map(\.segment.start).min() ?? .max }
+        let children = order.filter { $0 != id }.sorted { (first($0), $0) < (first($1), $1) }
+        // Siblings whose parent rollout is gone have no main conversation.
+        let focus = agent.flatMap { $0 != id && groups[$0] != nil ? $0 : nil } ?? (mainItems.isEmpty ? children.first : nil)
+        let main = projections[id] ?? Projection()
+        let shown = focus.flatMap { projections[$0] } ?? main
+        let focusItems = focus.flatMap { groups[$0] } ?? mainItems
+
+        var lanes = shown.lanes, messages: [HistoryMessage] = []
+        let users = mainItems.filter {
+            !$0.child && !$0.segment.continuation && current.contains($0.segment.start) &&
+                $0.segment.marks.first?.state == .running && $0.segment.marks.first?.at == $0.segment.start
+        }
+        if focus == nil {
+            for (i, user) in users.enumerated() {
+                let at = user.segment.start, end = i + 1 < users.count ? users[i + 1].segment.start : task.last
+                messages.append(.init(id: user.segment.id, at: at, end: end, label: L10n.date(at.historyDate, date: .omitted, calendar: calendar)))
+                lanes.append(.init(kind: .user, id: user.segment.id, start: at, end: at))
+            }
+        }
+        // Time with only subagents at work, or the main conversation waiting on them.
+        var active: [HistoryRange] = []
+        for key in children {
+            for item in groups[key] ?? [] {
+                let spans = item.running.compactMap { $0.overlap(current) }
+                if !spans.isEmpty { active += spans }
+                else if let span = (item.segment.start..<item.segment.last).overlap(current) { active.append(span) }
+            }
+        }
+        let waits = Set(main.lanes.filter { $0.kind == .tool && Self.agentCalls.contains($0.tool ?? "") }.map(\.id))
+        let running = HistoryRange.union(items.flatMap(\.running).compactMap { $0.overlap(current) })
+        let (split, waited) = Self.split(running, main.lanes, unsplit: main.unsplit, agents: HistoryRange.union(active), waits: waits)
+
+        // Without a main conversation, the live readings are the shown subagent's.
         let live = task.result == .running && bounds.end > clock
-            ? liveReadings(items, task: task, users: users.map(\.segment.start), details: details) : nil
-        for work in live?.open ?? [] {
-            lanes.append(.init(kind: work.background ? .background : .tool, id: work.id, start: work.start,
-                               end: max(work.start + 1, clock), tool: work.tool, open: true))
+            ? liveReadings(items, main: mainItems.isEmpty ? focusItems : mainItems, task: task, users: users.map(\.segment.start),
+                           projection: mainItems.isEmpty ? shown : main) : nil
+        if let live {
+            let open = focus == nil ? live.open : openWork(focusItems, since: focusItems.map(\.segment.start).min() ?? task.start)
+            for work in open {
+                lanes.append(.init(kind: work.background ? .background : .tool, id: work.id, start: work.start,
+                                   end: max(work.start + 1, clock), tool: work.tool, open: true))
+            }
         }
         lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+        let details = shown.details
         let numbers = Dictionary(details.enumerated().map { ($1.id, $0 + 1) }, uniquingKeysWith: min)
         for i in lanes.indices where lanes[i].kind == .model { lanes[i].requestNumber = numbers[lanes[i].id] }
         let offset = max(0, min(requestOffset, details.count))
         var visible = Array(details.dropFirst(offset).prefix(256))
         for i in visible.indices { visible[i].number = offset + i + 1 }
-        let summary = stats.values.sorted {
+        let summary = shown.stats.values.sorted {
             if $0.totalMS != $1.totalMS { return ($0.totalMS ?? -1) > ($1.totalMS ?? -1) }
             return ($0.name ?? "", $0.mode.rawValue) < ($1.name ?? "", $1.mode.rawValue)
         }
+
+        var agents: [HistoryAgent] = []
+        if !children.isEmpty {
+            func conversation(_ key: String) -> HistoryAgent? {
+                guard let list = groups[key], !list.isEmpty, let p = projections[key] else { return nil }
+                let isMain = key == id
+                let requests = list.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
+                var tokens = HistoryTokenBreakdown()
+                for r in requests { tokens.add(r.tokens) }
+                let start = max(current.lowerBound, list.map(\.segment.start).min() ?? task.start)
+                let last = max(start, min(current.upperBound, list.map(\.segment.last).max() ?? start))
+                var spans = HistoryRange.union(list.flatMap(\.running).compactMap { $0.overlap(current) })
+                if isMain { spans = HistoryRange.subtract(spans, waited) }
+                else if spans.isEmpty, last > start { spans = [start..<last] }
+                let latest = list.max { ($0.segment.last, $0.segment.id) < ($1.segment.last, $1.segment.id) }?.segment
+                var agent = HistoryAgent(id: key, main: isMain, model: requests.max { $0.at < $1.at }?.model ?? latest?.model,
+                                         start: start, last: last, spans: HistoryRange.capped(spans),
+                                         runningMS: spans.reduce(0) { $0 + $1.count }, requests: requests.count,
+                                         tools: p.total, tokens: tokens.total, rate: HistoryRate(requests: requests).median,
+                                         result: isMain ? task.result : latest.map(result) ?? .unconfirmed)
+                if live != nil, !isMain {
+                    agent.latestRate = p.details.last { $0.rate != nil }?.rate
+                    agent.running = openWork(list, since: start).last { !$0.background }?.tool
+                }
+                return agent
+            }
+            agents = ([id] + children).prefix(256).compactMap(conversation)
+        }
+        let own = mainItems.isEmpty ? shown : main
         return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
-                     split: Self.split(running, lanes, unsplit: unsplit),
-                     timeline: HistoryTimelineSample.series(details),
+                     split: split, timeline: HistoryTimelineSample.series(details),
                      requests: visible, offset: offset, count: details.count,
-                     tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
-                     peakContextPercent: details.compactMap(\.contextPercent).max(),
-                     truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256, live: live)
+                     tools: Array(summary.prefix(256)), toolCount: projections.values.reduce(0) { $0 + $1.total },
+                     commandCount: projections.values.reduce(0) { $0 + $1.commands }, automatic: own.automatic,
+                     peakContextPercent: own.details.compactMap(\.contextPercent).max(),
+                     truncated: messages.count > 256 || lanes.count > 4096 || summary.count > 256, live: live,
+                     agents: agents, focus: focus)
     }
 
-    private func liveReadings(_ items: [HistoryWork], task: HistoryTaskRow, users: [Int],
-                              details: [HistoryRequestDetail]) -> HistoryLiveTask {
-        let roots = items.filter { !$0.child }
-        let latest = roots.max { ($0.segment.start, $0.segment.id) < ($1.segment.start, $1.segment.id) }?.segment
+    private func liveReadings(_ items: [HistoryWork], main: [HistoryWork], task: HistoryTaskRow, users: [Int],
+                              projection: Projection) -> HistoryLiveTask {
+        let latest = main.max { ($0.segment.start, $0.segment.id) < ($1.segment.start, $1.segment.id) }?.segment
         let turnStart = users.last ?? latest?.start ?? task.start
-        var open: [HistoryOpenWork] = []
-        for item in items where item.segment.last >= turnStart {
-            let s = item.segment
-            let sent = s.requests.values.map { $0.start ?? $0.at }
-            for tool in s.tools.values where tool.end == nil && tool.parent == nil {
-                guard let start = tool.start, start >= turnStart, start <= clock else { continue }
-                let background = tool.mode == .background
-                // A later request means a foreground call has returned.
-                if !background, sent.contains(where: { $0 > start }) { continue }
-                open.append(.init(id: tool.id, tool: tool.name, background: background, start: start))
-            }
-        }
-        open.sort { ($0.start, $0.id) < ($1.start, $1.id) }
+        // Subagents have their own list; the open calls are the main conversation's.
+        let open = openWork(main, since: turnStart)
+        let details = projection.details
         let rate = details.last { $0.rate != nil }?.rate
         var context = details.last { $0.contextPercent != nil }.map { ($0.at, $0.context, $0.contextPercent) }
         if let s = latest, let at = s.contextAt, at >= (context?.0 ?? 0),
@@ -358,50 +489,106 @@ extension HistoryAnalytics {
             context = (at, s.context, level.fraction * 100)
         }
         let state = latest?.marks.last?.state == .waitingForBackground ? HistoryLiveTask.State.background : .working
-        let compactions = items.reduce(0) { sum, item in
+        let compactions = main.reduce(0) { sum, item in
             sum + item.segment.compactions.filter { $0.trigger == .automatic && $0.at >= turnStart }.count
         }
+        let turn = turnStart..<max(turnStart, clock) + 1
+        let window = clock - HistoryLiveTask.window
+        let samples = HistoryTimelineSample.series(details)
+        let recent = samples.filter { $0.end >= window }
+        var lanes = projection.lanes.filter { $0.kind != .user && $0.end >= window }
+        for work in open {
+            lanes.append(.init(kind: work.background ? .background : .tool, id: work.id, start: work.start,
+                               end: max(work.start + 1, clock), tool: work.tool, open: true))
+        }
+        lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
         return .init(state: state, turnStart: turnStart, lastEvent: items.map(\.segment.last).max() ?? task.last,
-                     turn: usage(items, in: turnStart..<max(turnStart, clock) + 1),
-                     recent: usage(items, in: (clock - HistoryLiveTask.window)..<clock + 1),
+                     turn: usage(items, in: turn), recent: usage(items, in: window..<clock + 1),
                      rate: rate, context: context?.1, contextPercent: context?.2,
-                     compactions: compactions, open: Array(open.prefix(16)), at: clock)
+                     compactions: compactions, open: Array(open.prefix(16)), at: clock,
+                     agentTokens: usage(items.filter { $0.segment.session != task.id }, in: turn).tokens.total,
+                     lanes: Array(lanes.suffix(1024)), timeline: recent.count >= 24 ? recent : Array(samples.suffix(24)))
     }
 
     /// Sweep simultaneous activities once. Foreground generation outranks TTFT,
-    /// then tool work, then a verified wait. Background jobs do not consume a
-    /// second copy of wall time. Imported envelopes fill only otherwise
-    /// unclassified time, so an overlapping tool keeps its measured duration.
-    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane], unsplit: Set<String>) -> HistoryTimeSplit {
+    /// then a call that waits for subagents, other tool work, an imported reply,
+    /// subagents working while the main conversation is idle, then a verified
+    /// wait. Background jobs do not consume a second copy of wall time. Imported
+    /// envelopes fill only otherwise unclassified time, so an overlapping tool
+    /// keeps its measured duration. Also returns the time counted as subagents'.
+    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane], unsplit: Set<String>,
+                              agents: [HistoryRange], waits: Set<String>) -> (HistoryTimeSplit, [HistoryRange]) {
+        // 0 running, 1 generation, 2 first output, 3 tool, 4 background wait,
+        // 5 imported reply, 6 call waiting for subagents, 7 subagents at work, 8 any reply.
         var edges: [(Int, Int, Int)] = []
         func add(_ type: Int, _ start: Int, _ end: Int) {
             guard end > start else { return }
             edges += [(start, type, 1), (end, type, -1)]
         }
         for r in running { add(0, r.lowerBound, r.upperBound) }
+        for r in agents { add(7, r.lowerBound, r.upperBound) }
         for lane in lanes {
             switch lane.kind {
             case .model:
+                add(8, lane.start, lane.end)
                 if let first = lane.firstOutput { add(2, lane.start, first); add(1, first, lane.end) }
                 else if unsplit.contains(lane.id) { add(5, lane.start, lane.end) }
-            case .tool: add(3, lane.start, lane.end)
+            case .tool: add(waits.contains(lane.id) ? 6 : 3, lane.start, lane.end)
             case .backgroundWait: add(4, lane.start, lane.end)
             default: break
             }
         }
-        var result = HistoryTimeSplit(model: unsplit.isEmpty ? nil : 0), counts = [Int](repeating: 0, count: 6), last = 0
+        var result = HistoryTimeSplit(model: unsplit.isEmpty ? nil : 0), counts = [Int](repeating: 0, count: 9), last = 0
+        var waited: [HistoryRange] = []
         for (at, kind, delta) in edges.sorted(by: { $0.0 < $1.0 }) {
             let ms = at - last
-            if counts[0] > 0 {
+            if counts[0] > 0, ms > 0 {
                 if counts[1] > 0 { result.generation += ms }
                 else if counts[2] > 0 { result.firstOutput += ms }
+                else if counts[6] > 0 { result.subagents += ms; waited.append(last..<at) }
                 else if counts[3] > 0 { result.tools += ms }
-                else if counts[4] > 0 { result.backgroundWait += ms }
                 else if counts[5] > 0 { result.model? += ms }
+                else if counts[7] > 0 && counts[8] == 0 { result.subagents += ms; waited.append(last..<at) }
+                else if counts[4] > 0 { result.backgroundWait += ms }
                 else { result.other += ms }
             }
             counts[kind] += delta; last = at
         }
+        return (result, HistoryRange.union(waited))
+    }
+}
+
+extension Range where Bound == Int {
+    /// Sorted, disjoint spans without the parts that sorted, disjoint cuts cover.
+    static func subtract(_ spans: [Self], _ cuts: [Self]) -> [Self] {
+        var result: [Self] = [], j = 0
+        for span in spans {
+            var from = span.lowerBound
+            while j < cuts.count, cuts[j].upperBound <= from { j += 1 }
+            var k = j
+            while k < cuts.count, cuts[k].lowerBound < span.upperBound {
+                if cuts[k].lowerBound > from { result.append(from..<cuts[k].lowerBound) }
+                from = Swift.max(from, cuts[k].upperBound)
+                k += 1
+            }
+            if from < span.upperBound { result.append(from..<span.upperBound) }
+        }
         return result
+    }
+
+    /// At most `limit` spans for drawing: the shortest gaps close first.
+    static func capped(_ spans: [Self], limit: Int = 64) -> [HistorySpan] {
+        var list = spans, gap = 1000
+        while list.count > limit {
+            var merged: [Self] = []
+            for span in list {
+                if let last = merged.last, span.lowerBound - last.upperBound < gap {
+                    merged[merged.count - 1] = last.lowerBound..<span.upperBound
+                } else { merged.append(span) }
+            }
+            list = merged
+            gap *= 2
+        }
+        return list.map { HistorySpan(start: $0.lowerBound, end: $0.upperBound) }
     }
 }

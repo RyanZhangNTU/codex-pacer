@@ -10,6 +10,8 @@ package struct HistoryGroupKey: Hashable, Sendable {
     package let host: String?
     package let delegated: Bool
     package let transport: HistoryTransport
+    /// Work of a subagent rather than of the task's main conversation.
+    package var subagent = false
 }
 
 struct HistoryRollupCell: Sendable {
@@ -97,7 +99,7 @@ extension HistoryAnalytics {
             let delegated = (row?.origin ?? s.origin) == .delegated
             func key(_ model: String?) -> HistoryGroupKey {
                 .init(provider: s.provider, model: model, project: row?.project ?? item.project, host: s.host,
-                      delegated: delegated, transport: row?.transport ?? s.transport)
+                      delegated: delegated, transport: row?.transport ?? s.transport, subagent: s.session != item.root)
             }
             let cycle = weekly(s.provider)
             for r in s.requests.values where range.contains(r.at) {

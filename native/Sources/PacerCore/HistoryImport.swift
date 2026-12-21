@@ -255,8 +255,8 @@ final class HistoryImportJob {
             if provider == .codex {
                 guard name.hasPrefix("rollout-") else { return }
                 thread = CodexRolloutName.threadID(of: url)
-            } else if folder.lastPathComponent == "subagents" {
-                parent = ClaudeActivityRecord.identifier(folder.deletingLastPathComponent().lastPathComponent)
+            } else if let agents = ClaudeActivityRecord.subagentFolder(folder) {
+                parent = ClaudeActivityRecord.identifier(agents.deletingLastPathComponent().lastPathComponent)
                 guard parent != nil else { return }
                 thread = ClaudeActivityRecord.identifier(name.hasPrefix("agent-") ? String(name.dropFirst(6)) : name)
             } else { thread = ClaudeActivityRecord.identifier(name) }

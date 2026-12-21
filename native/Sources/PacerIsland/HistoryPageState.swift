@@ -7,6 +7,8 @@ struct HistoryRoute: Sendable {
     var query: HistoryQuery
     var isQuota = false
     var task: String?
+    /// The subagent whose work the task page shows; nil for the main conversation.
+    var agent: String?
     var requestOffset = 0
 }
 
@@ -29,8 +31,10 @@ struct HistoryDisplay: Sendable {
         machines = data.machines
         if let id = route.task {
             daySnapshot = data
-            task = data.taskPage(id, requestOffset: route.requestOffset)
-            originals = data.taskSegments(id).filter { $0.session == id }
+            task = data.taskPage(id, agent: route.agent, requestOffset: route.requestOffset)
+            // The main conversation first, then its subagents for their names.
+            let segments = data.taskSegments(id)
+            originals = segments.filter { $0.session == id } + segments.filter { $0.session != id }
         } else if route.isQuota {
             quota = data.recentQuota()
         } else {
@@ -50,6 +54,7 @@ struct HistoryDisplay: Sendable {
 struct HistoryText: Sendable {
     var titles: [String: String] = [:]
     var commands: [String: String] = [:]
+    var agents: [String: HistoryAgentName] = [:]
 }
 
 struct HistorySourceActions: Sendable {
@@ -89,7 +94,7 @@ struct HistorySourceActions: Sendable {
             guard let lookup else { return HistoryText() }
             if let id {
                 let detail = await lookup.detail(for: records, hideProjectNames: false)
-                return HistoryText(titles: detail.title.map { [id: $0] } ?? [:], commands: detail.commands)
+                return HistoryText(titles: detail.title.map { [id: $0] } ?? [:], commands: detail.commands, agents: detail.agents)
             }
             return HistoryText(titles: await lookup.titles(for: records, hideProjectNames: false))
         }, retention: { choice in
@@ -295,7 +300,8 @@ final class HistoryPageState: ObservableObject {
             result.originals = []
             self.page = result
             // Read commands again for calls that started since, at most every 10 seconds.
-            let unnamed = result.task?.lanes.contains { $0.open == true && self.live.commands[$0.id] == nil } == true
+            // Commands come from the main conversation's transcript only.
+            let unnamed = result.task?.focus == nil && result.task?.lanes.contains { $0.open == true && self.live.commands[$0.id] == nil } == true
             guard !route.query.hideProjectNames, !records.isEmpty, unnamed,
                   Date().timeIntervalSince(self.liveLookupAt) >= 10 else { return }
             self.liveLookupAt = Date()
@@ -533,6 +539,7 @@ final class HistoryPageState: ObservableObject {
     func back() {
         cancel()
         route.task = nil
+        route.agent = nil
         route.requestOffset = 0
         page = nil
         failure = nil
@@ -544,6 +551,16 @@ final class HistoryPageState: ObservableObject {
     func offset(_ value: Int) {
         route.requestOffset = value
         reload(using: page?.daySnapshot)
+    }
+    /// Shows one subagent's work on the task page, or the main conversation's.
+    /// Names and commands already read stay while the page reads again.
+    func focus(_ agent: String?) {
+        guard route.agent != agent else { return }
+        route.agent = agent
+        route.requestOffset = 0
+        let text = live
+        reload(using: page?.daySnapshot)
+        live = text
     }
     func setRetention(_ value: HistoryRetention) async {
         guard let actions, !busy else { return }

@@ -24,6 +24,14 @@ enum ClaudeActivityRecord {
               value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*\z"#, options: .regularExpression) != nil else { return nil }
         return UUID(uuidString: value)?.uuidString.lowercased() ?? value
     }
+    /// `<session>/subagents` for its transcripts, also from a Workflow run's
+    /// `<session>/subagents/workflows/<run>`.
+    static func subagentFolder(_ folder: URL) -> URL? {
+        if folder.lastPathComponent == "subagents" { return folder }
+        let runs = folder.deletingLastPathComponent()
+        guard runs.lastPathComponent == "workflows", runs.deletingLastPathComponent().lastPathComponent == "subagents" else { return nil }
+        return runs.deletingLastPathComponent()
+    }
     static func encode(_ value: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
     /// Tools whose typed result can name the sub-agent they ran.
     static let agentTools: Set<String> = ["Agent", "Skill", "SendMessage"]

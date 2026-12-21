@@ -302,6 +302,8 @@ struct HistoryStatsUsage: View {
         case .local: return historyLabel("onDevice")
         case .collaboration: return historyLabel("viaClaude")
         case .machine: return group.host.flatMap { state.choices.source(.machine($0)) } ?? historyLabel("remote")
+        case .main: return historyLabel("mainAgent")
+        case .subagent: return historyLabel("subagents")
         case .other: return historyLabel("otherGroup")
         }
     }
@@ -345,6 +347,8 @@ struct HistoryStatsUsage: View {
             case .collaboration: color = .purple
             case .machine:
                 color = [Color.teal, .orange, .pink, .green, .indigo][machines % 5]; machines += 1
+            case .main: color = HistoryPalette.projects[0]
+            case .subagent: color = HistoryPalette.projects[1]
             case .other: color = HistoryPalette.other
             }
             let values = metric == .time ? row.values.map { $0 / 3_600_000 } : row.values
