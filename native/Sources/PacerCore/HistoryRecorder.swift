@@ -183,10 +183,18 @@ package final class HistoryRecorder: @unchecked Sendable {
     func verifiedAccount(_ provider: AgentProvider) -> (scope: String, plan: String?, windows: [QuotaWindow])? {
         accounts[provider].map { ($0.scope, $0.plan, Array($0.windows.values)) }
     }
-    private func gap(_ provider: AgentProvider, at: Int) {
+    /// `skip`: only part of the service's record was lost, and its other
+    /// tasks were still followed.
+    private func gap(_ provider: AgentProvider, at: Int, skip: Bool = false) {
         guard at >= store.status.since else { return }
         store.edit(HistoryStore.day(at)) { day in
-            if day.gaps[provider]?.last != at { day.gaps[provider, default: []].append(at) }
+            if day.gaps[provider]?.last != at {
+                day.gaps[provider, default: []].append(at)
+                if skip { day.skips[provider, default: []].append(at) }
+            } else if !skip {
+                // A stop at the same moment outweighs a skip.
+                day.skips[provider]?.removeAll { $0 == at }
+            }
         }
     }
 
@@ -195,7 +203,8 @@ package final class HistoryRecorder: @unchecked Sendable {
             guard self.bindings[source.provider] == source.id, let key = self.store.key else { return }
             let now = self.clock().historyMS
             let floor = max(source.since, self.store.status.since)
-            for at in batch.gaps where at >= floor && at <= now + 300_000 { self.gap(source.provider, at: at) }
+            // A source reports what one of its files or sessions lost.
+            for at in batch.gaps where at >= floor && at <= now + 300_000 { self.gap(source.provider, at: at, skip: true) }
             for row in batch.rows where row.at >= floor && row.at <= now + 300_000 {
                 self.accept(row, source: source, key: key, floor: floor)
                 if self.store.needsFlush { self.store.flush(now: now) }
@@ -263,7 +272,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             guard let reading, let identity = reading.accountScope, !identity.isEmpty else {
                 if self.accounts.removeValue(forKey: provider) != nil {
                     self.remote.forgetProof(provider)
-                    self.gap(provider, at: self.clock().historyMS)
+                    self.gap(provider, at: self.clock().historyMS, skip: true)
                 }
                 return
             }
@@ -275,7 +284,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             let changed = old?.scope != scope
             if changed, old != nil {
                 self.remote.forgetProof(provider)
-                self.gap(provider, at: at)
+                self.gap(provider, at: at, skip: true)
             }
             var account = changed ? Account(scope: scope, match: key.digest("history-proof", provider.rawValue, identity),
                                             since: at, captured: at) : old!

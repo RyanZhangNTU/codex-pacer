@@ -64,6 +64,8 @@ struct HistoryShard {
         var credits: [String: Int]?
         var reasoning: [String: Int]?
         var evidenceEnds: [String: [Int]]?
+        // Gaps that lost part of a service's record, by service.
+        var skips: [String: [Int]]?
         var strings = [""]
         var segments = Rows()
         var marks = Rows()
@@ -129,6 +131,11 @@ struct HistoryShard {
         }
         for (provider, gaps) in day.gaps {
             for at in gaps { wire.gaps.append([index(provider.rawValue), time(at)]) }
+            let skips = Set(day.skips[provider] ?? []).intersection(gaps).sorted()
+            if !skips.isEmpty {
+                if wire.skips == nil { wire.skips = [:] }
+                wire.skips?[provider.rawValue] = skips
+            }
         }
         // Consolidated days must also fit the decoder's column and table limits.
         guard wire.strings.count <= 65536,
@@ -247,6 +254,11 @@ struct HistoryShard {
         for r in wire.gaps {
             guard r.count == 2 else { throw bad }
             day.gaps[try provider(r[0]), default: []].append(try date(r[1]))
+        }
+        for (raw, times) in wire.skips ?? [:] {
+            guard let service = AgentProvider(rawValue: raw), let gaps = day.gaps[service] else { continue }
+            let skips = Set(times).intersection(gaps).sorted()
+            if !skips.isEmpty { day.skips[service] = skips }
         }
         return day
     }

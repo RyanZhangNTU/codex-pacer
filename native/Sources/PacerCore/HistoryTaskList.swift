@@ -167,8 +167,9 @@ extension HistoryRecorder {
         }
         let later = days.contains { part in
             part.segments.values.contains { segment in
+                // Read on for the ending of a task that was still open at midnight.
                 guard segment.last >= last, let mark = segment.marks.last else { return false }
-                return mark.state == .running || mark.state == .waitingForBackground
+                return !mark.state.terminal
             }
         }
         if earlier, first >= HistoryShard.span {

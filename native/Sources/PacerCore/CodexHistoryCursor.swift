@@ -49,11 +49,15 @@ struct CodexHistoryCursor {
     // History needs an owned anchor in the contiguous read, even on attach.
     private var needsOwner = true
     private var ownedTurn: String?
+    private var skippedAt: Int?
 
-    mutating func skip() {
+    /// `at` is when the read skipped bytes; the turn is marked again once it
+    /// is followed after them.
+    mutating func skip(at date: Date? = nil) {
         needsOwner = true
         ownedTurn = nil
         partial = true
+        if let date { skippedAt = max(skippedAt ?? 0, date.historyMS) }
     }
 
     func owns(_ activity: SessionActivity) -> Bool {
@@ -74,8 +78,17 @@ struct CodexHistoryCursor {
         if payload["turn_id"] != nil {
             let anchor = outer == "turn_context" || outer == "event_msg" && payload["type"] as? String == "task_started"
             if payload["thread_id"] != nil || !needsOwner && anchor {
+                // A turn's start marks its own state.
+                let resumed = needsOwner && !anchor ? skippedAt : nil
                 needsOwner = false
                 ownedTurn = current
+                skippedAt = nil
+                // Followed again after a skip: the turn's state holds from here.
+                if let resumed, owns(activity), [.running, .waitingForInput].contains(activity.phase),
+                   let stamp = value["timestamp"] as? String, let date = SessionActivity.parseDate(stamp) {
+                    let at = max(date.historyMS, resumed + 1)
+                    if at >= since { batch.state(activity, at: Date(timeIntervalSince1970: Double(at) / 1000)) }
+                }
             }
         }
         guard owns(activity) else { return }
@@ -142,7 +155,9 @@ struct CodexHistoryCursor {
         if outer == "event_msg", kind == "item_completed", let n = SessionActivity.loggedFirstOutput(p),
            n.isFinite, n > 0, n <= Double(ms), firstOutput == nil { firstOutput = Int(n) }
         if outer == "event_msg", kind == "task_complete" || kind == "turn_aborted" {
-            guard a.phaseChangedAt == date || a.awaitsCodexGoal else { return }
+            // An import parses the stamp with another parser, which can differ
+            // in the last bits: compare at the stored millisecond.
+            guard a.phaseChangedAt?.historyMS == ms || a.awaitsCodexGoal else { return }
             batch.state(a, at: date)
             let reported = ClaudeQuotaDecoder.number(p["time_to_first_token_ms"]).map { $0 / 1000 }
             if importKey == nil, var r = first, !r.partial, r.ttft == nil || reported != nil,

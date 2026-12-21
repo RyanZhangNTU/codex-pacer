@@ -521,7 +521,14 @@ extension HistoryAnalyticsTests {
         XCTAssertEqual(page.tasks.filter { $0.host == a.host }.map(\.usage.runningMS).sorted(), [3000, 4000])
         XCTAssertTrue(page.tasks.filter { $0.host == a.host }.allSatisfy { $0.usage.partial && $0.result == .unconfirmed })
         XCTAssertTrue(page.tasks.filter { $0.host != a.host }.allSatisfy { $0.result == .running && $0.usage.runningMS == 9000 })
+        // Bytes skipped in another local file leave this task followed.
         local.submit(.init(gaps: [monday + 7000]))
+        let skipped = try await recorder.analytics(query, now: start.addingTimeInterval(10), calendar: calendar).dayPage()
+        XCTAssertEqual(skipped.tasks.first { $0.host == nil }?.result, .running)
+        XCTAssertEqual(skipped.tasks.first { $0.host == nil }?.usage.runningMS, 9000)
+        // Local recording stops: only local tasks lose what came after.
+        clock.advance(1)
+        recorder.invalidate(.claude)
         let next = try await recorder.analytics(query, now: start.addingTimeInterval(10), calendar: calendar).dayPage()
         XCTAssertEqual(next.tasks.first { $0.host == nil }?.result, .unconfirmed)
         XCTAssertEqual(next.tasks.first { $0.host == nil }?.usage.runningMS, 3000)
@@ -904,5 +911,21 @@ extension HistoryAnalyticsTests {
         // An earlier day's machine is a choice on the first page.
         XCTAssertEqual(first.machines, ["host-60": .wsl])
         XCTAssertEqual(Set(first.providers), [.claude, .codex])
+    }
+
+    func testResultKeepsAnEndingPastLaterGapsAndMidnight() throws {
+        // Gaps after a known ending, with no work started after it, keep the ending.
+        var ended = segment("ended", 60, 30)
+        ended.marks += [.init(at: ended.last + 60000, state: .gap), .init(at: ended.last + 120000, state: .gap)]
+        var resumed = segment("resumed", 120, 30)
+        resumed.marks.append(.init(at: resumed.last + 60000, state: .gap))
+        resumed.requests["late"] = request("late", resumed.last + 30000)
+        var reopened = segment("reopened", 180, 30)
+        reopened.marks += [.init(at: reopened.last + 1000, state: .waitingForBackground), .init(at: reopened.last + 60000, state: .gap)]
+        // A task still open at midnight shows how it ended the next day.
+        let night = segment("night", 23 * 60, 120)
+        let page = try source([ended, resumed, reopened, night], .init(.day, anchor: monday.historyDate)).dayPage()
+        let results = Dictionary(uniqueKeysWithValues: page.tasks.map { ($0.id, $0.result) })
+        XCTAssertEqual(results, ["ended": .completed, "resumed": .unconfirmed, "reopened": .unconfirmed, "night": .completed])
     }
 }

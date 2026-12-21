@@ -177,6 +177,62 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertTrue(segment.partial)
         XCTAssertEqual(segment.tools.values.compactMap(\.name), ["Read"])
         XCTAssertEqual(days.first?.gaps[.codex]?.last, start.historyMS + 5000)
+        // Only the skipped bytes are lost: the turn is still followed and still running.
+        XCTAssertEqual(segment.marks.map(\.state), [.running, .gap, .running])
+        let page = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: start.addingTimeInterval(6),
+                                        pricing: .bundled()).dayPage()
+        XCTAssertEqual(page.tasks.first?.result, .running)
+    }
+
+    func testCodexTurnEndingAmongSkippedBytesStaysInHistory() async throws {
+        // The next turn starts ahead of a long output the read skips; the
+        // followed turn's ending is among the skipped bytes, or unwritten.
+        for ends in [true, false] {
+            let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+            let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+            func line(_ offset: Double, _ type: String, _ payload: [String: Any]) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(offset)),
+                                                          "type": type, "payload": payload]) + Data([10])
+            }
+            try (line(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
+                 line(1, "event_msg", ["type": "task_started", "turn_id": "live"])).write(to: file)
+            try CodexHookFixture.announce([file], home: root, turn: "live", at: start)
+            _ = await reader.read(home: root, now: start.addingTimeInterval(2), history: source)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.seekToEnd()
+            if ends { try handle.write(contentsOf: line(3, "event_msg", ["type": "task_complete", "turn_id": "live"])) }
+            try handle.write(contentsOf: line(4, "event_msg", ["type": "task_started", "turn_id": "next"]))
+            try handle.write(contentsOf: Data(repeating: 32, count: 150000) + Data([10]))
+            try handle.close()
+            _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
+            let days = await recorder.records(in: interval)
+            let live = try XCTUnwrap(HistoryDay.joinedSegments(days).first { $0.marks.first?.at == start.historyMS + 1000 })
+            XCTAssertEqual(live.marks.map(\.state), ends ? [.running, .completed] : [.running, .gap])
+            XCTAssertEqual(live.marks.last?.at, start.historyMS + (ends ? 3000 : 5000))
+        }
+    }
+
+    func testClaudeDiscontinuityAfterTheTurnEndedKeepsItsEnding() async throws {
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+        let source = recorder.bind(.claude, home: home())
+        var state = ClaudeActivityState()
+        state.history = HistoryBatch()
+        state.historySince = source.since
+        func send(_ kind: String, _ offset: Int) {
+            let record: [String: Any] = ["kind": kind, "sessionId": thread, "origin": "transcript",
+                "promptId": "p", "itemId": "call", "at": start.timeIntervalSince1970 + Double(offset)]
+            state.consume(ClaudeActivityRecord.encode(record)!, now: start.addingTimeInterval(15), attaching: false)
+        }
+        send("prompt", 1); send("toolStart", 2); send("stopVerified", 3); send("discontinuity", 5)
+        source.submit(try XCTUnwrap(state.history))
+        let days = await recorder.records(in: interval)
+        let segment = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(segment.marks.last?.state, .completed)
+        XCTAssertFalse(segment.marks.contains { $0.state == .gap })
+        XCTAssertEqual(days.first?.gaps[.claude]?.last, start.historyMS + 5000)
     }
 
     func testClaudeHistoryAttachRunningFinishedAndQuit() async throws {
@@ -411,6 +467,26 @@ extension HistoryCaptureTests {
         read("event_msg", ["type": "task_complete", "turn_id": "owned"], 7)
         XCTAssertEqual(batch.rows.map(\.origin), [.delegated, .delegated])
         XCTAssertTrue(batch.rows.allSatisfy { $0.turn == "owned" })
+    }
+
+    func testRunnerFollowedAgainAfterSkipMarksItsStateAfterTheSkip() {
+        var a = SessionActivity(id: thread), batch = HistoryBatch(), cursor = CodexHistoryCursor()
+        func read(_ type: String, _ p: [String: Any], _ second: Double) {
+            let value: [String: Any] = ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(second)),
+                                        "type": type, "payload": p]
+            a.consume(value)
+            cursor.live(value, activity: a, since: start.historyMS, into: &batch)
+        }
+        read("session_meta", ["id": thread, "originator": ClaudeCodexDelegation.originator], 0)
+        read("event_msg", ["type": "task_started", "turn_id": "t"], 1)
+        cursor.skip(at: start.addingTimeInterval(3))
+        read("event_msg", ["type": "item_completed", "thread_id": thread, "turn_id": "t"], 2)
+        read("event_msg", ["type": "task_complete", "turn_id": "t"], 4)
+        let states = batch.rows.compactMap { row -> String? in
+            guard case .state(let state) = row.fact else { return nil }
+            return "\(state)@\(row.at - start.historyMS)"
+        }
+        XCTAssertEqual(states, ["running@1000", "running@3001", "completed@4000"])
     }
 }
 

@@ -232,6 +232,19 @@ package struct HistoryDay: Equatable, Sendable {
     package var segments: [String: HistorySegment] = [:]
     package var quota: [HistoryQuota] = []
     package var gaps: [AgentProvider: [Int]] = [:]
+    /// The gaps that lost only part of a service's record: bytes skipped in
+    /// one file, whose task marks its own gap, or an account change. Other
+    /// tasks were still followed through them.
+    package var skips: [AgentProvider: [Int]] = [:]
+
+    /// Gaps in which the service's whole record stopped.
+    package var breaks: [AgentProvider: [Int]] {
+        gaps.reduce(into: [:]) { result, entry in
+            let skipped = Set(skips[entry.key] ?? [])
+            let kept = entry.value.filter { !skipped.contains($0) }
+            if !kept.isEmpty { result[entry.key] = kept }
+        }
+    }
 
     /// Used by both consolidation and reads after an interrupted replacement.
     /// Segment identities cover requests, tools and marks. Quota and source
@@ -244,9 +257,11 @@ package struct HistoryDay: Equatable, Sendable {
         for part in parts {
             for q in part.quota where seen.insert(q).inserted { day.quota.append(q) }
             for (provider, gaps) in part.gaps { day.gaps[provider, default: []] += gaps }
+            for (provider, skips) in part.skips { day.skips[provider, default: []] += skips }
         }
         day.quota.sort { $0.at < $1.at }
         for (provider, gaps) in day.gaps { day.gaps[provider] = Set(gaps).sorted() }
+        for (provider, skips) in day.skips { day.skips[provider] = Set(skips).sorted() }
         return day
     }
 

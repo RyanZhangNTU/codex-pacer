@@ -263,6 +263,9 @@ package struct HistoryAnalytics: Sendable {
     let work: [HistoryWork]
     let allowances: [HistoryQuotaEstimator]
     let gaps: [AgentProvider: [Int]]
+    /// The gaps in which a service's whole record stopped; they end the
+    /// evidence of every task of that service.
+    let breaks: [AgentProvider: [Int]]
     let since: Int
     let clock: Int
 
@@ -278,10 +281,15 @@ package struct HistoryAnalytics: Sendable {
         self.bounds = bounds
         let asOf = min(bounds.end - 1, now.historyMS)
         clock = now.historyMS
-        var breaks: [AgentProvider: [Int]] = [:]
-        for day in days { for (p, times) in day.gaps { breaks[p, default: []] += times } }
-        for p in breaks.keys { breaks[p]?.sort() }
-        gaps = breaks
+        var all: [AgentProvider: [Int]] = [:], stops: [AgentProvider: [Int]] = [:]
+        for day in days {
+            for (p, times) in day.gaps { all[p, default: []] += times }
+            for (p, times) in day.breaks { stops[p, default: []] += times }
+        }
+        for p in all.keys { all[p]?.sort() }
+        for p in stops.keys { stops[p]?.sort() }
+        gaps = all
+        breaks = stops
         let segments = HistoryDay.joinedSegments(days)
         let roots = Dictionary(grouping: segments, by: \.session)
         let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
@@ -309,7 +317,7 @@ package struct HistoryAnalytics: Sendable {
                 guard owner.provider == s.provider, owner.host == s.host else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
-            let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? breaks[s.provider] ?? [] : [])
+            let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? stops[s.provider] ?? [] : [])
             if item.intersects(bounds.current) {
                 services.insert(s.provider)
                 if !item.accounting, let host = s.host { machines[host] = s.transport }
@@ -330,7 +338,7 @@ package struct HistoryAnalytics: Sendable {
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], gaps: breaks[p] ?? [],
+            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], gaps: all[p] ?? [],
                                          newest: pricing.newest(p), calendar: calendar, now: now.historyMS, through: asOf)
         }
     }

@@ -409,6 +409,28 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(Set(samples.map(\.scope)).count, 1)
     }
 
+    func testCodexTurnEndWithMillisecondsClosesTheImportedTurn() async throws {
+        let recorder = recorder()
+        _ = recorder.bind(.codex, home: home)
+        func event(_ stamp: String, _ type: String, _ fields: String) -> String {
+            #"{"timestamp":"\#(stamp)","type":"\#(type)","payload":{\#(fields)}}"#
+        }
+        // The importer and the activity parse this stamp a few bits apart.
+        let end = stamp(-970).replacingOccurrences(of: "Z", with: ".002Z")
+        try write("sessions/2026/12/17/rollout-\(thread).jsonl", [
+            event(stamp(-1000), "session_meta", #""id":"\#(thread)","cwd":"/tmp/demo","originator":"Codex Desktop""#),
+            event(stamp(-990), "event_msg", #""type":"task_started","turn_id":"t""#),
+            event(stamp(-989), "turn_context", #""model":"gpt-6.3-astra","turn_id":"t""#),
+            event(stamp(-980), "response_item", #""type":"function_call","call_id":"c","name":"exec_command","arguments":"SENTINEL""#),
+            event(stamp(-979), "event_msg", #""type":"token_count","info":{"total_token_usage":{"output_tokens":50},"last_token_usage":{"output_tokens":50,"input_tokens":800,"cached_input_tokens":600,"total_tokens":850}}"#),
+            event(end, "event_msg", #""type":"task_complete","turn_id":"t""#)])
+        _ = try await recorder.startImport(.init(homes: [.codex: [home]], files: files))
+        let days = await recorder.records(in: interval)
+        let task = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(task.marks.map(\.state), [.running, .completed])
+        XCTAssertEqual(task.marks.last?.at, now.historyMS - 969998)
+    }
+
     func testHistoryPriorGenerationBindingAndReadFailures() async throws {
         let old = HistoryRecorder(storage: storage, clock: { [now] in now.addingTimeInterval(-60) })
         _ = old.bind(.claude, home: home)

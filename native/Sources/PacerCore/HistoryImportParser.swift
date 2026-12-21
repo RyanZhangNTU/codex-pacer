@@ -335,7 +335,7 @@ final class HistoryImportParser {
             }
         }
         guard at >= floor, let id = state.segment, owner.turnID == id, turn == nil || turn == id else { return }
-        if terminal, owner.phaseChangedAt != date && !owner.awaitsCodexGoal { return }
+        if terminal, owner.phaseChangedAt?.historyMS != at && !owner.awaitsCodexGoal { return }
         // Only model inputs advance the clock. A rollout also contains
         // telemetry and lifecycle events throughout the response.
         let role = payload["role"] as? String

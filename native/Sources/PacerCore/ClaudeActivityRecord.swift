@@ -659,7 +659,8 @@ struct ClaudeActivityState: Sendable {
         if kind == "discontinuity" {
             if !attaching, value.turnID != nil {
                 history?.gaps.append(date.historyMS)
-                history?.add(value, at: date, .state(.gap))
+                // A turn that already ended keeps its ending.
+                if ![.completed, .interrupted].contains(value.phase) { history?.add(value, at: date, .state(.gap)) }
             }
             modelStops.removeValue(forKey: key); pendingCheckpoints.removeValue(forKey: key); sdkTurns.removeValue(forKey: key)
             observedMeters[key]?.markGap()

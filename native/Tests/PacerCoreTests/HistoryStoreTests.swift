@@ -206,6 +206,20 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
     }
 
+    func testSkipsRoundTripAndOlderGapsStayStops() throws {
+        let base = HistoryStore.day(now.historyMS)
+        let day = HistoryDay(gaps: [.codex: [base + 1000, base + 2000], .claude: [base + 3000]],
+                             skips: [.codex: [base + 2000, base + 9000]])
+        let decoded = try HistoryShard.decode(HistoryShard.encode(day, base: base), base: base)
+        // Only a recorded gap can be a skip.
+        XCTAssertEqual(decoded.skips, [.codex: [base + 2000]])
+        XCTAssertEqual(decoded.breaks, [.codex: [base + 1000], .claude: [base + 3000]])
+        var older = try XCTUnwrap(JSONSerialization.jsonObject(with: HistoryShard.encode(day, base: base)) as? [String: Any])
+        older.removeValue(forKey: "skips")
+        let legacy = try HistoryShard.decode(JSONSerialization.data(withJSONObject: older), base: base)
+        XCTAssertEqual(legacy.breaks, legacy.gaps)
+    }
+
     func testMissingInstallationKeyStartsFreshAndStillAllowsClear() throws {
         let files = HistoryMemoryFiles(), base = HistoryStore.day(now.historyMS)
         let a = HistoryStore(files)

@@ -167,16 +167,20 @@ extension HistoryAnalytics {
         guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
         let segment = latest.segment
         let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
-        let state = segment.marks.last(where: { $0.at < current.upperBound })?.state
+        // The task's latest known state, also for the part of a day it ran
+        // before midnight.
         let result: HistoryResult
-        switch state {
+        switch segment.outcome?.state {
         case .completed: result = .completed
         case .failed: result = .failed
         case .interrupted: result = .interrupted
         case .waitingForUser, .paused: result = .waiting
         case .running, .waitingForBackground:
-            let ended = segment.host == nil && gaps[segment.provider]?.contains { $0 > segment.start && $0 <= clock } == true
-            result = ended || bounds.end <= clock ? .unconfirmed : .running
+            // Recording broke after the task was last seen, or a past range
+            // has no later sighting: the ending was not observed.
+            let seen = segment.lastSeen
+            let lost = segment.host == nil && breaks[segment.provider]?.contains { $0 > seen && $0 <= clock } == true
+            result = lost || bounds.end <= clock && seen < bounds.end ? .unconfirmed : .running
         default: result = .unconfirmed
         }
         let last = items.map(\.segment.last).max() ?? segment.last
@@ -194,7 +198,28 @@ extension HistoryAnalytics {
         let tasks = Dictionary(grouping: work.filter { !$0.accounting && $0.intersects(current) }, by: \.root)
         return tasks.values.compactMap(row).sorted { ($0.start, $0.id) > ($1.start, $1.id) }
     }
+}
 
+extension HistorySegment {
+    /// The latest mark, except that a recording gap after a known ending,
+    /// with no work started after it, leaves that ending in place.
+    var outcome: HistoryMark? {
+        guard let last = marks.last else { return nil }
+        guard last.state == .gap, let ending = marks.last(where: \.state.terminal) else { return last }
+        let worked = marks.contains { $0.at > ending.at && $0.state != .gap } ||
+            requests.values.contains { $0.at > ending.at } ||
+            tools.values.contains { ($0.start ?? .min) > ending.at }
+        return worked ? last : ending
+    }
+
+    /// When the task was last observed: a mark, a request or a tool event.
+    var lastSeen: Int {
+        max(marks.last?.at ?? start, requests.values.lazy.map(\.at).max() ?? start,
+            tools.values.lazy.map { max($0.start ?? start, $0.end ?? start) }.max() ?? start)
+    }
+}
+
+extension HistoryAnalytics {
     package func dayPage(offset: Int = 0) -> HistoryDayPage {
         let rows = taskRows()
         let start = max(0, min(offset, rows.count))

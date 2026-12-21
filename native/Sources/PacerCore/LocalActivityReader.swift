@@ -253,6 +253,17 @@ public actor LocalActivityReader {
                 let sameTurn = !attaching && current.activity.turnID != nil && size - current.offset <= Self.boundaryScanLimit
                     && !holdsTurnBoundary(handle: handle, fragment: current.fragment, from: current.offset, to: size)
                 if !sameTurn, current.gap == nil { current.gap = .init(previous: attaching ? nil : current.activity) }
+                // History closes the turn it followed, with its own ending when the
+                // skipped bytes hold it.
+                let previous = current.activity
+                let followed = history != nil && !attaching && current.historyCursor.owns(previous)
+                var ending: (activity: SessionActivity, value: [String: Any])?
+                if followed, !sameTurn, let turn = previous.turnID, size - current.offset <= Self.boundaryScanLimit,
+                   let value = turnEnding(turn, handle: handle, fragment: current.fragment, from: current.offset, to: size) {
+                    var ended = previous
+                    ended.consume(value)
+                    ending = (ended, value)
+                }
                 current.offset = size - UInt64(budget)
                 current.fragment.removeAll()
                 if !attaching { current.attention.reset() }
@@ -263,15 +274,27 @@ public actor LocalActivityReader {
                 if current.activity.turnID != nil { current.gap = nil }
                 dropPartial = true
                 current.activity.markPartialRate()
-                if history != nil {
+                if let history {
                     current.historyCursor.partial = true
+                    var ended = false
                     if !attaching {
                         batch.gaps.append(now.historyMS)
-                        if current.historyCursor.owns(current.activity) { batch.add(current.activity, at: now, .state(.gap)) }
+                        if let ending {
+                            let count = batch.rows.count
+                            current.historyCursor.consume(ending.value, activity: ending.activity, since: history.since, into: &batch)
+                            ended = batch.rows[count...].contains { if case .state = $0.fact { true } else { false } }
+                        }
                     }
-                    if !sameTurn || current.activity.parentThreadID != nil || current.activity.isCodexDelegation {
-                        current.historyCursor.skip()
+                    // Only the skipped bytes are lost while the same turn is still followed.
+                    let follows = !attaching && !ended && previous.turnID != nil && current.activity.turnID == previous.turnID
+                        && current.activity.parentThreadID == nil && !current.activity.isCodexDelegation
+                    if followed, !ended {
+                        batch.add(previous, at: now, .state(.gap))
+                        if follows, [.running, .waitingForInput].contains(current.activity.phase) {
+                            batch.state(current.activity, at: now.addingTimeInterval(0.001))
+                        }
                     }
+                    if !follows { current.historyCursor.skip(at: now) }
                 }
             }
             do {
@@ -302,7 +325,10 @@ public actor LocalActivityReader {
                 }
                 if current.fragment.count > maxBytes {
                     current.fragment.removeAll(); current.attention.reset()
-                    if history != nil { current.historyCursor.skip(); batch.gaps.append(now.historyMS) }
+                    if history != nil {
+                        if !attaching, current.historyCursor.owns(current.activity) { batch.add(current.activity, at: now, .state(.gap)) }
+                        current.historyCursor.skip(at: now); batch.gaps.append(now.historyMS)
+                    }
                 }
                 if let entry = named.first(where: { $0.url == file }) { current.activity.updateTitle(entry.title); current.activity.updateParent(entry.parentThreadID) }
                 if current.activity.isInternalReview || current.activity.isIgnoredCodexSession {
@@ -474,6 +500,30 @@ public actor LocalActivityReader {
             carry = Data(data.suffix(overlap)); offset += UInt64(chunk.count)
         }
         return false
+    }
+    /// The turn's own ending among bytes the read skips, if it holds one.
+    private func turnEnding(_ turn: String, handle: FileHandle, fragment: Data, from: UInt64, to: UInt64) -> [String: Any]? {
+        let markers = [Data("\"task_complete\"".utf8), Data("\"turn_aborted\"".utf8)]
+        var found: [String: Any]?, carry = fragment, offset = from
+        while offset < to {
+            guard (try? handle.seek(toOffset: offset)) != nil,
+                  let chunk = try? handle.read(upToCount: Int(min(1 << 20, to - offset))), !chunk.isEmpty else { break }
+            offset += UInt64(chunk.count)
+            let data = carry + chunk
+            guard let end = data.lastIndex(of: 10) else {
+                // An ending is a short line: a long run without a newline holds none.
+                carry = data.count > 1 << 20 ? Data() : data
+                continue
+            }
+            for line in data[..<end].split(separator: 10) where markers.contains(where: { line.range(of: $0) != nil }) {
+                guard let value = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
+                      value["type"] as? String == "event_msg",
+                      (value["payload"] as? [String: Any])?["turn_id"] as? String == turn else { continue }
+                found = value
+            }
+            carry = Data(data[data.index(after: end)...])
+        }
+        return found
     }
     /// Replay the latest turn's start and matching context within the 8 MiB scan budget.
     private func recoverTurnAnchor(handle: FileHandle, size: UInt64, into activity: inout SessionActivity) {
