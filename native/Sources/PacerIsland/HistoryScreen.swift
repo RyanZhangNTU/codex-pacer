@@ -448,8 +448,6 @@ struct HistoryTasks: View {
                 let cell = Text(values[i]).frame(width: widths[i], alignment: .leading)
                 if row == nil, i == sortedColumn {
                     cell.foregroundStyle(.primary)
-                } else if i == 3 {
-                    cell.help(historyLabel(row?.rate.basis.rawValue ?? "speed"))
                 } else if i == values.count - 1 {
                     cell.foregroundStyle(row?.result == .completed ? Color.green : Color.secondary)
                 } else { cell }

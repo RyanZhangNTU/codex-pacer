@@ -59,7 +59,7 @@ struct HistoryShard {
     private struct Wire: Codable {
         var version = HistoryShard.version
         // Import parts are separate from live parts. Their windows supply
-        // throughput curves while the speed card's medians stay live-only.
+        // speeds the same way live windows do.
         var importWindows: Bool?
         var credits: [String: Int]?
         var reasoning: [String: Int]?

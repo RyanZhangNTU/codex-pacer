@@ -71,13 +71,12 @@ package struct HistoryModelStat: Codable, Sendable {
     package let name: String
     package let usage: HistoryUsage
     package let share: Double?
-    package let generation, throughput, ttft: HistoryBand?
+    package let speed, ttft: HistoryBand?
+    /// The speed band of the previous period.
     package let previous: HistoryBand?
-    package let basis: HistoryRateBasis
-    /// Bands of the chosen basis for each bin, by date and by local hour.
+    /// Speed bands for each bin, by date and by local hour.
     package let byDate, byHour: [HistoryBand?]
     package let ttftByDate, ttftByHour: [HistoryBand?]
-    package let throughputByDate, throughputByHour: [HistoryBand?]
 }
 
 package struct HistoryProjectStat: Codable, Sendable {
@@ -278,8 +277,7 @@ struct HistoryOverviewBuilder {
             list.compare(.tokens, a.tokens.total, b.tokens.total, minimum: 10000, service: query.provider)
             list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
             for row in models {
-                let band = row.basis == .generation ? row.generation : row.throughput
-                guard let band, band.samples >= 10, let prior = row.previous, prior.samples >= 10 else { continue }
+                guard let band = row.speed, band.samples >= 10, let prior = row.previous, prior.samples >= 10 else { continue }
                 list.speed(row.provider, model: row.model, name: row.name, rate: band.median, earlier: prior.median)
             }
             if let cache, let prior = self.cache(earlier) {
@@ -554,26 +552,22 @@ struct HistoryOverviewBuilder {
         func values(_ list: [(day: Int, s: HistorySpeedSample)], _ pick: (HistorySpeedSample) -> Float) -> [Double] {
             list.compactMap { let v = pick($0.s); return v.isNaN ? nil : Double(v) }
         }
+        // Live and imported responses share one speed, so every period and
+        // its comparison use all of them. Only live ones carry TTFT.
         let rows: [HistoryModelStat] = keys.map { key in
             let all = filtered ? [] : samples(days, key)
-            let live = all.filter { !$0.s.imported }
-            let generation = HistoryBand(values(live, \.generation))
-            let basis: HistoryRateBasis = generation == nil || all.contains(where: { $0.s.imported }) ? .throughput : .generation
-            let pick: (HistorySpeedSample) -> Float = basis == .generation ? { $0.generation } : { $0.throughput }
             func byDate(_ f: (HistorySpeedSample) -> Float) -> [HistoryBand?] {
                 bins.indices.map { i in HistoryBand(values(all.filter { index($0.day) == i }, f)) }
             }
             func byHour(_ f: (HistorySpeedSample) -> Float) -> [HistoryBand?] {
                 (0..<24).map { h in HistoryBand(values(all.filter { Int($0.s.hour) == h }, f)) }
             }
-            let prior = filtered ? nil : HistoryBand(values(samples(earlier, key).filter { !$0.s.imported }, pick))
+            let prior = filtered ? nil : HistoryBand(values(samples(earlier, key), \.speed))
             let u = usage[key] ?? HistoryUsage()
             return HistoryModelStat(provider: key.provider, model: key.model, name: ModelDisplay.name(key.model, provider: key.provider),
                                     usage: u, share: total > 0 ? Double(u.tokens.total) / Double(total) : nil,
-                                    generation: generation, throughput: HistoryBand(values(live, \.throughput)),
-                                    ttft: HistoryBand(values(live, \.ttft)), previous: prior, basis: basis,
-                                    byDate: byDate(pick), byHour: byHour(pick), ttftByDate: byDate(\.ttft), ttftByHour: byHour(\.ttft),
-                                    throughputByDate: byDate(\.throughput), throughputByHour: byHour(\.throughput))
+                                    speed: HistoryBand(values(all, \.speed)), ttft: HistoryBand(values(all, \.ttft)), previous: prior,
+                                    byDate: byDate(\.speed), byHour: byHour(\.speed), ttftByDate: byDate(\.ttft), ttftByHour: byHour(\.ttft))
         }
         return Array(rows.sorted {
             $0.usage.tokens.total != $1.usage.tokens.total ? $0.usage.tokens.total > $1.usage.tokens.total

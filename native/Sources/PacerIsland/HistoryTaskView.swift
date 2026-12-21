@@ -94,7 +94,7 @@ struct HistoryTaskView: View {
                     stat("run", F.duration(u.runningMS), historyLabel("messages", F.count(page.messages.count)))
                     stat("requests", F.count(page.count))
                     stat("toolCount", F.count(page.toolCount), historyLabel("commands", F.count(page.commandCount)))
-                    stat("speed", F.rate(row.rate.median), historyLabel(row.rate.basis == .generation ? "rateMedian" : "requestSpeed"))
+                    stat("speed", F.rate(row.rate.median), historyLabel("rateMedian"))
                         .frame(width: 146, alignment: .leading)
                     stat("ttft", F.seconds(row.rate.ttftMS), historyLabel("rateMedian"))
                 }
@@ -148,8 +148,8 @@ struct HistoryTaskView: View {
             HStack(alignment: .top) {
                 stat("sent", r.sent.map { F.time($0, seconds: true) } ?? "—")
                 stat("ttft", F.seconds(r.ttftMS.map(Double.init)))
-                stat("generationTime", F.seconds(r.generationMS.map(Double.init)))
-                stat(r.generationRate == nil ? "requestSpeed" : "generation", F.rate(r.generationRate ?? r.throughput))
+                stat("replyTime", F.seconds(r.durationMS.map(Double.init)))
+                stat("speed", F.rate(r.rate))
                 stat("context", F.percent(r.contextPercent), r.context.map { F.tokens(Double($0)) })
             }
             HStack {

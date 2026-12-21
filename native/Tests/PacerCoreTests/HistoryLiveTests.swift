@@ -78,8 +78,7 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertEqual(live.turn.tokens.output, (0..<5).reduce(0) { $0 + 1_000 + $1 * 500 })
         XCTAssertEqual(live.recent.tokens.output, (2..<5).reduce(0) { $0 + 1_000 + $1 * 500 })
         let last = try XCTUnwrap(page.requests.last)
-        let expected = page.task.rate.basis == .generation ? last.generationRate : last.throughput
-        XCTAssertEqual(try XCTUnwrap(live.rate), try XCTUnwrap(expected), accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(live.rate), try XCTUnwrap(last.rate), accuracy: 0.001)
         // A reading after the last request wins over that request's.
         XCTAssertEqual(live.context, 95_000)
         XCTAssertEqual(try XCTUnwrap(live.contextPercent), try XCTUnwrap(

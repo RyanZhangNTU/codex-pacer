@@ -21,7 +21,7 @@ package struct HistorySummary: Codable, Sendable {
         "week", "month", "all", "allProjects", "insights", "usage",
         "time", "tokens", "hit", "quota", "service", "type", "input",
         "output", "read", "write", "tasks", "requests", "peak", "date",
-        "hour", "speed", "median", "ttft", "generation", "throughput", "project",
+        "hour", "speed", "median", "ttft", "project",
         "share", "cache", "compaction", "most", "rewrites", "extra", "cost",
         "credits", "avg", "highest", "weekly", "short", "cycle", "remaining",
         "details", "api", "basis", "local", "other", "summary", "split",
@@ -52,7 +52,6 @@ package struct HistoryModelSpeed: Codable, Sendable {
     package let provider: AgentProvider
     package let model: String
     package let name: String
-    package let basis: HistoryRateBasis
     package let overall: HistoryRate
     package let previous: HistoryRate?
     package let byDate: [HistoryRate?]
@@ -206,22 +205,17 @@ extension HistoryAnalytics {
             let values = groups[key] ?? []
             let requests = values.filter { current.contains($0.at) }
             guard !requests.isEmpty else { continue }
-            let live = requests.filter { !$0.imported }
-            let prior = values.filter { !$0.imported && bounds.previous.contains($0.at) }
+            let prior = values.filter { bounds.previous.contains($0.at) }
             let hours = Dictionary(grouping: requests) { calendar.component(.hour, from: $0.hourAt.historyDate) }
             let dates = bounds.bins.map { slot in requests.filter { slot.contains($0.at) } }
-            for basis in [HistoryRateBasis.generation, .throughput] {
-                let overall = HistoryRate(live, basis: basis)
-                guard overall.samples > 0 || overall.ttftSamples > 0 && basis == .generation ||
-                    basis == .throughput && requests.contains(where: { $0.throughput != nil }) else { continue }
-                func rate(_ items: [HistoryRate.Sample]) -> HistoryRate? {
-                    let value = HistoryRate(items, basis: basis)
-                    return value.samples > 0 || value.ttftSamples > 0 ? value : nil
-                }
-                rows.append(.init(provider: key.provider, model: key.id, name: ModelDisplay.name(key.id, provider: key.provider),
-                                  basis: basis, overall: overall, previous: compare ? rate(prior) : nil,
-                                  byDate: dates.map(rate), byHour: (0..<24).map { rate(hours[$0] ?? []) }))
+            func rate(_ items: [HistoryRate.Sample]) -> HistoryRate? {
+                let value = HistoryRate(items)
+                return value.samples > 0 || value.ttftSamples > 0 ? value : nil
             }
+            guard let overall = rate(requests) else { continue }
+            rows.append(.init(provider: key.provider, model: key.id, name: ModelDisplay.name(key.id, provider: key.provider),
+                              overall: overall, previous: compare ? rate(prior) : nil,
+                              byDate: dates.map(rate), byHour: (0..<24).map { rate(hours[$0] ?? []) }))
         }
         return rows
     }

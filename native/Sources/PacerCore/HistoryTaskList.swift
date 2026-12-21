@@ -232,8 +232,7 @@ package struct HistoryTaskIndex: Sendable {
             var usage = HistoryUsage()
             for part in list { usage.add(part.usage) }
             usage.tasks = 1
-            // Day medians weighted by their samples; speeds keep one basis.
-            let basis = list.max { $0.rate.samples < $1.rate.samples }?.rate.basis ?? first.rate.basis
+            // Day medians weighted by their samples.
             func mean(_ rates: [HistoryRate], _ value: (HistoryRate) -> Double?, _ weight: (HistoryRate) -> Int) -> (Double?, Int) {
                 let known = rates.compactMap { rate in value(rate).map { ($0, weight(rate)) } }.filter { $0.1 > 0 }
                 let n = known.reduce(0) { $0 + $1.1 }
@@ -241,13 +240,13 @@ package struct HistoryTaskIndex: Sendable {
                 return (known.reduce(0) { $0 + $1.0 * Double($1.1) } / Double(n), n)
             }
             let rates = list.map(\.rate)
-            let (median, samples) = mean(rates.filter { $0.basis == basis }, \.median, \.samples)
+            let (median, samples) = mean(rates, \.median, \.samples)
             let (ttft, ttftSamples) = mean(rates, \.ttftMS, \.ttftSamples)
             return HistoryTaskRow(day: first.day, id: id, provider: first.provider, project: first.project, host: first.host,
                                   model: first.model, origin: first.origin, transport: first.transport,
                                   start: list.map(\.start).min() ?? first.start, last: list.map(\.last).max() ?? last.last,
                                   result: last.result, usage: usage,
-                                  rate: HistoryRate(basis: basis, median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples))
+                                  rate: HistoryRate(median: median, samples: samples, ttftMS: ttft, ttftSamples: ttftSamples))
         }
     }
 

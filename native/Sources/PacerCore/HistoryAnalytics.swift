@@ -4,7 +4,6 @@ package enum HistoryPeriod: String, Codable, Sendable { case day, week, month, y
 package enum HistoryMetric: String, Codable, Sendable, CaseIterable { case tokens, value, time, hit, quota }
 package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { case service, type, model, project, source }
 package enum HistorySpeedAxis: String, Codable, Sendable { case date, hour }
-package enum HistoryRateBasis: String, Codable, Sendable { case generation, throughput }
 
 package struct HistoryQuery: Sendable {
     package var period: HistoryPeriod
@@ -147,46 +146,37 @@ package struct HistoryBucket: Codable, Sendable {
     package let services: [HistoryServiceUsage]
 }
 package struct HistoryRate: Codable, Sendable {
-    package let basis: HistoryRateBasis
+    /// Median speed of the responses, in output tokens per second.
     package let median: Double?
     package let samples: Int
     package let ttftMS: Double?
     package let ttftSamples: Int
 
-    // The hour and date curves share lightweight samples, including imported
-    // throughput. Avoid copying full requests into every bin of both curves.
+    // The hour and date curves share lightweight samples. Avoid copying full
+    // requests into every bin of both curves.
     struct Sample {
         let at, hourAt: Int
-        let generation, throughput, ttft: Double?
-        let imported: Bool
+        let speed, ttft: Double?
 
         init?(_ r: HistoryRequest) {
             guard !r.partial else { return nil }
-            let measured = r.timing != .unavailable && (r.tokens.output ?? 0) > 0
-            at = r.at; hourAt = r.start ?? r.at; imported = r.imported
-            generation = measured ? r.generationRate : nil
-            throughput = measured ? r.throughput : nil
+            at = r.at; hourAt = r.start ?? r.at
+            speed = r.timing != .unavailable && (r.tokens.output ?? 0) > 0 ? r.tokensPerSecond : nil
             ttft = r.firstOutput == .unavailable ? nil : r.ttft.map(Double.init)
-            if generation == nil && throughput == nil && ttft == nil { return nil }
+            if speed == nil && ttft == nil { return nil }
         }
     }
-    init(basis: HistoryRateBasis, median: Double?, samples: Int, ttftMS: Double?, ttftSamples: Int) {
-        self.basis = basis; self.median = median; self.samples = samples
+    init(median: Double?, samples: Int, ttftMS: Double?, ttftSamples: Int) {
+        self.median = median; self.samples = samples
         self.ttftMS = ttftMS; self.ttftSamples = ttftSamples
     }
-    init(_ values: [Sample], basis: HistoryRateBasis) {
-        self.basis = basis
-        let speeds = values.compactMap { basis == .generation ? $0.generation : $0.throughput }
+    init(_ values: [Sample]) {
+        let speeds = values.compactMap(\.speed)
         let times = values.compactMap(\.ttft)
         median = historyMedian(speeds); samples = speeds.count
         ttftMS = historyMedian(times); ttftSamples = times.count
     }
-    static func preferred(_ requests: [HistoryRequest]) -> Self {
-        let samples = requests.compactMap(Sample.init)
-        if samples.contains(where: \.imported) { return Self(samples, basis: .throughput) }
-        let generation = Self(samples, basis: .generation)
-        return generation.median == nil ? Self(samples, basis: .throughput) : generation
-    }
+    init(requests: [HistoryRequest]) { self.init(requests.compactMap(Sample.init)) }
 }
 
 typealias HistoryRange = Range<Int>

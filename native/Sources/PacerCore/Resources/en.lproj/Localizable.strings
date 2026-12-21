@@ -2033,8 +2033,6 @@
 "history.speed" = "Speed";
 "history.median" = "Median speed";
 "history.ttft" = "TTFT";
-"history.generation" = "Generation speed";
-"history.throughput" = "Response speed including first-token wait";
 "history.project" = "Project";
 "history.share" = "Quota share";
 "history.cache" = "Context and cache";
@@ -2152,14 +2150,13 @@
 "history.commandHint" = "Commands come from the original conversation when you open this task. History keeps only tool names and timing.";
 "history.mode" = "Mode";
 "history.sorted" = "By time spent";
-"history.generationTime" = "Generation time";
+"history.replyTime" = "Reply time";
 "history.low" = "Lowest";
 "history.estimate" = "About %@";
 "history.quotaUsed" = "Used %@";
 "history.emptyTask" = "There’s no detail for this task in this period.";
 "history.extraCost" = "Extra cost";
 "history.earlyTime" = "Used up on %@";
-"history.requestSpeed" = "Speed including wait";
 "history.load" = "Loading…";
 "history.samples" = "%@ measurements";
 "history.minutes" = "min";

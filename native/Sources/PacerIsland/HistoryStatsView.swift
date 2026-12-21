@@ -50,7 +50,7 @@ struct HistoryStatsView: View {
             HistoryStatsUsage(state: state, overview: overview, metric: metric)
         }
         HistoryActivityCard(state: state, activity: overview.activity)
-        if overview.models.contains(where: { $0.usage.tokens.total > 0 || $0.generation != nil || $0.throughput != nil }) {
+        if overview.models.contains(where: { $0.usage.tokens.total > 0 || $0.speed != nil || $0.ttft != nil }) {
             HistoryModelsCard(state: state, overview: overview)
         }
         if !overview.projects.isEmpty { HistoryProjectsCard(state: state, overview: overview, metric: metric) }
@@ -428,16 +428,16 @@ struct HistoryTrend: View {
 }
 
 /// Speeds by model: each line is the median, its shade the 10th to 90th
-/// percentile; switch to TTFT or the response speed with the first-token wait.
+/// percentile; switch to TTFT, which only live measurements have.
 struct HistoryModelsCard: View {
     @ObservedObject var state: HistoryPageState
     let overview: HistoryOverview
-    @State private var measure = Measure.generation
+    @State private var measure = Measure.speed
     @State private var byHour = false
     @State private var focus: Int?
     private typealias F = HistoryFormat
 
-    enum Measure: String, CaseIterable { case generation, ttft, throughput }
+    enum Measure: String, CaseIterable { case speed, ttft }
 
     private var models: [HistoryModelStat] { Array(overview.models.prefix(8)) }
     private var ranks: [String: Int] { HistoryPalette.modelRanks(overview.models.map { ($0.provider, $0.model) }) }
@@ -447,9 +447,8 @@ struct HistoryModelsCard: View {
 
     private func bands(_ m: HistoryModelStat) -> [HistoryBand?] {
         switch measure {
-        case .generation: return m.basis == .generation ? (byHour ? m.byHour : m.byDate) : []
+        case .speed: return byHour ? m.byHour : m.byDate
         case .ttft: return byHour ? m.ttftByHour : m.ttftByDate
-        case .throughput: return byHour ? m.throughputByHour : m.throughputByDate
         }
     }
     private func format(_ value: Double) -> String { measure == .ttft ? F.seconds(value) : F.rate(value) }
@@ -595,9 +594,8 @@ struct HistoryModelsCard: View {
             }
         }
     }
-    private func speed(_ m: HistoryModelStat) -> HistoryBand? { m.basis == .generation ? m.generation : m.throughput }
     private func change(_ m: HistoryModelStat) -> String {
-        guard let now = speed(m)?.median, let before = m.previous?.median, before > 0 else { return "—" }
+        guard let now = m.speed?.median, let before = m.previous?.median, before > 0 else { return "—" }
         let diff = now / before - 1
         if abs(diff) < 0.03 { return historyLabel("speedSame") }
         return historyLabel(diff > 0 ? "speedUp" : "speedDown", F.percent(abs(diff) * 100))
@@ -621,7 +619,7 @@ struct HistoryModelsCard: View {
                 } else { Text(historyLabel("tokenShare")) }
             }.frame(width: width(.share), alignment: .leading)
             Text(m.map { F.dollars($0.usage.apiDollars) } ?? historyLabel("value")).frame(width: width(.value), alignment: .trailing)
-            Text(m.map { F.rate(speed($0)?.median) } ?? historyLabel("median")).frame(width: width(.speed), alignment: .trailing)
+            Text(m.map { F.rate($0.speed?.median) } ?? historyLabel("median")).frame(width: width(.speed), alignment: .trailing)
             Text(m.map { F.seconds($0.ttft?.median) } ?? "TTFT").frame(width: width(.ttft), alignment: .trailing)
             Text(m.map(change) ?? historyLabel("versus." + overview.period.rawValue)).frame(width: width(.change), alignment: .trailing)
         }.historyTableRow()

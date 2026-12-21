@@ -36,7 +36,10 @@ final class HistoryAnalyticsTests: XCTestCase {
             let id = "r\(i)"
             let at = s.start + i * 4000 + (i >= 600 ? 120_000 : 0)
             let tokens = i >= 600 ? 80 : i.isMultiple(of: 2) ? 300 : 6
-            s.requests[id] = request(id, at, output: tokens, ttft: i == 510 ? 2990 : 1000)
+            var r = request(id, at, output: tokens)
+            // Too short to measure, so it has no speed and no trend point.
+            if i == 510 { r.end = at + 200 }
+            s.requests[id] = r
         }
         s.compactions = [.init(at: s.start + 300 * 4000 + 3500, trigger: .automatic)]
         let data = try source([s], .init(.day, anchor: monday.historyDate))
@@ -44,13 +47,13 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(page.requests.count, 256)
         XCTAssertEqual(page.timeline.count, 898)
         XCTAssertEqual(page.timeline[300].compactionAt, s.compactions.first?.at)
-        XCTAssertEqual(page.timeline[255].rate, 3)
-        XCTAssertEqual(page.timeline[256].rate, 150)
-        XCTAssertEqual(page.timeline[255].trend, 76.5)
-        XCTAssertEqual(page.timeline[256].trend, 76.5)
+        XCTAssertEqual(page.timeline[255].rate, 2)
+        XCTAssertEqual(page.timeline[256].rate, 100)
+        XCTAssertEqual(page.timeline[255].trend, 51)
+        XCTAssertEqual(page.timeline[256].trend, 51)
         XCTAssertNil(page.timeline[510].trend)
         XCTAssertFalse(page.timeline[600].follows(page.timeline[599]))
-        XCTAssertEqual(page.timeline[600].trend, 40)
+        XCTAssertEqual(try XCTUnwrap(page.timeline[600].trend), 80.0 / 3, accuracy: 1e-9)
         XCTAssertEqual(page.timeline.last?.read, 9000)
         XCTAssertEqual(page.timeline.last?.output, 80)
         for offset in [256, 512, 768] {
@@ -117,11 +120,14 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(summary.tokens.newInput, 6000)
         XCTAssertEqual(try XCTUnwrap(summary.tokens.hitPercent), 100 * 29 / 35.0, accuracy: 1e-7)
         XCTAssertEqual(period.projects.map(\.project), ["second","demo"])
-        XCTAssertEqual(period.speed.first?.overall.samples, 3)
-        XCTAssertEqual(period.speed.first?.overall.median, 100)
+        // One speed per model: requests with and without a first-token time.
+        XCTAssertEqual(period.speed.count, 1)
+        XCTAssertEqual(period.speed.first?.overall.samples, 4)
+        XCTAssertEqual(try XCTUnwrap(period.speed.first?.overall.median), 50, accuracy: 1e-9)
+        XCTAssertEqual(period.speed.first?.overall.ttftSamples, 3)
         XCTAssertEqual(period.speed.first?.byDate[0]?.ttftMS, 1000)
-        XCTAssertEqual(period.speed.first?.byHour[9]?.median, 75)
-        XCTAssertNil(period.speed.first?.byHour[11]); XCTAssertEqual(period.speed.last?.overall.samples, 4)
+        XCTAssertEqual(try XCTUnwrap(period.speed.first?.byHour[9]?.median), 100.0 / 3, accuracy: 1e-9)
+        XCTAssertNil(period.speed.first?.byHour[11])
         XCTAssertEqual(period.cache?.topProject, "demo")
         q.metric = .tokens
         XCTAssertEqual(try source(segments, q).periodPage().projects.first?.project, "demo")
@@ -142,8 +148,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.requests[0].nextTool, "read")
         XCTAssertTrue(task.requests[0].compaction && task.requests[1].afterCompaction)
         XCTAssertEqual(task.requests[0].compactionAt, start + 4000)
-        XCTAssertEqual(task.requests[2].generationRate, 150)
-        XCTAssertEqual(task.requests[2].throughput, 100)
+        XCTAssertEqual(task.requests[2].rate, 100)
         XCTAssertEqual(task.lanes.filter { $0.kind == .model }.count, 3)
         XCTAssertEqual(task.commandCount, 1)
         let encoded = try JSONEncoder().encode(task)
@@ -151,7 +156,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
     }
 
-    func testBothRatesRejectShortOrImplausibleWindowsWithoutClipping() throws {
+    func testSpeedRejectsShortOrImplausibleWindowsWithoutClipping() throws {
         func timed(_ id: String, _ offset: Int, _ duration: Int, _ output: Int, ttft: Int? = nil) -> HistoryRequest {
             var r = request(id, monday + offset, output: output, ttft: ttft)
             r.at = monday + offset + duration
@@ -161,22 +166,18 @@ final class HistoryAnalyticsTests: XCTestCase {
         }
         // Even a plausible 100 t/s cannot be measured over just 10 ms.
         let short = timed("short", 0, 10, 1)
-        XCTAssertNil(short.throughput)
         XCTAssertNil(short.tokensPerSecond)
         XCTAssertEqual(short.duration, 10)
         let fast = timed("fast", 1000, 300, 601, ttft: 0)
-        XCTAssertNil(fast.throughput)
-        XCTAssertNil(fast.generationRate)
+        XCTAssertNil(fast.tokensPerSecond)
         XCTAssertEqual(HistoryRate.Sample(fast)?.ttft, 0)
         let boundary = timed("limit", 2000, 250, 500, ttft: 0)
-        XCTAssertEqual(boundary.throughput, 2000)
-        XCTAssertEqual(boundary.generationRate, 2000)
+        XCTAssertEqual(boundary.tokensPerSecond, 2000)
+        // A first-token wait counts toward the reply time, so a late burst is no spike.
         let batch = timed("batch", 3000, 1000, 601, ttft: 700)
-        XCTAssertNil(batch.generationRate)
-        XCTAssertEqual(batch.throughput, 601)
+        XCTAssertEqual(batch.tokensPerSecond, 601)
         let normal = timed("normal", 4000, 2000, 180, ttft: 500)
-        XCTAssertEqual(normal.throughput, 90)
-        XCTAssertEqual(normal.generationRate, 120)
+        XCTAssertEqual(normal.tokensPerSecond, 90)
 
         var s = segment("codex", 0, 1, provider: .codex)
         let spike = timed("spike", 7000, 10, 1300)
@@ -184,15 +185,15 @@ final class HistoryAnalyticsTests: XCTestCase {
         for r in [short, fast, spike, valid] { s.requests[r.id] = r }
         let day = try source([s], .init(.day, anchor: monday.historyDate))
         let row = try XCTUnwrap(day.dayPage().tasks.first)
-        XCTAssertEqual(row.rate.basis, .throughput)
         XCTAssertEqual(row.rate.samples, 1)
         XCTAssertEqual(row.rate.median, 95)
         let page = try XCTUnwrap(day.taskPage(row.id))
         XCTAssertEqual(page.task.rate.median, 95)
-        XCTAssertEqual(page.requests.map(\.throughput), [nil, nil, nil, 95])
+        XCTAssertEqual(page.requests.map(\.rate), [nil, nil, nil, 95])
         XCTAssertEqual(page.timeline.map(\.rate), [nil, nil, nil, 95])
         let period = try source([s], .init(.week, anchor: now)).periodPage()
-        let rates = try XCTUnwrap(period.speed.first { $0.basis == .throughput })
+        let rates = try XCTUnwrap(period.speed.first)
+        XCTAssertEqual(period.speed.count, 1)
         XCTAssertEqual(rates.byDate[0]?.median, 95)
         XCTAssertEqual(rates.byHour[0]?.median, 95)
         XCTAssertEqual(rates.byDate[0]?.samples, 1)
@@ -246,58 +247,54 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(day.summary.usage?.tasks, 2)
     }
 
-    func testGenerationRateRequiresBothMinimumWindows() throws {
-        func timed(_ duration: Int, window: Int) -> HistoryRequest {
-            var r = request("r", monday, output: 50, ttft: duration - window)
+    func testSpeedCountsTheFirstTokenWaitAndNeedsAQuarterSecond() throws {
+        func timed(_ duration: Int, ttft: Int?) -> HistoryRequest {
+            var r = request("r", monday, output: 50, ttft: ttft)
             r.at = monday + duration
             r.end = r.at
             return r
         }
-        // Both thresholds are inclusive. Cross each independently by one millisecond.
-        XCTAssertEqual(timed(5000, window: 250).generationRate, 200)
-        XCTAssertEqual(try XCTUnwrap(timed(5000, window: 251).generationRate), 50_000.0 / 251)
-        XCTAssertNil(timed(4000, window: 249).generationRate)
-        XCTAssertNil(timed(5001, window: 250).generationRate)
-        XCTAssertEqual(timed(6000, window: 300).generationRate, 50_000.0 / 300)
-        XCTAssertNil(timed(6000, window: 299).generationRate)
+        // The window is inclusive at 250 ms. A first-token time never changes the speed.
+        XCTAssertEqual(timed(250, ttft: nil).tokensPerSecond, 200)
+        XCTAssertNil(timed(249, ttft: nil).tokensPerSecond)
+        XCTAssertEqual(timed(5000, ttft: 4750).tokensPerSecond, 10)
+        XCTAssertEqual(timed(5000, ttft: nil).tokensPerSecond, 10)
     }
 
-    func testBatchedOutputPreservesTimeSplitAndThroughputWithoutSpeedSpike() throws {
+    func testBatchedOutputKeepsTimeSplitAndSpeedWithoutSpike() throws {
         var s = segment("batch", 120, 1)
         var r = request("r", s.start, output: 492, ttft: 5147)
         r.at = s.start + 5155
         r.end = r.at
         s.requests[r.id] = r
-        let throughput = 492_000.0 / 5155
-        XCTAssertNil(r.generationRate)
-        XCTAssertEqual(r.tokensPerSecond, throughput)
+        let speed = 492_000.0 / 5155
+        XCTAssertEqual(r.tokensPerSecond, speed)
         let task = try XCTUnwrap(source([s], .init(.day, anchor: monday.historyDate)).taskPage(s.id))
         XCTAssertEqual(task.split.firstOutput, 5147)
         XCTAssertEqual(task.split.generation, 8)
         XCTAssertEqual(task.split.total, 60_000)
-        XCTAssertEqual(task.task.rate.basis, .throughput)
+        XCTAssertEqual(task.task.rate.median, speed)
         let detail = try XCTUnwrap(task.requests.first)
         XCTAssertEqual(detail.ttftMS, 5147)
-        XCTAssertEqual(detail.generationMS, 8)
-        XCTAssertNil(detail.generationRate)
-        XCTAssertEqual(detail.throughput, throughput)
+        XCTAssertEqual(detail.durationMS, 5155)
+        XCTAssertEqual(detail.rate, speed)
 
         var normal = segment("normal", 1440 + 180, 1)
         normal.requests["ok"] = request("ok", normal.start)
         let rows = try source([s, normal], .init(.week, anchor: now)).periodPage().speed
-        let generation = try XCTUnwrap(rows.first { $0.basis == .generation })
-        XCTAssertEqual(generation.overall.median, 50)
-        XCTAssertEqual(generation.overall.samples, 1)
-        XCTAssertEqual(generation.byDate[0]?.ttftMS, 5147)
-        XCTAssertNil(generation.byDate[0]?.median)
-        XCTAssertNil(generation.byHour[2]?.median)
-        XCTAssertEqual(generation.byHour[3]?.median, 50)
-        let requestSpeed = try XCTUnwrap(rows.first { $0.basis == .throughput })
-        XCTAssertEqual(requestSpeed.byDate[0]?.median, throughput)
-        XCTAssertEqual(requestSpeed.byHour[2]?.median, throughput)
+        XCTAssertEqual(rows.count, 1)
+        let model = try XCTUnwrap(rows.first)
+        XCTAssertEqual(model.overall.samples, 2)
+        XCTAssertEqual(model.overall.median, (speed + 100.0 / 3) / 2)
+        XCTAssertEqual(model.overall.ttftSamples, 2)
+        XCTAssertEqual(model.byDate[0]?.median, speed)
+        XCTAssertEqual(model.byDate[0]?.ttftMS, 5147)
+        XCTAssertEqual(model.byDate[1]?.median, 100.0 / 3)
+        XCTAssertEqual(model.byHour[2]?.median, speed)
+        XCTAssertEqual(model.byHour[3]?.median, 100.0 / 3)
     }
 
-    func testImportedThroughputChangesCurveOnlyAndLiveReportWithoutTTFTStaysLive() throws {
+    func testImportedAndLiveResponsesShareOneSpeed() throws {
         var s = segment("mixed", 120, 20)
         s.requests["a"] = request("a", s.start)
         s.requests["b"] = request("b", s.start + 8000, ttft: nil)
@@ -306,15 +303,17 @@ final class HistoryAnalyticsTests: XCTestCase {
         s.requests["c"] = imported
         let data = try source([s], .init(.week, anchor: now))
         let rows = data.periodPage().speed
-        let throughput = try XCTUnwrap(rows.first { $0.basis == .throughput })
-        XCTAssertEqual(throughput.overall.samples, 2)
-        XCTAssertEqual(throughput.overall.median, 100.0 / 3)
-        XCTAssertEqual(throughput.overall.ttftSamples, 1)
-        XCTAssertEqual(throughput.byDate[0]?.samples, 3)
-        XCTAssertEqual(throughput.byHour[2]?.samples, 3)
-        let generation = try XCTUnwrap(rows.first { $0.basis == .generation })
-        XCTAssertEqual(generation.byDate[0]?.samples, 1)
+        XCTAssertEqual(rows.count, 1)
+        let speed = try XCTUnwrap(rows.first)
+        XCTAssertEqual(speed.overall.samples, 3)
+        XCTAssertEqual(speed.overall.median, 100.0 / 3)
+        XCTAssertEqual(speed.overall.ttftSamples, 1)
+        XCTAssertEqual(speed.byDate[0]?.samples, 3)
+        XCTAssertEqual(speed.byHour[2]?.samples, 3)
         let task = try XCTUnwrap(data.taskPage(s.session))
+        XCTAssertEqual(task.task.rate.samples, 3)
+        XCTAssertEqual(task.task.rate.median, 100.0 / 3)
+        XCTAssertEqual(task.requests.map(\.rate), [100.0 / 3, 100.0 / 3, 200])
         XCTAssertEqual(task.split.model, 3000)
         XCTAssertEqual(task.split.firstOutput, 1000)
         XCTAssertEqual(task.split.generation, 2000)
@@ -332,7 +331,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         let task = try XCTUnwrap(data.taskPage(s.session))
         XCTAssertFalse(task.lanes.contains { $0.kind == .model })
         XCTAssertNil(task.split.model)
-        XCTAssertNil(task.requests.first?.throughput)
+        XCTAssertNil(task.requests.first?.rate)
     }
 
     func testCalendarEdgesAndInProgressComparison() throws {
@@ -405,7 +404,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.requests.last?.number, 300)
         XCTAssertEqual(task.lanes.filter { $0.kind == .model }.count, 299)
         XCTAssertEqual(task.lanes.last(where: { $0.kind == .model })?.requestNumber, 299)
-        XCTAssertNil(task.requests.last?.throughput)
+        XCTAssertNil(task.requests.last?.rate)
         XCTAssertEqual(task.split.total, 1800000)
         XCTAssertNil(reader.taskPage("missing"))
     }

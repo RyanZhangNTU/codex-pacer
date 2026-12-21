@@ -266,7 +266,7 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertEqual(scale.dot(fast).y, scale.y(scale.top))
         XCTAssertFalse(scale.dot(scale.top).hollow)
         XCTAssertEqual(scale.dot(100).y, scale.y(100))
-        XCTAssertEqual(page.requests.first?.throughput, 1700)
+        XCTAssertEqual(page.requests.first?.rate, 1700)
 
         let host = NSHostingView(rootView: VStack { HistoryTaskView(state: HistoryPageState(), page: page) }
             .frame(width: 695).environment(\.accessibilityEnabled, true))

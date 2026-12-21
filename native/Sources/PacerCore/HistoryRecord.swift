@@ -75,17 +75,14 @@ package struct HistoryRequest: Equatable, Sendable {
         guard let duration, let ttft, duration > ttft else { return nil }
         return duration - ttft
     }
-    var generationRate: Double? {
-        guard let ms = generation, let duration, ms * 20 >= duration else { return nil }
-        return rate(over: ms)
-    }
-    var throughput: Double? { duration.flatMap(rate) }
-    package var tokensPerSecond: Double? { generationRate ?? throughput }
-
-    // Reject implausible speeds on either basis without losing measured
-    // intervals used for the time split, request details and CSV.
-    private func rate(over ms: Int) -> Double? {
-        guard ms >= 250, let output = tokens.output else { return nil }
+    /// Output tokens, reasoning included, over the time from sending the
+    /// request to the end of its reply. The wait for the first token counts:
+    /// a reasoning model is already producing tokens then, and imported
+    /// requests have no first-token time, so one measure covers every request.
+    package var tokensPerSecond: Double? {
+        // Reject implausible speeds without losing measured intervals used
+        // for the time split, request details and CSV.
+        guard let ms = duration, ms >= 250, let output = tokens.output else { return nil }
         let speed = Double(output) * 1000 / Double(ms)
         return speed <= 2_000 ? speed : nil
     }

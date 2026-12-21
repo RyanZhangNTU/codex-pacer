@@ -191,6 +191,33 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertTrue(filtered.quota.isEmpty)
     }
 
+    func testStatsSpeedCountsImportedAndLiveRepliesAlike() async throws {
+        func reply(_ id: String, _ start: Int, output: Int, imported: Bool) -> HistoryRequest {
+            var r = request(id, start, output: output)
+            if imported { r.imported = true; r.ttft = nil; r.firstOutput = .unavailable }
+            return r
+        }
+        var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)
+        past.requests = ["p1": reply("p1", monday - 7 * day + 9 * hour + 5 * minute, output: 150, imported: true)]
+        var old = segment("old", monday + 9 * hour, minutes: 60)
+        old.requests = ["o1": reply("o1", monday + 9 * hour + 5 * minute, output: 150, imported: true)]
+        var live = segment("live", monday + day + 9 * hour, minutes: 60)
+        live.requests = ["l1": reply("l1", monday + day + 9 * hour + 5 * minute, output: 300, imported: false),
+                         "l2": reply("l2", monday + day + 9 * hour + 9 * minute, output: 300, imported: false)]
+        let recorder = try await recorder([past, old, live])
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+        let model = try XCTUnwrap(week.models.first { $0.model == "claude-opus-5-5" })
+        // An imported reply has no first-token time but counts toward speed like a live one.
+        XCTAssertEqual(model.speed?.samples, 3)
+        XCTAssertEqual(model.speed?.median, 100)
+        XCTAssertEqual(model.ttft?.samples, 2)
+        XCTAssertEqual(model.byDate[0]?.median, 50)
+        XCTAssertEqual(model.byDate[1]?.median, 100)
+        XCTAssertNil(model.ttftByDate[0])
+        XCTAssertEqual(model.ttftByDate[1]?.median, 1000)
+        XCTAssertEqual(model.previous?.median, 50)
+    }
+
     func testOverviewHighlightsMatchThePeriodSummary() async throws {
         // Twice last week's tokens and time.
         var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)

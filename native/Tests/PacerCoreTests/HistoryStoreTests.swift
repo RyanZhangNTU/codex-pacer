@@ -398,7 +398,7 @@ extension HistoryStoreTests {
         XCTAssertTrue(task.messages.isEmpty); XCTAssertTrue(task.tools.isEmpty)
         XCTAssertEqual(task.task.usage.runningMS, 0); XCTAssertEqual(task.split.total, 0)
         XCTAssertEqual(task.task.usage.tokens.total, 130); XCTAssertEqual(task.count, 1)
-        XCTAssertEqual(task.requests.first?.throughput, 20); XCTAssertEqual(task.requests.first?.context, 130)
+        XCTAssertEqual(task.requests.first?.rate, 20); XCTAssertEqual(task.requests.first?.context, 130)
         XCTAssertEqual(task.requests.first?.partial, false)
         s.transport = .ssh; s.host = key.digest("host", "fixture")
         let bytes = try HistoryShard.encode(.init(segments: [id: s]), base: base)

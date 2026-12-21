@@ -41,8 +41,11 @@ package struct HistoryRequestDetail: Codable, Sendable {
     package var number: Int
     package let at: Int
     package let model: String?
-    package let sent, end, ttftMS, generationMS: Int?
-    package let generationRate, throughput: Double?
+    package let sent, end, ttftMS: Int?
+    /// From sending the request to the end of its reply.
+    package let durationMS: Int?
+    /// Output tokens per second over that time.
+    package let rate: Double?
     package let tokens: HistoryTokenBreakdown
     package let context, capacity: Int?
     package let contextPercent: Double?
@@ -67,12 +70,12 @@ package struct HistoryTimelineSample: Codable, Sendable, Equatable {
         segment == prior.segment && start - prior.end <= 60_000 && midpoint > prior.midpoint
     }
 
-    static func series(_ requests: [HistoryRequestDetail], basis: HistoryRateBasis) -> [Self] {
+    static func series(_ requests: [HistoryRequestDetail]) -> [Self] {
         var points = requests.enumerated().map { index, r in
             Self(number: index + 1, segment: r.segment, start: r.sent ?? r.at, end: r.end ?? r.at,
                  read: r.tokens.read, write: r.tokens.write, input: r.tokens.input,
                  output: r.tokens.output, capacity: r.capacity ?? 0, compactionAt: r.compactionAt,
-                 rate: basis == .generation ? r.generationRate : r.throughput)
+                 rate: r.rate)
         }
         points.sort { ($0.start, $0.number) < ($1.start, $1.number) }
         // An even window keeps alternating fast and slow requests from
@@ -184,7 +187,7 @@ extension HistoryAnalytics {
                      host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
                      origin: origin, transport: segment.transport,
                      start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
-                     result: result, usage: usage(items, in: current), rate: .preferred(requests))
+                     result: result, usage: usage(items, in: current), rate: HistoryRate(requests: requests))
     }
 
     func taskRows() -> [HistoryTaskRow] {
@@ -273,8 +276,7 @@ extension HistoryAnalytics {
                     fraction = TaskContextLevel(used: context, capacity: capacity, at: r.at.historyDate, codex: s.provider == .codex).map { $0.fraction * 100 }
                 }
                 details.append(.init(id: r.id, segment: s.id, number: 0, at: r.at, model: r.model,
-                    sent: r.start, end: r.end, ttftMS: r.ttft, generationMS: r.generation,
-                    generationRate: r.generationRate, throughput: r.throughput,
+                    sent: r.start, end: r.end, ttftMS: r.ttft, durationMS: r.duration, rate: r.tokensPerSecond,
                     tokens: tokens, context: r.context, capacity: r.capacity, contextPercent: fraction,
                     compaction: before[i] != nil, afterCompaction: before[i - 1] != nil, compactionAt: before[i],
                     nextTool: following, estimated: r.timing == .observed || r.firstOutput == .observed, partial: r.partial))
@@ -299,7 +301,7 @@ extension HistoryAnalytics {
         }
         return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
                      split: Self.split(running, lanes, unsplit: unsplit),
-                     timeline: HistoryTimelineSample.series(details, basis: task.rate.basis),
+                     timeline: HistoryTimelineSample.series(details),
                      requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: total, commandCount: commands, automatic: automatic,
                      peakContextPercent: details.compactMap(\.contextPercent).max(),
@@ -324,9 +326,7 @@ extension HistoryAnalytics {
             }
         }
         open.sort { ($0.start, $0.id) < ($1.start, $1.id) }
-        let basis = task.rate.basis
-        let rate = details.last { (basis == .generation ? $0.generationRate : $0.throughput) != nil }
-            .flatMap { basis == .generation ? $0.generationRate : $0.throughput }
+        let rate = details.last { $0.rate != nil }?.rate
         var context = details.last { $0.contextPercent != nil }.map { ($0.at, $0.context, $0.contextPercent) }
         if let s = latest, let at = s.contextAt, at >= (context?.0 ?? 0),
            let level = TaskContextLevel(used: s.context, capacity: s.capacity, at: at.historyDate, codex: s.provider == .codex) {

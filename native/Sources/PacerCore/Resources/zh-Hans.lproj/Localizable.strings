@@ -2033,8 +2033,6 @@
 "history.speed" = "速度";
 "history.median" = "速度（中位数）";
 "history.ttft" = "TTFT";
-"history.generation" = "生成速度";
-"history.throughput" = "含首字等待的响应速度";
 "history.project" = "项目";
 "history.share" = "额度占比";
 "history.cache" = "上下文与缓存";
@@ -2152,14 +2150,13 @@
 "history.commandHint" = "命令打开时从原对话读取，记录里只有工具名和用时。";
 "history.mode" = "方式";
 "history.sorted" = "按用时排";
-"history.generationTime" = "生成用时";
+"history.replyTime" = "回复用时";
 "history.low" = "最低";
 "history.estimate" = "约 %@";
 "history.quotaUsed" = "用了 %@";
 "history.emptyTask" = "这段时间没有这个任务的详情。";
 "history.extraCost" = "因此多花的钱";
 "history.earlyTime" = "%@ 用完";
-"history.requestSpeed" = "含等待的速度";
 "history.load" = "正在读取…";
 "history.samples" = "%@ 次测量";
 "history.minutes" = "分";

@@ -172,15 +172,17 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(task.split.tools, 9000)
         XCTAssertEqual(task.split.other, 2000)
         XCTAssertEqual(task.split.total, 25000)
-        XCTAssertEqual(task.requests.map(\.throughput), [10, 7.5])
-        XCTAssertTrue(task.requests.allSatisfy { $0.generationRate == nil && $0.generationMS == nil && $0.ttftMS == nil })
-        XCTAssertEqual(row.rate.basis, .throughput)
+        XCTAssertEqual(task.requests.map(\.rate), [10, 7.5])
+        XCTAssertEqual(task.requests.map(\.durationMS), [6000, 8000])
+        XCTAssertTrue(task.requests.allSatisfy { $0.ttftMS == nil })
+        XCTAssertEqual(row.rate.median, 8.75)
         for period in [HistoryPeriod.week, .month] {
             let page = try await reader.analytics(.init(period, anchor: anchor), now: now).periodPage()
-            XCTAssertEqual(page.speed.map(\.basis), [.throughput])
+            XCTAssertEqual(page.speed.count, 1)
+            // Imported replies count like live ones; only live ones carry TTFT.
             let speed = try XCTUnwrap(page.speed.first)
-            XCTAssertNil(speed.overall.median); XCTAssertNil(speed.overall.ttftMS)
-            XCTAssertEqual(speed.overall.samples, 0)
+            XCTAssertEqual(speed.overall.median, 8.75); XCTAssertNil(speed.overall.ttftMS)
+            XCTAssertEqual(speed.overall.samples, 2)
             XCTAssertEqual(speed.byDate.compactMap { $0?.median }, [8.75])
             XCTAssertEqual(speed.byHour.compactMap { $0?.median }, [8.75])
         }

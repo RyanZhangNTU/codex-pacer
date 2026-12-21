@@ -21,17 +21,15 @@ struct HistoryRollupCell: Sendable {
     var unpointed = 0
 }
 
-/// One response's speeds. Missing values are NaN to keep the sample small.
+/// One response's speed and first-token time. Missing values are NaN to keep the sample small.
 struct HistorySpeedSample: Sendable {
     let hour: UInt8
-    let imported: Bool
-    let generation, throughput, ttft: Float
+    let speed, ttft: Float
 
     init?(_ r: HistoryRequest, hour: Int) {
         guard let sample = HistoryRate.Sample(r) else { return nil }
-        self.hour = UInt8(clamping: hour); imported = sample.imported
-        generation = sample.generation.map(Float.init) ?? .nan
-        throughput = sample.throughput.map(Float.init) ?? .nan
+        self.hour = UInt8(clamping: hour)
+        speed = sample.speed.map(Float.init) ?? .nan
         ttft = sample.ttft.map(Float.init) ?? .nan
     }
 }
