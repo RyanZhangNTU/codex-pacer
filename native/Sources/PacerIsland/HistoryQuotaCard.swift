@@ -70,12 +70,12 @@ struct HistoryQuotaCard: View {
             }
             HistoryCard {
                 HistoryHeading("weekly", historyLabel("estimator.note"))
-                if weekly.cycles.contains(where: { $0.observations.contains { $0.tokensPerPoint != nil } }) {
+                if weekly.cycles.contains(where: { !$0.observations.isEmpty }) {
                     HStack(alignment: .top, spacing: 22) {
                         VStack(alignment: .leading, spacing: 8) {
                             HistoryDots(allowance: weekly)
                         }
-                        weeklyFacts(weekly.cycles.last, short: short).frame(width: 242)
+                        weeklyFacts(weekly, short: short).frame(width: 242)
                     }
                 } else {
                     Text(historyLabel("warmup")).historyNote()
@@ -84,17 +84,24 @@ struct HistoryQuotaCard: View {
         }
     }
 
+    /// A limit in whole dollars, like the cycle labels beside it.
+    private func limit(_ dollars: Double) -> String { dollars >= 10 ? F.wholeDollars(dollars) : F.dollars(dollars) }
+
     @ViewBuilder
-    private func weeklyFacts(_ current: HistoryCycle?, short: HistoryAllowance?) -> some View {
-        if let current, let cap = current.capTokens {
+    private func weeklyFacts(_ weekly: HistoryAllowance, short: HistoryAllowance?) -> some View {
+        if let current = weekly.cycles.last, let dollars = current.apiDollars {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text(historyLabel("basis")).historyNote()
+                    Text(historyLabel("api")).historyNote()
                     if current.partial { Text(historyLabel("partial")).historyNote() }
                 }
-                Text(historyLabel("oneWeek", F.tokens(cap))).historyValue(20)
-                if let value = short?.cycles.last?.capTokens ?? short?.typicalTokens {
-                    HistoryLine("short", historyLabel("estimate", F.tokens(value)))
+                Text(historyLabel("oneWeek", limit(dollars))).historyValue(20)
+                if !weekly.models.isEmpty {
+                    Text(historyLabel("basis")).historyNote().padding(.top, 4)
+                    ForEach(weekly.models, id: \.model) { HistoryModelLine(cap: $0, provider: weekly.provider) }
+                }
+                if let value = short?.cycles.last?.apiDollars ?? short?.typicalDollars {
+                    HistoryLine("short", historyLabel("estimate", limit(value)))
                 }
                 if let change = current.changePercent {
                     if current.possibleReduction {
@@ -104,10 +111,29 @@ struct HistoryQuotaCard: View {
                     }
                 }
                 HistoryLine("confidenceTitle", historyLabel("confidence", F.count(current.support)))
-                if let text = current.apiText { HistoryLine("api", text) }
             }
         } else {
             Text(historyLabel("warmup")).historyNote()
+        }
+    }
+}
+
+/// One of the service's newest models and how many of its tokens the limit
+/// holds. A model with extra included usage says so.
+private struct HistoryModelLine: View {
+    let cap: HistoryModelCap
+    let provider: AgentProvider
+    var body: some View {
+        VStack(spacing: 8) {
+            Rectangle().fill(MainPalette.separator).frame(height: 1)
+            HStack(spacing: 6) {
+                Text(ModelDisplay.name(cap.model, provider: provider))
+                if cap.times != 1 {
+                    Text(historyLabel("timesUsage", HistoryFormat.number(cap.times, 1))).historyNote()
+                }
+                Spacer()
+                Text(HistoryFormat.tokens(cap.tokens))
+            }
         }
     }
 }
@@ -213,7 +239,7 @@ private struct HistoryDots: View {
         let rows = allowance.cycles
         let color = allowance.provider.tint
         let maximum = rows.map { row in
-            max((row.capTokens ?? 0) / 100, row.observations.compactMap(\.tokensPerPoint).max() ?? 0)
+            max((row.apiDollars ?? 0) / 100, row.observations.map(\.dollarsPerPoint).max() ?? 0)
         }.max() ?? 0
         let top = HistoryChart.top(maximum)
         Chart {
@@ -225,28 +251,26 @@ private struct HistoryDots: View {
                             HistoryChart.label(historyLabel("planChange"))
                         }
                 }
-                if let cap = row.capTokens {
+                if let cap = row.apiDollars {
                     RuleMark(xStart: .value("", Double(i)), xEnd: .value("", Double(i+1)),
                              y: .value("", cap / 100)).foregroundStyle(color).lineStyle(StrokeStyle(lineWidth: 2))
                 }
                 ForEach(row.observations.indices, id: \.self) { index in
                     let dot = row.observations[index]
-                    if let tokens = dot.tokensPerPoint {
-                        let begin = historyBegin(rows, i)
-                        let fraction = Double(dot.at - begin) / Double(max(1, row.reset - begin))
-                        PointMark(x: .value(historyLabel("cycle"), Double(i) + min(1, max(0, fraction))),
-                                  y: .value(historyLabel("point"), tokens))
-                            .symbol {
-                                if dot.included {
-                                    Circle().fill(color).frame(width: 6, height: 6)
-                                        .overlay(Circle().stroke(MainPalette.card, lineWidth: 0.8))
-                                } else if tokens < top * 0.02 {
-                                    Circle().fill(Color.gray.opacity(0.18)).frame(width: 2, height: 2)
-                                } else {
-                                    Circle().fill(Color.gray.opacity(0.5)).frame(width: 3.5, height: 3.5)
-                                }
+                    let begin = historyBegin(rows, i)
+                    let fraction = Double(dot.at - begin) / Double(max(1, row.reset - begin))
+                    PointMark(x: .value(historyLabel("cycle"), Double(i) + min(1, max(0, fraction))),
+                              y: .value(historyLabel("point"), dot.dollarsPerPoint))
+                        .symbol {
+                            if dot.included {
+                                Circle().fill(color).frame(width: 6, height: 6)
+                                    .overlay(Circle().stroke(MainPalette.card, lineWidth: 0.8))
+                            } else if dot.dollarsPerPoint < top * 0.02 {
+                                Circle().fill(Color.gray.opacity(0.18)).frame(width: 2, height: 2)
+                            } else {
+                                Circle().fill(Color.gray.opacity(0.5)).frame(width: 3.5, height: 3.5)
                             }
-                    }
+                        }
                 }
             }
         }
@@ -259,7 +283,7 @@ private struct HistoryDots: View {
                 }
             }
         }
-        .historyYAxis(top: top, padding: 4) { F.tokens($0) }
+        .historyYAxis(top: top, padding: 4) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, 2) }
         .frame(height: 154)
         VStack(alignment: .leading, spacing: 4) {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))

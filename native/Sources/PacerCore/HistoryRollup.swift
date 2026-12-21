@@ -111,8 +111,8 @@ extension HistoryAnalytics {
                     else if s.provider == .deepseek { cell.usage.partial = true }
                     if let cycle {
                         if let point = cycle.point(at: r.at, scope: r.scope) {
-                            let usd = pricing.weight(r, provider: s.provider).usd
-                            cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + usd / point
+                            let dollars = pricing.weight(r, provider: s.provider).quota
+                            cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + dollars / point
                         } else { cell.unpointed += 1 }
                     }
                 }

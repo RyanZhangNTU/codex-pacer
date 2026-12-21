@@ -2050,7 +2050,8 @@
 "history.remaining" = "本周期剩余";
 "history.details" = "额度详情";
 "history.api" = "按 API 价格";
-"history.basis" = "按你最近的用法折算";
+"history.basis" = "按你最近的用法折算成 Token";
+"history.timesUsage" = "%@ 倍用量";
 "history.local" = "这台 Mac";
 "history.other" = "别的设备（估算）";
 "history.summary" = "概况";
@@ -2101,7 +2102,6 @@
 "history.spans" = "计入估算";
 "history.excluded" = "其他记录";
 "history.empty" = "这段时间还没有记录";
-"history.api.week" = "约 $%@ / 周";
 "history.privacy" = "只记时间、服务、项目、模型、速度、用量和工具名，不含对话内容和命令原文。记录只存在这台 Mac 上。";
 "history.remove" = "清除记录";
 "history.confirm" = "清除这台 Mac 上的全部历史记录？";
@@ -2130,7 +2130,7 @@
 "history.projected" = "重置时约 %@";
 "history.limitDown" = "你的每周上限可能减少了约 %@。";
 "history.relative" = "和之前比";
-"history.point" = "每 1% 对应的 Token";
+"history.point" = "每 1% 对应的 API 价值";
 "history.confidence" = "%@ 次相近的结果";
 "history.onlyLocal" = "可能只有这台 Mac 在用";
 "history.alsoOther" = "可能有别的设备也在用";

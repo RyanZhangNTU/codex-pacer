@@ -3,7 +3,8 @@ import Foundation
 // All public quota values are percentage points, absolute times are Unix ms.
 package struct HistoryCrossing: Codable, Sendable {
     package let at: Int
-    package let tokensPerPoint: Double?
+    /// API dollars per point as plan usage counts them.
+    package let dollarsPerPoint: Double
     package let included: Bool
 }
 /// Why a window ended before its deadline: a redeemed reset credit, an early
@@ -21,9 +22,9 @@ package struct HistoryCycle: Codable, Sendable {
     package let interrupted: Bool
     package let partial: Bool
     package let coverageGap: Bool
-    package let capTokens: Double?
+    /// The estimated limit in API dollars as plan usage counts them: at API
+    /// prices for most models, less for one with extra included usage.
     package let apiDollars: Double?
-    package let apiText: String?
     package let changePercent: Double?
     package let possibleReduction: Bool
     package let support: Int
@@ -31,7 +32,7 @@ package struct HistoryCycle: Codable, Sendable {
     package let ended: HistoryCycleEnd?
     /// The first window on a new plan. Averages and the cap restart here.
     package let planChanged: Bool
-    /// The used share at the estimated API price per point, in US dollars.
+    /// What the used share cost at API prices, at this window's own model mix.
     package let value: Double?
 }
 package struct HistoryQuotaBar: Codable, Sendable {
@@ -52,11 +53,21 @@ package struct HistoryWindowUse: Codable, Sendable {
     package let ended: HistoryCycleEnd?
     package let interrupted, partial: Bool
 }
+/// What the latest limit holds in one of the service's newest models, at the
+/// recent mix of token types. `times` is the model's included plan usage
+/// relative to its API price, as the service announced it.
+package struct HistoryModelCap: Codable, Sendable, Equatable {
+    package let model: String
+    package let times: Double
+    package let tokens: Double
+}
 package struct HistoryAllowance: Codable, Sendable {
     package let provider: AgentProvider
     package let minutes: Int
     package let cycles: [HistoryCycle]
-    package let typicalTokens: Double?
+    /// The latest window's limit in each of the newest models, newest first.
+    package let models: [HistoryModelCap]
+    package let typicalDollars: Double?
     package let exhaustedCount: Int
     package let averageUsed: Double?
     package let averageCycleCount: Int
@@ -84,6 +95,9 @@ struct HistoryCharge: Sendable {
     let at: Int
     let scope: String?
     let weight: HistoryWeight
+    /// The same tokens on the service's newest models, which converts a
+    /// limit into tokens. Zero for unscoped or unpriced requests.
+    let newest: SIMD3<Double>
 
     init(_ r: HistoryRequest, provider: AgentProvider, pricing: HistoryPricing) {
         at = r.at
@@ -92,8 +106,8 @@ struct HistoryCharge: Sendable {
         if scope == nil { value = HistoryWeight(raw: value.raw, incomplete: 1) }
         else { value.scopedRaw = value.raw }
         value.requests = 1
-        if value.incomplete > 0 { value.uncertainRaw = value.raw - value.unknown }
         weight = value
+        newest = scope == nil ? .zero : pricing.newestPrices(r, provider: provider) ?? .zero
     }
 }
 
@@ -141,11 +155,11 @@ struct HistoryQuotaEstimator: Sendable {
         /// Moving both crossings to the other end of their reading intervals
         /// changes the price by at most 15%.
         let precise: Bool
-        var value: Double { weight.usd / points }
+        var value: Double { weight.quota / points }
         /// Most local tokens are priced and come from the verified account.
         /// Unverified ones, such as an SSH host's, count like another device.
         var shown: Bool { weight.unknown <= weight.raw / 50 && 2 * (weight.raw - weight.scopedRaw) <= weight.raw }
-        var usable: Bool { shown && precise && weight.usd > 0 }
+        var usable: Bool { shown && precise && weight.quota > 0 }
     }
     struct Cycle: Sendable {
         let first: HistoryQuota
@@ -158,7 +172,7 @@ struct HistoryQuotaEstimator: Sendable {
         var planChanged = false
         var hasGap = false
         var exhausted: Int?
-        /// US dollars per point at API prices.
+        /// API dollars per point as plan usage counts them.
         var point: Double?
         /// Observations that agree on the point, earlier windows' included.
         var support = 0
@@ -187,25 +201,31 @@ struct HistoryQuotaEstimator: Sendable {
     // Later crossings can inform attribution, but cannot turn an empty
     // historical period into a period with readings.
     let lastReadingAt: Int
-    private let mix: HistoryWeight
+    /// Tokens of the last 14 days' verified requests and what they cost on
+    /// each of the newest models, in API dollars as plan usage counts them.
+    private let mixTokens: Int
+    private let mixPrices: SIMD3<Double>
     private let weights: HistoryWeights
     private let now: Int
+    /// The service's newest models and their included usage per API dollar.
+    private let newest: [(id: String, times: Double)]
 
     init?(samples: [HistoryQuota], requests: [HistoryRequest], gaps: [Int], pricing: HistoryPricing,
           calendar: Calendar, now: Int, through: Int? = nil) {
         guard let provider = samples.first?.provider else { return nil }
         let charges = requests.map { HistoryCharge($0, provider: provider, pricing: pricing) }.sorted { $0.at < $1.at }
-        self.init(samples: samples, sortedCharges: charges, gaps: gaps, calendar: calendar, now: now, through: through)
+        self.init(samples: samples, sortedCharges: charges, gaps: gaps, newest: pricing.newest(provider),
+                  calendar: calendar, now: now, through: through)
     }
 
-    init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], gaps: [Int],
+    init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], gaps: [Int], newest: [(id: String, times: Double)],
           calendar: Calendar, now: Int, through: Int? = nil) {
         let cutoff = min(now, through ?? now)
         let usable = samples.filter { $0.serviceWide && $0.at <= now && ($0.reset ?? 0) > $0.at &&
             [300, 10080].contains($0.minutes) && (0...100).contains($0.used) }.sorted { $0.at < $1.at }
         guard let latest = usable.last(where: { $0.at <= cutoff }), let reset = latest.reset else { return nil }
         let provider = latest.provider, minutes = latest.minutes, scope = latest.scope
-        self.provider = provider; self.minutes = minutes; self.scope = scope; self.now = now
+        self.provider = provider; self.minutes = minutes; self.scope = scope; self.now = now; self.newest = newest
         lastReadingAt = latest.at
         let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
@@ -295,7 +315,7 @@ struct HistoryQuotaEstimator: Sendable {
             if let crossing {
                 let measured = weights.between(crossing.upper, next.upper)
                 let shifted = weights.between(crossing.lower, next.lower)
-                let precise = measured.usd > 0 && abs(shifted.usd - measured.usd) <= 0.15 * measured.usd
+                let precise = measured.quota > 0 && abs(shifted.quota - measured.quota) <= 0.15 * measured.quota
                 list[i].observations.append(.init(at: q.at, points: next.level - crossing.level, weight: measured, precise: precise))
             }
             crossing = next
@@ -304,7 +324,12 @@ struct HistoryQuotaEstimator: Sendable {
         // conversion mix and comparisons inside the surviving series.
         let mixEnd = max(cutoff, list.last?.last.at ?? cutoff)
         let recent = calendar.date(byAdding: .day, value: -14, to: mixEnd.historyDate)?.historyMS ?? mixEnd
-        mix = weights.between(max(recent, (list.first?.first.at ?? mixEnd) - 1), mixEnd)
+        let mixStart = max(recent, (list.first?.first.at ?? mixEnd) - 1)
+        var mixTokens = 0, mixPrices = SIMD3<Double>()
+        for charge in sortedCharges where charge.scope == scope && charge.at > mixStart && charge.at <= mixEnd && charge.newest != .zero {
+            mixTokens += charge.weight.raw; mixPrices += charge.newest
+        }
+        self.mixTokens = mixTokens; self.mixPrices = mixPrices
         archivedCount = archived.count
         list = archived + list
         Self.estimate(&list, weekly: minutes == 10080, calendar: calendar)
@@ -415,10 +440,14 @@ struct HistoryQuotaEstimator: Sendable {
         guard self.scope == scope, let first = cycles.first, at >= first.first.at else { return nil }
         return cycles.last { $0.start <= at && at < $0.reset && (!$0.interrupted || $0.first.at <= at && at <= $0.last.at) }?.point
     }
-    private func converted(_ dollars: Double) -> Double? {
-        // Scoped partial and unpriced requests still contribute their known tokens.
-        guard mix.scopedRaw > 0, mix.usd > 0 else { return nil }
-        return dollars * Double(mix.scopedRaw) / mix.usd
+    /// A limit in plan-usage dollars as tokens of each newest model, at the
+    /// token types of the last 14 days' verified requests.
+    private func models(_ dollars: Double) -> [HistoryModelCap] {
+        guard mixTokens > 0 else { return [] }
+        return newest.indices.compactMap { k in
+            mixPrices[k] > 0 ? HistoryModelCap(model: newest[k].id, times: newest[k].times,
+                                                tokens: dollars * Double(mixTokens) / mixPrices[k]) : nil
+        }
     }
     func bar(_ range: Range<Int>) -> HistoryQuotaBar {
         var observed = 0.0, local = 0.0, covered = 0, split = true, partial = false
@@ -430,7 +459,7 @@ struct HistoryQuotaEstimator: Sendable {
                 covered += last - first
                 // Unverified requests count like another device's usage.
                 guard let point = c.point, value.unknown <= value.raw / 50 else { split = false; return }
-                local += value.usd / point; partial = partial || value.partial
+                local += value.quota / point; partial = partial || value.partial
             }
             for s in c.steps where s.at >= range.lowerBound && s.from < range.upperBound {
                 if let previous, previous != s.from { accumulate(); first = nil; partial = true }
@@ -472,26 +501,27 @@ struct HistoryQuotaEstimator: Sendable {
                 }
             }
             let dots = c.observations.indices.filter { c.observations[$0].shown }.map { index in
-                HistoryCrossing(at: c.observations[index].at, tokensPerPoint: converted(c.observations[index].value),
+                HistoryCrossing(at: c.observations[index].at, dollarsPerPoint: c.observations[index].value,
                                 included: c.members.contains(index))
             }
-            let dollars = c.point.map { $0 * 100 }
-            let apiText = minutes == 10080 ? dollars.map { L10n.text("history.api.week", String(format: "%.0f", locale: L10n.locale, $0)) } : nil
             let gap = c.coverageGap(at: now)
             let change = c.change
+            let local = weights.between(c.first.at - 1, c.last.at)
             // Unverified usage only lowers the estimate, like other devices.
-            let partial = gap || c.interrupted || weights.between(c.first.at - 1, c.last.at).unknown != 0
+            let partial = gap || c.interrupted || local.unknown != 0
+            // Other devices are assumed to use the same models as this Mac.
+            let rate = local.quota > 0 ? local.usd / local.quota : 1
             return .init(start: c.start, last: c.last.at, reset: c.reset, used: c.last.used, projected: projected,
                          exhaustedAt: c.exhausted, provisional: live, interrupted: c.interrupted, partial: partial, coverageGap: gap,
-                         capTokens: dollars.flatMap(converted), apiDollars: dollars, apiText: apiText,
+                         apiDollars: c.point.map { $0 * 100 },
                          changePercent: change, possibleReduction: minutes == 10080 && (change ?? 0) < -10.000001, support: c.support,
                          observations: Array(dots.suffix(100)), ended: c.ended, planChanged: c.planChanged,
-                         value: c.point.map { $0 * c.last.used })
+                         value: c.point.map { $0 * c.last.used * rate })
         }
         let finished = cycles.dropFirst(archivedCount).filter { $0.reset <= now && $0.first.at < period.upperBound && !$0.interrupted }
         let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)
         let average = measured.isEmpty ? nil : measured.map(\.last.used).reduce(0, +) / Double(measured.count)
-        let typical = finished.suffix(7).compactMap { $0.own.flatMap { converted($0 * 100) } }
+        let typical = finished.suffix(7).compactMap { $0.own.map { $0 * 100 } }
         let total = bar(period), bars = bins.map(bar)
         let peakAt = bars.filter { ($0.observed ?? 0) > 0 }.max { ($0.observed ?? 0) < ($1.observed ?? 0) }?.start
         var weeklyAverage: Double?
@@ -499,7 +529,8 @@ struct HistoryQuotaEstimator: Sendable {
             weeklyAverage = observed * 7 / Double(days)
         }
         return .init(provider: provider, minutes: minutes, cycles: rows,
-                     typicalTokens: typical.count >= 2 ? historyMedian(typical) : nil,
+                     models: displayed.last?.point.map { models($0 * 100) } ?? [],
+                     typicalDollars: typical.count >= 2 ? historyMedian(typical) : nil,
                      exhaustedCount: cycles.compactMap(\.exhausted).filter(period.contains).count, averageUsed: average,
                      averageCycleCount: measured.count, previous: previous.map(bar), peakAt: peakAt, weeklyAverage: weeklyAverage, total: total, bars: bars)
     }

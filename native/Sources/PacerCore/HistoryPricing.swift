@@ -7,24 +7,22 @@ struct HistoryWeight: Sendable {
     var scopedRaw = 0
     var unknown = 0
     var usd = 0.0
+    /// API dollars as plan usage counts them: a model with more included
+    /// usage per dollar, such as GPT-6.3 Astra, counts for less.
+    var quota = 0.0
     var incomplete = 0
-    var requests = 0, uncertainRaw = 0
-    // Unscoped or incomplete requests invalidate their crossing. At cycle
-    // scale allow a small minority, using count too for missing token totals.
-    var comparable: Bool {
-        raw > 0 && usd > 0 && unknown + uncertainRaw <= raw / 50 && incomplete <= requests / 50
-    }
+    var requests = 0
     var eligible: Bool { incomplete == 0 && raw > 0 && unknown <= raw / 50 && usd > 0 }
     var partial: Bool { unknown != 0 || incomplete != 0 }
     static func + (a: Self, b: Self) -> Self {
-        .init(raw: a.raw + b.raw, scopedRaw: a.scopedRaw + b.scopedRaw,
-              unknown: a.unknown + b.unknown, usd: a.usd + b.usd, incomplete: a.incomplete + b.incomplete,
-              requests: a.requests + b.requests, uncertainRaw: a.uncertainRaw + b.uncertainRaw)
+        .init(raw: a.raw + b.raw, scopedRaw: a.scopedRaw + b.scopedRaw, unknown: a.unknown + b.unknown,
+              usd: a.usd + b.usd, quota: a.quota + b.quota, incomplete: a.incomplete + b.incomplete,
+              requests: a.requests + b.requests)
     }
     static func - (a: Self, b: Self) -> Self {
-        .init(raw: a.raw - b.raw, scopedRaw: a.scopedRaw - b.scopedRaw,
-              unknown: a.unknown - b.unknown, usd: a.usd - b.usd, incomplete: a.incomplete - b.incomplete,
-              requests: a.requests - b.requests, uncertainRaw: a.uncertainRaw - b.uncertainRaw)
+        .init(raw: a.raw - b.raw, scopedRaw: a.scopedRaw - b.scopedRaw, unknown: a.unknown - b.unknown,
+              usd: a.usd - b.usd, quota: a.quota - b.quota, incomplete: a.incomplete - b.incomplete,
+              requests: a.requests - b.requests)
     }
 }
 
@@ -51,14 +49,20 @@ package struct HistoryValue: Codable, Sendable, Equatable {
 package struct HistoryPricing: Sendable {
     package let revision: String
     private let models: [AgentProvider: [String: Model]]
+    private let latest: [AgentProvider: [(id: String, model: Model)]]
     enum Failure: Error { case unavailable, invalid, duplicate }
     private struct Source: Decodable { let provider: AgentProvider; let url: String; let checked: String }
     private struct Catalog: Decodable {
         let schema: Int
         let revision, currency, unit: String
         let sources: [Source]
+        /// Up to three of each service's newest models, newest first.
+        let latest: [String: [String]]
         let models: [Model]
     }
+    /// How many times as much included plan usage a model gets as its API
+    /// price suggests, from the service's own announcement.
+    private struct Allowance: Decodable, Sendable { let times: Double; let url, checked: String }
     private struct Rates: Decodable, Sendable {
         let input, cacheRead, output: Double
         let cacheWrite5m, cacheWrite1h: Double?
@@ -76,7 +80,9 @@ package struct HistoryPricing: Sendable {
         let rates: Rates
         let fastMultiplier: Double?
         let longPrompt: Rates?
-        enum CodingKeys: String, CodingKey { case provider, ids, fastMultiplier, longPrompt }
+        let allowance: Allowance?
+        var times: Double { allowance?.times ?? 1 }
+        enum CodingKeys: String, CodingKey { case provider, ids, fastMultiplier, longPrompt, allowance }
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             provider = try container.decode(AgentProvider.self, forKey: .provider)
@@ -84,6 +90,7 @@ package struct HistoryPricing: Sendable {
             rates = try Rates(from: decoder)
             fastMultiplier = try container.decodeIfPresent(Double.self, forKey: .fastMultiplier)
             longPrompt = try container.decodeIfPresent(Rates.self, forKey: .longPrompt)
+            allowance = try container.decodeIfPresent(Allowance.self, forKey: .allowance)
         }
     }
 
@@ -120,6 +127,13 @@ package struct HistoryPricing: Sendable {
                 guard let threshold = tier.aboveTokens, threshold > 0, tier.countsCache == true else { throw Failure.invalid }
                 try tier.validate(model.provider)
             }
+            if let allowance = model.allowance {
+                guard allowance.times.isFinite, allowance.times > 0, allowance.times <= 100,
+                      date(allowance.checked), allowance.checked <= table.revision,
+                      let url = URL(string: allowance.url), url.scheme == "https", url.user == nil, url.password == nil,
+                      url.host == (model.provider == .codex ? "help.openai.com" : "support.claude.com"),
+                      !url.path.isEmpty else { throw Failure.invalid }
+            }
             for id in model.ids {
                 guard HistoryMetadata.identifier(id) == id, id == id.lowercased(), Self.canonical(id) == id else { throw Failure.invalid }
                 guard lookup[model.provider]?[id] == nil else { throw Failure.duplicate }
@@ -127,7 +141,27 @@ package struct HistoryPricing: Sendable {
             }
         }
         guard Set(lookup.keys) == providers else { throw Failure.invalid }
-        revision = table.revision; models = lookup
+        var latest: [AgentProvider: [(id: String, model: Model)]] = [:]
+        for (key, ids) in table.latest {
+            guard let provider = AgentProvider(rawValue: key), providers.contains(provider), (1...3).contains(ids.count),
+                  Set(ids).count == ids.count else { throw Failure.invalid }
+            latest[provider] = try ids.map { id in
+                guard let model = lookup[provider]?[id] else { throw Failure.invalid }
+                return (id, model)
+            }
+        }
+        revision = table.revision; models = lookup; self.latest = latest
+    }
+
+    /// The service's newest models, newest first, with how many times as
+    /// much included plan usage each gets as its API price suggests.
+    func newest(_ provider: AgentProvider) -> [(id: String, times: Double)] {
+        (latest[provider] ?? []).map { ($0.id, $0.model.times) }
+    }
+
+    private func model(_ raw: String?, provider: AgentProvider) -> Model? {
+        guard let raw else { return nil }
+        return models[provider]?[raw] ?? models[provider]?[Self.canonical(raw)]
     }
 
     private static func canonical(_ raw: String) -> String {
@@ -145,9 +179,12 @@ package struct HistoryPricing: Sendable {
     /// saved against uncached input, and the marginal premium for writing
     /// one cache token instead of reading it at the same tier.
     private func price(_ r: HistoryRequest, provider: AgentProvider) -> Price? {
+        model(r.model, provider: provider).flatMap { price(r, as: $0, provider: provider) }
+    }
+    /// The request's tokens at a model's rates, which need not be its own.
+    private func price(_ r: HistoryRequest, as model: Model, provider: AgentProvider) -> Price? {
         let t = r.tokens
-        guard let raw = r.model, let model = models[provider]?[raw] ?? models[provider]?[Self.canonical(raw)],
-              t.valid, let input = t.input, let read = t.read, let write = t.write, let output = t.output else { return nil }
+        guard t.valid, let input = t.input, let read = t.read, let write = t.write, let output = t.output else { return nil }
         var rate = model.rates
         if let tier = model.longPrompt, input + read + write > (tier.aboveTokens ?? Int.max) { rate = tier }
         let multiplier = (r.speed == .fast ? model.fastMultiplier ?? 1 : 1) / 1_000_000
@@ -165,8 +202,21 @@ package struct HistoryPricing: Sendable {
     }
     func weight(_ r: HistoryRequest, provider: AgentProvider) -> HistoryWeight {
         guard r.tokens.valid, let raw = r.tokens.total else { return .init(incomplete: 1) }
-        guard let p = price(r, provider: provider) else { return .init(raw: raw, unknown: raw, incomplete: r.partial ? 1 : 0) }
-        return .init(raw: raw, usd: p.usd, incomplete: r.partial ? 1 : 0)
+        guard let model = model(r.model, provider: provider), let p = price(r, as: model, provider: provider) else {
+            return .init(raw: raw, unknown: raw, incomplete: r.partial ? 1 : 0)
+        }
+        return .init(raw: raw, usd: p.usd, quota: p.usd / model.times, incomplete: r.partial ? 1 : 0)
+    }
+    /// The request's tokens on each of the service's newest models, in API
+    /// dollars as plan usage counts them. Nil when its own model has no price.
+    func newestPrices(_ r: HistoryRequest, provider: AgentProvider) -> SIMD3<Double>? {
+        guard let own = model(r.model, provider: provider), price(r, as: own, provider: provider) != nil else { return nil }
+        var result = SIMD3<Double>()
+        for (k, entry) in (latest[provider] ?? []).enumerated() {
+            guard let p = price(r, as: entry.model, provider: provider) else { return nil }
+            result[k] = p.usd / entry.model.times
+        }
+        return result
     }
     /// The request at official API prices in US dollars. DeepSeek uses its own
     /// CNY price for the same tokens, converted at its USD price list's ratio.
@@ -190,12 +240,16 @@ package struct HistoryPricing: Sendable {
     }
     /// DeepSeek lists its US dollar prices at 0.14 of its CNY prices.
     static let usdPerCNY = 0.14
+    /// What rewriting reused cache cost beyond reading it: DeepSeek's own
+    /// price in US dollars, otherwise API dollars as plan usage counts them.
     func rewritePremium(_ request: HistoryRequest, provider: AgentProvider, reused: Int) -> Double? {
         if provider == .deepseek {
             guard request.costNanoCNY != nil, let model = request.model, let rate = DeepSeekPricing.rate(for: model) else { return nil }
             let date = Date(timeIntervalSince1970: Double(request.at) / 1000)
             return Double(reused) * (rate.cacheMiss - rate.cacheHit) * (DeepSeekPricing.isPeak(at: date) ? 2 : 1) / 1_000_000
         }
-        return price(request, provider: provider).map { $0.premium * Double(reused) }
+        // Against the plan, a model with extra included usage costs less.
+        guard let model = model(request.model, provider: provider) else { return nil }
+        return price(request, as: model, provider: provider).map { $0.premium * Double(reused) / model.times }
     }
 }

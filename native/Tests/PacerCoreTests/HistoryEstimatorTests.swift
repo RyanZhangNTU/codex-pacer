@@ -40,7 +40,7 @@ final class HistoryEstimatorTests: XCTestCase {
                     if provider == .codex {
                         // Exact raw share 92.4%, 7%, 0.6%. The simulated meter
                         // charges the hidden review model at the Sol price.
-                        add("gpt-6.3-astra", 924, (8, 0.4, 8, 40))
+                        add("gpt-6.2-astra", 924, (8, 0.4, 8, 40))
                         add("gpt-6.2-sol", 70, (2, 0.1, 2, 10))
                         add("codex-auto-review", 6, (2, 0.1, 2, 10))
                     } else {
@@ -95,7 +95,8 @@ final class HistoryEstimatorTests: XCTestCase {
 
     // Each cycle starts with a one-point rise, then one rise per request and
     // additional rises with no local requests. Output tokens have a flat rate.
-    private func allowance(_ cycles: [[Int]], minutes: Int = 10080, liveTicks: Int? = nil) throws -> HistoryAllowance {
+    private func allowance(_ cycles: [[Int]], minutes: Int = 10080, liveTicks: Int? = nil,
+                           model: (Int) -> String = { _ in "gpt-6.2-astra" }) throws -> HistoryAllowance {
         let duration = minutes * 60_000
         var samples = [HistoryQuota](), requests = [HistoryRequest]()
         for (index, counts) in cycles.enumerated() {
@@ -105,7 +106,7 @@ final class HistoryEstimatorTests: XCTestCase {
                 samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: minutes,
                                      reset: start + duration, at: at, used: Double(min(i, 20)), rollout: true))
                 if counts.indices.contains(i - 2) {
-                    requests.append(.init(id: String(at), at: at, model: "gpt-6.3-astra",
+                    requests.append(.init(id: String(at), at: at, model: model(index),
                         tokens: .init(input: 0, read: 0, write: 0, output: counts[i - 2]), scope: "a"))
                 }
             }
@@ -116,20 +117,22 @@ final class HistoryEstimatorTests: XCTestCase {
             gaps: [], pricing: .bundled(), calendar: calendar, now: now))
         return estimator.presentation(in: base..<(now + 1), bins: [])
     }
+    /// The helper's limits in Astra 6.2 output tokens, at $40 per million.
+    private func tokens(_ dollars: Double?) throws -> Double { try XCTUnwrap(dollars) * 25_000 }
 
     func testWeeklyEstimateUsesSparseLocalSpansAmongEmptyRises() throws {
         for inputs in [[1000], [980, 1020], [970, 990, 1010, 1030]] {
             let report = try allowance([inputs], liveTicks: inputs.count == 1 ? 20 : 192)
             let row = try XCTUnwrap(report.cycles.last)
-            XCTAssertEqual(try XCTUnwrap(row.capTokens), 100_000, accuracy: 0.01)
+            XCTAssertEqual(try tokens(row.apiDollars), 100_000, accuracy: 0.01)
             XCTAssertEqual(row.support, inputs.count)
             XCTAssertEqual(row.observations.filter(\.included).count, inputs.count)
-            XCTAssertEqual(row.observations.filter { $0.tokensPerPoint == 0 }.count, 19 - inputs.count)
+            XCTAssertEqual(row.observations.filter { $0.dollarsPerPoint == 0 }.count, 19 - inputs.count)
             XCTAssertNil(row.changePercent)
             XCTAssertFalse(row.possibleReduction)
         }
         let empty = try XCTUnwrap(allowance([[]]).cycles.last)
-        XCTAssertNil(empty.capTokens)
+        XCTAssertNil(empty.apiDollars)
         XCTAssertEqual(empty.support, 0)
     }
 
@@ -137,7 +140,7 @@ final class HistoryEstimatorTests: XCTestCase {
         // Every seed recenters to all five stretches, whose median is 1070.
         let report = try allowance([[1000, 1050, 1070, 1140, 1150]])
         let row = try XCTUnwrap(report.cycles.last)
-        XCTAssertEqual(try XCTUnwrap(row.capTokens), 107_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(row.apiDollars), 107_000, accuracy: 0.01)
         XCTAssertEqual(row.support, 5)
         XCTAssertEqual(row.observations.filter(\.included).count, 5)
     }
@@ -155,9 +158,9 @@ final class HistoryEstimatorTests: XCTestCase {
         let current = try XCTUnwrap(report.cycles.last)
         XCTAssertEqual(try XCTUnwrap(current.apiDollars) / 100, 12.40, accuracy: 1e-9)
         XCTAssertEqual(current.support, 2)
-        XCTAssertEqual(current.observations.filter(\.included).compactMap { $0.tokensPerPoint?.rounded() },
+        XCTAssertEqual(current.observations.filter(\.included).map { ($0.dollarsPerPoint * 25_000).rounded() },
                        [253_000, 367_000])
-        XCTAssertNil(report.typicalTokens)
+        XCTAssertNil(report.typicalDollars)
 
         let low = try allowance([tokens([0.3, 0.3, 0.31, 0.29, 10, 14])])
         let row = try XCTUnwrap(low.cycles.last)
@@ -168,14 +171,14 @@ final class HistoryEstimatorTests: XCTestCase {
     func testHighAgreementExcludesOutlierAndOutranksALargerLowGroup() throws {
         let sparse = try allowance([[100, 1000, 1010, 1020, 5000]])
         let row = try XCTUnwrap(sparse.cycles.last)
-        XCTAssertEqual(try XCTUnwrap(row.capTokens), 101_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(row.apiDollars), 101_000, accuracy: 0.01)
         XCTAssertEqual(row.observations.prefix(5).map(\.included), [false, true, true, true, false])
 
         // Other devices only lower a stretch's price, so four agreeing low
         // stretches lose to the agreeing pair at the top.
         let full = try allowance([[300, 300, 310, 290, 4000, 8000, 10000, 10200]])
         let top = try XCTUnwrap(full.cycles.last)
-        XCTAssertEqual(try XCTUnwrap(top.capTokens), 1_010_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(top.apiDollars), 1_010_000, accuracy: 0.01)
         XCTAssertEqual(top.support, 2)
     }
 
@@ -186,19 +189,19 @@ final class HistoryEstimatorTests: XCTestCase {
         for thin in [[500, 500, 500, 500], [200, 200, 200, 500, 500, 500, 800, 800]] {
             let report = try allowance([a, b, thin, a, b])
             let row = report.cycles[2]
-            XCTAssertEqual(try XCTUnwrap(row.capTokens), 120_000, accuracy: 0.01)
+            XCTAssertEqual(try tokens(row.apiDollars), 120_000, accuracy: 0.01)
             XCTAssertEqual(row.support, 8)
-            XCTAssertEqual(row.observations.filter { $0.tokensPerPoint ?? 0 > 0 }.count, thin.count)
+            XCTAssertEqual(row.observations.filter { $0.dollarsPerPoint > 0 }.count, thin.count)
             XCTAssertEqual(row.observations.filter(\.included).count, 0)
             XCTAssertNil(row.changePercent)
             // Later weeks still compare with the weeks before the thin one.
             XCTAssertEqual(try XCTUnwrap(report.cycles[3].changePercent), -100.0 / 11, accuracy: 1e-9)
             XCTAssertEqual(try XCTUnwrap(report.cycles[4].changePercent), 20, accuracy: 1e-9)
             XCTAssertTrue(report.cycles.allSatisfy { !$0.possibleReduction })
-            XCTAssertEqual(try XCTUnwrap(report.typicalTokens), 110_000, accuracy: 0.01)
+            XCTAssertEqual(try tokens(report.typicalDollars), 110_000, accuracy: 0.01)
         }
         let young = try XCTUnwrap(allowance([a, b, Array(repeating: 500, count: 8)], liveTicks: 191).cycles.last)
-        XCTAssertNotNil(young.capTokens)
+        XCTAssertNotNil(young.apiDollars)
         XCTAssertNil(young.changePercent)
         XCTAssertFalse(young.possibleReduction)
     }
@@ -209,18 +212,18 @@ final class HistoryEstimatorTests: XCTestCase {
         // Only the first window decides alone. The others take the level the
         // last seven days agree on, which the last window's 1000 joins.
         XCTAssertEqual(report.cycles.map(\.support), [4, 4, 4, 5])
-        XCTAssertTrue(report.cycles.allSatisfy { $0.capTokens.map { abs($0 - 100_000) < 0.01 } == true })
+        XCTAssertTrue(report.cycles.allSatisfy { $0.apiDollars.map { abs($0 * 25_000 - 100_000) < 0.01 } == true })
         XCTAssertEqual(report.cycles.map { $0.observations.filter(\.included).count }, [4, 0, 0, 1])
-        XCTAssertNil(report.typicalTokens)
+        XCTAssertNil(report.typicalDollars)
         XCTAssertTrue(report.cycles.allSatisfy { $0.changePercent == nil })
         // Without agreement anywhere, a window keeps its own provisional guess.
         let lone = try allowance([[500], [200, 900]], minutes: 300)
         XCTAssertEqual(lone.cycles.map(\.support), [1, 1])
-        XCTAssertEqual(try XCTUnwrap(lone.cycles[0].capTokens), 50_000, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(lone.cycles[1].capTokens), 90_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(lone.cycles[0].apiDollars), 50_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(lone.cycles[1].apiDollars), 90_000, accuracy: 0.01)
     }
 
-    func testConversionIncludesPartialAndUnpricedScopedRequestsOverTwoWeeks() throws {
+    func testModelTokensUsePricedScopedRequestsOverTwoWeeks() throws {
         var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
         for i in 0..<100 {
             let start = base + i / 50 * week
@@ -228,7 +231,7 @@ final class HistoryEstimatorTests: XCTestCase {
             samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: 10080,
                                  reset: start + week, at: at, used: Double(i % 50), rollout: true))
             let partial = (11..<31).contains(i)
-            let model = i == 31 ? "codex-auto-review" : partial ? "gpt-6.2-sol" : "gpt-6.3-astra"
+            let model = i == 31 ? "codex-auto-review" : partial ? "gpt-6.2-sol" : "gpt-6.2-astra"
             requests.append(.init(id: String(i), at: at, model: model,
                 tokens: .init(input: i == 31 ? 4000 : 1000, read: 0, write: 0, output: 0),
                 scope: i < 11 ? nil : "a", partial: partial))
@@ -237,22 +240,26 @@ final class HistoryEstimatorTests: XCTestCase {
         let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
             gaps: [], pricing: .bundled(), calendar: calendar, now: end - 1))
         let report = estimator.presentation(in: base..<end, bins: [])
-        // Exclude 11 unscoped requests. Keep 68 Astra, 20 partial Sol and 4000 unpriced tokens.
-        let perPoint = 0.008 * 92_000 / (68 * 0.008 + 20 * 0.002)
         // Neither half-day week decides alone, so the second shares the first's stretches.
         XCTAssertEqual(report.cycles.map(\.support), [18, 66])
         // Unverified and mostly unpriced stretches have no dot. Partial Sol
         // stretches show at their lower price, outside the group.
         XCTAssertEqual(report.cycles.map(\.observations.count), [38, 48])
         for row in report.cycles {
-            XCTAssertEqual(try XCTUnwrap(row.capTokens), 100 * perPoint, accuracy: 0.01)
             XCTAssertEqual(try XCTUnwrap(row.apiDollars), 0.80, accuracy: 1e-9)
-            XCTAssertNotNil(row.apiText)
             for dot in row.observations where dot.included {
-                XCTAssertEqual(try XCTUnwrap(dot.tokensPerPoint), perPoint, accuracy: 0.01)
+                XCTAssertEqual(dot.dollarsPerPoint, 0.008, accuracy: 1e-12)
             }
         }
         XCTAssertEqual(report.cycles.map { $0.observations.filter(\.included).count }, [18, 48])
+        // Skip 11 unscoped requests and the unpriced review. The remaining
+        // 88,000 input tokens cost $0.704 on Astra and $0.176 on Sol, and
+        // Astra 6.3 goes three times as far against the plan.
+        XCTAssertEqual(report.models.map(\.model), ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
+        XCTAssertEqual(report.models.map(\.times), [3, 1, 1])
+        for (row, expected) in zip(report.models, [300_000.0, 100_000, 400_000]) {
+            XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
+        }
     }
 
     func testMissingHoursBreakOnlyCrossingChains() throws {
@@ -260,7 +267,7 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertTrue(result.cycles.allSatisfy { $0.hasGap })
         let report = result.presentation(in: base..<(base + 3 * week), bins: [])
         XCTAssertTrue(try XCTUnwrap(report.cycles.last).possibleReduction)
-        XCTAssertNotNil(report.averageUsed); XCTAssertNotNil(report.typicalTokens)
+        XCTAssertNotNil(report.averageUsed); XCTAssertNotNil(report.typicalDollars)
         XCTAssertEqual(report.averageCycleCount, 2)
         XCTAssertTrue(report.cycles.allSatisfy { !$0.coverageGap })
         let empty = result.bar((base + 310 * 600000)..<(base + 320 * 600000))
@@ -279,7 +286,7 @@ final class HistoryEstimatorTests: XCTestCase {
                 let t = at + i * 900000
                 samples.append(.init(provider: .codex, scope: "a", window: plan == "pro" ? "new" : "w",
                     minutes: 10080, reset: deadline, at: t, used: Double(to + i / 10), rollout: true, plan: plan))
-                requests.append(.init(id: String(i), at: t, model: "gpt-6.3-astra",
+                requests.append(.init(id: String(i), at: t, model: "gpt-6.2-astra",
                     tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: i == 20 ? nil : "a", partial: i == 40))
             }
             let now = at + 200 * 900000
@@ -292,7 +299,7 @@ final class HistoryEstimatorTests: XCTestCase {
             XCTAssertEqual(page.cycles.count, plan == "pro" ? 1 : 2)
             if plan != "pro" { XCTAssertTrue(page.cycles[0].interrupted) }
             let live = try XCTUnwrap(page.cycles.last)
-            XCTAssertTrue(live.provisional); XCTAssertNotNil(live.projected); XCTAssertNotNil(live.capTokens)
+            XCTAssertTrue(live.provisional); XCTAssertNotNil(live.projected); XCTAssertNotNil(live.apiDollars)
             XCTAssertFalse(live.interrupted); XCTAssertFalse(live.possibleReduction)
             XCTAssertNil(live.changePercent); XCTAssertNil(page.averageUsed)
             XCTAssertEqual(page.averageCycleCount, 0)
@@ -426,9 +433,6 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertEqual(report.cycles.map(\.coverageGap), [false, true, false, false])
         XCTAssertEqual(try XCTUnwrap(report.averageUsed), 137.0 / 3, accuracy: 1e-9)
         XCTAssertEqual(report.averageCycleCount, 3)
-        XCTAssertTrue(HistoryWeight(raw: 10000, unknown: 100, usd: 1, incomplete: 1, requests: 50, uncertainRaw: 100).comparable)
-        XCTAssertFalse(HistoryWeight(raw: 10000, unknown: 101, usd: 1, incomplete: 1, requests: 50, uncertainRaw: 100).comparable)
-        XCTAssertFalse(HistoryWeight(raw: 10000, usd: 1, incomplete: 2, requests: 50).comparable)
     }
 
     func testFiveHourCrossingsCoverageAndOutlier() throws {
@@ -452,9 +456,15 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(cycle.point), 0.04, accuracy: 1e-10)
         XCTAssertEqual(cycle.members.count, 12)
         let range = base..<(base + 17 * 900000)
-        let cap = try XCTUnwrap(series.presentation(in: range, bins: [range]).cycles.first)
-        XCTAssertEqual(try XCTUnwrap(cap.capTokens), 1_000_000, accuracy: 0.01)
+        let view = series.presentation(in: range, bins: [range])
+        let cap = try XCTUnwrap(view.cycles.first)
         XCTAssertEqual(try XCTUnwrap(cap.apiDollars), 4, accuracy: 1e-9)
+        // $4 holds a million Opus input tokens, half as many on Fable and
+        // twice as many on Sonnet.
+        XCTAssertEqual(view.models.map(\.model), ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"])
+        for (row, expected) in zip(view.models, [500_000.0, 1_000_000, 2_000_000]) {
+            XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
+        }
         let bar = series.bar((base + 4 * 900000 - 11000)..<(base + 4 * 900000 + 1))
         XCTAssertEqual(try XCTUnwrap(bar.local), 0.5, accuracy: 0.001)
         XCTAssertEqual(try XCTUnwrap(bar.other), 0.5, accuracy: 0.001)
@@ -494,7 +504,7 @@ final class HistoryEstimatorTests: XCTestCase {
                 if i > 0 && i.isMultiple(of: 10) {
                     let tokens = cycle == 0 ? HistoryTokens(input: 3800, read: 4000, write: 0, output: 0)
                                             : HistoryTokens(input: 4000, read: 0, write: 0, output: 0)
-                    requests.append(.init(id: String(at), at: at, model: "gpt-6.3-astra", tokens: tokens,
+                    requests.append(.init(id: String(at), at: at, model: "gpt-6.2-astra", tokens: tokens,
                         scope: "a", origin: i == 30 ? .delegated : .direct))
                 }
             }
@@ -505,9 +515,15 @@ final class HistoryEstimatorTests: XCTestCase {
         let window = estimator.presentation(in: start..<end, bins: [])
         XCTAssertEqual(window.cycles.count, 3)
         for cycle in window.cycles {
-            XCTAssertEqual(try XCTUnwrap(cycle.capTokens), 400000, accuracy: 0.01)
             XCTAssertEqual(try XCTUnwrap(cycle.apiDollars), 3.2, accuracy: 0.001)
-            XCTAssertNotNil(cycle.apiText); XCTAssertFalse(cycle.possibleReduction)
+            XCTAssertFalse(cycle.possibleReduction)
+        }
+        // Only the last two weeks' input tokens convert the limit: $8 per
+        // million on Astra, a third of that for Astra 6.3, $2 on Sol.
+        let dollars = try XCTUnwrap(window.cycles.last?.apiDollars)
+        XCTAssertEqual(window.models.count, 3)
+        for (row, price) in zip(window.models, [8.0 / 3, 8, 2]) {
+            XCTAssertEqual(row.tokens, dollars / price * 1e6, accuracy: 0.01)
         }
         XCTAssertEqual(try XCTUnwrap(window.cycles.last?.changePercent), 0, accuracy: 0.001)
         let dayEnd = start + HistoryShard.span
@@ -534,7 +550,7 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertEqual(replacement.cycles.map(\.interrupted), [false, false, false])
         XCTAssertNil(replacement.cycles.last?.change)
         let newPlan = replacement.presentation(in: start..<end, bins: [])
-        XCTAssertEqual(try XCTUnwrap(newPlan.cycles.last?.capTokens), 400000, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(newPlan.cycles.last?.apiDollars), 3.2, accuracy: 0.001)
         XCTAssertNil(newPlan.cycles.last?.changePercent)
         XCTAssertNotNil(replacement.point(at: start - 60000, scope: "a"))
     }
@@ -547,7 +563,7 @@ final class HistoryEstimatorTests: XCTestCase {
             samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: 10080, reset: base + week,
                                  at: at, used: Double(points), rollout: true))
             if i > 0 && i.isMultiple(of: 10) {
-                requests.append(.init(id: String(i), at: at, model: "gpt-6.3-astra",
+                requests.append(.init(id: String(i), at: at, model: "gpt-6.2-astra",
                                       tokens: .init(input: 10000, read: 0, write: 0, output: 0), scope: "a"))
             }
         }
@@ -557,7 +573,7 @@ final class HistoryEstimatorTests: XCTestCase {
             return series.presentation(in: base..<end, bins: [base..<end])
         }
         let early = try report(base + 47 * 3600000)
-        XCTAssertEqual(try XCTUnwrap(early.cycles.first?.capTokens), 1_000_000, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(early.cycles.first?.apiDollars), 8, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(early.total.local), 18, accuracy: 0.001)
         let end = base + 54 * 3600000
         let ready = try report(end)
@@ -565,7 +581,8 @@ final class HistoryEstimatorTests: XCTestCase {
         requests[3].model = "unpriced"
         let partial = try report(end)
         XCTAssertEqual(try XCTUnwrap(partial.cycles.first?.apiDollars), 8, accuracy: 1e-9)
-        XCTAssertEqual(try XCTUnwrap(partial.cycles.first?.capTokens), 1_050_000, accuracy: 0.01)
+        // The unpriced request is left out of the conversion to tokens.
+        XCTAssertEqual(try XCTUnwrap(partial.models.dropFirst().first?.tokens), 1_000_000, accuracy: 0.01)
         XCTAssertEqual(partial.cycles.first?.support, 18)
     }
 }
@@ -578,7 +595,7 @@ extension HistoryEstimatorTests {
                     reset: base + minutes * 60_000, at: base + i * 60_000, used: Double(i))
             }
             let requests = samples.dropFirst().map {
-                HistoryRequest(id: String($0.at), at: $0.at, model: "gpt-6.3-astra",
+                HistoryRequest(id: String($0.at), at: $0.at, model: "gpt-6.2-astra",
                                tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: "active")
             }
             for edge in [1, 2] {
@@ -673,11 +690,11 @@ extension HistoryEstimatorTests {
                                  at: at, used: Double(i), rollout: true))
             guard i > 0 else { continue }
             // Astra input costs $8 per million tokens.
-            requests.append(.init(id: "local\(i)", at: at, model: "gpt-6.3-astra",
+            requests.append(.init(id: "local\(i)", at: at, model: "gpt-6.2-astra",
                                   tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: "a"))
             // An SSH host's requests: 40% of the second stretch, 60% of the third.
             if i == 3 || i == 4 {
-                requests.append(.init(id: "ssh\(i)", at: at, model: "gpt-6.3-astra",
+                requests.append(.init(id: "ssh\(i)", at: at, model: "gpt-6.2-astra",
                                       tokens: .init(input: i == 3 ? 667 : 1500, read: 0, write: 0, output: 0)))
             }
         }
@@ -697,7 +714,27 @@ extension HistoryEstimatorTests {
         XCTAssertNil(report.cycles[3].changePercent)
         XCTAssertFalse(report.cycles[3].possibleReduction)
         // A thin week after it takes the lower level.
-        XCTAssertEqual(try XCTUnwrap(report.cycles[4].capTokens), 70_000, accuracy: 0.01)
+        XCTAssertEqual(try tokens(report.cycles[4].apiDollars), 70_000, accuracy: 0.01)
         XCTAssertEqual(report.cycles[4].support, 16)
+    }
+
+    func testAstraSixThreeCountsAtAThirdOfItsPrice() throws {
+        // OpenAI gives GPT-6.3 Astra three times the plan usage of GPT-6.2
+        // Astra at the same API price, so a 6.3 week spends three times the
+        // tokens on the same limit and is not a raised one.
+        let older = Array(repeating: 1000, count: 8), newer = Array(repeating: 3000, count: 8)
+        let report = try allowance([older, newer, older, newer],
+                                   model: { $0.isMultiple(of: 2) ? "gpt-6.2-astra" : "gpt-6.3-astra" })
+        for row in report.cycles {
+            XCTAssertEqual(try tokens(row.apiDollars), 100_000, accuracy: 0.01)
+            XCTAssertFalse(row.possibleReduction)
+        }
+        XCTAssertEqual(try XCTUnwrap(report.cycles.last?.changePercent), 0, accuracy: 1e-9)
+        // What each week used is still worth its API price.
+        XCTAssertEqual(report.cycles.map { (($0.value ?? 0) * 100).rounded() / 100 }, [0.8, 2.4, 0.8, 2.4])
+        XCTAssertEqual(report.models.count, 3)
+        for (row, expected) in zip(report.models, [300_000.0, 100_000, 400_000]) {
+            XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
+        }
     }
 }

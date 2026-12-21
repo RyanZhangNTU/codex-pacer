@@ -1,12 +1,16 @@
 {
   "schema": 1,
-  "revision": "2026-12-17",
+  "revision": "2026-12-21",
   "currency": "USD",
   "unit": "perMillionTokens",
   "sources": [
     { "provider": "claude", "url": "https://platform.claude.com/docs/en/about-claude/pricing", "checked": "2026-12-17" },
     { "provider": "codex", "url": "https://developers.openai.com/api/docs/pricing", "checked": "2026-12-17" }
   ],
+  "latest": {
+    "claude": ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"],
+    "codex": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]
+  },
   "models": [
     { "provider": "claude", "ids": ["claude-fable-5-2", "claude-mythos-5-2"],
       "input": 8, "cacheWrite5m": 10, "cacheWrite1h": 16, "cacheRead": 0.2, "output": 40, "fastMultiplier": 2 },
@@ -32,7 +36,11 @@
         "input": 0.5, "cacheWrite5m": 0.625, "cacheWrite1h": 1, "cacheRead": 0.05, "output": 2.5 } },
     { "provider": "claude", "ids": ["claude-haiku-4-5"],
       "input": 1, "cacheWrite5m": 1.25, "cacheWrite1h": 2, "cacheRead": 0.1, "output": 5 },
-    { "provider": "codex", "ids": ["gpt-6.3-astra", "gpt-6.2-astra"],
+    { "provider": "codex", "ids": ["gpt-6.3-astra"],
+      "input": 8, "cacheRead": 0.4, "output": 40, "fastMultiplier": 2,
+      "longPrompt": { "aboveTokens": 272000, "countsCache": true, "input": 16, "cacheRead": 0.8, "output": 60 },
+      "allowance": { "times": 3, "url": "https://help.openai.com/en/articles/20001275", "checked": "2026-12-21" } },
+    { "provider": "codex", "ids": ["gpt-6.2-astra"],
       "input": 8, "cacheRead": 0.4, "output": 40, "fastMultiplier": 2,
       "longPrompt": { "aboveTokens": 272000, "countsCache": true, "input": 16, "cacheRead": 0.8, "output": 60 } },
     { "provider": "codex", "ids": ["gpt-6.2-sol"],

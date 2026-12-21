@@ -88,7 +88,7 @@ extension HistoryAnalytics {
             for window in page.quota {
                 list.exhausted(window.provider, minutes: window.minutes, count: window.exhaustedCount)
                 guard window.minutes == 10080, let cycle = window.cycles.last(where: { $0.last >= current.lowerBound && $0.start < current.upperBound }),
-                      let delta = cycle.changePercent, cycle.capTokens != nil else { continue }
+                      let delta = cycle.changePercent, cycle.apiDollars != nil else { continue }
                 list.cap(window.provider, minutes: window.minutes, change: delta)
             }
         }

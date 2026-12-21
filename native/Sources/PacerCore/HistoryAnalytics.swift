@@ -331,7 +331,7 @@ package struct HistoryAnalytics: Sendable {
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
             return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], gaps: breaks[p] ?? [],
-                                         calendar: calendar, now: now.historyMS, through: asOf)
+                                         newest: pricing.newest(p), calendar: calendar, now: now.historyMS, through: asOf)
         }
     }
 
@@ -373,7 +373,7 @@ package struct HistoryAnalytics: Sendable {
                     let w = pricing.weight(r, provider: s.provider)
                     weight = weight + w
                     if let point = cycle.point(at: r.at, scope: r.scope) {
-                        points += w.usd / point; measured = true
+                        points += w.quota / point; measured = true
                     } else { missing = true }
                 }
             }

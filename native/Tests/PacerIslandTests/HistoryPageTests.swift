@@ -326,8 +326,8 @@ final class HistoryPageTests: XCTestCase {
         let page = try XCTUnwrap(data.taskPage(segment.session))
         let summary = data.periodPage().summary
         let cycle = try XCTUnwrap(summary.quota.first?.cycles.last)
-        XCTAssertNil(cycle.capTokens)
-        XCTAssertTrue(cycle.observations.contains { $0.tokensPerPoint == 0 })
+        XCTAssertNil(cycle.apiDollars)
+        XCTAssertTrue(cycle.observations.contains { $0.dollarsPerPoint == 0 })
         func contents(_ summary: HistorySummary) -> some View {
             VStack {
                 HistoryTaskView(state: state, page: page)

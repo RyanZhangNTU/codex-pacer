@@ -2050,7 +2050,8 @@
 "history.remaining" = "Remaining this cycle";
 "history.details" = "Quota details";
 "history.api" = "At API prices";
-"history.basis" = "Based on your recent usage";
+"history.basis" = "In tokens at your recent usage";
+"history.timesUsage" = "%@× usage";
 "history.local" = "This Mac";
 "history.other" = "Other devices (estimated)";
 "history.summary" = "Overview";
@@ -2101,7 +2102,6 @@
 "history.spans" = "Included in estimate";
 "history.excluded" = "Other observations";
 "history.empty" = "No records in this period";
-"history.api.week" = "About $%@ per week";
 "history.privacy" = "Pacer records times, services, projects, models, speed, usage and tool names. Conversations and command text stay out of History. Records stay on this Mac.";
 "history.remove" = "Clear history";
 "history.confirm" = "Clear all History records on this Mac?";
@@ -2130,7 +2130,7 @@
 "history.projected" = "About %@ by reset";
 "history.limitDown" = "Your weekly limit may have dropped by about %@.";
 "history.relative" = "Compared with earlier cycles";
-"history.point" = "Tokens per 1% of quota";
+"history.point" = "API value per 1% of quota";
 "history.confidence" = "%@ similar results";
 "history.onlyLocal" = "Likely just this Mac";
 "history.alsoOther" = "Other devices may have been in use";
