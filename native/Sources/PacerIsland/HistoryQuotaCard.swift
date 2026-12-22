@@ -247,7 +247,7 @@ private struct HistoryDots: View {
                 let row = rows[i]
                 if row.planChanged, i > 0 {
                     RuleMark(x: .value("", Double(i))).lineStyle(HistoryChart.dashed).foregroundStyle(HistoryChart.reference)
-                        .annotation(position: .top, alignment: .leading, spacing: 2) {
+                        .annotation(position: .trailing, alignment: .top, spacing: 4) {
                             HistoryChart.label(historyLabel("planChange"))
                         }
                 }
