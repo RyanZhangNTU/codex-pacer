@@ -108,6 +108,9 @@ package struct HistoryOverview: Codable, Sendable {
     package let quota: [HistoryQuotaSeries]
     package let activity: HistoryActivity
     package let models: [HistoryModelStat]
+    /// Every model of the past year by the day it was first used, whatever the
+    /// period and filters, so a chart's color stays with its model.
+    package let modelOrder: [HistoryModelChoice]
     package let projects: [HistoryProjectStat]
     package let projectCount: Int
     package let savings: [HistorySaving]
@@ -246,7 +249,7 @@ struct HistoryOverviewBuilder {
             back: bounds.back, next: bounds.next <= now ? bounds.next : nil, title: title(), bins: bins,
             usage: usage, previous: previous, services: serviceRows, metrics: metrics,
             quota: quotaSeries(days, earlier: earlier, bins: bins, index: index),
-            activity: activity(), models: models,
+            activity: activity(), models: models, modelOrder: modelOrder(),
             projects: Array(projects.prefix(100)), projectCount: projects.count,
             savings: savings(days, earlier: earlier), spending: spending(days, earlier: earlier, bins: bins, index: index),
             cache: cache, providers: providers.sorted(by: HarnessRegistry.orderedBefore),
@@ -287,17 +290,7 @@ struct HistoryOverviewBuilder {
         return list.result
     }
 
-    private func title() -> String {
-        let start = current.lowerBound.historyDate
-        switch query.period {
-        case .day: return L10n.format(start, .dateTime.month().day().weekday(), calendar: calendar)
-        case .year: return L10n.format(start, .dateTime.year(), calendar: calendar)
-        case .week, .month:
-            let first = L10n.date(start, time: .omitted, calendar: calendar)
-            let last = L10n.date((bounds.end - 1).historyDate, time: .omitted, calendar: calendar)
-            return L10n.text("history.range", first, last)
-        }
-    }
+    private func title() -> String { bounds.title(query.period, now: now, calendar: calendar) }
 
     private func makeBins() -> [HistoryOverviewBin] {
         bounds.bins.map { range in
@@ -575,6 +568,18 @@ struct HistoryOverviewBuilder {
             $0.usage.tokens.total != $1.usage.tokens.total ? $0.usage.tokens.total > $1.usage.tokens.total
                 : ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model)
         }.prefix(24))
+    }
+
+    private func modelOrder() -> [HistoryModelChoice] {
+        var seen = Set<HistoryModelChoice>(), order: [HistoryModelChoice] = []
+        for day in rollups.sorted(by: { $0.day < $1.day }) {
+            var used = Set(day.speeds.keys.map { HistoryModelChoice(provider: $0.provider, model: $0.model) })
+            for cell in day.cells { if let model = cell.key.model { used.insert(.init(provider: cell.key.provider, model: model)) } }
+            for choice in used.subtracting(seen).sorted(by: { ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model) }) {
+                seen.insert(choice); order.append(choice)
+            }
+        }
+        return order
     }
 
     // MARK: Projects, savings, spending and cache

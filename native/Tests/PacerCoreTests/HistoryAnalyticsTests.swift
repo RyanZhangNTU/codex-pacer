@@ -12,6 +12,8 @@ final class HistoryAnalyticsTests: XCTestCase {
     }
     private let hour = 3600000
     private var now: Date { (monday + 72 * hour).historyDate }
+    /// The seven days that end here start on Monday.
+    private var sunday: Date { (monday + 156 * hour).historyDate }
     private func segment(_ id: String, _ offset: Int, _ minutes: Int, project: String = "demo",
                          provider: AgentProvider = .claude) -> HistorySegment {
         let start = monday + offset * 60000, end = start + minutes * 60000
@@ -25,9 +27,9 @@ final class HistoryAnalyticsTests: XCTestCase {
               start: start, end: start + 3000, ttft: ttft, timing: .reported,
               firstOutput: ttft == nil ? .unavailable : .reported, context: read + write + output, capacity: 200000)
     }
-    private func source(_ segments: [HistorySegment], _ query: HistoryQuery) throws -> HistoryAnalytics {
+    private func source(_ segments: [HistorySegment], _ query: HistoryQuery, now clock: Date? = nil) throws -> HistoryAnalytics {
         let day = HistoryDay(segments: Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) }))
-        return try .init(days: [day], query: query, now: now, calendar: calendar, pricing: .bundled())
+        return try .init(days: [day], query: query, now: clock ?? now, calendar: calendar, pricing: .bundled())
     }
 
     func testWholeTimelineIsIndependentOfRequestPagesAndBreaksTrendAcrossGaps() throws {
@@ -107,12 +109,12 @@ final class HistoryAnalyticsTests: XCTestCase {
         b.requests["4"] = request("4", start, read: 2000, write: 3000, ttft: nil)
         var child = segment("child", 9 * 60, 2)
         child.parent = "a"
-        var q = HistoryQuery(.week, anchor: monday.historyDate)
+        var q = HistoryQuery(.week, anchor: now)
         let segments = [a,b,child,resume]
         let period = try source(segments, q).periodPage()
         let summary = try XCTUnwrap(period.summary.usage)
         XCTAssertEqual(period.summary.buckets.count, 7)
-        XCTAssertEqual(period.summary.start, monday)
+        XCTAssertEqual(period.summary.start, monday - 72 * hour)
         XCTAssertEqual(period.summary.through, now.historyMS)
         XCTAssertEqual(summary.peak, 2); XCTAssertEqual(summary.tasks, 2)
         XCTAssertEqual(summary.runningMS, 115 * 60000)
@@ -125,7 +127,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(period.speed.first?.overall.samples, 4)
         XCTAssertEqual(try XCTUnwrap(period.speed.first?.overall.median), 50, accuracy: 1e-9)
         XCTAssertEqual(period.speed.first?.overall.ttftSamples, 3)
-        XCTAssertEqual(period.speed.first?.byDate[0]?.ttftMS, 1000)
+        XCTAssertEqual(period.speed.first?.byDate[3]?.ttftMS, 1000)
         XCTAssertEqual(try XCTUnwrap(period.speed.first?.byHour[9]?.median), 100.0 / 3, accuracy: 1e-9)
         XCTAssertNil(period.speed.first?.byHour[11])
         XCTAssertEqual(period.cache?.topProject, "demo")
@@ -307,9 +309,9 @@ final class HistoryAnalyticsTests: XCTestCase {
         let period = try source([s], .init(.week, anchor: now)).periodPage()
         let rates = try XCTUnwrap(period.speed.first)
         XCTAssertEqual(period.speed.count, 1)
-        XCTAssertEqual(rates.byDate[0]?.median, 95)
+        XCTAssertEqual(rates.byDate[3]?.median, 95)
         XCTAssertEqual(rates.byHour[0]?.median, 95)
-        XCTAssertEqual(rates.byDate[0]?.samples, 1)
+        XCTAssertEqual(rates.byDate[3]?.samples, 1)
     }
 
     func testStateOnlyTouchesDoNotCreateTasksOrIncreaseConcurrency() throws {
@@ -320,8 +322,8 @@ final class HistoryAnalyticsTests: XCTestCase {
         let instant = segment("instant", 90, 0, project: "empty")
         let active = segment("active", 90, 10)
         let items = [prior, instant, active]
-        for period in [HistoryPeriod.day, .week] {
-            let data = try source(items, .init(period, anchor: monday.historyDate))
+        for (period, end) in [(HistoryPeriod.day, monday.historyDate), (.week, sunday)] {
+            let data = try source(items, .init(period, anchor: end), now: max(now, end))
             let summary = data.summary()
             XCTAssertEqual(summary.usage?.tasks, 1)
             XCTAssertEqual(summary.usage?.peak, 1)
@@ -349,7 +351,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         compact.compactions = [.init(at: compact.last, trigger: .automatic)]
         let items = [sparse, tool, compact]
         for period in [HistoryPeriod.week, .month] {
-            let summary = try source(items, .init(period, anchor: monday.historyDate)).summary()
+            let summary = try source(items, .init(period, anchor: now)).summary()
             XCTAssertEqual(summary.usage?.tasks, 5)
             XCTAssertEqual(summary.buckets.compactMap { $0.usage?.tasks }, [2, 2, 1])
             XCTAssertEqual(summary.usage?.peak, 1)
@@ -400,9 +402,9 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(model.overall.samples, 2)
         XCTAssertEqual(model.overall.median, (speed + 100.0 / 3) / 2)
         XCTAssertEqual(model.overall.ttftSamples, 2)
-        XCTAssertEqual(model.byDate[0]?.median, speed)
-        XCTAssertEqual(model.byDate[0]?.ttftMS, 5147)
-        XCTAssertEqual(model.byDate[1]?.median, 100.0 / 3)
+        XCTAssertEqual(model.byDate[3]?.median, speed)
+        XCTAssertEqual(model.byDate[3]?.ttftMS, 5147)
+        XCTAssertEqual(model.byDate[4]?.median, 100.0 / 3)
         XCTAssertEqual(model.byHour[2]?.median, speed)
         XCTAssertEqual(model.byHour[3]?.median, 100.0 / 3)
     }
@@ -421,7 +423,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(speed.overall.samples, 3)
         XCTAssertEqual(speed.overall.median, 100.0 / 3)
         XCTAssertEqual(speed.overall.ttftSamples, 1)
-        XCTAssertEqual(speed.byDate[0]?.samples, 3)
+        XCTAssertEqual(speed.byDate[3]?.samples, 3)
         XCTAssertEqual(speed.byHour[2]?.samples, 3)
         let task = try XCTUnwrap(data.taskPage(s.session))
         XCTAssertEqual(task.task.rate.samples, 3)
@@ -459,10 +461,40 @@ final class HistoryAnalyticsTests: XCTestCase {
         let month = HistoryBounds(.init(.month, anchor: leap), calendar: cal, now: leap)
         XCTAssertEqual(month.bins.count, 29); XCTAssertEqual(month.previous.count, month.current.count)
         let span = segment("across", -10, 20)
-        let page = try source([span], .init(.week, anchor: monday.historyDate)).periodPage()
+        let page = try source([span], .init(.week, anchor: sunday), now: sunday).periodPage()
         XCTAssertEqual(page.summary.usage?.runningMS, 600000)
         XCTAssertNil(page.summary.next)
         XCTAssertNotNil(try source([span], .init(.day, anchor: monday.historyDate)).dayPage().summary.next)
+    }
+
+    func testAWeekIsTheSevenDaysUpToItsLastDay() throws {
+        func at(_ day: Int, _ hours: Int = 0) -> Int { monday + (day * 24 + hours) * hour }
+        // Thursday 15:00: last Friday to today, against the seven days before
+        // up to the same time last Thursday.
+        let thursday = at(3, 15).historyDate
+        let current = HistoryBounds(.init(.week, anchor: thursday), calendar: calendar, now: thursday)
+        XCTAssertEqual(current.bins.map(\.lowerBound), (-3...3).map { at($0) })
+        XCTAssertEqual(current.current, at(-3)..<at(3, 15))
+        XCTAssertEqual(current.end, at(4))
+        XCTAssertEqual(current.previous, at(-10)..<at(-4, 15))
+        XCTAssertGreaterThan(current.next.historyDate, thursday, "Nothing follows the seven days that end today")
+        // One step back is the whole week before; a step forward returns.
+        let before = HistoryBounds(.init(.week, anchor: current.back.historyDate), calendar: calendar, now: thursday)
+        XCTAssertEqual(before.current, at(-10)..<at(-3))
+        XCTAssertEqual(before.previous, at(-17)..<at(-10))
+        XCTAssertEqual(HistoryBounds(.init(.week, anchor: before.next.historyDate), calendar: calendar, now: thursday).current, current.current)
+        // Fewer than seven days on, the step stops at today.
+        let tuesday = HistoryBounds(.init(.week, anchor: at(1).historyDate), calendar: calendar, now: thursday)
+        XCTAssertEqual(tuesday.next, at(3))
+        // Clocks that change inside the week keep whole local days.
+        var york = Calendar(identifier: .gregorian)
+        york.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let noon = try XCTUnwrap(york.date(from: .init(year: 2026, month: 3, day: 10, hour: 12)))
+        let spring = HistoryBounds(.init(.week, anchor: noon), calendar: york, now: noon)
+        XCTAssertEqual(spring.bins.count, 7)
+        XCTAssertEqual(spring.bins.map { $0.count / hour }, [24, 24, 24, 24, 23, 24, 24])
+        XCTAssertEqual(york.component(.hour, from: spring.previous.upperBound.historyDate), 12)
+        XCTAssertEqual(york.component(.day, from: spring.previous.upperBound.historyDate), 3)
     }
 
     func testCacheRewriteRequiresStrictClaudeHourAndPriorCache() throws {
@@ -886,7 +918,7 @@ extension HistoryAnalyticsTests {
         child.requests["b"] = request("b", child.start)
         let lastWeek = segment("last", -60, 5)
         for period in [HistoryPeriod.week, .month] {
-            let data = try source([s, child, lastWeek], .init(period, anchor: monday.historyDate))
+            let data = try source([s, child, lastWeek], .init(period, anchor: sunday), now: sunday)
             let summary = data.periodPage().summary
             let total = try XCTUnwrap(summary.usage)
             XCTAssertEqual(total.tasks, period == .week ? 2 : 3)

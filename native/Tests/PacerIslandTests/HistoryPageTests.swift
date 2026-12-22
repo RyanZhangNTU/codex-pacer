@@ -360,8 +360,8 @@ final class HistoryPageTests: XCTestCase {
 
     func testCompactTokensAndSeparateComparisonLabels() {
         XCTAssertEqual(HistoryFormat.tokens(15_800_000), HistoryFormat.number(15.8, 1) + "M")
-        XCTAssertEqual(L10n.text("history.comparison.week", language: .english), "Same time last week")
-        XCTAssertEqual(L10n.text("history.compare.week", language: .english), "the same time last week")
+        XCTAssertEqual(L10n.text("history.comparison.week", language: .english), "vs previous 7 days")
+        XCTAssertEqual(L10n.text("history.compare.week", language: .english), "the previous 7 days")
         XCTAssertEqual(L10n.text("history.cycles", "3", language: .simplifiedChinese), "近 3 个周期平均用了")
     }
 
@@ -509,7 +509,7 @@ final class HistoryPageTests: XCTestCase {
         stats.jump(summary.back)
         await stats.work?.value
         let previous = try XCTUnwrap(stats.page?.overview)
-        XCTAssertEqual(previous.next, summary.start)
+        XCTAssertEqual(previous.end, summary.start)
         stats.jump(try XCTUnwrap(previous.next))
         await stats.work?.value
         XCTAssertEqual(stats.page?.overview?.start, summary.start)
@@ -922,10 +922,11 @@ extension HistoryPageTests {
             }
             try await Task.sleep(for: .milliseconds(60))
         }
-        // Wednesday's column, from the legend upward until the plot takes the click.
+        // The last column is the anchor's day; click from the legend upward
+        // until the plot takes it.
         var y: CGFloat = 30
         while selection == nil, y < size.height / 2 {
-            try await click(226, y)
+            try await click(560, y)
             y += 12
         }
         let query = try XCTUnwrap(selection)

@@ -138,14 +138,7 @@ extension HistoryAnalytics {
                                previous: amount(before), average: measured.isEmpty ? nil : total / Double(measured.count),
                                highestAt: highest.map { bins[$0].start }, values: values, partial: service.usage.partial))
         }
-        let title: String
-        if day { title = L10n.format(current.lowerBound.historyDate, .dateTime.month().day().weekday(), calendar: calendar) }
-        else if query.period == .year { title = L10n.format(current.lowerBound.historyDate, .dateTime.year(), calendar: calendar) }
-        else {
-            let first = L10n.date(current.lowerBound.historyDate, time: .omitted, calendar: calendar)
-            let last = L10n.date((bounds.end - 1).historyDate, time: .omitted, calendar: calendar)
-            title = L10n.text("history.range", first, last)
-        }
+        let title = bounds.title(query.period, now: clock, calendar: calendar)
         // Month and Year compare weekly usage per elapsed week of local days.
         let monthDays: Int?
         switch query.period {

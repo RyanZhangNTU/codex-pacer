@@ -1982,10 +1982,10 @@
 /* History */
 "history.range" = "%@ – %@";
 "history.estimator.note" = "额度每次上涨时比一次";
-"history.comparison.week" = "上周同期";
-"history.comparison.month" = "上月同期";
+"history.comparison.week" = "比前 7 天";
+"history.comparison.month" = "比上月同期";
 "history.compare.day" = "上周同一天";
-"history.compare.week" = "上周同期";
+"history.compare.week" = "前 7 天";
 "history.compare.month" = "上月同期";
 "history.insight.weekly" = "你的 %@ 周额度用完了。";
 "history.insight.short" = "你的 %@ 5 小时额度用完了。";
@@ -2007,7 +2007,7 @@
 "history.importHint" = "可导入约 %@ 的早期记录";
 "history.recentHours" = "最近 24 小时";
 "history.pastCycles" = "历史周期";
-"history.week" = "周";
+"history.week" = "最近 7 天";
 "history.month" = "月";
 "history.all" = "全部";
 "history.allProjects" = "所有项目";
@@ -2168,7 +2168,7 @@
 "history.waitShort" = "等后台";
 "history.projects" = "项目";
 "history.viaClaude" = "协作";
-"history.thisWeek" = "本周";
+"history.thisWeek" = "最近 7 天";
 "history.thisMonth" = "本月";
 "history.singleRequest" = "1 次请求";
 "history.allModels" = "所有模型";
@@ -2184,7 +2184,7 @@
 "history.clearFilter" = "去掉这个筛选";
 "history.yearPeriod" = "年";
 "history.thisYear" = "今年";
-"history.comparison.year" = "去年同期";
+"history.comparison.year" = "比去年同期";
 "history.compare.year" = "去年同期";
 "history.today" = "今天";
 "history.perDay" = "每天";
@@ -2238,9 +2238,9 @@
 "history.noTasks" = "没有任务";
 "history.monthlyAverage" = "月均";
 "history.highestMonth" = "最多的一个月";
-"history.versus.week" = "上周同期";
-"history.versus.month" = "上月同期";
-"history.versus.year" = "去年同期";
+"history.versus.week" = "比前 7 天";
+"history.versus.month" = "比上月同期";
+"history.versus.year" = "比去年同期";
 "history.column.services" = "按服务";
 "history.column.value" = "按 API 价格";
 "history.column.hit" = "缓存命中";

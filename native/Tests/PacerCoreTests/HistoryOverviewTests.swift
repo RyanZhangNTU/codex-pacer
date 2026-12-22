@@ -166,7 +166,7 @@ final class HistoryOverviewTests: XCTestCase {
         let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
         XCTAssertEqual(week.usage?.runningMS, 180 * minute)
         XCTAssertEqual(week.usage?.tasks, 4, "A task counts once on each day it ran")
-        XCTAssertEqual(week.previous?.runningMS, 60 * minute, "Only last week up to this weekday and time")
+        XCTAssertEqual(week.previous?.runningMS, 60 * minute, "The seven days before, up to this time")
         let time = try XCTUnwrap(week.metric(.time))
         XCTAssertEqual(time.previous, Double(60 * minute))
         XCTAssertEqual(time.heat.count, 168)
@@ -184,7 +184,7 @@ final class HistoryOverviewTests: XCTestCase {
         let value = try XCTUnwrap(week.metric(.value))
         XCTAssertEqual(try XCTUnwrap(value.total), try XCTUnwrap(week.usage?.apiDollars), accuracy: 1e-9)
 
-        // The calendar covers 53 weeks; this week is framed.
+        // The calendar covers 53 weeks; the last seven days are framed.
         let activity = week.activity
         XCTAssertEqual(activity.days.count, 371)
         XCTAssertEqual(activity.activeDays, 6)
@@ -192,7 +192,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(activity.longestStreak, 4)
         XCTAssertEqual(activity.busiestMS, 90 * minute)
         XCTAssertEqual(activity.busiestDay, monday)
-        XCTAssertEqual(activity.highlight, [monday, monday + 7 * day])
+        XCTAssertEqual(activity.highlight, [monday - 3 * day, monday + 4 * day])
 
         let year = try await recorder.overview(.init(.year, anchor: now), now: now, calendar: calendar)
         XCTAssertEqual(year.bins.count, 12)
@@ -229,10 +229,10 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(model.speed?.samples, 3)
         XCTAssertEqual(model.speed?.median, 100)
         XCTAssertEqual(model.ttft?.samples, 2)
-        XCTAssertEqual(model.byDate[0]?.median, 50)
-        XCTAssertEqual(model.byDate[1]?.median, 100)
-        XCTAssertNil(model.ttftByDate[0])
-        XCTAssertEqual(model.ttftByDate[1]?.median, 1000)
+        XCTAssertEqual(model.byDate[3]?.median, 50)
+        XCTAssertEqual(model.byDate[4]?.median, 100)
+        XCTAssertNil(model.ttftByDate[3])
+        XCTAssertEqual(model.ttftByDate[4]?.median, 1000)
         XCTAssertEqual(model.previous?.median, 50)
     }
 

@@ -1982,10 +1982,10 @@
 /* History */
 "history.range" = "%@ – %@";
 "history.estimator.note" = "Compared each time quota rises";
-"history.comparison.week" = "Same time last week";
-"history.comparison.month" = "Same time last month";
+"history.comparison.week" = "vs previous 7 days";
+"history.comparison.month" = "vs same time last month";
 "history.compare.day" = "the same day last week";
-"history.compare.week" = "the same time last week";
+"history.compare.week" = "the previous 7 days";
 "history.compare.month" = "the same time last month";
 "history.insight.weekly" = "You used up your weekly %@ quota.";
 "history.insight.short" = "You used up your 5-hour %@ quota.";
@@ -2007,7 +2007,7 @@
 "history.importHint" = "About %@ of earlier records available";
 "history.recentHours" = "Last 24 hours";
 "history.pastCycles" = "Cycle history";
-"history.week" = "Week";
+"history.week" = "Last 7 days";
 "history.month" = "Month";
 "history.all" = "All";
 "history.allProjects" = "All projects";
@@ -2168,7 +2168,7 @@
 "history.waitShort" = "Background wait";
 "history.projects" = "Projects";
 "history.viaClaude" = "Via Claude";
-"history.thisWeek" = "This week";
+"history.thisWeek" = "Last 7 days";
 "history.thisMonth" = "This month";
 "history.singleRequest" = "1 request";
 "history.allModels" = "All models";
@@ -2184,7 +2184,7 @@
 "history.clearFilter" = "Remove this filter";
 "history.yearPeriod" = "Year";
 "history.thisYear" = "This year";
-"history.comparison.year" = "Same time last year";
+"history.comparison.year" = "vs same time last year";
 "history.compare.year" = "the same time last year";
 "history.today" = "Today";
 "history.perDay" = "Daily";
@@ -2238,7 +2238,7 @@
 "history.noTasks" = "No tasks";
 "history.monthlyAverage" = "Monthly average";
 "history.highestMonth" = "Highest month";
-"history.versus.week" = "vs last week";
+"history.versus.week" = "vs previous 7 days";
 "history.versus.month" = "vs last month";
 "history.versus.year" = "vs last year";
 "history.column.services" = "Services";

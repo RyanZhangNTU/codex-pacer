@@ -1,5 +1,7 @@
 import Foundation
 
+/// `week` is a rolling seven days that end on the anchor's day; a month and a
+/// year are the calendar's.
 package enum HistoryPeriod: String, Codable, Sendable { case day, week, month, year }
 package enum HistoryMetric: String, Codable, Sendable, CaseIterable { case tokens, value, time, hit, quota }
 package enum HistoryTokenGrouping: String, Codable, Sendable, CaseIterable { case service, type, model, project, source, agent }
@@ -34,8 +36,7 @@ struct HistoryBounds {
         cal.firstWeekday = 2
         let unit: Calendar.Component
         switch query.period {
-        case .day: unit = .day
-        case .week: unit = .weekOfYear
+        case .day, .week: unit = .day
         case .month: unit = .month
         case .year: unit = .year
         }
@@ -43,14 +44,23 @@ struct HistoryBounds {
         if query.period == .day, query.days > 1, let end = cal.date(byAdding: .day, value: query.days, to: period.start) {
             period = DateInterval(start: period.start, end: end)
         }
+        // A week is the anchor's day and the six before it, so it never
+        // starts out empty the way a calendar week does.
+        let lastDay = period.start
+        if query.period == .week, let first = cal.date(byAdding: .day, value: -6, to: lastDay) {
+            period = DateInterval(start: first, end: period.end)
+        }
         let start = period.start
         let cutoff = min(period.end, now)
         current = start.historyMS..<max(start.historyMS, cutoff.historyMS)
         end = period.end.historyMS
         back = cal.date(byAdding: unit, value: -1, to: start)!.historyMS
-        next = end
-        let before = query.period == .day ? cal.date(byAdding: .day, value: -7, to: start)! : back.historyDate
-        let lastEnd = cal.date(byAdding: unit, value: 1, to: before)!
+        if query.period == .week, lastDay < cal.startOfDay(for: now), let later = cal.date(byAdding: .day, value: 7, to: lastDay) {
+            // The newest seven days end today, even when fewer are left to go.
+            next = min(later, cal.startOfDay(for: now)).historyMS
+        } else { next = end }
+        let before = query.period == .day || query.period == .week ? cal.date(byAdding: .day, value: -7, to: start)! : back.historyDate
+        let lastEnd = query.period == .week ? start : cal.date(byAdding: unit, value: 1, to: before)!
         // Compare the same wall-clock time, even on 23/25-hour days. A shorter
         // preceding month ends at its own final midnight.
         let days = cal.dateComponents([.day], from: start, to: cal.startOfDay(for: cutoff)).day ?? 0
@@ -75,6 +85,23 @@ struct HistoryBounds {
         case .year: bins = intervals(.month, 1)
         }
         quarters = query.period == .day ? intervals(.minute, 15) : bins
+    }
+
+    /// A day, seven days by their first and last, a month or a year. The year
+    /// shows only when it is not this one.
+    func title(_ period: HistoryPeriod, now: Int, calendar: Calendar) -> String {
+        let start = current.lowerBound.historyDate, last = (end - 1).historyDate
+        let year = calendar.component(.year, from: now.historyDate)
+        func day(_ date: Date) -> String {
+            let style = Date.FormatStyle.dateTime.month().day()
+            return L10n.format(date, calendar.component(.year, from: date) == year ? style : style.year(), calendar: calendar)
+        }
+        switch period {
+        case .day: return L10n.format(start, .dateTime.month().day().weekday(), calendar: calendar)
+        case .week: return L10n.text("history.range", day(start), day(last))
+        case .month: return L10n.format(start, .dateTime.year().month(.wide), calendar: calendar)
+        case .year: return L10n.format(start, .dateTime.year(), calendar: calendar)
+        }
     }
 }
 
