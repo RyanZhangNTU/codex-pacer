@@ -86,6 +86,63 @@ final class HistoryRecoveryTests: XCTestCase {
         XCTAssertEqual(closed.first?.requests.count, 4)
     }
 
+    func testTheRiseOfANightAsleepIsThisMacsOnceTheHostWasReadAgain() async throws {
+        let (recorder, factory) = open(), home = URL(fileURLWithPath: "/fixture")
+        var mac = recorder.bind(.claude, home: home)
+        let first = factory.connect(target(), id: UUID()), before = try await first.ticket(.claude)
+        func submit(_ rows: [HistoryObservation]) { before.submit(.init(rows: rows)) }
+        submit([state(0, .running)]); mac.quota(quota(0, 10))
+        // Each reply is a point.
+        for n in 1...10 {
+            advance(600)
+            submit([reply(Double(n) * 600 - 30, "evening\(n)")]); mac.quota(quota(Double(n) * 600, 10 + Double(n)))
+        }
+        // The host's last word came before the last reading.
+        first.close(last: date(5990))
+        advance(28_800)
+        mac = recorder.bind(.claude, home: home)
+        mac.quota(quota(34_800, 25))
+        func night() async throws -> HistoryQuotaBar {
+            let analysis = try await recorder.analytics(.init(.week, anchor: date(34_800)), now: date(34_900))
+            return try XCTUnwrap(analysis.weekly(.claude)).bar(at(6000) + 1..<at(34_800) + 1)
+        }
+        let unknown = try await night()
+        XCTAssertNil(unknown.observed)
+        let after = try await factory.connect(target(), id: UUID()).ticket(.claude)
+        after.recover(.init(rows: [7200, 10_800, 14_400, 28_800].map { reply($0, "night\($0)") } + [state(28_801, .completed)]))
+        after.recovered(complete: true)
+        let known = try await night()
+        XCTAssertEqual(try XCTUnwrap(known.observed), 5, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(known.local), 4, accuracy: 1e-6)
+        XCTAssertFalse(known.partial)
+    }
+
+    func testOnlyMissedUsageLeavesAQuotaReadingInDoubt() async throws {
+        let (recorder, _) = open(), home = URL(fileURLWithPath: "/fixture")
+        var mac = recorder.bind(.claude, home: home), used = 0.0
+        func read(_ account: String = "account") async -> Bool? {
+            advance(3600); used += 1
+            var reading = quota(clock.now, used)
+            reading = .init(buckets: reading.buckets, capturedAt: reading.capturedAt, accountScope: account, resetCredits: nil)
+            mac.quota(reading)
+            return await recorder.queue.sync { recorder.store.snapshots(from: zero, until: at(clock.now) + 1) }
+                .flatMap(\.quota).last?.gap
+        }
+        var found: [Bool?] = []
+        func note(_ values: Bool?...) { found += values }
+        note(await read(), await read())
+        // Asleep in between: the same reader starts afresh.
+        mac = recorder.bind(.claude, home: home)
+        note(await read())
+        advance(1); mac.submit(.init(gaps: [at(clock.now)]))
+        note(await read(), await read())
+        note(await read("other"), await read("other"), await read(), await read())
+        // The module was off, or its folder changed.
+        advance(1); recorder.invalidate(.claude); mac = recorder.bind(.claude, home: home)
+        note(await read(), await read())
+        XCTAssertEqual(found, [true, false, false, true, false, true, false, true, false, true, false])
+    }
+
     func testARestartGoesOnFromTheLastSaveAndACrashReadsTheOverlapAgain() async throws {
         advance(1000)
         var (recorder, factory) = open()

@@ -312,6 +312,55 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(series.locals[today]), 1, accuracy: 0.01)
     }
 
+    func testNightsWithoutReadingsAreDividedAtMidnight() async throws {
+        // The lid closes at 22:00 and opens at 03:00, that night or two days
+        // later. The server used a point at 23:30 and two at 01:30 before the
+        // lid opened, and another device used one. No task ran across midnight.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = HistoryStore.day(now.historyMS)
+        for away in [0, 2] {
+            let first = midnight - away * day, asleep = Double(5 + 24 * away)
+            var evening = segment("evening", first - 6 * hour, minutes: 5 * 60 + 40), night = segment("night", midnight + hour, minutes: 60)
+            for at in [-5 * hour, -4 * hour, -3 * hour, -30 * minute] {
+                evening.requests[String(at)] = .init(id: String(at), at: first + at, model: "claude-opus-5-5",
+                                                     tokens: .init(input: 0, read: 0, write: 0, output: 1000))
+            }
+            night.requests["night"] = .init(id: "night", at: midnight + 90 * minute, model: "claude-opus-5-5",
+                                            tokens: .init(input: 0, read: 0, write: 0, output: 2000))
+            let recorder = try await recorder([evening, night])
+            recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+                .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+            let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+            func read(_ at: Int, _ used: Int) {
+                recorder.queue.sync {
+                    recorder.store.edit(HistoryStore.day(at)) {
+                        $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080,
+                                              reset: midnight + 3 * day, at: at, used: Double(used)))
+                    }
+                }
+            }
+            for at in stride(from: -6 * hour, through: -2 * hour, by: 5 * minute) { read(first + at, [-5, -4, -3].filter { $0 * hour < at }.count) }
+            func series() async throws -> (all: [Double?], local: [Double?]) {
+                let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: utc)
+                let today = try XCTUnwrap(week.bins.firstIndex { $0.start == midnight }), days = today - 1 - away...today
+                let series = try XCTUnwrap(week.quota.first)
+                return (Array(series.values[days]), Array(series.locals[days]))
+            }
+            let before = try await series()
+            XCTAssertEqual(before.all.first, 3)
+            // Days that were already shown take their part when the lid opens.
+            read(midnight + 3 * hour, 7)
+            let after = try await series()
+            let mine = [4.0] + Array(repeating: 0, count: away) + [2]
+            let others = [2 / asleep] + Array(repeating: 24 / asleep, count: away) + [3 / asleep]
+            for i in mine.indices {
+                XCTAssertEqual(try XCTUnwrap(after.local[i]), mine[i], accuracy: 0.01)
+                XCTAssertEqual(try XCTUnwrap(after.all[i]), mine[i] + others[i], accuracy: 0.01)
+            }
+        }
+    }
+
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {
         var segments: [HistorySegment] = []
         for i in 0..<120 {

@@ -242,8 +242,8 @@ extension HistoryRecorder {
     }
 
     /// Rollups for whole local days overlapping the interval, oldest first.
-    /// A cold day reads its UTC shards, the previous day's quota readings and
-    /// usage for the first rise, and adjacent shards for a turn across midnight.
+    /// A cold day reads its UTC shards, the quota readings and usage beside
+    /// them, and adjacent shards for a turn across midnight.
     func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
                  epoch expected: Epoch) async throws -> [HistoryDayRollup] {
         let pricing = try HistoryPricing.current()
@@ -256,9 +256,8 @@ extension HistoryRecorder {
             let start = day.start.historyMS, end = day.end.historyMS
             // Imported days can precede the recording boundary; retention cannot.
             guard end > floor, start <= now.historyMS else { continue }
-            let base = HistoryStore.day(start - HistoryShard.span)
-            let keys = Array(stride(from: base, through: HistoryStore.day(end - 1) + HistoryShard.span, by: HistoryShard.span))
-            let revisions = await dayRevisions(keys)
+            let first = HistoryStore.day(start), last = HistoryStore.day(end - 1), span = HistoryShard.span
+            let revisions = await dayRevisions(Array(stride(from: first - Self.quotaReach * span, through: last + Self.quotaReach * span, by: span)))
             if let cached = rollupCache.lookup(start, context: context, now: now.historyMS,
                                                revision: { revisions[$0] ?? self.unknownRevision }) {
                 result.append(cached)
@@ -268,7 +267,8 @@ extension HistoryRecorder {
             let data = HistoryAnalytics(days: loaded.days, query: HistoryQuery(.day, anchor: day.start), now: now,
                                         calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier)
             let rollup = data.rollup()
-            rollupCache.store(rollup, context: context, revisions: revisions)
+            let beside = first - span...last + span
+            rollupCache.store(rollup, context: context, revisions: revisions.filter { beside.contains($0.key) || loaded.keys.contains($0.key) })
             result.append(rollup)
         }
         try await checkEpoch(expected)
@@ -283,24 +283,47 @@ extension HistoryRecorder {
         }
     }
 
-    // The task parts, plus the quota readings, gaps and usage of the preceding
-    // UTC day: the first rise of a day reports everything since the last one.
+    // The task parts, plus the quota readings, gaps and usage beside them: the
+    // first rise of a day reports everything since the reading before it, and
+    // the first reading after a day what was used since its last one. While
+    // this Mac slept or was away, that can be days off.
     private func rollupParts(_ day: DateInterval, calendar: Calendar, pricing: HistoryPricing, epoch: Epoch) async throws
-        -> (days: [HistoryDay], earlier: [AgentProvider: [HistoryCharge]]) {
+        -> (days: [HistoryDay], earlier: [AgentProvider: [HistoryCharge]], keys: Set<Int>) {
         let loaded = try await loadTaskParts(in: day, calendar: calendar, revision: pricing.revision, epoch: epoch)
-        let earlier = DateInterval(start: day.start.addingTimeInterval(-86_400), end: day.start)
-        var context: [HistoryDay] = [], charges: [AgentProvider: [HistoryCharge]] = [:]
-        let snapshot = try await visitDays(in: earlier, calendar: calendar, pricingRevision: pricing.revision) { key, parts, _ in
-            guard !loaded.keys.contains(key) else { return }
-            var part = HistoryDay.joinedImports(parts)
-            let metered = Set(part.quota.filter(\.serviceWide).map(\.provider))
-            for s in part.segments.values where metered.contains(s.provider) {
-                charges[s.provider, default: []] += s.requests.values.map { HistoryCharge($0, provider: s.provider, pricing: pricing) }
+        let start = day.start.historyMS, end = day.end.historyMS, span = HistoryShard.span
+        var keys = loaded.keys, context: [HistoryDay] = [], charges: [AgentProvider: [HistoryCharge]] = [:]
+        var first: [AgentProvider: Int] = [:], last: [AgentProvider: Int] = [:]
+        func note(_ part: HistoryDay) {
+            for q in part.quota where q.serviceWide {
+                first[q.provider] = min(q.at, first[q.provider] ?? q.at)
+                last[q.provider] = max(q.at, last[q.provider] ?? q.at)
             }
-            part.segments.removeAll()
-            context.append(part)
         }
-        guard snapshot == epoch else { throw CancellationError() }
-        return (context + loaded.days, charges)
+        loaded.days.forEach(note)
+        func load(_ key: Int) async throws {
+            guard keys.insert(key).inserted else { return }
+            let range = DateInterval(start: key.historyDate, duration: 86_400)
+            let snapshot = try await visitDays(in: range, calendar: calendar, pricingRevision: pricing.revision) { _, parts, _ in
+                var part = HistoryDay.joinedImports(parts)
+                note(part)
+                for s in part.segments.values where epoch.scopes[s.provider] != nil {
+                    charges[s.provider, default: []] += s.requests.values.map { HistoryCharge($0, provider: s.provider, pricing: pricing) }
+                }
+                part.segments.removeAll()
+                context.append(part)
+            }
+            guard snapshot == epoch else { throw CancellationError() }
+        }
+        // Imported days before the recording have next to no readings.
+        let reach = epoch.scopes.isEmpty ? 0 : start < epoch.since ? 1 : Self.quotaReach
+        for n in 0..<reach where n == 0 || first.isEmpty || first.values.contains(where: { $0 >= start }) {
+            try await load(HistoryStore.day(start) - (n + 1) * span)
+        }
+        for n in 0..<reach where last.values.contains(where: { $0 < end - 1_200_000 }) {
+            try await load(HistoryStore.day(end - 1) + (n + 1) * span)
+        }
+        return (context + loaded.days, charges, keys)
     }
+    /// How many days away a day's rollup looks for quota readings.
+    private static let quotaReach = 7
 }

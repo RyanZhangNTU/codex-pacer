@@ -56,10 +56,10 @@ final class HistoryEstimatorTests: XCTestCase {
                 }
                 let used = min(100, (100 * spent / cap).rounded())
                 samples.append(.init(provider: provider, scope: "a", window: "w", minutes: 10080, reset: start + week,
-                                     at: observed, used: used, gap: missing && tick == 351))
+                                     at: observed, used: used, gap: missing && tick == 351 || sleep && start == base + week && tick == 60))
             }
         }
-        return try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: sleep ? [base + week + 60 * 400000] : [], pricing: .bundled(),
+        return try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: .bundled(),
             calendar: calendar, now: base + caps.count * week - 1))
     }
 
@@ -118,7 +118,7 @@ final class HistoryEstimatorTests: XCTestCase {
         let end = base + cycles.count * duration
         let now = liveTicks.map { end - duration + $0 * 900_000 } ?? end
         let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
-            gaps: [], pricing: .bundled(), calendar: calendar, now: now))
+            pricing: .bundled(), calendar: calendar, now: now))
         return estimator.presentation(in: base..<(now + 1), bins: [])
     }
     /// The helper's limits in Astra 6.2 output tokens, at $40 per million.
@@ -242,7 +242,7 @@ final class HistoryEstimatorTests: XCTestCase {
         }
         let end = base + 2 * week
         let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
-            gaps: [], pricing: .bundled(), calendar: calendar, now: end - 1))
+            pricing: .bundled(), calendar: calendar, now: end - 1))
         let report = estimator.presentation(in: base..<end, bins: [])
         // Neither half-day week decides alone, so the second shares the first's stretches.
         XCTAssertEqual(report.cycles.map(\.support), [18, 66])
@@ -295,7 +295,7 @@ final class HistoryEstimatorTests: XCTestCase {
             }
             let now = at + 200 * 900000
             func view(_ time: Int) throws -> HistoryAllowance {
-                let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+                let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
                     pricing: .bundled(), calendar: calendar, now: time))
                 return e.presentation(in: base..<(time + 1), bins: [])
             }
@@ -330,7 +330,7 @@ final class HistoryEstimatorTests: XCTestCase {
         samples += climb(base + 3 * day + 3_600_000, base + week - 3_600_000, start: 0, end: 20, reset: base + week)
         samples += climb(base + week + 3_600_000, base + 2 * week - 3_600_000, start: 1, end: 40, reset: base + 2 * week)
         var now = base + 2 * week
-        var e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        var e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                     calendar: calendar, now: now))
         var view = e.presentation(in: base..<now, bins: [base..<(base + week)])
         XCTAssertEqual(view.cycles.count, 3)
@@ -348,7 +348,7 @@ final class HistoryEstimatorTests: XCTestCase {
         let fresh = base + 3 * day + 3_600_000
         samples += climb(fresh, fresh + week - 3_600_000, start: 0, end: 30, reset: fresh + week)
         now = fresh + week
-        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                 calendar: calendar, now: now))
         view = e.presentation(in: base..<now, bins: [])
         XCTAssertEqual(view.cycles.map(\.ended), [.early, nil])
@@ -359,7 +359,7 @@ final class HistoryEstimatorTests: XCTestCase {
         samples = climb(base, base + 2 * day, start: 0, end: 100, reset: base + week)
         samples += climb(base + 2 * day + 3_600_000, base + 4 * day, start: 100, end: 100, reset: base + week, redeemedFirst: true)
         now = base + 4 * day
-        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                 calendar: calendar, now: now))
         view = e.presentation(in: base..<now, bins: [])
         XCTAssertEqual(view.cycles.map(\.ended), [.redeemed, nil])
@@ -378,7 +378,7 @@ final class HistoryEstimatorTests: XCTestCase {
                          reset: change + week, plan: "pro")
         samples += climb(change + week, change + 2 * week - 3_600_000, start: 0, end: 25, reset: change + 2 * week, plan: "pro")
         let now = change + 2 * week
-        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                     calendar: calendar, now: now))
         let view = e.presentation(in: base..<now, bins: [])
         XCTAssertEqual(view.cycles.count, 6)
@@ -397,7 +397,7 @@ final class HistoryEstimatorTests: XCTestCase {
             samples += climb(start, start + 4 * hour, start: 0, end: i == 1 ? 100 : 40, reset: start + 5 * hour, minutes: 300)
         }
         let now = base + 24 * hour
-        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                     calendar: calendar, now: now))
         let windows = e.windows(since: now - 7 * HistoryShard.span)
         XCTAssertEqual(windows.map(\.start), (0..<4).map { base + $0 * 6 * hour })
@@ -413,7 +413,7 @@ final class HistoryEstimatorTests: XCTestCase {
             let reset = base + i * week
             samples.append(.init(provider: .codex, scope: "a", window: "weekly", minutes: 10080,
                                  reset: reset, at: reset - 60000, used: Double(i)))
-            let series = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [],
+            let series = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [],
                 pricing: .bundled(), calendar: calendar, now: reset))
             let view = series.presentation(in: base..<reset, bins: [])
             XCTAssertEqual(view.averageCycleCount, min(7, i))
@@ -431,7 +431,7 @@ final class HistoryEstimatorTests: XCTestCase {
                                  reset: end, at: end - lag, used: usages[i]))
         }
         let now = base + 4 * week
-        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], gaps: [], pricing: .bundled(),
+        let e = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: [], pricing: .bundled(),
                                                     calendar: calendar, now: now))
         let report = e.presentation(in: base..<now, bins: [])
         XCTAssertEqual(report.cycles.map(\.coverageGap), [false, true, false, false])
@@ -452,7 +452,7 @@ final class HistoryEstimatorTests: XCTestCase {
             }
         }
         func estimate() throws -> HistoryQuotaEstimator {
-            try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [], pricing: .bundled(),
+            try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: .bundled(),
                                                calendar: calendar, now: base + 17 * 900000))
         }
         let series = try estimate()
@@ -491,7 +491,7 @@ final class HistoryEstimatorTests: XCTestCase {
         samples[15].scope = "b"; samples[16].scope = "b"
         XCTAssertNil(try estimate().cycles.last?.point)
         samples = samples.map { var sample = $0; sample.serviceWide = false; return sample }
-        XCTAssertNil(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [], pricing: try .bundled(),
+        XCTAssertNil(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: try .bundled(),
                                            calendar: calendar, now: range.upperBound))
     }
 
@@ -514,7 +514,7 @@ final class HistoryEstimatorTests: XCTestCase {
             }
         }
         let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: quota, requests: requests,
-            gaps: [], pricing: .bundled(), calendar: calendar, now: end))
+            pricing: .bundled(), calendar: calendar, now: end))
         let start = base + 2 * week
         let window = estimator.presentation(in: start..<end, bins: [])
         XCTAssertEqual(window.cycles.count, 3)
@@ -531,7 +531,7 @@ final class HistoryEstimatorTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(window.cycles.last?.changePercent), 0, accuracy: 0.001)
         let dayEnd = start + HistoryShard.span
-        let day = try XCTUnwrap(HistoryQuotaEstimator(samples: quota, requests: requests, gaps: [],
+        let day = try XCTUnwrap(HistoryQuotaEstimator(samples: quota, requests: requests,
             pricing: .bundled(), calendar: calendar, now: end, through: dayEnd - 1))
         XCTAssertEqual(try XCTUnwrap(day.bar(start..<dayEnd).local), 9, accuracy: 0.001)
         XCTAssertEqual(day.bar(start..<dayEnd).observed, 9)
@@ -546,7 +546,7 @@ final class HistoryEstimatorTests: XCTestCase {
         requests.append(.init(id: "otherPlan", at: start - 60000, model: "unpriced",
                               tokens: .init(input: 500000, read: 0, write: 0, output: 0), scope: "a"))
         let replacement = try XCTUnwrap(HistoryQuotaEstimator(samples: mixed, requests: requests,
-            gaps: [], pricing: .bundled(), calendar: calendar, now: end))
+            pricing: .bundled(), calendar: calendar, now: end))
         // Earlier windows stay for display and attribution; at a rollover
         // they end normally and the new plan's estimates start fresh.
         XCTAssertEqual(replacement.cycles.count, 3)
@@ -572,7 +572,7 @@ final class HistoryEstimatorTests: XCTestCase {
             }
         }
         func report(_ end: Int) throws -> HistoryAllowance {
-            let series = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+            let series = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
                 pricing: .bundled(), calendar: calendar, now: end))
             return series.presentation(in: base..<end, bins: [base..<end])
         }
@@ -608,7 +608,7 @@ extension HistoryEstimatorTests {
             for edge in [1, 2] {
                 let unknown = HistoryRequest(id: "unknown", at: base + edge * 60_000, tokens: .init())
                 let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests + [unknown],
-                    gaps: [], pricing: .bundled(), calendar: calendar, now: base + 300_000))
+                    pricing: .bundled(), calendar: calendar, now: base + 300_000))
                 // It can only lower a stretch's price, so no stretch is lost.
                 let cycle = try XCTUnwrap(estimator.cycles.first)
                 XCTAssertEqual(cycle.observations.filter(\.usable).count, 3)
@@ -627,7 +627,7 @@ extension HistoryEstimatorTests {
 
 extension HistoryEstimatorTests {
     private func series(_ samples: [HistoryQuota], _ requests: [HistoryRequest] = [], now: Int? = nil) throws -> HistoryQuotaEstimator {
-        try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [], pricing: .bundled(),
+        try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: .bundled(),
                                             calendar: calendar, now: now ?? (samples.map(\.at).max() ?? base) + 1))
     }
 
@@ -657,6 +657,46 @@ extension HistoryEstimatorTests {
         XCTAssertEqual(stretch.value, 7, accuracy: 1e-9)
         XCTAssertTrue(stretch.usable)
         XCTAssertEqual(try XCTUnwrap(cycle.point), 7, accuracy: 1e-9)
+    }
+
+    func testARiseThatNobodyWatchedIsSpreadOverWhenItWasUsed() throws {
+        let hour = 3_600_000, minute = 60_000
+        var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
+        func read(_ at: Int, _ used: Double) {
+            samples.append(.init(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: base + week, at: at, used: used))
+        }
+        func spend(_ at: Int, _ dollars: Double) {
+            requests.append(.init(id: String(requests.count), at: at, model: "claude-opus-5-5",
+                                  tokens: .init(input: Int(dollars * 250_000), read: 0, write: 0, output: 0), scope: "a"))
+        }
+        // A dollar buys a point. The lid closes at two, a server works on, and another device joins in.
+        read(base, 82)
+        for i in 1...12 { spend(base + i * 10 * minute - 90_000, 1); read(base + i * 10 * minute - minute, Double(82 + i)) }
+        spend(base + 4 * hour + 10 * minute, 1.5); spend(base + 7 * hour + 10 * minute, 3)
+        let wake = base + 10 * hour - minute
+        read(wake, 100)
+        let night = (2..<10).map { base + $0 * hour..<base + ($0 + 1) * hour }
+        var result = try series(samples, requests)
+        XCTAssertEqual(try XCTUnwrap(result.cycles.first?.point), 1, accuracy: 1e-9)
+        XCTAssertEqual(result.cycles.first?.exhausted, wake)
+        let bars = result.bars(night)
+        for (bar, local) in zip(bars, [0, 0, 1.5, 0, 0, 3, 0, 0]) {
+            XCTAssertEqual(try XCTUnwrap(bar.local), local, accuracy: 1e-9)
+            XCTAssertEqual(try XCTUnwrap(bar.other), 1.5 / 8, accuracy: 0.01, "Nobody knows when")
+        }
+        let closed = base + 2 * hour - minute + 1, whole = result.bar(closed..<(wake + 1))
+        XCTAssertEqual(try XCTUnwrap(whole.observed), 6, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(whole.local), 4.5, accuracy: 1e-9); XCTAssertFalse(whole.partial)
+        // A day that ends within the night has its own part of it.
+        let evening = base + 6 * hour
+        result = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, pricing: .bundled(),
+                                                     calendar: calendar, now: wake + 1, through: evening - 1))
+        let early = result.bar(closed..<evening), late = result.bar(evening..<(wake + 1))
+        XCTAssertEqual(try XCTUnwrap(early.local), 1.5, accuracy: 1e-9); XCTAssertEqual(try XCTUnwrap(late.local), 3, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(early.observed) + XCTUnwrap(late.observed), 6, accuracy: 1e-9)
+        // Some of the usage may be missing, so the rise says nothing of who used it.
+        samples[samples.count - 1].gap = true
+        XCTAssertTrue(try series(samples, requests).bars(night).dropFirst().allSatisfy { $0.observed == nil })
     }
 
     func testOtherWindowsAndUnusedDeadlinesKeepOneSeries() throws {
@@ -796,7 +836,7 @@ extension HistoryEstimatorTests {
                                          at: at, used: min(100, (Double(spent) / 350_000).rounded())))
                 }
             }
-            let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+            let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
                 pricing: .bundled(), calendar: calendar, now: base + 8 * 18_000_000 - 1))
             for cycle in estimator.cycles.suffix(4) { errors.append(abs(try XCTUnwrap(cycle.point) / 7 - 1) * 100) }
             for window in estimator.windows(since: base + 4 * 18_000_000) { others.append(try XCTUnwrap(window.other) / window.used * 100) }
@@ -834,7 +874,7 @@ extension HistoryEstimatorTests {
             HistoryRequest(id: "\(hour)-\(part)", at: base + (4 * hour + part) * quarter + 60_000, model: "claude-opus-5-5",
                            tokens: .init(input: 0, read: 0, write: 0, output: Int(shares[hour] * 250)), scope: "a")
         } }
-        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
             pricing: .bundled(), calendar: calendar, now: base + (4 * shares.count + 1) * quarter))
         let bins = (0...(4 * shares.count)).map { (base + $0 * quarter)..<(base + ($0 + 1) * quarter) }
         let view = estimator.presentation(in: base..<bins.last!.upperBound, bins: bins)
@@ -866,7 +906,7 @@ extension HistoryEstimatorTests {
             requests.append(.init(id: String(i), at: at, model: i <= 10 ? "claude-opus-5-5" : "claude-fable-5-2",
                 tokens: .init(input: 0, read: 0, write: 0, output: i <= 10 ? 1000 : 250), scope: "a"))
         }
-        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests,
             pricing: .bundled(), calendar: calendar, now: base + 21 * 900_000))
         let day = estimator.bar(base..<(base + HistoryShard.span))
         XCTAssertEqual(try XCTUnwrap(day.observed), 20, accuracy: 1e-9)

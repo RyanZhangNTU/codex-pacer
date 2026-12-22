@@ -142,6 +142,8 @@ struct HistoryQuotaEstimator: Sendable {
     struct Step: Sendable {
         let from, at: Int
         let rise: Double
+        /// Nobody read the meter for a while, as during a night of sleep.
+        var long: Bool { at - from > 1_200_000 }
     }
     /// Local usage between two crossings of whole percentages, which can lie
     /// hours apart because the meter keeps counting while nobody reads it.
@@ -206,15 +208,15 @@ struct HistoryQuotaEstimator: Sendable {
     /// The service's newest models and their included usage per API dollar.
     private let newest: [(id: String, times: Double)]
 
-    init?(samples: [HistoryQuota], requests: [HistoryRequest], gaps: [Int], pricing: HistoryPricing,
+    init?(samples: [HistoryQuota], requests: [HistoryRequest], pricing: HistoryPricing,
           calendar: Calendar, now: Int, through: Int? = nil) {
         guard let provider = samples.first?.provider else { return nil }
         let charges = requests.map { HistoryCharge($0, provider: provider, pricing: pricing) }.sorted { $0.at < $1.at }
-        self.init(samples: samples, sortedCharges: charges, gaps: gaps, newest: pricing.newest(provider, at: min(now, through ?? now)),
+        self.init(samples: samples, sortedCharges: charges, newest: pricing.newest(provider, at: min(now, through ?? now)),
                   calendar: calendar, now: now, through: through)
     }
 
-    init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], gaps: [Int], newest: [(id: String, times: Double)],
+    init?(samples: [HistoryQuota], sortedCharges: [HistoryCharge], newest: [(id: String, times: Double)],
           calendar: Calendar, now: Int, through: Int? = nil) {
         let cutoff = min(now, through ?? now)
         let usable = samples.filter { $0.serviceWide && $0.at <= now && ($0.reset ?? 0) > $0.at &&
@@ -228,8 +230,6 @@ struct HistoryQuotaEstimator: Sendable {
         var list: [Cycle] = [], archived: [Cycle] = []
         // Crossings read within a short interval since the last stretch ended.
         var open: [(lower: Int, upper: Int, level: Double)] = []
-        let breaks = gaps.sorted()
-        var gapIndex = 0
         var plan: String?
         // One account and window. Readings of other windows are skipped, so
         // interleaved ones, such as a model's own weekly window, cannot
@@ -293,19 +293,17 @@ struct HistoryQuotaEstimator: Sendable {
             guard let prior else { continue }
             let i = list.count - 1
             list[i].last = q
-            while gapIndex < breaks.count, breaks[gapIndex] <= prior.at { gapIndex += 1 }
-            // A flat quarter-hour is compacted to its endpoints. Real missing
-            // polling intervals are explicitly marked before this compaction.
-            let gap = q.gap || (gapIndex < breaks.count && breaks[gapIndex] <= q.at) || q.at - prior.at > 1_200_000
-            let rise = q.used - prior.used
-            // A drop leaves earlier levels incomparable. A long interval only
-            // blurs this crossing: the next one still counts every point since
-            // the last clear crossing.
-            guard rise >= 0 else { list[i].hasGap = true; open.removeAll(); continue }
-            guard !gap else { list[i].hasGap = true; continue }
-            list[i].steps.append(.init(from: prior.at, at: q.at, rise: rise))
-            guard rise > 0 else { continue }
+            let step = Step(from: prior.at, at: q.at, rise: q.used - prior.used)
+            // A drop leaves earlier levels incomparable.
+            guard step.rise >= 0 else { list[i].hasGap = true; open.removeAll(); continue }
+            // Nobody can tell whose usage this rise reports.
+            guard !q.gap else { list[i].hasGap = true; continue }
+            list[i].steps.append(step)
+            guard step.rise > 0 else { continue }
             if q.used == 100, list[i].exhausted == nil { list[i].exhausted = q.at }
+            // A long interval only blurs this crossing: the next one still
+            // counts every point since the last clear crossing.
+            guard !step.long else { list[i].hasGap = true; continue }
             // A reporting request belongs to the rise it reports.
             let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: q.used)
             // Each crossing happened at some moment between two readings. Take
@@ -462,7 +460,8 @@ struct HistoryQuotaEstimator: Sendable {
     }
     /// The meter moves in whole points, so a rise reports all usage since the
     /// last one, often an hour of it. What this Mac used beyond a rise waits
-    /// for the next one, up to a point.
+    /// for the next one, up to a point. A rise that nobody watched for longer
+    /// is spread over that time.
     private func rises(in range: Range<Int>) -> [Rise] {
         var result: [Rise] = []
         for c in cycles where c.first.at < range.upperBound && c.last.at >= range.lowerBound {
@@ -472,7 +471,7 @@ struct HistoryQuotaEstimator: Sendable {
                 since = since + value
                 if let point = c.point { waiting += value.quota / point }
             }
-            for s in c.steps where s.at < range.upperBound {
+            for s in c.steps where s.from < range.upperBound {
                 // The meter can have risen unseen while nobody read it.
                 if s.from > end { add(end, s.from); waiting = min(1, waiting) }
                 add(s.from, s.at)
@@ -480,12 +479,24 @@ struct HistoryQuotaEstimator: Sendable {
                 guard s.rise > 0 else { continue }
                 // Unverified requests count like another device's usage.
                 let local = c.point != nil && since.unknown <= since.raw / 50 ? min(s.rise, waiting) : nil
-                if range.contains(s.at) {
-                    result.append(Rise(at: s.at, points: s.rise, local: local, partial: since.partial || waiting > s.rise + 1))
-                }
+                let rise = Rise(at: s.at, points: s.rise, local: local, partial: since.partial || waiting > s.rise + 1)
+                result += (s.long ? spread(rise, since: s.from) : [rise]).filter { range.contains($0.at) }
                 waiting = local.map { min(1, waiting - $0) } ?? 0
                 since = HistoryWeight()
             }
+        }
+        return result
+    }
+    /// This Mac's part goes to when it was used, the rest evenly to all of the
+    /// time. Hours begin on a quarter hour in every time zone.
+    private func spread(_ rise: Rise, since: Int) -> [Rise] {
+        let used = weights.between(since, rise.at).quota, all = Double(rise.at - since)
+        var result: [Rise] = [], from = since
+        while from < rise.at {
+            let at = min(rise.at, ((from + 1) / 900_000 + 1) * 900_000 - 1), time = Double(at - from) / all
+            let local = rise.local.map { $0 * (used > 0 ? weights.between(from, at).quota / used : time) }
+            result.append(Rise(at: at, points: (local ?? 0) + (rise.points - (rise.local ?? 0)) * time, local: local, partial: rise.partial))
+            from = at
         }
         return result
     }
@@ -511,7 +522,7 @@ struct HistoryQuotaEstimator: Sendable {
             let inside = rises.filter { range.contains($0.at) }, known = inside.compactMap(\.local)
             let observed = inside.reduce(0) { $0 + $1.points }
             let local = split && known.count == inside.count ? known.reduce(0, +) : nil
-            return .init(start: range.lowerBound, observed: observed, local: local, other: local.map { observed - $0 },
+            return .init(start: range.lowerBound, observed: observed, local: local, other: local.map { max(0, observed - $0) },
                          partial: partial || covered < range.count || inside.contains(where: \.partial))
         }
     }

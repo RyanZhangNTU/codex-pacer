@@ -36,6 +36,11 @@ package final class HistoryRecorder: @unchecked Sendable {
     }
     private var accounts: [AgentProvider: Account] = [:]
     private var lastSample: [String: HistoryQuota] = [:]
+    /// The home that each service was last followed in, the account its meter
+    /// was last read for, and when usage that the meter counts was last missed.
+    private var homes: [AgentProvider: URL] = [:]
+    private var metered: [AgentProvider: String] = [:]
+    private var missed: [AgentProvider: Int] = [:]
     private var seen: [String: Int] = [:]
     package init(storage: any HistoryStorage, clock: @escaping @Sendable () -> Date = { Date() }) {
         store = HistoryStore(storage); self.clock = clock
@@ -53,7 +58,10 @@ package final class HistoryRecorder: @unchecked Sendable {
             self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
             self.accounts[provider] = nil
-            self.gap(provider, at: source.since)
+            // A reader that starts afresh, as after sleep, ends what its tasks
+            // tell of themselves. It has still seen what this Mac used.
+            let resumes = self.homes.updateValue(home, forKey: provider) == home
+            self.gap(provider, at: source.since, missed: !resumes)
         }
         return source
     }
@@ -61,7 +69,7 @@ package final class HistoryRecorder: @unchecked Sendable {
         let now = clock().historyMS
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
-            self.accounts[provider] = nil
+            self.accounts[provider] = nil; self.homes[provider] = nil
             self.gap(provider, at: now)
         }
     }
@@ -185,8 +193,9 @@ package final class HistoryRecorder: @unchecked Sendable {
         accounts[provider].map { ($0.scope, $0.plan, Array($0.windows.values)) }
     }
     /// `skip`: only part of the service's record was lost, and its other
-    /// tasks were still followed.
-    private func gap(_ provider: AgentProvider, at: Int, skip: Bool = false) {
+    /// tasks were still followed. `missed`: some usage may not be recorded.
+    private func gap(_ provider: AgentProvider, at: Int, skip: Bool = false, missed: Bool = true) {
+        if missed { self.missed[provider] = max(at, self.missed[provider] ?? 0) }
         guard at >= store.status.since else { return }
         store.edit(HistoryStore.day(at)) { day in
             if day.gaps[provider]?.last != at {
@@ -278,6 +287,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             guard old == nil || at >= old!.captured else { return }
             let changed = old?.scope != scope
             if changed, old != nil { self.gap(provider, at: at, skip: true) }
+            let switched = self.metered.updateValue(scope, forKey: provider) != scope
             var account = changed ? Account(scope: scope, since: at, captured: at) : old!
             let redeems = Set((reading.resetCredits?.credits ?? []).filter { $0.status == "redeemed" }.map { key.digest("reset", $0.id) })
             let redeemed = !changed && !redeems.subtracting(account.redeemed).isEmpty
@@ -293,7 +303,7 @@ package final class HistoryRecorder: @unchecked Sendable {
                     if let reset, reset <= at || reset - at > 31 * HistoryShard.span { continue }
                     account.windows[w.id] = w
                     self.sample(.init(provider: provider, scope: scope, window: key.digest("window", w.id),
-                        minutes: minutes, reset: reset, at: at, used: used, serviceWide: bucket.id == provider.rawValue, gap: changed, redeemed: redeemed, plan: plan))
+                        minutes: minutes, reset: reset, at: at, used: used, serviceWide: bucket.id == provider.rawValue, gap: switched, redeemed: redeemed, plan: plan))
                 }
             }
             self.accounts[provider] = account
@@ -309,10 +319,13 @@ package final class HistoryRecorder: @unchecked Sendable {
         let prior = lastSample[id]
         guard prior == nil || q.at > prior!.at else { return }
         var next = q
-        next.gap = q.gap || prior.map { q.at - $0.at > 600_000 } != false
-        if !next.gap, let prior, remote.lost(q.provider, after: prior.at, through: q.at) {
+        // However long nobody read the meter, as while this Mac slept: the rise
+        // is only in doubt if some usage of that time was not recorded.
+        next.gap = q.gap || prior.map { $0.at < missed[q.provider] ?? 0 } != false
+        // A host's last word can come a moment before the reading that precedes the loss.
+        if !next.gap, let from = prior.map({ $0.at - 120_000 }), remote.lost(q.provider, after: from, through: q.at) {
             next.gap = true
-            remote.interrupt(.init(provider: q.provider, id: id, prior: prior.at, at: q.at))
+            remote.interrupt(.init(provider: q.provider, id: id, prior: from, at: q.at))
         }
         let same = prior.map { $0.used == q.used && $0.reset == q.reset && $0.plan == q.plan && $0.at / 900_000 == q.at / 900_000 } == true
         store.edit(HistoryStore.day(q.at)) { day in

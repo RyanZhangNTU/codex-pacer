@@ -339,8 +339,8 @@ package struct HistoryAnalytics: Sendable {
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], gaps: all[p] ?? [],
-                                         newest: pricing.newest(p, at: asOf), calendar: calendar, now: now.historyMS, through: asOf)
+            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], newest: pricing.newest(p, at: asOf),
+                                         calendar: calendar, now: now.historyMS, through: asOf)
         }
     }
 
