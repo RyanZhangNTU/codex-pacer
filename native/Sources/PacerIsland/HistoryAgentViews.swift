@@ -4,6 +4,9 @@ import PacerCore
 /// The island's two-person glyph with a task's subagent count.
 struct HistoryAgentCount: View {
     let count: Int
+    static func title(_ count: Int) -> String {
+        historyLabel(count == 1 ? "subagentTotalOne" : "subagentTotal", HistoryFormat.count(count))
+    }
     var body: some View {
         HStack(spacing: 2) {
             Image(systemName: "person.2").font(.system(size: 9.5, weight: .semibold))
@@ -11,7 +14,7 @@ struct HistoryAgentCount: View {
         }
         .foregroundStyle(.secondary).fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(historyLabel("subagentTotal", HistoryFormat.count(count)))
+        .accessibilityLabel(Self.title(count))
     }
 }
 
@@ -69,7 +72,8 @@ struct HistoryAgentsCard: View {
     let names: HistoryAgentNames
     let pick: (String?) -> Void
     private typealias F = HistoryFormat
-    private static let widths: [CGFloat] = [76, 72, 68, 54, 52, 56, 74]
+    /// Chinese headers and results are short, so the names get that room.
+    private static let widths: [CGFloat] = L10n.language == .simplifiedChinese ? [70, 72, 80, 44, 52, 56, 40] : [70, 72, 80, 54, 52, 56, 74]
     private var tint: Color { page.task.provider.tint }
 
     var body: some View {

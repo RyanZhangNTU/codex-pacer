@@ -19,7 +19,7 @@ struct HistoryTaskView: View {
     private var subtitle: String {
         let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? ""
         let tag = F.source(row, names: state.choices.names).map(F.compactTag)
-        let agents = subagents.isEmpty ? nil : historyLabel("subagentTotal", F.count(subagents.count))
+        let agents = subagents.isEmpty ? nil : HistoryAgentCount.title(subagents.count)
         return [row.project == title ? nil : row.project, row.provider.displayName + " " + name, tag,
                 F.day(row.start) + " " + F.time(row.start) + " – " + F.time(row.last), agents, historyLabel(row.result.rawValue)]
             .compactMap { $0 }.joined(separator: " · ")
@@ -109,7 +109,7 @@ struct HistoryTaskView: View {
     private func stat(_ label: String, _ value: String, _ note: String? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HistoryFact(label, value)
-            if let note { Text(note).historyNote().lineLimit(1).truncationMode(.tail) }
+            if let note { Text(note).historyNote().lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail) }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
     /// The whole task's totals; speed and context are the main conversation's.
@@ -122,7 +122,7 @@ struct HistoryTaskView: View {
             HistoryHeading("summary", u.partial ? historyLabel("partial") : nil)
             Grid(alignment: .topLeading, horizontalSpacing: 6, verticalSpacing: 16) {
                 GridRow {
-                    stat("run", F.duration(u.runningMS), historyLabel("messages", F.count(page.messages.count)))
+                    stat("run", F.duration(u.runningMS), historyLabel(page.userMessages == 1 ? "messagesOne" : "messages", F.count(page.userMessages)))
                     stat("requests", F.count(requests),
                          many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.requests })) : nil)
                     stat("toolCount", F.count(page.toolCount),

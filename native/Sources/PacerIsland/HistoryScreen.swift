@@ -415,7 +415,7 @@ struct HistoryTasks: View {
     }
 
     private func accessibilityLabel(_ row: HistoryTaskRow, values: [String]) -> String {
-        let agents = row.agents > 0 ? historyLabel("subagentTotal", F.count(row.agents)) : nil
+        let agents = row.agents > 0 ? HistoryAgentCount.title(row.agents) : nil
         let details = [title(row), agents, F.source(row, names: state.choices.names), project(row), count(row)].compactMap { $0 }
         return (values.prefix(1) + details + values.dropFirst()).joined(separator: ", ")
     }

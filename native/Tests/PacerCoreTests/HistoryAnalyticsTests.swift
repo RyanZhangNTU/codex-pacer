@@ -156,6 +156,24 @@ final class HistoryAnalyticsTests: XCTestCase {
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
     }
 
+    /// Over SSH a subagent's end may only show as a lost connection hours
+    /// later. Its bar and times still end with its last work.
+    func testALateGapDoesNotStretchASubagent() throws {
+        let main = segment("m", 9 * 60, 300)
+        var child = segment("c", 9 * 60 + 1, 8)
+        child.parent = "m"
+        child.requests["a"] = request("a", child.start + 60_000, output: 300)
+        let worked = child.start + 240_000
+        child.tools["read"] = .init(id: "read", name: "Read", start: worked - 2000, end: worked, mode: .foreground)
+        child.last = child.start + 4 * 3_600_000
+        child.marks = [.init(at: child.start, state: .running), .init(at: child.last, state: .gap)]
+        let page = try XCTUnwrap(source([main, child], .init(.day, anchor: monday.historyDate)).taskPage("m"))
+        let agent = try XCTUnwrap(page.agents.last)
+        XCTAssertEqual(agent.last, worked)
+        XCTAssertEqual(agent.spans, [.init(start: child.start, end: worked)])
+        XCTAssertEqual(agent.result, .unconfirmed)
+    }
+
     func testSubagentsGetTheirOwnRowsFocusAndTime() throws {
         var main = segment("m", 9 * 60, 30)
         let start = main.start
@@ -187,6 +205,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(page.count, 2)
         XCTAssertEqual(page.toolCount, 2)
         XCTAssertEqual(page.messages.count, 1)
+        XCTAssertEqual(page.userMessages, 1)
         // The call that waits for the subagents is their time, not tool time,
         // and is not the main conversation's own running time.
         XCTAssertEqual(page.split.subagents, 597_000)
@@ -202,6 +221,7 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(focused.requests.map(\.id), ["c1a", "c1b"])
         XCTAssertEqual(focused.timeline.count, 2)
         XCTAssertTrue(focused.messages.isEmpty)
+        XCTAssertEqual(focused.userMessages, 1)
         XCTAssertFalse(focused.lanes.contains { $0.kind == .user })
         XCTAssertEqual(focused.tools.map(\.name), ["Read"])
         // The task's own numbers stay.

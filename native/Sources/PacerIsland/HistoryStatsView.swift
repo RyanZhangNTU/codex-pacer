@@ -220,7 +220,7 @@ struct HistoryStatsUsage: View {
                     Text(prior.isEmpty ? " " : comparison + " " + prior.joined(separator: " · ")).historyNote().lineLimit(1)
                         .minimumScaleFactor(0.65)
                 } else {
-                    Text(amount(m, series?.total)).historyValue(19).minimumScaleFactor(0.6)
+                    Text(amount(m, series?.total)).historyValue(19).minimumScaleFactor(0.6).frame(height: 23)
                     Text(note(m, series)).historyNote().lineLimit(1).minimumScaleFactor(0.8)
                 }
                 HistoryTrend(lines: trend(m, series), selected: selected).frame(height: 20)

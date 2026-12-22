@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "a803ae1375c2ee52ac5cb1fb24eec39ba10cc7a994520803de95952ab872ecd3",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "8b6aa505303d342bedd50df02fe07bf2e6cc3d6beeb231490bd3f3de4f463a58",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -1037,11 +1037,13 @@
     "history.low": "\u6700\u4f4e",
     "history.mainAgent": "\u4e3b\u5bf9\u8bdd",
     "history.mainCompactions": "\u4e3b\u5bf9\u8bdd \u00b7 \u81ea\u52a8\u538b\u7f29 %@ \u6b21",
+    "history.mainLane": "\u4e3b\u5bf9\u8bdd",
     "history.mainMedian": "\u4e3b\u5bf9\u8bdd \u00b7 \u4e2d\u4f4d\u6570",
     "history.mainNote": "\u4e3b\u5bf9\u8bdd \u00b7 %@",
     "history.mainRequests": "\u4e3b\u5bf9\u8bdd\u7684\u8bf7\u6c42",
     "history.median": "\u901f\u5ea6\uff08\u4e2d\u4f4d\u6570\uff09",
     "history.messages": "\u4f60\u53d1\u4e86 %@ \u6761\u6d88\u606f",
+    "history.messagesOne": "\u4f60\u53d1\u4e86 %@ \u6761\u6d88\u606f",
     "history.min": "%@ \u5206",
     "history.minutes": "\u5206",
     "history.mode": "\u65b9\u5f0f",
@@ -1137,6 +1139,7 @@
     "history.subagentShare": "\u5b50\u4ee3\u7406\u5360 %@",
     "history.subagentTimes": "\u5b50\u4ee3\u7406 %@ \u6b21",
     "history.subagentTotal": "%@ \u4e2a\u5b50\u4ee3\u7406",
+    "history.subagentTotalOne": "%@ \u4e2a\u5b50\u4ee3\u7406",
     "history.subagents": "\u5b50\u4ee3\u7406",
     "history.summary": "\u6982\u51b5",
     "history.tasks": "\u4efb\u52a1",

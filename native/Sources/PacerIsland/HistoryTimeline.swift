@@ -112,7 +112,7 @@ struct HistoryTimeline: View {
                 ctx.fill(Path(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerRadius: round), with: .color(c))
             }
         }
-        let keys = [focused == nil ? "user" : "mainAgent", "model", "toolCount", "background"] + (shift > 0 ? ["subagents"] : [])
+        let keys = [focused == nil ? "user" : "mainLane", "model", "toolCount", "background"] + (shift > 0 ? ["subagents"] : [])
         for (i, key) in keys.enumerated() {
             let center = 12 + 30 * CGFloat(i)
             label(historyLabel(key), 0, center)

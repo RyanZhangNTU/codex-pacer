@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "d92eb6b80efe0d446134f817e48509fab0dafc730ca67a9b6eadad72bbbfa7a8",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "7dfbff822c6735adc6fa732023d4c2aba35a18173aa3858e82bc48b10cbf83fc",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -1037,11 +1037,13 @@
     "history.low": "Lowest",
     "history.mainAgent": "Main conversation",
     "history.mainCompactions": "Main \u00b7 %@ compactions",
+    "history.mainLane": "Main",
     "history.mainMedian": "Main \u00b7 median",
     "history.mainNote": "Main \u00b7 %@",
     "history.mainRequests": "Main conversation's requests",
     "history.median": "Median speed",
     "history.messages": "%@ messages from you",
+    "history.messagesOne": "%@ message from you",
     "history.min": "%@ min",
     "history.minutes": "min",
     "history.mode": "Mode",
@@ -1137,6 +1139,7 @@
     "history.subagentShare": "Subagents: %@",
     "history.subagentTimes": "Subagents: %@",
     "history.subagentTotal": "%@ subagents",
+    "history.subagentTotalOne": "%@ subagent",
     "history.subagents": "Subagents",
     "history.summary": "Overview",
     "history.tasks": "Tasks",

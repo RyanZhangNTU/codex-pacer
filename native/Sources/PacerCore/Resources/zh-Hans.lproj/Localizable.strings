@@ -2142,6 +2142,7 @@
 "history.requestCount" = "%@ 次请求";
 "history.toolCount" = "工具";
 "history.messages" = "你发了 %@ 条消息";
+"history.messagesOne" = "你发了 %@ 条消息";
 "history.commands" = "其中命令 %@ 次";
 "history.rateMedian" = "中位数";
 "history.waitLegend" = "请求（暗的一截是等首字）";
@@ -2196,8 +2197,10 @@
 "history.by.source" = "按来源";
 "history.by.agent" = "按代理";
 "history.mainAgent" = "主对话";
+"history.mainLane" = "主对话";
 "history.subagents" = "子代理";
 "history.subagentTotal" = "%@ 个子代理";
+"history.subagentTotalOne" = "%@ 个子代理";
 "history.subagentShare" = "子代理占 %@";
 "history.subagentTimes" = "子代理 %@ 次";
 "history.agentsNote" = "%@ 个 · 占 %@ 的 Token";

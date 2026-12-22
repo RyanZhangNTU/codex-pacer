@@ -2142,6 +2142,7 @@
 "history.requestCount" = "%@ requests";
 "history.toolCount" = "Tools";
 "history.messages" = "%@ messages from you";
+"history.messagesOne" = "%@ message from you";
 "history.commands" = "%@ commands";
 "history.rateMedian" = "Median";
 "history.waitLegend" = "Darker shading shows TTFT";
@@ -2196,8 +2197,10 @@
 "history.by.source" = "By source";
 "history.by.agent" = "By agent";
 "history.mainAgent" = "Main conversation";
+"history.mainLane" = "Main";
 "history.subagents" = "Subagents";
 "history.subagentTotal" = "%@ subagents";
+"history.subagentTotalOne" = "%@ subagent";
 "history.subagentShare" = "Subagents: %@";
 "history.subagentTimes" = "Subagents: %@";
 "history.agentsNote" = "%@ · %@ of tokens";

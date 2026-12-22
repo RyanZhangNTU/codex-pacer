@@ -122,7 +122,8 @@ package struct HistoryAgent: Codable, Sendable, Equatable {
     package let id: String
     package let main: Bool
     package let model: String?
-    /// The first and last record in the range.
+    /// When it started and last worked in the range. A mark can follow hours
+    /// later, once a lost connection is noticed.
     package let start, last: Int
     /// When it worked. The main conversation leaves out its waits for subagents.
     package let spans: [HistorySpan]
@@ -173,6 +174,8 @@ package struct HistoryLiveTask: Codable, Sendable {
 package struct HistoryTaskPage: Codable, Sendable {
     package let task: HistoryTaskRow
     package let messages: [HistoryMessage]
+    /// The task's user messages, also while a subagent is shown.
+    package let userMessages: Int
     package let lanes: [HistoryLane]
     package let split: HistoryTimeSplit
     package let timeline: [HistoryTimelineSample]
@@ -446,8 +449,10 @@ extension HistoryAnalytics {
                 var tokens = HistoryTokenBreakdown()
                 for r in requests { tokens.add(r.tokens) }
                 let start = max(current.lowerBound, list.map(\.segment.start).min() ?? task.start)
-                let last = max(start, min(current.upperBound, list.map(\.segment.last).max() ?? start))
                 var spans = HistoryRange.union(list.flatMap(\.running).compactMap { $0.overlap(current) })
+                let calls = list.flatMap { $0.segment.tools.values.compactMap(\.end) }.filter(current.contains)
+                let worked = (requests.map(\.at) + calls + spans.suffix(1).map(\.upperBound)).max()
+                let last = max(start, min(current.upperBound, worked ?? list.map(\.segment.last).max() ?? start))
                 if isMain { spans = HistoryRange.subtract(spans, waited) }
                 else if spans.isEmpty, last > start { spans = [start..<last] }
                 let latest = list.max { ($0.segment.last, $0.segment.id) < ($1.segment.last, $1.segment.id) }?.segment
@@ -465,7 +470,7 @@ extension HistoryAnalytics {
             agents = ([id] + children).prefix(256).compactMap(conversation)
         }
         let own = mainItems.isEmpty ? shown : main
-        return .init(task: task, messages: Array(messages.prefix(256)), lanes: Array(lanes.prefix(4096)),
+        return .init(task: task, messages: Array(messages.prefix(256)), userMessages: users.count, lanes: Array(lanes.prefix(4096)),
                      split: split, timeline: HistoryTimelineSample.series(details),
                      requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: projections.values.reduce(0) { $0 + $1.total },
