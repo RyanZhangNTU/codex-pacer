@@ -109,12 +109,14 @@ internal sealed class IslandDecorationWindow : Window
         alertShadow.Direction = bottomDock ? 90 : 270;
         alertDepth.Width = bounds.Width; alertDepth.Height = bounds.Height;
         // The owned shadow window sits above the text. Keep its native region
-        // outside the face even if Windows paints the transparent pixels opaque.
+        // off the text even if Windows paints the transparent pixels opaque.
         var region = (local, corners, clip, Dpi: VisualTreeHelper.GetDpi(this));
         if (alertClip?.Equals(region) != true)
         {
             alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip), shape);
-            try { NativeWindowBounds.ClipDecoration(new WindowInteropHelper(this).Handle, alertDepth.Clip, region.Dpi); }
+            var outside = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip),
+                InnerFace(local, corners, 1 / region.Dpi.DpiScaleX));
+            try { NativeWindowBounds.ClipDecoration(new WindowInteropHelper(this).Handle, outside, region.Dpi); }
             catch (Win32Exception) { depthFrame = null; Conceal(); return; }
             alertClip = region;
         }
@@ -126,6 +128,16 @@ internal sealed class IslandDecorationWindow : Window
         glow.Opacity = face.Glow; glow.Fill = DesktopAppearance.Ink(tint);
         alertRegion = local; alertRegion.Inflate(68, 68);
         alertRegion.Intersect(clip);
+    }
+    /// The alert face without its outermost pixel. A native region has hard edges;
+    /// the face's own edge is smooth and blends with the shadow below it.
+    private static Geometry InnerFace(Rect face, CornerRadius corners, double pixel)
+    {
+        double Inner(double radius) => Math.Max(0, radius - pixel);
+        var inner = IslandWindow.ClipShape(Math.Max(0, face.Width - 2 * pixel), Math.Max(0, face.Height - 2 * pixel),
+            new(Inner(corners.TopLeft), Inner(corners.TopRight), Inner(corners.BottomRight), Inner(corners.BottomLeft))).Clone();
+        inner.Transform = new TranslateTransform(face.X + pixel, face.Y + pixel);
+        return inner;
     }
     private void PaintDecoration(Rect local, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
         double radius, bool castShadow, MotionBounds bounds)

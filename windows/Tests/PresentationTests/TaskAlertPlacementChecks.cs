@@ -221,6 +221,17 @@ internal static class TaskAlertPlacementChecks
                 || PtInRegion(region, x, (int)(face.Top - bounds.Top) - 5);
             Check(kind > 1 && !PtInRegion(region, x, y) && outside,
                 "The native decoration must leave the alert face uncovered and keep its shadow");
+            // The face's smooth edge blends with the shadow, so the hard native edge stays just inside it.
+            int left = (int)Math.Floor(face.Left - bounds.Left), right = (int)Math.Ceiling(face.Right - bounds.Left) - 1;
+            int top = (int)Math.Floor(face.Top - bounds.Top), bottom = (int)Math.Ceiling(face.Bottom - bounds.Top) - 1;
+            foreach (char side in island.RimSides)
+            {
+                var (startX, startY, stepX, stepY) = side switch
+                { 't' => (x, top, 0, 1), 'b' => (x, bottom, 0, -1), 'l' => (left, y, 1, 0), _ => (right, y, -1, 0) };
+                int covered = 0;
+                while (covered < 8 && PtInRegion(region, startX + covered * stepX, startY + covered * stepY)) covered++;
+                Check(covered is 1 or 2, $"The native decoration must stop one pixel inside side {side} of the face, not {covered}");
+            }
         }
         finally { DeleteObject(region); }
     }
