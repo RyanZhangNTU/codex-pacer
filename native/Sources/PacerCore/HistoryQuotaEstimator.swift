@@ -151,14 +151,11 @@ struct HistoryQuotaEstimator: Sendable {
         let at: Int
         let points: Double
         let weight: HistoryWeight
-        /// Moving both crossings to the other end of their reading intervals
-        /// changes the price by at most 15%.
-        let precise: Bool
         var value: Double { weight.quota / points }
         /// Most local tokens are priced and come from the verified account.
         /// The rest, such as an unlinked Codex import, count like another device.
         var shown: Bool { weight.unknown <= weight.raw / 50 && 2 * (weight.raw - weight.scopedRaw) <= weight.raw }
-        var usable: Bool { shown && precise && weight.quota > 0 }
+        var usable: Bool { shown && weight.quota > 0 }
     }
     struct Cycle: Sendable {
         let first: HistoryQuota
@@ -229,8 +226,8 @@ struct HistoryQuotaEstimator: Sendable {
         let weights = HistoryWeights(sortedCharges, scope: scope)
         self.weights = weights
         var list: [Cycle] = [], archived: [Cycle] = []
-        // The latest crossing read within a short interval, and its level.
-        var crossing: (lower: Int, upper: Int, level: Double)?
+        // Crossings read within a short interval since the last stretch ended.
+        var open: [(lower: Int, upper: Int, level: Double)] = []
         let breaks = gaps.sorted()
         var gapIndex = 0
         var plan: String?
@@ -254,7 +251,7 @@ struct HistoryQuotaEstimator: Sendable {
                         list[list.count - 1].interrupted = true
                         list[list.count - 1].ended = .plan
                     }
-                    archived += list; list.removeAll(); crossing = nil; planChange = true
+                    archived += list; list.removeAll(); open.removeAll(); planChange = true
                 }
                 plan = known
             }
@@ -290,7 +287,7 @@ struct HistoryQuotaEstimator: Sendable {
                     next.shiftedStart = q.used > 0
                 }
                 list.append(next)
-                crossing = nil
+                open.removeAll()
                 continue
             }
             guard let prior else { continue }
@@ -304,20 +301,24 @@ struct HistoryQuotaEstimator: Sendable {
             // A drop leaves earlier levels incomparable. A long interval only
             // blurs this crossing: the next one still counts every point since
             // the last clear crossing.
-            guard rise >= 0 else { list[i].hasGap = true; crossing = nil; continue }
+            guard rise >= 0 else { list[i].hasGap = true; open.removeAll(); continue }
             guard !gap else { list[i].hasGap = true; continue }
             list[i].steps.append(.init(from: prior.at, at: q.at, rise: rise))
             guard rise > 0 else { continue }
             if q.used == 100, list[i].exhausted == nil { list[i].exhausted = q.at }
             // A reporting request belongs to the rise it reports.
             let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: q.used)
-            if let crossing {
-                let measured = weights.between(crossing.upper, next.upper)
-                let shifted = weights.between(crossing.lower, next.lower)
-                let precise = measured.quota > 0 && abs(shifted.quota - measured.quota) <= 0.15 * measured.quota
-                list[i].observations.append(.init(at: q.at, points: next.level - crossing.level, weight: measured, precise: precise))
+            // Each crossing happened at some moment between two readings. Take
+            // the shortest stretch whose usage that leaves within 15%.
+            for start in open.reversed() {
+                let weight = weights.between(start.upper, next.upper)
+                let most = weights.between(start.lower, next.upper).quota, least = weights.between(start.upper, next.lower).quota
+                guard most - least <= 0.3 * weight.quota else { continue }
+                list[i].observations.append(.init(at: q.at, points: next.level - start.level, weight: weight))
+                open.removeAll()
+                break
             }
-            crossing = next
+            open.append(next)
         }
         // A plan switch can preserve the same account and window IDs. Keep the
         // conversion mix and comparisons inside the surviving series.
@@ -343,13 +344,13 @@ struct HistoryQuotaEstimator: Sendable {
     /// same plan agree on (four weeks, or seven days of five-hour windows),
     /// else their own best guess.
     private static func estimate(_ list: inout [Cycle], weekly: Bool, calendar: Calendar) {
-        let lookback = (weekly ? 28 : 7) * HistoryShard.span
+        let lookback = (weekly ? 28 : 7) * HistoryShard.span, near = weekly ? 1.1 : 1.25
         var first = 0, baseline: [Double] = []
         for i in list.indices {
             if list[i].planChanged { first = i; baseline.removeAll() }
             let cycle = list[i]
             let usable = cycle.observations.indices.filter { cycle.observations[$0].usable }
-            let own = cluster(usable.map { cycle.observations[$0].value })
+            let own = cluster(usable.map { cycle.observations[$0].value }, near: near)
             var established = false
             if let own, own.confirmed, usable.count >= (weekly ? 8 : 4),
                own.members.count >= max(weekly ? 4 : 3, (usable.count + 3) / 4) {
@@ -380,7 +381,7 @@ struct HistoryQuotaEstimator: Sendable {
                     values.append(o.value); owners.append((j, k))
                 }
             }
-            let pooled = cluster(values)
+            let pooled = cluster(values, near: near)
             if let pooled, pooled.confirmed || own == nil {
                 list[i].point = pooled.center
                 list[i].support = pooled.members.count
@@ -396,8 +397,10 @@ struct HistoryQuotaEstimator: Sendable {
     /// Prices per point within 10% of each other. Other devices only lower a
     /// stretch's price, so the answer is the best-supported group near the
     /// top, with at least two members in the upper half. Without one, the
-    /// median of the top quarter is a provisional guess.
-    static func cluster(_ values: [Double]) -> (center: Double, members: [Int], confirmed: Bool)? {
+    /// median of the top quarter is a provisional guess. The meter lags a
+    /// little, which moves the short stretches of a five-hour window more, so
+    /// there the highest few are often chance and `near` is wider.
+    static func cluster(_ values: [Double], near: Double = 1.1) -> (center: Double, members: [Int], confirmed: Bool)? {
         guard !values.isEmpty else { return nil }
         let order = values.indices.sorted { values[$0] < values[$1] }
         let sorted = order.map { values[$0] }
@@ -420,7 +423,7 @@ struct HistoryQuotaEstimator: Sendable {
         while seed >= 0 {
             let value = sorted[seed]
             // A group around a seed centers at most 21% above it.
-            if value * 1.21 * 1.1 < top { break }
+            if value * 1.21 * near < top { break }
             let range = around(median(around(value)))
             if range.count >= 2, range.upperBound - max(range.lowerBound, upper) >= 2 {
                 let center = median(range)
@@ -428,7 +431,7 @@ struct HistoryQuotaEstimator: Sendable {
             }
             seed = index(value, after: false) - 1
         }
-        if let best = groups.filter({ $0.center * 1.1 >= top }).max(by: { ($0.range.count, $0.center) < ($1.range.count, $1.center) }) {
+        if let best = groups.filter({ $0.center * near >= top }).max(by: { ($0.range.count, $0.center) < ($1.range.count, $1.center) }) {
             return (best.center, best.range.map { order[$0] }, true)
         }
         let quarter = (sorted.count - (sorted.count + 3) / 4)..<sorted.count

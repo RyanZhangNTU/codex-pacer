@@ -594,16 +594,19 @@ final class HistoryEstimatorTests: XCTestCase {
 extension HistoryEstimatorTests {
     func testUnverifiedRequestOfUnknownSizeCountsLikeAnotherDevice() throws {
         for minutes in [300, 10080] {
-            let samples = (0...4).map { i in
-                HistoryQuota(provider: .codex, scope: "active", window: "w", minutes: minutes,
-                    reset: base + minutes * 60_000, at: base + i * 60_000, used: Double(i))
+            // Read just before and just after each rise.
+            let samples = (0...4).flatMap { i in
+                (i == 0 ? [0] : [-10_000, 0]).map { shift in
+                    HistoryQuota(provider: .codex, scope: "active", window: "w", minutes: minutes,
+                        reset: base + minutes * 60_000, at: base + i * 60_000 + shift, used: Double(shift < 0 ? i - 1 : i))
+                }
             }
-            let requests = samples.dropFirst().map {
-                HistoryRequest(id: String($0.at), at: $0.at, model: "gpt-6.2-astra",
+            let requests = (1...4).map { base + $0 * 60_000 - 20_000 }.map {
+                HistoryRequest(id: String($0), at: $0, model: "gpt-6.2-astra",
                                tokens: .init(input: 1000, read: 0, write: 0, output: 0), scope: "active")
             }
             for edge in [1, 2] {
-                let unknown = HistoryRequest(id: "unknown", at: samples[edge].at, tokens: .init())
+                let unknown = HistoryRequest(id: "unknown", at: base + edge * 60_000, tokens: .init())
                 let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests + [unknown],
                     gaps: [], pricing: .bundled(), calendar: calendar, now: base + 300_000))
                 // It can only lower a stretch's price, so no stretch is lost.
@@ -615,8 +618,8 @@ extension HistoryEstimatorTests {
                 XCTAssertEqual(try XCTUnwrap(bar.local), 4, accuracy: 1e-9)
                 XCTAssertEqual(try XCTUnwrap(bar.other), 0, accuracy: 1e-9)
                 XCTAssertTrue(bar.partial)
-                XCTAssertNil(estimator.point(at: samples[2].at, scope: nil))
-                XCTAssertNil(estimator.point(at: samples[2].at, scope: "other"))
+                XCTAssertNil(estimator.point(at: base + 120_000, scope: nil))
+                XCTAssertNil(estimator.point(at: base + 120_000, scope: "other"))
             }
         }
     }
@@ -764,6 +767,57 @@ extension HistoryEstimatorTests {
         XCTAssertEqual(after.models.map(\.times), [0.5, 1, 1])
         for (row, expected) in zip(during.models, [50_000.0, 200_000, 400_000]) { XCTAssertEqual(row.tokens, expected, accuracy: 0.01) }
         for (row, expected) in zip(after.models, [25_000.0, 100_000, 200_000]) { XCTAssertEqual(row.tokens, expected, accuracy: 0.01) }
+    }
+
+    func testFiveHourLimitWhenAPointPassesBetweenReadings() throws {
+        // Readings come every five minutes and the meter counts a request up
+        // to 90 seconds late, so in a busy window single points say little
+        // about the price. Only this Mac uses the plan, at $7 a point.
+        var errors: [Double] = [], others: [Double] = []
+        for seed in 1...12 {
+            var state = seed
+            func random(_ n: Int) -> Int { state = state * 48271 % 2147483647; return state % n }
+            var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
+            for window in 0..<8 {
+                let start = base + window * 18_000_000, average = [14, 28, 56, 84][random(4)] * 350_000 / 600
+                var counted: [(at: Int, tokens: Int)] = []
+                for i in 0..<600 {
+                    let at = start + i * 30_000 + random(30_000), tokens = average * (20 + random(161)) / 100
+                    requests.append(.init(id: String(requests.count), at: at, model: "claude-opus-5-5",
+                                          tokens: .init(input: 0, read: 0, write: 0, output: tokens), scope: "a"))
+                    counted.append((at + random(90_000), tokens))
+                }
+                counted.sort { $0.at < $1.at }
+                var spent = 0, next = 0
+                for i in 0..<60 {
+                    let at = start + i * 300_000 + random(20_000)
+                    while next < counted.count, counted[next].at <= at { spent += counted[next].tokens; next += 1 }
+                    samples.append(.init(provider: .claude, scope: "a", window: "h", minutes: 300, reset: start + 18_000_000,
+                                         at: at, used: min(100, (Double(spent) / 350_000).rounded())))
+                }
+            }
+            let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+                pricing: .bundled(), calendar: calendar, now: base + 8 * 18_000_000 - 1))
+            for cycle in estimator.cycles.suffix(4) { errors.append(abs(try XCTUnwrap(cycle.point) / 7 - 1) * 100) }
+            for window in estimator.windows(since: base + 4 * 18_000_000) { others.append(try XCTUnwrap(window.other) / window.used * 100) }
+        }
+        let mean = errors.reduce(0, +) / Double(errors.count), share = others.reduce(0, +) / Double(others.count)
+        print("simulation five-hour n=\(errors.count) meanAbsolutePercent=\(mean) worst=\(errors.max()!) otherDevices=\(share) worst=\(others.max()!)")
+        XCTAssertLessThan(mean, 5); XCTAssertLessThan(errors.max()!, 15)
+        // None of it is another device's use.
+        XCTAssertLessThan(share, 5); XCTAssertLessThan(others.max()!, 15)
+    }
+
+    func testAFewHigherStretchesDecideAWeekButNotFiveHours() throws {
+        // Over a week the two highest are what this Mac used alone. In a
+        // five-hour window they are more likely chance.
+        let counts = [940, 970, 1000, 1030, 1060, 1200, 1230]
+        let week = try XCTUnwrap(allowance([counts], liveTicks: 192).cycles.last)
+        XCTAssertEqual(try tokens(week.apiDollars), 121_500, accuracy: 0.01)
+        XCTAssertEqual(week.support, 2)
+        let short = try XCTUnwrap(allowance([counts], minutes: 300).cycles.last)
+        XCTAssertEqual(try tokens(short.apiDollars), 100_000, accuracy: 0.01)
+        XCTAssertEqual(short.support, 5)
     }
 
     func testEachRiseIsSplitByAllUsageSinceTheLastOne() throws {

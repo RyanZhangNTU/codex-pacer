@@ -731,12 +731,18 @@ extension HistoryAnalyticsTests {
             return .init(thread: "t", turn: "turn", parent: nil, project: incomplete ? "other" : "demo",
                          model: nil, started: base, continuation: false, at: at, fact: .request(value))
         }
-        for i in 0...4 {
-            let window = QuotaWindow(id: "weekly", usedPercent: Double(i), durationMinutes: 10080,
+        func read(_ used: Int, at seconds: Double) {
+            let window = QuotaWindow(id: "weekly", usedPercent: Double(used), durationMinutes: 10080,
                                      resetsAt: start.addingTimeInterval(7 * 86400))
             source.quota(.init(buckets: [.init(id: "claude", name: "fixture", plan: nil, windows: [window], credits: nil)],
-                               capturedAt: start.addingTimeInterval(Double(i)), accountScope: "active", resetCredits: nil))
-            if i > 0 { source.submit(.init(rows: [observation(base + i * 1000, incomplete: false)])) }
+                               capturedAt: start.addingTimeInterval(seconds), accountScope: "active", resetCredits: nil))
+        }
+        read(0, at: 0)
+        for i in 1...4 {
+            // Read just before and just after each rise.
+            read(i - 1, at: Double(i) - 0.3)
+            read(i, at: Double(i))
+            source.submit(.init(rows: [observation(base + i * 1000 - 500, incomplete: false)]))
         }
         let query = HistoryQuery(.day, anchor: now, provider: .claude, project: "demo")
         let before = try await r.analytics(query, now: now, calendar: calendar)
