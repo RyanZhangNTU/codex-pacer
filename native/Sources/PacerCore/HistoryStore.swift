@@ -27,7 +27,8 @@ package struct HistoryStatus: Sendable {
 struct HistoryCacheContext: Equatable, Sendable {
     let calendar: Calendar
     let pricingRevision: String
-    let scopes: Set<String>
+    /// The verified account of each service.
+    let scopes: [AgentProvider: String]
 }
 
 /// Serialized by HistoryRecorder. File names form the recoverable UTC day index.
@@ -335,10 +336,15 @@ final class HistoryStore {
             }
             var parts = snapshots(from: day, until: day + HistoryShard.span)
             for i in parts.indices {
-                parts[i].quota.removeAll { !context.scopes.contains($0.scope) }
+                parts[i].quota.removeAll { context.scopes[$0.provider] != $0.scope }
                 for (id, segment) in parts[i].segments {
-                    for (request, row) in segment.requests where row.scope.map({ !context.scopes.contains($0) }) == true {
-                        parts[i].segments[id]?.requests[request]?.scope = nil
+                    let account = context.scopes[segment.provider]
+                    for (request, row) in segment.requests where row.scope != account {
+                        // Usage recorded while no account was verified counts
+                        // toward the current one. A Codex import is linked by
+                        // its rate limits instead, so without a link it stays out.
+                        let unlinked = row.imported && segment.provider == .codex
+                        parts[i].segments[id]?.requests[request]?.scope = row.scope == nil && !unlinked ? account : nil
                     }
                 }
             }

@@ -12,7 +12,9 @@ struct HistoryWeight: Sendable {
     var quota = 0.0
     var incomplete = 0
     var requests = 0
-    var eligible: Bool { incomplete == 0 && raw > 0 && unknown <= raw / 50 && usd > 0 }
+    /// Priced well enough to show. A request that reported only its output
+    /// doesn't hide the rest; the amount is marked partial.
+    var eligible: Bool { raw > 0 && unknown <= raw / 50 && usd > 0 }
     var partial: Bool { unknown != 0 || incomplete != 0 }
     static func + (a: Self, b: Self) -> Self {
         .init(raw: a.raw + b.raw, scopedRaw: a.scopedRaw + b.scopedRaw, unknown: a.unknown + b.unknown,

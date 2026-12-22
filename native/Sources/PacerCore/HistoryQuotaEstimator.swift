@@ -157,7 +157,7 @@ struct HistoryQuotaEstimator: Sendable {
         let precise: Bool
         var value: Double { weight.quota / points }
         /// Most local tokens are priced and come from the verified account.
-        /// Unverified ones, such as an SSH host's, count like another device.
+        /// The rest, such as an unlinked Codex import, count like another device.
         var shown: Bool { weight.unknown <= weight.raw / 50 && 2 * (weight.raw - weight.scopedRaw) <= weight.raw }
         var usable: Bool { shown && precise && weight.quota > 0 }
     }

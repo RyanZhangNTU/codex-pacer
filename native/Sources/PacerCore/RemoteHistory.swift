@@ -180,23 +180,6 @@ struct RemoteHistoryTicket: Sendable {
     func reset() {
         recorder.queue.async { recorder.retireRemote { $0 === owner } }
     }
-
-    /// Reserved for an independent, provider-specific account check on this
-    /// exact root. Never call with a helper field or a parent service's scope.
-    func verifyAccount(_ identity: String?, capturedAt: Date) {
-        recorder.queue.async {
-            guard recorder.remote.owners[owner.slot] === owner, let key = recorder.store.key else { return }
-            let at = capturedAt.historyMS, provider = owner.reader.provider
-            guard at >= owner.checkedAt else { return }
-            owner.proof = nil
-            guard at >= since, at <= recorder.clock().historyMS + 5000 else { return }
-            owner.checkedAt = at
-            guard let identity, !identity.isEmpty else { return }
-            let match = key.digest("history-proof", provider.rawValue, identity)
-            guard recorder.matchingScope(provider, at: at, match: match) != nil else { return }
-            owner.proof = (at, match)
-        }
-    }
 }
 
 private struct RemoteHistoryHost {
@@ -249,9 +232,7 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     private let lock = NSLock()
     private var valid = true
     var isCurrent: Bool { lock.withLock { valid } }
-    func revoke() { proof = nil; lock.withLock { valid = false } }
-    var checkedAt = 0
-    var proof: (at: Int, match: String)?
+    func revoke() { lock.withLock { valid = false } }
     var codex: RemoteCodexCoordinator?
     var open: [String: (session: String, at: Int, thread: String)] = [:]
 
@@ -279,10 +260,6 @@ final class RemoteHistoryState {
     fileprivate func counterpart(_ slot: RemoteHistorySlot) -> RemoteHistoryOwner? {
         guard slot.reader.provider == .codex else { return nil }
         return owners[.init(host: slot.host, root: slot.root, reader: slot.reader == .codex ? .delegation : .codex)]
-    }
-
-    func forgetProof(_ provider: AgentProvider) {
-        for owner in owners.values where owner.reader.provider == provider { owner.proof = nil }
     }
 
     func clear() {
@@ -364,7 +341,6 @@ extension HistoryRecorder {
             let parent = row.parent.flatMap { slot.session($0, key: key) }
             guard row.parent == nil || parent != nil else { continue }
             let id = key.digest("segment", session, row.turn)
-            var scope: String?
             func validTime(_ time: Int?, relativeTo at: Int) -> Bool {
                 guard let time else { return true }
                 return time >= 0 && time <= limit && abs(time - at) <= HistoryShard.span
@@ -384,9 +360,6 @@ extension HistoryRecorder {
                       validTime(request.start, relativeTo: request.at), validTime(request.end, relativeTo: request.at),
                       validCount(request.ttft), validCount(request.context), validCount(request.capacity),
                       validCount(request.costNanoCNY), !request.imported else { continue }
-                if let proof = owner.proof, request.at >= proof.at, request.at <= proof.at + 600_000 {
-                    scope = matchingScope(provider, at: request.at, match: proof.match)
-                }
             case .state(let state):
                 if state.terminal {
                     // A handoff may deliver the start and end on different pipes.
@@ -417,7 +390,7 @@ extension HistoryRecorder {
             var observation = row
             if owner.reader == .delegation { observation.origin = .delegated }
             append(observation, provider: provider, session: session, id: id, parent: parent, host: slot.host,
-                   transport: owner.transport, scope: scope, key: key, floor: observationFloor)
+                   transport: owner.transport, key: key, floor: observationFloor)
             if store.needsFlush { store.flush(now: now) }
         }
         if let loss { retireRemote(at: loss) { $0 === owner } }

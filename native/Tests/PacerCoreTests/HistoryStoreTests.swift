@@ -267,7 +267,7 @@ final class HistoryStoreTests: XCTestCase {
         writer.flush(now: base + 2 * span)
         let store = HistoryStore(files); store.open(now: base + 2 * span)
         var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(secondsFromGMT: 0)!
-        func read(_ revision: String = "a", _ scopes: Set<String> = []) -> [HistoryDay] {
+        func read(_ revision: String = "a", _ scopes: [AgentProvider: String] = [:]) -> [HistoryDay] {
             store.records(from: base, until: base + 3 * span, context: .init(calendar: cal, pricingRevision: revision, scopes: scopes))
         }
         XCTAssertEqual(files.shardReads, 0)
@@ -278,9 +278,41 @@ final class HistoryStoreTests: XCTestCase {
         cal.timeZone = TimeZone(secondsFromGMT: 3600)!
         _ = read(); XCTAssertEqual(files.shardReads, 6)
         _ = read("b"); XCTAssertEqual(files.shardReads, 8)
-        _ = read("b", ["other"]); XCTAssertEqual(files.shardReads, 10)
+        _ = read("b", [.codex: "other"]); XCTAssertEqual(files.shardReads, 10)
         try store.clear(now: base + 3 * span)
         XCTAssertTrue(read().isEmpty)
+    }
+
+    func testUsageWithoutAnAccountCountsTowardTheCurrentOneUnlessItIsAnUnlinkedCodexImport() {
+        let store = HistoryStore(HistoryMemoryFiles()), base = HistoryStore.day(now.historyMS)
+        store.open(now: base)
+        store.edit(base) { day in
+            for (provider, host, imported) in [(AgentProvider.claude, String?.none, true), (.claude, "h", false), (.claude, nil, false),
+                                               (.codex, nil, true), (.codex, "h", false), (.codex, nil, false)] {
+                let id = [provider.rawValue, host ?? "mac", imported ? "imported" : "live"].joined(separator: " ")
+                var segment = HistorySegment(id: id, session: id, provider: provider, host: host, start: base, last: base, partial: false)
+                for scope in [String?.none, "current", "former"] {
+                    var request = HistoryRequest(id: scope ?? "none", at: base, tokens: .init(output: 1), scope: scope)
+                    request.imported = imported
+                    segment.requests[request.id] = request
+                }
+                day.segments[id] = segment
+            }
+        }
+        let read = store.records(days: [base], context: .init(calendar: .current, pricingRevision: "a", scopes: [.claude: "current", .codex: "current"]))
+        let segments = HistoryDay.joinedSegments(read)
+        XCTAssertEqual(segments.count, 6)
+        for segment in segments {
+            let expected = segment.id == "codex mac imported" ? nil : "current"
+            XCTAssertEqual(segment.requests["none"]?.scope, expected, segment.id)
+            XCTAssertEqual(segment.requests["current"]?.scope, "current", segment.id)
+            XCTAssertEqual(segment.requests["former"]?.scope, String?.none, segment.id)
+        }
+        // Without a verified account nothing has one, and the stored record keeps what it had.
+        let signedOut = store.records(days: [base], context: .init(calendar: .current, pricingRevision: "a", scopes: [:]))
+        XCTAssertTrue(signedOut.flatMap { $0.segments.values }.allSatisfy { $0.requests.values.allSatisfy { $0.scope == nil } })
+        XCTAssertEqual(Set(store.snapshots(from: base, until: base + 1).flatMap { $0.segments.values }.flatMap { $0.requests.values.map(\.scope) }),
+                       [nil, "current", "former"])
     }
 
     func testSyntheticYearFitsFortyDecimalMegabytes() async throws {
@@ -615,51 +647,42 @@ extension HistoryStoreTests {
         XCTAssertEqual(HistoryDay.joinedSegments(recent).first?.requests.count, 1)
     }
 
-    func testRemoteScopeRequiresProofAtAccountingTimeAndCannotBeUpgradedByReplay() async throws {
+    /// The user's own SSH tasks use the quota this Mac shows, so they count
+    /// like local ones, whatever account the host's records name.
+    func testRemoteUsageCountsTowardTheAccountVerifiedOnThisMac() async throws {
         let clock = HookTestClock()
         let r = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
         let source = r.bind(.codex, home: home)
-        source.quota(quota(.codex, "a", 0))
         let factory = RemoteHistoryFactory(recorder: r, providers: [.codex])
-        let c = factory.connect(target("a"), id: UUID())
-        let t = try await c.ticket()
-        t.submit(.init(rows: [usage(1000, "no-proof"), row(100, .rollout(window: "codex/primary", minutes: 10080,
+        let host = try await factory.connect(target("a"), id: UUID()).ticket()
+        func accounts() async throws -> (host: [Int: String], mac: String?, quota: [HistoryQuota]) {
+            let days = await r.records(in: interval), segments = HistoryDay.joinedSegments(days)
+            let remote = try XCTUnwrap(segments.first { $0.host != nil })
+            return (Dictionary(uniqueKeysWithValues: remote.requests.values.map { ($0.at - now.historyMS, $0.scope ?? "none") }),
+                    segments.first { $0.host == nil }?.requests.values.first?.scope, days.flatMap(\.quota))
+        }
+        host.submit(.init(rows: [usage(1000, "before-any-reading")]))
+        let unknown = try await accounts()
+        XCTAssertEqual(unknown.host, [1000: "none"])
+        source.quota(quota(.codex, "a", 2))
+        host.submit(.init(rows: [usage(3000, "first"), row(3100, .rollout(window: "codex/primary", minutes: 10080,
             reset: now.historyMS + 30_000_000, used: 20))]))
-        t.verifyAccount("b", capturedAt: now)
-        t.submit(.init(rows: [usage(1100, "mismatch")]))
-        t.verifyAccount("a", capturedAt: now.addingTimeInterval(2))
-        t.submit(.init(rows: [usage(2300, "late", at: 1200), usage(2400, "matched"),
-                              usage(2500, "no-proof", timingOnly: true)]))
-        source.submit(.init(rows: [usage(2500, "local")]))
-        let days = await r.records(in: interval)
-        XCTAssertEqual(days.flatMap(\.quota).map(\.used), [10])
-        let scope = try XCTUnwrap(days.flatMap(\.quota).first?.scope)
-        let roots = HistoryDay.joinedSegments(days)
-        XCTAssertEqual(roots.first { $0.host == nil }?.requests.values.first?.scope, scope)
-        let remote = try XCTUnwrap(roots.first { $0.host != nil })
-        XCTAssertEqual(remote.requests.count, 4)
-        XCTAssertEqual(remote.requests.values.filter { $0.scope == scope }.map(\.at), [now.historyMS + 2400])
-        clock.advance(610)
-        source.quota(quota(.codex, "a", 610))
-        t.submit(.init(rows: [usage(610001, "expired")]))
-        t.verifyAccount("a", capturedAt: now.addingTimeInterval(610))
-        t.submit(.init(rows: [usage(610002, "renewed")]))
-        let renewed = await r.records(in: interval)
-        XCTAssertEqual(HistoryDay.joinedSegments(renewed).first { $0.host != nil }?.requests.values.compactMap(\.scope).count, 2)
-        source.quota(quota(.codex, "b", 611))
-        t.submit(.init(rows: [usage(612000, "after-switch")]))
-        let switched = await r.records(in: interval)
-        XCTAssertEqual(switched.flatMap(\.quota).count, 1)
-        XCTAssertTrue(HistoryDay.joinedSegments(switched).allSatisfy { $0.requests.values.allSatisfy { $0.scope == nil } })
-        source.quota(quota(.codex, "a", 613))
-        t.submit(.init(rows: [usage(614000, "switched-back")]))
-        let replacement = try await c.ticket()
-        replacement.submit(.init(rows: [usage(615000, "no-renewal")]))
-        replacement.verifyAccount("a", capturedAt: now.addingTimeInterval(613))
-        replacement.submit(.init(rows: [usage(615000, "switched-back")]))
-        let final = await r.records(in: interval)
-        let requests = try XCTUnwrap(HistoryDay.joinedSegments(final).first { $0.host != nil }).requests.values
-        XCTAssertEqual(requests.count, 9)
-        XCTAssertEqual(requests.compactMap(\.scope).count, 2)
+        source.submit(.init(rows: [usage(3000, "local")]))
+        let first = try await accounts(), a = try XCTUnwrap(first.mac)
+        XCTAssertEqual(first.host, [1000: a, 3000: a])
+        XCTAssertEqual(first.quota.map(\.used), [10], "A host's own limits are not this Mac's reading")
+        // No reading for over ten minutes leaves the account unverified.
+        clock.advance(620)
+        host.submit(.init(rows: [usage(615_000, "outage")]))
+        source.quota(quota(.codex, "b", 616))
+        host.submit(.init(rows: [usage(617_000, "second"), usage(618_000, "first", timingOnly: true)]))
+        let switched = try await accounts()
+        let b = try XCTUnwrap(switched.host[617_000])
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(switched.quota.map(\.scope), [b])
+        XCTAssertEqual(switched.host, [1000: b, 3000: "none", 615_000: b, 617_000: b], "Usage of another account never counts")
+        source.quota(quota(.codex, "a", 619))
+        let back = try await accounts()
+        XCTAssertEqual(back.host, [1000: a, 3000: a, 615_000: a, 617_000: "none"])
     }
 }

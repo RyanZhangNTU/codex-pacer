@@ -689,6 +689,19 @@ extension HistoryAnalyticsTests {
         XCTAssertEqual(try XCTUnwrap(verified.dayPage().tasks.first?.usage.estimatedPoints), 1, accuracy: 1e-9)
         XCTAssertEqual(try XCTUnwrap(analytics(nil).summary().usage?.estimatedPoints), 3, accuracy: 1e-9)
         XCTAssertEqual(verified.weekly(.claude)?.cycles.first?.observations.filter(\.usable).count, 3)
+        // A call that reported only its output leaves the task's share as it is.
+        // An unpriced one hides it above 2% of the task's tokens.
+        let whole = remote
+        var extra = request("bare", monday + 118_000)
+        extra.scope = "active"; extra.tokens = .init(output: 400)
+        remote.requests[extra.id] = extra
+        let bare = try XCTUnwrap(analytics("a").dayPage().tasks.first?.usage)
+        XCTAssertEqual(try XCTUnwrap(bare.estimatedPoints), 1, accuracy: 1e-9)
+        XCTAssertTrue(bare.partial)
+        extra.tokens = try XCTUnwrap(whole.requests["2"]?.tokens); extra.model = "unpriced"
+        remote.requests[extra.id] = extra
+        XCTAssertNil(try analytics("a").dayPage().tasks.first?.usage.estimatedPoints)
+        remote = whole
         remote.requests["2"]?.scope = nil
         remote.requests["2"]?.tokens = .init(output: 5)
         let filtered = try analytics(nil)

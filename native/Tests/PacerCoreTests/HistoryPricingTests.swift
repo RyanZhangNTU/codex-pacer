@@ -36,7 +36,7 @@ final class HistoryPricingTests: XCTestCase {
         XCTAssertEqual(pricing.weight(r, provider: .codex).unknown, 273001)
         XCTAssertTrue(HistoryWeight(raw: 100, unknown: 2, usd: 1).eligible)
         XCTAssertFalse(HistoryWeight(raw: 100, unknown: 3, usd: 1).eligible)
-        XCTAssertFalse(HistoryWeight(raw: 100, usd: 1, incomplete: 1).eligible)
+        XCTAssertTrue(HistoryWeight(raw: 100, usd: 1, incomplete: 1).eligible)
     }
     func testRejectMissingProvenanceDuplicatesAndMalformedTiers() throws {
         let path = try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: "history-pricing-v1", withExtension: "json"))

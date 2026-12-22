@@ -86,7 +86,7 @@ package struct HistoryRequest: Equatable, Sendable {
         let speed = Double(output) * 1000 / Double(ms)
         return speed <= 2_000 ? speed : nil
     }
-    mutating func merge(_ next: Self, remote: Bool = false) {
+    mutating func merge(_ next: Self) {
         // Usage and OTLP arrive independently, sometimes in the opposite order.
         if next.tokens.input != nil, tokens.input == nil || next.at >= at {
             let exactOutput = timing == .reported && !imported ? tokens.output : nil
@@ -108,11 +108,8 @@ package struct HistoryRequest: Equatable, Sendable {
         if model == nil || next.tokens.input != nil { model = next.model ?? model }
         context = next.context ?? context; capacity = next.capacity ?? capacity
         costNanoCNY = next.costNanoCNY ?? costNanoCNY
-        // A linked local import can supply missing attribution. A remote
-        // correction cannot grant proof retroactively or move it across accounts.
-        if remote {
-            if next.tokens.input != nil && next.scope != scope { scope = nil }
-        } else if scope == nil { scope = next.scope }
+        // A linked import can supply a missing account; a later one never moves it.
+        if scope == nil { scope = next.scope }
         partial = partial || next.partial
         if next.origin == .delegated { origin = .delegated }
     }
@@ -290,7 +287,7 @@ package struct HistoryDay: Equatable, Sendable {
                 old.marks += next.marks.filter { known.insert($0).inserted }
                 for item in next.compactions where !old.compactions.contains(item) { old.compactions.append(item) }
                 for (key, request) in next.requests {
-                    if old.requests[key] != nil { old.requests[key]?.merge(request, remote: old.host != nil) }
+                    if old.requests[key] != nil { old.requests[key]?.merge(request) }
                     else { old.requests[key] = request }
                 }
                 for (key, tool) in next.tools {

@@ -28,7 +28,6 @@ package final class HistoryRecorder: @unchecked Sendable {
     private var bindings: [AgentProvider: UUID] = [:]
     private struct Account {
         let scope: String
-        let match: String
         var since: Int
         var captured: Int
         var windows: [String: QuotaWindow] = [:]
@@ -49,7 +48,6 @@ package final class HistoryRecorder: @unchecked Sendable {
         queue.async {
             self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
-            self.remote.forgetProof(provider)
             self.accounts[provider] = nil
             self.gap(provider, at: source.since)
         }
@@ -59,7 +57,6 @@ package final class HistoryRecorder: @unchecked Sendable {
         let now = clock().historyMS
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
-            self.remote.forgetProof(provider)
             self.accounts[provider] = nil
             self.gap(provider, at: now)
         }
@@ -113,12 +110,12 @@ package final class HistoryRecorder: @unchecked Sendable {
         let since: Int
         let retention: HistoryRetention
         let bindings: [AgentProvider: UUID]
-        let scopes: Set<String>
+        let scopes: [AgentProvider: String]
         let remoteRevision: UInt64
     }
     private var epoch: Epoch {
         Epoch(generation: store.generation, since: store.status.since, retention: store.status.retention,
-              bindings: bindings, scopes: Set(accounts.values.map(\.scope)), remoteRevision: remote.revision)
+              bindings: bindings, scopes: accounts.mapValues(\.scope), remoteRevision: remote.revision)
     }
     func currentEpoch() async -> Epoch {
         await withCheckedContinuation { next in queue.async { next.resume(returning: self.epoch) } }
@@ -214,10 +211,8 @@ package final class HistoryRecorder: @unchecked Sendable {
     }
     private func accept(_ row: HistoryObservation, source: HistorySource, key: HistoryKey, floor: Int) {
         let provider = source.provider
-        let account = accounts[provider]
-        let bound = account.flatMap { row.at >= $0.since && row.at <= $0.captured + 600_000 ? $0 : nil }
         if case let .rollout(window, minutes, reset, used) = row.fact {
-            guard provider == .codex, let bound, let verified = bound.windows[window],
+            guard provider == .codex, let bound = account(provider, at: row.at), let verified = bound.windows[window],
                   verified.durationMinutes == minutes, let deadline = verified.resetsAt?.historyMS,
                   abs(deadline - reset) <= 60_000, reset > row.at else { return }
             sample(.init(provider: provider, scope: bound.scope, window: key.digest("window", window),
@@ -229,13 +224,18 @@ package final class HistoryRecorder: @unchecked Sendable {
         let id = key.digest("segment", session, row.turn)
         let parent = row.parent.map { key.session(provider, home: source.home, thread: $0) }
         append(row, provider: provider, session: session, id: id, parent: parent, host: nil,
-               transport: row.transport, scope: bound?.scope, key: key, floor: floor)
+               transport: row.transport, key: key, floor: floor)
     }
 
-    // Both collectors use the same segment, request and tool projection.
+    private func account(_ provider: AgentProvider, at: Int) -> Account? {
+        accounts[provider].flatMap { at >= $0.since && at <= $0.captured + 600_000 ? $0 : nil }
+    }
+
+    // Both collectors use the same segment, request and tool projection. An SSH
+    // or WSL host's usage counts toward the account this Mac has verified, too.
     func append(_ row: HistoryObservation, provider: AgentProvider, session: String, id: String,
-                parent: String?, host: String?, transport: HistoryTransport, scope: String?, key: HistoryKey, floor: Int) {
-        let started = min(row.started ?? row.at, row.at)
+                parent: String?, host: String?, transport: HistoryTransport, key: HistoryKey, floor: Int) {
+        let started = min(row.started ?? row.at, row.at), scope = account(provider, at: row.at)?.scope
         // A late latency/accounting correction belongs to the request's day even
         // if the turn finished across midnight.
         let base: Int
@@ -257,21 +257,12 @@ package final class HistoryRecorder: @unchecked Sendable {
         }
     }
 
-    // Only a trusted host-side verification can establish a match. The
-    // activity stream never supplies a scope or an account identifier.
-    func matchingScope(_ provider: AgentProvider, at: Int, match: String) -> String? {
-        guard let account = accounts[provider], account.match == match,
-              at >= account.since, at <= account.captured + 600_000 else { return nil }
-        return account.scope
-    }
-
     fileprivate func quota(_ reading: QuotaSnapshot?, from source: HistorySource) {
         queue.async {
             let provider = source.provider
             guard self.bindings[provider] == source.id, let key = self.store.key else { return }
             guard let reading, let identity = reading.accountScope, !identity.isEmpty else {
                 if self.accounts.removeValue(forKey: provider) != nil {
-                    self.remote.forgetProof(provider)
                     self.gap(provider, at: self.clock().historyMS, skip: true)
                 }
                 return
@@ -282,12 +273,8 @@ package final class HistoryRecorder: @unchecked Sendable {
             let old = self.accounts[provider]
             guard old == nil || at >= old!.captured else { return }
             let changed = old?.scope != scope
-            if changed, old != nil {
-                self.remote.forgetProof(provider)
-                self.gap(provider, at: at, skip: true)
-            }
-            var account = changed ? Account(scope: scope, match: key.digest("history-proof", provider.rawValue, identity),
-                                            since: at, captured: at) : old!
+            if changed, old != nil { self.gap(provider, at: at, skip: true) }
+            var account = changed ? Account(scope: scope, since: at, captured: at) : old!
             let redeems = Set((reading.resetCredits?.credits ?? []).filter { $0.status == "redeemed" }.map { key.digest("reset", $0.id) })
             let redeemed = !changed && !redeems.subtracting(account.redeemed).isEmpty
             if reading.resetCredits?.credits != nil { account.redeemed.formUnion(redeems) }
@@ -358,7 +345,7 @@ extension HistorySegment {
             if let start = request.start, start < floor {
                 request.start = nil; request.ttft = nil; request.timing = .unavailable; request.partial = true; partial = true
             }
-            if requests[request.id] != nil { requests[request.id]?.merge(request, remote: host != nil) }
+            if requests[request.id] != nil { requests[request.id]?.merge(request) }
             else { requests[request.id] = request }
         case .tool(var tool):
             tool.id = key.digest("tool", id, tool.id)

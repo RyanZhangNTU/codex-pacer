@@ -19,8 +19,6 @@ struct HistoryRollupCell: Sendable {
     /// The local clock hour, 0 to 23. A repeated hour on a 25-hour day shares its index.
     let hour: Int
     var usage = HistoryUsage()
-    /// Requests of a metered service without an estimated point.
-    var unpointed = 0
 }
 
 /// One response's speed and first-token time. Missing values are NaN to keep the sample small.
@@ -111,11 +109,9 @@ extension HistoryAnalytics {
                     cell.usage.partial = cell.usage.partial || item.partial || !r.tokens.valid
                     if let cost = r.costNanoCNY { cell.usage.cny = (cell.usage.cny ?? 0) + Double(cost) / 1e9 }
                     else if s.provider == .deepseek { cell.usage.partial = true }
-                    if let cycle {
-                        if let point = cycle.point(at: r.at, scope: r.scope) {
-                            let dollars = pricing.weight(r, provider: s.provider).quota
-                            cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + dollars / point
-                        } else { cell.unpointed += 1 }
+                    if let point = cycle?.point(at: r.at, scope: r.scope) {
+                        let dollars = pricing.weight(r, provider: s.provider).quota
+                        cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + dollars / point
                     }
                 }
                 if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
@@ -199,7 +195,7 @@ final class HistoryRollupCache: @unchecked Sendable {
     struct Context: Equatable {
         let calendar: Calendar
         let pricing: String
-        let scopes: Set<String>
+        let scopes: [AgentProvider: String]
         let generation: String
     }
     private struct Entry {

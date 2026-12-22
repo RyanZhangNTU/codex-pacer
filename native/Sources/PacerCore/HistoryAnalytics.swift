@@ -350,8 +350,7 @@ package struct HistoryAnalytics: Sendable {
         var value = HistoryUsage()
         var intervals: [String: [HistoryRange]] = [:]
         var tasks = Set<String>(), providers = Set<AgentProvider>()
-        var points = 0.0, measured = false, missing = false
-        var weight = HistoryWeight()
+        var points = 0.0, weight = HistoryWeight()
         for item in items where item.intersects(range) {
             let s = item.segment
             providers.insert(s.provider)
@@ -378,11 +377,10 @@ package struct HistoryAnalytics: Sendable {
                 if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
                 else if s.provider == .deepseek { value.partial = true }
                 if let cycle {
-                    let w = pricing.weight(r, provider: s.provider)
+                    var w = pricing.weight(r, provider: s.provider)
+                    if let point = cycle.point(at: r.at, scope: r.scope) { points += w.quota / point }
+                    else { w.unknown = w.raw }
                     weight = weight + w
-                    if let point = cycle.point(at: r.at, scope: r.scope) {
-                        points += w.quota / point; measured = true
-                    } else { missing = true }
                 }
             }
             for tool in s.tools.values where range.contains(tool.start ?? 0) {
@@ -402,7 +400,7 @@ package struct HistoryAnalytics: Sendable {
         }
         var active = 0
         for (_, delta) in edges.sorted(by: <) { active += delta; value.peak = max(active, value.peak) }
-        if providers.count == 1 && measured && !missing && weight.eligible { value.estimatedPoints = points }
+        if providers.count == 1 && points > 0 && weight.eligible { value.estimatedPoints = points }
         value.partial = value.partial || value.tokens.incomplete
         return value
     }
