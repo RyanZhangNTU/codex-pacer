@@ -84,21 +84,23 @@ final class CodexCatchUpTests: XCTestCase {
         for log in [ignored, review] { try log.begin(drop + 21, "hidden"); try log.reply(drop + 30, 999); try log.end(drop + 31) }
         let open = try log(19, at: -70)
         try open.begin(-60, "open"); try open.reply(-50, 71, tool: true); try open.result(-45)
-        let half = open.replying(-5, 72)
-        try open.write(half.prefix(half.count - 40))
-        let count = 11 + 142 + 1 + 1 + 41 + 1 + 4 + 10 + 2
+        let count = 11 + 142 + 1 + 1 + 41 + 1 + 4 + 10 + 1
         try await pump(lines) { await self.replies(whole) == count }
 
         // A conversation can be archived meanwhile.
         try archived.archive()
         var again = [try line([broken])]
         if runner { again.append(try line([broken], ledger: true)) }
-        // The host goes on writing while it reads again.
-        try await pump(again) { again.allSatisfy { $0.asked } }
-        try open.write(half.suffix(40)); try open.reply(Date().timeIntervalSince(start), 73); try open.end(Date().timeIntervalSince(start) + 0.01, latency: 9000)
+        // The host goes on writing while it reads again. With a runner that has met a line that was not whole yet.
+        try await wait(for: "the handshakes") { again.allSatisfy(\.called) }
+        let began = Date().timeIntervalSince(start), half = open.replying(began, 72)
+        try open.write(half.prefix(half.count - 40))
+        try await pump(again) { again.allSatisfy { runner ? !$0.finals.isEmpty : $0.asked } }
+        let last = max(Date().timeIntervalSince(start), began + 0.01)
+        try open.write(half.suffix(40)); try open.reply(last, 73); try open.end(last + 0.01, latency: 9000)
         try await pump(lines + again) {
             let done = again.allSatisfy { $0.finals.count == 1 }, known = await (self.replies(whole), self.replies(broken))
-            return done && known.0 == count + 1 && known.1 == count + 1
+            return done && known.0 == count + 2 && known.1 == count + 2
         }
         XCTAssertEqual(again.flatMap(\.finals), again.map { _ in true })
         XCTAssertTrue(lines.allSatisfy { !$0.asked }, "Nothing was lost on the unbroken connection")
@@ -157,6 +159,11 @@ final class CodexCatchUpTests: XCTestCase {
         private var waiting: [Data] = [], greeted = false
         init(_ helper: Helper, _ reader: RemoteHistoryReader, _ clock: Clock, _ connections: [RemoteHistoryConnection]) {
             self.helper = helper; self.reader = reader; self.clock = clock; ends = connections.map { ($0, .init()) }
+        }
+        /// The host said something that nobody has read yet.
+        var called: Bool {
+            waiting += helper.lines()
+            return !waiting.isEmpty
         }
         func greet() async -> Bool {
             while !greeted, await next() {}
