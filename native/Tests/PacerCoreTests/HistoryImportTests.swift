@@ -280,6 +280,8 @@ final class HistoryImportTests: XCTestCase {
             prompt(-4000), reply(-2200, id: "limit"), reply(-399, id: "long"),
             prompt(-300, id: "next"), reply(-295, id: "a"),
             claude(-297, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c"}]}"#),
+            // Claude Code writes this before the reply that made the call, with a later time.
+            claude(-289, "call-started", #""toolUseId":"d""#),
             reply(-290, id: "b"), reply(-260, id: "regressed"), reply(-265, id: "regressed"),
             prompt(-80, id: "last"), reply(-81, id: "negative")
         ])

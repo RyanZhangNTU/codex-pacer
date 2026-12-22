@@ -24,6 +24,25 @@ package struct HistoryStatus: Sendable {
     package var revision: UInt64 = 0
 }
 
+/// How far the logs of SSH and WSL hosts are recorded, so that a reader that
+/// connects again goes on where the last one stopped.
+struct HistoryResume: Codable, Equatable, Sendable {
+    /// Recorded without a break from `since`, and stored through `through`.
+    struct Point: Codable, Equatable, Sendable {
+        var since: Int
+        var through: Int
+    }
+    var points: [String: Point] = [:]
+    /// The identity a machine was first recorded under, by the digest of each
+    /// name or route that has reached it.
+    var hosts: [String: String] = [:]
+
+    mutating func bound() {
+        while points.count > 64, let oldest = points.min(by: { $0.value.through < $1.value.through }) { points[oldest.key] = nil }
+        while hosts.count > 256, let first = hosts.keys.min() { hosts[first] = nil }
+    }
+}
+
 struct HistoryCacheContext: Equatable, Sendable {
     let calendar: Calendar
     let pricingRevision: String
@@ -40,9 +59,13 @@ final class HistoryStore {
         let retention: HistoryRetention
         let generation: String
         var live: [String: Int]?
+        var resume: HistoryResume?
     }
     let files: any HistoryStorage
     private(set) var live: [String: Int] = [:]
+    private(set) var resume = HistoryResume()
+    /// The recorder's reading positions once everything up to now is stored.
+    var positions: (Int) -> HistoryResume? = { _ in nil }
     private var imported: [Int: Set<String>] = [:]
     private var hasCheckpoint = false
     private var checkpointName: String { "import." + generation + ".checkpoints" }
@@ -135,10 +158,11 @@ final class HistoryStore {
     }
     private static func newGeneration() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "") }
     private func save(since: Int, retention: HistoryRetention, generation: String) throws {
+        let same = generation == self.generation
         let manifest = Manifest(version: 1, since: since, retention: retention, generation: generation,
-                                live: generation == self.generation ? live : [:])
+                                live: same ? live : [:], resume: same ? resume : nil)
         try files.replace(Self.manifest, with: JSONEncoder().encode(manifest))
-        live = manifest.live ?? [:]
+        live = manifest.live ?? [:]; resume = manifest.resume ?? .init()
         status.since = since; status.retention = retention; self.generation = generation
     }
 
@@ -155,7 +179,7 @@ final class HistoryStore {
                 if let m = try? JSONDecoder().decode(Manifest.self, from: data), m.version == 1,
                    (1...253_402_300_799_999).contains(m.since), m.generation.count == 32, m.generation.allSatisfy(\.isHexDigit) {
                     generation = m.generation; status.since = m.since; status.retention = m.retention
-                    live = m.live ?? [:]
+                    live = m.live ?? [:]; resume = m.resume ?? .init()
                 } else {
                     try files.replace("damaged-manifest", with: data)
                     status.damaged += 1
@@ -244,7 +268,17 @@ final class HistoryStore {
         if Self.day(now) != lastPrune { prune(now: now) }
     }
     func flush(now: Int) {
-        guard !blocked, !dirty.isEmpty else { return }
+        guard !blocked else { return }
+        if !dirty.isEmpty { write(now: now) }
+        // A position follows the parts it describes: after a crash in between,
+        // a host's last minutes are only read once more.
+        guard dirty.isEmpty, let next = positions(now), next != resume else { return }
+        let previous = resume
+        resume = next
+        do { try save(since: status.since, retention: status.retention, generation: generation) }
+        catch { resume = previous; status.unsaved = true }
+    }
+    private func write(now: Int) {
         for day in dirty.sorted() {
             guard let shard = active[day], let part = index[day]?.last else { continue }
             do {

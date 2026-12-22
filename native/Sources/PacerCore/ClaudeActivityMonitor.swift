@@ -56,6 +56,9 @@ public actor ClaudeActivityMonitor {
         var handshake: RemoteHistoryHandshake?
         var ticket: RemoteHistoryTicket?
         var lastRoot: String?
+        /// What the host wrote while nobody listened, on its way to History.
+        var replay: (id: Int, clock: Date, state: ClaudeActivityState)?
+        var replays = 0
         var runnerFeed = RemoteCodexFeed()
         var buffer = Data()
         var state: ClaudeActivityState
@@ -75,8 +78,42 @@ public actor ClaudeActivityMonitor {
             ticket?.reset()
             ticket = nil
             handshake = nil
+            replay = nil
             state.historySince = nil
             state.history = nil
+        }
+
+        /// The live tail starts at this connection. The host reads what it
+        /// missed again and sends it beside the tail.
+        mutating func requestReplay() {
+            replay = nil
+            guard let since = ticket?.resume else { return }
+            replays += 1
+            guard var data = ClaudeActivityRecord.encode(["claudeCatchUp": ["id": replays, "since": Double(since) / 1000]]) else { return }
+            data.append(10)
+            guard (try? process.write(data)) != nil else { return }
+            var state = ClaudeActivityState(sourceID: target.id, sourceName: target.name)
+            state.history = HistoryBatch()
+            replay = (replays, .distantPast, state)
+        }
+
+        mutating func receiveReplay(_ frame: [String: Any], now: Date) {
+            guard var next = replay, frame["id"] as? Int == next.id, let ticket else { return }
+            replay = nil
+            next.clock = next.state.replay(frame["records"] as? [[String: Any]] ?? [], from: next.clock, until: now)
+            let final = frame["final"] as? Bool == true
+            if final { next.state.finishReplay(now: now) }
+            if let batch = next.state.history { ticket.recover(batch) }
+            next.state.history = HistoryBatch()
+            if final { ticket.recovered(complete: frame["complete"] as? Bool == true) } else { replay = next }
+        }
+
+        /// This pipe is gone. Its last frame, not the moment that was noticed,
+        /// is where the next connection has to go on.
+        mutating func endHistory() {
+            drainHistory()
+            history?.close(last: lastFrame)
+            detachHistory()
         }
     }
     private var connections: [String: Connection] = [:]
@@ -415,6 +452,11 @@ public actor ClaudeActivityMonitor {
                 }
             } else {
                 let hello = value["kind"] as? String == "claudeHistory"
+                if value["kind"] as? String == "claudeCatchUp" {
+                    connection.receiveReplay(value, now: clock())
+                    connection.lastFrame = clock()
+                    continue
+                }
                 if hello {
                     connection.detachHistory()
                     if connection.recordsClaude, let history = connection.history {
@@ -433,6 +475,7 @@ public actor ClaudeActivityMonitor {
                         connection.lastRoot = handshake.root
                         connection.ticket = ticket
                         connection.state.beginRemoteHistory(since: ticket.since, resume: sameRoot)
+                        connection.requestReplay()
                     } else {
                         ticket?.reset()
                         connection.detachHistory()
@@ -472,6 +515,7 @@ public actor ClaudeActivityMonitor {
         guard var connection = connections[id], connection.identity == identity else { return }
         // Invalidate at the final park boundary too: lifecycle records may
         // have followed the missing-home status in the same pipe chunk.
+        connection.endHistory()
         connection.state.sourceMissing()
         retry[id] = clock().addingTimeInterval(1800)
         retainDisconnected(connection)
@@ -482,20 +526,19 @@ public actor ClaudeActivityMonitor {
     }
     private func closed(_ id: String, identity: UUID) {
         guard var connection = connections[id], connection.identity == identity else { return }
+        connection.endHistory()
         connection.state.unavailable()
         retry[id] = clock().addingTimeInterval(backoff(id))
         retainDisconnected(connection)
     }
-    private func retainDisconnected(_ closed: Connection) {
-        var connection = closed
-        connection.detachHistory()
+    private func retainDisconnected(_ connection: Connection) {
         disconnected[connection.target.id] = connection.state
         stopRemote(connection.target.id)
     }
     private func stopRemote(_ id: String) {
         guard let connection = connections.removeValue(forKey: id) else { return }
         // The host owns stdin EOF, IO cancellation and termination escalation.
-        connection.history?.close()
+        connection.history?.close(last: connection.lastFrame)
         connection.process.close()
     }
     private func publish() async {

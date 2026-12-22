@@ -174,7 +174,7 @@ final class HistoryCaptureTests: XCTestCase {
         let days = await recorder.records(in: interval)
         XCTAssertEqual(days.first?.segments.count, 1)
         let segment = try XCTUnwrap(days.first?.segments.values.first)
-        XCTAssertTrue(segment.partial)
+        XCTAssertTrue(segment.incomplete)
         XCTAssertEqual(segment.tools.values.compactMap(\.name), ["Read"])
         XCTAssertEqual(days.first?.gaps[.codex]?.last, start.historyMS + 5000)
         // Only the skipped bytes are lost: the turn is still followed and still running.

@@ -541,7 +541,9 @@ extension HistoryStoreTests {
         let original = try await factory.connect(target("one", route: "a"), id: UUID()).ticket()
         let repointed = try await factory.connect(target("one", route: "b"), id: UUID()).ticket()
         let fallback = try await factory.connect(target("one"), id: UUID()).ticket()
-        XCTAssertEqual(Set([original.host, repointed.host, fallback.host]).count, 3)
+        XCTAssertNotEqual(original.host, repointed.host)
+        // Without a known route the alias stands for the machine it reached last.
+        XCTAssertEqual(fallback.host, repointed.host)
         let wsl = RemoteActivityTarget(id: "wsl:one", name: "/unsafe", alias: "192.0.2.1", home: "")
         let profile = try await factory.connect(wsl, id: UUID()).ticket()
         XCTAssertNotEqual(profile.host, fallback.host)
@@ -561,7 +563,7 @@ extension HistoryStoreTests {
         XCTAssertTrue(bounded.values.allSatisfy { ["one", "SSH", "WSL"].contains($0) })
     }
 
-    func testRemoteReconnectClearAndResetRevokeQueuedCallbacksWithoutBackfill() async throws {
+    func testRemoteReconnectClearAndResetRevokeQueuedCallbacks() async throws {
         let clock = HookTestClock()
         let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [now] in now.addingTimeInterval(clock.now) })
         let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
@@ -578,13 +580,14 @@ extension HistoryStoreTests {
         XCTAssertEqual(replacement.since, now.historyMS + 1000)
         ticket.submit(.init(rows: [usage(2000, "obsolete")]))
         first.close()
-        replacement.submit(.init(rows: [usage(999, "early"), usage(1100, "prior", at: 999),
+        // The first connection covers what the second finds stamped before it.
+        replacement.submit(.init(rows: [usage(-1, "uncovered"), usage(999, "early"), usage(1100, "prior", at: 999),
             row(1000, .state(.running)), usage(1200, "current"), usage(301001, "ahead"), usage(1500, "future", at: 301001)]))
         let before = await recorder.records(in: interval)
         let segment = try XCTUnwrap(HistoryDay.joinedSegments(before).first)
-        XCTAssertEqual(segment.requests.count, 2)
+        XCTAssertEqual(segment.requests.values.map(\.at).sorted(), [100, 999, 999, 1200].map { now.historyMS + $0 })
         XCTAssertEqual(segment.marks.map(\.state), [.running, .gap, .running])
-        XCTAssertTrue(segment.partial)
+        XCTAssertTrue(segment.incomplete)
         XCTAssertTrue(before.allSatisfy { $0.gaps.isEmpty })
         replacement.submit(.init(gaps: [now.historyMS + 1300]))
         await recorder.flush()

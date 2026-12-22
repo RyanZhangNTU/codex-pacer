@@ -11,15 +11,25 @@ public final class RemoteHistoryFactory: Sendable {
         recorder.queue.async { [id] in
             recorder.stopRemoteHistory()
             recorder.remote.factory = id
-            recorder.remote.providers = providers
+            recorder.remote.provide(providers)
         }
     }
 
     package func update(providers: Set<AgentProvider>, resetting: Set<AgentProvider> = []) {
         recorder.queue.async { [recorder, id] in
             guard recorder.remote.factory == id else { return }
-            recorder.remote.providers = providers
             recorder.retireRemote { !providers.contains($0.reader.provider) || resetting.contains($0.reader.provider) }
+            recorder.remote.provide(providers)
+        }
+    }
+
+    /// Call when the user switches a machine on again: what it did meanwhile
+    /// is not read later. Nil stands for every machine.
+    package func forget(_ target: String?) {
+        recorder.queue.async { [recorder] in
+            guard let key = recorder.store.key else { return }
+            let host = target.map { recorder.remote.resume.hosts[key.digest("history-alias", $0)] ?? "" }
+            recorder.remote.forget { host == nil || $0.host == host }
         }
     }
 
@@ -41,14 +51,13 @@ public final class RemoteHistoryFactory: Sendable {
     func connect(_ target: RemoteActivityTarget, id connection: UUID) -> RemoteHistoryConnection {
         recorder.queue.async { [recorder, id] in
             guard recorder.remote.factory == id, let key = recorder.store.key else { return }
-            let host = RemoteHistoryHost(target, key: key, peers: recorder.remote.connections.values)
-            recorder.remote.connections[connection] = host
+            recorder.remote.connections[connection] = RemoteHistoryHost(target, key: key, state: recorder.remote)
         }
         return RemoteHistoryConnection(recorder: recorder, id: connection)
     }
 }
 
-enum RemoteHistoryReader: Sendable {
+enum RemoteHistoryReader: String, Sendable {
     case codex, delegation, claude
     var provider: AgentProvider { self == .claude ? .claude : .codex }
 }
@@ -81,9 +90,17 @@ struct RemoteHistoryConnection: Sendable {
         guard target.historyRoute != nil else { return }
         recorder.queue.async {
             let state = recorder.remote
-            guard state.connections[id]?.pinned == false, let key = recorder.store.key else { return }
-            let host = RemoteHistoryHost(target, key: key, peers: state.connections.values)
-            state.connections[id] = host
+            guard let current = state.connections[id], let key = recorder.store.key else { return }
+            let host = RemoteHistoryHost(target, key: key, state: state)
+            guard current.pinned else { state.connections[id] = host; return }
+            // The first records of a new machine can arrive before its route.
+            // They name it from then on, unless it was recorded earlier.
+            guard current.route == nil, let route = host.route, state.resume.hosts[route] == nil else { return }
+            let known = recorder.store.snapshots(from: now - 14 * HistoryShard.span, until: now + 1)
+                .contains { $0.segments.values.contains { $0.host == route } }
+            state.connections[id]?.route = route
+            if current.provisional, !known { state.resume.hosts[route] = current.digest }
+            else { state.resume.hosts[current.alias] = host.digest }
         }
     }
 
@@ -105,11 +122,13 @@ struct RemoteHistoryConnection: Sendable {
                     recorder.retireRemote(at: since) { $0 === old }
                 }
                 let owner = RemoteHistoryOwner(connection: id, slot: slot, transport: host.transport,
-                                               since: max(since, recorder.store.status.since))
+                                               since: max(since, recorder.store.status.since),
+                                               recovery: state.recovery(slot, since: since, floor: recorder.store.status.since))
                 if reader.provider == .codex {
                     owner.codex = state.counterpart(slot)?.codex ?? RemoteCodexCoordinator()
                 }
                 state.connections[id]?.pinned = true
+                if host.transport == .ssh { state.resume.hosts[host.alias] = host.digest }
                 state.owners[slot] = owner
                 state.remember(host)
                 state.revision &+= 1
@@ -118,10 +137,12 @@ struct RemoteHistoryConnection: Sendable {
         }
     }
 
-    func close() {
+    /// `last`: when the pipe last delivered something. One that died while
+    /// this Mac slept is only noticed much later.
+    func close(last: Date? = nil) {
         recorder.queue.async {
             recorder.remote.connections[id] = nil
-            recorder.retireRemote { $0.connection == id }
+            recorder.retireRemote(at: last.map { min($0.historyMS, now) }) { $0.connection == id }
         }
     }
 }
@@ -131,6 +152,9 @@ struct RemoteHistoryTicket: Sendable {
     fileprivate let owner: RemoteHistoryOwner
     var since: Int { owner.since }
     var host: String { owner.slot.host }
+    /// The host's logs from here to this connection were not all recorded.
+    /// A second read of them goes through `recover`, never into the display.
+    var resume: Int? { owner.resume }
     /// A false value requires a fresh baseline. Publication checks ownership
     /// again on the recorder queue even if the reader already checked it.
     var isCurrent: Bool { owner.isCurrent }
@@ -180,39 +204,69 @@ struct RemoteHistoryTicket: Sendable {
     func reset() {
         recorder.queue.async { recorder.retireRemote { $0 === owner } }
     }
+
+    func recover(_ batch: HistoryBatch) {
+        guard !batch.rows.isEmpty else { return }
+        recorder.queue.sync {
+            guard recorder.remote.owners[owner.slot] === owner, owner.recovery != nil else { return }
+            recorder.recordRemote(batch, owner: owner, recovered: true)
+        }
+    }
+
+    /// `complete`: the second read reached everything since `resume`.
+    func recovered(complete: Bool) {
+        recorder.queue.async {
+            guard recorder.remote.owners[owner.slot] === owner else { return }
+            recorder.finishRecovery(owner, complete: complete)
+        }
+    }
 }
 
 private struct RemoteHistoryHost {
     let digest: String
     let transport: HistoryTransport
     let name: String
+    let alias: String
     let aliases: Set<String>
+    var route: String?
+    /// Named after the configured alias: nothing else was known about it.
+    let provisional: Bool
     var pinned: Bool
     var retired = Set<RemoteHistoryReader>()
 
-    init(_ target: RemoteActivityTarget, key: HistoryKey, peers: Dictionary<UUID, Self>.Values) {
+    init(_ target: RemoteActivityTarget, key: HistoryKey, state: RemoteHistoryState) {
         let wsl = target.id.hasPrefix(ConnectionSource.wslPrefix)
         transport = wsl ? .wsl : .ssh
         pinned = wsl || target.historyRoute != nil
+        alias = key.digest("history-alias", target.id)
         aliases = wsl ? [] : Set(target.sameMachineIDs.map { key.digest("history-alias", $0) })
-        if wsl {
-            digest = key.digest("history-host", "wsl", String(target.id.dropFirst(ConnectionSource.wslPrefix.count)))
-        } else if let route = target.historyRoute {
-            digest = key.digest("history-host", "ssh", "route:" + route)
-        } else {
-            // A configured alias can borrow a selected target's identity only
-            // while discovery explicitly groups it with that live target.
-            let alias = key.digest("history-alias", target.id)
-            let matches = Set(peers.filter { $0.aliases.contains(alias) }.map(\.digest))
-            digest = matches.count == 1 ? matches.first! : key.digest("history-host", "ssh", "configured:" + target.id)
-        }
-        name = HistoryMetadata.machine(target.name) ?? HistoryMetadata.machine(target.alias) ?? (wsl ? "WSL" : "SSH")
+        route = wsl ? nil : target.historyRoute.map { key.digest("history-host", "ssh", "route:" + $0) }
+        // A configured alias can borrow a selected target's identity only
+        // while discovery explicitly groups it with that live target. Without
+        // one it is the machine it reached last.
+        let name = alias, peers = Set(state.connections.values.filter { $0.aliases.contains(name) }.map(\.digest))
+        let known = route.map { state.resume.hosts[$0] ?? $0 } ?? (peers.count == 1 ? peers.first : state.resume.hosts[alias])
+        provisional = !wsl && known == nil
+        digest = wsl ? key.digest("history-host", "wsl", String(target.id.dropFirst(ConnectionSource.wslPrefix.count))) :
+            known ?? key.digest("history-host", "ssh", "configured:" + target.id)
+        self.name = HistoryMetadata.machine(target.name) ?? HistoryMetadata.machine(target.alias) ?? (wsl ? "WSL" : "SSH")
     }
 }
 
 private struct RemoteHistorySlot: Hashable {
     let host, root: String
     let reader: RemoteHistoryReader
+    /// Names this reader's position in the store.
+    var position: String { [reader.rawValue, host, root].joined(separator: ".") }
+
+    init(host: String, root: String, reader: RemoteHistoryReader) {
+        self.host = host; self.root = root; self.reader = reader
+    }
+    init?(position: String) {
+        let parts = position.split(separator: ".").map(String.init)
+        guard parts.count == 3, let reader = RemoteHistoryReader(rawValue: parts[0]) else { return nil }
+        self.init(host: parts[1], root: parts[2], reader: reader)
+    }
 
     func session(_ raw: String, key: HistoryKey) -> String? {
         let thread = reader.provider == .codex ? UUID(uuidString: raw)?.uuidString.lowercased() : ClaudeActivityRecord.identifier(raw)
@@ -228,6 +282,13 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     let slot: RemoteHistorySlot
     let transport: HistoryTransport
     let since: Int
+    let resume: Int?
+    /// Recording reaches back to here: through earlier connections when what
+    /// happened between them was read later, or still can be.
+    var coverage: Int
+    var recovery: RemoteHistoryRecovery?
+    /// Covered gaps of turns that have shown nothing since.
+    var silent: [String: [Int]] = [:]
     var reader: RemoteHistoryReader { slot.reader }
     private let lock = NSLock()
     private var valid = true
@@ -236,9 +297,29 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     var codex: RemoteCodexCoordinator?
     var open: [String: (session: String, at: Int, thread: String)] = [:]
 
-    init(connection: UUID, slot: RemoteHistorySlot, transport: HistoryTransport, since: Int) {
+    init(connection: UUID, slot: RemoteHistorySlot, transport: HistoryTransport, since: Int, recovery: RemoteHistoryRecovery?) {
         self.connection = connection; self.slot = slot; self.transport = transport; self.since = since
+        self.recovery = recovery
+        resume = recovery?.since
+        coverage = recovery?.coverage ?? since
     }
+}
+
+/// A second read of a host's logs, over what happened while nobody listened.
+/// Belongs to HistoryRecorder.queue, like its owner.
+private final class RemoteHistoryRecovery {
+    /// Readers hold back a reply until all its records arrived, and a slow
+    /// connection delivers late: go back a little before the loss.
+    static let overlap = 300_000
+    static let longest = 30 * HistoryShard.span
+    let since, loss, coverage: Int
+    init(since: Int, loss: Int, coverage: Int) { self.since = since; self.loss = loss; self.coverage = coverage }
+    /// What the first read may have stored in this overlap, by segment.
+    var stored: [String: HistorySegment]?
+    /// A conversation can be continued in a copy that repeats its replies.
+    var requests: [String: String] = [:]
+    /// Breaks in the logs themselves. Nothing covers them.
+    var gaps: [String: Set<Int>] = [:]
 }
 
 final class RemoteHistoryState {
@@ -247,8 +328,59 @@ final class RemoteHistoryState {
     fileprivate var connections: [UUID: RemoteHistoryHost] = [:]
     fileprivate var owners: [RemoteHistorySlot: RemoteHistoryOwner] = [:]
     fileprivate var names: [String: String] = [:]
-    var coverageLoss: [AgentProvider: Int] = [:]
+    var resume = HistoryResume()
+    /// Losses whose part has not been read since, by reader.
+    fileprivate var losses: [RemoteHistorySlot: Int] = [:]
+    /// Quota readings that count as interrupted only because of such a loss.
+    fileprivate var interrupted: [HistoryQuotaReading] = []
+    /// A read that never finishes must not start over on every connection.
+    fileprivate var attempts: [RemoteHistorySlot: (loss: Int, count: Int)] = [:]
     var revision: UInt64 = 0
+
+    /// Every reader that has nothing left to recover is complete up to now.
+    func positions(at now: Int) -> HistoryResume {
+        for (slot, owner) in owners where owner.recovery == nil { resume.points[slot.position]?.through = now }
+        resume.bound()
+        return resume
+    }
+
+    fileprivate func provide(_ providers: Set<AgentProvider>) {
+        self.providers = providers
+        forget { !providers.contains($0.reader.provider) }
+    }
+
+    fileprivate func forget(where matches: (RemoteHistorySlot) -> Bool) {
+        for id in resume.points.keys where RemoteHistorySlot(position: id).map({ matches($0) && owners[$0] == nil }) ?? true {
+            resume.points[id] = nil
+        }
+    }
+
+    fileprivate func recovery(_ slot: RemoteHistorySlot, since: Int, floor: Int) -> RemoteHistoryRecovery? {
+        if let point = resume.points[slot.position], point.through <= since, since - point.through < RemoteHistoryRecovery.longest {
+            let count = attempts[slot].map { $0.loss == point.through ? $0.count : 0 } ?? 0
+            attempts[slot] = (point.through, count + 1)
+            let coverage = max(point.since, floor)
+            if count < 10 {
+                return .init(since: max(point.through - RemoteHistoryRecovery.overlap, coverage), loss: point.through, coverage: coverage)
+            }
+        }
+        resume.points[slot.position] = .init(since: max(since, floor), through: since)
+        return nil
+    }
+
+    func lost(_ provider: AgentProvider, after: Int, through: Int) -> Bool {
+        losses.contains { $0.key.reader.provider == provider && after < $0.value && $0.value <= through }
+    }
+    func interrupt(_ reading: HistoryQuotaReading) {
+        if interrupted.count >= 256 { interrupted.removeFirst() }
+        interrupted.append(reading)
+    }
+    /// The readings whose losses have all been read since.
+    fileprivate func restored() -> [HistoryQuotaReading] {
+        let done = interrupted.filter { !lost($0.provider, after: $0.prior, through: $0.at) }
+        interrupted.removeAll { !lost($0.provider, after: $0.prior, through: $0.at) }
+        return done
+    }
 
     fileprivate func remember(_ host: RemoteHistoryHost) {
         if names.count >= 64, names[host.digest] == nil, let victim = names.keys.first { names[victim] = nil }
@@ -264,9 +396,16 @@ final class RemoteHistoryState {
 
     func clear() {
         for owner in owners.values { owner.revoke() }
-        owners.removeAll(); names.removeAll(); coverageLoss.removeAll()
+        owners.removeAll(); names.removeAll(); losses.removeAll(); interrupted.removeAll(); attempts.removeAll()
+        resume = .init()
         revision &+= 1
     }
+}
+
+struct HistoryQuotaReading {
+    let provider: AgentProvider
+    let id: String
+    let prior, at: Int
 }
 
 extension HistoryRecorder {
@@ -291,10 +430,13 @@ extension HistoryRecorder {
 
     fileprivate func retireRemote(at loss: Int? = nil, where matches: (RemoteHistoryOwner) -> Bool) {
         for (slot, owner) in remote.owners where matches(owner) {
+            let at = loss ?? clock().historyMS
             remote.owners[slot] = nil
             owner.revoke()
             remote.revision &+= 1
-            remote.coverageLoss[slot.reader.provider] = loss ?? clock().historyMS
+            remote.losses[slot] = at
+            // An unfinished recovery starts over from the first loss.
+            if owner.recovery == nil { remote.resume.points[slot.position]?.through = at }
             if owner.reader == .delegation { follow([], owner: owner) }
             owner.codex?.retire(owner.reader)
             endRemoteTurns(owner, loss: loss)
@@ -311,30 +453,35 @@ extension HistoryRecorder {
                 other.open[id] = turn
                 continue
             }
-            remote.coverageLoss[provider] = loss ?? now
+            remote.losses[slot] = loss ?? now
             let at = max(loss ?? now, turn.at)
             store.edit(HistoryStore.day(at)) { day in
                 if day.segments[id] == nil {
                     day.segments[id] = HistorySegment(id: id, session: turn.session, provider: provider, host: slot.host,
-                        start: at, last: at, partial: true, transport: owner.transport)
+                        start: at, last: at, partial: false, transport: owner.transport)
                 }
                 guard day.segments[id]?.host == slot.host, day.segments[id]?.provider == provider else { return }
                 day.segments[id]?.marks.append(.init(at: at, state: .gap))
                 if let last = day.segments[id]?.last, last < at { day.segments[id]?.last = at }
-                day.segments[id]?.partial = true
             }
             if store.needsFlush { store.flush(now: now) }
         }
         store.maintain(now: now)
     }
 
-    fileprivate func recordRemote(_ batch: HistoryBatch, owner: RemoteHistoryOwner, cursor: RemoteCodexCoordinator? = nil) {
+    /// `recovered`: rows of a second read, older than this connection. They say
+    /// nothing about what runs now, so only the store takes them.
+    fileprivate func recordRemote(_ batch: HistoryBatch, owner: RemoteHistoryOwner, cursor: RemoteCodexCoordinator? = nil,
+                                  recovered: Bool = false) {
         guard let key = store.key else { return }
         let now = clock().historyMS, slot = owner.slot, provider = owner.reader.provider
-        let retained = HistoryStore.day(now) - (store.status.retention.rawValue - 1) * HistoryShard.span
-        let floor = max(owner.since, store.status.since, retained), limit = now + 300_000
+        let retained = max(store.status.since, HistoryStore.day(now) - (store.status.retention.rawValue - 1) * HistoryShard.span)
+        // What was going on while this connection opened is stamped before it
+        // and written after it. The live rows bring that too, if it counts.
+        let begin = recovered ? owner.recovery?.since ?? owner.since : max(owner.coverage, owner.since - RemoteHistoryRecovery.overlap)
+        let floor = max(begin, retained), limit = now + 300_000
         let other = remote.counterpart(slot)
-        let loss = batch.gaps.lazy.filter { $0 >= floor && $0 <= limit }.min()
+        let loss = recovered ? nil : batch.gaps.lazy.filter { $0 >= floor && $0 <= limit }.min()
         for row in batch.rows where row.at >= floor && row.at <= limit && row.at < (loss ?? Int.max) {
             guard row.thread.utf8.count <= 256, (row.parent?.utf8.count ?? 0) <= 256,
                   (1...256).contains(row.turn.utf8.count), let session = slot.session(row.thread, key: key) else { continue }
@@ -346,6 +493,7 @@ extension HistoryRecorder {
                 return time >= 0 && time <= limit && abs(time - at) <= HistoryShard.span
             }
             func validCount(_ count: Int?) -> Bool { count.map { (0...1_000_000_000_000_000).contains($0) } ?? true }
+            if recovered, repeats(row, id: id, owner: owner, key: key) { continue }
             var observationFloor = floor
             switch row.fact {
             case .request(let request):
@@ -359,7 +507,9 @@ extension HistoryRecorder {
                       row.at - request.at <= HistoryShard.span, (1...512).contains(request.id.utf8.count),
                       validTime(request.start, relativeTo: request.at), validTime(request.end, relativeTo: request.at),
                       validCount(request.ttft), validCount(request.context), validCount(request.capacity),
-                      validCount(request.costNanoCNY), !request.imported else { continue }
+                      validCount(request.costNanoCNY), recovered || !request.imported else { continue }
+            case .state(let state) where recovered:
+                if state == .gap { owner.recovery?.gaps[id, default: []].insert(row.at) }
             case .state(let state):
                 if state.terminal {
                     // A handoff may deliver the start and end on different pipes.
@@ -368,7 +518,7 @@ extension HistoryRecorder {
                 } else if state == .gap {
                     owner.open[id] = nil
                     if other?.open[id] != nil { continue }
-                    remote.coverageLoss[provider] = row.at
+                    remote.losses[slot] = row.at
                 } else {
                     guard owner.open.count < 512 || owner.open[id] != nil else {
                         retireRemote { $0 === owner }
@@ -390,10 +540,100 @@ extension HistoryRecorder {
             var observation = row
             if owner.reader == .delegation { observation.origin = .delegated }
             append(observation, provider: provider, session: session, id: id, parent: parent, host: slot.host,
-                   transport: owner.transport, key: key, floor: observationFloor)
+                   transport: owner.transport, key: key, floor: min(observationFloor, max(owner.coverage, retained)))
+            if let gaps = owner.silent[id], !recovered, !row.fact.isGap {
+                owner.silent[id] = nil
+                fill(gaps, of: id, session: session, owner: owner)
+            }
             if store.needsFlush { store.flush(now: now) }
         }
         if let loss { retireRemote(at: loss) { $0 === owner } }
         store.maintain(now: now)
     }
+
+    /// A second read meets what the first one stored just before the loss. IDs
+    /// join the same reply of the same turn. This finds the rest: a turn that
+    /// the first read knew under another ID, and a copied conversation.
+    private func repeats(_ row: HistoryObservation, id: String, owner: RemoteHistoryOwner, key: HistoryKey) -> Bool {
+        guard let recovery = owner.recovery else { return false }
+        let domain: String, raw: String
+        switch row.fact {
+        case .request(let request): domain = "request"; raw = request.id
+        case .tool(let tool): domain = "tool"; raw = tool.id
+        default: return false
+        }
+        if recovery.stored == nil {
+            let near = Set([recovery.since, recovery.loss, owner.since].map(HistoryStore.day)).sorted()
+                .flatMap { store.snapshots(from: $0, until: $0 + 1) }
+            recovery.stored = Dictionary(HistoryDay.joinedSegments(near).filter {
+                $0.host == owner.slot.host && $0.provider == owner.reader.provider && $0.last >= recovery.since
+            }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        }
+        let first = recovery.requests[domain + raw] ?? id
+        recovery.requests[domain + raw] = first
+        guard first == id else { return true }
+        guard row.at <= recovery.loss + 5_000 || row.at >= owner.since - 5_000 else { return false }
+        return recovery.stored?.contains { other, segment in
+            guard other != id else { return false }
+            let known = key.digest(domain, other, raw)
+            return segment.requests[known] != nil || segment.tools[known] != nil
+        } == true
+    }
+
+    private func fill(_ gaps: [Int], of id: String, session: String, owner: RemoteHistoryOwner) {
+        for (day, times) in Dictionary(grouping: gaps, by: HistoryStore.day) {
+            store.edit(day) { day in
+                if day.segments[id] == nil {
+                    // The part that holds the mark is sealed.
+                    day.segments[id] = HistorySegment(id: id, session: session, provider: owner.reader.provider, host: owner.slot.host,
+                        start: times.min()!, last: times.max()!, partial: false, transport: owner.transport)
+                }
+                guard day.segments[id]?.session == session else { return }
+                day.segments[id]?.filled.formUnion(times)
+            }
+        }
+    }
+
+    /// After a complete second read only the breaks in the logs themselves are
+    /// left. A turn that nothing was found of since a loss stays open to it.
+    fileprivate func finishRecovery(_ owner: RemoteHistoryOwner, complete: Bool) {
+        guard let recovery = owner.recovery else { return }
+        let now = clock().historyMS, slot = owner.slot
+        owner.recovery = nil
+        remote.attempts[slot] = nil
+        if !complete {
+            owner.coverage = owner.since
+            remote.resume.points[slot.position]?.since = owner.since
+        }
+        for s in HistoryDay.joinedSegments(store.snapshots(from: recovery.since, until: now + 1))
+        where s.host == slot.host && s.provider == slot.reader.provider && (s.origin == .delegated) == (slot.reader == .delegation) {
+            guard complete else {
+                // This part of the turn was taken for a continuation.
+                if s.start < owner.since, s.last >= owner.since {
+                    store.edit(HistoryStore.day(owner.since)) { $0.segments[s.id]?.partial = true }
+                }
+                continue
+            }
+            let gaps = s.marks.filter {
+                $0.state == .gap && !$0.evidenceEnd && $0.at >= recovery.loss && recovery.gaps[s.id]?.contains($0.at) != true
+            }.map(\.at)
+            guard !gaps.isEmpty else { continue }
+            let known = s.marks.filter { $0.state != .gap }.max { $0.at < $1.at }
+            let ended = known?.state.terminal == true
+            let latest = max(known?.at ?? 0, s.requests.values.map(\.at).max() ?? 0,
+                             s.tools.values.map { max($0.start ?? 0, $0.end ?? 0) }.max() ?? 0)
+            let covered = gaps.filter { ended || $0 < latest }
+            if !covered.isEmpty { fill(covered, of: s.id, session: s.session, owner: owner) }
+            if covered.count < gaps.count { owner.silent[s.id] = gaps.filter { !ended && $0 >= latest } }
+        }
+        if complete {
+            remote.losses[slot] = nil
+            restoreQuota(remote.restored())
+        }
+        store.maintain(now: now)
+    }
+}
+
+extension HistoryObservation.Fact {
+    var isGap: Bool { if case .state(.gap) = self { return true } else { return false } }
 }

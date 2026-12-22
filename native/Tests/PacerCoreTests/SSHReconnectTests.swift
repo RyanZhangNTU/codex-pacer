@@ -11,7 +11,7 @@ final class SSHReconnectTests: XCTestCase {
         let ended: @Sendable () async -> Void
         let exited = ShutdownSignal(), ioClosed = ShutdownSignal()
         private let lock = NSLock()
-        private var running = true, closes = 0
+        private var running = true, closes = 0, lines = Data()
         init(alias: String, output: @escaping @Sendable (Data) async -> Void, ended: @escaping @Sendable () async -> Void) {
             self.alias = alias; self.output = output; self.ended = ended
         }
@@ -19,7 +19,14 @@ final class SSHReconnectTests: XCTestCase {
         var terminationStatus: Int32? { isRunning ? nil : 0 }
         var closeCount: Int { lock.lock(); defer { lock.unlock() }; return closes }
         func errorMessage() -> String { "" }
-        func write(_ data: Data) throws {}
+        func write(_ data: Data) throws { lock.lock(); lines.append(data); lock.unlock() }
+        /// What the monitor asked for under this key, in order.
+        func requests(_ key: String) -> [[String: Any]] {
+            lock.lock(); defer { lock.unlock() }
+            return lines.split(separator: 10).compactMap {
+                (try? JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])?[key] as? [String: Any]
+            }
+        }
         func close() { lock.lock(); closes += 1; running = false; lock.unlock(); exited.finish(); ioClosed.finish() }
         func terminateImmediately() { close() }
     }
@@ -505,7 +512,9 @@ extension SSHReconnectTests {
         await second.output(try hello(now.historyMS + 10000) + batch("prompt", -5, ["historical": true]) + request(9) + request(13))
         let restored = await rows()
         XCTAssertEqual(restored.count, 1)
-        XCTAssertEqual(restored.first?.requests.values.compactMap(\.tokens.output).sorted(), [2, 13])
+        // The host reads the time while it was parked again, so a live reply
+        // from just before the second handshake counts as well.
+        XCTAssertEqual(restored.first?.requests.values.compactMap(\.tokens.output).sorted(), [2, 9, 13])
         clock.advance(10)
         try await recorder.clear()
         await second.output(try request(19) + request(21))
@@ -516,6 +525,83 @@ extension SSHReconnectTests {
 }
 
 extension SSHReconnectTests {
+    /// The live tail starts at each connection. A second read brings what the
+    /// host did before it, for History alone.
+    func testClaudeAsksForWhatItMissedAndShowsNoneOfItOnTheIsland() async throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000), clock = HookTestClock()
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { now.addingTimeInterval(clock.now) })
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let launcher = Launcher(), host = target("fixture")
+        let monitor = ClaudeActivityMonitor(sshExecutable: URL(fileURLWithPath: "/fixture/ssh"), processes: launcher,
+            fileEvents: NoEvents(), telemetryTransport: NoTelemetry(), remoteMirrorSessionIDs: { _ in [] },
+            files: TestFileSystem(), clock: { now.addingTimeInterval(clock.now) }, sshArguments: { ["--", $0.alias] })
+        await monitor.start(home: home(), remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in }
+        func hello(_ root: String = "a") throws -> Data {
+            try line(["kind": "claudeHistory", "version": 1, "at": now.historyMS + Int(clock.now * 1000), "root": String(repeating: root, count: 64)])
+        }
+        func row(_ kind: String, _ time: Double, _ turn: String = "p", _ fields: [String: Any] = [:]) -> [String: Any] {
+            ["kind": kind, "origin": "transcript", "sessionId": "s", "promptId": turn, "at": 1_800_000_000 + time].merging(fields) { $1 }
+        }
+        func reply(_ time: Double, _ turn: String = "p") -> [String: Any] {
+            row("modelBlock", time, turn, ["historyModel": "claude-haiku-5-5", "input": 100, "write": 0, "read": 0, "outputTokens": Int(time),
+                "requestId": "r\(time)", "messageId": "m\(time)", "toolIds": [String](), "sentAt": 1_800_000_000 + time - 2])
+        }
+        func live(_ rows: [String: Any]...) throws -> Data { try line(["kind": "claudeBatch", "baselineFinal": true, "records": rows]) }
+        func again(_ id: Int, _ rows: [[String: Any]], complete: Bool? = nil) throws -> Data {
+            var frame: [String: Any] = ["kind": "claudeCatchUp", "id": id, "final": complete != nil, "records": rows]
+            if let complete { frame["complete"] = complete }
+            return try line(frame)
+        }
+        func turns() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now, duration: 10_000))).sorted { $0.start < $1.start }
+        }
+        func outputs(_ turn: HistorySegment?) -> [Int] { turn?.requests.values.compactMap(\.tokens.output).sorted() ?? [] }
+
+        let first = try XCTUnwrap(launcher.children.first)
+        await first.output(try hello() + live(row("prompt", 1), reply(10)))
+        XCTAssertTrue(first.requests("claudeCatchUp").isEmpty, "Nothing came before the first connection")
+        clock.advance(20)
+        await first.output(try line(["kind": "status", "connected": true, "claudeHome": true]))
+        // The lid closes. It is only noticed after it opens again.
+        clock.advance(5000)
+        await first.ended()
+        let lost = await turns()
+        XCTAssertEqual(lost.first?.marks.map(\.state), [.running, .gap])
+        await monitor.refresh(remoteTargetID: host.id)
+        let second = try XCTUnwrap(launcher.children.last)
+        await second.output(try hello() + live(row("prompt", 5015, "q")))
+        let request = try XCTUnwrap(second.requests("claudeCatchUp").first)
+        XCTAssertEqual(request["id"] as? Int, 1); XCTAssertEqual(request["since"] as? Double, 1_800_000_000)
+        let shown = await monitor.activities()
+        await second.output(try again(1, [row("prompt", 1), reply(10), reply(3000), row("stopVerified", 3001),
+                                          row("prompt", 4000, "o"), reply(4010, "o")]))
+        // It drops again before the host is through.
+        clock.advance(20)
+        await second.ended()
+        clock.advance(20)
+        await monitor.refresh(remoteTargetID: host.id)
+        let third = try XCTUnwrap(launcher.children.last)
+        await third.output(try hello() + live(row("prompt", 5015, "q", ["historical": true])))
+        XCTAssertEqual(try XCTUnwrap(third.requests("claudeCatchUp").first)["since"] as? Double, 1_800_000_000, "It starts over")
+        await third.output(try again(9, [reply(4999)], complete: true))
+        await third.output(try again(1, [row("prompt", 1), reply(10), reply(3000), row("stopVerified", 3001), row("prompt", 4000, "o"), reply(4010, "o")]))
+        await third.output(try again(1, [row("stopVerified", 4020, "o"), row("prompt", 5015, "q"), reply(5030, "q")]) + again(1, [], complete: true))
+        let after = await monitor.activities()
+        XCTAssertEqual(after.map(\.turnID), shown.map(\.turnID)); XCTAssertEqual(after.map(\.phase), [.running])
+        let whole = await turns()
+        XCTAssertEqual(whole.map { outputs($0) }, [[10, 3000], [4010], [5030]])
+        XCTAssertEqual(whole.map { $0.marks.map(\.state) }, [[.running, .completed], [.running, .completed], [.running, .running]])
+        XCTAssertTrue(whole.allSatisfy { !$0.incomplete })
+        XCTAssertEqual(whole.first?.requests.values.first { $0.tokens.output == 3000 }?.duration, 2000)
+        // Another Claude folder on that machine has a record of its own.
+        await third.output(try hello("b"))
+        XCTAssertEqual(third.requests("claudeCatchUp").count, 1)
+        await third.output(try again(1, [reply(5040, "q")], complete: true))
+        let replaced = await turns()
+        XCTAssertEqual(outputs(replaced.last), [5030])
+        await monitor.shutdown()
+    }
+
     func testBusyClaudeHostReplacesRootWithoutCopyingOpenTurnsOrRepeatedUsage() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000), files = HistoryMemoryFiles()
         let recorder = HistoryRecorder(storage: files, clock: { now })

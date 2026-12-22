@@ -200,7 +200,8 @@ final class HistoryImportParser {
         let type = fields.values["type"]?.string()
         // Notifications and injected messages can have no activity rows.
         // They still supply input to the next response in their own transcript.
-        if let type, type != "assistant", fields.values["serverClassifierRequest"]?.boolean() != true,
+        // Other records, like a tool call's start, can appear during a response.
+        if let type, ["user", "attachment", "system"].contains(type), fields.values["serverClassifierRequest"]?.boolean() != true,
            !rows.isEmpty || ClaudeActivityRecord.matchesSession(fields, sessionID: file.thread, parentID: file.parent) {
             state.boundary = at >= floor ? at : nil
         }

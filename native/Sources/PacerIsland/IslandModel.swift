@@ -2346,6 +2346,8 @@ final class IslandModel: ObservableObject {
         let retrying = Set(sshMonitoring.offIDs).subtracting(next.offIDs)
         sshMonitoring = next
         defaults.set(next.offIDs, forKey: SSHHostMonitoring.defaultsKey)
+        // What a machine did while it was switched off stays out of History.
+        if monitored { remoteHistory?.forget(id) }
         let selectedCodex = codexRemoteTargets
         for target in previousCodex where !selectedCodex.contains(target) {
             cancelCodexRemoteProgress(targetID: target.id)
@@ -3592,6 +3594,7 @@ final class IslandModel: ObservableObject {
         if appliedCodexSSH != monitorsSSH {
             let changed = appliedCodexSSH != nil
             appliedCodexSSH = monitorsSSH
+            if changed && monitorsSSH { remoteHistory?.forget(nil) }
             if changed && !plan.changedProviders.contains(.codex) {
                 cancelOwnedWork(.init(.remote, provider: .codex))
                 refreshRemote()

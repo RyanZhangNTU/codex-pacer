@@ -173,6 +173,14 @@ package struct HistorySegment: Equatable, Sendable {
     package var context: Int?
     package var capacity: Int?
     package var contextAt: Int?
+    /// Gaps read later from the host's own logs. The mark itself can lie in a
+    /// sealed part, so any part of its day can name it.
+    var filled = Set<Int>()
+    /// The turn's beginning, the timing of a request or a stretch in between
+    /// is missing.
+    var incomplete: Bool {
+        partial || marks.contains { $0.state == .gap && !$0.evidenceEnd && !filled.contains($0.at) }
+    }
     var accountingOnly: Bool { !requests.isEmpty && requests.values.allSatisfy(\.accountingOnly) }
 
     /// Matched charge per conversation request, supplied by credit-based collectors.
@@ -289,6 +297,7 @@ package struct HistoryDay: Equatable, Sendable {
                 if let at = next.contextAt, at >= (old.contextAt ?? 0) {
                     old.context = next.context; old.contextAt = at; old.capacity = next.capacity
                 }
+                old.filled.formUnion(next.filled)
                 var known = Set(old.marks)
                 old.marks += next.marks.filter { known.insert($0).inserted }
                 for item in next.compactions where !old.compactions.contains(item) { old.compactions.append(item) }
@@ -312,6 +321,7 @@ package struct HistoryDay: Equatable, Sendable {
                 value.parent = s.parent ?? graph.parents[s.session]
                 if graph.delegated.contains(s.session) { value.markDelegated() }
             }
+            if !value.filled.isEmpty { value.marks.removeAll { $0.state == .gap && value.filled.contains($0.at) } }
             value.marks.sort { lhs, rhs in
                 if lhs.at != rhs.at { return lhs.at < rhs.at }
                 return !lhs.evidenceEnd && rhs.evidenceEnd

@@ -40,7 +40,11 @@ package final class HistoryRecorder: @unchecked Sendable {
     package init(storage: any HistoryStorage, clock: @escaping @Sendable () -> Date = { Date() }) {
         store = HistoryStore(storage); self.clock = clock
         let now = clock().historyMS
-        queue.async { self.store.open(now: now) }
+        store.positions = { [remote] in remote.positions(at: $0) }
+        queue.async {
+            self.store.open(now: now)
+            self.remote.resume = self.store.resume
+        }
     }
 
     package func bind(_ provider: AgentProvider, home: URL) -> HistorySource {
@@ -306,7 +310,10 @@ package final class HistoryRecorder: @unchecked Sendable {
         guard prior == nil || q.at > prior!.at else { return }
         var next = q
         next.gap = q.gap || prior.map { q.at - $0.at > 600_000 } != false
-        if let loss = remote.coverageLoss[q.provider], let prior, prior.at < loss, loss <= q.at { next.gap = true }
+        if !next.gap, let prior, remote.lost(q.provider, after: prior.at, through: q.at) {
+            next.gap = true
+            remote.interrupt(.init(provider: q.provider, id: id, prior: prior.at, at: q.at))
+        }
         let same = prior.map { $0.used == q.used && $0.reset == q.reset && $0.plan == q.plan && $0.at / 900_000 == q.at / 900_000 } == true
         store.edit(HistoryStore.day(q.at)) { day in
             if same, !next.gap, !next.redeemed, let i = seen[id], day.quota.indices.contains(i),
@@ -318,6 +325,17 @@ package final class HistoryRecorder: @unchecked Sendable {
             }
         }
         lastSample[id] = next
+    }
+
+    /// What an SSH host did between these readings is recorded after all.
+    func restoreQuota(_ readings: [HistoryQuotaReading]) {
+        for reading in readings {
+            store.edit(HistoryStore.day(reading.at)) { day in
+                guard let i = day.quota.lastIndex(where: { $0.at == reading.at && $0.scope + $0.window == reading.id }) else { return }
+                day.quota[i].gap = false
+            }
+            if lastSample[reading.id]?.at == reading.at { lastSample[reading.id]?.gap = false }
+        }
     }
 }
 
@@ -334,7 +352,6 @@ extension HistorySegment {
             let mark = HistoryMark(at: row.at, state: state)
             guard !marks.contains(mark) else { return }
             marks.append(mark)
-            if state == .gap { partial = true }
         case .request(var request):
             guard request.at >= floor, request.tokens.valid, request.id.utf8.count <= 512 else { return }
             if !requestKeyed { request.id = key.digest("request", id, request.id) }

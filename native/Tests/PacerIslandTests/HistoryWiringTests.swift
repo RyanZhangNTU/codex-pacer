@@ -120,4 +120,41 @@ extension HistoryWiringTests {
         XCTAssertFalse(current.isCurrent)
         XCTAssertNil(model.remoteHistory)
     }
+
+    /// History reads later what a machine did while Pacer could not reach it,
+    /// but not what it did while the user had it switched off.
+    func testMachineSwitchedOnAgainStartsAFreshRecord() async throws {
+        let name = testDefaultsName("history-switch")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = URL(fileURLWithPath: name).deletingLastPathComponent()
+        for key in ["codexHome", "claudeHome", "deepseekHome"] { defaults.set(root.appendingPathComponent(key).path, forKey: key) }
+        defaults.set(false, forKey: IslandModel.monitorsDurableKey)
+        defaults.set("/nonexistent/codex", forKey: "codexExecutable")
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
+        let model = IslandModel(defaults: defaults, installation: .init(installed: [.codex]),
+            historyDirectory: root.appendingPathComponent("cycles"),
+            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
+        addTeardownBlock { await model.shutdown(); removeTestDefaults(name) }
+        model.historyRecorder = HistoryRecorder(storage: MacHistoryStorage(root: root))
+        model.applySettings(sourceChanged: false)
+        let target = RemoteActivityTarget(id: ConnectionSource.sshPrefix + "fixture", name: "Synthetic", alias: "fixture", home: "")
+        func resume() async throws -> Int? {
+            let connection = try XCTUnwrap(model.remoteHistory).connect(target, id: UUID())
+            let attached = await connection.attach(.codex, root: "root", version: 1)
+            connection.close()
+            return try XCTUnwrap(attached).resume
+        }
+        let first = try await resume(), reconnected = try await resume()
+        XCTAssertNil(first); XCTAssertNotNil(reconnected)
+        model.setSSHHost(target.id, monitored: false)
+        model.setSSHHost(target.id, monitored: true)
+        let machine = try await resume(), after = try await resume()
+        XCTAssertNil(machine); XCTAssertNotNil(after)
+        for on in [false, true] {
+            defaults.set(on, forKey: "monitorSSH")
+            model.applySettings(sourceChanged: false)
+        }
+        let all = try await resume()
+        XCTAssertNil(all)
+    }
 }

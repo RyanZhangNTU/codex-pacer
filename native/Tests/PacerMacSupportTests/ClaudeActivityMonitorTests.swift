@@ -325,7 +325,7 @@ extension ClaudeActivityMonitorTests {
         XCTAssertEqual(rows.filter { $0.parent == root.session }.count, 2)
         XCTAssertTrue(rows.allSatisfy { $0.origin == .delegated && $0.provider == .codex && $0.transport == .ssh }, "origin and transport")
         XCTAssertEqual(rows.flatMap { $0.requests.values }.compactMap(\.tokens.output), [12,12,12])
-        XCTAssertTrue(rows.allSatisfy { $0.partial && $0.marks.contains { $0.state == .gap } }, "ledger loss")
+        XCTAssertTrue(rows.allSatisfy { $0.incomplete && $0.marks.contains { $0.state == .gap } }, "ledger loss")
         await monitor.shutdown()
     }
 }
@@ -413,6 +413,76 @@ extension ClaudeActivityMonitorTests {
         XCTAssertEqual(all.flatMap { $0.requests.values }.count, 1)
         XCTAssertTrue(all.contains { $0.marks.last?.state == .gap })
         XCTAssertEqual(try String(contentsOf: fixture.root.appendingPathComponent("starts")), "1")
+        await monitor.shutdown()
+    }
+
+    /// The shipped helper on a machine that works on while Pacer is away.
+    func testReconnectedHostSendsWhatItWroteMeanwhile() async throws {
+        let fixture = try fixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let host = fixture.root.appendingPathComponent("host"), folder = host.appendingPathComponent(".claude/projects/-work-sample")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let transcript = folder.appendingPathComponent("session.jsonl"), stamps = ISO8601DateFormatter()
+        stamps.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        FileManager.default.createFile(atPath: transcript.path, contents: nil)
+        var last: String?
+        func write(_ type: String, _ fields: [String: Any]) throws {
+            let id = UUID().uuidString
+            var row: [String: Any] = ["type": type, "uuid": id, "sessionId": "session", "cwd": "/work/sample", "timestamp": stamps.string(from: Date())]
+            if let last { row["parentUuid"] = last }
+            last = id
+            let file = try FileHandle(forWritingTo: transcript); defer { try? file.close() }
+            try file.seekToEnd()
+            try file.write(contentsOf: JSONSerialization.data(withJSONObject: row.merging(fields) { $1 }) + Data([10]))
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        func prompt(_ turn: String) throws {
+            try write("user", ["promptId": turn, "origin": ["kind": "human"], "message": ["role": "user", "content": "PRIVATE"]])
+        }
+        func reply(_ id: String, tool: String? = nil) throws {
+            let content: [String: Any] = tool.map { ["type": "tool_use", "id": $0, "name": "Bash", "input": [String: String]()] } ?? ["type": "text", "text": "PRIVATE"]
+            try write("assistant", ["requestId": id, "message": ["id": "m-" + id, "role": "assistant", "model": "claude-haiku-5-5",
+                "stop_reason": tool == nil ? "end_turn" : "tool_use", "content": [content], "usage": ["input_tokens": 10,
+                "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0, "output_tokens": 50]]])
+            guard tool == nil else { return }
+            try write("system", ["subtype": "stop_hook_summary", "preventedContinuation": false, "hookErrors": [String](), "hookAdditionalContext": [String]()])
+        }
+        func result(_ turn: String, _ tool: String) throws {
+            try write("user", ["promptId": turn, "message": ["role": "user", "content": [["type": "tool_result", "tool_use_id": tool, "content": "PRIVATE"]]]])
+        }
+        let ssh = try executable(in: fixture.root, script: """
+        import os,sys
+        os.environ['HOME']=\(String(reflecting: host.path))
+        os.execv('/bin/sh',['/bin/sh','-c',sys.argv[-1]])
+        """)
+        let recorder = HistoryRecorder(storage: RunnerStore()), start = Date()
+        let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
+        let monitor = ClaudeActivityMonitor(sshExecutable: ssh), target = target("fixture")
+        func turns() async -> [HistorySegment] {
+            HistoryDay.joinedSegments(await recorder.records(in: .init(start: start.addingTimeInterval(-60), duration: 600))).sorted { $0.start < $1.start }
+        }
+        await monitor.start(home: fixture.home, remoteHistory: factory, remoteTargets: [target]) { _, _, _, _ in }
+        let connected = try await TestWait.until { await monitor.statuses()[target.id]?.connected == true }
+        XCTAssertTrue(connected)
+        try prompt("one"); try reply("a", tool: "t1")
+        await monitor.refresh(remoteTargetID: target.id)
+        let seen = try await TestWait.until { await turns().first?.requests.count == 1 }
+        XCTAssertTrue(seen)
+        await monitor.updateRemoteTargets([])
+        let lost = await turns()
+        XCTAssertEqual(lost.map(\.incomplete), [true])
+        // Nobody listens.
+        try result("one", "t1"); try reply("b"); try prompt("two"); try reply("c", tool: "t2"); try result("two", "t2"); try reply("d")
+        try prompt("three"); try reply("e", tool: "t3")
+        await monitor.updateRemoteTargets([target])
+        let recovered = try await TestWait.until { let rows = await turns(); return rows.count == 3 && !rows.contains(where: \.incomplete) }
+        XCTAssertTrue(recovered)
+        let rows = await turns()
+        XCTAssertEqual(rows.map(\.requests.count), [2, 2, 1])
+        XCTAssertEqual(rows.map { $0.marks.last?.state }, [.completed, .completed, .running])
+        XCTAssertEqual(rows.map { $0.tools.count }, [1, 1, 1])
+        XCTAssertFalse(rows.contains { $0.marks.contains { $0.state == .gap } })
+        XCTAssertTrue(rows.dropFirst().flatMap { $0.requests.values }.allSatisfy { ($0.duration ?? 0) > 0 }, "They count towards the speed curve")
         await monitor.shutdown()
     }
 

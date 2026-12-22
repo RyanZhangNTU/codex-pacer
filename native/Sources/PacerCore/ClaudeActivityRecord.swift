@@ -365,6 +365,8 @@ struct ClaudeActivityState: Sendable {
     private var unconfirmedBaseline: [String: Date] = [:]
     /// Turns that History marked with a gap for skipped bytes while their hooks still follow them.
     private var skippedTurns: [String: (turn: String, at: Date)] = [:]
+    /// Turns that a replay has begun, nil while this state follows live records.
+    private var replayedTurns: Set<String>?
     private var requests: [String: PendingAttentionRequest] = [:] { didSet { projectionRevision &+= 1 } }
     private var metrics: [String: SessionPerformanceUpdate] = [:] { didSet { projectionRevision &+= 1 } }
     private var observedMeters: [String: ClaudeObservedRequestMeter] = [:]
@@ -496,7 +498,12 @@ struct ClaudeActivityState: Sendable {
               row["write1h"] == nil || tokens.write1h != nil else { return nil }
         let speed: HistorySpeed = row["speed"] as? String == "fast" ? .fast :
             row["speed"] as? String == "standard" ? .standard : .unspecified
-        return .init(id: id, at: at, model: model, tokens: tokens, speed: speed, context: tokens.total, capacity: capacity)
+        var request = HistoryRequest(id: id, at: at, model: model, tokens: tokens, speed: speed, context: tokens.total, capacity: capacity)
+        // Only a log that is read again says when its replies were asked for.
+        if let sent = row["sentAt"] as? Double, sent > 0, sent * 1000 < Double(at) {
+            request.setImportWindow(from: Int(sent * 1000), after: nil, through: at)
+        }
+        return request
     }
 
     /// Applies only to default-home Desktop mirrors, not independent SSH data.
@@ -652,6 +659,49 @@ struct ClaudeActivityState: Sendable {
             if live { releasePending = true }
             if releasePending, frame["baselineFinal"] as? Bool == true { releaseCompletedRequests(now: now); releasePending = false }
         } else { consumeRecord(frame, now: now, attaching: attaching) }
+        trimSessions()
+    }
+    /// A frame of records that the host read again, in the order they happened.
+    /// Returns the time they reach: each is judged as when it was new. Their
+    /// replies carry their own times, so nothing here measures them.
+    mutating func replay(_ rows: [[String: Any]], from clock: Date, until limit: Date) -> Date {
+        var now = clock, checked = clock
+        if replayedTurns == nil { replayedTurns = [] }
+        for row in rows {
+            guard let kind = row["kind"] as? String, let seconds = row["at"] as? Double, seconds.isFinite, seconds > 0,
+                  seconds <= limit.timeIntervalSince1970 + 300, let thread = ClaudeActivityRecord.identifier(row["sessionId"] as? String) else { continue }
+            now = max(now, Date(timeIntervalSince1970: seconds))
+            if now.timeIntervalSince(checked) >= 5 { expireUnconfirmedBaseline(now: now); checked = now }
+            let key = AgentProvider.claude.activityID(sessionID: thread, sourceHostID: sourceID)
+            openTurn(row, kind: kind, key: key, now: now)
+            consumeRecord(row, now: now, attaching: false)
+        }
+        endOutlivedChildren(Array(sessions.keys), now: now, historical: false)
+        trimSessions()
+        return now
+    }
+    mutating func finishReplay(now: Date) {
+        endOutlivedChildren(Array(sessions.keys), now: now, historical: false, drained: true)
+        finalizeHistoricalBaseline(now: now)
+        expireUnconfirmedBaseline(now: now)
+    }
+    /// The beginning of a turn can lie before the part that was read again, or
+    /// in a hook file that was replaced since.
+    private mutating func openTurn(_ row: [String: Any], kind: String, key: String, now: Date) {
+        guard let prompt = ClaudeActivityRecord.identifier(row["promptId"] as? String) else { return }
+        if kind == "prompt" { replayedTurns?.insert(key + ":" + prompt) }
+        guard ["modelBlock", "toolStart", "toolEnd"].contains(kind), row["origin"] as? String == "transcript",
+              row["unownedTurn"] as? Bool != true else { return }
+        let current = sessions[key]?.turnID
+        guard current == nil || row["parentId"] == nil && current != prompt,
+              replayedTurns?.insert(key + ":" + prompt).inserted == true else { return }
+        var start = row.filter { ["sessionId", "parentId", "promptId"].contains($0.key) }
+        start["kind"] = "prompt"; start["at"] = now.timeIntervalSince1970
+        consumeRecord(start, now: now, attaching: true)
+        historicalRunning.remove(key)
+        if let value = sessions[key], value.turnID == prompt { history?.state(value, at: now) }
+    }
+    private mutating func trimSessions() {
         status.attachedThreads = sessions.values.filter { [.running, .waitingForInput].contains($0.phase) }.count
         let maximumSessions = 512
         if sessions.count > maximumSessions {
@@ -1027,6 +1077,12 @@ struct ClaudeActivityState: Sendable {
         func event(_ method: String, _ extra: [String: Any] = [:]) -> [String: Any] {
             ["method": method, "threadId": thread, "turnId": turn, "at": seconds].merging(extra) { _, value in value }
         }
+        func beginMeter() {
+            let start = attaching || replayedTurns != nil ? nil : date
+            if observedMeters[key]?.turnID != turn {
+                observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: start, recording: history != nil)
+            } else if let start { observedMeters[key]?.confirmStart(start) }
+        }
         if let parent = ClaudeActivityRecord.identifier(record["parentId"] as? String) {
             var metadata: [String: Any] = ["parentThreadId": parent]
             if let project = record["project"] as? String { metadata["cwd"] = String(project.prefix(240)) }
@@ -1068,14 +1124,12 @@ struct ClaudeActivityState: Sendable {
             // A wake continues the request; so does a prompt typed while it waits.
             if continuesRequest, value.turnID == turn { value.continuedRequestStart = requestStart }
             if let carried, continuesRequest { value.carryProgress(carried, at: date) }
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date, recording: history != nil) }
-            else if !attaching { observedMeters[key]?.confirmStart(date) }
+            beginMeter()
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "subagentStart":
             if value.turnID != turn { agentEnds.removeValue(forKey: key) }
             value.applyRuntime(event(attaching ? "turn/attached" : "turn/started"))
-            if observedMeters[key]?.turnID != turn { observedMeters[key] = ClaudeObservedRequestMeter(turnID: turn, observedStart: attaching ? nil : date, recording: history != nil) }
-            else if !attaching { observedMeters[key]?.confirmStart(date) }
+            beginMeter()
             noteSupersededRun(key, of: value, earlierTurn: earlierTurn, earlierStart: earlierStart)
         case "toolStart":
             value.resumeBackgroundWork(at: date)

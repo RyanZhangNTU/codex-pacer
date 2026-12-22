@@ -3,7 +3,7 @@
 No prompts, messages, tool arguments/output, account data or absolute paths are
 emitted. The owner's stdin EOF stops watches/listener without a heartbeat wait.
 """
-import base64, datetime, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
+import base64, datetime, heapq, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
 
 MAX_FRAME = 1024 * 1024
 # The most one append, or one line of it, may hold (ClaudeActivityReader).
@@ -267,6 +267,19 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
         error=stop_hook_error(value)
         if error and error[1]:rows.append(dict(base,kind='stopUnconfirmed'))
     return rows
+
+def time_reply(value,at,rows,cursor):
+    # The app times a finished conversation's replies the same way: from the
+    # last input, or the end of the reply before, to the reply's last block.
+    if value.get('type') in ('user','attachment','system'):
+        if rows or ident(value.get('sessionId',cursor['session']))==(cursor['parent'] or cursor['session']):cursor['input']=at
+        return
+    for row in rows:
+        if row['kind']!='modelBlock':continue
+        ended=cursor.get('ended',0)
+        if row['requestId']!=cursor.get('reply'):cursor.update(reply=row['requestId'],sent=cursor['input'] and max(cursor['input'],ended))
+        if cursor['sent'] and cursor['sent']<at>=ended:row['sentAt']=cursor['sent']
+        cursor['ended']=max(at,ended)
 
 def stop_hook_error(value):
     # The Stop hook error attachment written before its stop summary: the stop's
@@ -755,9 +768,11 @@ class Tailer:
                 # the per-read budget is not an actual missing-data boundary.
                 gap=s.st_size-cursor['offset']>(budget if cursor['offset']==0 else MAX_BACKLOG)
                 if gap:
+                    # A first read skips what came before this connection.
+                    before=cursor['offset']==0
                     self.reset_transcript_context(cursor)
                     cursor.update(offset=s.st_size-budget,fragment=b'',discardingOversize=False)
-                    if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
+                    if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time(),'historical':before})
                 fragment_start=cursor['offset']-len(cursor['fragment'])
                 with file.open('rb') as handle: handle.seek(cursor['offset']);data=handle.read(budget)
                 cursor['offset']+=len(data);fragment=cursor['fragment']+data
@@ -778,22 +793,8 @@ class Tailer:
                         self.reset_transcript_context(cursor)
                         if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
                         continue
-                    if cursor['owned']: values=sanitized(line)
-                    else:
-                        try: value=json.loads(line)
-                        except (ValueError,UnicodeError): continue
-                        prompt=self.prompt_context_record(value,cursor)
-                        note_stop_hook_error(cursor,value);only=stop_hook_failures_only(cursor,value)
-                        at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
-                        if not cursor['parent'] and at is not None and at<=time.time()+300 and ident(value.get('sessionId',cursor['session']))==cursor['session']:
-                            cursor['latestStamp']=max(at,cursor.get('latestStamp',at))
-                        if prompt is None and cursor.get('awaiting'):
-                            owned=transcript_record(value,cursor['session'],cursor['parent'],PENDING_OWNER,only,at,self.history)
-                            values=unowned_rows(owned);self.defer_record(cursor,owned,historical)
-                        else:values=transcript_record(value,cursor['session'],cursor['parent'],prompt,only,at,self.history)+cost_checkpoint(value,cursor,s.st_mtime if fragment_start==s.st_size else None)
-                    rows.extend(dict(row,historical=historical) for row in values)
-                    # A late parent proves the owner of descendants read before it.
-                    rows.extend(cursor.pop('released',[]))
+                    if cursor['owned']:rows.extend(dict(row,historical=historical) for row in sanitized(line))
+                    else:rows.extend(self.project(line,cursor,historical,s.st_mtime if fragment_start==s.st_size else None))
                 if len(cursor['fragment'])>MAX_BACKLOG:
                     self.reset_transcript_context(cursor)
                     cursor.update(fragment=b'',discardingOversize=True)
@@ -806,6 +807,21 @@ class Tailer:
                 if cursor['historicalEnd'] is not None and cursor['offset']>=cursor['historicalEnd'] and (not cursor['fragment'] or cursor['offset']-len(cursor['fragment'])>=cursor['historicalEnd']):cursor['historicalEnd']=None
             except OSError:self.cursors.pop(file,None)
         return rows
+    def project(self,line,cursor,historical=False,file_ended_at=None):
+        try: value=json.loads(line)
+        except (ValueError,UnicodeError): return []
+        prompt=self.prompt_context_record(value,cursor)
+        note_stop_hook_error(cursor,value);only=stop_hook_failures_only(cursor,value)
+        at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
+        if not cursor['parent'] and at is not None and at<=time.time()+300 and ident(value.get('sessionId',cursor['session']))==cursor['session']:
+            cursor['latestStamp']=max(at,cursor.get('latestStamp',at))
+        waits=prompt is None and cursor.get('awaiting')
+        values=transcript_record(value,cursor['session'],cursor['parent'],PENDING_OWNER if waits else prompt,only,at,self.history)
+        if 'input' in cursor and at is not None:time_reply(value,at,values,cursor)
+        if waits:owned=values;values=unowned_rows(owned);self.defer_record(cursor,owned,historical)
+        else:values=values+cost_checkpoint(value,cursor,file_ended_at)
+        # A late parent proves the owner of descendants read before it.
+        return [dict(row,historical=historical) for row in values]+cursor.pop('released',[])
     def prompt_context(self,raw,cursor):
         try:value=json.loads(raw)
         except (ValueError,UnicodeError):return None
@@ -882,9 +898,172 @@ class Tailer:
     def close(self):
         if self.fd >= 0: os.close(self.fd);self.fd=-1
 
-def batch_frames(rows,drained):
+class CatchUp:
+    # Reads again what this host wrote since a moment: the time in which
+    # nobody listened. Only History takes it. It has its own cursors, so the
+    # live tail and its turn context stay as they are, and it stops where the
+    # tail delivers the rest.
+    BLOCK=512*1024;TOTAL=2*1024*1024*1024
+    # A hook reads its clock only after its interpreter starts, so a
+    # subagent's first record can be older than the hook of its start.
+    START_SKEW=5
+    TURN_STATES={'waiting','stopRequested','stop','failure','interrupt','subagentStop','unavailable'}
+
+    def __init__(self,tailer,request,since):
+        self.tailer=tailer;self.since=since;self.complete=True;self.begun=False
+        self.prefix='{"kind":"claudeCatchUp","id":%d,"final":'%request
+        self.frames=self.read()
+
+    def step(self,until,send):
+        # Sends what is ready until then. False once the last frame is out.
+        self.begun=True
+        try:
+            for frame in self.frames:
+                if frame:send(frame)
+                if time.monotonic()>=until:return True
+        except Exception:self.complete=False
+        send(self.prefix+'true,"complete":%s,"records":[]}'%('true' if self.complete else 'false'))
+        return False
+
+    def read(self):
+        # All sessions report in the order things happened, so a turn's hooks,
+        # its transcript and its subagents fit together again.
+        streams=[self.hooks()];found=[];total=0
+        for row in self.files():
+            if row:found.append(row)
+            else:yield None
+        for index,(_,file,session,parent) in enumerate(sorted(found,key=lambda row:row[0],reverse=True)):
+            yield None
+            try:window=self.window(file)
+            except OSError:self.complete=False;continue
+            if window is None:continue
+            total+=window[1]-window[0]
+            if total>self.TOTAL:self.complete=False;break
+            cursor={'session':session,'parent':parent,'input':None};live=self.tailer.cursors.get(file,{})
+            for key in ('registered','registrationEndedAt'):cursor[key]=live.get(key)
+            streams.append(self.rows(index+1,file,cursor,*window))
+        rows=[]
+        for _,_,batch in heapq.merge(*streams):
+            rows.extend(batch)
+            if len(rows)<512:yield None;continue
+            for frame in batch_frames(rows,False,self.prefix):yield frame
+            rows=[]
+        for frame in batch_frames(rows,False,self.prefix):yield frame
+
+    def files(self):
+        # Every transcript written since, not only the latest that the tail follows.
+        tailer=self.tailer
+        def written(folder,parent=None):
+            for file,changed in tailer.entries(folder):
+                if changed<self.since*1e9 or parent and not file.stem.startswith('agent-'):continue
+                session=ident(file.stem[6:] if parent else file.stem)
+                if session:yield changed,file,session,parent
+        for project,_ in tailer.entries(tailer.home/'projects',directories=True):
+            for row in written(project):yield row
+            for folder,_ in tailer.entries(project,directories=True):
+                yield None
+                session=ident(folder.name);agents=folder/'subagents'
+                if not session:continue
+                for run in [agents]+[run for run,_ in tailer.entries(agents/'workflows',directories=True)]:
+                    for row in written(run,session):yield row
+
+    def limit(self,file):
+        # Where the live tail goes on. What it still holds of an unfinished
+        # line is new to it, whatever the file's size was at first sight.
+        info=file.stat();live=self.tailer.cursors.get(file)
+        if live is None or live['inode']!=info.st_ino:return info.st_size
+        live['historicalEnd']=None
+        return min(info.st_size,live['offset']-len(live['fragment']))
+
+    def window(self,file):
+        # Records are appended in time order. Starts a block before the last
+        # one that begins earlier, for the turn and the parents of its records.
+        limit=self.limit(file);low=0;high=limit//self.BLOCK
+        with file.open('rb') as handle:
+            while low<high:
+                middle=(low+high+1)//2;at=self.time_after(handle,middle*self.BLOCK,limit)
+                if at is not None and at<self.since:low=middle
+                else:high=middle-1
+            start=max(0,low-1)*self.BLOCK;first=self.time_after(handle,start,limit)
+        return None if first is None else (start,limit,first)
+
+    def time_after(self,handle,offset,limit):
+        handle.seek(offset)
+        if offset:handle.readline(MAX_BACKLOG)
+        while handle.tell()<limit:
+            try:value=json.loads(handle.readline(MAX_BACKLOG))
+            except (ValueError,UnicodeError):continue
+            at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
+            if at is not None:return at
+        return None
+
+    def rows(self,index,file,cursor,start,limit,first):
+        # Yields a file's rows with their time, which never goes back.
+        if start and cursor['parent']:
+            # Its head names the turn in which a subagent started.
+            head=self.head(file,cursor)
+            if head:yield min(head['at'],first),index,[head]
+        yield first,index,[]
+        at=first;position=start;rest=b'';skipping='line' if start else None
+        while position<limit:
+            try:
+                with file.open('rb') as handle:handle.seek(position);data=handle.read(min(self.BLOCK,limit-position))
+            except OSError:data=b''
+            if not data:self.complete=False;return
+            position+=len(data);data=rest+data;rest=b''
+            if skipping:
+                _,newline,data=data.partition(b'\n')
+                if not newline:continue
+                if skipping=='oversize':
+                    self.tailer.reset_transcript_context(cursor);cursor['input']=None
+                    yield at,index,[{'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':at}]
+                skipping=None
+            lines=data.split(b'\n');rest=lines.pop()
+            for line in lines:
+                values=[row for row in self.tailer.project(line,cursor) if self.useful(row,cursor)]
+                at=max([at]+[row['at'] for row in values])
+                yield at,index,values
+            if len(rest)>MAX_BACKLOG:rest=b'';skipping='oversize'
+
+    def head(self,file,cursor):
+        cursor=dict(cursor)
+        try:
+            with file.open('rb') as handle:
+                for _ in range(16):
+                    for row in self.tailer.project(handle.readline(MAX_BACKLOG),cursor):
+                        if row['kind']=='prompt':return row
+        except OSError:pass
+        return None
+
+    def useful(self,row,cursor):
+        # Every record repeats its folder, and a title has no time of its own.
+        if row['kind']!='metadata' or 'contextUsed' in row:return True
+        folder=row.get('project')
+        if folder in (None,cursor.get('folder')):return False
+        cursor['folder']=folder;return True
+
+    def hooks(self):
+        # Of what is older, only how each session's latest turn stood.
+        rows=[];stood={}
+        for name in ('events.previous.jsonl','events.jsonl'):
+            file=self.tailer.home/'pacer'/name
+            try:
+                limit=self.limit(file)
+                with file.open('rb') as handle:data=handle.read(limit)
+            except OSError:continue
+            for line in data.split(b'\n'):
+                for row in sanitized(line):
+                    session=row['sessionId']
+                    if row['kind'] in ('progress','responseDelta'):continue
+                    if row['at']>=self.since:rows.append(row)
+                    elif row['kind'] in ('prompt','subagentStart'):stood[session]=[row]
+                    elif row['kind'] in self.TURN_STATES and session in stood:stood[session].append(row)
+        for earlier in stood.values():rows.extend(earlier)
+        def order(row):return row['at']-(self.START_SKEW if row['kind']=='subagentStart' else 0)
+        for row in sorted(rows,key=order):yield order(row),0,[row]
+
+def batch_frames(rows,drained,prefix='{"kind":"claudeBatch","attaching":false,"baselineFinal":'):
     # ensure_ascii makes the character count equal to the wire byte count.
-    prefix='{"kind":"claudeBatch","attaching":false,"baselineFinal":'
     def frame(final):return prefix+('true' if final else 'false')+',"records":['+','.join(parts)+']}'
     parts=[];size=0
     for row in rows:
@@ -919,7 +1098,7 @@ def main():
     try:interval=min(5,max(.1,float(sys.argv[2])))
     except (IndexError,ValueError):interval=5
     delegation=DelegationActivity(home,emit) if 'DelegationActivity' in globals() else None
-    pending=[];pending_due=None
+    pending=[];pending_due=None;catch_up=None
     # Only the first reply of a turn is urgent; later streaming text waits for the batch.
     urgent={'preCompact','postCompact','compactBoundary','costCheckpoint','registrationEnded','prompt','progress','waiting','toolStart','toolEnd','agentResult','agentNotification','approval','input','attentionCleared','stop','stopVerified','failure','interrupt','subagentStart','subagentStop','unavailable'}
     turn_ends={'prompt','stop','stopVerified','failure','interrupt'};replying=set()
@@ -938,9 +1117,10 @@ def main():
             publish(pending);pending=[];pending_due=None
         elif pending_due is None:pending_due=time.monotonic()+interval
     def check_root(force=False):
-        nonlocal root,pending,pending_due
+        nonlocal root,pending,pending_due,catch_up
         identity=owned_root(home) if enabled else None
         if not force and identity==root:return
+        catch_up=None
         if pending:publish(pending);pending=[];pending_due=None
         # Deferred projections must not cross capability or root boundaries.
         for cursor in tailer.cursors.values():
@@ -964,6 +1144,8 @@ def main():
                 if enabled:check_root()
                 queue_rows(tailer.read())
             if drain['open'] and not tailer.dirty and not pending:emit({'kind':'claudeBatch','attaching':False,'baselineFinal':True,'records':[]});drain['open']=False
+            # It ends where the live tail stands, so that has to know every file first.
+            if catch_up and (catch_up.begun or not tailer.dirty) and not catch_up.step(now+.1,send):catch_up=None
             for client,state in list(clients.items()):
                 if now>state['deadline']:otlp_respond(client,408);client.close();clients.pop(client,None)
             inputs=[sys.stdin.fileno()]+list(clients)
@@ -977,6 +1159,7 @@ def main():
             if delegation:deadlines.append(delegation_due)
             if pending_due is not None:deadlines.append(pending_due)
             if tailer.dirty:deadlines.append(now+.1)
+            if catch_up:deadlines.append(now)
             timeout=max(0,min(deadlines)-now)
             ready,_,_=select.select(inputs,[],[],timeout)
             for stream in ready:
@@ -996,6 +1179,9 @@ def main():
                                 delegation.set_history(settings['runnerHistory'])
                             if type(settings.get('claudeHistory')) is bool:
                                 enabled=settings['claudeHistory'];check_root(True)
+                            again=settings.get('claudeCatchUp')
+                            if root and isinstance(again,dict) and type(again.get('id')) is int and number(again.get('since')) is not None:
+                                catch_up=CatchUp(tailer,again['id'],again['since'])
                             retained=settings.get('retainTranscriptIDs')
                             if isinstance(retained,list):
                                 tailer.retained={session for value in retained for session in [ident(value)] if session}

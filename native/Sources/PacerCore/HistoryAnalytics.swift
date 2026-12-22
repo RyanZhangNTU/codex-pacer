@@ -210,7 +210,7 @@ struct HistoryWork: Sendable {
         segment = s; self.root = root; self.project = project
         accounting = s.accountingOnly
         var active: [HistoryRange] = [], waiting: [HistoryRange] = []
-        var partial = s.partial
+        var partial = s.incomplete
         // Advance only to observed evidence. Source disappearance cannot close a
         // task, and a persisted unfinished task cannot run forever on relaunch.
         for (i, mark) in s.marks.enumerated() where mark.state == .running || mark.state == .waitingForBackground {

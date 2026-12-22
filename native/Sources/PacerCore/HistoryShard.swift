@@ -61,9 +61,13 @@ struct HistoryShard {
         // Import parts are separate from live parts. Their windows supply
         // speeds the same way live windows do.
         var importWindows: Bool?
+        // Replies among live ones that were read later from a host's logs.
+        var recovered: [String]?
         var credits: [String: Int]?
         var reasoning: [String: Int]?
         var evidenceEnds: [String: [Int]]?
+        // Gaps of a turn that a later read of the host's logs covered.
+        var filled: [String: [Int]]?
         // Gaps that lost part of a service's record, by service.
         var skips: [String: [Int]]?
         var strings = [""]
@@ -102,8 +106,13 @@ struct HistoryShard {
                 if wire.evidenceEnds == nil { wire.evidenceEnds = [:] }
                 wire.evidenceEnds?[s.id] = stops
             }
+            if !s.filled.isEmpty {
+                if wire.filled == nil { wire.filled = [:] }
+                wire.filled?[s.id] = s.filled.sorted()
+            }
             for r in s.requests.values {
-                if r.imported { wire.importWindows = true }
+                if r.imported, s.host == nil { wire.importWindows = true }
+                else if r.imported { wire.recovered = (wire.recovered ?? []) + [r.id] }
                 if let n = r.tokens.reasoning {
                     if wire.reasoning == nil { wire.reasoning = [:] }
                     wire.reasoning?[r.id] = n
@@ -204,6 +213,7 @@ struct HistoryShard {
                 context: count(r[11]), capacity: count(r[12]), contextAt: optional(r[13]), creditMicros: count(wire.credits?[id] ?? -1),
                 origin: version == 3 && r[14] == 1 ? .delegated : .direct, transport: transport)
         }
+        for (id, times) in wire.filled ?? [:] { day.segments[id]?.filled = Set(times) }
         for r in wire.marks {
             let id = try segment(r, 3)
             guard let state = HistoryState(rawValue: r[2]) else { throw bad }
@@ -211,6 +221,7 @@ struct HistoryShard {
             day.segments[id]?.marks.append(.init(at: at, state: state,
                 evidenceEnd: state == .gap && wire.evidenceEnds?[id]?.contains(at) == true))
         }
+        let recovered = Set(wire.recovered ?? [])
         for r in wire.requests {
             let id = try segment(r, 21), request = try key(r[1]), at = try date(r[2])
             let tokens = try HistoryTokens(input: count(r[4]), read: count(r[5]), write: count(r[6]),
@@ -232,7 +243,7 @@ struct HistoryShard {
                 speed: speed, start: relative(r[11]), end: relative(r[12]), ttft: count(r[13]), timing: timing,
                 firstOutput: first, context: count(r[16]), capacity: count(r[17]), costNanoCNY: count(r[18]),
                 scope: r[19] == 0 ? nil : key(r[19]), partial: r[20] & 1 != 0, origin: r[20] & 2 != 0 ? .delegated : .direct,
-                imported: wire.importWindows == true)
+                imported: wire.importWindows == true || recovered.contains(request))
         }
         for r in wire.tools {
             let id = try segment(r, 8), tool = try key(r[1])
