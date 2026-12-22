@@ -461,7 +461,7 @@ final class HistoryEstimatorTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(cap.apiDollars), 4, accuracy: 1e-9)
         // $4 holds a million Opus input tokens, half as many on Fable and
         // twice as many on Sonnet.
-        XCTAssertEqual(view.models.map(\.model), ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"])
+        XCTAssertEqual(view.models.map(\.model), ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
         for (row, expected) in zip(view.models, [500_000.0, 1_000_000, 2_000_000]) {
             XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
         }
