@@ -48,6 +48,7 @@ struct OverviewQuotaCard: View {
 struct OverviewQuotaRow<Content: View>: View {
     let provider: AgentProvider
     var note: String?
+    var noteWarns = false
     var stale = false
     var problem: String?
     let open: () -> Void
@@ -55,15 +56,15 @@ struct OverviewQuotaRow<Content: View>: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 24) {
+        HStack(spacing: 20) {
             HStack(spacing: 9) {
                 ProviderAppIcon(provider: provider, size: 20)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(provider.displayName).font(.system(size: 13, weight: .semibold))
+                    if let note { Text(note).foregroundStyle(noteWarns ? MainPalette.attention : .secondary) }
                     if stale { Text(L10n.text("common.not_updated")).foregroundStyle(MainPalette.attention) }
-                    else if let note { Text(note).foregroundStyle(.secondary) }
                 }
-            }.frame(width: 108, alignment: .leading)
+            }.frame(width: 112, alignment: .leading)
             VStack(alignment: .leading, spacing: 8) {
                 content
                 if let problem {
@@ -169,7 +170,7 @@ private struct OverviewWindowsRow: View {
         OverviewQuotaRow(provider: provider, note: group, stale: status.state == .hidden && readings.contains { $0.availability == .stale },
                          problem: problem, open: open) {
             if !readings.isEmpty {
-                HStack(alignment: .top, spacing: 24) {
+                HStack(alignment: .top, spacing: 20) {
                     if short, readings.first?.period == .weekly { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
                     ForEach(readings, id: \.period) { reading($0) }
                     if short, readings.last?.period == .fiveHour { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
@@ -214,11 +215,14 @@ private struct OverviewWalletRow: View {
         let wallet = model.deepseekWallet, dial = DeepSeekDialPresentation(wallet: wallet, at: model.now)
         let status = DeepSeekBalanceStatusPresentation(error: model.deepseekBalanceError, refreshing: model.deepseekRefreshing)
         let budgets = [wallet.daily, wallet.weekly].compactMap { $0 }.map { DeepSeekSoloPresentation.budget($0, at: model.now) }
-        OverviewQuotaRow(provider: .deepseek, stale: status == nil && dial.staleCaption, open: open) {
-            HStack(alignment: .top, spacing: 24) {
-                if let balance = wallet.balance {
-                    OverviewMeter(label: L10n.text("overview.balance"), value: DeepSeekDialPresentation.amount(balance.total),
-                                  caption: caption(wallet, dial), tone: tone(wallet.state))
+        let balance = wallet.balance.map { DeepSeekDialPresentation.amount($0.total) }
+        // Two budgets take both columns, below the other services' windows.
+        let full = budgets.count > 1
+        OverviewQuotaRow(provider: .deepseek, note: full ? balance.map { L10n.text("overview.balance_note", $0) } : nil,
+                         noteWarns: wallet.state == .low || wallet.state == .exhausted, stale: status == nil && dial.staleCaption, open: open) {
+            HStack(alignment: .top, spacing: 20) {
+                if let balance, !full {
+                    OverviewMeter(label: L10n.text("overview.balance"), value: balance, caption: caption(wallet, dial), tone: tone(wallet.state))
                 }
                 if budgets.isEmpty {
                     OverviewMeter(label: L10n.text("deepseek.group.today"), value: DeepSeekDialPresentation.amount(wallet.todayTotal))
@@ -275,7 +279,7 @@ private struct OverviewCreditsRow: View {
             if let credits {
                 // The month's and the extra ones; the total that follows has its place on the quota page.
                 let lines = credits.lines.count > 1 ? Array(credits.lines.dropLast()) : credits.lines
-                HStack(alignment: .top, spacing: 24) {
+                HStack(alignment: .top, spacing: 20) {
                     ForEach(lines.indices, id: \.self) { i in
                         OverviewMeter(label: lines[i].label, value: lines[i].value, fraction: i == 0 ? credits.dial.fraction : nil,
                                       tint: HistoryPalette.service(connection.provider), caption: lines[i].warns ? nil : lines[i].detail,

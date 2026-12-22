@@ -555,7 +555,7 @@ struct HistoryActivityCard: View {
 
 // MARK: Spending
 
-/// Spending in a service's own money: CN¥ or credits.
+/// Spending in a service's own money: ¥ or credits.
 struct HistorySpendCard: View {
     let spend: HistorySpend
     let labels: [String]

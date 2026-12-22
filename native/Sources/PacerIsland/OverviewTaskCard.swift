@@ -158,11 +158,9 @@ struct OverviewTaskCard: View, Equatable {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(task.title).font(.system(size: 13.5, weight: .semibold)).truncationMode(.tail)
-                    if !place.isEmpty {
-                        Text(place).font(.system(size: 11.5)).foregroundStyle(.secondary).truncationMode(.middle)
-                            .frame(maxWidth: 200, alignment: .leading).fixedSize(horizontal: true, vertical: false)
-                    }
-                    Spacer(minLength: 4)
+                    if !place.isEmpty { Text(place).font(.system(size: 11.5)).foregroundStyle(.secondary).truncationMode(.middle) }
+                    // When both are long, the title and the place share the line evenly.
+                    Spacer(minLength: 4).layoutPriority(-1)
                     if let percent = task.percent { Text(F.percent(Double(percent))).font(.system(size: 12.5, weight: .semibold)).fixedSize() }
                     if let start = task.turnStart, task.state != .unconfirmed {
                         OverviewClock(since: start, time: time) { historyLabel("liveTurn", $0) }.foregroundStyle(.secondary)
@@ -170,15 +168,17 @@ struct OverviewTaskCard: View, Equatable {
                 }
                 step
             }
-            HStack(spacing: 8) {
-                if let openChat { Button(L10n.text("common.open_chat"), action: openChat).buttonStyle(.main).fixedSize() }
-                if let openTask {
-                    Button(action: openTask) {
-                        Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                            .frame(width: 12, height: 24).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(L10n.text("main.overview.details"))
-                }
-            }.padding(.leading, 4)
+            if openChat != nil || openTask != nil {
+                HStack(spacing: 8) {
+                    if let openChat { Button(L10n.text("common.open_chat"), action: openChat).buttonStyle(.main).fixedSize() }
+                    if let openTask {
+                        Button(action: openTask) {
+                            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                                .frame(width: 12, height: 24).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel(L10n.text("main.overview.details"))
+                    }
+                }.padding(.leading, 4)
+            }
         }
     }
 
@@ -281,7 +281,8 @@ struct OverviewTaskLine: View {
                 if let tag = line.tag, !tag.isEmpty { HistoryAgentTag(text: tag) }
             }
             Spacer(minLength: 8)
-            Text(line.model ?? "").foregroundStyle(.secondary).frame(width: 116, alignment: .leading)
+            // A command has no model and takes its place.
+            if line.kind != .job { Text(line.model ?? "").foregroundStyle(.secondary).frame(width: 116, alignment: .leading) }
             Group {
                 if let status = line.status { Text(status).foregroundStyle(line.needsUser ? MainPalette.attention : .secondary) }
                 else if let rate = line.rate { Text(HistoryFormat.rate(rate)) }

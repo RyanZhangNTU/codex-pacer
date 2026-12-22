@@ -12,24 +12,34 @@ struct OverviewEndingsCard: View {
     let chat: (String) -> (() -> Void)?
 
     var body: some View {
+        // A narrow window needs the models' column for the titles.
+        ViewThatFits(in: .horizontal) {
+            table(models: true)
+            table(models: false)
+        }
+        .padding(.horizontal, 16).padding(.bottom, 4)
+        .mainCardSurface(radius: 14)
+    }
+
+    private func table(models: Bool) -> some View {
         VStack(spacing: 0) {
-            OverviewEndingCells {
+            OverviewEndingCells(models: models) {
                 Text(historyLabel("tasks")).padding(.leading, OverviewEndingRow.icon + 10)
             } model: { Text(historyLabel("model")) } time: { Text(historyLabel("run")) } tokens: { Text(historyLabel("tokens")) }
                 ended: { Text(L10n.text("overview.ended_at")) } button: { Color.clear }
                 .foregroundStyle(.secondary).frame(height: 32).accessibilityHidden(true)
             ForEach(items) { item in
                 Rectangle().fill(MainPalette.separator).frame(height: 1)
-                OverviewEndingRow(item: item, now: now, openTask: item.page.map { page in { openTask(page) } }, openChat: item.activity.flatMap(chat))
+                OverviewEndingRow(item: item, models: models, now: now, openTask: item.page.map { page in { openTask(page) } },
+                                  openChat: item.activity.flatMap(chat))
             }
         }
-        .padding(.horizontal, 16).padding(.bottom, 4)
-        .mainCardSurface(radius: 14)
     }
 }
 
 /// The columns of the list, which its header shares.
 private struct OverviewEndingCells<Title: View, Model: View, Time: View, Tokens: View, Ended: View, Trailing: View>: View {
+    let models: Bool
     @ViewBuilder let title: Title
     @ViewBuilder let model: Model
     @ViewBuilder let time: Time
@@ -39,8 +49,8 @@ private struct OverviewEndingCells<Title: View, Model: View, Time: View, Tokens:
 
     var body: some View {
         HStack(spacing: 12) {
-            title.frame(maxWidth: .infinity, alignment: .leading)
-            model.frame(width: 104, alignment: .leading)
+            title.frame(minWidth: 0, idealWidth: 160, maxWidth: .infinity, alignment: .leading)
+            if models { model.frame(width: 104, alignment: .leading) }
             time.frame(width: 80, alignment: .trailing)
             tokens.frame(width: 54, alignment: .trailing)
             ended.frame(width: 100, alignment: .trailing)
@@ -52,6 +62,8 @@ private struct OverviewEndingCells<Title: View, Model: View, Time: View, Tokens:
 private struct OverviewEndingRow: View {
     static let icon: CGFloat = 22
     let item: OverviewEnding
+    /// The model has its own column; else it follows the project.
+    let models: Bool
     let now: Date
     let openTask: (() -> Void)?
     let openChat: (() -> Void)?
@@ -66,13 +78,15 @@ private struct OverviewEndingRow: View {
         return (yesterday ? historyLabel("yesterday") : F.day(HistoryLiveCard.ms(item.ended))) + " " + time
     }
 
+    private var place: String { [item.place, models ? nil : item.model].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+
     var body: some View {
-        OverviewEndingCells {
+        OverviewEndingCells(models: models) {
             HStack(spacing: 10) {
                 OverviewTaskIcon(value: .init(item), side: Self.icon)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title).fontWeight(item.unread ? .semibold : .regular).truncationMode(.tail)
-                    if !item.place.isEmpty { Text(item.place).font(.system(size: 11)).foregroundStyle(.secondary).truncationMode(.middle) }
+                    if !place.isEmpty { Text(place).font(.system(size: 11)).foregroundStyle(.secondary).truncationMode(.middle) }
                 }
             }
         } model: {

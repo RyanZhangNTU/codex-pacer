@@ -278,10 +278,12 @@ struct HistoryFact: View {
 
 struct HistoryLine: View {
     let key, value: String
-    init(_ key: String, _ value: String) { self.key = key; self.value = value }
+    /// Off for a line with nothing above it.
+    let divided: Bool
+    init(_ key: String, _ value: String, divided: Bool = true) { self.key = key; self.value = value; self.divided = divided }
     var body: some View {
         VStack(spacing: 8) {
-            Rectangle().fill(MainPalette.separator).frame(height: 1)
+            if divided { Rectangle().fill(MainPalette.separator).frame(height: 1) }
             HStack { Text(historyLabel(key)); Spacer(); Text(value).multilineTextAlignment(.trailing) }
         }
     }

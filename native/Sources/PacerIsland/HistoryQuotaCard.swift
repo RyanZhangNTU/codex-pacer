@@ -152,20 +152,19 @@ private struct HistoryCycles: View {
     var body: some View {
         let rows = allowance.cycles
         let color = HistoryPalette.service(allowance.provider)
+        let average = allowance.averageUsed, ran = rows.last { $0.exhaustedAt != nil }?.exhaustedAt
         HStack(alignment: .center, spacing: 22) {
             chart(rows, color)
             VStack(alignment: .leading, spacing: 7) {
-                if let avg = allowance.averageUsed {
+                if let avg = average {
                     let count = allowance.averageCycleCount
                     let label = count == 1 ? historyLabel("oneCycle") : historyLabel("cycles", F.count(count))
                     HistoryFact(title: label, value: F.percent(avg))
                 }
-                if let ran = rows.last(where: { $0.exhaustedAt != nil })?.exhaustedAt {
-                    HistoryLine("runsOut", historyLabel("earlyTime", F.day(ran)))
-                }
+                if let ran { HistoryLine("runsOut", historyLabel("earlyTime", F.day(ran)), divided: average != nil) }
                 if let current = rows.last, current.provisional {
                     let parts = [historyLabel("quotaUsed", F.percent(current.used)), current.projected.map { historyLabel("projected", F.percent($0)) }]
-                    HistoryLine("cycle", parts.compactMap { $0 }.joined(separator: " · "))
+                    HistoryLine("cycle", parts.compactMap { $0 }.joined(separator: " · "), divided: average != nil || ran != nil)
                 }
                 if let short { HistoryLine("shortUsed", F.count(short.exhaustedCount)) }
             }.font(.system(size: 12)).frame(width: 242)

@@ -1135,6 +1135,7 @@
 "overview.all_tasks" = "全部任务";
 "overview.used_today" = "今天用了 %@";
 "overview.balance" = "余额";
+"overview.balance_note" = "余额 %@";
 "overview.runway" = "可用%@";
 "overview.runs" = "运行";
 "main.overview.running" = "正在进行";

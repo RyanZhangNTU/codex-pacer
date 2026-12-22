@@ -1135,6 +1135,7 @@
 "overview.all_tasks" = "All Tasks";
 "overview.used_today" = "%@ used today";
 "overview.balance" = "Balance";
+"overview.balance_note" = "%@ left";
 "overview.runway" = "%@ left";
 "overview.runs" = "Running";
 "main.overview.running" = "In Progress";
