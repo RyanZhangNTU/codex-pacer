@@ -25,6 +25,8 @@ struct HistoryRollupCell: Sendable {
 struct HistorySpeedSample: Sendable {
     let hour: UInt8
     let speed, ttft: Float
+    /// How many responses this one stands for on a thinned day.
+    var weight: Float = 1
 
     init?(_ r: HistoryRequest, hour: Int) {
         guard let sample = HistoryRate.Sample(r) else { return nil }
@@ -32,6 +34,9 @@ struct HistorySpeedSample: Sendable {
         speed = sample.speed.map(Float.init) ?? .nan
         ttft = sample.ttft.map(Float.init) ?? .nan
     }
+
+    /// Orders a day by hour and then by speed.
+    var order: (UInt8, Float, Float) { (hour, speed.isNaN ? -1 : speed, ttft.isNaN ? -1 : ttft) }
 }
 
 struct HistoryModelKey: Hashable, Sendable {
@@ -159,11 +164,15 @@ extension HistoryAnalytics {
         for (_, delta) in edges.sorted(by: <) { active += delta; result.peak = max(result.peak, active) }
         result.cells = Array(cells.values)
         for (key, unordered) in samples {
-            let list = unordered.sorted { $0.hour < $1.hour }
+            let list = unordered.sorted { $0.order < $1.order }
             guard list.count > HistoryDayRollup.speedCap else { result.speeds[key] = list; continue }
             // An even stride keeps the day's shape when a busy model is thinned.
             let step = Double(list.count) / Double(HistoryDayRollup.speedCap)
-            result.speeds[key] = (0..<HistoryDayRollup.speedCap).map { list[Int(Double($0) * step)] }
+            result.speeds[key] = (0..<HistoryDayRollup.speedCap).map {
+                var sample = list[Int((Double($0) + 0.5) * step)]
+                sample.weight = Float(step)
+                return sample
+            }
         }
         var hours: [HistoryRange] = []
         var from = range.lowerBound

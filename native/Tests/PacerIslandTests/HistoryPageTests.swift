@@ -258,14 +258,14 @@ final class HistoryPageTests: XCTestCase {
     func testTimelineClampsOneFastDotButKeepsTheRequestCardRate() throws {
         _ = NSApplication.shared
         let page = try speedTask([1700] + Array(repeating: 100, count: 39))
-        let scale = HistoryTimeline.SpeedScale(page.timeline)
-        XCTAssertEqual(scale.top, 140)
+        let scale = HistorySpeedScale(page.timeline)
+        XCTAssertEqual(scale.ticks, [0, 50, 100, 150])
         let fast = try XCTUnwrap(page.timeline.first?.rate)
         XCTAssertEqual(fast, 1700)
-        XCTAssertTrue(scale.dot(fast).hollow)
-        XCTAssertEqual(scale.dot(fast).y, scale.y(scale.top))
-        XCTAssertFalse(scale.dot(scale.top).hollow)
-        XCTAssertEqual(scale.dot(100).y, scale.y(100))
+        XCTAssertTrue(scale.clips(fast))
+        XCTAssertEqual(scale.share(fast), 1)
+        XCTAssertFalse(scale.clips(scale.top))
+        XCTAssertEqual(scale.share(100), 100.0 / 150)
         XCTAssertEqual(page.requests.first?.rate, 1700)
 
         let host = NSHostingView(rootView: VStack { HistoryTaskView(state: HistoryPageState(), page: page) }
@@ -284,9 +284,9 @@ final class HistoryPageTests: XCTestCase {
         let page = try speedTask(rates + [340, 340], gapAt: 60)
         let visible = page.timeline.filter { $0.number <= 60 }
         XCTAssertEqual(visible.compactMap(\.trend).max(), 100)
-        XCTAssertEqual(HistoryTimeline.SpeedScale(visible).top, 160)
-        XCTAssertEqual(HistoryTimeline.SpeedScale(page.timeline).top, 400)
-        XCTAssertEqual(HistoryTimeline.SpeedScale([]).top, 0)
+        XCTAssertEqual(HistorySpeedScale(visible).top, 150)
+        XCTAssertEqual(HistorySpeedScale(page.timeline).top, 400)
+        XCTAssertEqual(HistorySpeedScale([]).top, 0)
     }
 
     func testUnsplitModelLegendAndWeeklyReadingsWithoutEstimate() throws {

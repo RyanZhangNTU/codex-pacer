@@ -63,7 +63,9 @@ package struct HistoryTimelineSample: Codable, Sendable, Equatable {
     package let number: Int
     package let segment: String
     package let start, end: Int
-    package let read, write, input, output, capacity: Int
+    package let read, write, input, output: Int
+    /// How full the context was, by the same rule as the request card.
+    package let contextPercent: Double?
     package let compactionAt: Int?
     package let rate: Double?
     package private(set) var trend: Double?
@@ -77,7 +79,7 @@ package struct HistoryTimelineSample: Codable, Sendable, Equatable {
         var points = requests.enumerated().map { index, r in
             Self(number: index + 1, segment: r.segment, start: r.sent ?? r.at, end: r.end ?? r.at,
                  read: r.tokens.read, write: r.tokens.write, input: r.tokens.input,
-                 output: r.tokens.output, capacity: r.capacity ?? 0, compactionAt: r.compactionAt,
+                 output: r.tokens.output, contextPercent: r.contextPercent, compactionAt: r.compactionAt,
                  rate: r.rate)
         }
         points.sort { ($0.start, $0.number) < ($1.start, $1.number) }
@@ -110,7 +112,14 @@ package struct HistoryTimeSplit: Codable, Sendable {
     package var generation = 0, firstOutput = 0, tools = 0, backgroundWait = 0, other = 0
     /// Time the main conversation waited on its subagents, or only they ran.
     package var subagents = 0
+    /// Replies whose first token was not timed, as in an imported transcript.
     package var model: Int?
+    /// Reply time to show: generating and waiting for the first token apart
+    /// when nearly all of it could be told apart, else in one piece.
+    package var reply: (model: Int, generation: Int, firstOutput: Int) {
+        let known = generation + firstOutput, whole = model ?? 0
+        return whole * 10 > known + whole ? (known + whole, 0, 0) : (0, generation + whole, firstOutput)
+    }
     package var total: Int { generation + firstOutput + (model ?? 0) + tools + subagents + backgroundWait + other }
 }
 package struct HistorySpan: Codable, Sendable, Equatable {
@@ -158,7 +167,7 @@ package struct HistoryLiveTask: Codable, Sendable {
     /// Usage in the last `window`, for the current pace.
     package let recent: HistoryUsage
     package let rate: Double?
-    package let context: Int?
+    package let context, capacity: Int?
     package let contextPercent: Double?
     package let compactions: Int
     package let open: [HistoryOpenWork]
@@ -289,7 +298,6 @@ extension HistoryAnalytics {
         var lanes: [HistoryLane] = []
         var details: [HistoryRequestDetail] = []
         var stats: [String: HistoryToolSummary] = [:]
-        var unsplit = Set<String>()
         var automatic = 0, total = 0, commands = 0
     }
 
@@ -343,7 +351,6 @@ extension HistoryAnalytics {
                 let following = nextTool < tools.count && (tools[nextTool].start ?? 0) <= next ? tools[nextTool].id : nil
                 if let start = r.start, let end = r.end, end > start, let span = (start..<end).overlap(current) {
                     let first = r.ttft.flatMap { (0...end - start).contains($0) ? min(span.upperBound, max(span.lowerBound, start + $0)) : nil }
-                    if r.imported && first == nil { p.unsplit.insert(r.id) }
                     p.lanes.append(.init(kind: .model, id: r.id, start: span.lowerBound, end: span.upperBound, firstOutput: first))
                 }
                 var tokens = HistoryTokenBreakdown()
@@ -423,7 +430,7 @@ extension HistoryAnalytics {
         }
         let waits = Set(main.lanes.filter { $0.kind == .tool && Self.agentCalls.contains($0.tool ?? "") }.map(\.id))
         let running = HistoryRange.union(items.flatMap(\.running).compactMap { $0.overlap(current) })
-        let (split, waited) = Self.split(running, main.lanes, unsplit: main.unsplit, agents: HistoryRange.union(active), waits: waits)
+        let (split, waited) = Self.split(running, main.lanes, agents: HistoryRange.union(active), waits: waits)
 
         // Without a main conversation, the live readings are the shown subagent's.
         let live = task.result == .running && bounds.end > clock
@@ -498,10 +505,10 @@ extension HistoryAnalytics {
         let open = openWork(main, since: turnStart)
         let details = projection.details
         let rate = details.last { $0.rate != nil }?.rate
-        var context = details.last { $0.contextPercent != nil }.map { ($0.at, $0.context, $0.contextPercent) }
+        var context = details.last { $0.contextPercent != nil }.map { ($0.at, $0.context, $0.capacity, $0.contextPercent) }
         if let s = latest, let at = s.contextAt, at >= (context?.0 ?? 0),
            let level = TaskContextLevel(used: s.context, capacity: s.capacity, at: at.historyDate, codex: s.provider == .codex) {
-            context = (at, s.context, level.fraction * 100)
+            context = (at, s.context, s.capacity, level.fraction * 100)
         }
         let state = latest?.marks.last?.state == .waitingForBackground ? HistoryLiveTask.State.background : .working
         let compactions = main.reduce(0) { sum, item in
@@ -519,22 +526,22 @@ extension HistoryAnalytics {
         lanes.sort { ($0.start, $0.id) < ($1.start, $1.id) }
         return .init(state: state, turnStart: turnStart, lastEvent: items.map(\.segment.last).max() ?? task.last,
                      turn: usage(items, in: turn), recent: usage(items, in: window..<clock + 1),
-                     rate: rate, context: context?.1, contextPercent: context?.2,
+                     rate: rate, context: context?.1, capacity: context?.2, contextPercent: context?.3,
                      compactions: compactions, open: Array(open.prefix(16)), at: clock,
                      agentTokens: usage(items.filter { $0.segment.session != task.id }, in: turn).tokens.total,
                      lanes: Array(lanes.suffix(1024)), timeline: recent.count >= 24 ? recent : Array(samples.suffix(24)))
     }
 
     /// Sweep simultaneous activities once. Foreground generation outranks TTFT,
-    /// then a call that waits for subagents, other tool work, an imported reply,
+    /// then a call that waits for subagents, other tool work, a reply without TTFT,
     /// subagents working while the main conversation is idle, then a verified
-    /// wait. Background jobs do not consume a second copy of wall time. Imported
-    /// envelopes fill only otherwise unclassified time, so an overlapping tool
-    /// keeps its measured duration. Also returns the time counted as subagents'.
-    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane], unsplit: Set<String>,
+    /// wait. Background jobs do not consume a second copy of wall time. A reply
+    /// without TTFT fills only otherwise unclassified time, so an overlapping
+    /// tool keeps its measured duration. Also returns the time counted as subagents'.
+    private static func split(_ running: [HistoryRange], _ lanes: [HistoryLane],
                               agents: [HistoryRange], waits: Set<String>) -> (HistoryTimeSplit, [HistoryRange]) {
         // 0 running, 1 generation, 2 first output, 3 tool, 4 background wait,
-        // 5 imported reply, 6 call waiting for subagents, 7 subagents at work, 8 any reply.
+        // 5 reply without TTFT, 6 call waiting for subagents, 7 subagents at work, 8 any reply.
         var edges: [(Int, Int, Int)] = []
         func add(_ type: Int, _ start: Int, _ end: Int) {
             guard end > start else { return }
@@ -547,13 +554,14 @@ extension HistoryAnalytics {
             case .model:
                 add(8, lane.start, lane.end)
                 if let first = lane.firstOutput { add(2, lane.start, first); add(1, first, lane.end) }
-                else if unsplit.contains(lane.id) { add(5, lane.start, lane.end) }
+                else { add(5, lane.start, lane.end) }
             case .tool: add(waits.contains(lane.id) ? 6 : 3, lane.start, lane.end)
             case .backgroundWait: add(4, lane.start, lane.end)
             default: break
             }
         }
-        var result = HistoryTimeSplit(model: unsplit.isEmpty ? nil : 0), counts = [Int](repeating: 0, count: 9), last = 0
+        let untimed = lanes.contains { $0.kind == .model && $0.firstOutput == nil }
+        var result = HistoryTimeSplit(model: untimed ? 0 : nil), counts = [Int](repeating: 0, count: 9), last = 0
         var waited: [HistoryRange] = []
         for (at, kind, delta) in edges.sorted(by: { $0.0 < $1.0 }) {
             let ms = at - last

@@ -425,8 +425,9 @@ struct HistoryTasks: View {
             Text(values[0]).frame(width: widths[0], alignment: .leading)
             HStack(spacing: 5) {
                 if let row {
-                    Circle().fill(row.provider.tint).frame(width: 7, height: 7)
-                        .overlay { if row.result == .running { HistoryLivePulse(color: row.provider.tint).frame(width: 15, height: 15) } }
+                    let color = HistoryPalette.service(row.provider)
+                    Circle().fill(color).frame(width: 7, height: 7)
+                        .overlay { if row.result == .running { HistoryLivePulse(color: color).frame(width: 15, height: 15) } }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(title(row)).lineLimit(1)

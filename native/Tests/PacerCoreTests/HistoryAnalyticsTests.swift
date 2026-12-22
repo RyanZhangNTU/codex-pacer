@@ -429,10 +429,18 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertEqual(task.task.rate.samples, 3)
         XCTAssertEqual(task.task.rate.median, 100.0 / 3)
         XCTAssertEqual(task.requests.map(\.rate), [100.0 / 3, 100.0 / 3, 200])
-        XCTAssertEqual(task.split.model, 3000)
+        // Imported or live, a reply without a first-token time is still the model's.
+        XCTAssertEqual(task.split.model, 6000)
         XCTAssertEqual(task.split.firstOutput, 1000)
         XCTAssertEqual(task.split.generation, 2000)
         XCTAssertEqual(task.split.total, task.task.usage.runningMS)
+        // Most of it could not be told apart, so it is shown in one piece.
+        XCTAssertEqual(task.split.reply.model, 9000)
+        XCTAssertEqual(task.split.reply.generation, 0)
+        let mostlyTimed = HistoryTimeSplit(generation: 7000, firstOutput: 2500, model: 500)
+        XCTAssertEqual(mostlyTimed.reply.model, 0)
+        XCTAssertEqual(mostlyTimed.reply.generation, 7500)
+        XCTAssertEqual(mostlyTimed.reply.firstOutput, 2500)
     }
 
     func testMissingRequestTimingLeavesSpeedAndModelLanesEmpty() throws {

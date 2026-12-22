@@ -74,7 +74,7 @@ struct HistoryAgentsCard: View {
     private typealias F = HistoryFormat
     /// Chinese headers and results are short, so the names get that room.
     private static let widths: [CGFloat] = L10n.language == .simplifiedChinese ? [70, 72, 80, 44, 52, 56, 40] : [70, 72, 80, 54, 52, 56, 74]
-    private var tint: Color { page.task.provider.tint }
+    private var tint: Color { HistoryPalette.service(page.task.provider) }
 
     var body: some View {
         let subagents = page.agents.filter { !$0.main }
@@ -182,7 +182,7 @@ struct HistoryLiveAgents: View {
             ForEach(running.suffix(8), id: \.id) { agent in
                 Divider()
                 HStack(spacing: 8) {
-                    Circle().fill(page.task.provider.tint).frame(width: 6, height: 6).frame(width: 16)
+                    Circle().fill(HistoryPalette.service(page.task.provider)).frame(width: 6, height: 6).frame(width: 16)
                     let title = Text(names.title(agent)).lineLimit(1).truncationMode(.tail)
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {

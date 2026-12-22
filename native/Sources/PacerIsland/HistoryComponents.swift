@@ -73,12 +73,14 @@ enum HistoryFormat {
     static func tokens(_ value: Double?) -> String {
         guard let value else { return "—" }
         for (scale, unit) in [(1e9,"B"),(1e6,"M"),(1e3,"K")] where value >= scale {
-            return number(value / scale, 1) + unit
+            return number(value / scale, unit == "B" ? 2 : 1) + unit
         }
         return number(value)
     }
     static func percent(_ value: Double?) -> String {
-        value.map { ($0 / 100).formatted(.percent.locale(L10n.locale).precision(.fractionLength(0...1))) } ?? "—"
+        guard let value else { return "—" }
+        if value > 0, value < 0.05 { return "<" + percent(0.1) }
+        return (value / 100).formatted(.percent.locale(L10n.locale).precision(.fractionLength(0...1)))
     }
     static func seconds(_ value: Double?) -> String {
         value.map { historyLabel("sec", number($0 / 1000, 2)) } ?? "—"
@@ -101,8 +103,8 @@ enum HistoryFormat {
     /// API value in US dollars: whole dollars from $100, cents below.
     static func dollars(_ value: Double?) -> String {
         guard let value else { return "—" }
-        let digits = value >= 100 ? 0 : value >= 1 ? 2 : value > 0 ? 3 : 0
-        return value.formatted(.currency(code: "USD").locale(L10n.locale).precision(.fractionLength(digits)))
+        let digits = value >= 100 ? 0 : value >= 0.1 ? 2 : value > 0 ? 3 : 0
+        return value.formatted(.currency(code: "USD").presentation(.narrow).locale(L10n.locale).precision(.fractionLength(digits)))
     }
     /// A short API value for chart labels: "$49".
     static func wholeDollars(_ value: Double) -> String { "$" + String(format: "%.0f", locale: L10n.locale, value) }
@@ -118,6 +120,44 @@ enum HistoryFormat {
         guard let current, let prior, prior > 0 else { return nil }
         let diff = current / prior - 1
         return (diff > 0 ? "+" : "") + percent(100 * diff)
+    }
+}
+
+/// Round steps for a y axis, three or four of them, so a value reads without
+/// counting lines.
+enum HistoryScale {
+    /// The axis covers `low` to `high`. Readings that stay in the upper part of
+    /// their range, such as a model's speeds, start above zero.
+    static func ticks(from low: Double = 0, to high: Double, hours: Bool = false) -> [Double] {
+        guard high.isFinite, high > 0 else { return [0, 1] }
+        let base = low > 0.4 * high ? low : 0
+        let clock: [Double] = [1 / 12, 1 / 6, 0.25, 0.5, 1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 120, 168, 240]
+        let unit = pow(10, floor(log10((high - base) / 4)))
+        let plain = [1, 2, 2.5, 5, 10, 20].map { $0 * (unit.isFinite && unit > 0 ? unit : high / 4) }
+        for step in (hours && high <= 960 ? clock : plain) {
+            let first = (base / step + 1e-9).rounded(.down), last = max(first + 2, (high / step - 1e-9).rounded(.up))
+            if last - first <= 4 { return stride(from: first, through: last, by: 1).map { $0 * step } }
+        }
+        return [0, high / 2, high]
+    }
+
+    /// Round clock times inside a range, counted from local midnight.
+    struct Times {
+        let marks: [Int]
+        let step: Int
+        func label(_ at: Int) -> String {
+            let midnight = Calendar.current.startOfDay(for: HistoryFormat.date(at))
+            return midnight == HistoryFormat.date(at) ? HistoryFormat.day(at) : HistoryFormat.time(at, seconds: step < 60_000)
+        }
+    }
+    static func times(from start: Int, to end: Int, limit: Int) -> Times {
+        let steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10_800, 21_600, 43_200, 86_400, 172_800, 604_800]
+            .map { $0 * 1000 }
+        let step = steps.first { (end - start) / $0 < limit } ?? steps[steps.count - 1]
+        guard end > start else { return Times(marks: [], step: step) }
+        let midnight = Int(Calendar.current.startOfDay(for: HistoryFormat.date(start)).timeIntervalSince1970 * 1000)
+        let first = midnight + (start - midnight + step - 1) / step * step
+        return Times(marks: Array(stride(from: first, through: end, by: step).prefix(limit + 1)), step: step)
     }
 }
 
@@ -153,11 +193,16 @@ enum HistoryChart {
 extension View {
     func historyYAxis(top: Double, width: CGFloat? = nil, padding: CGFloat = 0, endPadding: CGFloat? = nil,
                       label: @escaping (Double) -> String) -> some View {
-        chartYScale(domain: 0...top, range: .plotDimension(startPadding: padding, endPadding: endPadding ?? padding))
+        historyYAxis(ticks: [0, top / 2, top], width: width, padding: padding, endPadding: endPadding, label: label)
+    }
+    func historyYAxis(ticks: [Double], width: CGFloat? = nil, padding: CGFloat = 0, endPadding: CGFloat? = nil,
+                      label: @escaping (Double) -> String) -> some View {
+        chartYScale(domain: (ticks.first ?? 0)...(ticks.last ?? 1),
+                    range: .plotDimension(startPadding: padding, endPadding: endPadding ?? padding))
             .chartYAxis {
-                AxisMarks(position: .trailing, values: [0, top / 2, top]) { tick in
+                AxisMarks(position: .trailing, values: ticks) { tick in
                     AxisGridLine(stroke: StrokeStyle(lineWidth: HistoryChart.hairline))
-                        .foregroundStyle(HistoryChart.grid)
+                        .foregroundStyle(tick.as(Double.self) == 0 ? Color.primary.opacity(0.2) : HistoryChart.grid)
                     if let value = tick.as(Double.self) {
                         AxisValueLabel(horizontalSpacing: 6) {
                             HistoryChart.label(value == 0 ? "0" : label(value)).frame(width: width, alignment: .leading)
@@ -177,7 +222,7 @@ struct HistoryBarShape: Shape {
 
     func path(in rect: CGRect) -> Path {
         let width = min(maximumWidth, rect.width)
-        let gap = separated ? min(HistoryChart.hairline, rect.height / 2) : 0
+        let gap = separated ? min(1, rect.height / 2) : 0
         let box = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height - gap)
         let radius = rounded ? min(3.5, width / 2, box.height) : 0
         return UnevenRoundedRectangle(topLeadingRadius: radius, topTrailingRadius: radius, style: .continuous)
@@ -322,7 +367,7 @@ struct HistoryChip: View {
     var body: some View {
         Button(action: pick) {
             HStack(spacing: 6) {
-                if let provider { Circle().fill(provider.tint).frame(width: 8, height: 8) }
+                if let provider { Circle().fill(HistoryPalette.service(provider)).frame(width: 8, height: 8) }
                 Text(provider?.displayName ?? historyLabel("all")).font(.system(size: 12)).lineLimit(1)
             }
             .padding(.horizontal, 10).frame(height: 24)

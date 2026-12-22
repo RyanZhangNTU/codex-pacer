@@ -136,19 +136,25 @@ extension HistoryUsage {
     }
 }
 
-private func historyPercentile(_ sorted: [Double], _ p: Double) -> Double {
-    guard sorted.count > 1 else { return sorted.first ?? 0 }
-    let rank = p * Double(sorted.count - 1), low = Int(rank.rounded(.down))
-    let high = min(sorted.count - 1, low + 1)
-    return sorted[low] + (sorted[high] - sorted[low]) * (rank - Double(low))
-}
 extension HistoryBand {
-    init?(_ values: [Double]) {
+    /// A value counts as often as the responses it stands for.
+    init?(_ values: [(value: Double, weight: Double)]) {
         guard !values.isEmpty else { return nil }
-        let sorted = values.sorted()
-        low = historyPercentile(sorted, 0.1); high = historyPercentile(sorted, 0.9)
-        median = historyMedian(sorted) ?? sorted[sorted.count / 2]
-        samples = sorted.count
+        let sorted = values.sorted { $0.value < $1.value }, total = sorted.reduce(0) { $0 + $1.weight }
+        func percentile(_ p: Double) -> Double {
+            var below = 0.0, last: (at: Double, value: Double)?
+            for item in sorted {
+                let at = total > item.weight ? below / (total - item.weight) : 1
+                if at >= p {
+                    guard let last, at > last.at else { return item.value }
+                    return last.value + (item.value - last.value) * ((p - last.at) / (at - last.at))
+                }
+                last = (at, item.value); below += item.weight
+            }
+            return sorted[sorted.count - 1].value
+        }
+        low = percentile(0.1); median = percentile(0.5); high = percentile(0.9)
+        samples = Int(total.rounded())
     }
 }
 
@@ -297,7 +303,7 @@ struct HistoryOverviewBuilder {
             let style: Date.FormatStyle
             switch query.period {
             case .day: style = Date.FormatStyle().hour()
-            case .week: style = Date.FormatStyle().weekday(.abbreviated)
+            case .week: style = Date.FormatStyle().weekday(.abbreviated).day()
             case .month: style = Date.FormatStyle().day()
             case .year: style = Date.FormatStyle().month(.abbreviated)
             }
@@ -544,8 +550,8 @@ struct HistoryOverviewBuilder {
         let filtered = query.project != nil || query.host != nil
         let keys = Set(usage.keys).union(filtered ? [] : Set(days.flatMap { $0.speeds.keys }))
             .filter { query.provider == nil || $0.provider == query.provider }
-        func values(_ list: [(day: Int, s: HistorySpeedSample)], _ pick: (HistorySpeedSample) -> Float) -> [Double] {
-            list.compactMap { let v = pick($0.s); return v.isNaN ? nil : Double(v) }
+        func values(_ list: [(day: Int, s: HistorySpeedSample)], _ pick: (HistorySpeedSample) -> Float) -> [(value: Double, weight: Double)] {
+            list.compactMap { let v = pick($0.s); return v.isNaN ? nil : (Double(v), Double($0.s.weight)) }
         }
         // Live and imported responses share one speed, so every period and
         // its comparison use all of them. Only live ones carry TTFT.

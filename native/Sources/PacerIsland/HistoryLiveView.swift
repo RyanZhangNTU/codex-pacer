@@ -67,11 +67,23 @@ struct HistoryLivePulse: NSViewRepresentable {
             dot.cornerRadius = 3.5
             CATransaction.commit()
         }
-        func update(color: NSColor, animates: Bool) {
+        private var color = NSColor.clear
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            paint()
+        }
+        /// Layers keep plain colors, so a dynamic one is read for the window's appearance.
+        private func paint() {
             CATransaction.begin(); CATransaction.setDisableActions(true)
-            dot.backgroundColor = color.cgColor
-            halo.backgroundColor = color.withAlphaComponent(0.45).cgColor
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                dot.backgroundColor = color.cgColor
+                halo.backgroundColor = color.withAlphaComponent(0.45).cgColor
+            }
             CATransaction.commit()
+        }
+        func update(color: NSColor, animates: Bool) {
+            self.color = color
+            paint()
             if !animates {
                 halo.removeAllAnimations()
                 halo.opacity = 0
@@ -138,7 +150,7 @@ struct HistoryLiveCard: View {
     let island: (Date) -> ActivityTaskRowPresentation?
     private typealias F = HistoryFormat
     private var row: HistoryTaskRow { page.task }
-    private var tint: Color { row.provider.tint }
+    private var tint: Color { HistoryPalette.service(row.provider) }
 
     var body: some View {
         // One tick a second moves the clock, the quiet time and the chart's window.
@@ -183,7 +195,7 @@ struct HistoryLiveCard: View {
                 Spacer(minLength: 8)
                 // A long step is normal; only say so once nothing has arrived for a while.
                 if quiet >= 15_000 {
-                    Text(historyLabel("liveQuiet", F.toolDuration(quiet))).historyNote().monospacedDigit()
+                    Text(historyLabel("liveQuiet", F.duration(quiet / 1000 * 1000))).historyNote().monospacedDigit()
                 }
                 if let ring = presentation?.progressRing, let percent = ring.percent {
                     HistoryLiveRing(fraction: ring.fraction, tint: tint)
@@ -222,11 +234,10 @@ struct HistoryLiveCard: View {
 
     private func speedTile(_ presentation: ActivityTaskRowPresentation?, at: Int) -> some View {
         let fresh = presentation?.rate.flatMap { $0.isFresh ? $0.value : nil }
-        let recent = Array(live.timeline.suffix(24))
         let when = historyLabel(fresh != nil ? "liveNow" : "liveLastRequest")
         return tile(historyLabel("speed"), F.rate(fresh ?? live.rate),
                     subagents.isEmpty ? when : historyLabel("mainNote", when)) {
-            HistorySparkline(samples: recent, tint: tint)
+            HistoryRateBars(samples: live.timeline, color: tint)
         }
     }
 
@@ -234,12 +245,12 @@ struct HistoryLiveCard: View {
         let level = presentation?.contextLevel
         let percent = level.map { $0.fraction * 100 } ?? live.contextPercent
         let compacting = presentation?.isCompacting == true
-        let used = level?.usedTokens ?? live.context, capacity = level?.capacityTokens ?? live.timeline.last?.capacity
+        let used = level?.usedTokens ?? live.context, capacity = level?.capacityTokens ?? live.capacity
         var note: String?
         if live.compactions > 0 { note = historyLabel("liveCompactions", F.count(live.compactions)) }
         else if let used, let capacity, capacity > 0 { note = F.tokens(Double(used)) + " / " + F.tokens(Double(capacity)) }
         return tile(historyLabel("context"), compacting ? L10n.text("activity.compacting_context") : F.percent(percent), note) {
-            HistoryGauge(fraction: (percent ?? 0) / 100, tint: (percent ?? 0) >= 85 ? .orange : tint)
+            HistoryGauge(fraction: (percent ?? 0) / 100, tint: (percent ?? 0) >= 85 ? MainPalette.attention : tint)
         }
     }
 
@@ -249,7 +260,7 @@ struct HistoryLiveCard: View {
         let note = !subagents.isEmpty ? historyLabel("subagentShare", F.percent(share))
             : t.total > 0 ? historyLabel("hitShort") + " " + F.percent(t.hitPercent) : nil
         return tile(historyLabel("liveTurnTokens"), F.tokens(Double(t.total)), note) {
-            HistoryStackBar(parts: [(t.read, .teal), (t.write, .orange), (t.input, .indigo), (t.output, .blue)])
+            HistoryStackBar(parts: [(t.read, HistoryPalette.read), (t.write, HistoryPalette.write), (t.input, HistoryPalette.input), (t.output, HistoryPalette.output)])
         }
     }
 
@@ -298,35 +309,6 @@ struct HistoryLiveRing: View {
     }
 }
 
-/// The last requests' speeds: faint dots under their rolling median.
-struct HistorySparkline: View {
-    let samples: [HistoryTimelineSample]
-    let tint: Color
-    var body: some View {
-        Canvas { ctx, size in
-            let rates = samples.compactMap(\.rate)
-            guard let peak = rates.max(), peak > 0 else { return }
-            let top = peak * 1.1, n = max(1, samples.count - 1)
-            func point(_ i: Int, _ v: Double) -> CGPoint {
-                CGPoint(x: size.width * CGFloat(i) / CGFloat(n), y: size.height - size.height * CGFloat(min(v, top) / top))
-            }
-            var dots = Path(), line = Path(), started = false
-            for (i, s) in samples.enumerated() {
-                if let rate = s.rate {
-                    let p = point(i, rate)
-                    dots.addEllipse(in: CGRect(x: p.x - 1.2, y: p.y - 1.2, width: 2.4, height: 2.4))
-                }
-                if let trend = s.trend {
-                    let p = point(i, trend)
-                    if started { line.addLine(to: p) } else { line.move(to: p); started = true }
-                }
-            }
-            ctx.fill(dots, with: .color(tint.opacity(0.35)))
-            ctx.stroke(line, with: .color(tint), style: HistoryChart.line)
-        }.accessibilityHidden(true)
-    }
-}
-
 /// How full the context is, toward the point where it compacts.
 struct HistoryGauge: View {
     let fraction: Double
@@ -360,182 +342,49 @@ struct HistoryStackBar: View {
     }
 }
 
-/// The last quarter hour of a running task, ending now: what ran, how fast it
-/// wrote and how full its context was. The window moves with the clock.
+/// The latest work of a running task, ending now: what ran, how fast it wrote
+/// and how full its context was. The window moves with the clock.
 struct HistoryLiveChart: View {
     let page: HistoryTaskPage
     let live: HistoryLiveTask
     let now: Int
     let commands: [String: String]
-    @State private var hover: CGFloat?
-    private typealias F = HistoryFormat
-    private var start: Int { now - HistoryLiveTask.window }
-    private var tint: Color { page.task.provider.tint }
-    private static let left = HistoryTimeline.plotLeft, axis = HistoryTimeline.axisWidth
-    private let waitStroke = StrokeStyle(lineWidth: 1, dash: [3, 2])
-    /// The subagents of the window, in the row under background work.
-    private var agents: [HistoryAgent] {
-        page.agents.filter { !$0.main && ($0.result == .running || $0.last >= start) && $0.start <= now }
-    }
-    private var shift: CGFloat { page.agents.isEmpty ? 0 : 36 }
+    @State private var hover: Int?
 
-    // The main conversation's own work, also while a subagent is shown below.
-    private var visible: [HistoryTimelineSample] { live.timeline.filter { $0.end >= start && $0.start <= now } }
+    /// The shortest round window that holds the turn, so a turn that has just
+    /// begun fills the chart and a long one shows its last quarter hour.
+    static func window(turn: Int, now: Int) -> Int {
+        [3, 5, 10].map { $0 * 60_000 }.first { now - turn <= $0 } ?? HistoryLiveTask.window
+    }
 
     var body: some View {
-        let requests = visible
-        VStack(alignment: .leading, spacing: 8) {
+        let window = Self.window(turn: live.turnStart, now: now), start = now - window
+        let color = HistoryPalette.service(page.task.provider)
+        // The main conversation's own work, also while a subagent is shown below.
+        let samples = live.timeline.filter { $0.start <= now && ($0.end >= start || ($0.compactionAt ?? 0) >= start) }
+        let lanes = live.lanes.filter { $0.kind != .user && $0.start <= now && ($0.open == true || $0.end >= start) }
+        let agents = page.agents.filter { !$0.main && ($0.result == .running || $0.last >= start) && $0.start <= now }
+        let rows: [HistoryTracks.Row] = [.model, .tools] + (lanes.contains { $0.kind == .background } ? [.background] : [])
+            + (page.agents.isEmpty ? [] : [.agents]) + (samples.isEmpty ? [] : [.speed, .context])
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                HistoryHeading("liveWindow")
+                Text(historyLabel("liveWindow", HistoryFormat.count(window / 60_000))).font(.system(size: 13.5, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                readout(requests).historyNote().monospacedDigit()
+                // The request under the pointer, else the newest one.
+                Text((samples.first { $0.number == hover } ?? samples.last).map { HistoryTracks.readout($0) } ?? historyLabel("liveEmpty"))
+                    .historyNote().monospacedDigit().lineLimit(1)
             }
-            GeometryReader { proxy in
-                let width = max(1, proxy.size.width - Self.left - Self.axis)
-                Canvas { ctx, _ in draw(&ctx, width: width, requests: requests) }
-                    .onContinuousHover { phase in
-                        if case .active(let p) = phase, p.x >= Self.left, p.x <= Self.left + width { hover = (p.x - Self.left) / width }
-                        else { hover = nil }
-                    }
-            }.frame(height: 196 + shift)
-            if shift > 0 {
-                FlowRow(spacing: 10) {
-                    HistoryLegendItem(color: tint, title: historyLabel("mainRequests"))
-                    HistoryLegendItem(color: Color.secondary.opacity(0.52), title: historyLabel("toolCount"))
-                    HistoryLegendItem(color: tint, title: historyLabel("agentsLiveLegend"), bar: true)
+            HistoryTracks(rows: rows, start: start, end: now, color: color, lanes: lanes, samples: samples, agents: agents,
+                          commands: commands, live: true, heights: (60, 48, 0), hover: $hover)
+            FlowRow(spacing: 12) {
+                if lanes.contains(where: { $0.kind == .model && $0.firstOutput != nil }) {
+                    HistoryLegendItem(color: color, title: historyLabel("waitLegend"))
                 }
+                if !samples.isEmpty { HistoryLegendItem(color: color, title: historyLabel("speedLegend"), bar: true) }
+                if !page.agents.isEmpty { HistoryLegendItem(color: color, title: historyLabel("agentsLiveLegend"), bar: true) }
+                HistoryTokenLegend(samples: samples)
             }
-        }.accessibilityElement(children: .ignore).accessibilityLabel(historyLabel("liveWindow"))
-    }
-
-    private func hovered(_ requests: [HistoryTimelineSample]) -> HistoryTimelineSample? {
-        guard let hover else { return nil }
-        let at = start + Int(hover * Double(HistoryLiveTask.window))
-        return requests.min { abs($0.midpoint - at) < abs($1.midpoint - at) }
-    }
-
-    /// The request under the pointer, else the newest one.
-    private func readout(_ requests: [HistoryTimelineSample]) -> Text {
-        guard let r = hovered(requests) ?? requests.last else { return Text(historyLabel("liveEmpty")) }
-        let context = r.capacity > 0 ? historyLabel("context") + " " + F.percent(100 * Double(r.read + r.write + r.input) / Double(r.capacity)) : nil
-        let parts = [F.time(r.start, seconds: true), r.rate.map { F.rate($0) }, historyLabel("output") + " " + F.tokens(Double(r.output)), context]
-        return Text(parts.compactMap { $0 }.joined(separator: " · "))
-    }
-
-    private func draw(_ ctx: inout GraphicsContext, width: CGFloat, requests: [HistoryTimelineSample]) {
-        let left = Self.left
-        func x(_ at: Int) -> CGFloat { left + width * CGFloat(min(1, max(0, Double(at - start) / Double(HistoryLiveTask.window)))) }
-        func label(_ text: String, _ px: CGFloat, _ py: CGFloat, _ anchor: UnitPoint = .leading, _ color: Color = .secondary) {
-            ctx.draw(Text(text).font(HistoryChart.labelFont).foregroundColor(color), at: CGPoint(x: px, y: py), anchor: anchor)
-        }
-        func block(_ rect: CGRect, _ color: Color, round: CGFloat = 0) {
-            guard rect.width > 0, rect.height > 0 else { return }
-            ctx.fill(Path(roundedRect: rect, cornerRadius: round), with: .color(color))
-        }
-        // Rows: activity 0–20, background 28–42, speed 54–108, context 128–172, times at 188.
-        for (key, y, h) in [("liveActivity", 0.0, 20.0), ("background", 28.0, 14.0)] {
-            label(historyLabel(key), 0, y + h / 2)
-            block(CGRect(x: left, y: y, width: width, height: h), MainPalette.fill, round: 4)
-        }
-        for lane in live.lanes where lane.kind != .user && lane.start <= now && max(lane.end, lane.open == true ? now : lane.end) >= start {
-            let end = lane.open == true ? now : lane.end
-            let a = x(lane.start), b = max(a + 1.5, x(end))
-            switch lane.kind {
-            case .model:
-                block(CGRect(x: a, y: 0, width: b - a, height: 20), tint, round: 1.5)
-                if let first = lane.firstOutput { block(CGRect(x: a, y: 0, width: x(first) - a, height: 20), Color.black.opacity(0.38)) }
-            case .tool:
-                block(CGRect(x: a, y: 0, width: b - a, height: 20), Color.secondary.opacity(0.52), round: 2)
-                if lane.open == true { block(CGRect(x: b - 2, y: 0, width: 2, height: 20), tint) }
-                if b - a > 44, let name = commands[lane.id] ?? lane.tool {
-                    label(String(name.prefix(Int((b - a - 8) / 7))), a + 4, 10, .leading, .primary)
-                }
-            case .background:
-                block(CGRect(x: a, y: 28, width: b - a, height: 14), Color.secondary.opacity(0.3), round: 2)
-                if b - a > 44, let name = commands[lane.id] ?? lane.tool {
-                    label(String(name.prefix(Int((b - a - 8) / 7))), a + 4, 35, .leading, .primary)
-                }
-            case .backgroundWait:
-                ctx.stroke(Path(roundedRect: CGRect(x: a, y: 27, width: b - a, height: 16), cornerRadius: 2),
-                           with: .color(.secondary), style: waitStroke)
-            case .user: break
-            }
-        }
-        if shift > 0 {
-            // Rows 49–78: one bar per subagent, bright while it runs.
-            label(historyLabel("subagents"), 0, 63.5)
-            block(CGRect(x: left, y: 49, width: width, height: 29), MainPalette.fill, round: 4)
-            let slots = HistoryAgentNames.slots(agents, rows: 9)
-            var running = Path(), done = Path()
-            for agent in agents {
-                let on = agent.result == .running
-                let a = x(agent.start), b = max(a + 2, x(on ? now : agent.last))
-                let bar = CGRect(x: a, y: 51 + 3 * CGFloat(slots[agent.id] ?? 0), width: b - a, height: 2)
-                if on { running.addRect(bar) } else { done.addRect(bar) }
-            }
-            ctx.fill(done, with: .color(Color.secondary.opacity(0.4)))
-            ctx.fill(running, with: .color(tint))
-        }
-        // The rows below move down past the subagents' row.
-        ctx.translateBy(x: 0, y: shift)
-        label(historyLabel("speed"), 0, 81)
-        label(historyLabel("context"), 0, 150)
-        // Speed: dots under the rolling median, with the history chart's scale.
-        let scale = HistoryTimeline.SpeedScale(requests)
-        func speedY(_ v: Double) -> CGFloat { 108 - 54 * CGFloat(min(v, scale.top) / max(1, scale.top)) }
-        // Context: each reading holds until the next request, the newest until now.
-        let capacity = requests.map { max($0.capacity, $0.read + $0.write + $0.input) }.max() ?? 0
-        func contextY(_ count: Int) -> CGFloat { 172 - 44 * CGFloat(min(1, Double(count) / Double(max(1, capacity)))) }
-        for (top, base, height, text) in [(scale.top, 108.0, 54.0, { (v: Double) in F.rate(v) }),
-                                          (Double(capacity), 172.0, 44.0, { (v: Double) in F.tokens(v) })] where top > 0 {
-            for step in 0...2 {
-                let y = base - height * Double(step) / 2
-                block(CGRect(x: left, y: y, width: width, height: HistoryChart.hairline), HistoryChart.grid)
-                label(step == 0 ? "0" : text(top * Double(step) / 2), left + width + 6, y)
-            }
-        }
-        if capacity > 0 {
-            var reads = Path(), writes = Path(), inputs = Path()
-            for (i, r) in requests.enumerated() {
-                let next = i + 1 < requests.count ? requests[i + 1] : nil
-                let until = next.map { $0.segment == r.segment ? $0.start : r.end } ?? now
-                let a = x(r.start), b = x(min(r.compactionAt ?? until, until))
-                guard b > a else { continue }
-                let read = contextY(r.read), write = contextY(r.read + r.write), input = contextY(r.read + r.write + r.input)
-                reads.addRect(CGRect(x: a, y: read, width: b - a, height: 172 - read))
-                writes.addRect(CGRect(x: a, y: write, width: b - a, height: read - write))
-                inputs.addRect(CGRect(x: a, y: input, width: b - a, height: write - input))
-            }
-            ctx.fill(reads, with: .color(.teal))
-            ctx.fill(writes, with: .color(.orange))
-            ctx.fill(inputs, with: .color(.indigo))
-        }
-        // The median line breaks at a gap or a new turn, as on the task timeline.
-        var dots = Path(), line = Path(), drawing = false
-        for (i, r) in requests.enumerated() {
-            let mid = x(r.midpoint)
-            if let rate = r.rate { dots.addEllipse(in: CGRect(x: mid - 1.4, y: speedY(rate) - 1.4, width: 2.8, height: 2.8)) }
-            if r.trend == nil || (i > 0 && !r.follows(requests[i - 1])) { drawing = false }
-            if let trend = r.trend {
-                let p = CGPoint(x: mid, y: speedY(trend))
-                if drawing { line.addLine(to: p) } else { line.move(to: p); drawing = true }
-            }
-            if let at = r.compactionAt, at >= start { block(CGRect(x: x(at) - 0.5, y: 128, width: 1, height: 44), .orange) }
-        }
-        ctx.fill(dots, with: .color(tint.opacity(0.4)))
-        ctx.stroke(line, with: .color(tint), style: HistoryChart.line)
-        // Five-minute marks, and now at the right edge.
-        let step = 5 * 60_000, first = (start / step + 1) * step
-        for tick in stride(from: first, to: now - 90_000, by: step) {
-            label(F.time(tick), x(tick), 188, .center)
-        }
-        label(historyLabel("liveNowMark"), left + width, 188, .trailing, tint)
-        block(CGRect(x: left + width - 0.75, y: -shift, width: 1.5, height: 172 + shift), tint.opacity(0.55))
-        if let r = hovered(requests) {
-            block(CGRect(x: x(r.midpoint) - 0.5, y: -shift, width: 1, height: 172 + shift), Color.primary.opacity(0.5))
-        }
-        if requests.isEmpty, !live.lanes.contains(where: { $0.end >= start || $0.open == true }) {
-            label(historyLabel("liveEmpty"), left + width / 2, 81, .center)
-        }
+        }.accessibilityElement(children: .ignore).accessibilityLabel(historyLabel("live"))
     }
 }

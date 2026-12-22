@@ -127,7 +127,7 @@ struct HistoryTaskView: View {
                          many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.requests })) : nil)
                     stat("toolCount", F.count(page.toolCount),
                          many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.tools }))
-                              : historyLabel("commands", F.count(page.commandCount)))
+                              : page.commandCount > 0 ? historyLabel("commands", F.count(page.commandCount)) : nil)
                     stat("speed", F.rate(row.rate.median), median)
                         .frame(width: 146, alignment: .leading)
                     stat("ttft", F.seconds(row.rate.ttftMS), median)
@@ -147,13 +147,13 @@ struct HistoryTaskView: View {
         }
     }
     private var timeSplit: some View {
-        let s = page.split, tint = row.provider.tint
+        let s = page.split, tint = HistoryPalette.service(row.provider), reply = s.reply
         let parts: [(String, Int, Color)] = [
-            ("generating", s.generation, tint), ("firstShort", s.firstOutput, tint.opacity(0.45)),
-            ("model", s.model ?? 0, tint), ("toolCount", s.tools, .primary.opacity(0.60)),
+            ("model", reply.model, tint), ("generating", reply.generation, tint), ("firstShort", reply.firstOutput, tint.opacity(0.45)),
+            ("toolCount", s.tools, HistoryPalette.tool),
             ("subagents", s.subagents, tint),
-            ("waitShort", s.backgroundWait, .primary.opacity(0.3)), ("uncategorized", s.other, .primary.opacity(0.14))
-        ].filter { $0.1 > 0 }
+            ("waitShort", s.backgroundWait, HistoryPalette.background), ("uncategorized", s.other, .primary.opacity(0.14))
+        ].filter { $0.1 > 0 && $0.1 * 200 >= s.total }
         return HistoryCard {
             HistoryHeading("split", F.duration(s.total))
             GeometryReader { geo in
@@ -180,7 +180,7 @@ struct HistoryTaskView: View {
             HStack {
                 HistoryHeading("requests", F.count(r.number) + " / " + F.count(page.count))
                 if !subagents.isEmpty { Text(who).historyNote().lineLimit(1) }
-                if let tag { Text(tag).foregroundStyle(row.provider.tint) }
+                if let tag { Text(tag).foregroundStyle(.secondary) }
                 if r.partial { Text(historyLabel("partial")).historyNote() }
                 Spacer()
                 HistoryArrow { move(-1) }.disabled(r.number == 1)
@@ -229,7 +229,7 @@ struct HistoryTaskView: View {
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Text(historyLabel(tool?.mode.rawValue ?? "mode")).frame(width: 97, alignment: .leading)
-            Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 55)
+            Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 64, alignment: .leading)
             Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .leading)
             Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .leading)
         }.historyTableRow().foregroundStyle(tool == nil ? Color.secondary : Color.primary)

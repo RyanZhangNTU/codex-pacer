@@ -150,7 +150,7 @@ private struct HistoryCycles: View {
     private typealias F = HistoryFormat
     var body: some View {
         let rows = allowance.cycles
-        let color = allowance.provider.tint
+        let color = HistoryPalette.service(allowance.provider)
         HStack(alignment: .center, spacing: 22) {
             chart(rows, color)
             VStack(alignment: .leading, spacing: 7) {
@@ -237,11 +237,11 @@ private struct HistoryDots: View {
     private typealias F = HistoryFormat
     var body: some View {
         let rows = allowance.cycles
-        let color = allowance.provider.tint
+        let color = HistoryPalette.service(allowance.provider)
         let maximum = rows.map { row in
             max((row.apiDollars ?? 0) / 100, row.observations.map(\.dollarsPerPoint).max() ?? 0)
         }.max() ?? 0
-        let top = HistoryChart.top(maximum)
+        let ticks = HistoryScale.ticks(to: maximum), top = ticks.last ?? 1
         Chart {
             ForEach(Array(rows.indices), id: \.self) { i in
                 let row = rows[i]
@@ -283,7 +283,7 @@ private struct HistoryDots: View {
                 }
             }
         }
-        .historyYAxis(top: top, padding: 4) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, 2) }
+        .historyYAxis(ticks: ticks, padding: 4) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, 2) }
         .frame(height: 154)
         VStack(alignment: .leading, spacing: 4) {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))
@@ -294,8 +294,9 @@ private struct HistoryDots: View {
 }
 
 /// The last week's five-hour windows, one bar each, split at the quota's own
-/// reset times. Full windows are bright and say when they ran out; the
-/// readout splits this Mac from other devices, and a click opens the tasks.
+/// reset times. Full windows are bright and say when they ran out; the line
+/// above splits the hovered one between this Mac and other devices, and a
+/// click opens its tasks.
 struct HistoryWindows: View {
     @ObservedObject var state: HistoryPageState
     let allowance: HistoryAllowance
@@ -312,12 +313,25 @@ struct HistoryWindows: View {
         }
     }
 
+    /// The window under the pointer, or how many ran out.
+    private func readout(_ rows: [HistoryWindowUse]) -> HistoryReadout {
+        guard let i = focus, rows.indices.contains(i) else {
+            return .init(title: historyLabel("shortUsed"), value: F.count(rows.filter { $0.exhaustedAt != nil }.count))
+        }
+        let w = rows[i]
+        return .init(title: day(w.start) + " " + F.time(w.start) + "–" + F.time(w.reset), value: F.percent(w.used),
+                     note: [w.exhaustedAt.map { historyLabel("ranOutAt", F.time($0)) },
+                            w.local.map { historyLabel("shortLocal") + " " + F.percent($0) },
+                            w.other.map { historyLabel("other") + " " + F.percent($0) },
+                            w.ended.flatMap(ended)].compactMap { $0 }.joined(separator: " · "))
+    }
+
     var body: some View {
         let rows = allowance.windows
-        let tint = allowance.provider.tint
+        let color = HistoryPalette.service(allowance.provider)
         let calendar = Calendar.current
         // Each day's first window carries the day's name.
-        let firsts = rows.indices.filter { i in i == 0 || !calendar.isDate(F.date(rows[i].start), inSameDayAs: F.date(rows[i - 1].start)) }
+        let firsts = Set(rows.indices.filter { i in i == 0 || !calendar.isDate(F.date(rows[i].start), inSameDayAs: F.date(rows[i - 1].start)) })
         // Times above full windows keep apart on a narrow chart.
         let spacing = max(1, Int((34 * Double(rows.count) / 600).rounded(.up)))
         var last = -spacing
@@ -326,14 +340,14 @@ struct HistoryWindows: View {
             last = i
             return true
         })
+        readout(rows)
         Chart {
             ForEach(rows.indices, id: \.self) { i in
                 let w = rows[i]
                 BarMark(x: .value(historyLabel("windows"), String(i)), yStart: .value("", 0.0), yEnd: .value("", w.used),
                         width: .ratio(0.62))
                     .clipShape(HistoryBarShape(maximumWidth: 18))
-                    .foregroundStyle(tint.opacity(w.exhaustedAt != nil ? 1 : Self.dim))
-                    .opacity(focus == nil || focus == i ? 1 : 0.7)
+                    .foregroundStyle(color.opacity(w.exhaustedAt != nil ? 1 : Self.dim))
                     .accessibilityLabel(day(w.start) + " " + F.time(w.start))
                     .accessibilityValue(F.percent(w.used))
                     .annotation(position: .top, spacing: 3) {
@@ -341,60 +355,26 @@ struct HistoryWindows: View {
                     }
             }
         }
-        .chartXAxis {
-            AxisMarks(values: firsts.map(String.init)) { v in
-                if let key = v.as(String.self), let i = Int(key), firsts.contains(i) {
-                    AxisValueLabel { HistoryChart.label(day(rows[i].start)) }
-                }
-            }
-        }
+        .historyColumnsAxis(rows.map { day($0.start) }, labeled: firsts, current: nil)
         .historyYAxis(top: 100, endPadding: 16) { F.percent($0) }
+        .chartBackground { HistoryFocusBand(proxy: $0, count: rows.count, focus: focus) }
         .chartOverlay { proxy in
-            GeometryReader { geo in
-                if let anchor = proxy.plotFrame {
-                    let rect = geo[anchor]
-                    let index = { (p: CGPoint) -> Int? in
-                        guard rect.contains(p) else { return nil }
-                        return proxy.value(atX: p.x - rect.minX, as: String.self).flatMap(Int.init).flatMap { rows.indices.contains($0) ? $0 : nil }
-                    }
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            if case .active(let p) = phase { focus = index(p) } else { focus = nil }
-                        }
-                        .onTapGesture { p in
-                            guard let i = index(p) else { return }
-                            let w = rows[i], now = Int(state.now().timeIntervalSince1970 * 1000)
-                            state.openTasks { $0.range = .span(w.start, max(w.start + 1, min(w.reset, now))); $0.provider = allowance.provider }
-                        }
-                    if let i = focus, rows.indices.contains(i) {
-                        let w = rows[i]
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(day(w.start) + " " + F.time(w.start) + "–" + F.time(w.reset)).bold()
-                            Text(historyLabel("quotaUsed", F.percent(w.used)))
-                            if let at = w.exhaustedAt { Text(historyLabel("ranOutAt", F.time(at))) }
-                            if let local = w.local { Text(historyLabel("shortLocal") + " " + F.percent(local)) }
-                            if let other = w.other { Text(historyLabel("other") + " " + F.percent(other)) }
-                            if let end = w.ended.flatMap(ended) { Text(end).foregroundStyle(MainPalette.attention) }
-                        }
-                        .font(.caption).padding(8).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 7))
-                        .frame(maxWidth: .infinity, alignment: i < rows.count / 2 ? .trailing : .leading)
-                        .allowsHitTesting(false)
-                    }
-                }
+            HistoryPointer(proxy: proxy, count: rows.count, focus: $focus) { i in
+                let w = rows[i], now = Int(state.now().timeIntervalSince1970 * 1000)
+                state.openTasks { $0.range = .span(w.start, max(w.start + 1, min(w.reset, now))); $0.provider = allowance.provider }
             }
         }
-        .frame(height: 124)
+        .frame(height: 132)
         HStack(spacing: 14) {
-            HistoryLegendItem(color: tint, title: historyLabel("fullWindow"))
-            HistoryLegendItem(color: tint.opacity(Self.dim), title: historyLabel("openWindow"))
-            Spacer()
-            Text(historyLabel("shortUsed") + " " + F.count(rows.filter { $0.exhaustedAt != nil }.count)).historyNote()
+            HistoryLegendItem(color: color, title: historyLabel("fullWindow"))
+            HistoryLegendItem(color: color.opacity(Self.dim), title: historyLabel("openWindow"))
         }
     }
 }
 
 struct HistoryQuotaStrip: View {
     let allowance: HistoryAllowance
+    @State private var focus: Int?
     private typealias F = HistoryFormat
 
     static func bars(_ allowance: HistoryAllowance, grouped: Bool) -> [HistoryBar] {
@@ -404,26 +384,28 @@ struct HistoryQuotaStrip: View {
         for (i, bar) in allowance.bars.enumerated() {
             guard let total = bar.observed else { continue }
             let key = grouped || bar.local == nil ? p.displayName : historyLabel("local")
-            result.append(.init(index: i, key: key, color: p.tint, value: bar.local ?? total, group: group))
+            result.append(.init(index: i, key: key, color: HistoryPalette.service(p), value: bar.local ?? total, group: group))
             if let other = bar.other {
                 result.append(.init(index: i, key: historyLabel("other"),
-                                    color: p.tint.opacity(HistoryChart.secondaryOpacity), value: other, group: group))
+                                    color: HistoryPalette.service(p).opacity(HistoryChart.secondaryOpacity), value: other, group: group))
             }
         }
         return result
     }
 
     var body: some View {
-        let total = allowance.total
+        let slot = focus.flatMap { allowance.bars.indices.contains($0) ? allowance.bars[$0] : nil }
+        let total = slot ?? allowance.total, color = HistoryPalette.service(allowance.provider)
         HStack(spacing: 12) {
             Text(F.percent(total.observed)).historyValue()
             // A gap can withhold the total split while individual bars still have both shares.
             if total.local != nil || allowance.bars.contains(where: { $0.local != nil }) {
-                HistoryLegendItem(color: allowance.provider.tint,
-                                  title: historyLabel("shortLocal") + (total.local.map { " " + F.percent($0) } ?? ""))
-                HistoryLegendItem(color: allowance.provider.tint.opacity(HistoryChart.secondaryOpacity),
+                HistoryLegendItem(color: color, title: historyLabel("shortLocal") + (total.local.map { " " + F.percent($0) } ?? ""))
+                HistoryLegendItem(color: color.opacity(HistoryChart.secondaryOpacity),
                                   title: historyLabel("other") + (total.other.map { " " + F.percent($0) } ?? ""))
             }
+            Spacer(minLength: 0)
+            if let slot { HistoryReadout(title: F.time(slot.start) + "–" + F.time(slot.start + 900_000)) }
         }
         // Label every third whole hour, whatever time the window starts.
         let calendar = Calendar.current
@@ -431,8 +413,10 @@ struct HistoryQuotaStrip: View {
             let time = calendar.dateComponents([.hour, .minute], from: F.date(allowance.bars[i].start))
             return time.minute == 0 && (time.hour ?? 1).isMultiple(of: 3)
         })
-        HistoryBars(labels: allowance.bars.map { F.time($0.start) }, bars: Self.bars(allowance, grouped: false),
-                    metric: .quota, height: 82, axisLabelWidth: 40, labeled: hours)
+        let bars = Self.bars(allowance, grouped: false)
+        HistoryColumns(labels: allowance.bars.map { F.time($0.start) }, bars: bars,
+                       ticks: HistoryScale.ticks(to: max(1, HistoryColumns.maximum(bars))), axis: { F.percent($0) },
+                       focus: $focus, height: 104, axisLabelWidth: 40, labeled: hours)
     }
 }
 

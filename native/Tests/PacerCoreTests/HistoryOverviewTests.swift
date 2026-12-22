@@ -236,6 +236,39 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(model.previous?.median, 50)
     }
 
+    func testBusyModelKeepsItsRequestCountAndOneAnswer() throws {
+        // 2,000 replies in one day are thinned for the store, each kept one
+        // standing for several; two replies the day before weigh as two.
+        var busy = segment("busy", monday + day, minutes: 600)
+        for i in 0..<2000 {
+            busy.requests["r\(i)"] = request("r\(i)", monday + day + i * 17_000, output: i < 1500 ? 300 : 600)
+        }
+        var quiet = segment("quiet", monday, minutes: 60)
+        quiet.requests = ["q1": request("q1", monday + minute, output: 30), "q2": request("q2", monday + 5 * minute, output: 30)]
+        let records = [HistoryDay(segments: ["busy": busy, "quiet": quiet])]
+        func overview() throws -> HistoryOverview {
+            try .make(days: records, query: .init(.week, anchor: now), now: now, calendar: calendar, pricing: .bundled())
+        }
+        let kept = try HistoryAnalytics(days: records, query: .init(.day, anchor: (monday + day).historyDate), now: now,
+                                        calendar: calendar, pricing: .bundled()).rollup().speeds.values.first
+        XCTAssertLessThanOrEqual(kept?.count ?? .max, 512)
+        let model = try XCTUnwrap(overview().models.first)
+        XCTAssertEqual(model.speed?.samples, 2002)
+        XCTAssertEqual(model.speed?.median, 100)
+        XCTAssertEqual(model.speed?.high, 200)
+        XCTAssertEqual(model.byDate.compactMap { $0?.samples }, [2, 2000])
+        // The same records always give the same numbers.
+        for _ in 0..<3 {
+            let again = try XCTUnwrap(overview().models.first)
+            XCTAssertEqual(again.speed?.median, model.speed?.median)
+            XCTAssertEqual(again.byHour.map { $0?.median }, model.byHour.map { $0?.median })
+        }
+        // Equal weights interpolate as plain percentiles do.
+        let band = try XCTUnwrap(HistoryBand([(10, 1), (20, 1), (30, 1), (40, 1), (50, 1)]))
+        XCTAssertEqual([band.low, band.median, band.high], [14, 30, 46])
+        XCTAssertNil(HistoryBand([]))
+    }
+
     func testOverviewHighlightsMatchThePeriodSummary() async throws {
         // Twice last week's tokens and time.
         var past = segment("past", monday - 7 * day + 9 * hour, minutes: 60)

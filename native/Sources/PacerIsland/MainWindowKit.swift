@@ -7,7 +7,7 @@ import SwiftUI
 /// adapt to light and dark; the island's components sit on `islandSurface`,
 /// which stays dark like the island itself.
 enum MainPalette {
-    private static func dynamic(dark: NSColor, light: NSColor) -> Color {
+    static func dynamic(dark: NSColor, light: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
         })
