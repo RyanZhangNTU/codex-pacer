@@ -109,7 +109,7 @@ enum HistoryFormat {
     /// A short API value for chart labels: "$49".
     static func wholeDollars(_ value: Double) -> String { "$" + String(format: "%.0f", locale: L10n.locale, value) }
     static func money(_ value: Double) -> String {
-        value.formatted(.currency(code: "CNY").locale(L10n.locale).precision(.fractionLength(2)))
+        value.formatted(.currency(code: "CNY").presentation(.narrow).locale(L10n.locale).precision(.fractionLength(2)))
     }
     static func amount(_ u: HistoryUsage) -> String {
         if let cost = u.cny { return money(cost) }

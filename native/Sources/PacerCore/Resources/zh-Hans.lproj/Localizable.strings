@@ -1129,6 +1129,14 @@
 "main.attention.quota_waits" = "处理之前，额度不会更新";
 "main.attention.codex_cli" = "找不到 CLI 时无法读取 Codex 额度";
 "main.overview.details" = "详情";
+"overview.ended" = "最近结束";
+"overview.ended_at" = "结束";
+"overview.hit" = "命中 %@";
+"overview.all_tasks" = "全部任务";
+"overview.used_today" = "今天用了 %@";
+"overview.balance" = "余额";
+"overview.runway" = "可用%@";
+"overview.runs" = "运行";
 "main.overview.running" = "正在进行";
 "harness.ready" = "正在监测本地任务";
 "harness.local_tasks" = "本地任务";
@@ -2204,6 +2212,7 @@
 "history.agentsLegend" = "子代理（一条一个，叠起来的是同时在跑）";
 "history.agentsLiveLegend" = "子代理（亮的在跑，灰的已完成）";
 "history.agentsRunning" = "%@ 个运行中";
+"history.agentsRunningMore" = "另有 %@ 个运行中";
 "history.agentsMore" = "另有 %@ 个已完成";
 "history.quotaWeekly" = "额度（周均）";
 "history.sortedBy" = "排序：%@";

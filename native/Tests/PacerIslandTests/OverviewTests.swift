@@ -1,0 +1,376 @@
+import AppKit
+import SwiftUI
+import XCTest
+import PacerMacSupport
+import PacerTestSupport
+@testable import PacerCore
+@testable import PacerIsland
+
+/// A Friday at 16:42:30 with a task in every state: one waits for approval, one
+/// runs a command beside another call and a background server, one waits for its
+/// subagents, one runs on a host, one thinks, one has no History, one is
+/// unconfirmed, and some have ended.
+struct OverviewExample {
+    let now: Date
+    private(set) var day = HistoryDay()
+    private(set) var activities: [SessionActivity] = []
+    /// History ids to the island's.
+    private(set) var ids: [String: String] = [:]
+    private(set) var commands: [String: String] = [:]
+    private(set) var agents: [String: HistoryAgentName] = [:]
+    /// What History finds of the tasks that ended.
+    let titles: [String: String]
+    private var steps = 0
+
+    private var at: Int { now.historyMS }
+    private static let minute = 60_000
+
+    init() {
+        now = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 18, hour: 16, minute: 42, second: 30))!
+        let minute = Self.minute, zh = L10n.language == .simplifiedChinese
+        titles = zh ? ["ended": "审阅发布说明", "morning": "重跑周报数据", "fix": "修复登录页跳转", "noon": "清洗缺失字段", "tests": "补齐历史记录测试", "night": "首屏文案第二稿"]
+            : ["ended": "Review the release notes", "morning": "Run the weekly report again", "fix": "Fix the sign-in redirect", "noon": "Clean up missing fields",
+               "tests": "Add the missing history tests", "night": "Second draft of the headline"]
+
+        // Asks to run a command.
+        var release = work("release", .claude, "claude-opus-5-6", "notes-app", from: at - 6 * minute, to: at - 40_000, context: 128_000, capacity: 1_000_000)
+        release.tools["publish"] = .init(id: "publish", name: "Bash", start: at - 14_000, mode: .foreground)
+        add(release)
+        commands["publish"] = "cd ~/code/notes-app && npm publish --access public --tag latest"
+        island("release", release, title: zh ? "发布前检查" : "Check the release", .waiting(.approval), started: at - 6 * minute, since: at - 12_000, percent: 82, effort: "high")
+
+        // Runs its tests and another call, with a server in the background.
+        var app = work("app", .codex, "gpt-6.3-astra", "codex-pacer", from: at - 22 * minute, to: at - 60_000, context: 96_000, capacity: 272_000)
+        app.tools["test"] = .init(id: "test", name: "Bash", start: at - 47_000, mode: .foreground)
+        app.tools["search"] = .init(id: "search", name: "Bash", start: at - 3_000, mode: .foreground)
+        app.tools["server"] = .init(id: "server", name: "Bash", start: at - 12 * minute, mode: .background)
+        add(app)
+        commands["test"] = "swift test --filter HistoryStoreTests --filter HistoryOverviewTests"
+        commands["server"] = "npm run dev -- --port 4173"
+        island("app", app, title: L10n.text("demo.optimize"), .working(.tool), started: at - 22 * minute, since: at - 47_000, percent: 64, effort: "xhigh")
+
+        // Waits for three subagents; two have finished.
+        var page = work("page", .claude, "claude-opus-5-6", "landing-page", from: at - 9 * minute, to: at - 4 * minute, context: 61_000, capacity: 1_000_000)
+        page.tools["agents"] = .init(id: "agents", name: "Agent", start: at - 4 * minute, mode: .foreground)
+        add(page)
+        let helpers: [(String, String, Int, Int?)] = [("helper-1", zh ? "对照三种首屏排版" : "Compare three hero layouts", 8, 5), ("helper-2", zh ? "收集旧页面的截图" : "Collect screenshots of the old page", 7, 6),
+            ("helper-3", zh ? "检查手机上的换行" : "Check line breaks on phones", 4, nil), ("helper-4", zh ? "核对颜色对比度" : "Measure color contrast", 4, nil), ("helper-5", zh ? "整理图片尺寸" : "List image sizes", 3, nil)]
+        for (id, name, from, until) in helpers {
+            var helper = work(id, .claude, id == "helper-4" ? "claude-haiku-5-5" : "claude-sonnet-5-6", "landing-page", from: at - from * minute,
+                              to: until.map { at - $0 * minute } ?? at - 9_000, context: 30_000, capacity: 200_000, ends: until == nil ? nil : .completed)
+            helper.parent = "page"
+            if id == "helper-3" { helper.tools["look"] = .init(id: "look", name: "mcp__browser__screenshot", start: at - 6_000, mode: .foreground) }
+            add(helper)
+            agents[id] = .init(title: name, type: id == "helper-5" ? "Explore" : nil)
+        }
+        island("page", page, title: zh ? "落地页首屏改版" : "Redesign the landing page", .working(.tool), started: at - 9 * minute, since: at - 4 * minute, percent: 45, effort: "high")
+
+        // Runs a command on a host, whose text stays there.
+        var remote = work("remote", .claude, "claude-sonnet-5-6", "research-scripts", from: at - 14 * minute, to: at - 80_000, context: 210_000, capacity: 1_000_000, host: "build")
+        remote.tools["train"] = .init(id: "train", name: "Bash", start: at - 72_000, mode: .foreground)
+        add(remote)
+        island("remote", remote, title: zh ? "跑通评测脚本" : "Get the evaluation script to run", .working(.tool), started: at - 14 * minute, since: at - 72_000, effort: "medium")
+
+        // Thinks, and pays by the token.
+        let data = work("data", .deepseek, "deepseek-v4-pro", "data-pipeline", from: at - 3 * minute, to: at - 21_000, context: 118_000, capacity: 1_048_576, cost: 45_000_000)
+        add(data)
+        island("data", data, title: zh ? "汇总实验结果" : "Summarize the results", .working(.thinking), started: at - 3 * minute, since: at - 21_000, effort: "high")
+
+        // A service without History.
+        var sync = SessionActivity.observedSession(provider: .antigravity, session: "00000000-0000-4000-8000-000000000901", stage: .thinking, at: now)
+        sync.applyObservedTurn(.working(.thinking), id: "turn", started: now.addingTimeInterval(-130), at: now.addingTimeInterval(-20), live: true, model: "Gemini 3.5 Pro", effort: "high")
+        sync.applyObservedTitle(zh ? "同步冲突处理" : "Resolve sync conflicts", project: "notes-app")
+        sync.context.measure(TaskContextLevel(used: 122_000, capacity: 512_000, at: now))
+        activities.append(sync)
+
+        // Nothing is known of this one any more.
+        var lost = SessionActivity(id: AgentProvider.codex.activityID(sessionID: "00000000-0000-4000-8000-000000000902", sourceHostID: nil), provider: .codex,
+                                   sessionID: "00000000-0000-4000-8000-000000000902")
+        lost.applyObservedTitle(zh ? "整理依赖版本" : "Tidy up the dependencies", project: "notes-app")
+        lost.applyObservedTurn(.working(.thinking), id: "lost", started: now.addingTimeInterval(-1_500), at: now.addingTimeInterval(-400), live: true, model: "gpt-6.3-astra", effort: "high")
+        lost.markUnconfirmed()
+        activities.append(lost)
+
+        // What ended: one the user hasn't seen, and History's.
+        let ended = work("ended", .claude, "claude-opus-5-6", "codex-pacer", from: at - 31 * minute, to: at - 11 * minute, context: 90_000, capacity: 1_000_000, ends: .completed)
+        add(ended)
+        island("ended", ended, title: L10n.text("demo.review_notes"), .finished, started: at - 31 * minute, since: at - 11 * minute, effort: "high")
+        for (id, provider, model, project, from, length, ends) in [
+            ("morning", AgentProvider.codex, "gpt-6.3-astra", "research-scripts", 7 * 60 + 20, 55, HistoryState.completed), ("fix", .claude, "claude-opus-5-6", "notes-app", 6 * 60, 38, .interrupted),
+            ("noon", .deepseek, "deepseek-v4-pro", "data-pipeline", 4 * 60 + 10, 26, .completed), ("tests", .codex, "gpt-6.3-astra", "codex-pacer", 2 * 60 + 30, 71, .failed),
+            ("night", .claude, "claude-opus-5-6", "landing-page", 19 * 60, 64, .completed)] as [(String, AgentProvider, String, String, Int, Int, HistoryState)] {
+            add(work(id, provider, model, project, from: at - from * minute, to: at - (from - length) * minute, context: 60_000, capacity: 272_000, ends: ends))
+        }
+        for q in 0..<67 {
+            let when = Calendar.current.startOfDay(for: now).historyMS + q * 15 * minute
+            for (provider, used) in [(AgentProvider.codex, 52.0 + Double(q) / 14), (.claude, 24.0 + Double(q) / 7)] {
+                day.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10_080, reset: at + 2 * 86_400_000, at: when, used: used.rounded()))
+            }
+        }
+    }
+
+    private mutating func add(_ segment: HistorySegment) { day.segments[segment.id] = segment }
+
+    /// Replies with a call after each, up to `to`.
+    private mutating func work(_ id: String, _ provider: AgentProvider, _ model: String, _ project: String, from: Int, to: Int, context: Int, capacity: Int,
+                               host: String? = nil, cost: Int? = nil, ends: HistoryState? = nil) -> HistorySegment {
+        var s = HistorySegment(id: id, session: id, provider: provider, project: project, model: model, start: from, last: ends == nil ? at - 5_000 : to,
+                               partial: false, marks: [.init(at: from, state: .running)])
+        s.host = host
+        if host != nil { s.transport = .ssh }
+        if let ends { s.marks.append(.init(at: to, state: ends)) }
+        var t = from + 1_200, level = context
+        while true {
+            let n = steps, length = 6_000 + n * 1_733 % 14_000
+            guard t + length <= to else { break }
+            let rate = (provider == .codex ? 118.0 : provider == .deepseek ? 41 : 86) * (0.78 + Double(n * 37 % 45) / 100)
+            let key = "\(id)-r\(n)"
+            s.requests[key] = .init(id: key, at: t + length, model: model,
+                tokens: .init(input: 320, read: level - 2_400, write: provider == .claude ? 2_000 : 0, write1h: provider == .claude ? 2_000 : nil, output: Int(rate * Double(length) / 1000)),
+                start: t, end: t + length, ttft: 1_100 + n % 5 * 160, timing: .reported, firstOutput: .reported, context: level, capacity: capacity, costNanoCNY: cost, scope: "demo")
+            let pause = 1_500 + n * 2_311 % 9_000
+            let tool = "\(id)-t\(n)"
+            s.tools[tool] = .init(id: tool, name: ["Read", "Edit", "Bash", "Grep"][n % 4], start: t + length + 200, end: min(to, t + length + pause), mode: .foreground)
+            t += length + pause + 300
+            level += 900 + n * 71 % 700
+            steps += 1
+        }
+        s.context = level; s.capacity = capacity; s.contextAt = min(t, to)
+        return s
+    }
+
+    private mutating func island(_ id: String, _ segment: HistorySegment, title: String, _ state: SessionActivity.ObservedTurnState, started: Int, since: Int,
+                                 percent: Int? = nil, effort: String) {
+        let host = segment.host == nil ? nil : "remote-ssh-discovered:build"
+        let thread = String(format: "00000000-0000-4000-8000-%012d", 800 + activities.count)
+        var value = SessionActivity(id: segment.provider.activityID(sessionID: thread, sourceHostID: host), sourceHost: host.map { _ in "build-server" },
+                                    sourceHostID: host, provider: segment.provider, sessionID: thread)
+        value.applyObservedTitle(title, project: segment.project)
+        value.applyObservedTurn(state, id: id, started: started.historyDate, at: since.historyDate, live: true, model: segment.model, effort: effort)
+        value.context.measure(TaskContextLevel(used: segment.context ?? 0, capacity: segment.capacity, at: now))
+        if let percent { value.reportProgress(percent, at: now.addingTimeInterval(-40), turnID: id) }
+        if let last = segment.requests.values.max(by: { $0.at < $1.at }), let from = last.start, let end = last.end {
+            let response = ResponsePerformance(responseID: last.id, turnID: id, outputTokens: last.tokens.output ?? 0, startedAt: from.historyDate, completedAt: end.historyDate, source: .requestUsage)
+            SessionPerformanceUpdate(id: value.id, turnID: id, response: response, firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &value)
+        }
+        activities.append(value)
+        ids[id] = value.id
+    }
+
+    /// A store with these records, kept since ten days ago.
+    func recorder(in root: URL) -> HistoryRecorder {
+        let clock = SettableClock(now.addingTimeInterval(-10 * 86_400))
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { clock.now })
+        for provider in [AgentProvider.codex, .claude] {
+            recorder.bind(provider, home: URL(fileURLWithPath: "/sample"))
+                .quota(.init(buckets: [], capturedAt: clock.now, accountScope: "demo", resetCredits: nil))
+        }
+        recorder.queue.sync {
+            for s in day.segments.values { recorder.store.edit(HistoryStore.day(s.start)) { $0.segments[s.id] = s } }
+            for var q in day.quota {
+                q.scope = recorder.verifiedAccount(q.provider)?.scope ?? q.scope
+                recorder.store.edit(HistoryStore.day(q.at)) { $0.quota.append(q) }
+            }
+        }
+        clock.now = now
+        return recorder
+    }
+
+    /// Reads that store; the island's ids, commands and names are the sample's.
+    func actions(_ recorder: HistoryRecorder) -> HistorySourceActions {
+        let clock = now, ids = ids, commands = commands, agents = agents, titles = titles
+        var actions = HistorySourceActions.local(recorder, lookup: nil, now: { clock })
+        actions.liveIDs = { candidates in ids.filter { id in candidates.contains { $0.id == id.value } } }
+        actions.lookup = { records, _ in
+            var detail = HistoryText()
+            detail.titles = titles.filter { title in records.contains { $0.session == title.key } }
+            return detail
+        }
+        actions.running = { _, _, calls, names in
+            var detail = HistoryLiveDetail()
+            detail.commands = commands.filter { calls.contains($0.key) }
+            detail.agents = agents.filter { names.contains($0.key) }
+            return detail
+        }
+        return actions
+    }
+}
+
+final class SettableClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time: Date
+    init(_ time: Date) { self.time = time }
+    var now: Date {
+        get { lock.withLock { time } }
+        set { lock.withLock { time = newValue } }
+    }
+}
+
+@MainActor
+final class OverviewTests: XCTestCase {
+    private func example() throws -> (OverviewExample, OverviewState, HistorySourceActions, ActivityTaskPresentation) {
+        let name = testDefaultsName("overview")
+        addTeardownBlock { removeTestDefaults(name) }
+        let example = OverviewExample()
+        let actions = example.actions(example.recorder(in: URL(fileURLWithPath: name).deletingLastPathComponent()))
+        let tasks = ActivityTaskPresentation(activities: example.activities, requests: [], inbox: CompletionInbox(),
+                                             options: .init(progressRingProviders: Set(AgentProvider.allCases)), at: example.now)
+        let state = OverviewState()
+        // The tests read by themselves, not in the loop.
+        state.setVisible(false)
+        return (example, state, actions, tasks)
+    }
+
+    func testCardsJoinTheIslandWithHistory() async throws {
+        let (example, state, actions, tasks) = try example()
+        state.connect(actions, hidden: false)
+        let release = try XCTUnwrap(example.activities.first), sync = try XCTUnwrap(example.activities.first { $0.provider == .antigravity })
+        XCTAssertTrue(state.pending(release))
+        XCTAssertFalse(state.pending(sync), "History records nothing of this service")
+        state.follow(.init(example.activities, in: tasks))
+        await state.read(actions)
+        XCTAssertFalse(state.pending(release))
+
+        let listing = OverviewScreen.Listing(tasks, state, hidesProjects: false)
+        XCTAssertEqual(listing.active, 6)
+        XCTAssertEqual(listing.cards.count, 7)
+        XCTAssertEqual(listing.cards.first?.task.id, release.id, "A task that waits for the user comes first")
+        func card(_ id: String) throws -> OverviewScreen.Listing.Card { try XCTUnwrap(listing.cards.first { $0.task.id == example.ids[id] }) }
+        let asks = try card("release").task
+        XCTAssertEqual(asks.state, .waiting)
+        XCTAssertEqual(asks.step.command, "npm publish --access public --tag latest")
+        let app = try card("app").task
+        XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs"), command: example.commands["test"], others: 1,
+                                       since: example.now.addingTimeInterval(-47)))
+        XCTAssertEqual(app.lines.map(\.title), [example.commands["server"]])
+        let page = try card("page").task
+        XCTAssertEqual(page.step.text, L10n.text("subagent.waiting_parent"))
+        XCTAssertEqual(page.lines.map(\.title), ["helper-3", "helper-4", "helper-5"].map { example.agents[$0]?.title })
+        XCTAssertEqual(page.lines.first?.status, historyLabel("liveTool", "screenshot"))
+        XCTAssertEqual(page.finished, 2)
+        let remote = try card("remote").task
+        XCTAssertEqual(remote.step.text, historyLabel("liveTool", "Bash"))
+        XCTAssertNil(remote.step.command)
+        XCTAssertEqual(remote.source, "build-server")
+        XCTAssertNotNil(try card("data").task.turn?.cny)
+        let plain = try XCTUnwrap(listing.cards.first { $0.task.id == sync.id })
+        XCTAssertNil(plain.page)
+        XCTAssertFalse(plain.pending)
+        XCTAssertEqual(listing.cards.last?.task.state, .unconfirmed)
+
+        // Each ending shows once, with its numbers; the running tasks are not among them.
+        XCTAssertEqual(listing.endings.map(\.id), ["ended", "tests", "noon", "fix", "morning", "night"])
+        XCTAssertEqual(listing.endings.first?.activity, example.ids["ended"])
+        XCTAssertNotNil(listing.endings.first?.tokens)
+        XCTAssertEqual(state.quotaToday[.codex], 5)
+        XCTAssertEqual(state.quotaToday[.claude], 9)
+    }
+
+    /// Names stay out of the page, and nothing asks for them.
+    func testHiddenProjectNames() async throws {
+        let (example, state, source, tasks) = try example()
+        var actions = source
+        actions.running = { _, _, _, _ in XCTFail("Commands and names are hidden"); return .init() }
+        actions.lookup = { _, _ in XCTFail("Titles are hidden"); return .init() }
+        state.connect(actions, hidden: true)
+        state.follow(.init(example.activities, in: tasks))
+        await state.read(actions)
+        let listing = OverviewScreen.Listing(tasks, state, hidesProjects: true)
+        XCTAssertTrue(listing.cards.allSatisfy { $0.task.project == nil && $0.task.step.command == nil })
+        XCTAssertEqual(Set(listing.endings.dropFirst().map(\.title)), [L10n.text("activity.hidden_name")])
+    }
+
+    /// A command that can't be found is asked for three times, ten seconds apart.
+    func testQuestionsWithoutAnAnswerStop() async throws {
+        let (example, state, source, tasks) = try example()
+        let clock = SettableClock(example.now), app = example.ids["app"], asked = expectation(description: "asked")
+        asked.expectedFulfillmentCount = 3
+        asked.assertForOverFulfill = true
+        var actions = source
+        actions.now = { clock.now }
+        actions.liveIDs = { _ in ["app": app ?? ""] }
+        actions.running = { _, _, _, _ in asked.fulfill(); return .init() }
+        state.connect(actions, hidden: false)
+        state.follow(.init(example.activities, in: tasks))
+        for wait in [0, 1, 11, 11, 11, 11] as [Double] { clock.now += wait; await state.read(actions) }
+        await fulfillment(of: [asked], timeout: 1)
+    }
+
+    /// A task that Overview opened is found by its own days, and Back returns there.
+    func testATaskPageLeadsBackToOverview() async throws {
+        let (example, _, actions, _) = try example()
+        let live = try await actions.liveTasks(["app"]), read = try await actions.today(false)
+        let running = try XCTUnwrap(live.pages["app"]?.task), night = try XCTUnwrap(read?.ended.first { $0.id == "night" })
+        for link in [HistoryTaskLink(running, now: example.now), HistoryTaskLink(.init(id: night.id, day: night.day, last: night.last))] {
+            let page = HistoryPageState(pane: .tasks, task: link)
+            var returned = 0
+            page.returns = { returned += 1 }
+            page.connect(actions, hidden: false)
+            for _ in 0..<40 { if page.page?.task == nil { try await Task.sleep(for: .milliseconds(25)) } }
+            XCTAssertEqual(page.page?.task?.task.id, link.id)
+            XCTAssertNil(page.list, "The list isn't read for a page that returns elsewhere")
+            page.back()
+            XCTAssertEqual(returned, 1)
+            page.leave()
+        }
+    }
+
+    func testReadsOnlyWhileThePageIsOnScreen() throws {
+        let state = OverviewState()
+        XCTAssertTrue(state.reads)
+        state.setCovered(true)
+        XCTAssertFalse(state.reads, "A task page is open on top")
+        state.setVisible(false); state.setCovered(false)
+        XCTAssertFalse(state.reads)
+        state.setVisible(true)
+        XCTAssertTrue(state.reads)
+    }
+
+    /// The clocks stand still while the page is away, and go on when it returns.
+    func testClocksGoOnWhenThePageReturns() async throws {
+        final class Count { var ticks = 0 }
+        struct Clock: View {
+            let runs: Bool
+            let count: Count
+            var body: some View {
+                TimelineView(OverviewTicks(step: 0.05, runs: runs)) { context in
+                    let _ = (count.ticks += 1)
+                    Text(String(context.date.timeIntervalSinceReferenceDate))
+                }
+            }
+        }
+        _ = NSApplication.shared
+        let count = Count(), host = NSHostingView(rootView: Clock(runs: false, count: count).frame(width: 200, height: 40))
+        let window = NSWindow(contentRect: CGRect(x: -16000, y: 0, width: 200, height: 40), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func ticks() async throws -> Int {
+            host.layoutSubtreeIfNeeded()
+            let before = count.ticks
+            try await Task.sleep(for: .milliseconds(300))
+            return count.ticks - before
+        }
+        let still = try await ticks()
+        XCTAssertLessThanOrEqual(still, 1)
+        host.rootView = Clock(runs: true, count: count).frame(width: 200, height: 40)
+        let running = try await ticks()
+        XCTAssertGreaterThanOrEqual(running, 3)
+        host.rootView = Clock(runs: false, count: count).frame(width: 200, height: 40)
+        _ = try await ticks()
+        let stopped = try await ticks()
+        XCTAssertLessThanOrEqual(stopped, 1)
+    }
+
+    func testClocksCountWholeStepsAndStopWithThePage() {
+        let start = Date(timeIntervalSinceReferenceDate: 100.4)
+        let ticks = Array(OverviewTicks(runs: true).entries(from: start, mode: .normal).prefix(3)).map(\.timeIntervalSinceReferenceDate)
+        XCTAssertEqual(ticks, [100, 101, 102])
+        XCTAssertEqual(Array(OverviewTicks(step: 4, runs: true).entries(from: start, mode: .normal).prefix(2)).map(\.timeIntervalSinceReferenceDate), [100, 104])
+        XCTAssertEqual(Array(OverviewTicks(runs: false).entries(from: start, mode: .normal)), [start])
+        // About two points a step, and never faster than the clock.
+        XCTAssertEqual(OverviewStrip.step(window: 180_000, width: 400), 1)
+        XCTAssertEqual(OverviewStrip.step(window: 900_000, width: 400), 5)
+    }
+}

@@ -400,10 +400,7 @@ struct HistoryBatch: Sendable {
     var gaps: [Int] = []
     mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false, partial: Bool = false) {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
-        let raw = activity.project
-        let folder = activity.historyAccountingOnly || raw == activity.provider.displayName ||
-            (activity.provider == .claude && raw == activity.sourceHost) ||
-            raw == "Claude Code" || raw == L10n.text("activity.local_task") ? nil : raw
+        let folder = activity.historyAccountingOnly ? nil : activity.folderName
         rows.append(.init(thread: thread, turn: turn, parent: activity.parentThreadID,
                           project: HistoryMetadata.project(folder), model: HistoryMetadata.identifier(activity.modelName),
                           started: partial ? nil : activity.turnStartedAt?.historyMS, continuation: continuation, at: date.historyMS, fact: fact,

@@ -10,6 +10,10 @@ package struct HistoryAgentName: Sendable, Equatable {
     package let title: String?
     package let type: String?
     package init(title: String?, type: String?) { self.title = title; self.type = type }
+    /// A Codex subagent goes by its task name, with its nickname after it.
+    init(_ display: SubagentDisplay, provider: AgentProvider) {
+        self.init(title: display.title, type: provider == .codex && display.title != nil ? display.nameTag : display.typeTag)
+    }
 }
 
 /// These ephemeral UI values deliberately have no Codable, log or cache path.
@@ -18,6 +22,7 @@ package struct HistoryLiveDetail: Sendable {
     package var commands: [String: String] = [:]
     /// By the subagent's History id.
     package var agents: [String: HistoryAgentName] = [:]
+    package init(title: String? = nil) { self.title = title }
 }
 
 /// A task that runs now, by its service and thread.
@@ -37,27 +42,77 @@ package struct HistoryLiveCandidate: Sendable, Hashable {
     }
 }
 
+/// The threads that run now and where their transcripts are, by History id,
+/// so a page that stays open looks for each file once.
+private final class HistoryTranscripts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var threads: [String: String] = [:]
+    private var files: [String: URL] = [:]
+
+    func thread(_ id: String) -> String? { lock.withLock { threads[id] } }
+    func file(_ id: String) -> URL? { lock.withLock { files[id] } }
+    func remember(threads new: [String: String]) {
+        lock.withLock {
+            threads = new
+            files = files.filter { new[$0.key] != nil }
+        }
+    }
+    func remember(_ file: URL?, for id: String) { lock.withLock { files[id] = file } }
+}
+
+/// Titles of tasks on SSH and WSL hosts, whose transcripts stay there. The
+/// island knows them while the tasks run; they are kept as long as Pacer runs.
+package final class HistoryHostTitles: @unchecked Sendable {
+    static let limit = 256
+    private let lock = NSLock()
+    private var titles: [HistoryLiveCandidate: String] = [:]
+    private var order: [HistoryLiveCandidate] = []
+    package init() {}
+
+    package func note(_ activities: [SessionActivity]) {
+        for activity in activities where activity.sourceHostID != nil {
+            guard let title = activity.title, let task = HistoryLiveCandidate(activity) else { continue }
+            lock.withLock {
+                guard titles.updateValue(title, forKey: task) == nil else { return }
+                order.append(task)
+                if order.count > Self.limit { titles[order.removeFirst()] = nil }
+            }
+        }
+    }
+    /// By the task's History id.
+    fileprivate func find(_ rows: [HistorySegment], in recorder: HistoryRecorder) async -> [String: String] {
+        let known = lock.withLock { titles }
+        guard !known.isEmpty, !rows.isEmpty else { return [:] }
+        let shown = Dictionary(known.map { ($0.key.id, $0.value) }, uniquingKeysWith: { first, _ in first })
+        let ids = await recorder.remoteTaskIDs(Array(known.keys))
+        return Dictionary(rows.compactMap { row in ids[row.session].flatMap { shown[$0] }.map { (row.session, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
 package struct HistoryDetailLookup: Sendable {
     let recorder: HistoryRecorder
     let homes: [AgentProvider: URL]
     let files: any HistoryOriginalFiles
-    package init(recorder: HistoryRecorder, homes: [AgentProvider: URL], files: any HistoryOriginalFiles) {
-        self.recorder = recorder; self.homes = homes; self.files = files
+    let hostTitles: HistoryHostTitles?
+    private let transcripts = HistoryTranscripts()
+    package init(recorder: HistoryRecorder, homes: [AgentProvider: URL], files: any HistoryOriginalFiles, hostTitles: HistoryHostTitles? = nil) {
+        self.recorder = recorder; self.homes = homes; self.files = files; self.hostTitles = hostTitles
     }
     package func titles(for visible: [HistorySegment], hideProjectNames: Bool) async -> [String: String] {
         guard !hideProjectNames, !Task.isCancelled else { return [:] }
         // A collaboration run's first message is Claude's brief, so its row keeps the folder name.
-        let rows = visible.prefix(60).filter { $0.isLocal && $0.origin == .direct }
+        let shown = visible.prefix(60).filter { $0.origin == .direct }, rows = shown.filter(\.isLocal)
         let details = await resolve(rows, commands: false)
+        var titles = await hostTitles?.find(shown.filter { !$0.isLocal }, in: recorder) ?? [:]
         guard !Task.isCancelled else { return [:] }
-        var titles: [String: String] = [:]
         for row in rows { titles[row.session] = details[row.session]?.title ?? row.project }
         return titles
     }
     /// The first segment is the task's main conversation; segments of other
     /// conversations are its subagents, which get their names.
     package func detail(for segments: [HistorySegment], hideProjectNames: Bool) async -> HistoryLiveDetail {
-        guard !hideProjectNames, let first = segments.first, first.isLocal, !Task.isCancelled else { return .init() }
+        guard !hideProjectNames, let first = segments.first, !Task.isCancelled else { return .init() }
+        guard first.isLocal else { return .init(title: await hostTitles?.find([first], in: recorder)[first.session]) }
         let task = segments.prefix(512).filter { $0.isLocal && $0.session == first.session }
         var agents: [String: HistorySegment] = [:]
         // Without its main conversation, the first subagent is named as well.
@@ -83,11 +138,62 @@ package struct HistoryDetailLookup: Sendable {
         guard !sessions.isEmpty, let key = await recorder.lookupKey() else { return [:] }
         let remote = sessions.prefix(256).filter(\.remote)
         var ids = remote.isEmpty ? [:] : await recorder.remoteTaskIDs(remote)
+        var threads: [String: String] = [:]
         for session in sessions.prefix(256) where !session.remote {
             guard let home = homes[session.provider] else { continue }
-            ids[key.session(session.provider, home: home, thread: session.thread)] = session.id
+            let id = key.session(session.provider, home: home, thread: session.thread)
+            ids[id] = session.id
+            threads[id] = session.thread
         }
+        transcripts.remember(threads: threads)
         return ids
+    }
+
+    /// What a running task's open calls run and what its subagents are called,
+    /// for a page that asks again and again: the transcript is found once, and
+    /// only its end is read.
+    package func running(_ id: String, segments: [HistorySegment], calls: Set<String>, agents: Set<String>,
+                         hideProjectNames: Bool) async -> HistoryLiveDetail {
+        let task = segments.filter { $0.isLocal && $0.session == id }
+        guard !hideProjectNames, !Task.isCancelled, let provider = (task.first ?? segments.first { $0.isLocal })?.provider,
+              let home = homes[provider], let key = await recorder.lookupKey() else { return .init() }
+        var live = HistoryLiveDetail()
+        if provider == .codex, !agents.isEmpty {
+            live.agents = codexAgents(segments.filter { $0.isLocal && agents.contains($0.session) }, home: home, key: key)
+        }
+        guard !task.isEmpty, !calls.isEmpty || provider == .claude && !agents.isEmpty,
+              let source = transcript(id, provider: provider, home: home, key: key) else { return live }
+        if provider == .claude, !agents.isEmpty { live.agents = claudeAgents(of: source.url, home: home, key: key, wanted: agents) }
+        guard !calls.isEmpty else { return live }
+        // A call that runs now is near the end; a job can have started long before.
+        for limit in provider == .deepseek ? [8 << 20] : [512 << 10, 8 << 20] {
+            guard !Task.isCancelled, let meta = files.metadata(source.url), meta.isRegularFile,
+                  read(source, meta: meta, provider: provider, home: home, limit: limit, task: task, key: key, commands: true, into: &live) != nil
+            else { break }
+            if calls.allSatisfy({ live.commands[$0] != nil }) { return live }
+            if meta.size <= UInt64(limit) { break }
+        }
+        // The conversation may go on in another file; look for it again next time.
+        transcripts.remember(nil, for: id)
+        return live
+    }
+
+    private func transcript(_ id: String, provider: AgentProvider, home: URL, key: HistoryKey) -> Candidate? {
+        let thread = transcripts.thread(id)
+        if let thread, let file = transcripts.file(id), files.metadata(file)?.isRegularFile == true { return Candidate(url: file, thread: thread) }
+        var found: [Candidate] = []
+        if provider == .claude, let thread, provider.validatedSessionID(thread) == thread {
+            // Claude Code names the file after the thread, so only the folders are listed.
+            let root = home.appendingPathComponent("projects")
+            guard files.metadata(root)?.isDirectory == true, let folders = try? files.entries(in: root, maximum: 1024) else { return nil }
+            found = folders.map { Candidate(url: $0.appendingPathComponent(thread + ".jsonl"), thread: thread) }
+                .filter { files.metadata($0.url)?.isRegularFile == true }
+        } else {
+            found = candidates(provider, home: home).filter { key.session(provider, home: home, thread: $0.thread) == id }
+        }
+        guard found.count == 1 else { return nil }
+        transcripts.remember(found[0].url, for: id)
+        return found[0]
     }
 
     /// Titles show on one line. A first message that spans lines keeps its
@@ -149,30 +255,40 @@ package struct HistoryDetailLookup: Sendable {
                 }
                 if commands || provider != .codex {
                     let limit = min(remaining, commands ? 8 << 20 : 128 << 10)
-                    guard limit > 0 else { continue }
-                    let offset = provider != .deepseek && meta.size > UInt64(limit) ? meta.size - UInt64(limit) : 0
-                    guard let bytes = try? files.original(source.url, under: home, identity: meta.identity, offset: offset, limit: limit) else { continue }
-                    remaining -= bytes.count
-                    let lines: [Data]
-                    if provider == .deepseek {
-                        guard let decoded = try? ZstdFrameDecoder.decode(bytes, maxDecodedBytes: limit),
-                              let header = decoded.lines.first, case let .header(info)? = DeepSeekSessionLog.parse(header)?.event,
-                              info.session == source.thread else { continue }
-                        lines = decoded.lines
-                    } else {
-                        // Limit both byte volume and work for a file made of tiny lines.
-                        lines = bytes.split(separator: 10, maxSplits: 8192, omittingEmptySubsequences: false)
-                            .dropFirst(offset > 0 ? 1 : 0).dropLast().filter { $0.count <= 1 << 20 }
-                    }
-                    for line in lines {
-                        guard !Task.isCancelled else { return [:] }
-                        project(Data(line), provider: provider, thread: source.thread, task: task, key: key, commands: commands, into: &live)
-                    }
+                    guard limit > 0, let count = read(source, meta: meta, provider: provider, home: home, limit: limit, task: task,
+                                                      key: key, commands: commands, into: &live) else { continue }
+                    remaining -= count
+                    guard !Task.isCancelled else { return [:] }
                 }
                 details[id] = live
             }
         }
         return details
+    }
+
+    /// Reads the last `limit` bytes of a transcript and returns how many there
+    /// were; nil when it can't be read. DeepSeek's compressed logs only read
+    /// from their start.
+    private func read(_ source: Candidate, meta: PlatformFileMetadata, provider: AgentProvider, home: URL, limit: Int,
+                      task: [HistorySegment], key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) -> Int? {
+        let offset = provider != .deepseek && meta.size > UInt64(limit) ? meta.size - UInt64(limit) : 0
+        guard let bytes = try? files.original(source.url, under: home, identity: meta.identity, offset: offset, limit: limit) else { return nil }
+        let lines: [Data]
+        if provider == .deepseek {
+            guard let decoded = try? ZstdFrameDecoder.decode(bytes, maxDecodedBytes: limit),
+                  let header = decoded.lines.first, case let .header(info)? = DeepSeekSessionLog.parse(header)?.event,
+                  info.session == source.thread else { return nil }
+            lines = decoded.lines
+        } else {
+            // Limit both byte volume and work for a file made of tiny lines.
+            lines = bytes.split(separator: 10, maxSplits: 8192, omittingEmptySubsequences: false)
+                .dropFirst(offset > 0 ? 1 : 0).dropLast().filter { $0.count <= 1 << 20 }
+        }
+        for line in lines {
+            guard !Task.isCancelled else { break }
+            project(Data(line), provider: provider, thread: source.thread, task: task, key: key, commands: commands, into: &live)
+        }
+        return bytes.count
     }
 
     /// Claude Code describes each subagent beside its transcript, under
@@ -199,7 +315,7 @@ package struct HistoryDetailLookup: Sendable {
                       let fields = try? JSONFieldView.document(bytes, maximumBytes: 16_384).fields(["agentType", "description"]) else { continue }
                 let display = SubagentDisplay(claudeType: fields["agentType"]?.string(limit: 256),
                                               description: fields["description"]?.string(limit: 1024))
-                names[id] = HistoryAgentName(title: display.title, type: display.typeTag)
+                names[id] = HistoryAgentName(display, provider: .claude)
             }
         }
         return names
@@ -236,7 +352,7 @@ package struct HistoryDetailLookup: Sendable {
                 let subagent = (source?["subagent"] ?? source?["subAgent"]) as? [String: Any]
                 guard let spawn = (subagent?["thread_spawn"] ?? subagent?["threadSpawn"]) as? [String: Any] else { continue }
                 let display = SubagentDisplay(spawn: spawn, header: payload)
-                names[id] = HistoryAgentName(title: display.title, type: display.title == nil ? display.typeTag : display.nameTag)
+                names[id] = HistoryAgentName(display, provider: .codex)
             }
         }
         return names

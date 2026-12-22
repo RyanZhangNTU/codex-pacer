@@ -179,14 +179,20 @@ final class HistoryLiveTests: XCTestCase {
         var open = task("open", .claude, from: noon - 5 * minute, minutes: 5)
         open.marks.removeLast()
         records.segments["open"] = open
+        // A run that Claude gave to Codex counts, but ends with its Claude task.
+        var run = task("run", .codex, from: noon - 20 * minute, minutes: 5)
+        run.origin = .delegated
+        records.segments["run"] = run
         let recorder = recorder([records], now: noon)
 
         let today = try await recorder.today(now: noon.historyDate, calendar: calendar)
         XCTAssertEqual(today.hour, 12)
         XCTAssertEqual(today.services.map(\.provider), [.codex, .claude])
         // The reply of the task that ran past midnight came yesterday.
-        XCTAssertEqual(today.usage.tokens.total, 3_000)
-        XCTAssertEqual(today.usage.runningMS, (20 + 30 + 20 + 5) * minute)
+        XCTAssertEqual(today.usage.tokens.total, 4_000)
+        XCTAssertEqual(today.usage.runningMS, (20 + 30 + 20 + 5 + 5) * minute)
+        XCTAssertEqual(today.hours.map(\.tokens.total).reduce(0, +), today.usage.tokens.total)
+        XCTAssertEqual(today.hours[11].tokens.total, 3_000)
         XCTAssertEqual(today.yesterday?.tokens.total, 2_000)
         XCTAssertEqual(today.yesterday?.runningMS, 20 * minute)
         let claude = try XCTUnwrap(today.services.last)

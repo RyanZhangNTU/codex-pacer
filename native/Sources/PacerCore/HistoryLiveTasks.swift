@@ -49,10 +49,13 @@ package struct HistoryToday: Sendable {
     /// The clock hour the numbers end in.
     package let hour: Int
     package let usage: HistoryUsage
+    /// Every service together, by the clock hour.
+    package let hours: [HistoryUsage]
     package let services: [Service]
     /// The whole day before, if it has records.
     package let yesterday: HistoryUsage?
-    /// Newest first; a task that ran past midnight counts once.
+    /// Newest first; a task that ran past midnight counts once. Runs that
+    /// Claude gave to Codex are part of their Claude tasks.
     package let ended: [HistoryTaskRow]
     /// For the cancellable title lookup only.
     package let originals: [HistorySegment]
@@ -63,17 +66,21 @@ package struct HistoryToday: Sendable {
         func total(_ cells: [HistoryRollupCell]) -> HistoryUsage {
             cells.reduce(into: HistoryUsage()) { $0.add($1.usage) }
         }
+        func hourly(_ cells: [HistoryRollupCell]) -> [HistoryUsage] {
+            (0..<24).map { hour in total(cells.filter { $0.hour == hour }) }
+        }
         let today = rollups.first { $0.day == start }
         let cells = today?.cells ?? []
         usage = total(cells)
+        hours = hourly(cells)
         services = Set(cells.map(\.key.provider)).union(today?.quota.keys.map { $0 } ?? []).sorted(by: HarnessRegistry.orderedBefore).map { provider in
             let own = cells.filter { $0.key.provider == provider }
             let rises = today?.quota[provider]?.compactMap(\.observed)
-            return Service(provider: provider, usage: total(own), hours: (0..<24).map { hour in total(own.filter { $0.hour == hour }) },
+            return Service(provider: provider, usage: total(own), hours: hourly(own),
                            quota: rises.flatMap { $0.isEmpty ? nil : $0.reduce(0, +) })
         }
         yesterday = rollups.first { $0.day < start && !$0.cells.isEmpty }.map { total($0.cells) }
-        let rows = HistoryTaskIndex.merged(rollups.flatMap(\.tasks)).filter { ![.running, .waiting].contains($0.result) }
+        let rows = HistoryTaskIndex.merged(rollups.flatMap(\.tasks)).filter { ![.running, .waiting].contains($0.result) && $0.origin == .direct }
             .sorted { ($0.last, $0.id) > ($1.last, $1.id) }.prefix(limit)
         ended = rows.map { hideProjectNames ? $0.hidingProject : $0 }
         originals = hideProjectNames ? [] : rows.compactMap(\.original)

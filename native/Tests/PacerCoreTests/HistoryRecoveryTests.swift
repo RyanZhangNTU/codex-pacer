@@ -63,6 +63,22 @@ final class HistoryRecoveryTests: XCTestCase {
                           HistoryLiveCandidate(provider: .codex, thread: thread, id: "codex", remote: true)]
         let ids = await recorder.remoteTaskIDs(candidates)
         XCTAssertEqual(ids[session], "shown")
+        // Its transcript stays on the host, so its title is the one the island showed.
+        let host = "remote-ssh-discovered:fixture", titles = HistoryHostTitles()
+        var shown = SessionActivity(id: AgentProvider.claude.activityID(sessionID: "session", sourceHostID: host), sourceHost: "fixture",
+                                    sourceHostID: host, provider: .claude, sessionID: "session")
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [:], files: NoFiles(), hostTitles: titles)
+        titles.note([shown])
+        let unnamed = await lookup.titles(for: recorded, hideProjectNames: false)
+        XCTAssertEqual(unnamed, [:])
+        shown.applyObservedTitle("Fix the parser", project: nil)
+        titles.note([shown])
+        titles.note([])
+        let named = await lookup.titles(for: recorded, hideProjectNames: false), hidden = await lookup.titles(for: recorded, hideProjectNames: true)
+        XCTAssertEqual(named, [session: "Fix the parser"])
+        XCTAssertEqual(hidden, [:])
+        let detail = await lookup.detail(for: recorded, hideProjectNames: false)
+        XCTAssertEqual(detail.title, "Fix the parser")
         // Both of a host's Codex readers record a thread under one id.
         XCTAssertEqual(ids.values.sorted(), ["codex", "shown"])
         // What was recorded of the task stays known while its host is away.
@@ -379,4 +395,13 @@ final class HistoryRecoveryTests: XCTestCase {
         let next = try await factory.connect(target("d"), id: UUID()).ticket(.claude)
         XCTAssertEqual(next.host, known.host)
     }
+}
+
+/// This Mac has no transcript of a task on a host.
+private struct NoFiles: HistoryOriginalFiles {
+    func metadata(_ url: URL, followingSymbolicLinks: Bool) -> PlatformFileMetadata? { nil }
+    func read(_ url: URL, offset: UInt64, maximumBytes: Int) throws -> Data { throw CocoaError(.fileReadNoSuchFile) }
+    func replace(_ url: URL, with data: Data) -> Bool { false }
+    func entries(in directory: URL) throws -> [URL] { [] }
+    func original(_ file: URL, under home: URL, identity: String, offset: UInt64, limit: Int) throws -> Data { throw CocoaError(.fileReadNoSuchFile) }
 }

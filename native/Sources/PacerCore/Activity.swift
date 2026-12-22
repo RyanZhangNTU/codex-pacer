@@ -88,6 +88,11 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     public internal(set) var subagentDisplay: SubagentDisplay?
     private(set) var titleWasExplicitlyCleared = false
     public var project: String
+    /// The folder it works in, without the placeholders used until it is known.
+    package var folderName: String? {
+        project.isEmpty || project == provider.displayName || project == "Claude Code" || project == L10n.text("activity.local_task")
+            || provider == .claude && project == sourceHost ? nil : project
+    }
     /// A public provider label for collectors that do not read task titles.
     public private(set) var observedSessionLabel: String?
     public private(set) var threadID: String?

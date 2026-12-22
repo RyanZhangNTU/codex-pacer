@@ -121,6 +121,56 @@ final class HistoryMacTests: XCTestCase {
         XCTAssertEqual(codexNames.agents[right.session], HistoryAgentName(title: "Add tests", type: "explorer"))
     }
 
+    /// Overview asks again and again while a task runs: its transcript is found
+    /// once, and a call that started long ago is read from further back.
+    func testRunningCallsReadFromTheEndOfTheTranscript() async throws {
+        let home = try folder()
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: try folder()))
+        let keyValue = await recorder.lookupKey()
+        let key = try XCTUnwrap(keyValue)
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.claude: home], files: MacFileSystem())
+        let session = key.session(.claude, home: home, thread: "fixture"), segment = key.digest("segment", session, "prompt")
+        func call(_ name: String) -> String { key.digest("tool", segment, name) }
+        var row = HistorySegment(id: segment, session: session, provider: .claude, project: "project", start: 1, last: 2, partial: false)
+        for name in ["old", "new", "none"] { row.tools[call(name)] = HistoryTool(id: call(name), name: "Bash") }
+        var helper = HistorySegment(id: "helper", session: key.session(.claude, home: home, thread: "helper"), provider: .claude,
+                                    project: "project", start: 1, last: 2, partial: false)
+        helper.parent = session
+        func use(_ id: String) -> String {
+            #"{"type":"assistant","sessionId":"fixture","message":{"content":[{"type":"tool_use","name":"Bash","id":"\#(id)","input":{"command":"run \#(id)"}}]}}"#
+        }
+        let filler = #"{"type":"progress","sessionId":"fixture","text":"\#(String(repeating: "x", count: 1_000))"}"#
+        let text = ([use("old")] + Array(repeating: filler, count: 700) + [use("new")]).joined(separator: "\n") + "\n"
+        let project = home.appendingPathComponent("projects/demo"), other = home.appendingPathComponent("projects/other")
+        for url in [project.appendingPathComponent("fixture/subagents"), other] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        try Data(text.utf8).write(to: project.appendingPathComponent("fixture.jsonl"))
+        try Data(#"{"agentType":"Explore","description":"Check the old format"}"#.utf8)
+            .write(to: project.appendingPathComponent("fixture/subagents/agent-helper.meta.json"))
+
+        let ids = await lookup.liveTaskIDs([.init(provider: .claude, thread: "fixture", id: "shown")])
+        XCTAssertEqual(ids, [session: "shown"])
+        func ask(_ names: String..., agents: Set<String> = [], hidden: Bool = false) async -> HistoryLiveDetail {
+            await lookup.running(session, segments: [row, helper], calls: Set(names.map(call)), agents: agents, hideProjectNames: hidden)
+        }
+        let near = await ask("new")
+        XCTAssertEqual(near.commands[call("new")], "run new")
+        XCTAssertNil(near.commands[call("old")], "The end of the file was enough")
+        let far = await ask("old", agents: [helper.session])
+        XCTAssertEqual(far.commands[call("old")], "run old")
+        XCTAssertEqual(far.agents, [helper.session: HistoryAgentName(title: "Check the old format", type: "Explore")])
+        let none = await ask("none")
+        XCTAssertNil(none.commands[call("none")])
+        let hidden = await ask("new", agents: [helper.session], hidden: true)
+        XCTAssertTrue(hidden.commands.isEmpty && hidden.agents.isEmpty)
+        // The conversation went on in another folder.
+        _ = await ask("new")
+        try FileManager.default.moveItem(at: project.appendingPathComponent("fixture.jsonl"), to: other.appendingPathComponent("fixture.jsonl"))
+        let moved = await ask("new")
+        XCTAssertEqual(moved.commands[call("new")], "run new")
+    }
+
     func testCollaborationRunsKeepTheirFolderAndTitlesKeepTheirFirstLine() async throws {
         let home = try folder()
         let recorder = HistoryRecorder(storage: MacHistoryStorage(root: home))

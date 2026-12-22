@@ -86,6 +86,7 @@ final class IslandModel: ObservableObject {
     @Published var activities: [SessionActivity] = [] {
         didSet {
             activityState.replaceActivities(activities, at: now)
+            if historyRecorder != nil { historyHostTitles.note(activities) }
             if latestFirstOutputLatency != activityState.latestFirstOutput?.seconds {
                 latestFirstOutputLatency = activityState.latestFirstOutput?.seconds
             }
@@ -1915,10 +1916,11 @@ final class IslandModel: ObservableObject {
                 .union(ClaudeApplicationResolver.desktopCloudSessionIDs())
         }
     }
+    private let historyHostTitles = HistoryHostTitles()
     var historyLookup: HistoryDetailLookup? {
         guard let historyRecorder else { return nil }
         return HistoryDetailLookup(recorder: historyRecorder, homes: [.codex: home, .claude: claudeHome, .deepseek: deepseekHome],
-                                   files: MacFileSystem())
+                                   files: MacFileSystem(), hostTitles: historyHostTitles)
     }
     private var remoteHistoryFactory: RemoteHistoryFactory?
     var remoteHistory: RemoteHistoryFactory? {

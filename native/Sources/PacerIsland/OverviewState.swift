@@ -1,0 +1,216 @@
+import PacerCore
+import SwiftUI
+
+/// What History adds to Overview: the turns of running tasks and today's
+/// numbers. It reads after a write, and not at all while the window is hidden.
+@MainActor
+final class OverviewState: ObservableObject {
+    /// The tasks on the island.
+    struct Following: Equatable {
+        /// Every task, and the subagents of running ones.
+        var candidates: [HistoryLiveCandidate] = []
+        /// The island's ids of the tasks shown with their readings.
+        var active: Set<String> = []
+        /// The island's ids of subagents it has a name for.
+        var named: Set<String> = []
+
+        init() {}
+        init(_ activities: [SessionActivity], in tasks: ActivityTaskPresentation) {
+            candidates = activities.compactMap(HistoryLiveCandidate.init)
+            for row in tasks.rows where row.attention != nil || [.running, .waitingForInput].contains(row.phase) {
+                active.insert(row.activity.id)
+                for child in tasks.groups.first(where: { $0.primary.id == row.activity.id })?.members ?? [] {
+                    guard child.id != row.activity.id, let thread = child.threadID else { continue }
+                    candidates.append(.init(provider: child.provider, thread: thread, id: child.id, remote: child.sourceHostID != nil))
+                    if child.subagentDisplay?.title != nil { named.insert(child.id) }
+                }
+            }
+        }
+    }
+    struct Live {
+        /// History ids to the island's.
+        var ids: [String: String] = [:]
+        var tasks = HistoryLiveTasks()
+        var details: [String: HistoryLiveDetail] = [:]
+        /// The tasks read, by History id.
+        var read: Set<String> = []
+        /// The tasks asked about, by the island's id; until then a card keeps their chart's place.
+        var answered: Set<String> = []
+    }
+    struct Day {
+        var today: HistoryToday?
+        var titles: [String: String] = [:]
+        var names = HistoryMachineNames()
+    }
+    @Published private(set) var live = Live()
+    @Published private(set) var day = Day()
+    /// History is there to read from.
+    @Published private(set) var connected = false
+    /// The page is on screen, so it reads and its clocks run.
+    @Published private(set) var reads = true
+    private var visible = true, covered = false
+
+    static var period: Duration = .seconds(2)
+    /// Today's numbers move slowly, so they are read once a minute at most.
+    static let dayPeriod: TimeInterval = 60, settling: TimeInterval = 3
+    private var actions: HistorySourceActions?
+    private var hidden = false
+    private var following = Following()
+    private var matched: [HistoryLiveCandidate] = []
+    private var loop: Task<Void, Never>?
+    /// The store's revision at the last read of each part.
+    private var liveRevision: UInt64?, dayRevision: UInt64?
+    private var dayRead = Date.distantPast
+    /// Read today again then, as a task has just started or ended.
+    private var dayDue: Date?
+    private var asked: [String: (count: Int, at: Date)] = [:]
+
+    /// The clock running times count from.
+    func now() -> Date { actions?.now() ?? Date() }
+
+    func connect(_ source: HistorySourceActions?, hidden: Bool) {
+        stop()
+        actions = source
+        self.hidden = hidden
+        live = Live(); day = Day()
+        connected = source != nil
+        matched = []; asked = [:]
+        liveRevision = nil; dayRevision = nil; dayDue = nil
+        dayRead = .distantPast
+        watch()
+    }
+    func leave() {
+        stop()
+        actions?.releaseCache?()
+        actions = nil
+    }
+    /// The window went on or off screen.
+    func setVisible(_ value: Bool) { visible = value; show() }
+    /// A task page opened on top, or closed.
+    func setCovered(_ value: Bool) { covered = value; show() }
+    private func show() {
+        let value = visible && !covered
+        guard reads != value else { return }
+        reads = value
+        if value { watch() } else { stop() }
+    }
+    /// History has not said yet what it has of a running task.
+    func pending(_ activity: SessionActivity) -> Bool {
+        connected && Self.recorded.contains(activity.provider) && !live.answered.contains(activity.id)
+    }
+    private static let recorded: Set<AgentProvider> = [.codex, .claude, .deepseek]
+    /// How much of each weekly quota today has used.
+    var quotaToday: [AgentProvider: Double] {
+        Dictionary((day.today?.services ?? []).compactMap { service in service.quota.map { (service.provider, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+    func follow(_ value: Following) {
+        guard value != following else { return }
+        // The task that ended is written a moment later.
+        if value.active != following.active { dayDue = now().addingTimeInterval(Self.settling) }
+        following = value
+        stop()
+        watch()
+    }
+
+    private func stop() { loop?.cancel(); loop = nil }
+    private func watch() {
+        guard loop == nil, reads, let actions else { return }
+        loop = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.read(actions)
+                guard self != nil, !Task.isCancelled else { return }
+                try? await Task.sleep(for: Self.period)
+            }
+        }
+    }
+
+    /// One look at the store. Tests call it without the loop.
+    func read(_ actions: HistorySourceActions) async {
+        let following = following
+        if matched != following.candidates {
+            let ids = await actions.liveIDs(following.candidates)
+            guard !Task.isCancelled else { return }
+            matched = following.candidates
+            if ids != live.ids { live.ids = ids }
+        }
+        let now = actions.now(), calendar = Calendar.current, midnight = calendar.startOfDay(for: now)
+        let start = calendar.date(byAdding: .day, value: -1, to: midnight) ?? midnight
+        // Taken before the reads, so a write meanwhile counts for the next look.
+        let revision = await actions.revision(DateInterval(start: start, end: now.addingTimeInterval(1)))
+        guard !Task.isCancelled else { return }
+        let wanted = Set(live.ids.filter { following.active.contains($0.value) }.keys)
+        if revision != liveRevision || wanted != live.read || following.active != live.answered {
+            let tasks = try? await Self.detached { try await actions.liveTasks(wanted) }
+            guard !Task.isCancelled else { return }
+            liveRevision = revision
+            var next = live
+            next.read = wanted
+            next.answered = following.active
+            if let tasks {
+                next.tasks = tasks
+                next.details = next.details.filter { tasks.pages[$0.key] != nil }
+            }
+            live = next
+        }
+        if !hidden { await name(actions, now: now) }
+        guard !Task.isCancelled else { return }
+        await readDay(actions, now: now, midnight: midnight, revision: revision)
+    }
+
+    private func readDay(_ actions: HistorySourceActions, now: Date, midnight: Date, revision: UInt64) async {
+        let changed = revision != dayRevision && now.timeIntervalSince(dayRead) >= Self.dayPeriod
+        guard changed || dayRead < midnight || dayDue.map({ now >= $0 }) == true else { return }
+        let hidden = hidden
+        let today = try? await Self.detached { try await actions.today(hidden) }
+        guard !Task.isCancelled else { return }
+        dayRevision = revision; dayRead = now; dayDue = nil
+        guard let today else { return }
+        var next = day
+        next.today = today
+        if !hidden { next.names = await actions.names() }
+        guard !Task.isCancelled else { return }
+        day = next
+        // Each title is looked up once, also for a task the island still names: it may leave there any time.
+        let missing = today.originals.filter { day.titles[$0.session] == nil && asked[$0.session] == nil }
+        guard !hidden, !missing.isEmpty else { return }
+        let found = await actions.lookup(missing, nil)
+        guard !Task.isCancelled else { return }
+        for record in missing { asked[record.session] = (1, now) }
+        day.titles.merge(found.titles) { _, new in new }
+    }
+
+    /// Commands of the calls that run now, and names of subagents the island
+    /// has none for. A question without an answer is asked three times.
+    private func name(_ actions: HistorySourceActions, now: Date) async {
+        func open(_ id: String) -> Bool {
+            guard let last = asked[id] else { return true }
+            return last.count < 3 && now.timeIntervalSince(last.at) >= 10
+        }
+        if asked.count > 1024 { asked = asked.filter { now.timeIntervalSince($0.value.at) < 600 } }
+        for (id, page) in live.tasks.pages {
+            guard let records = live.tasks.originals[id], !records.isEmpty else { continue }
+            let known = live.details[id] ?? .init()
+            let calls = Set((page.live?.open ?? []).filter { $0.isCommand && known.commands[$0.id] == nil && open($0.id) }.map(\.id))
+            let agents = Set(page.agents.filter { agent in
+                !agent.main && agent.result == .running && known.agents[agent.id] == nil && open(agent.id)
+                    && live.ids[agent.id].map(following.named.contains) != true
+            }.map(\.id))
+            guard !calls.isEmpty || !agents.isEmpty else { continue }
+            let found = await actions.running(id, records, calls, agents)
+            guard !Task.isCancelled else { return }
+            for item in calls.union(agents) { asked[item] = ((asked[item]?.count ?? 0) + 1, now) }
+            guard !found.commands.isEmpty || !found.agents.isEmpty else { continue }
+            // Keep only what still runs, so a long task doesn't collect every command.
+            let running = Set((page.live?.open ?? []).map(\.id))
+            var detail = known
+            detail.commands = detail.commands.merging(found.commands) { _, new in new }.filter { running.contains($0.key) }
+            detail.agents.merge(found.agents) { _, new in new }
+            live.details[id] = detail
+        }
+    }
+
+    private static func detached<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {
+        let job = Task.detached(priority: .utility) { try await work() }
+        return try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+    }
+}

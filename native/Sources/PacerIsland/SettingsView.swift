@@ -27,6 +27,8 @@ struct SettingsView: View {
     @AppStorage(IslandModel.deepseekSpeedSourceKey) private var deepseekSpeedSource = DeepSeekSpeedSource.local.rawValue
     @State private var taskSelection = HistoryTaskQuery()
     @State private var quotaSelection: AgentProvider?
+    /// The task open over Overview.
+    @State private var overviewTask: HistoryTaskLink?
     @State private var displayMode = IslandDisplayMode.load()
     /// Nil until chosen, so an unrelated change never stores the center.
     @State private var position = IslandPosition.saved()
@@ -109,6 +111,7 @@ struct SettingsView: View {
             MainWindowSidebar(selection: navigation, open: { destination in
                 if destination.pane == .tasks { taskSelection = .init() }
                 if destination.pane == .quota { quotaSelection = nil }
+                if destination.pane == .overview { overviewTask = nil }
                 navigation.open(destination)
             }, services: library.prominent.map(\.provider), searchable: library.entries.map(\.provider),
                 hiddenModules: library.collapsed.count, isDisabled: { $0.provider.map { !moduleEnabled($0) } ?? false },
@@ -191,7 +194,9 @@ struct SettingsView: View {
     private var detail: some View {
         Group {
             switch pane {
-            case .overview: OverviewPane(model: model, updater: updater, attention: attentionItems, open: { pane = $0 })
+            case .overview:
+                OverviewPane(model: model, updater: updater, attention: attentionItems, task: $overviewTask,
+                             open: { if $0 == .tasks { taskSelection = .init() }; pane = $0 }, openQuota: { quotaSelection = $0; pane = .quota })
             case .tasks, .stats, .quota:
                 HistoryPane(model: model, state: HistoryPageState(pane: pane, tasks: taskSelection, provider: quotaSelection),
                             openTasks: { taskSelection = $0; pane = .tasks },

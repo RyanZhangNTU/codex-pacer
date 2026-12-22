@@ -50,6 +50,19 @@ struct HistoryDisplay: Sendable {
     }
 }
 
+/// A task that another page opens directly.
+struct HistoryTaskLink: Hashable {
+    let id: String
+    let day, last: Int
+    init(id: String, day: Int, last: Int) { self.id = id; self.day = day; self.last = last }
+    init(_ page: OverviewEnding.Page) { self.init(id: page.id, day: page.day, last: page.last) }
+    /// A running task from its first record that Overview read until now.
+    init(_ row: HistoryTaskRow, now: Date, calendar: Calendar = .current) {
+        self.init(id: row.id, day: HistoryLiveCard.ms(calendar.startOfDay(for: HistoryFormat.date(row.start))),
+                  last: max(row.last, HistoryLiveCard.ms(now)))
+    }
+}
+
 /// No live text is part of the projection, back stack or export.
 struct HistoryText: Sendable {
     var titles: [String: String] = [:]
@@ -76,6 +89,12 @@ struct HistorySourceActions: Sendable {
     var liveIDs: @Sendable ([HistoryLiveCandidate]) async -> [String: String] = { _ in [:] }
     /// The clock live readings count from.
     var now: @Sendable () -> Date = { Date() }
+    /// Overview's reads: the tasks that run now, and today without project
+    /// names if they are hidden.
+    var liveTasks: @Sendable (Set<String>) async throws -> HistoryLiveTasks = { _ in .init() }
+    var today: @Sendable (Bool) async throws -> HistoryToday? = { _ in nil }
+    /// What these open calls of a running task run, and these subagents' names.
+    var running: @Sendable (String, [HistorySegment], Set<String>, Set<String>) async -> HistoryLiveDetail = { _, _, _, _ in .init() }
 
     static func local(_ recorder: HistoryRecorder, lookup: HistoryDetailLookup?, sources: HistoryImportSources? = nil,
                       now: @escaping @Sendable () -> Date = { Date() }) -> Self {
@@ -112,6 +131,11 @@ struct HistorySourceActions: Sendable {
         actions.revision = { await recorder.revision(in: $0) }
         actions.now = now
         actions.liveIDs = { await lookup?.liveTaskIDs($0) ?? [:] }
+        actions.liveTasks = { try await recorder.liveTasks($0, now: now()) }
+        actions.today = { try await recorder.today(now: now(), hideProjectNames: $0) }
+        actions.running = { id, segments, calls, agents in
+            await lookup?.running(id, segments: segments, calls: calls, agents: agents, hideProjectNames: false) ?? .init()
+        }
         return actions
     }
 }
@@ -138,11 +162,14 @@ final class HistoryPageState: ObservableObject {
     private(set) var models = [HistoryModelChoice]()
     @Published private(set) var choices = HistoryChoices()
     var openTasks: ((HistoryTaskQuery) -> Void)?
+    /// Back from a task that another page opened leads to that page.
+    var returns: (() -> Void)?
 
-    init(pane: SettingsPane = .stats, tasks: HistoryTaskQuery = .init(), provider: AgentProvider? = nil) {
+    init(pane: SettingsPane = .stats, tasks: HistoryTaskQuery = .init(), provider: AgentProvider? = nil, task: HistoryTaskLink? = nil) {
         self.pane = pane
         taskQuery = tasks
         route = HistoryRoute(query: .init(pane == .quota ? .day : .week, anchor: Date()), isQuota: pane == .quota)
+        if pane == .tasks, let task { route = HistoryRoute(query: tasks.dayQuery(task.day, through: task.last), task: task.id) }
         quotaProvider = provider
     }
 
@@ -537,6 +564,7 @@ final class HistoryPageState: ObservableObject {
     }
 
     func back() {
+        if let returns { returns(); return }
         cancel()
         route.task = nil
         route.agent = nil

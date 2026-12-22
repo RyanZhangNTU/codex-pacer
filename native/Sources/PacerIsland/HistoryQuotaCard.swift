@@ -8,11 +8,12 @@ struct HistoryQuotaCard: View {
     let model: IslandModel?
     private typealias F = HistoryFormat
 
+    /// Services with quota windows, a wallet or credits have a page here.
+    static func covers(_ provider: AgentProvider) -> Bool { HarnessRegistry.descriptor(for: provider)?.balance != nil }
+
     private var providers: [AgentProvider] {
         var choices = Set(readings.map(\.provider))
-        for p in model?.enabledProviders ?? [] where HarnessRegistry.descriptor(for: p)?.balance != nil {
-            choices.insert(p)
-        }
+        choices.formUnion((model?.enabledProviders ?? []).filter(Self.covers))
         return choices.sorted(by: HarnessRegistry.orderedBefore)
     }
 

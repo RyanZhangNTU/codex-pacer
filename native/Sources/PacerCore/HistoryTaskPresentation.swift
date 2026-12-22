@@ -151,6 +151,8 @@ package struct HistoryOpenWork: Codable, Sendable, Equatable {
     package let tool: String?
     package let background: Bool
     package let start: Int
+    /// It runs a shell command, which its transcript has in full.
+    package var isCommand: Bool { HistoryAnalytics.commandTools.contains(tool?.lowercased() ?? "") }
 }
 
 /// Readings for a task that is still running: its latest turn, the last
@@ -283,7 +285,7 @@ extension HistoryAnalytics {
 
     /// Calls with which a main conversation waits for its subagents.
     static let agentCalls: Set<String> = ["Agent", "Task", "wait_agent"]
-    private static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
+    static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
     /// Whether giving its result back was a subagent's last work. An imported
     /// transcript has no other ending, and over SSH the recorded one can be missed.
     private static func handedBack(_ list: [HistoryWork]) -> Bool {

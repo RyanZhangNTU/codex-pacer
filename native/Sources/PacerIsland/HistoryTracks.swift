@@ -55,6 +55,7 @@ struct HistoryTracks: View {
     /// The right edge is now, and open work reaches it.
     var live = false
     var heights: (speed: CGFloat, context: CGFloat, output: CGFloat) = (64, 72, 38)
+    var metrics = Metrics()
     /// The request shown in full below the chart.
     var selection: Int?
     /// The request under the pointer, by its number.
@@ -62,8 +63,22 @@ struct HistoryTracks: View {
     var pick: ((Int) -> Void)?
     var focusAgent: ((String) -> Void)?
 
-    // Row names sit left of the plot and tick values right of it.
-    static let left: CGFloat = 62, axis: CGFloat = 54
+    /// Row names sit left of the plot and tick values right of it.
+    struct Metrics {
+        var left: CGFloat = 62, axis: CGFloat = 54
+        var lane: CGFloat = 22, background: CGFloat = 16
+        /// Space between two lanes, and before anything else.
+        var gap: CGFloat = 5, group: CGFloat = 16
+        var times: CGFloat = 22
+        /// Room for a tick's label.
+        var tick: CGFloat = 14
+        /// Commands are written inside their bars.
+        var names = true
+        /// The request under the pointer is described in place of the times.
+        var readout = false
+        /// One task among several on Overview.
+        static let card = Metrics(left: 34, axis: 44, lane: 10, background: 8, gap: 4, group: 10, times: 18, tick: 22, names: false, readout: true)
+    }
     static let agentRows = 8
     private typealias F = HistoryFormat
 
@@ -82,19 +97,20 @@ struct HistoryTracks: View {
         func slot(at y: CGFloat) -> Int { min(rows - 1, max(0, Int((y - self.y(0)) / (bar + 1)))) }
     }
 
-    static func bands(_ rows: [Row], agents: CGFloat, heights: (speed: CGFloat, context: CGFloat, output: CGFloat)) -> [Band] {
+    static func bands(_ rows: [Row], agents: CGFloat, heights: (speed: CGFloat, context: CGFloat, output: CGFloat),
+                      metrics: Metrics = .init()) -> [Band] {
         var y: CGFloat = 0, result: [Band] = []
         for row in rows {
             let height: CGFloat
             switch row {
             case .agents: height = agents
-            case .background: height = 16
-            case .user, .model, .tools, .activity: height = 22
+            case .background: height = metrics.background
+            case .user, .model, .tools, .activity: height = metrics.lane
             case .speed: height = heights.speed
             case .context: height = heights.context
             case .output: height = heights.output
             }
-            if let last = result.last { y += row.isLane && last.row.isLane ? 5 : 16 }
+            if let last = result.last { y += row.isLane && last.row.isLane ? metrics.gap : metrics.group }
             result.append(Band(row: row, top: y, height: height))
             y += height
         }
@@ -102,32 +118,34 @@ struct HistoryTracks: View {
     }
 
     var body: some View {
-        let stack = AgentStack(agents), bands = Self.bands(rows, agents: stack.height, heights: heights)
+        let stack = AgentStack(agents), bands = Self.bands(rows, agents: stack.height, heights: heights, metrics: metrics)
         GeometryReader { geo in
-            let width = max(1, geo.size.width - Self.left - Self.axis)
-            Canvas { ctx, _ in draw(ctx, bands: bands, width: width, stack: stack) }
+            let width = max(1, geo.size.width - metrics.left - metrics.axis)
+            let canvas = Canvas { ctx, _ in draw(ctx, bands: bands, width: width, stack: stack) }
                 .contentShape(Rectangle())
                 .onContinuousHover { phase in
                     var next: Int?
-                    if case .active(let p) = phase, p.x >= Self.left, p.x <= Self.left + width { next = sample(at: p.x, width: width) }
+                    if case .active(let p) = phase, p.x >= metrics.left, p.x <= metrics.left + width { next = sample(at: p.x, width: width) }
                     if next != hover { hover = next }
                 }
-                .onTapGesture { p in
+            if pick == nil, focusAgent == nil { canvas } else {
+                canvas.onTapGesture { p in
                     if let row = bands.first(where: { $0.row == .agents }), p.y >= row.top - 2, p.y <= row.bottom + 2 {
                         if let agent = agent(at: p, row: row, width: width, stack: stack) { focusAgent?(agent) }
                     } else if let number = sample(at: p.x, width: width) {
                         pick?(number)
                     }
                 }
+            }
         }
-        .frame(height: (bands.last?.bottom ?? 0) + 22)
+        .frame(height: (bands.last?.bottom ?? 0) + metrics.times)
     }
 
     private func x(_ at: Int, _ width: CGFloat) -> CGFloat {
-        Self.left + width * CGFloat(min(1, max(0, Double(at - start) / Double(max(1, end - start)))))
+        metrics.left + width * CGFloat(min(1, max(0, Double(at - start) / Double(max(1, end - start)))))
     }
     private func sample(at x: CGFloat, width: CGFloat) -> Int? {
-        let at = start + Int(Double((x - Self.left) / width) * Double(end - start))
+        let at = start + Int(Double((x - metrics.left) / width) * Double(end - start))
         func distance(_ r: HistoryTimelineSample) -> (Int, Int) { (max(0, r.start - at, at - r.end), abs(r.midpoint - at)) }
         return samples.min { distance($0) < distance($1) }?.number
     }
@@ -167,23 +185,26 @@ struct HistoryTracks: View {
 
     private func draw(_ ctx: GraphicsContext, bands: [Band], width: CGFloat, stack: AgentStack) {
         guard let last = bands.last else { return }
-        let left = Self.left, right = left + width
+        let left = metrics.left, right = left + width, under = last.bottom + metrics.times * 0.6
         for band in bands {
             Self.label(ctx, name(band.row), 0, band.top + band.height / 2)
             if band.row.isLane {
-                Self.fill(ctx, CGRect(x: left, y: band.top, width: width, height: band.height), MainPalette.fill, round: 4)
+                Self.fill(ctx, CGRect(x: left, y: band.top, width: width, height: band.height), MainPalette.fill, round: min(4, band.height / 4))
             }
         }
+        let marked = samples.first { $0.number == hover } ?? samples.first { $0.number == selection }
+        let told = metrics.readout ? marked : nil
         // One set of round times under all the rows, with a faint line through them.
         let times = HistoryScale.times(from: start, to: end, limit: max(2, Int(width / 74)))
         for time in times.marks {
             let at = x(time, width)
             Self.fill(ctx, CGRect(x: at, y: 0, width: HistoryChart.hairline, height: last.bottom), HistoryChart.grid)
-            guard !live || at < right - 44 else { continue }
+            guard told == nil, !live || at < right - 44 else { continue }
             let anchor: UnitPoint = at < left + 16 ? .leading : at > right - 16 ? .trailing : .center
-            Self.label(ctx, times.label(time), at, last.bottom + 13, anchor)
+            Self.label(ctx, times.label(time), at, under, anchor)
         }
-        if live { Self.label(ctx, historyLabel("liveNowMark"), right, last.bottom + 13, .trailing, .primary) }
+        if let told { Self.label(ctx, Self.readout(told), left, under, .leading, .primary) }
+        else if live { Self.label(ctx, historyLabel("liveNowMark"), right, under, .trailing, .primary) }
         for band in bands {
             switch band.row {
             case .user: drawMessages(ctx, band, width)
@@ -197,7 +218,7 @@ struct HistoryTracks: View {
             case .output: drawOutput(ctx, band, width)
             }
         }
-        if let marked = samples.first(where: { $0.number == hover }) ?? samples.first(where: { $0.number == selection }) {
+        if let marked {
             Self.fill(ctx, CGRect(x: x(marked.midpoint, width) - 0.5, y: 0, width: 1, height: last.bottom), Color.primary.opacity(0.55))
         }
         if live { Self.fill(ctx, CGRect(x: right - 1, y: 0, width: 1.5, height: last.bottom), Color.primary.opacity(0.35)) }
@@ -211,13 +232,13 @@ struct HistoryTracks: View {
             return
         }
         for lane in lanes where lane.kind == .user && lane.start <= end && lane.end >= start {
-            let at = min(x(lane.start, width), Self.left + width - 3)
+            let at = min(x(lane.start, width), metrics.left + width - 3)
             Self.fill(ctx, CGRect(x: at, y: band.top + 3, width: 3, height: band.height - 6), color, round: 1.5)
         }
     }
 
     private func drawWork(_ ctx: GraphicsContext, _ band: Band, _ width: CGFloat, _ kinds: Set<HistoryLane.Kind>) {
-        let round: CGFloat = 2
+        let round = min(2, band.height / 4)
         func rect(_ a: CGFloat, _ b: CGFloat) -> CGRect { CGRect(x: a, y: band.top + 1, width: b - a, height: band.height - 2) }
         var replies = Path(), waits = Path(), calls = Path(), jobs = Path(), edges = Path(), names: [(String, CGFloat)] = []
         for lane in lanes where kinds.contains(lane.kind) && lane.kind != .backgroundWait {
@@ -232,7 +253,7 @@ struct HistoryTracks: View {
             }
             if lane.kind == .tool { calls.addPath(bar) } else { jobs.addPath(bar) }
             if open { edges.addRect(CGRect(x: b - 2, y: band.top + 1, width: 2, height: band.height - 2)) }
-            if b - a > 44, let name = commands[lane.id] ?? lane.tool { names.append((String(name.prefix(Int((b - a - 8) / 7))), a + 4)) }
+            if metrics.names, b - a > 44, let name = commands[lane.id] ?? lane.tool { names.append((String(name.prefix(Int((b - a - 8) / 7))), a + 4)) }
         }
         ctx.fill(jobs, with: .color(HistoryPalette.background))
         ctx.fill(calls, with: .color(HistoryPalette.tool))
@@ -271,15 +292,15 @@ struct HistoryTracks: View {
 
     private func drawAxis(_ ctx: GraphicsContext, _ band: Band, _ width: CGFloat, _ ticks: [Double], _ text: (Double) -> String) {
         guard let top = ticks.last, top > 0 else { return }
-        // Labels need about 14 points each; a short row keeps the ends.
-        let every = max(1, Int((CGFloat(ticks.count - 1) * 14 / band.height).rounded(.up)))
+        // A short row keeps the ends.
+        let every = max(1, Int((CGFloat(ticks.count - 1) * metrics.tick / band.height).rounded(.up)))
         for (i, tick) in ticks.enumerated() {
             let shown = i.isMultiple(of: every) && (i == 0 || ticks.count - 1 - i >= every || i == ticks.count - 1) || i == ticks.count - 1
             guard shown else { continue }
             let y = band.bottom - band.height * CGFloat(tick / top)
-            Self.fill(ctx, CGRect(x: Self.left, y: y - 0.25, width: width, height: HistoryChart.hairline),
+            Self.fill(ctx, CGRect(x: metrics.left, y: y - 0.25, width: width, height: HistoryChart.hairline),
                       i == 0 ? Color.primary.opacity(0.2) : HistoryChart.grid)
-            Self.label(ctx, i == 0 ? "0" : text(tick), Self.left + width + 6, y)
+            Self.label(ctx, i == 0 ? "0" : text(tick), metrics.left + width + 6, y)
         }
     }
 
@@ -341,7 +362,7 @@ struct HistoryTracks: View {
         for at in samples.compactMap(\.compactionAt) where at >= start && at <= end {
             let mark = x(at, width)
             Self.fill(ctx, CGRect(x: mark - 0.5, y: band.top, width: 1, height: band.height), Color.primary.opacity(0.7))
-            let center = min(Self.left + width - size / 2, max(Self.left + size / 2, mark))
+            let center = min(metrics.left + width - size / 2, max(metrics.left + size / 2, mark))
             if center - size / 2 > free {
                 Self.label(ctx, text, center, band.top - 7, .center, .primary)
                 free = center + size / 2 + 6

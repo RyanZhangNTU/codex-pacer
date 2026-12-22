@@ -1129,6 +1129,14 @@
 "main.attention.quota_waits" = "Quota won't update until then";
 "main.attention.codex_cli" = "Codex quota needs the CLI";
 "main.overview.details" = "Details";
+"overview.ended" = "Recently Ended";
+"overview.ended_at" = "Ended";
+"overview.hit" = "%@ hit";
+"overview.all_tasks" = "All Tasks";
+"overview.used_today" = "%@ used today";
+"overview.balance" = "Balance";
+"overview.runway" = "%@ left";
+"overview.runs" = "Running";
 "main.overview.running" = "In Progress";
 "harness.ready" = "Watching local tasks";
 "harness.local_tasks" = "Local Tasks";
@@ -2204,6 +2212,7 @@
 "history.agentsLegend" = "Subagents (one bar each; stacked bars ran at once)";
 "history.agentsLiveLegend" = "Subagents (bright: running, gray: finished)";
 "history.agentsRunning" = "%@ running";
+"history.agentsRunningMore" = "%@ more running";
 "history.agentsMore" = "%@ more finished";
 "history.quotaWeekly" = "Quota per week";
 "history.sortedBy" = "Sorted by %@";

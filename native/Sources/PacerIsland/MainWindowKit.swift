@@ -24,7 +24,7 @@ enum MainPalette {
     /// The island is always dark, so its components keep a dark card.
     static let islandSurface = Color(red: 0.141, green: 0.141, blue: 0.157)
     static let positive = Color(red: 0.2, green: 0.84, blue: 0.29)
-    static let attention = PacerPalette.attention
+    static let attention = dynamic(dark: NSColor(PacerPalette(isLight: false).attention), light: NSColor(PacerPalette(isLight: true).attention))
 }
 
 /// A scrolling page with its content in one centered column.
