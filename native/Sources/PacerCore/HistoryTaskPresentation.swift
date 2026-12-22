@@ -85,7 +85,7 @@ package struct HistoryTimelineSample: Codable, Sendable, Equatable {
         points.sort { ($0.start, $0.number) < ($1.start, $1.number) }
         // An even window keeps alternating fast and slow requests from
         // flipping the median at every point. Never cross a gap or turn.
-        var first = 0
+        var first = 0, sorted: [Double] = []
         while first < points.count {
             guard points[first].rate != nil else { first += 1; continue }
             var end = first + 1
@@ -93,7 +93,12 @@ package struct HistoryTimelineSample: Codable, Sendable, Equatable {
             let width = min(8, end - first)
             for i in first..<end {
                 let lo = min(end - width, max(first, i - width / 2))
-                points[i].trend = historyMedian(points[lo..<(lo + width)].compactMap(\.rate))
+                sorted.removeAll(keepingCapacity: true)
+                for j in lo..<(lo + width) {
+                    guard let rate = points[j].rate else { continue }
+                    sorted.insert(rate, at: sorted.firstIndex { $0 > rate } ?? sorted.count)
+                }
+                points[i].trend = (sorted[(width - 1) / 2] + sorted[width / 2]) / 2
             }
             first = end
         }
@@ -436,9 +441,10 @@ extension HistoryAnalytics {
         let (split, waited) = Self.split(running, main.lanes, agents: HistoryRange.union(active), waits: waits)
 
         // Without a main conversation, the live readings are the shown subagent's.
+        let timeline = HistoryTimelineSample.series(shown.details), own = mainItems.isEmpty ? shown : main
         let live = (wanted || task.result == .running) && bounds.end > clock
             ? liveReadings(items, main: mainItems.isEmpty ? focusItems : mainItems, task: task, users: users.map(\.segment.start),
-                           projection: mainItems.isEmpty ? shown : main) : nil
+                           projection: own, samples: focus == nil || mainItems.isEmpty ? timeline : HistoryTimelineSample.series(own.details)) : nil
         if let live {
             let open = focus == nil ? live.open : openWork(focusItems, since: focusItems.map(\.segment.start).min() ?? task.start)
             for work in open {
@@ -489,9 +495,8 @@ extension HistoryAnalytics {
             }
             agents = ([id] + children).prefix(256).compactMap(conversation)
         }
-        let own = mainItems.isEmpty ? shown : main
         return .init(task: task, messages: Array(messages.prefix(256)), userMessages: users.count, lanes: Array(lanes.prefix(4096)),
-                     split: split, timeline: HistoryTimelineSample.series(details),
+                     split: split, timeline: timeline,
                      requests: visible, offset: offset, count: details.count,
                      tools: Array(summary.prefix(256)), toolCount: projections.values.reduce(0) { $0 + $1.total },
                      commandCount: projections.values.reduce(0) { $0 + $1.commands }, automatic: own.automatic,
@@ -501,7 +506,7 @@ extension HistoryAnalytics {
     }
 
     private func liveReadings(_ items: [HistoryWork], main: [HistoryWork], task: HistoryTaskRow, users: [Int],
-                              projection: Projection) -> HistoryLiveTask {
+                              projection: Projection, samples: [HistoryTimelineSample]) -> HistoryLiveTask {
         let latest = main.max { ($0.segment.start, $0.segment.id) < ($1.segment.start, $1.segment.id) }?.segment
         let turnStart = users.last ?? latest?.start ?? task.start
         // Subagents have their own list; the open calls are the main conversation's.
@@ -519,7 +524,6 @@ extension HistoryAnalytics {
         }
         let turn = turnStart..<max(turnStart, clock) + 1
         let window = clock - HistoryLiveTask.window
-        let samples = HistoryTimelineSample.series(details)
         let recent = samples.filter { $0.end >= window }
         var lanes = projection.lanes.filter { $0.kind != .user && $0.end >= window }
         for work in open {

@@ -100,8 +100,8 @@ struct OverviewScreen: View {
     private func card(_ item: Listing.Card) -> some View {
         OverviewTaskCard(task: item.task, icon: item.icon, page: item.page, pending: item.pending,
                          time: OverviewTime(runs: state.reads, now: { [state] in state.now() }),
-                         openTask: item.page.map { page in { openTask(HistoryTaskLink(page.task, now: state.now())) } },
-                         openChat: chat(item.task.id))
+                         links: .init(task: item.page.map { page in { openTask(HistoryTaskLink(page.task, now: state.now())) } },
+                                      chat: chat(item.task.id)))
             .equatable()
     }
 

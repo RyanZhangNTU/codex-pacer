@@ -36,8 +36,10 @@ package struct HistoryTokens: Codable, Equatable, Sendable {
         return input + read + write + output
     }
     var valid: Bool {
-        guard [input, read, write, write5m, write1h, output, reasoning].compactMap({ $0 }).allSatisfy({ (0...1_000_000_000_000).contains($0) }) else { return false }
-        return (write5m ?? 0) + (write1h ?? 0) <= (write ?? 0)
+        // Asked several times for every request on a page, so without arrays.
+        func fits(_ count: Int?) -> Bool { (0...1_000_000_000_000).contains(count ?? 0) }
+        return fits(input) && fits(read) && fits(write) && fits(write5m) && fits(write1h) && fits(output) && fits(reasoning)
+            && (write5m ?? 0) + (write1h ?? 0) <= (write ?? 0)
     }
 }
 

@@ -10,6 +10,13 @@ struct OverviewTime {
     var now: () -> Date = { Date() }
 }
 
+/// What a card opens. Closures cannot be compared, so two are equal when the
+/// same ones are there.
+struct OverviewLinks: Equatable {
+    var task, chat: (() -> Void)?
+    static func == (a: Self, b: Self) -> Bool { (a.task == nil) == (b.task == nil) && (a.chat == nil) == (b.chat == nil) }
+}
+
 /// Whole steps of the clock, so everything that counts moves together.
 struct OverviewTicks: TimelineSchedule {
     var step: TimeInterval = 1
@@ -102,15 +109,14 @@ struct OverviewTaskCard: View, Equatable {
     /// History has not answered yet, so the chart's place stays free.
     var pending = false
     let time: OverviewTime
-    var openTask: (() -> Void)?
-    var openChat: (() -> Void)?
+    let links: OverviewLinks
     @State private var hovered = false
     private typealias F = HistoryFormat
 
     /// The page is read again with every write, which its time stamp tells.
     nonisolated static func == (a: Self, b: Self) -> Bool {
         a.task == b.task && a.icon == b.icon && a.page?.live?.at == b.page?.live?.at && a.pending == b.pending
-            && a.time.runs == b.time.runs && (a.openTask == nil) == (b.openTask == nil) && (a.openChat == nil) == (b.openChat == nil)
+            && a.time.runs == b.time.runs && a.links == b.links
     }
 
     private var tint: Color { HistoryPalette.service(task.provider) }
@@ -140,11 +146,11 @@ struct OverviewTaskCard: View, Equatable {
         .font(.system(size: 12)).monospacedDigit().lineLimit(1)
         .padding(.horizontal, 16).padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(hovered && openTask != nil ? 0.03 : 0), in: shape)
+        .background(Color.primary.opacity(hovered && links.task != nil ? 0.03 : 0), in: shape)
         .mainCardSurface(radius: 14)
         .overlay { if task.state == .waiting { shape.strokeBorder(MainPalette.attention.opacity(0.45)) } }
         .contentShape(shape)
-        .onTapGesture { openTask?() }
+        .onTapGesture { links.task?() }
         .onHover { hovered = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(task.title)
@@ -168,11 +174,11 @@ struct OverviewTaskCard: View, Equatable {
                 }
                 step
             }
-            if openChat != nil || openTask != nil {
+            if links.chat != nil || links.task != nil {
                 HStack(spacing: 8) {
-                    if let openChat { Button(L10n.text("common.open_chat"), action: openChat).buttonStyle(.main).fixedSize() }
-                    if let openTask {
-                        Button(action: openTask) {
+                    if let open = links.chat { Button(L10n.text("common.open_chat"), action: open).buttonStyle(.main).fixedSize() }
+                    if let open = links.task {
+                        Button(action: open) {
                             Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
                                 .frame(width: 12, height: 24).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(L10n.text("main.overview.details"))
