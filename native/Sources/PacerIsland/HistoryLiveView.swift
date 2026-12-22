@@ -127,10 +127,7 @@ struct HistoryLiveSection: View {
         let page: HistoryTaskPage
         let live: HistoryLiveTask
         private var candidates: [HistoryLiveCandidate] {
-            model.activities.compactMap { activity in
-                guard activity.sourceHostID == nil, activity.parentThreadID == nil, let thread = activity.threadID else { return nil }
-                return HistoryLiveCandidate(provider: activity.provider, thread: thread, id: activity.id)
-            }
+            model.activities.compactMap(HistoryLiveCandidate.init)
         }
         var body: some View {
             let match = state.liveIDs[page.task.id].flatMap { id in model.activities.first { $0.id == id } }

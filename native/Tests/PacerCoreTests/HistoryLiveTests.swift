@@ -106,6 +106,106 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertEqual(live.open.map(\.id), ["server", "test"])
     }
 
+    private func recorder(_ days: [HistoryDay], now: Int) -> HistoryRecorder {
+        let early = (noon - 10 * 24 * 60 * minute).historyDate, files = HistoryMemoryFiles()
+        let first = HistoryRecorder(storage: files, clock: { early })
+        first.queue.sync {}
+        let recorder = HistoryRecorder(storage: files, clock: { now.historyDate })
+        recorder.queue.sync {
+            for day in days {
+                for s in day.segments.values { recorder.store.edit(HistoryStore.day(s.start)) { $0.segments[s.id] = s } }
+                for q in day.quota { recorder.store.edit(HistoryStore.day(q.at)) { $0.quota.append(q) } }
+            }
+        }
+        return recorder
+    }
+
+    /// Overview reads only the tasks it shows, and what ran below them.
+    func testShownTasksReadWithoutTheOthers() async throws {
+        var day = day()
+        func child(_ id: String, of parent: String, state: HistoryState = .running) -> HistorySegment {
+            var s = HistorySegment(id: id, session: id, provider: .claude, project: "notes-app", model: "claude-haiku-5-5",
+                                   start: noon - 6 * minute, last: noon - 10_000, partial: false, marks: [.init(at: noon - 6 * minute, state: state)])
+            s.parent = parent
+            s.requests = [id: .init(id: id, at: noon - 5 * minute, model: "claude-haiku-5-5", tokens: .init(input: 0, read: 0, write: 0, output: 200))]
+            return s
+        }
+        day.segments["helper"] = child("helper", of: "task")
+        day.segments["nested"] = child("nested", of: "helper")
+        var other = child("other", of: "task", state: .waitingForUser)
+        other.parent = nil
+        day.segments["other"] = other
+        // It began before yesterday, and yesterday's part still counts.
+        var long = other
+        long.id = "long"; long.session = "long"; long.start = noon - 30 * 60 * minute
+        long.marks = [.init(at: long.start, state: .running)]
+        day.segments["long"] = long
+        let recorder = recorder([day], now: noon)
+
+        let read = try await recorder.liveTasks(["task", "long", "missing"], now: noon.historyDate, calendar: calendar)
+        XCTAssertEqual(Set(read.pages.keys), ["task", "long"])
+        XCTAssertEqual(read.originals.mapValues { Set($0.map(\.session)) }, ["task": ["task", "helper", "nested"], "long": ["long"]])
+        let page = try XCTUnwrap(read.pages["task"]), live = try XCTUnwrap(page.live)
+        XCTAssertEqual(page.agents.map(\.id), ["task", "helper", "nested"])
+        XCTAssertEqual(live.open.map(\.id), ["server", "test"])
+        XCTAssertEqual(live.turn.tokens.output, (0..<5).reduce(400) { $0 + 1_000 + $1 * 500 })
+        XCTAssertEqual(live.agentTokens, 400)
+        XCTAssertEqual(read.pages["long"]?.live?.turnStart, noon - 30 * 60 * minute)
+
+        // The island knows that a task waits for the user; its page still reads.
+        let waiting = try await recorder.liveTasks(["other"], now: noon.historyDate, calendar: calendar)
+        XCTAssertEqual(waiting.pages["other"]?.task.result, .waiting)
+        XCTAssertNotNil(waiting.pages["other"]?.live)
+        let none = try await recorder.liveTasks([], now: noon.historyDate, calendar: calendar)
+        XCTAssertTrue(none.pages.isEmpty)
+    }
+
+    func testTodayAddsUpByServiceAndHourAndListsWhatEnded() async throws {
+        let hour = 60 * minute, midnight = noon - 12 * hour
+        func task(_ id: String, _ provider: AgentProvider, from start: Int, minutes: Int, ends: HistoryState = .completed) -> HistorySegment {
+            var s = HistorySegment(id: id, session: id, provider: provider, project: "app-" + id,
+                                   model: provider == .codex ? "gpt-6.3-astra" : "claude-opus-5-5", start: start, last: start + minutes * minute,
+                                   partial: false, marks: [.init(at: start, state: .running), .init(at: start + minutes * minute, state: ends)])
+            s.requests = ["r-" + id: .init(id: "r-" + id, at: start + minute, model: s.model,
+                                           tokens: .init(input: 100, read: 800, write: provider == .codex ? nil : 0, output: 100))]
+            return s
+        }
+        var records = HistoryDay()
+        for s in [task("early", .claude, from: midnight + 9 * hour + 50 * minute, minutes: 20),
+                  task("late", .codex, from: midnight + 11 * hour, minutes: 30, ends: .interrupted),
+                  // Yesterday's, and one that ran past midnight.
+                  task("before", .claude, from: midnight - 5 * hour, minutes: 10),
+                  task("across", .claude, from: midnight - 10 * minute, minutes: 30)] { records.segments[s.id] = s }
+        var open = task("open", .claude, from: noon - 5 * minute, minutes: 5)
+        open.marks.removeLast()
+        records.segments["open"] = open
+        let recorder = recorder([records], now: noon)
+
+        let today = try await recorder.today(now: noon.historyDate, calendar: calendar)
+        XCTAssertEqual(today.hour, 12)
+        XCTAssertEqual(today.services.map(\.provider), [.codex, .claude])
+        // The reply of the task that ran past midnight came yesterday.
+        XCTAssertEqual(today.usage.tokens.total, 3_000)
+        XCTAssertEqual(today.usage.runningMS, (20 + 30 + 20 + 5) * minute)
+        XCTAssertEqual(today.yesterday?.tokens.total, 2_000)
+        XCTAssertEqual(today.yesterday?.runningMS, 20 * minute)
+        let claude = try XCTUnwrap(today.services.last)
+        XCTAssertEqual(claude.hours.count, 24)
+        XCTAssertEqual(claude.hours.indices.filter { claude.hours[$0].runningMS > 0 }, [0, 9, 10, 11])
+        XCTAssertEqual(claude.hours[9].runningMS, 10 * minute)
+        XCTAssertEqual(claude.hours[9].tokens.total, 1_000)
+        XCTAssertNil(claude.quota, "There are no readings")
+        // The running task isn't one that ended, and each task shows once.
+        XCTAssertEqual(today.ended.map(\.id), ["late", "early", "across", "before"])
+        XCTAssertEqual(today.ended.map(\.result), [.interrupted, .completed, .completed, .completed])
+        XCTAssertEqual(today.ended[2].usage.runningMS, 30 * minute)
+        XCTAssertEqual(today.originals.map(\.session), today.ended.map(\.id))
+
+        let hidden = try await recorder.today(now: noon.historyDate, hideProjectNames: true, limit: 2, calendar: calendar)
+        XCTAssertEqual(hidden.ended.map(\.project), [nil, nil])
+        XCTAssertTrue(hidden.originals.isEmpty)
+    }
+
     func testFinishedAndPastTasksHaveNoLiveReadings() throws {
         XCTAssertNil(try page(day(finished: true), now: noon).live)
         // The same task read the next day is history, not live.

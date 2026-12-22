@@ -421,6 +421,27 @@ extension HistoryRecorder {
         await withCheckedContinuation { next in queue.async { next.resume(returning: self.remote.names) } }
     }
 
+    /// Maps tasks on SSH and WSL hosts to their History ids. A thread does not
+    /// say which recorded place it belongs to, so it gets an id for each; only
+    /// the right one has records.
+    func remoteTaskIDs(_ candidates: [HistoryLiveCandidate]) async -> [String: String] {
+        await withCheckedContinuation { next in
+            queue.async {
+                var ids: [String: String] = [:]
+                if let key = self.store.key {
+                    let places = Set(self.remote.owners.keys)
+                        .union(self.remote.resume.points.keys.compactMap(RemoteHistorySlot.init(position:)))
+                    for candidate in candidates {
+                        for place in places where place.reader.provider == candidate.provider {
+                            if let id = place.session(candidate.thread, key: key) { ids[id] = candidate.id }
+                        }
+                    }
+                }
+                next.resume(returning: ids)
+            }
+        }
+    }
+
     fileprivate func stopRemoteHistory() {
         remote.factory = nil
         remote.connections.removeAll()

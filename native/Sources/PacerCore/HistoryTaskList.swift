@@ -185,6 +185,12 @@ extension HistoryRecorder {
 }
 
 extension HistoryTaskRow {
+    /// What the title lookup needs of a task on this Mac.
+    var original: HistorySegment? {
+        guard isLocal else { return nil }
+        return HistorySegment(id: id, session: id, provider: provider, project: project,
+                              start: start, last: last, partial: usage.partial)
+    }
     var hidingProject: Self {
         HistoryTaskRow(day: day, id: id, provider: provider, project: nil, host: host, model: model, origin: origin,
                        transport: transport, start: start, last: last, result: result, usage: usage, rate: rate, agents: agents)
@@ -306,10 +312,7 @@ package struct HistoryTaskIndex: Sendable {
         self.models = models.sorted { ($0.provider.rawValue, $0.model) < ($1.provider.rawValue, $1.model) }
         self.machines = machines
         let shown = Set(rows.map(\.id))
-        originals = query.hideProjectNames ? [] : (rows + running.filter { !shown.contains($0.id) }).filter(\.isLocal).map {
-            HistorySegment(id: $0.id, session: $0.id, provider: $0.provider, project: $0.project,
-                           start: $0.start, last: $0.last, partial: $0.usage.partial)
-        }
+        originals = query.hideProjectNames ? [] : (rows + running.filter { !shown.contains($0.id) }).compactMap(\.original)
     }
 }
 

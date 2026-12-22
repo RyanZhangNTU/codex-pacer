@@ -20,12 +20,21 @@ package struct HistoryLiveDetail: Sendable {
     package var agents: [String: HistoryAgentName] = [:]
 }
 
-/// A task running on this Mac, by its service and thread.
+/// A task that runs now, by its service and thread.
 package struct HistoryLiveCandidate: Sendable, Hashable {
     package let provider: AgentProvider
     package let thread: String
     package let id: String
-    package init(provider: AgentProvider, thread: String, id: String) { self.provider = provider; self.thread = thread; self.id = id }
+    /// It runs on an SSH or WSL host.
+    package let remote: Bool
+    package init(provider: AgentProvider, thread: String, id: String, remote: Bool = false) {
+        self.provider = provider; self.thread = thread; self.id = id; self.remote = remote
+    }
+    /// Nil for a subagent, or a task whose thread is not known yet.
+    package init?(_ activity: SessionActivity) {
+        guard activity.parentThreadID == nil, let thread = activity.threadID else { return nil }
+        self.init(provider: activity.provider, thread: thread, id: activity.id, remote: activity.sourceHostID != nil)
+    }
 }
 
 package struct HistoryDetailLookup: Sendable {
@@ -68,12 +77,13 @@ package struct HistoryDetailLookup: Sendable {
         return detail
     }
 
-    /// Maps the tasks running on this Mac to their History ids, so a task
-    /// page can show the same live readings as the task list.
+    /// Maps the tasks that run now to their History ids, so a page can show
+    /// the same live readings as the island.
     package func liveTaskIDs(_ sessions: [HistoryLiveCandidate]) async -> [String: String] {
         guard !sessions.isEmpty, let key = await recorder.lookupKey() else { return [:] }
-        var ids: [String: String] = [:]
-        for session in sessions.prefix(256) {
+        let remote = sessions.prefix(256).filter(\.remote)
+        var ids = remote.isEmpty ? [:] : await recorder.remoteTaskIDs(remote)
+        for session in sessions.prefix(256) where !session.remote {
             guard let home = homes[session.provider] else { continue }
             ids[key.session(session.provider, home: home, thread: session.thread)] = session.id
         }

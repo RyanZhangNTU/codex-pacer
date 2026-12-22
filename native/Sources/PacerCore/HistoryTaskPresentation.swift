@@ -389,7 +389,8 @@ extension HistoryAnalytics {
 
     /// `agent` picks a subagent for the lanes, requests and tools. The summary,
     /// time split and live readings always cover the task and its main conversation.
-    package func taskPage(_ id: String, agent: String? = nil, requestOffset: Int = 0) -> HistoryTaskPage? {
+    /// `live`: the caller knows that the task runs, or waits for the user.
+    package func taskPage(_ id: String, agent: String? = nil, requestOffset: Int = 0, live wanted: Bool = false) -> HistoryTaskPage? {
         let items = taskWork(id)
         guard let task = row(items) else { return nil }
         var order: [String] = [], groups: [String: [HistoryWork]] = [:]
@@ -433,7 +434,7 @@ extension HistoryAnalytics {
         let (split, waited) = Self.split(running, main.lanes, agents: HistoryRange.union(active), waits: waits)
 
         // Without a main conversation, the live readings are the shown subagent's.
-        let live = task.result == .running && bounds.end > clock
+        let live = (wanted || task.result == .running) && bounds.end > clock
             ? liveReadings(items, main: mainItems.isEmpty ? focusItems : mainItems, task: task, users: users.map(\.segment.start),
                            projection: mainItems.isEmpty ? shown : main) : nil
         if let live {

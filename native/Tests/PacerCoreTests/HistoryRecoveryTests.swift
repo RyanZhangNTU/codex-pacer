@@ -48,6 +48,32 @@ final class HistoryRecoveryTests: XCTestCase {
                      capturedAt: date(seconds), accountScope: "account", resetCredits: nil)
     }
 
+    /// Overview knows a task by its host and thread, History by where it was recorded.
+    func testATaskOnAHostIsFoundByItsThread() async throws {
+        let (recorder, factory) = open([.claude, .codex])
+        let thread = "019a0000-0000-7000-8000-000000000001"
+        let one = factory.connect(target(), id: UUID()), claude = try await one.ticket(.claude)
+        claude.submit(.init(rows: [state(1, .running)]))
+        let two = factory.connect(target("b"), id: UUID())
+        _ = try await two.ticket(.codex)
+        _ = try await two.ticket(.delegation)
+        let recorded = await segments(recorder)
+        let session = try XCTUnwrap(recorded.first?.session)
+        let candidates = [HistoryLiveCandidate(provider: .claude, thread: "session", id: "shown", remote: true),
+                          HistoryLiveCandidate(provider: .codex, thread: thread, id: "codex", remote: true)]
+        let ids = await recorder.remoteTaskIDs(candidates)
+        XCTAssertEqual(ids[session], "shown")
+        // Both of a host's Codex readers record a thread under one id.
+        XCTAssertEqual(ids.values.sorted(), ["codex", "shown"])
+        // What was recorded of the task stays known while its host is away.
+        one.close(); two.close()
+        let away = await recorder.remoteTaskIDs(candidates)
+        XCTAssertEqual(away, ids)
+        await recorder.flush()
+        let restarted = await open([.claude, .codex]).recorder.remoteTaskIDs(candidates)
+        XCTAssertEqual(restarted, ids)
+    }
+
     func testSecondReadFillsTheGapCountsEachReplyOnceAndRestoresTheQuotaReading() async throws {
         let (recorder, factory) = open()
         let mac = recorder.bind(.claude, home: URL(fileURLWithPath: "/fixture"))
