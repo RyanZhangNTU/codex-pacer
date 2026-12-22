@@ -965,6 +965,98 @@ final class ClaudeSubagentLifecycleTests: XCTestCase {
         }
     }
 
+    /// The hook of a run's last tool runs beside its SubagentStop, so the
+    /// tool's end can be stamped a moment later and written on either side of
+    /// the stop. Neither order is new work, live or replayed after a reconnect.
+    func testAToolEndingBesideTheStopKeepsTheChildsEnding() throws {
+        for host in [String?.none, "remote-ssh-discovered:fixture"] { for stopFirst in [true, false] { for replays in 0...2 { for goesOn in [false, true] {
+            let label = "\(host ?? "local"), stop written first \(stopFirst), replays \(replays), goes on \(goesOn)"
+            var state = ClaudeActivityState(sourceID: host)
+            func row(_ kind: String, _ offset: Double, _ extra: [String: Any] = [:]) -> [String: Any] {
+                ["kind": kind, "origin": "hook", "sessionId": child, "parentId": parent, "promptId": turn,
+                 "at": now.timeIntervalSince1970 + offset].merging(extra) { _, new in new }
+            }
+            func read(_ rows: [[String: Any]], attaching: Bool = false, at offset: Double) {
+                state.consume(ClaudeActivityRecord.encode(["kind": "claudeBatch", "attaching": attaching, "baselineFinal": true, "records": rows])!,
+                              now: now.addingTimeInterval(offset))
+            }
+            func ended() -> SessionActivity? { state.activities.first { $0.threadID == child } }
+            let stop = row("stopRequested", 4), end = row("toolEnd", 4.02, ["itemId": "last-tool"])
+            let prompt: [String: Any] = ["kind": "prompt", "origin": "hook", "sessionId": parent, "promptId": turn, "at": now.timeIntervalSince1970]
+            var spool = [prompt, row("subagentStart", 2), row("toolStart", 3, ["itemId": "last-tool", "attention": "none"])]
+            spool += stopFirst ? [stop, end] : [end, stop]
+            // Another hook blocked the stop: the child starts something new.
+            if goesOn { spool.append(row("toolStart", 6, ["itemId": "after-block", "attention": "none"])) }
+            read(spool, at: 6)
+            XCTAssertEqual(ended()?.phase, .running, "Not yet quiet long enough, " + label)
+            for replay in 0..<replays {
+                state.unavailable()
+                state.consume(ClaudeActivityRecord.encode(["kind": "status", "connected": true, "claudeHome": true])!)
+                read(spool, attaching: true, at: 30 + Double(replay))
+            }
+            read([], at: 40)
+            XCTAssertEqual(ended()?.phase, goesOn ? .running : .completed, label)
+            XCTAssertEqual(ActivityTaskGroup.make(state.activities).first?.runningSubagentCount, goesOn ? 1 : 0, label)
+            if !goesOn { XCTAssertEqual(ended()?.phaseChangedAt, now.addingTimeInterval(4.02), label) }
+        } } } }
+    }
+
+    /// A child that hands its result back is done even when no SubagentStop
+    /// reached Pacer, as after an SSH connection was down.
+    func testHandingTheResultBackEndsAChildWithoutItsStop() throws {
+        func record(_ type: String, _ second: Double, _ content: [[String: Any]]) -> [String: Any] {
+            ["type": type, "sessionId": parent, "agentId": child, "promptId": turn, "isSidechain": true, "uuid": "\(type)-\(second)",
+             "timestamp": ISO8601DateFormatter().string(from: now.addingTimeInterval(second)), "message": ["role": type, "content": content]]
+        }
+        func rows(_ fixtures: [[String: Any]]) throws -> [[String: Any]] {
+            let native = try fixtures.flatMap { ClaudeActivityRecord.transcript(ClaudeActivityRecord.encode($0)!, sessionID: child, parentID: parent, promptID: turn) }
+                .map { try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? [String: Any]) }
+            XCTAssertTrue(NSArray(array: try pythonRows(fixtures, owner: child, parentID: parent)).isEqual(to: native), "Native and SSH parsers agree")
+            return native
+        }
+        for tool in ["SubagentHandback", "StructuredOutput", "Bash"] { for fails in [false, true] {
+            var result: [String: Any] = ["type": "tool_result", "tool_use_id": "handback", "content": "PRIVATE result"]
+            if fails { result["is_error"] = true }
+            let transcript = try rows([record("user", 2, [["type": "text", "text": "PRIVATE brief"]]),
+                                       record("assistant", 3, [["type": "tool_use", "id": "handback", "name": tool, "input": ["result": "PRIVATE"]]]),
+                                       record("user", 4, [result])])
+            let later = try rows([record("assistant", 6, [["type": "thinking", "thinking": "PRIVATE"]])])
+            let ends = tool != "Bash" && !fails
+            for host in [String?.none, "remote-ssh-discovered:fixture"] { for hooked in [false, true] { for next in ["quiet", "works", "revived"] {
+                let label = "\(tool), fails \(fails), \(host ?? "local"), hooked \(hooked), \(next)"
+                var state = ClaudeActivityState(sourceID: host)
+                func read(_ rows: [[String: Any]], at offset: Double) {
+                    state.consume(ClaudeActivityRecord.encode(["kind": "claudeBatch", "baselineFinal": true, "records": rows])!, now: now.addingTimeInterval(offset))
+                }
+                func phase() -> ActivityPhase? { state.activities.first { $0.threadID == child }?.phase }
+                send("prompt", to: &state, at: 0)
+                if hooked {
+                    send("subagentStart", to: &state, thread: child, at: 2)
+                    send("toolStart", to: &state, thread: child, at: 3.05, extra: ["itemId": "handback", "attention": "none"])
+                    send("toolEnd", to: &state, thread: child, at: 4.05, extra: ["itemId": "handback"])
+                }
+                // A read takes the hooks before the transcripts.
+                if next == "revived" { send("subagentStart", to: &state, thread: child, at: 5) }
+                read(transcript, at: 6)
+                XCTAssertEqual(phase(), .running, label)
+                if next == "works" { read(later, at: 7) }
+                read([], at: 40)
+                XCTAssertEqual(phase(), ends && next == "quiet" ? .completed : .running, label)
+                if ends, next == "quiet" {
+                    XCTAssertEqual(state.activities.first { $0.threadID == child }?.phaseChangedAt, now.addingTimeInterval(hooked ? 4.05 : 4), label)
+                    // Claude can still give the finished agent more to do.
+                    read(later, at: 50)
+                    XCTAssertEqual(phase(), .running, label)
+                }
+            } } }
+        } }
+        // Only a subagent's own call is one; the main conversation's ends nothing.
+        let own = ["type": "assistant", "sessionId": parent, "promptId": turn, "timestamp": "2027-01-15T08:00:03Z",
+                   "message": ["role": "assistant", "content": [["type": "tool_use", "id": "output", "name": "StructuredOutput", "input": [String: Any]()]]]] as [String: Any]
+        let main = ClaudeActivityRecord.transcript(ClaudeActivityRecord.encode(own)!, sessionID: parent, promptID: turn)
+        XCTAssertFalse(main.contains { String(decoding: $0, as: UTF8.self).contains("handback") })
+    }
+
     func testWakesKeepFinishedSubagentsUntilAnIndependentPrompt() throws {
         var state = ClaudeActivityState()
         send("prompt", to: &state, at: 0)

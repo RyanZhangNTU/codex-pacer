@@ -275,13 +275,11 @@ extension HistoryAnalytics {
     /// Calls with which a main conversation waits for its subagents.
     static let agentCalls: Set<String> = ["Agent", "Task", "wait_agent"]
     private static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
-    /// Calls that give a subagent's result back, the second in a Workflow.
-    private static let handbackCalls: Set<String> = ["SubagentHandback", "StructuredOutput"]
     /// Whether giving its result back was a subagent's last work. An imported
     /// transcript has no other ending, and over SSH the recorded one can be missed.
     private static func handedBack(_ list: [HistoryWork]) -> Bool {
         let tools = list.flatMap { $0.segment.tools.values }
-        guard let end = tools.compactMap({ handbackCalls.contains($0.name ?? "") ? $0.end : nil }).max() else { return false }
+        guard let end = tools.compactMap({ ClaudeActivityRecord.handbackTools.contains($0.name ?? "") ? $0.end : nil }).max() else { return false }
         return !tools.contains { ($0.start ?? $0.end ?? 0) > end }
             && !list.contains { $0.segment.requests.values.contains { ($0.start ?? $0.at) > end } }
     }

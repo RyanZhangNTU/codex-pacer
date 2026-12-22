@@ -35,6 +35,8 @@ enum ClaudeActivityRecord {
     static func encode(_ value: [String: Any]) -> Data? { try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]) }
     /// Tools whose typed result can name the sub-agent they ran.
     static let agentTools: Set<String> = ["Agent", "Skill", "SendMessage"]
+    /// Calls with which a subagent hands its result back, the second in a Workflow.
+    static let handbackTools: Set<String> = ["SubagentHandback", "StructuredOutput"]
     /// A forked Skill such as `/code-review` runs in a sub-agent and reports
     /// `forked` (Claude Code 2.1.309). `background` marks a launch whose outcome
     /// arrives later as a task notification; otherwise the fork has ended.
@@ -215,21 +217,24 @@ enum ClaudeActivityRecord {
             var value = base; value["kind"] = "interrupt"; value["promptId"] = prompt; value["engineInterrupt"] = true
             result.append(value); return result
         }
-        var toolStarts: [(String, String)] = [], toolEnds: [String] = [], modelKinds: Set<String> = []
+        var toolStarts: [(String, String)] = [], toolEnds: [String] = [], failedTools: Set<String> = [], modelKinds: Set<String> = []
         // A self-reported estimate (`⟦62%⟧`) opens a reply. Only the first few
         // bytes of the text are decoded and only the number leaves this scope.
         var backgroundTools: Set<String> = []
         var progress: Int?
         if let content, content.isArray, let values = try? content.elements(maximumCount: 128) {
             for item in values {
-                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text", "input"]), let type = f["type"]?.string() else { continue }
+                guard let f = try? item.fields(["type", "id", "tool_use_id", "name", "text", "input", "is_error"]), let type = f["type"]?.string() else { continue }
                 if type == "tool_use", let id = identifier(f["id"]?.string()) {
                     toolStarts.append((id, f["name"]?.string() ?? ""))
                     if history, (try? f["input"]?.fields(["run_in_background"])["run_in_background"]?.boolean()) == true {
                         backgroundTools.insert(id)
                     }
                 }
-                else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) { toolEnds.append(id) }
+                else if type == "tool_result", let id = identifier(f["tool_use_id"]?.string()) {
+                    toolEnds.append(id)
+                    if parentID != nil, f["is_error"]?.boolean() == true { failedTools.insert(id) }
+                }
                 else if ["thinking", "text"].contains(type) {
                     modelKinds.insert(type)
                     if type == "text", kind == "assistant", ownsContext, progress == nil,
@@ -246,7 +251,11 @@ enum ClaudeActivityRecord {
             if sdkPrompt { value["sdkPrompt"] = true }
             result.append(value)
         }
-        for id in toolEnds { var value = base; value["kind"] = "toolEnd"; value["itemId"] = id; result.append(value) }
+        for id in toolEnds {
+            var value = base; value["kind"] = "toolEnd"; value["itemId"] = id
+            if failedTools.contains(id) { value["failed"] = true }
+            result.append(value)
+        }
         if kind == "user", toolEnds.count == 1,
            let response = fields["toolUseResult"].flatMap({ try? $0.fields(["status", "agentId", "background", "success", "revivedAgentId", "resumedAgentId"]) }),
            let launch = agentLaunch(response), launch.agent != thread {
@@ -298,6 +307,7 @@ enum ClaudeActivityRecord {
                 }
                 value["attention"] = name == "AskUserQuestion" ? "input" : name == "ExitPlanMode" ? "approval" : "none"
                 if agentTools.contains(name) { value["agentTool"] = true }
+                if parentID != nil, handbackTools.contains(name) { value["handback"] = true }
                 result.append(value)
             }
             if ["end_turn", "stop_sequence", "refusal"].contains(message["stop_reason"]?.string() ?? fields["stop_reason"]?.string() ?? "") {
@@ -396,8 +406,16 @@ struct ClaudeActivityState: Sendable {
     private struct ModelStop: Sendable { let turn: String; let at: Double; let failed: Bool }
     private var modelStops: [String: ModelStop] = [:]
     private struct PendingSubagentStop: Sendable { let turn: String; let at: Double; let thread: String; let parent: String }
-    /// Subagents whose SubagentStop arrived and that have written nothing since.
+    /// Subagents that stopped or handed their result back and have begun
+    /// nothing since.
     private var pendingSubagentStops: [String: PendingSubagentStop] = [:]
+    /// What shows a subagent working on. A tool's end does not: the hook of a
+    /// run's last tool can be stamped just after its SubagentStop.
+    private static let subagentWork: Set<String> = ["thinking", "response", "responseDelta", "toolStart", "approval", "input"]
+    /// When each subagent last began something.
+    private var subagentWorkedAt: [String: Double] = [:]
+    /// Each subagent's open call that hands its result back.
+    private var openHandbacks: [String: String] = [:]
     /// How long a stopped subagent must stay quiet before its stop counts: a
     /// later evidence can still show that a blocking hook continued the run.
     static let subagentStopQuiet: TimeInterval = 10
@@ -497,6 +515,7 @@ struct ClaudeActivityState: Sendable {
             agentCompletions.removeValue(forKey: id); agentEnds.removeValue(forKey: id)
             agentLaunches.removeValue(forKey: id); previousRunStarts.removeValue(forKey: id); modelStops.removeValue(forKey: id)
             sdkTurns.removeValue(forKey: id); pendingCheckpoints.removeValue(forKey: id); pendingSubagentStops.removeValue(forKey: id)
+            subagentWorkedAt.removeValue(forKey: id); openHandbacks.removeValue(forKey: id)
         }
         rootClosures = rootClosures.filter { !excludedSessions.contains($0.key) }
         agentCompletions = agentCompletions.filter { !excludedSessions.contains($0.value.parent) }
@@ -527,18 +546,33 @@ struct ClaudeActivityState: Sendable {
         }
         historicalRunning.removeAll()
     }
-    /// A subagent's SubagentStop ends its run, at the stop, once the child has
-    /// written nothing newer for `subagentStopQuiet` seconds.
+    /// A subagent's own ending counts once it has begun nothing new for
+    /// `subagentStopQuiet` seconds. The run ends at its latest evidence.
     mutating func confirmSubagentStops(now: Date) {
         for (key, stop) in pendingSubagentStops {
-            guard let value = sessions[key], value.turnID == stop.turn, value.phase == .running || value.endedBySubagentHook else {
+            guard let value = sessions[key], value.turnID == stop.turn, Self.mayStop(value) else {
                 pendingSubagentStops.removeValue(forKey: key); continue
             }
             guard now.timeIntervalSince1970 - stop.at >= Self.subagentStopQuiet else { continue }
             pendingSubagentStops.removeValue(forKey: key)
             consumeRecord(["kind": "subagentStop", "origin": "subagentHook", "sessionId": stop.thread, "parentId": stop.parent,
-                           "promptId": stop.turn, "at": stop.at], now: now, attaching: false)
+                           "promptId": stop.turn, "at": max(stop.at, value.lastObserved?.timeIntervalSince1970 ?? 0)], now: now, attaching: false)
         }
+    }
+    /// A run whose source was lost can still turn out to have ended.
+    private static func mayStop(_ child: SessionActivity) -> Bool {
+        ![.completed, .interrupted].contains(child.phase) || child.endedBySubagentHook
+    }
+    /// Whether a record is a subagent's own ending: its SubagentStop, or the
+    /// successful result of the call that hands its work back. The second
+    /// needs no hook, so it also ends a run whose stop never reached Pacer.
+    private mutating func endsSubagent(_ record: [String: Any], kind: String, origin: String, key: String) -> Bool {
+        if origin == "hook" { return kind == "stopRequested" }
+        guard origin == "transcript", let item = ClaudeActivityRecord.identifier(record["itemId"] as? String) else { return false }
+        if kind == "toolStart", record["handback"] as? Bool == true { openHandbacks[key] = item }
+        guard kind == "toolEnd", openHandbacks[key] == item else { return false }
+        openHandbacks.removeValue(forKey: key)
+        return record["failed"] as? Bool != true
     }
     mutating func expireUnconfirmedBaseline(now: Date = Date()) {
         confirmSubagentStops(now: now)
@@ -617,6 +651,7 @@ struct ClaudeActivityState: Sendable {
             for (id, _) in closed.dropFirst(max(0, maximumSessions - status.attachedThreads)) {
                 sessions.removeValue(forKey: id); hooks.remove(id); metrics.removeValue(forKey: id); historicalRunning.remove(id); observedMeters.removeValue(forKey: id); typedInterruptPrompts.removeValue(forKey: id); agentCompletions.removeValue(forKey: id); agentEnds.removeValue(forKey: id); agentLaunches.removeValue(forKey: id); previousRunStarts.removeValue(forKey: id); modelStops.removeValue(forKey: id)
                 sdkTurns.removeValue(forKey: id); pendingCheckpoints.removeValue(forKey: id); pendingSubagentStops.removeValue(forKey: id)
+                subagentWorkedAt.removeValue(forKey: id); openHandbacks.removeValue(forKey: id)
             }
         }
     }
@@ -896,21 +931,22 @@ struct ClaudeActivityState: Sendable {
             else if kind == "toolEnd" { meter.toolEnded(item, at: date) }
             observedMeters[key] = meter
         }
+        // A child's SubagentStop fires when it has finished its reply. Another
+        // hook can still block it, so it ends the child only once the child
+        // stays quiet (`confirmSubagentStops`). Workflow children and finished
+        // background ones otherwise read as running until the parent's typed
+        // result, a background notification or the root's idle Stop arrives.
+        // The ending can be older than the child's latest evidence: its last
+        // tool's hook may be stamped after it, and transcripts are read after
+        // the hooks. Only something begun later speaks against it.
+        if let parent = value.parentThreadID, let turn = value.turnID, endsSubagent(record, kind: kind, origin: origin, key: key),
+           seconds >= subagentWorkedAt[key] ?? 0, Self.mayStop(value), !value.endedBySubagentHook || date > (value.phaseChangedAt ?? date),
+           seconds >= pendingSubagentStops[key]?.at ?? 0 {
+            pendingSubagentStops[key] = PendingSubagentStop(turn: turn, at: seconds, thread: thread, parent: parent)
+        }
         guard date >= (value.lastObserved ?? .distantPast) else { return }
         if origin == "hook" { hooks.insert(key) }
         if kind == "stopRequested" {
-            // A child's SubagentStop fires when it has finished its reply. Another
-            // hook can still block it, so it ends the child only once the child
-            // stays quiet (`confirmSubagentStops`). Workflow children and finished
-            // background ones otherwise read as running until the parent's typed
-            // result, a background notification or the root's idle Stop arrives.
-            if origin == "hook", let parent = value.parentThreadID, let turn = value.turnID,
-               value.phase == .running || (value.endedBySubagentHook && date > (value.phaseChangedAt ?? date)) {
-                if seconds >= (pendingSubagentStops[key]?.at ?? 0) {
-                    pendingSubagentStops[key] = PendingSubagentStop(turn: turn, at: seconds, thread: thread, parent: parent)
-                }
-                return
-            }
             if origin == "transcript", record["unownedTurn"] as? Bool != true, !hooks.contains(key),
                [.running, .waitingForInput].contains(value.phase), let turn = value.turnID,
                (ClaudeActivityRecord.identifier(record["promptId"] as? String) ?? turn) == turn {
@@ -921,7 +957,7 @@ struct ClaudeActivityState: Sendable {
         if record["unownedTurn"] as? Bool == true, kind != "metadata" {
             return
         }
-        let childToolAfterStop = (value.endedBySubagentHook || pendingSubagentStops[key] != nil) && ["toolStart", "toolEnd"].contains(kind)
+        let childToolAfterStop = (value.endedBySubagentHook || pendingSubagentStops[key] != nil) && kind == "toolStart"
         if origin == "transcript", hooks.contains(key), !childToolAfterStop,
            !["stopVerified", "failure", "interrupt", "thinking", "response"].contains(kind) { return }
         if !["prompt", "subagentStart"].contains(kind), let incoming = ClaudeActivityRecord.identifier(record["promptId"] as? String),
@@ -988,14 +1024,17 @@ struct ClaudeActivityState: Sendable {
         let earlierTurn = value.turnID, earlierStart = value.turnStartedAt
         let parentEnding = origin == "agentResult" || origin == "rootEnded"
         if value.endedBySubagentHook, value.turnID == turn, !parentEnding {
-            let laterWork = date > (value.phaseChangedAt ?? date) && ["thinking", "response", "responseDelta", "toolStart", "toolEnd", "approval", "input"].contains(kind)
+            let laterWork = date > (value.phaseChangedAt ?? date) && Self.subagentWork.contains(kind)
             let verifiedEnd = ["failure", "interrupt", "stopVerified"].contains(kind)
             let laterStop = origin == "subagentHook" && date > (value.phaseChangedAt ?? date)
             if laterWork || verifiedEnd || laterStop { value.reopenSubagentStop(at: date) }
         }
         // Anything newer of the turn means the model's ending did not end it.
         modelStops.removeValue(forKey: key)
-        if let stop = pendingSubagentStops[key], seconds > stop.at { pendingSubagentStops.removeValue(forKey: key) }
+        if value.parentThreadID != nil, Self.subagentWork.contains(kind) || ["prompt", "subagentStart"].contains(kind) {
+            subagentWorkedAt[key] = max(seconds, subagentWorkedAt[key] ?? 0)
+            if let stop = pendingSubagentStops[key], seconds > stop.at { pendingSubagentStops.removeValue(forKey: key) }
+        }
         pendingCheckpoints.removeValue(forKey: key)
         switch kind {
         case "prompt":
@@ -1070,7 +1109,7 @@ struct ClaudeActivityState: Sendable {
             } else {
                 value.applyRuntime(event("turn/completed", ["status": kind == "failure" ? "failed" : kind == "interrupt" ? "interrupted" : "completed",
                     "subagentHook": origin == "subagentHook",
-                    "confirmedAfterQuiet": origin == "sessionClosed" || origin == "rootEnded" && record["confirmedAfterQuiet"] as? Bool == true]))
+                    "confirmedAfterQuiet": ["sessionClosed", "subagentHook"].contains(origin) || origin == "rootEnded" && record["confirmedAfterQuiet"] as? Bool == true]))
             }
             // Interrupting or failing the main thread's turn aborts its
             // foreground agents; Claude Code keeps the background ones running.

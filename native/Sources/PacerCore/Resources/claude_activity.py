@@ -17,6 +17,8 @@ def ident(value):
     except ValueError: return value
 
 AGENT_TOOLS = ('Agent', 'Skill', 'SendMessage')
+# Calls with which a subagent hands its result back, the second in a Workflow.
+HANDBACK_TOOLS = ('SubagentHandback', 'StructuredOutput')
 
 def agent_status(response):
     # A forked Skill such as /code-review runs in a sub-agent and reports
@@ -143,7 +145,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
     if isinstance(title, str): meta['title'] = title[:240]
     entry = value.get('entrypoint')
     if isinstance(entry, str): meta['embedded'] = entry.startswith('sdk-')
-    rows = [meta]; starts = []; ends = []; model_kinds = set()
+    rows = [meta]; starts = []; ends = []; failed = set(); model_kinds = set()
     content = message.get('content')
     kind = value.get('type')
     # The parent chain may still be pending. Only its resolved form can
@@ -201,7 +203,9 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
             if block_kind == 'tool_use' and ident(item.get('id')):
                 tool=ident(item['id']);starts.append((tool,item.get('name')))
                 if history and isinstance(item.get('input'),dict) and item['input'].get('run_in_background') is True:background.add(tool)
-            elif block_kind == 'tool_result' and ident(item.get('tool_use_id')): ends.append(ident(item['tool_use_id']))
+            elif block_kind == 'tool_result' and ident(item.get('tool_use_id')):
+                ends.append(ident(item['tool_use_id']))
+                if parent and item.get('is_error') is True: failed.add(ident(item['tool_use_id']))
             elif block_kind in ('text', 'thinking'): model_kinds.add(block_kind)
     if kind == 'user' and not ends and not value.get('isMeta') and not value.get('isSynthetic'):
         prompt = ident(value.get('promptId')) or ident(value.get('uuid'))
@@ -211,6 +215,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
             rows.append(row)
     for item in ends:
         row=dict(base,kind='toolEnd',itemId=item)
+        if item in failed:row['failed']=True
         if history and kind=='user':
             row['historyEnd']=True
             if agent:row['agentId']=owner
@@ -239,6 +244,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
         for item, name in starts:
             row=dict(base, kind='toolStart', itemId=item, attention='input' if name == 'AskUserQuestion' else 'approval' if name == 'ExitPlanMode' else 'none')
             if name in AGENT_TOOLS:row['agentTool']=True
+            if parent and name in HANDBACK_TOOLS:row['handback']=True
             if history and 'model' in meta and tool_name(name):
                 row.update(historyTool=name,isBackground=item in background)
                 if agent:row['agentId']=owner
