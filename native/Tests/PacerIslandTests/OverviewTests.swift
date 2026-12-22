@@ -296,6 +296,31 @@ final class OverviewTests: XCTestCase {
         await fulfillment(of: [asked], timeout: 1)
     }
 
+    /// A host can name a task after today was read.
+    func testTitlesAreAskedForAgain() async throws {
+        let (example, state, source, tasks) = try example()
+        let clock = SettableClock(example.now), later = example.now.addingTimeInterval(8), asked = expectation(description: "asked")
+        asked.expectedFulfillmentCount = 3
+        asked.assertForOverFulfill = true
+        var actions = source
+        actions.now = { clock.now }
+        actions.lookup = { _, _ in
+            asked.fulfill()
+            var text = HistoryText()
+            if clock.now >= later { text.titles = ["night": "Second draft"] }
+            return text
+        }
+        state.connect(actions, hidden: false)
+        // Today is read again after each change of the running tasks.
+        for step in 0..<6 {
+            state.follow(step.isMultiple(of: 2) ? .init(example.activities, in: tasks) : .init())
+            clock.now += 4
+            await state.read(actions)
+            XCTAssertEqual(state.day.titles["night"], step == 0 ? nil : "Second draft")
+        }
+        await fulfillment(of: [asked], timeout: 1)
+    }
+
     /// A task that Overview opened is found by its own days, and Back returns there.
     func testATaskPageLeadsBackToOverview() async throws {
         let (example, _, actions, _) = try example()

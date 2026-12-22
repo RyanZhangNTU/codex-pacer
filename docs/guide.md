@@ -145,7 +145,7 @@ Spend made elsewhere on your account, such as web searches or another device, is
 
 Pacer records tasks on SSH machines and Codex for Claude runs like other tasks, with tags such as **Via Claude · dev-box** to show where they ran. Pacer records remote work only while connected, and **Import** reads only this Mac.
 
-**Stats** shows a week, a month or a year. Pick tokens, API value, task time, cache hits or quota to chart it by day or by hour of the week, grouped by service, model, project or source, and compared with the same point of the previous period. Tokens and API value can also be split between main conversations and subagents. Below are a year of daily activity, each model's speed, your projects and what the cache saved. Filter by service or project. Click a bar, a day, a model or a project to open those tasks in **Tasks**. Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
+**Stats** shows the last 7 days, a month or a year. Pick tokens, API value, task time, cache hits or quota to chart it by day or by hour, grouped by service, model, project or source, and compared with the same point of the previous period. Tokens and API value can also be split between main conversations and subagents. **Models and speed** charts one model at a time, with its typical speed each day and the range most requests fall in; click another model in the table to see its own. Below are your projects, your active days and what the cache saved. Filter by service or project. Click a bar, a day, a project or the arrow beside a model to open those tasks in **Tasks**. Two tasks running for an hour count as two hours. Time spent waiting for your reply is excluded.
 
 **Quota** shows one service at a time. Check the current cycle, reset dates, usage over the last 24 hours, the last week's 5-hour windows, past cycles and the estimated weekly limit. When enough readings are available, the bars separate this Mac’s usage from other devices. Click a 5-hour window to see its tasks. Past cycles show what their usage would cost at API prices and mark reset cards, early resets and plan changes; after a plan change, the average and the weekly limit start over. Select DeepSeek for its wallet or a credit-based service for its balance.
 
@@ -197,9 +197,9 @@ Click the gear in the expanded island to open the main window.
 
 | Page | What's there |
 | --- | --- |
-| **Overview** | Anything that needs you, each service at a glance and the running tasks. |
+| **Overview** | Anything that needs you, what is left of each quota and the running tasks. On Mac, also what each task is doing, the tasks that ended last and today's usage. |
 | **Tasks** (Mac) | Find and sort tasks, watch running ones, review requests and export filtered records. |
-| **Stats** (Mac) | Compare usage, speed and spending by week, month or year. |
+| **Stats** (Mac) | Compare usage, speed and spending over the last 7 days, a month or a year. |
 | **Quota** (Mac) or **History** (Windows) | Quota curves, DeepSeek wallet history and WorkBuddy credits. |
 | **Codex, Claude, DeepSeek, WorkBuddy, Antigravity** | Turn each service on or off. Every service page starts with the same status: **Task monitoring** (whether Pacer reads its tasks on this computer), **Account** and **Usage**; then what it shows, its usage settings if it has any, and custom folders. Only services found on this computer, or turned on, are listed. |
 | **Module Library** | Browse services found on this computer and those you can add. Click ⓘ to see what a service shows in Pacer (and, for one that isn't installed, a link to get it), or use the round button to turn it on or off. |
@@ -211,6 +211,8 @@ Click the gear in the expanded island to open the main window.
 | **Alerts & Notifications** | Pop-up alerts, alert sound, system notifications and how long ended tasks stay, together at the top. Below, choose warnings and set DeepSeek alerts, the low WorkBuddy credit threshold and reminders for expiring credits and Codex banked resets. |
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |
+
+On Mac, you can keep **Overview** open to follow your agents. The top shows what is left of each quota and how much of the weekly one you used today. Every running task has a card with what it's doing now, such as the command it runs or what it waits for, and for how long. Beside it are the speed of its latest requests and this turn's context, tokens and cost. Its subagents, Codex runs and background jobs are listed below. Tasks waiting for you come first. Click a card to see the whole task, or **Open Chat** to go to the conversation. Further down are the tasks that ended last and today's usage by the hour, next to yesterday's.
 
 Changes apply right away. When an update is available, it shows in the sidebar and on Overview; **Update and Restart** installs it.
 

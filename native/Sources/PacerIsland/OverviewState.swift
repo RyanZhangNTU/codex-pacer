@@ -170,12 +170,13 @@ final class OverviewState: ObservableObject {
         if !hidden { next.names = await actions.names() }
         guard !Task.isCancelled else { return }
         day = next
-        // Each title is looked up once, also for a task the island still names: it may leave there any time.
-        let missing = today.originals.filter { day.titles[$0.session] == nil && asked[$0.session] == nil }
+        // Titles are looked up also for tasks the island still names, as they may leave there any time.
+        // A host can name its tasks later, so they are asked for three times.
+        let missing = today.originals.filter { day.titles[$0.session] == nil && (asked[$0.session]?.count ?? 0) < 3 }
         guard !hidden, !missing.isEmpty else { return }
         let found = await actions.lookup(missing, nil)
         guard !Task.isCancelled else { return }
-        for record in missing { asked[record.session] = (1, now) }
+        for record in missing { asked[record.session] = ((asked[record.session]?.count ?? 0) + 1, now) }
         day.titles.merge(found.titles) { _, new in new }
     }
 
