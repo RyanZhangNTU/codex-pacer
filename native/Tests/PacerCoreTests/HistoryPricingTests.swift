@@ -4,7 +4,7 @@ import XCTest
 final class HistoryPricingTests: XCTestCase {
     func testBoundariesWriteLifetimesSpeedAndAliases() throws {
         let pricing = try HistoryPricing.bundled()
-        XCTAssertEqual(pricing.revision, "2026-12-21")
+        XCTAssertEqual(pricing.revision, "2026-12-22")
         var r = HistoryRequest(id: "1", at: 0, model: "claude-haiku-5-5", tokens: .init(input: 9000, read: 90000,
             write: 1000, write5m: 200, write1h: 800, output: 99))
         func check(_ provider: AgentProvider, _ weight: Double, file: StaticString = #filePath, line: UInt = #line) {
@@ -51,7 +51,7 @@ final class HistoryPricingTests: XCTestCase {
             (#""times": 3"#, #""times": 0"#), ("help.openai.com", "example.test"),
             (#""gpt-6.2-astra", "gpt-6.2-sol"]"#, #""gpt-6.2-astra", "gpt-6.2-luna"]"#),
             (#"["gpt-6.3-astra", "gpt-6.2-astra""#, #"["gpt-6.3-astra", "gpt-6.3-astra""#),
-            (#""claude-opus-5-5", "claude-sonnet-5-5"]"#, #""claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]"#)
+            (#""claude-opus-5-6", "claude-sonnet-5-6"]"#, #""claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"]"#)
         ] {
             let invalid = table.replacingOccurrences(of: key, with: replacement)
             XCTAssertNotEqual(table, invalid)
@@ -63,7 +63,7 @@ final class HistoryPricingTests: XCTestCase {
         let pricing = try HistoryPricing.bundled()
         XCTAssertEqual(pricing.newest(.codex).map { $0.id }, ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])
         XCTAssertEqual(pricing.newest(.codex).map { $0.times }, [3, 1, 1])
-        XCTAssertEqual(pricing.newest(.claude).map { $0.id }, ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"])
+        XCTAssertEqual(pricing.newest(.claude).map { $0.id }, ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
         XCTAssertEqual(pricing.newest(.claude).map { $0.times }, [1, 1, 1])
         var r = HistoryRequest(id: "r", at: 0, model: "gpt-6.3-astra",
                                tokens: .init(input: 100_000, read: 0, write: 0, output: 0), scope: "a")
