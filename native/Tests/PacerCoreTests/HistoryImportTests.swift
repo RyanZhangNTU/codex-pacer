@@ -271,7 +271,7 @@ final class HistoryImportTests: XCTestCase {
         _ = try await reader.startImport(sources)
         let days = await reader.records(in: interval)
         let rows = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
-        XCTAssertEqual(rows.map(\.duration), [nil, 10000, 3000])
+        XCTAssertEqual(rows.map(\.duration), [nil, 8000, 4000])
         XCTAssertEqual(rows.map(\.at), [-77, -69, -64].map { now.historyMS + $0 * 1000 })
     }
 
@@ -477,15 +477,20 @@ final class HistoryImportTests: XCTestCase {
             line(-73, "response_item", #""type":"message","role":"assistant""#),
             count(-72, 40), exact(-71, "two"), exact(-70, "two"),
             line(-68, "response_item", #""type":"function_call_output","call_id":"e""#),
-            exact(-67, "three"), line(-66, "event_msg", #""type":"token_count","rate_limits":{}"#)
+            exact(-67, "three"), line(-66, "event_msg", #""type":"token_count","rate_limits":{}"#),
+            line(-65, "response_item", #""type":"function_call_output","call_id":"f""#),
+            line(-61, "response_item", #""type":"function_call","call_id":"g","name":"exec_command""#),
+            exact(-60, "four"),
+            line(-20, "response_item", #""type":"function_call_output","call_id":"g""#), count(-20, 80),
+            line(-19, "response_item", #""type":"message","role":"assistant""#), exact(-18, "five"), count(-18, 100)
         ])
         let result = try await recorder().startImport(sources)
-        XCTAssertEqual(result.requests, 3); XCTAssertEqual(result.tasks, 1)
+        XCTAssertEqual(result.requests, 5); XCTAssertEqual(result.tasks, 1)
         let days = await recorder().records(in: interval)
         let rows = HistoryDay.joinedSegments(days).flatMap { $0.requests.values }.sorted { $0.at < $1.at }
-        XCTAssertEqual(rows.map(\.start), [now.historyMS - 90000, now.historyMS - 76000, now.historyMS - 68000])
-        XCTAssertEqual(rows.map(\.end), [now.historyMS - 85000, now.historyMS - 72000, now.historyMS - 66000])
-        XCTAssertEqual(rows.map(\.tokensPerSecond), [4, 5, 10])
+        XCTAssertEqual(rows.map { now.historyMS - ($0.start ?? 0) }, [90000, 76000, 68000, 65000, 20000])
+        XCTAssertEqual(rows.map { now.historyMS - ($0.end ?? 0) }, [86000, 72000, 67000, 60000, 18000])
+        XCTAssertEqual(rows.map(\.tokensPerSecond), [5, 5, 20, 4, 10])
         XCTAssertTrue(rows.allSatisfy { $0.tokens.total == 110 && $0.origin == .delegated })
         XCTAssertTrue(rows.allSatisfy { $0.timing == .reported && $0.firstOutput == .unavailable && $0.generation == nil })
     }
@@ -521,7 +526,7 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(task.requests.values.first?.origin, .delegated)
         XCTAssertEqual(task.requests.count, 1)
         XCTAssertEqual(task.requests.values.first?.model, "gpt-6.3-astra")
-        XCTAssertEqual(task.requests.values.first?.duration, 6000)
+        XCTAssertEqual(task.requests.values.first?.duration, 5000)
         XCTAssertEqual(task.marks.last?.state, .completed)
         XCTAssertEqual(HistoryWork(task, root: task.session, project: nil, gaps: []).running.reduce(0) { $0 + $1.count }, 105000)
         XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL".utf8)) != nil })
@@ -862,7 +867,7 @@ extension HistoryImportTests {
         XCTAssertEqual(segment.tools.count, 1); XCTAssertEqual(segment.project, "checkout")
         XCTAssertEqual(segment.requests.count, 1)
         let request = try XCTUnwrap(segment.requests.values.first)
-        XCTAssertEqual(request.tokens.total, 120); XCTAssertEqual(request.duration, 6000)
+        XCTAssertEqual(request.tokens.total, 120); XCTAssertEqual(request.duration, 5000)
         XCTAssertEqual(request.origin, .delegated); XCTAssertFalse(request.partial); XCTAssertNil(request.ttft)
         let reads = files.reads
         let again = try await reload.startImport(sources)

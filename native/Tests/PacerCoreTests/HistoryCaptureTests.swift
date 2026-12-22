@@ -148,6 +148,50 @@ final class HistoryCaptureTests: XCTestCase {
         try checkPrivacy(files, days: days)
     }
 
+    /// Codex writes a reply's counter only once its tools are done.
+    func testAReplyIsRecordedOnceHoweverLongItsToolRuns() async throws {
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root), reader = LocalActivityReader(), format = ISO8601DateFormatter()
+        var data = Data(), total = 0
+        func append(_ sec: Double, _ type: String, _ payload: [String: Any]) throws {
+            data += try JSONSerialization.data(withJSONObject: ["type": type, "payload": payload,
+                "timestamp": format.string(from: start.addingTimeInterval(sec))])
+            data.append(10)
+        }
+        let usage = ["input_tokens": 90, "cached_input_tokens": 10, "output_tokens": 20, "total_tokens": 110]
+        func reply(_ sec: Double, _ id: String) throws {
+            try append(sec - 1, "response_item", ["type": "function_call", "name": "exec_command", "call_id": id])
+            try append(sec, "token_usage_record", ["turn_id": "turn", "thread_id": thread, "response_id": id, "usage": usage])
+        }
+        func counter(_ sec: Double, _ id: String) throws {
+            total += 20
+            try append(sec, "response_item", ["type": "function_call_output", "call_id": id])
+            try append(sec, "event_msg", ["type": "token_count", "info": ["last_token_usage": usage, "total_token_usage": ["output_tokens": total]]])
+        }
+        func read(_ sec: Double) async throws {
+            try data.write(to: file)
+            _ = await reader.read(home: root, now: start.addingTimeInterval(sec), phaseAwareRate: true, history: source)
+        }
+        try append(0, "session_meta", ["id": thread, "cwd": "/tmp/demo", "originator": "Codex Desktop"])
+        try append(1, "event_msg", ["type": "task_started", "turn_id": "turn"])
+        try append(2, "turn_context", ["model": "gpt-6.3-astra", "turn_id": "turn"])
+        try reply(5, "short"); try counter(8, "short")
+        try reply(10, "long")
+        try data.write(to: file)
+        try CodexHookFixture.announce([file], home: root, turn: "turn", at: start)
+        try await read(11)
+        try counter(130, "long"); try reply(132, "next")
+        try await read(133)
+        try counter(180, "next")
+        try await read(181)
+        await recorder.flush()
+        let requests = await recorder.records(in: interval).flatMap { $0.segments.values }.flatMap { $0.requests.values }
+        XCTAssertEqual(requests.map { ($0.at - start.historyMS) / 1000 }.sorted(), [5, 10, 132])
+        XCTAssertEqual(requests.compactMap(\.tokens.total), [110, 110, 110])
+    }
     func testCodexSkippedAppendMarksGapWithoutRepairingOrReplayingHistory() async throws {
         let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

@@ -372,12 +372,12 @@ final class HistoryImportParser {
         }
         // A quota-only token_count may follow the exact usage record without
         // repeating its counters. Close only the pending response from this
-        // input, using the same pairing interval as the accounting cursor.
+        // input, paired as the accounting cursor pairs them.
         if outer == "event_msg", kind == "token_count", let start = state.codexWindow?.begin,
            (payload["info"] as? [String: Any])?["last_token_usage"] == nil {
             let pending = codex.resume
             if pending.exact, !pending.seen, let response = pending.id, let sent = pending.at,
-               sent >= start, (0...30_000).contains(at - sent) {
+               sent >= start, at >= sent {
                 batch.add(owner, at: date, .request(.init(id: response, at: sent, tokens: .init(output: pending.output))))
             }
         }
@@ -393,8 +393,9 @@ final class HistoryImportParser {
                     // A counter update alone does not establish a response
                     // after compaction or a gap in the rollout.
                     let start = state.codexWindow?.begin.flatMap { $0 <= request.at ? $0 : nil }
-                    request.setImportWindow(from: start, after: state.previousEnd, through: at)
-                    state.previousEnd = max(state.previousEnd ?? 0, at)
+                    // The update can follow the response's tools, the usage record cannot.
+                    request.setImportWindow(from: start, after: state.previousEnd, through: request.at)
+                    state.previousEnd = max(state.previousEnd ?? 0, request.at)
                     if state.codexWindow == nil { state.boundary = nil }
                     state.codexWindow = nil
                 }

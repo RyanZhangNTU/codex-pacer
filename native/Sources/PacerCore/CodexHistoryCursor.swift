@@ -222,8 +222,10 @@ struct CodexHistoryCursor {
             requestID = importKey?.digest("request", current, rawID) ?? rawID
         }
         // The same response may have both accounting records in either order.
+        // Codex can hold the counter back until the response's tools are done.
         let pair = pending.flatMap { prev -> HistoryRequest? in
-            guard prev.exact != exact, !seenOutput, (0...30_000).contains(ms - prev.request.at),
+            let wait = ms - prev.request.at
+            guard prev.exact != exact, !seenOutput, wait >= 0, prev.exact || wait <= 30_000,
                   prev.request.tokens.output == output || a.responsePerformance?.responseID == rawID else { return nil }
             return prev.request
         }
