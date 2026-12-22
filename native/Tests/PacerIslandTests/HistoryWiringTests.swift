@@ -121,6 +121,54 @@ extension HistoryWiringTests {
         XCTAssertNil(model.remoteHistory)
     }
 
+    /// A Mac that slept used nothing itself, so the rise of the meter still
+    /// tells whose it is. A module that was off can have been used.
+    func testOnlyAModuleThatWasOffLeavesAQuotaReadingInDoubt() async throws {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var time = Date()
+            var now: Date { lock.withLock { time } }
+            func advance(_ seconds: Double) { lock.withLock { time += seconds } }
+        }
+        let name = testDefaultsName("history-meter")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = URL(fileURLWithPath: name).deletingLastPathComponent()
+        for key in ["codexHome", "claudeHome", "deepseekHome"] { defaults.set(root.appendingPathComponent(key).path, forKey: key) }
+        defaults.set(false, forKey: "monitorSSH")
+        defaults.set(false, forKey: IslandModel.monitorsDurableKey)
+        defaults.set("/nonexistent/codex", forKey: "codexExecutable")
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
+        let model = IslandModel(defaults: defaults, installation: .init(installed: [.codex]),
+            historyDirectory: root.appendingPathComponent("cycles"),
+            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
+        addTeardownBlock { await model.shutdown(); removeTestDefaults(name) }
+        let clock = Clock(), start = clock.now
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { clock.now })
+        model.historyRecorder = recorder
+        func read(_ used: Double) throws {
+            clock.advance(3600)
+            let window = QuotaWindow(id: "seven_day", usedPercent: used, durationMinutes: 10080, resetsAt: start.addingTimeInterval(500_000))
+            try XCTUnwrap(model.historySource(.codex)).quota(.init(
+                buckets: [.init(id: "codex", name: "Codex", plan: nil, windows: [window], credits: nil)],
+                capturedAt: clock.now, accountScope: "account", resetCredits: nil))
+        }
+        try read(1); try read(2)
+        await model.prepareForSleep()
+        clock.advance(28_800)
+        await model.resumeAfterSleep()
+        try read(3)
+        for mode in [ProviderModuleMode.disabled, .enabled] {
+            clock.advance(60)
+            ProviderModules(codexMode: mode, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
+            model.applySettings(sourceChanged: false)
+        }
+        try read(4)
+        let days = recorder.queue.sync { recorder.store.snapshots(from: start.historyMS, until: clock.now.historyMS + 1) }
+        let readings = days.flatMap(\.quota)
+        XCTAssertEqual(readings.map(\.used), [1, 2, 3, 4])
+        XCTAssertEqual(readings.map(\.gap), [true, false, false, true])
+    }
+
     /// History reads later what a machine did while Pacer could not reach it,
     /// but not what it did while the user had it switched off.
     func testMachineSwitchedOnAgainStartsAFreshRecord() async throws {

@@ -87,9 +87,10 @@ final class HistoryRecoveryTests: XCTestCase {
     }
 
     func testTheRiseOfANightAsleepIsThisMacsOnceTheHostWasReadAgain() async throws {
-        let (recorder, factory) = open(), home = URL(fileURLWithPath: "/fixture")
+        var (recorder, factory) = open()
+        let home = URL(fileURLWithPath: "/fixture")
         var mac = recorder.bind(.claude, home: home)
-        let first = factory.connect(target(), id: UUID()), before = try await first.ticket(.claude)
+        let before = try await factory.connect(target(), id: UUID()).ticket(.claude)
         func submit(_ rows: [HistoryObservation]) { before.submit(.init(rows: rows)) }
         submit([state(0, .running)]); mac.quota(quota(0, 10))
         // Each reply is a point.
@@ -97,10 +98,11 @@ final class HistoryRecoveryTests: XCTestCase {
             advance(600)
             submit([reply(Double(n) * 600 - 30, "evening\(n)")]); mac.quota(quota(Double(n) * 600, 10 + Double(n)))
         }
-        // The host's last word came before the last reading.
-        first.close(last: date(5990))
+        // The lid closes, as the app sees it.
+        factory.stop(); recorder.invalidate(.claude, asleep: true)
         advance(28_800)
         mac = recorder.bind(.claude, home: home)
+        factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
         mac.quota(quota(34_800, 25))
         func night() async throws -> HistoryQuotaBar {
             let analysis = try await recorder.analytics(.init(.week, anchor: date(34_800)), now: date(34_900))
@@ -131,8 +133,10 @@ final class HistoryRecoveryTests: XCTestCase {
         var found: [Bool?] = []
         func note(_ values: Bool?...) { found += values }
         note(await read(), await read())
-        // Asleep in between: the same reader starts afresh.
-        mac = recorder.bind(.claude, home: home)
+        // Asleep in between, or signed out for a while.
+        advance(1); recorder.invalidate(.claude, asleep: true); mac = recorder.bind(.claude, home: home)
+        note(await read())
+        mac.quota(nil)
         note(await read())
         advance(1); mac.submit(.init(gaps: [at(clock.now)]))
         note(await read(), await read())
@@ -140,7 +144,7 @@ final class HistoryRecoveryTests: XCTestCase {
         // The module was off, or its folder changed.
         advance(1); recorder.invalidate(.claude); mac = recorder.bind(.claude, home: home)
         note(await read(), await read())
-        XCTAssertEqual(found, [true, false, false, true, false, true, false, true, false, true, false])
+        XCTAssertEqual(found, [true, false, false, false, true, false, true, false, true, false, true, false])
     }
 
     func testARestartGoesOnFromTheLastSaveAndACrashReadsTheOverlapAgain() async throws {

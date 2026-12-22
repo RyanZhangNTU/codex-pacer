@@ -1938,8 +1938,8 @@ final class IslandModel: ObservableObject {
         historySources[provider] = (version, source)
         return source
     }
-    private func retireHistory(_ provider: AgentProvider) {
-        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider) }
+    private func retireHistory(_ provider: AgentProvider, asleep: Bool = false) {
+        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider, asleep: asleep) }
     }
     private let historyStore: QuotaHistoryStore
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
@@ -3823,7 +3823,7 @@ final class IslandModel: ObservableObject {
         if plan.actions.contains(.suspendSources) || plan.actions.contains(.stopSources) {
             remoteHistoryFactory?.stop()
             remoteHistoryFactory = nil
-            for provider in Array(historySources.keys) { retireHistory(provider) }
+            for provider in Array(historySources.keys) { retireHistory(provider, asleep: plan.actions.contains(.suspendSources)) }
         } else if !plan.changedProviders.isEmpty {
             remoteHistoryFactory?.update(providers: Set(enabledProviders), resetting: plan.changedProviders)
             if !plan.changedProviders.isDisjoint(with: [.codex, .claude]), remoteHistoryFactory != nil {

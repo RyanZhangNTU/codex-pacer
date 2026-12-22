@@ -58,19 +58,22 @@ package final class HistoryRecorder: @unchecked Sendable {
             self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
             self.accounts[provider] = nil
-            // A reader that starts afresh, as after sleep, ends what its tasks
-            // tell of themselves. It has still seen what this Mac used.
+            // A reader that starts afresh ends what its tasks tell of
+            // themselves. After sleep it has still seen what this Mac used.
             let resumes = self.homes.updateValue(home, forKey: provider) == home
             self.gap(provider, at: source.since, missed: !resumes)
         }
         return source
     }
-    package func invalidate(_ provider: AgentProvider) {
+    /// `asleep`: this Mac uses nothing until the next `bind`. While a module
+    /// is off, its service can still be used.
+    package func invalidate(_ provider: AgentProvider, asleep: Bool = false) {
         let now = clock().historyMS
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
-            self.accounts[provider] = nil; self.homes[provider] = nil
-            self.gap(provider, at: now)
+            self.accounts[provider] = nil
+            if !asleep { self.homes[provider] = nil }
+            self.gap(provider, at: now, missed: !asleep)
         }
     }
     package func maintenance() {
@@ -276,7 +279,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             guard self.bindings[provider] == source.id, let key = self.store.key else { return }
             guard let reading, let identity = reading.accountScope, !identity.isEmpty else {
                 if self.accounts.removeValue(forKey: provider) != nil {
-                    self.gap(provider, at: self.clock().historyMS, skip: true)
+                    self.gap(provider, at: self.clock().historyMS, skip: true, missed: false)
                 }
                 return
             }
@@ -286,7 +289,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             let old = self.accounts[provider]
             guard old == nil || at >= old!.captured else { return }
             let changed = old?.scope != scope
-            if changed, old != nil { self.gap(provider, at: at, skip: true) }
+            if changed, old != nil { self.gap(provider, at: at, skip: true, missed: false) }
             let switched = self.metered.updateValue(scope, forKey: provider) != scope
             var account = changed ? Account(scope: scope, since: at, captured: at) : old!
             let redeems = Set((reading.resetCredits?.credits ?? []).filter { $0.status == "redeemed" }.map { key.digest("reset", $0.id) })
