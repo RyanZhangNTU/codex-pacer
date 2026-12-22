@@ -1043,6 +1043,7 @@
 
 /* Main window */
 "main.pane.overview" = "Overview";
+"main.pane.history" = "History";
 "main.pane.stats" = "Stats";
 "main.pane.remote" = "Remote";
 "main.pane.notifications" = "Alerts & Notifications";
@@ -1056,6 +1057,7 @@
 "main.search_empty" = "No results";
 "main.search_clear" = "Clear search";
 "main.search.overview" = "home today summary tasks quota rings";
+"main.search.history" = "trend chart usage spend week";
 "main.search.tasks" = "task list search export CSV results";
 "main.search.stats" = "statistics trend usage speed model project tokens cache spending charts week month";
 "main.search.quota" = "quota balance credits resets weekly limit cycle";

@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "0160fffcc6c8c654303a6032fc5a1a103a3655af170f8ae2769eeddd20e5bf35",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "71dc7dd698570a86e7dd29c34491bdd3a34d388ac9f7923fbce3f024da692ed0",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -1485,6 +1485,7 @@
     "main.overview.tasks_one": "%ld task",
     "main.pane.about": "Help & Updates",
     "main.pane.collaboration": "Collaboration",
+    "main.pane.history": "History",
     "main.pane.modules": "Module Library",
     "main.pane.notifications": "Alerts & Notifications",
     "main.pane.overview": "Overview",
@@ -1566,6 +1567,7 @@
     "main.search.deepseek": "balance budget spend price speed peak",
     "main.search.expandedPanel": "panel blocks tasks rows page quota rings windows deepseek spend week buttons context usage compact conversation",
     "main.search.general": "login startup dock icon language privacy project names",
+    "main.search.history": "trend chart usage spend week",
     "main.search.local_harness": "local tasks usage progress MCP",
     "main.search.modules": "modules services add remove install found library",
     "main.search.notifications": "alerts notifications reminders warnings system low quota balance pop-up sound ended tasks retention",
