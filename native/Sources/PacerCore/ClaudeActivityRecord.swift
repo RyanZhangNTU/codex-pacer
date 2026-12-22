@@ -363,6 +363,8 @@ struct ClaudeActivityState: Sendable {
     private var hooks: Set<String> = []
     private var historicalRunning: Set<String> = []
     private var unconfirmedBaseline: [String: Date] = [:]
+    /// Turns that History marked with a gap for skipped bytes while their hooks still follow them.
+    private var skippedTurns: [String: (turn: String, at: Date)] = [:]
     private var requests: [String: PendingAttentionRequest] = [:] { didSet { projectionRevision &+= 1 } }
     private var metrics: [String: SessionPerformanceUpdate] = [:] { didSet { projectionRevision &+= 1 } }
     private var observedMeters: [String: ClaudeObservedRequestMeter] = [:]
@@ -546,6 +548,12 @@ struct ClaudeActivityState: Sendable {
             unconfirmedBaseline[id] = observed
         }
         historicalRunning.removeAll()
+        // Only the skipped bytes are lost: unless the read found its ending, the turn runs on after them.
+        for (id, skip) in skippedTurns {
+            guard let value = sessions[id], value.turnID == skip.turn, [.running, .waitingForInput].contains(value.phase) else { continue }
+            history?.state(value, at: skip.at.addingTimeInterval(0.001))
+        }
+        skippedTurns.removeAll()
     }
     /// A subagent's own ending counts once it has begun nothing new for
     /// `subagentStopQuiet` seconds. The run ends at its latest evidence.
@@ -705,7 +713,10 @@ struct ClaudeActivityState: Sendable {
             if !attaching, value.turnID != nil {
                 history?.gaps.append(date.historyMS)
                 // A turn that already ended keeps its ending.
-                if ![.completed, .interrupted].contains(value.phase) { history?.add(value, at: date, .state(.gap)) }
+                if ![.completed, .interrupted].contains(value.phase) {
+                    history?.add(value, at: date, .state(.gap))
+                    if history != nil, hooks.contains(key), let turn = value.turnID { skippedTurns[key] = (turn, date) }
+                }
             }
             modelStops.removeValue(forKey: key); pendingCheckpoints.removeValue(forKey: key); sdkTurns.removeValue(forKey: key)
             observedMeters[key]?.markGap()

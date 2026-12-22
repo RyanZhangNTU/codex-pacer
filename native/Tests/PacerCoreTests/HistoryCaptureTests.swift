@@ -584,6 +584,34 @@ extension HistoryCaptureTests {
         }
     }
 
+    func testClaudeTurnStillRunsWhenItsLongTranscriptIsReadFromTheEnd() async throws {
+        // Starting Pacer during a long conversation skips all but the end of its transcript. The hooks still
+        // follow the turn, so it runs on unless what was read holds its ending.
+        for ends in [false, true] {
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+            let source = recorder.bind(.claude, home: home())
+            var state = ClaudeActivityState()
+            state.history = HistoryBatch()
+            state.historySince = source.since
+            func row(_ kind: String, _ origin: String, _ offset: Double, historical: Bool = true) -> [String: Any] {
+                ["kind": kind, "origin": origin, "sessionId": thread, "promptId": "turn", "itemId": "item",
+                 "at": start.timeIntervalSince1970 + offset, "historical": historical]
+            }
+            let rows = [row("prompt", "hook", -60), row("toolStart", "hook", -20), row("discontinuity", "reader", 1, historical: false)] +
+                (ends ? [row("stopVerified", "transcript", -10)] : [])
+            for (batch, now) in [(rows, 2.0), (ends ? [] : [row("toolStart", "hook", 4, historical: false)], 5)] {
+                state.consume(try JSONSerialization.data(withJSONObject: ["kind": "claudeBatch", "records": batch, "baselineFinal": true]),
+                              now: start.addingTimeInterval(now))
+            }
+            source.submit(try XCTUnwrap(state.history))
+            let days = await recorder.records(in: interval)
+            let marks = HistoryDay.joinedSegments(days).flatMap(\.marks)
+            XCTAssertEqual(marks.map(\.state), ends ? [.gap] : [.running, .gap, .running])
+            let page = try HistoryAnalytics(days: days, query: .init(.day, anchor: start), now: start.addingTimeInterval(6), pricing: .bundled()).dayPage()
+            XCTAssertEqual(page.tasks.map(\.result), ends ? [] : [.running])
+        }
+    }
+
     func testClaudeRemoteTicketMatchesLocalFactsAfterSplitReadAndLateTelemetry() async throws {
         let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
         let source = recorder.bind(.claude, home: home())
