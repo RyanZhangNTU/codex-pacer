@@ -6,7 +6,7 @@ struct ClaudeTranscriptFields {
     let values: [String: JSONFieldView]
     let timestamp: Date?
     init?(_ bytes: Data) {
-        guard let document = try? JSONFieldView.document(bytes, maximumBytes: ClaudeActivityRecord.maximumBytes),
+        guard let document = try? JSONFieldView.document(bytes, maximumBytes: ClaudeActivityReader.maximumLiveBacklog),
               let values = try? document.fields(["type", "subtype", "timestamp", "sessionId", "uuid", "parentUuid", "promptId", "cwd", "agentId", "isMeta", "isSynthetic", "message", "toolUseResult", "durationMs", "sessionTitle", "customTitle", "is_error", "stop_reason", "preventedContinuation", "requestId", "serverClassifierRequest", "origin", "promptSource", "turnOrigin", "hookErrors", "hookAdditionalContext", "entrypoint", "mcpMeta", "effort", "perTurnEffort", "attachment", "toolUseID", "isApiErrorMessage", "isSidechain", "compactMetadata"]) else { return nil }
         self.values = values
         timestamp = values["timestamp"]?.string(limit: 80).flatMap(ClaudeActivityRecord.date)

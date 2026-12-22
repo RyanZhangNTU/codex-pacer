@@ -6,6 +6,8 @@ emitted. The owner's stdin EOF stops watches/listener without a heartbeat wait.
 import base64, datetime, json, math, os, pathlib, re, select, socket, stat, struct, sys, time
 
 MAX_FRAME = 1024 * 1024
+# The most one append, or one line of it, may hold (ClaudeActivityReader).
+MAX_BACKLOG = 8 * 1024 * 1024
 ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$')
 # Stands in for the owner of a record whose parent has not been read yet.
 PENDING_OWNER = 'pacer-pending-owner'
@@ -751,7 +753,7 @@ class Tailer:
                 budget=512*1024 if cursor['offset']==0 else 128*1024
                 # Large normal attachment appends must drain sequentially;
                 # the per-read budget is not an actual missing-data boundary.
-                gap=s.st_size-cursor['offset']>(budget if cursor['offset']==0 else 8*1024*1024)
+                gap=s.st_size-cursor['offset']>(budget if cursor['offset']==0 else MAX_BACKLOG)
                 if gap:
                     self.reset_transcript_context(cursor)
                     cursor.update(offset=s.st_size-budget,fragment=b'',discardingOversize=False)
@@ -772,7 +774,7 @@ class Tailer:
                 cursor['fragment']=fragment
                 for line in lines:
                     historical=cursor['historicalEnd'] is not None and fragment_start<cursor['historicalEnd'];fragment_start+=len(line)+1
-                    if len(line)>MAX_FRAME:
+                    if len(line)>MAX_BACKLOG:
                         self.reset_transcript_context(cursor)
                         if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})
                         continue
@@ -792,7 +794,7 @@ class Tailer:
                     rows.extend(dict(row,historical=historical) for row in values)
                     # A late parent proves the owner of descendants read before it.
                     rows.extend(cursor.pop('released',[]))
-                if len(cursor['fragment'])>MAX_FRAME:
+                if len(cursor['fragment'])>MAX_BACKLOG:
                     self.reset_transcript_context(cursor)
                     cursor.update(fragment=b'',discardingOversize=True)
                     if not cursor['owned']:rows.append({'kind':'discontinuity','origin':'reader','sessionId':cursor['session'],'at':time.time()})

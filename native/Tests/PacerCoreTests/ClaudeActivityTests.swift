@@ -615,54 +615,68 @@ final class ClaudeActivityTests: XCTestCase {
         }
     }
 
-    func testDroppedOversizeRecordsInvalidateObservedWindowsForBothCollectors() throws {
-        // One size finishes just above the record limit; the other crosses the
-        // fragment limit before its newline arrives. Both lose real bytes.
-        for length in [1_050_000, 1_400_000] {
-            let home = fixtureHomeRoot.appendingPathComponent("pacer-claude-oversize-" + UUID().uuidString)
-            let dir = home.appendingPathComponent("projects/synthetic")
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: home) }
-            let file = dir.appendingPathComponent(session + ".jsonl")
+    func testLongLinesKeepTheReplyAfterThemUpToTheLimitForBothCollectors() throws {
+        // A screenshot takes more than 1 MiB on one line, and the next reply names
+        // that line as its parent. Over the limit, one size finishes just above it
+        // and the other crosses it before its newline arrives; both lose real bytes.
+        let limit = ClaudeActivityReader.maximumLiveBacklog
+        for (length, dropped) in [(1_400_000, false), (limit + 1_000, true), (limit + 400_000, true)] {
+            let root = fixtureHomeRoot.appendingPathComponent("pacer-claude-long-line-" + UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let homes = ["local", "ssh"].map(root.appendingPathComponent), home = homes[0]
+            let files = homes.map { $0.appendingPathComponent("projects/synthetic/\(session).jsonl") }
             let prompt = ClaudeActivityRecord.encode(["type": "user", "sessionId": session, "uuid": "user-1", "promptId": turn,
                 "timestamp": "2027-01-15T08:00:00Z", "origin": ["kind": "human"], "message": ["content": "synthetic"]])! + Data([10])
-            try prompt.write(to: file)
+            for file in files {
+                try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try prompt.write(to: file)
+            }
             var reader = ClaudeActivityReader(), native = ClaudeActivityState()
             consume("prompt", state: &native, offset: 0)
             for row in reader.read(home: home, discover: true, now: now).records { native.consume(row, now: now) }
+            // Only a dropped line's successors need to name their own prompt.
+            let owner = dropped ? ["promptId": turn] : [:]
             let additions: [[String: Any]] = [
                 ["type": "attachment", "sessionId": session, "uuid": "oversize", "parentUuid": "user-1", "timestamp": "2027-01-15T08:00:01Z", "attachment": ["content": "PRIVATE" + String(repeating: "X", count: length)]],
-                ["type": "assistant", "sessionId": session, "uuid": "answer-1", "parentUuid": "oversize", "promptId": turn, "timestamp": "2027-01-15T08:00:04Z", "requestId": "req-1", "message": ["id": "msg-1", "usage": ["output_tokens": 100], "content": [["type": "text", "text": "PRIVATE response"]]]],
-                ["type": "system", "subtype": "stop_hook_summary", "sessionId": session, "parentUuid": "answer-1", "promptId": turn, "timestamp": "2027-01-15T08:00:05Z", "preventedContinuation": false, "hookErrors": [String](), "hookAdditionalContext": [String]()]]
+                ["type": "assistant", "sessionId": session, "uuid": "answer-1", "parentUuid": "oversize", "timestamp": "2027-01-15T08:00:04Z", "requestId": "req-1", "message": ["id": "msg-1", "usage": ["output_tokens": 100], "content": [["type": "text", "text": "PRIVATE response"]]]].merging(owner) { $1 },
+                ["type": "system", "subtype": "stop_hook_summary", "sessionId": session, "parentUuid": "answer-1", "timestamp": "2027-01-15T08:00:05Z", "preventedContinuation": false, "hookErrors": [String](), "hookAdditionalContext": [String]()].merging(owner) { $1 }]
             let burst = additions.reduce(into: Data()) { bytes, row in bytes.append(ClaudeActivityRecord.encode(row)!); bytes.append(10) }
-            let burstFile = home.appendingPathComponent("burst.jsonl"); try burst.write(to: burstFile)
+            let burstFile = root.appendingPathComponent("burst.jsonl"); try burst.write(to: burstFile)
             let program = Data(ClaudeActivityProbe.script.utf8).base64EncodedString()
-            let script = "__name__='fixture'\nimport base64,json,sys,pathlib\nexec(base64.b64decode('" + program + "').decode(),globals())\ntailer=Tailer(pathlib.Path(sys.argv[1]));tailer.discover();tailer.read()\nwith open(sys.argv[2],'ab') as stream:stream.write(pathlib.Path(sys.argv[3]).read_bytes())\nrows=[]\nfor _ in range(24):\n tailer.poll();rows.extend(tailer.read())\n if not tailer.dirty:break\ntailer.close();print(json.dumps(rows,separators=(',',':')))\n"
+            let script = "__name__='fixture'\nimport base64,json,sys,pathlib\nexec(base64.b64decode('" + program + "').decode(),globals())\ntailer=Tailer(pathlib.Path(sys.argv[1]));tailer.discover();tailer.read()\ndata=pathlib.Path(sys.argv[3]).read_bytes();rows=[]\nfor part in (data[:1<<22],data[1<<22:]):\n with open(sys.argv[2],'ab') as stream:stream.write(part)\n for _ in range(80):\n  tailer.poll();rows.extend(tailer.read())\n  if not tailer.dirty:break\ntailer.close();print(json.dumps(rows,separators=(',',':')))\n"
             let child = Process(), output = Pipe()
-            child.executableURL = PythonFixture.executable; child.arguments = ["-c", script, home.path, file.path, burstFile.path]
+            child.executableURL = PythonFixture.executable; child.arguments = ["-c", script, homes[1].path, files[1].path, burstFile.path]
             child.standardInput = FileHandle.nullDevice; child.standardOutput = output; child.standardError = FileHandle.nullDevice
             let pythonFixture = try PythonFixture.prepare(child); defer { pythonFixture.remove() }; try child.run(); let bytes = output.fileHandleForReading.readDataToEndOfFile(); child.waitUntilExit()
             XCTAssertEqual(child.terminationStatus, 0)
             let rows = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [[String: Any]])
-            XCTAssertTrue(rows.contains { $0["kind"] as? String == "discontinuity" })
             var remote = ClaudeActivityState(sourceID: "synthetic", sourceName: "Synthetic SSH")
             consume("prompt", state: &remote, offset: 0)
             remote.consume(ClaudeActivityRecord.encode(["kind": "claudeBatch", "records": rows])!, now: now.addingTimeInterval(10))
-            var caughtUp = false, seenGap = false
-            for _ in 0..<24 where !caughtUp {
-                let result = reader.read(home: home, discover: false, now: now.addingTimeInterval(10))
-                for row in result.records {
-                    let kind = (try? JSONSerialization.jsonObject(with: row) as? [String: Any])?["kind"] as? String
-                    seenGap = seenGap || kind == "discontinuity"
-                    native.consume(row, now: now.addingTimeInterval(10))
+            var local: [[String: Any]] = []
+            let stream = try FileHandle(forWritingTo: files[0]); defer { try? stream.close() }
+            try stream.seekToEnd()
+            for part in [burst.prefix(1 << 22), burst.dropFirst(1 << 22)] {
+                try stream.write(contentsOf: part)
+                var caughtUp = false
+                for _ in 0..<80 where !caughtUp {
+                    let result = reader.read(home: home, discover: false, now: now.addingTimeInterval(10))
+                    for row in result.records {
+                        local.append(try XCTUnwrap(JSONSerialization.jsonObject(with: row) as? [String: Any]))
+                        native.consume(row, now: now.addingTimeInterval(10))
+                    }
+                    caughtUp = result.caughtUp
                 }
-                caughtUp = result.caughtUp
+                XCTAssertTrue(caughtUp)
             }
-            XCTAssertTrue(caughtUp); XCTAssertTrue(seenGap)
+            for (collector, rows) in [("local", local), ("ssh", rows)] {
+                XCTAssertEqual(rows.contains { $0["kind"] as? String == "discontinuity" }, dropped, "\(collector) \(length)")
+                XCTAssertTrue(rows.contains { $0["kind"] as? String == "modelBlock" && $0["promptId"] as? String == turn }, "\(collector) \(length)")
+            }
             XCTAssertFalse(String(decoding: bytes, as: UTF8.self).contains("PRIVATE"))
             for value in [try XCTUnwrap(native.activities.first), try XCTUnwrap(remote.activities.first)] {
                 XCTAssertEqual(value.phase, .completed); XCTAssertEqual(value.turnID, turn)
-                XCTAssertNil(value.responsePerformance); XCTAssertNil(value.firstTokenLatency)
+                if dropped { XCTAssertNil(value.responsePerformance); XCTAssertNil(value.firstTokenLatency) }
             }
         }
     }
