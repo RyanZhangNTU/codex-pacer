@@ -363,6 +363,20 @@ extension RequestLogProbeTests {
     assert 0<live<sum(sizes) and 'input_tokens' not in json.dumps(frames)
     if runner:observer.set_history(True)
     else:history_enabled=True
+    # Long tool output between requests hides none of them, and its ranges still join up.
+    frames.clear();base=path.stat().st_size
+    def output(size):return line(5,'response_item',type='custom_tool_call_output',call_id='long',output='x'*size)
+    long=request(200)+output(600000)+request(201)+output(3000000)+request(202)
+    append(long[:-300000]);append(long[-300000:])
+    assert not any(r['reset'] or r['cut'] for r in rows())
+    assert rows()[0]['start']==base and rows()[-1]['end']==base+len(long)
+    assert all(a['end']==b['start'] for a,b in zip(rows(),rows()[1:]))
+    assert [r['payload']['response_id'] for f in rows() for r in f['records'] if r['type']=='token_usage_record']==['r200','r201','r202']
+    # A turn whose start is far behind the tail is still recognized by a new reader.
+    path.write_bytes(start+output(900000)*10+request(203));frames.clear()
+    tail.entries[tid].update(cursor=None);tail.dirty.add(tid);tail.due=1;tail.read(1,.1)
+    seeds=rows()[0]['records'][:rows()[0]['prelude' if runner else 'preludeCount']]
+    assert [r['payload'].get('turn_id') for r in seeds][-1]=='turn',seeds
     frames.clear();path.write_bytes(start);tail.dirty.add(tid);tail.due=1;tail.read(1,.1)
     assert rows()[0]['cut']
     frames.clear();path.write_bytes(b'');tail.dirty.add(tid);tail.due=1;tail.read(1,.1)

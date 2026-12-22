@@ -80,7 +80,7 @@ enum RequestLogProbe {
                     cut=bool(old and reset)
                     previous=entry.pop('verified',None) if reset else None
                     offset=0 if reset else old[1];fragment=b'' if reset else old[2]
-                    budget=512*1024 if reset else 128*1024;gap=stat.st_size-offset>budget;records=[]
+                    budget=log_budget(reset);gap=stat.st_size-offset>budget;records=[]
                     with self.open_log(entry['path']) as f:
                         attrs=os.fstat(f.fileno())
                         if (attrs.st_dev,attrs.st_ino)!=(stat.st_dev,stat.st_ino):continue
@@ -99,7 +99,6 @@ enum RequestLogProbe {
                     end=offset-len(fragment)
                     if any(r['type']=='session_meta' and delegation_uuid(r['payload'].get('id'))==tid for r in records):
                         entry['verified']=True
-                    if len(fragment)>1024*1024:fragment=b''
                     entry['cursor']=(stat.st_ino,offset,fragment)
                     if self.private_thread(tid) or any(r['type']=='session_meta' and r['payload'].get('id','').lower()==tid and r['payload'].get('delegated') is True for r in records):
                         entry['delegated']=True

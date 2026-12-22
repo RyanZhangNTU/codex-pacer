@@ -136,6 +136,8 @@ struct RemoteCodexRange {
     let thread, generation: String
     let start, end, prelude: Int
     let cut: Bool
+    /// Later parts of the same read follow.
+    let more: Bool
     let bytes: Int
     let records: [[String: Any]]
     let positions: [Int]
@@ -147,7 +149,7 @@ struct RemoteCodexRange {
               row["id"].map({ $0 as? String == thread }) ?? true,
               let file = row["generation"] as? String, RemoteHistoryHandshake.hex(file, count: 32),
               let start = TaskContextLevel.count(row["start"]), let end = TaskContextLevel.count(row["end"]),
-              start <= end, end < 1 << 53, end - start <= 2 << 20,
+              start <= end, end < 1 << 53, end - start <= 16 << 20,
               let records = row["records"] as? [[String: Any]], records.count <= (delegation ? 128 : 512),
               let seed = TaskContextLevel.count(row[delegation ? "prelude" : "preludeCount"]),
               seed <= min(2, records.count), seed == 0 || row["reset"] as? Bool == true else { return nil }
@@ -159,7 +161,7 @@ struct RemoteCodexRange {
         }
         self.thread = thread; generation = file; self.start = start; self.end = end
         self.records = records; prelude = seed; self.positions = positions
-        cut = row["cut"] as? Bool == true; self.bytes = bytes
+        cut = row["cut"] as? Bool == true; more = row["more"] as? Bool == true; self.bytes = bytes
     }
 }
 
@@ -174,6 +176,7 @@ final class RemoteCodexCoordinator {
         var offset = 0
         var ordinary = false
         var delegated = false
+        var attaching = true
         var socket: SessionActivity?
         init(_ thread: String) {
             activity = SessionActivity(id: thread, phaseAwareRate: true, sessionID: thread)
@@ -272,6 +275,13 @@ final class RemoteCodexCoordinator {
             if seed && index + 1 == row.prelude { state.activity.markPartialRate() }
         }
         state.offset = row.end
+        // A turn that began before this reader still runs when its log ends without an ending. The
+        // log must have moved lately: a host also keeps the logs of turns that died.
+        if state.attaching, !row.more, let seen = state.activity.lastObserved?.historyMS,
+           now - seen <= Int(LocalActivityReader.quietLimit * 1000) {
+            state.attaching = false
+            if state.cursor.owns(state.activity) { batch.attach(state.activity, since: since) }
+        }
         threads[thread] = state
         return true
     }

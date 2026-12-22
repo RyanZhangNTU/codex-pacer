@@ -280,7 +280,8 @@ enum SessionLogProbe {
             if value:
                 if history_enabled:value['pos']=pos
                 records.append(value)
-        return rest
+        # No record Pacer reads is this long; what remains of the line parses as nothing.
+        return rest if len(rest)<=1<<20 else b''
     def log_range(row,tid,attrs,start,end,cut):
         if history_enabled and delegation_uuid(tid) and attrs.st_uid==os.getuid() and stat.S_ISREG(attrs.st_mode):
             generation=hashlib.sha256(str((attrs.st_dev,attrs.st_ino)).encode()).hexdigest()[:32]
@@ -297,7 +298,7 @@ enum SessionLogProbe {
                 if i:part.update(reset=False,partial=False,cut=False,continuation=True)
                 if start is not None:
                     part['start']=start
-                    if j<len(records):part['end']=records[j-1]['pos']
+                    if j<len(records):part.update(end=records[j-1]['pos'],more=True)
                 if len(json.dumps(part,separators=(',',':')))<(1<<20)-1024:break
                 if j-i<=1:raise ValueError('record bound')
                 j=i+(j-i)//2
@@ -324,23 +325,12 @@ enum SessionLogProbe {
                     if found_at is not None and at is not None and at<found_at:continue
                     found=dict(p,embedded=p.get('embedded',False),ignoredSession=p.get('ignoredSession',False),delegated=p.get('delegated',False),_originTimestamp=value['timestamp']);found_at=at
         return found
-    # The records' own type fields; a tool's output quotes the same words with escapes.
-    TURN_BOUNDARIES=tuple(b'"type":'+space+b'"'+m+b'"' for m in (b'task_started',b'task_complete',b'turn_aborted',b'turn_context') for space in (b'',b' '))
-    BOUNDARY_OVERLAP=max(map(len,TURN_BOUNDARIES))-1
-    def turn_boundary(f,fragment,start,end):
-        # Whether the unread fragment and start..end hold a turn start, ending or
-        # context; bytes only, in 1 MiB steps. More than 8 MiB counts as one (LocalActivityReader).
-        if end-start>8*1024*1024 or any(m in fragment for m in TURN_BOUNDARIES):return True
-        carry=fragment[-BOUNDARY_OVERLAP:];f.seek(start)
-        while start<end:
-            chunk=f.read(min(1<<20,end-start))
-            if not chunk:return True
-            data=carry+chunk
-            if any(m in data for m in TURN_BOUNDARIES):return True
-            carry=data[-BOUNDARY_OVERLAP:];start+=len(chunk)
-        return False
+    # A log met for the first time is read from its last part. What it appends after
+    # that is read whole: a skip could hide a turn's start, its ending or its usage.
+    def log_budget(reset):return 512*1024 if reset else 8*1024*1024
     def anchor(f,size,thread_id=None):
-        offset, floor, fragment = size, max(0,size-8*1024*1024), b''
+        # Images and long tool output put a running turn's start tens of MiB back.
+        offset, floor, fragment = size, max(0,size-64*1024*1024), b''
         fallback=None;latest_turn=None;first_times={}
         while offset > floor:
             start = max(floor,offset-128*1024); f.seek(start)
@@ -493,20 +483,15 @@ enum SessionLogProbe {
                         if q.get('thread_source') in ('guardian_review','auto_review','autoreview') or sub=='review' or isinstance(sub,dict) and 'review' in sub or role in ('guardian','auto_review','autoreview'):continue
                     selected.append(p); old=cursors.get(p); reset=old is None or old[0]!=stat.st_ino or old[1]>stat.st_size
                     offset=0 if reset else old[1]; fragment=b'' if reset else old[2]
-                    budget=512*1024 if reset else 128*1024; gap=stat.st_size-offset>budget
+                    budget=log_budget(reset); gap=stat.st_size-offset>budget
                     thread=(meta.get('payload')or{}).get('id') if meta else None
-                    turn=None if reset else old[4]
                     records=[]
-                    # Skipping a large append keeps the known turn when nothing appended
-                    # since starts, ends or sets a turn; otherwise it restarts from an anchor.
                     cut=bool(old and reset)
-                    if gap and not history_enabled and not reset and turn is not None and not turn_boundary(f,fragment,offset,stat.st_size):
-                        offset=max(0,stat.st_size-budget); fragment=b''
-                    elif reset or gap:
+                    if reset or gap:
                         if meta: records.append(meta)
                         seed=anchor(f,stat.st_size,thread)
                         if seed: records.append(seed)
-                        offset=max(0,stat.st_size-budget); fragment=b''; reset=True; turn=None
+                        offset=max(0,stat.st_size-budget); fragment=b''; reset=True
                     prelude_count=len(records)
                     f.seek(offset); data=f.read(budget); fragment+=data; offset+=len(data)
                     if gap:
@@ -515,11 +500,7 @@ enum SessionLogProbe {
                     start=offset-len(fragment)
                     fragment=log_lines(records,fragment,offset)
                     end=offset-len(fragment)
-                    for v in records:
-                        q=v.get('payload') if isinstance(v,dict) else None
-                        if isinstance(q,dict) and isinstance(q.get('turn_id'),str) and (not isinstance(q.get('thread_id'),str) or not thread or q['thread_id'].lower()==thread.lower()):turn=q['turn_id']
-                    if len(fragment)>1024*1024: fragment=b''
-                    cursors[p]=(stat.st_ino,offset,fragment,meta,turn)
+                    cursors[p]=(stat.st_ino,offset,fragment,meta)
                     delegated=origin_by_thread.get(file_thread,{}).get('delegated') is True or bool(meta and meta['payload'].get('delegated'))
                     if delegated:
                         projection=[delegated_record(r) for r in records]

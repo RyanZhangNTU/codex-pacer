@@ -356,6 +356,38 @@ extension SSHReconnectTests {
         a.close(); b.close()
     }
 
+    func testATurnStillRunningAfterAReconnectIsMarkedRunningOnceItsLogIsRead() async throws {
+        // Everything the new reader finds was already written: an ending can follow in a later part
+        // of the same read, and a log that stopped moving long ago proves nothing.
+        for (away, ends) in [(10, false), (10, true), (1_200, false)] {
+            let clock = HookTestClock()
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline.addingTimeInterval(clock.now) })
+            let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+            let old = factory.connect(target("fixture"), id: UUID())
+            var feed = RemoteCodexFeed()
+            await feed.receive(capability(), bytes: 1024, from: old, reader: .codex)
+            await feed.receive(log(0, 50, anchors + [exact(50, "r")]), bytes: 1024, from: old, reader: .codex)
+            clock.advance(5)
+            old.close()
+            clock.advance(TimeInterval(away))
+            let pipe = factory.connect(target("fixture"), id: UUID()), since = (5 + away) * 1000
+            feed = RemoteCodexFeed()
+            await feed.receive(capability(skew: since), bytes: 1024, from: pipe, reader: .codex)
+            var row = try XCTUnwrap((log(100, 110, Array(anchors.prefix(2)) + [exact(110, "a", seconds: 6)], prelude: 2)["sessions"] as? [Frame])?.first)
+            row["more"] = true
+            await feed.receive(["kind": "performance", "sessions": [row]], bytes: 1024, from: pipe, reader: .codex)
+            let part = await segments(recorder)
+            XCTAssertEqual(part.first?.marks.map(\.state), [.running, .gap], "The rest of the read can hold the ending")
+            let last = ends ? entry(120, "event_msg", ["type": "task_complete", "turn_id": "turn"], seconds: 7) : exact(120, "b", seconds: 7)
+            await feed.receive(log(110, 120, [last]), bytes: 1024, from: pipe, reader: .codex)
+            let read = await segments(recorder)
+            let marked = !ends && away == 10
+            XCTAssertEqual(read.first?.marks.map(\.state), marked ? [.running, .gap, .running] : [.running, .gap])
+            if marked { XCTAssertEqual(read.first?.marks.last?.at, Self.baseline.historyMS + since) }
+            pipe.close()
+        }
+    }
+
     func testBusyHostCommitsOnceAcrossRepeatedPositions() async throws {
         let files = HistoryMemoryFiles()
         let recorder = HistoryRecorder(storage: files, clock: { Self.baseline })
