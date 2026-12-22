@@ -129,6 +129,8 @@ Windows passes a notch width of zero to Core. The centered header shows the app 
 
 WPF passes the returned anchor to the entrance spring and the island's own anchor to the retraction. The shell and alert canvas follow the sampled size, even when a strip is taller than the alert. The flat-side mask squares the corners along the dock. The other corners use Core's radius for the current height. The rim, shadow and landing glow stay on the free sides.
 
+The shadow and glow live in an owned window above the alert. Its native window region leaves out the alert face, so even an opaque decoration window cannot cover the task text. The region's hard edge runs one pixel inside the face: the WPF clip still draws the smooth outline, and the rounded corners blend with the shadow as before. Returning to the normal bar clears that region.
+
 The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
 
 Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.

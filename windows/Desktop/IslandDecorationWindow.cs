@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
 using System.Windows.Media.Effects;
@@ -26,6 +28,7 @@ internal sealed class IslandDecorationWindow : Window
     private readonly Ellipse glow = new() { Height = 18, Effect = new BlurEffect { Radius = 18 } };
     private readonly Canvas glowArea = new();
     private Rect alertRegion;
+    private (Rect Shell, CornerRadius Corners, Rect Clip, DpiScale Dpi)? alertClip;
     private (Rect Shell, CornerRadius Corners, Rect Clip, FlatSides Flat, double Depth, double Glow, Color Tint)? depthFrame;
     private MotionBounds? placed;
     private (Rect Shell, CornerRadius Corners, string Side, Color? Fill, Color? Rim, double Width, double Radius, bool Shadow)? drawn;
@@ -49,7 +52,7 @@ internal sealed class IslandDecorationWindow : Window
         Background = Brushes.Transparent; Content = canvas; IsHitTestVisible = false; Owner = owner;
         SourceInitialized += (_, _) => NativeWindowBounds.MakeInputTransparent(this);
         // Crossing a DPI boundary makes WPF apply its own size; place the window again.
-        DpiChanged += (_, _) => { placed = null; };
+        DpiChanged += (_, _) => { placed = null; depthFrame = null; };
         alertShape.Effect = alertShadow;
         alertDepth.Children.Add(alertShape); glowArea.Children.Add(glow); alertDepth.Children.Add(glowArea);
         canvas.Children.Add(alertDepth);
@@ -62,6 +65,12 @@ internal sealed class IslandDecorationWindow : Window
     {
         if (PresentationTestDisplay.Current is { } display) bounds = display.ClipCanvas(bounds);
         Place(bounds);
+        if (alertClip != null)
+        {
+            try { NativeWindowBounds.ClipToPolygon(new WindowInteropHelper(this).Handle, null); }
+            catch (Win32Exception) { Conceal(); return; }
+            alertClip = null;
+        }
         alertDepth.Visibility = Visibility.Collapsed; depthFrame = null;
         var local = new Rect(shell.X - bounds.X, shell.Y - bounds.Y, shell.Width, shell.Height);
         PaintDecoration(local, corners, side, fill, rim, rimWidth, radius, castShadow, bounds);
@@ -99,7 +108,18 @@ internal sealed class IslandDecorationWindow : Window
         alertShape.Data = shape; alertShadow.Opacity = .32 * face.Depth;
         alertShadow.Direction = bottomDock ? 90 : 270;
         alertDepth.Width = bounds.Width; alertDepth.Height = bounds.Height;
-        alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip), shape);
+        // The owned shadow window sits above the text. Keep its native region
+        // off the text even if Windows paints the transparent pixels opaque.
+        var region = (local, corners, clip, Dpi: VisualTreeHelper.GetDpi(this));
+        if (alertClip?.Equals(region) != true)
+        {
+            alertDepth.Clip = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip), shape);
+            var outside = new CombinedGeometry(GeometryCombineMode.Exclude, new RectangleGeometry(clip),
+                InnerFace(local, corners, 1 / region.Dpi.DpiScaleX));
+            try { NativeWindowBounds.ClipDecoration(new WindowInteropHelper(this).Handle, outside, region.Dpi); }
+            catch (Win32Exception) { depthFrame = null; Conceal(); return; }
+            alertClip = region;
+        }
         glowArea.Width = bounds.Width; glowArea.Height = bounds.Height;
         glowArea.Clip = new RectangleGeometry(bottomDock ? new Rect(0, 0, bounds.Width, Math.Max(0, local.Top))
             : new Rect(0, local.Bottom, bounds.Width, Math.Max(0, bounds.Height - local.Bottom)));
@@ -108,6 +128,16 @@ internal sealed class IslandDecorationWindow : Window
         glow.Opacity = face.Glow; glow.Fill = DesktopAppearance.Ink(tint);
         alertRegion = local; alertRegion.Inflate(68, 68);
         alertRegion.Intersect(clip);
+    }
+    /// The alert face without its outermost pixel. A native region has hard edges;
+    /// the face's own edge is smooth and blends with the shadow below it.
+    private static Geometry InnerFace(Rect face, CornerRadius corners, double pixel)
+    {
+        double Inner(double radius) => Math.Max(0, radius - pixel);
+        var inner = IslandWindow.ClipShape(Math.Max(0, face.Width - 2 * pixel), Math.Max(0, face.Height - 2 * pixel),
+            new(Inner(corners.TopLeft), Inner(corners.TopRight), Inner(corners.BottomRight), Inner(corners.BottomLeft))).Clone();
+        inner.Transform = new TranslateTransform(face.X + pixel, face.Y + pixel);
+        return inner;
     }
     private void PaintDecoration(Rect local, CornerRadius corners, string side, Brush fill, Brush? rim, double rimWidth,
         double radius, bool castShadow, MotionBounds bounds)
