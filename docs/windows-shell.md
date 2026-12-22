@@ -129,6 +129,8 @@ Windows passes a notch width of zero to Core. The centered header shows the app 
 
 WPF passes the returned anchor to the entrance spring and the island's own anchor to the retraction. The shell and alert canvas follow the sampled size, even when a strip is taller than the alert. The flat-side mask squares the corners along the dock. The other corners use Core's radius for the current height. The rim, shadow and landing glow stay on the free sides.
 
+The shadow and glow live in an owned window above the alert. Its native window region leaves out the alert face, so even an opaque decoration window cannot cover the task text. The region's hard edge runs one pixel inside the face: the WPF clip still draws the smooth outline, and the rounded corners blend with the shadow as before. Returning to the normal bar clears that region.
+
 The shell sends `setAlertTask` with the leading row ID. Each subsequent snapshot carries Core's summary of the other tasks and the full announcement. WPF matches updates to both the task and the notice. A summary change updates the accessible name and resizes the shell when needed. Each new presentation raises one UI Automation notification.
 
 Landing starts a five-second dismissal timer. A 400 ms dwell opens the task's page with the island's normal panel expansion. Leaving sooner starts a 1.5-second dismissal timer. Clicking anywhere on the alert opens the conversation. Dismissal clears the engine selection. Closing the panel restores the previous page and scroll position and returns the island to its bar or strip.
@@ -189,6 +191,7 @@ Run `./scripts/windows/test-presentation.ps1 -Group taskbar` for the panel, menu
 - Light glass is the same material with a near-white wash (`pacer_surface_tone`, opacity 0.78) and turns the whole island light; without native support it falls back to an opaque light surface. Switching between dark and light glass rebuilds the backdrop. Graphite is drawn by the island and loads no backdrop.
 - Both HWNDs use the same outline, device-pixel origin and DPI, and both get the same native window region. The region is required: WPF's layered bitmap commits later than the backdrop, so without it text briefly drew outside the glass.
 - The backdrop takes no input, is hidden from UI Automation and the taskbar, and clicks never activate the island.
+- If Windows moves the glass above the content while both windows are still topmost, the existing window-order check puts the glass back underneath. This shares the topmost repair limit and leaves focus and the island's position unchanged.
 - Glass falls back to Black, keeping the saved choice, when the build is below 22621 (the DLL is not even loaded), transparency effects are off, high contrast is on, creation fails or the graphics device is lost (a D3D11 event). It is rebuilt when settings recover, after display or DWM change messages, or when the user picks Classic and then Liquid Glass. Nothing polls.
 
 Checks, after building the desktop and in a screen slot of their own (pixel checks need Pillow and NumPy):
@@ -292,6 +295,8 @@ Encoding rules:
 - `islandPlacement` holds `edge` (`Free`, `Top`, `Bottom`, `Left`, `Right`) and the collapsed bar's center as work-area fractions `x` and `y`; a docked edge fixes the coordinate across it. Notch mode keeps the last free placement. A move to another monitor saves placement and display in one edit; while a disconnected display falls back to the main one, a move saves only the placement.
 - `displayID` absent, null, empty, `0` or `"0"` means Main Display; anything else is a Windows device-interface path (the Mac's numeric IDs mean nothing here). A monitor without a device path is saved as `displaySelection: "specified"` with its name and position. Legacy `displaySelection` values `automatic` and `primary` both mean Main Display and survive unrelated edits.
 - Open at Login is an OS registration, not a preference. Credentials and browser sessions live in their own stores.
+
+DeepSeek budgets and balance or spike reminders accept a period or comma before one or two decimal places in an ungrouped amount. Grouped amounts still use the Windows regional format. For example, with Romanian number formatting, `12.50` and `12,50` both mean twelve and a half, while `1.234` means 1234.
 
 Writes:
 

@@ -13,7 +13,8 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private readonly Func<ScreenRectangle> islandBounds;
     private readonly Func<ScreenRectangle> monitorBounds;
     private readonly Action<FullscreenObservation> changed;
-    private readonly Action checkWindowOrder;
+    private readonly Func<IntPtr> backdropWindow;
+    private readonly Action<IntPtr> checkWindowOrder;
     private readonly DispatcherTimer wake;
     private readonly TrailingRefreshThrottle throttle;
     private readonly WinEvent callback;
@@ -22,10 +23,10 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
     private bool disposed;
     private FullscreenObservation? previous;
     internal FullscreenOcclusionObserver(IntPtr content, Func<ScreenRectangle> islandBounds, Func<ScreenRectangle> monitorBounds,
-        Action<FullscreenObservation> changed, Action checkWindowOrder, Dispatcher dispatcher)
+        Action<FullscreenObservation> changed, Func<IntPtr> backdropWindow, Action<IntPtr> checkWindowOrder, Dispatcher dispatcher)
     {
         this.content = content; this.islandBounds = islandBounds; this.monitorBounds = monitorBounds; this.changed = changed;
-        this.checkWindowOrder = checkWindowOrder;
+        this.backdropWindow = backdropWindow; this.checkWindowOrder = checkWindowOrder;
         long epoch = Stopwatch.GetTimestamp();
         wake = new(DispatcherPriority.ContextIdle, dispatcher);
         throttle = new(() => Stopwatch.GetElapsedTime(epoch), delay =>
@@ -63,12 +64,15 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
         var island = islandBounds();
         var monitor = monitorBounds();
         bool contentVisible = IsWindowVisible(content);
+        IntPtr glass = backdropWindow();
+        bool glassAbove = false;
         if (monitor.Valid)
         {
             EnumWindows((hwnd, _) =>
             {
                 if (hwnd == content) { above = false; return true; }
                 if (!IsWindowVisible(hwnd)) return true;
+                if (hwnd == glass && above) glassAbove = true;
                 var info = new WindowInfo { Size = Marshal.SizeOf<WindowInfo>() };
                 if (!GetWindowInfo(hwnd, ref info) || !info.Bounds.Contains(monitor)
                     || DwmGetWindowAttribute(hwnd, 14, out int cloak, sizeof(int)) != 0 || cloak != 0) return true;
@@ -88,7 +92,8 @@ internal sealed class FullscreenOcclusionObserver : IDisposable
         var result = new FullscreenObservation(application, applicationAbove, covered, monitor);
         if (previous != result) { previous = result; changed(result); }
         // The same app can retake the same position between samples.
-        checkWindowOrder();
+        // Only report an inversion when this pass actually saw both windows.
+        checkWindowOrder(glassAbove && !above ? glass : IntPtr.Zero);
     }
     private static bool RegionContains(IntPtr window, ScreenRectangle bounds, ScreenRectangle island)
     {
