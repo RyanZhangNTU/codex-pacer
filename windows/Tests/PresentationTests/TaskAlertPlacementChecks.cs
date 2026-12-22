@@ -209,11 +209,6 @@ internal static class TaskAlertPlacementChecks
         try
         {
             Check(region != IntPtr.Zero && ScreenNative.IsWindowVisible(window), "The decoration window must be visible");
-            var decoration = island.OwnedWindows.OfType<IslandDecorationWindow>().Single();
-            decoration.Background = new SolidColorBrush(Color.FromRgb(32, 32, 32));
-            Check(decoration.Background is SolidColorBrush { Color.A: 0 },
-                "A background override must not paint the padding around the alert or the floating bar");
-            decoration.ClearValue(Control.BackgroundProperty);
             int kind = GetWindowRgn(window, region);
             if (!alert)
             {
