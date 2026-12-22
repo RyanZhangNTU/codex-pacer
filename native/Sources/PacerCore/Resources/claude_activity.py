@@ -898,32 +898,18 @@ class Tailer:
     def close(self):
         if self.fd >= 0: os.close(self.fd);self.fd=-1
 
-class CatchUp:
-    # Reads again what this host wrote since a moment: the time in which
-    # nobody listened. Only History takes it. It has its own cursors, so the
-    # live tail and its turn context stay as they are, and it stops where the
-    # tail delivers the rest.
-    BLOCK=512*1024;TOTAL=2*1024*1024*1024
+class CatchUp(SecondRead):
+    # It has its own cursors, so the live tail and its turn context stay as
+    # they are, and it stops where the tail delivers the rest.
     # A hook reads its clock only after its interpreter starts, so a
     # subagent's first record can be older than the hook of its start.
     START_SKEW=5
     TURN_STATES={'waiting','stopRequested','stop','failure','interrupt','subagentStop','unavailable'}
+    time=staticmethod(stamp)
 
     def __init__(self,tailer,request,since):
-        self.tailer=tailer;self.since=since;self.complete=True;self.begun=False
-        self.prefix='{"kind":"claudeCatchUp","id":%d,"final":'%request
-        self.frames=self.read()
-
-    def step(self,until,send):
-        # Sends what is ready until then. False once the last frame is out.
-        self.begun=True
-        try:
-            for frame in self.frames:
-                if frame:send(frame)
-                if time.monotonic()>=until:return True
-        except Exception:self.complete=False
-        send(self.prefix+'true,"complete":%s,"records":[]}'%('true' if self.complete else 'false'))
-        return False
+        self.tailer=tailer
+        SecondRead.__init__(self,'claudeCatchUp',request,since)
 
     def read(self):
         # All sessions report in the order things happened, so a turn's hooks,
@@ -934,7 +920,9 @@ class CatchUp:
             else:yield None
         for index,(_,file,session,parent) in enumerate(sorted(found,key=lambda row:row[0],reverse=True)):
             yield None
-            try:window=self.window(file)
+            try:
+                limit=self.limit(file)
+                with file.open('rb') as handle:window=self.window(handle,limit)
             except OSError:self.complete=False;continue
             if window is None:continue
             total+=window[1]-window[0]
@@ -974,28 +962,6 @@ class CatchUp:
         if live is None or live['inode']!=info.st_ino:return info.st_size
         live['historicalEnd']=None
         return min(info.st_size,live['offset']-len(live['fragment']))
-
-    def window(self,file):
-        # Records are appended in time order. Starts a block before the last
-        # one that begins earlier, for the turn and the parents of its records.
-        limit=self.limit(file);low=0;high=limit//self.BLOCK
-        with file.open('rb') as handle:
-            while low<high:
-                middle=(low+high+1)//2;at=self.time_after(handle,middle*self.BLOCK,limit)
-                if at is not None and at<self.since:low=middle
-                else:high=middle-1
-            start=max(0,low-1)*self.BLOCK;first=self.time_after(handle,start,limit)
-        return None if first is None else (start,limit,first)
-
-    def time_after(self,handle,offset,limit):
-        handle.seek(offset)
-        if offset:handle.readline(MAX_BACKLOG)
-        while handle.tell()<limit:
-            try:value=json.loads(handle.readline(MAX_BACKLOG))
-            except (ValueError,UnicodeError):continue
-            at=stamp(value.get('timestamp')) if isinstance(value,dict) else None
-            if at is not None:return at
-        return None
 
     def rows(self,index,file,cursor,start,limit,first):
         # Yields a file's rows with their time, which never goes back.
@@ -1088,7 +1054,7 @@ def main():
         if len(raw)>=MAX_FRAME:raise SystemExit(1)
         try:sys.stdout.write(raw+'\n');sys.stdout.flush()
         except (BrokenPipeError,OSError):raise SystemExit(0)
-    def emit(value):send(json.dumps(value,separators=(',',':'),ensure_ascii=True))
+    def emit(value):send(value if isinstance(value,str) else json.dumps(value,separators=(',',':'),ensure_ascii=True))
     # A batch published while files are still dirty leaves its read open; an
     # empty drained batch closes it if the rest of the read yields no rows.
     drain={'open':False}
@@ -1179,9 +1145,12 @@ def main():
                                 delegation.set_history(settings['runnerHistory'])
                             if type(settings.get('claudeHistory')) is bool:
                                 enabled=settings['claudeHistory'];check_root(True)
-                            again=settings.get('claudeCatchUp')
-                            if root and isinstance(again,dict) and type(again.get('id')) is int and number(again.get('since')) is not None:
-                                catch_up=CatchUp(tailer,again['id'],again['since'])
+                            for key in ('claudeCatchUp','delegationCatchUp'):
+                                again=settings.get(key)
+                                if not isinstance(again,dict) or type(again.get('id')) is not int or number(again.get('since')) is None:continue
+                                if key=='delegationCatchUp':
+                                    if delegation:delegation.catch_up(again['id'],again['since'])
+                                elif root:catch_up=CatchUp(tailer,again['id'],again['since'])
                             retained=settings.get('retainTranscriptIDs')
                             if isinstance(retained,list):
                                 tailer.retained={session for value in retained for session in [ident(value)] if session}

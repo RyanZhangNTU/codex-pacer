@@ -3,8 +3,7 @@ import Foundation
 /// One input pipe. A fallback snapshot is a transaction, including when a
 /// single rollout spans several frames. Uncommitted rows never reach a cursor.
 struct RemoteCodexFeed {
-    private var root: String?
-    private var handshake = 0
+    private var hello: RemoteHistoryHandshake?
     private var ticket: RemoteHistoryTicket?
     private var snapshot: String?
     private var nextPart = 0
@@ -12,6 +11,9 @@ struct RemoteCodexFeed {
     private var staged = [RemoteCodexRange]()
     private var followed = Set<String>()
     private var anchors = [String: RemoteCodexAnchor]()
+    /// The second read of the host's logs that is under way, and the log it is in.
+    private var replay: (id: Int, log: RemoteCodexCoordinator.Rollout?)?
+    private var replays = 0
 
     private mutating func discardSnapshot() {
         snapshot = nil; nextPart = 0; stagedBytes = 0; staged.removeAll()
@@ -21,18 +23,65 @@ struct RemoteCodexFeed {
         discardSnapshot()
         ticket?.reset()
         ticket = nil
+        replay = nil
     }
 
+    /// Asks the host for what this reader missed, if anything.
+    private mutating func attach(to connection: RemoteHistoryConnection, reader: RemoteHistoryReader,
+                                 ask: (Data) throws -> Void) async {
+        guard let hello else { return }
+        replay = nil
+        ticket = await connection.attach(reader, root: hello.root, version: 1)
+        guard let since = ticket?.resume else { return }
+        replays += 1
+        let request: [String: Any] = ["id": replays, "since": Double(since) / 1000]
+        guard var line = try? JSONSerialization.data(withJSONObject: [Self.catchUp(reader): request]) else { return }
+        line.append(10)
+        if (try? ask(line)) != nil { replay = (replays, nil) }
+    }
+
+    /// Old rows for History alone. Each log starts with its header and stands on its own.
+    private mutating func receiveReplay(_ frame: [String: Any], bytes: Int, now: Int) {
+        guard let id = replay?.id, TaskContextLevel.count(frame["id"]) == id,
+              let ticket, ticket.isCurrent, let since = ticket.resume else { return }
+        if frame["final"] as? Bool == true {
+            replay = nil
+            ticket.recovered(complete: frame["complete"] as? Bool == true)
+            return
+        }
+        let rows = frame["sessions"] as? [[String: Any]] ?? []
+        let ranges = rows.compactMap { RemoteCodexRange($0, delegation: false, bytes: bytes) }
+        guard bytes <= 1 << 20, ranges.count == rows.count else {
+            replay = nil
+            ticket.recovered(complete: false)
+            return
+        }
+        var batch = HistoryBatch()
+        for range in ranges {
+            if range.prelude > 0 {
+                replay?.log = .init(range.thread, covered: true)
+                replay?.log?.generation = range.generation
+            }
+            guard replay?.log?.generation == range.generation else { continue }
+            replay?.log?.consume(range, first: range.prelude > 0, since: since, now: now, into: &batch)
+        }
+        ticket.recover(batch)
+    }
+
+    /// `ask` writes a line to the helper.
     mutating func receive(_ frame: [String: Any], bytes: Int, from connection: RemoteHistoryConnection,
-                          reader: RemoteHistoryReader) async {
+                          reader: RemoteHistoryReader, ask: (Data) throws -> Void) async {
         let delegation = reader == .delegation
         let kind = frame["kind"] as? String
-        if kind == (delegation ? "delegationHistory" : "history") {
-            lost(); root = nil; followed.removeAll(); anchors.removeAll()
-            guard let hello = RemoteHistoryHandshake(frame, now: connection.now) else { return }
-            root = hello.root; handshake = hello.at
+        if kind == Self.catchUp(reader) {
+            receiveReplay(frame, bytes: bytes, now: connection.now)
+            return
         }
-        guard let root else { return }
+        if kind == (delegation ? "delegationHistory" : "history") {
+            lost(); followed.removeAll(); anchors.removeAll()
+            hello = RemoteHistoryHandshake(frame, now: connection.now)
+        }
+        guard let hello else { return }
         if delegation && kind == "delegationThreads" {
             guard let raw = frame["threads"] as? [String], raw.count <= 64 else { lost(); return }
             followed = Set(raw.compactMap(AgentProvider.codex.validatedSessionID))
@@ -40,7 +89,7 @@ struct RemoteCodexFeed {
         }
         if ticket?.isCurrent != true {
             discardSnapshot()
-            ticket = await connection.attach(reader, root: root, version: 1)
+            await attach(to: connection, reader: reader, ask: ask)
             if delegation && kind != "delegationThreads" { ticket?.follow(followed) }
         }
         guard let ticket else { return }
@@ -51,10 +100,10 @@ struct RemoteCodexFeed {
             if frame["lostThread"] as? String == thread { lost(); anchors[thread] = nil; return }
             guard frame["generation"] != nil else { return }
             guard let row = RemoteCodexRange(frame, delegation: true) else { lost(); return }
-            await commit([row], from: connection, reader: reader)
+            await commit([row], hello: hello, from: connection, reader: reader, ask: ask)
         } else if kind == "runtimeBatch" {
             guard let events = frame["events"] as? [[String: Any]], events.count <= 512 else { return }
-            ticket.socket(events, handshake: handshake)
+            ticket.socket(events, hello: hello)
         } else if let rows = frame["sessions"] as? [[String: Any]] {
             guard rows.count <= 32, kind == nil || kind == "performance" || kind == "fallbackChunk" else { lost(); return }
             if let lostThread = rows.compactMap({ $0["lostThread"] as? String }).first {
@@ -74,16 +123,16 @@ struct RemoteCodexFeed {
                 guard final else { return }
                 let pending = staged
                 discardSnapshot()
-                await commit(pending, from: connection, reader: reader)
+                await commit(pending, hello: hello, from: connection, reader: reader, ask: ask)
             } else {
                 guard snapshot == nil else { lost(); return }
-                await commit(ranges, from: connection, reader: reader)
+                await commit(ranges, hello: hello, from: connection, reader: reader, ask: ask)
             }
         }
     }
 
-    private mutating func commit(_ ranges: [RemoteCodexRange], from connection: RemoteHistoryConnection,
-                                 reader: RemoteHistoryReader) async {
+    private mutating func commit(_ ranges: [RemoteCodexRange], hello: RemoteHistoryHandshake, from connection: RemoteHistoryConnection,
+                                 reader: RemoteHistoryReader, ask: (Data) throws -> Void) async {
         for var range in ranges {
             guard let current = ticket, current.isCurrent else { return }
             let prior = anchors[range.thread]
@@ -91,14 +140,13 @@ struct RemoteCodexFeed {
             if range.prelude == 0, !range.cut, prior?.generation == range.generation, prior?.offset == range.start {
                 range.anchor = prior
             }
-            if !current.accept(range, handshake: handshake) {
+            if !current.accept(range, hello: hello) {
                 // Cut the affected pipe at loss. Only a fresh baseline may
                 // supply ownership again. A peer can still own this thread.
                 lost()
-                guard let root else { return }
-                ticket = await connection.attach(reader, root: root, version: 1)
+                await attach(to: connection, reader: reader, ask: ask)
                 if reader == .delegation { ticket?.follow(followed) }
-                guard ticket?.accept(range, handshake: handshake, reseed: true) == true else { lost(); return }
+                guard ticket?.accept(range, hello: hello, reseed: true) == true else { lost(); return }
             }
             if !range.cut, prior?.generation == range.generation, let prior, prior.offset >= range.end { continue }
             if anchors.count >= 96, prior == nil, let victim = anchors.keys.first { anchors[victim] = nil }
@@ -106,6 +154,8 @@ struct RemoteCodexFeed {
         }
     }
 
+    /// Names a second read, in the request and in its frames.
+    static func catchUp(_ reader: RemoteHistoryReader) -> String { reader == .delegation ? "delegationCatchUp" : "historyCatchUp" }
 }
 
 /// A ticket can be revoked while the helper keeps tailing (notably Clear).
@@ -168,7 +218,12 @@ struct RemoteCodexRange {
 /// Shared only by the two reader slots for one host and Codex root. All
 /// mutations run on the recorder FIFO, including ownership changes and Clear.
 final class RemoteCodexCoordinator {
-    private struct Rollout {
+    /// `attached` is when the reader started to follow. With what came before
+    /// covered by other reads, it records from a little earlier: a host's
+    /// clock can be behind.
+    struct Span { let from, attached: Int; var covered = false }
+
+    fileprivate struct Rollout {
         var activity: SessionActivity
         var cursor = CodexHistoryCursor()
         var generation: String?
@@ -178,15 +233,41 @@ final class RemoteCodexCoordinator {
         var delegated = false
         var attaching = true
         var socket: SessionActivity?
-        init(_ thread: String) {
+        /// The start of the turn that the reader was given with the log.
+        private var opened: Date?
+        init(_ thread: String, covered: Bool = false) {
             activity = SessionActivity(id: thread, phaseAwareRate: true, sessionID: thread)
+            cursor.covered = covered
+        }
+
+        mutating func consume(_ row: RemoteCodexRange, first: Bool, since: Int, now: Int, into batch: inout HistoryBatch) {
+            for (index, record) in row.records.enumerated() {
+                let seed = index < row.prelude
+                guard seed ? first : row.positions[index] > offset,
+                      let stamp = record["timestamp"] as? String,
+                      let date = SessionActivity.parseDate(stamp), date.historyMS <= now + 5_000 else { continue }
+                if let payload = record["payload"] as? [String: Any], let owner = payload["thread_id"] as? String,
+                   owner.lowercased() != row.thread { continue }
+                activity.consume(record)
+                if delegated {
+                    activity.inheritCodexOrigin(.init(embedded: true, ignored: activity.isIgnoredCodexSession, delegated: true))
+                }
+                if seed, record["type"] as? String != "session_meta" { opened = date }
+                // A log's tail can begin in an earlier turn than the one it was given with.
+                if let opened, date < opened { continue }
+                // Reading an existing tail can establish ownership and a turn,
+                // never usage, timing corrections or tool edges before attachment.
+                cursor.live(record, activity: activity, since: seed ? .max : since, into: &batch)
+                if seed && index + 1 == row.prelude { activity.markPartialRate() }
+            }
+            offset = row.end
         }
     }
     private var threads = [String: Rollout]()
     private(set) var followed = Set<String>()
     // The ordinary tailer can get ahead of the runner by a flush. Retain
     // only that bounded overlap until the preferred reader commits or leaves.
-    private var ahead = [(row: RemoteCodexRange, since: Int)]()
+    private var ahead = [(row: RemoteCodexRange, span: Span)]()
 
     func floor(_ thread: String) -> Int? { threads[thread]?.floor }
 
@@ -199,8 +280,8 @@ final class RemoteCodexCoordinator {
         followed = ids
         var batch = HistoryBatch()
         for thread in removed where threads[thread]?.ordinary != true { threads[thread] = nil }
-        for (row, floor) in ahead where removed.contains(row.thread) {
-            if !accept(row, reader: .codex, since: floor, now: now, reseed: false, into: &batch) {
+        for (row, span) in ahead where removed.contains(row.thread) {
+            if !accept(row, reader: .codex, span: span, now: now, reseed: false, into: &batch) {
                 batch.gaps.append(now)
                 break
             }
@@ -220,11 +301,11 @@ final class RemoteCodexCoordinator {
         }
     }
 
-    func accept(_ row: RemoteCodexRange, reader: RemoteHistoryReader, since: Int, now: Int,
+    func accept(_ row: RemoteCodexRange, reader: RemoteHistoryReader, span: Span, now: Int,
                 reseed: Bool, into batch: inout HistoryBatch) -> Bool {
         let thread = row.thread
         guard threads[thread] != nil || threads.count < 192 else { return false }
-        var state = threads[thread] ?? Rollout(thread)
+        var state = threads[thread] ?? Rollout(thread, covered: span.covered)
         if reader == .codex {
             state.ordinary = true
             if followed.contains(thread) {
@@ -233,7 +314,7 @@ final class RemoteCodexCoordinator {
                 if ahead.contains(where: { $0.row.thread == thread && $0.row.generation == row.generation &&
                     $0.row.start <= row.start && $0.row.end >= row.end }) { return true }
                 guard ahead.count < 32, ahead.reduce(row.bytes, { $0 + $1.row.bytes }) <= 2 << 20 else { return false }
-                ahead.append((row, since))
+                ahead.append((row, span))
                 return true
             }
         } else {
@@ -244,13 +325,13 @@ final class RemoteCodexCoordinator {
         if let generation = state.generation {
             if generation != row.generation || row.cut || row.start > state.offset {
                 guard reseed else { return false }
-                state = Rollout(thread)
+                state = Rollout(thread, covered: span.covered)
                 state.ordinary = reader == .codex; state.delegated = reader == .delegation
             } else if row.end <= state.offset { return true }
         }
         let first = state.generation == nil
         state.generation = row.generation
-        state.floor = min(state.floor, since)
+        state.floor = min(state.floor, span.from)
         if first, let anchor = row.anchor {
             for seed in [anchor.meta, anchor.turn].compactMap({ $0 }) {
                 state.activity.consume(seed)
@@ -258,29 +339,13 @@ final class RemoteCodexCoordinator {
             }
             state.activity.markPartialRate()
         }
-        for (index, record) in row.records.enumerated() {
-            let seed = index < row.prelude
-            guard seed ? first : row.positions[index] > state.offset,
-                  let stamp = record["timestamp"] as? String,
-                  let date = SessionActivity.parseDate(stamp), date.historyMS <= now + 5_000 else { continue }
-            if let payload = record["payload"] as? [String: Any], let owner = payload["thread_id"] as? String,
-               owner.lowercased() != thread { continue }
-            state.activity.consume(record)
-            if state.delegated {
-                state.activity.inheritCodexOrigin(.init(embedded: true, ignored: state.activity.isIgnoredCodexSession, delegated: true))
-            }
-            // Reading an existing tail can establish ownership and a turn,
-            // never usage, timing corrections or tool edges before attachment.
-            state.cursor.live(record, activity: state.activity, since: seed ? .max : since, into: &batch)
-            if seed && index + 1 == row.prelude { state.activity.markPartialRate() }
-        }
-        state.offset = row.end
+        state.consume(row, first: first, since: span.from, now: now, into: &batch)
         // A turn that began before this reader still runs when its log ends without an ending. The
         // log must have moved lately: a host also keeps the logs of turns that died.
         if state.attaching, !row.more, let seen = state.activity.lastObserved?.historyMS,
            now - seen <= Int(LocalActivityReader.quietLimit * 1000) {
             state.attaching = false
-            if state.cursor.owns(state.activity) { batch.attach(state.activity, since: since) }
+            if state.cursor.owns(state.activity) { batch.attach(state.activity, since: span.attached) }
         }
         threads[thread] = state
         return true

@@ -151,11 +151,11 @@ final class ClaudeCatchUpTests: XCTestCase {
         try FileManager.default.removeItem(at: home.appendingPathComponent("projects"))
         let failed = try run(program + #"""
 
-        real=CatchUp.window
+        real=CatchUp.limit
         def broken(self,file):
             if file.stem=='root':raise OSError()
             return real(self,file)
-        CatchUp.window=broken
+        CatchUp.limit=broken
         """# + "\n" + read)
         XCTAssertEqual(failed.last?["complete"] as? Bool, false)
         XCTAssertEqual(replies(records(failed)).filter { $0 == "woken" }.count, 1, "The rest is read all the same")

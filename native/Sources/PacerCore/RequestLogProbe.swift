@@ -107,9 +107,7 @@ enum RequestLogProbe {
                         prelude=sum(r is not None for r in projected[:prelude])
                         records=[r for r in projected if r is not None]
                     row=dict(threadId=tid,reset=reset,partial=gap,preludeCount=prelude,records=records)
-                    if history_enabled and entry.get('verified'):
-                        entry['path'].relative_to(self.root.resolve()/'sessions')
-                        log_range(row,tid,attrs,start,end,cut)
+                    if history_enabled and entry.get('verified'):log_range(row,tid,attrs,start,end,cut)
                     if history_enabled and previous and not entry.get('verified'):row['lostThread']=tid
                     if records or 'lostThread' in row or 'generation' in row and (end>start or cut):
                         for part in log_parts(row,self.limit):
@@ -119,5 +117,76 @@ enum RequestLogProbe {
             if self.dirty:self.due=now+interval
         def close(self):
             if self.fd>=0:os.close(self.fd);self.fd=-1
+    class RolloutCatchUp(SecondRead):
+        # Logs stand alone, so one follows the other, the latest first. `whose`
+        # gets the header of a log and those of its ancestors. It returns None
+        # for one that this program does not follow, else whether it is delegated.
+        time=staticmethod(timestamp_ms)
+        def __init__(self,kind,request,since,folders,open_log,whose):
+            self.folders=folders;self.open_log=open_log;self.whose=whose
+            SecondRead.__init__(self,kind,request,since*1000)
+        def read(self):
+            paths={};changed=[];total=0;folders=[str(folder) for folder in self.folders]
+            while folders:
+                yield None
+                folder=folders.pop()
+                try:entries=list(os.scandir(folder))
+                except FileNotFoundError:continue
+                except OSError:self.complete=False;continue
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):folders.append(entry.path);continue
+                    stem,kind=os.path.splitext(entry.name)
+                    tid=delegation_uuid(rollout_thread(stem))
+                    if not tid or kind!='.jsonl' or not entry.is_file(follow_symlinks=False):continue
+                    try:info=entry.stat()
+                    except OSError:continue
+                    paths[tid]=entry.path
+                    if info.st_uid==os.getuid() and info.st_mtime*1000>=self.since:changed.append((info.st_mtime,tid,entry.path))
+            for _,tid,path in sorted(changed,reverse=True):
+                yield None
+                try:
+                    chain=self.chain(tid,path,paths)
+                    delegated=self.whose(chain) if chain else None
+                    if delegated is None:continue
+                    with self.open_log(pathlib.Path(path)) as f:
+                        attrs=os.fstat(f.fileno());window=self.window(f,attrs.st_size)
+                        if window is None:continue
+                        total+=window[1]-window[0]
+                        if total>self.TOTAL:self.complete=False;return
+                        for frame in self.parts(f,tid,attrs,window[0],chain[0],delegated):yield frame
+                except (OSError,ValueError,RuntimeError):self.complete=False
+        def chain(self,tid,path,paths):
+            chain=[]
+            while path and len(chain)<64:
+                try:
+                    with self.open_log(pathlib.Path(path)) as f:
+                        meta=matching_meta(f,tid);head=None if meta else header(f)
+                except (OSError,ValueError):
+                    if chain:break
+                    raise
+                if meta:head={'type':'session_meta','timestamp':meta.pop('_originTimestamp'),'payload':meta}
+                if not head or head['type']!='session_meta' or delegation_uuid(head['payload'].get('id'))!=tid:break
+                chain.append(head);tid=head['payload'].get('parent_thread_id');path=paths.get(tid)
+            return chain
+        def parts(self,f,tid,attrs,offset,head,delegated):
+            keep=delegated_record if delegated else (lambda record:record)
+            f.seek(offset);limit=attrs.st_size
+            if offset:offset+=len(f.readline(self.LINE))
+            # Its latest turn before here goes on in what follows.
+            seeds=[r for r in map(keep,[head,anchor(f,offset,tid) if offset else None]) if r]
+            f.seek(offset);fragment=b'';start=offset
+            while offset<limit:
+                data=f.read(min(self.BLOCK,limit-offset))
+                if not data:break
+                offset+=len(data);fragment+=data;rows=[]
+                fragment=log_lines(rows,fragment,offset);end=offset-len(fragment)
+                rows=[r for r in map(keep,rows) if r]
+                if rows:
+                    row=dict(reset=bool(seeds),partial=False,preludeCount=len(seeds),records=seeds+rows)
+                    for part in log_parts(log_range(row,tid,attrs,start,end,False),512):
+                        yield self.prefix+'false,"sessions":['+json.dumps(part,separators=(',',':'))+']}'
+                    seeds=[]
+                else:yield None
+                start=end
     """#
 }

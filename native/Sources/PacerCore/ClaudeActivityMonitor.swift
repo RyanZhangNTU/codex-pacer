@@ -439,12 +439,14 @@ public actor ClaudeActivityMonitor {
             if let kind = value["kind"] as? String, kind.hasPrefix("delegation") {
                 if connection.recordsRunner, let history = connection.history {
                     var feed = connection.runnerFeed
+                    let process = connection.process
                     connections[id] = connection
-                    await feed.receive(value, bytes: frame.count, from: history, reader: .delegation)
+                    await feed.receive(value, bytes: frame.count, from: history, reader: .delegation) { try process.write($0) }
                     guard let current = connections[id], current.identity == identity else { return }
                     connection = current
                     if connection.history?.id == history.id && connection.recordsRunner { connection.runnerFeed = feed }
                 }
+                if kind == RemoteCodexFeed.catchUp(.delegation) { connection.lastFrame = clock(); continue }
                 if !id.hasPrefix(ConnectionSource.wslPrefix) {
                     connection.delegation.consume(value, target: connection.target)
                     receivedDelegation = true

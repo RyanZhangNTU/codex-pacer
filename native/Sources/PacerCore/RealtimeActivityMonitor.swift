@@ -236,12 +236,14 @@ public actor RealtimeActivityMonitor {
                 connection.feed.lost(); continue
             }
             if let history = connection.history, frame["kind"] as? String != "status" {
-                await connection.feed.receive(frame, bytes: line.count, from: history, reader: .codex)
+                let process = connection.process
+                await connection.feed.receive(frame, bytes: line.count, from: history, reader: .codex) { try process.write($0) }
                 guard let active = connections[id], active.id == identity else { return }
                 connection.source.refreshPolicy = active.source.refreshPolicy
             }
             connection.lastFrame = Date()
             let kind = frame["kind"] as? String
+            if kind == RemoteCodexFeed.catchUp(.codex) { continue }
             let recovered = failed[id] != nil || disconnected[id] != nil
             let previousStatus = connection.state.status
             let compareActivities = kind == "status" && connection.state.needsHeartbeatComparison(frame)
@@ -276,7 +278,7 @@ public actor RealtimeActivityMonitor {
 
     private func stop(_ id: String) {
         guard let connection = connections.removeValue(forKey: id) else { return }
-        connection.history?.close()
+        connection.history?.close(last: connection.lastFrame)
         connection.process.close()
     }
 

@@ -466,12 +466,17 @@ enum RealtimeProbe {
     batch_interval=min(5,max(.1,float(sys.argv[3]))) if len(sys.argv)>3 else 5
     index_changes=RuntimeIndexChanges(home) if ssh_lifetime else None
     request_logs=RequestLogTailer() if ssh_lifetime else None
-    history_identity=None
+    history_identity=None;catch_up=None
+    def followed_log(chain):
+        # As in snapshot(): a child belongs to whom its first ancestor belongs.
+        own,top=chain[0]['payload'],chain[-1]['payload']
+        if top.get('ignoredSession') is True or review_log(own):return None
+        return own.get('delegated') is True or top.get('delegated') is True
     def check_root():
-        global history_identity
+        global history_identity,catch_up
         root=history_root(home)
         if history_identity!=root:
-            history_identity=root
+            history_identity=root;catch_up=None
             emit(dict(kind='history',version=1,root=root,at=int(time.time()*1000)))
             cursors.clear();headers.clear();origin_by_thread.clear()
             if request_logs:request_logs.sync({},0,batch_interval)
@@ -479,7 +484,7 @@ enum RealtimeProbe {
     discovery_dirty=False;next_discovery=0;index_rechecks=0
     hint_buffer=b'';hints=OrderedDict()
     def read_hints():
-        global hint_buffer,batch_interval,flush_at
+        global hint_buffer,batch_interval,flush_at,catch_up
         data=os.read(0,4096)
         if not data:return False
         hint_buffer+=data
@@ -496,6 +501,9 @@ enum RealtimeProbe {
                     flush_at=now if flush else last_flush+interval
                     if request_logs:request_logs.reschedule(now,interval,flush)
                 continue
+            again=value.get('historyCatchUp') if isinstance(value,dict) else None
+            if history_identity and isinstance(again,dict) and type(again.get('id')) is int and type(again.get('since')) in (int,float):
+                catch_up=RolloutCatchUp('historyCatchUp',again['id'],again['since'],[home/'sessions',home/'archived_sessions'],lambda path:path.open('rb'),followed_log)
             ids=value.get('threadIds') if isinstance(value,dict) and value.get('kind')=='discover' else None
             if not isinstance(ids,list) or len(ids)>32:continue
             for tid in ids:
@@ -540,6 +548,7 @@ enum RealtimeProbe {
             if request_logs:
                 request_logs.sync(session.rollout_paths if session else {},now,batch_interval)
                 request_logs.read(now,batch_interval)
+            if catch_up and not catch_up.step(now+.1,lambda raw:emit((raw+'\n').encode())):catch_up=None
             if session and session.queue and now>=flush_at:
                 flush_events(session);last_flush=now;flush_at=now+batch_interval
             stamp=(bool(session and session.ready),len(session.attached) if session else 0)
@@ -566,6 +575,7 @@ enum RealtimeProbe {
                 if request_logs.due is not None:delay=min(delay,max(.01,request_logs.due-now))
             if session and session.ready and discovery_dirty and not session.listing:delay=min(delay,max(.01,next_discovery-now))
             if once:delay=min(delay,.1,max(.01,once_deadline-now))
+            if catch_up:delay=0
             readers=([ws.s] if ws else [])+([0] if controlled_input else [])
             if index_changes and index_changes.fd>=0:readers.append(index_changes.fd)
             if request_logs and request_logs.fd>=0:readers.append(request_logs.fd)

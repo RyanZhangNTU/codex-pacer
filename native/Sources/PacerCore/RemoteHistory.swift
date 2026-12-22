@@ -65,6 +65,8 @@ enum RemoteHistoryReader: String, Sendable {
 struct RemoteHistoryHandshake: Sendable {
     let root: String
     let at: Int
+    /// How far the host's clock may be behind this Mac's.
+    let behind: Int
 
     init?(_ frame: [String: Any], now: Int) {
         guard TaskContextLevel.count(frame["version"]) == 1,
@@ -72,6 +74,7 @@ struct RemoteHistoryHandshake: Sendable {
               let at = TaskContextLevel.count(frame["at"]), abs(at - now) <= 5_000 else { return nil }
         self.root = root
         self.at = at
+        behind = max(0, now - at)
     }
 
     static func hex(_ value: String, count: Int) -> Bool {
@@ -176,11 +179,14 @@ struct RemoteHistoryTicket: Sendable {
 
     // Serialize the two input pipes before publication. One bounded frame
     // at a time, on the same FIFO as revocation, with stdout backpressure.
-    func accept(_ range: RemoteCodexRange, handshake: Int, reseed: Bool = false) -> Bool {
+    func accept(_ range: RemoteCodexRange, hello: RemoteHistoryHandshake, reseed: Bool = false) -> Bool {
         recorder.queue.sync {
             guard isCurrent, let codex = owner.codex else { return false }
             var batch = HistoryBatch()
-            guard codex.accept(range, reader: owner.reader, since: max(handshake, since), now: recorder.clock().historyMS,
+            let attached = max(hello.at, since), covered = resume != nil
+            let span = RemoteCodexCoordinator.Span(from: covered ? max(hello.at, since - hello.behind - 1_000) : attached,
+                                                   attached: attached, covered: covered)
+            guard codex.accept(range, reader: owner.reader, span: span, now: recorder.clock().historyMS,
                                reseed: reseed, into: &batch) else { return false }
             submit(batch, from: codex)
             return true
@@ -194,10 +200,10 @@ struct RemoteHistoryTicket: Sendable {
         }
     }
 
-    func socket(_ events: [[String: Any]], handshake: Int) {
+    func socket(_ events: [[String: Any]], hello: RemoteHistoryHandshake) {
         recorder.queue.sync {
             guard isCurrent, let codex = owner.codex else { return }
-            submit(codex.socket(events, since: max(handshake, since), now: recorder.clock().historyMS), from: codex)
+            submit(codex.socket(events, since: max(hello.at, since), now: recorder.clock().historyMS), from: codex)
         }
     }
 
@@ -320,6 +326,8 @@ private final class RemoteHistoryRecovery {
     var requests: [String: String] = [:]
     /// Breaks in the logs themselves. Nothing covers them.
     var gaps: [String: Set<Int>] = [:]
+    /// The conversations it found something of.
+    var sessions = Set<String>()
 }
 
 final class RemoteHistoryState {
@@ -333,8 +341,9 @@ final class RemoteHistoryState {
     fileprivate var losses: [RemoteHistorySlot: Int] = [:]
     /// Quota readings that count as interrupted only because of such a loss.
     fileprivate var interrupted: [HistoryQuotaReading] = []
-    /// A read that never finishes must not start over on every connection.
-    fileprivate var attempts: [RemoteHistorySlot: (loss: Int, count: Int)] = [:]
+    /// Second reads in a row that broke off. One that a host cannot bear must
+    /// not take down every connection.
+    fileprivate var failures: [RemoteHistorySlot: Int] = [:]
     var revision: UInt64 = 0
 
     /// Every reader that has nothing left to recover is complete up to now.
@@ -357,13 +366,12 @@ final class RemoteHistoryState {
 
     fileprivate func recovery(_ slot: RemoteHistorySlot, since: Int, floor: Int) -> RemoteHistoryRecovery? {
         if let point = resume.points[slot.position], point.through <= since, since - point.through < RemoteHistoryRecovery.longest {
-            let count = attempts[slot].map { $0.loss == point.through ? $0.count : 0 } ?? 0
-            attempts[slot] = (point.through, count + 1)
             let coverage = max(point.since, floor)
-            if count < 10 {
+            if failures[slot, default: 0] < 10 {
                 return .init(since: max(point.through - RemoteHistoryRecovery.overlap, coverage), loss: point.through, coverage: coverage)
             }
         }
+        failures[slot] = nil
         resume.points[slot.position] = .init(since: max(since, floor), through: since)
         return nil
     }
@@ -396,7 +404,7 @@ final class RemoteHistoryState {
 
     func clear() {
         for owner in owners.values { owner.revoke() }
-        owners.removeAll(); names.removeAll(); losses.removeAll(); interrupted.removeAll(); attempts.removeAll()
+        owners.removeAll(); names.removeAll(); losses.removeAll(); interrupted.removeAll(); failures.removeAll()
         resume = .init()
         revision &+= 1
     }
@@ -419,13 +427,13 @@ extension HistoryRecorder {
         retireRemote { _ in true }
     }
 
-    fileprivate func follow(_ threads: Set<String>, owner: RemoteHistoryOwner) {
+    fileprivate func follow(_ threads: Set<String>, owner: RemoteHistoryOwner, loss: Int? = nil) {
         guard let codex = owner.codex, owner.reader == .delegation, threads != codex.followed else { return }
         let batch = codex.follow(threads, now: clock().historyMS)
         if let other = remote.counterpart(owner.slot), !batch.rows.isEmpty || !batch.gaps.isEmpty {
             recordRemote(batch, owner: other, cursor: codex)
         }
-        endRemoteTurns(owner, keeping: threads)
+        endRemoteTurns(owner, keeping: threads, loss: loss)
     }
 
     fileprivate func retireRemote(at loss: Int? = nil, where matches: (RemoteHistoryOwner) -> Bool) {
@@ -435,9 +443,11 @@ extension HistoryRecorder {
             owner.revoke()
             remote.revision &+= 1
             remote.losses[slot] = at
-            // An unfinished recovery starts over from the first loss.
+            // An unfinished recovery starts over from the first loss. A closed
+            // Mac wakes for moments all night: what sleep broke off is no failure.
             if owner.recovery == nil { remote.resume.points[slot.position]?.through = at }
-            if owner.reader == .delegation { follow([], owner: owner) }
+            else if clock().historyMS - at < 120_000 { remote.failures[slot, default: 0] += 1 }
+            if owner.reader == .delegation { follow([], owner: owner, loss: loss) }
             owner.codex?.retire(owner.reader)
             endRemoteTurns(owner, loss: loss)
         }
@@ -493,15 +503,19 @@ extension HistoryRecorder {
                 return time >= 0 && time <= limit && abs(time - at) <= HistoryShard.span
             }
             func validCount(_ count: Int?) -> Bool { count.map { (0...1_000_000_000_000_000).contains($0) } ?? true }
-            if recovered, repeats(row, id: id, owner: owner, key: key) { continue }
+            if recovered {
+                owner.recovery?.sessions.insert(session)
+                if repeats(row, id: id, owner: owner, key: key) { continue }
+            }
             var observationFloor = floor
             switch row.fact {
             case .request(let request):
                 // Only a cursor correction can refer to a response already
-                // observed by the previous reader before this ticket attached.
-                // The new evidence itself still passed the ticket floor above.
-                if request.at < floor, let first = cursor?.floor(row.thread) {
-                    observationFloor = max(first, store.status.since, retained)
+                // observed before this ticket attached, by the previous reader
+                // or within what is covered. The new evidence itself still
+                // passed the ticket floor above.
+                if request.at < floor, let first = recovered ? owner.coverage : cursor?.floor(row.thread) {
+                    observationFloor = max(min(first, owner.coverage), store.status.since, retained)
                 }
                 guard request.at >= observationFloor, request.at <= row.at, request.tokens.valid,
                       row.at - request.at <= HistoryShard.span, (1...512).contains(request.id.utf8.count),
@@ -558,7 +572,10 @@ extension HistoryRecorder {
         guard let recovery = owner.recovery else { return false }
         let domain: String, raw: String
         switch row.fact {
-        case .request(let request): domain = "request"; raw = request.id
+        case .request(let request):
+            // Without a response ID the running count names a Codex reply. Another conversation can reach the same one.
+            guard owner.reader == .claude || !request.id.hasPrefix("count-") else { return false }
+            domain = "request"; raw = request.id
         case .tool(let tool): domain = "tool"; raw = tool.id
         default: return false
         }
@@ -600,16 +617,19 @@ extension HistoryRecorder {
         guard let recovery = owner.recovery else { return }
         let now = clock().historyMS, slot = owner.slot
         owner.recovery = nil
-        remote.attempts[slot] = nil
+        remote.failures[slot] = nil
         if !complete {
             owner.coverage = owner.since
             remote.resume.points[slot.position]?.since = owner.since
         }
         for s in HistoryDay.joinedSegments(store.snapshots(from: recovery.since, until: now + 1))
-        where s.host == slot.host && s.provider == slot.reader.provider && (s.origin == .delegated) == (slot.reader == .delegation) {
+        where s.host == slot.host && s.provider == slot.reader.provider {
+            // Two readers can record a delegated turn. Its own one knows all of
+            // them, the other those that it has met.
+            let own = (s.origin == .delegated) == (slot.reader == .delegation) || recovery.sessions.contains(s.session)
             guard complete else {
                 // This part of the turn was taken for a continuation.
-                if s.start < owner.since, s.last >= owner.since {
+                if own || owner.open[s.id] != nil, s.start < owner.since, s.last >= owner.since {
                     store.edit(HistoryStore.day(owner.since)) { $0.segments[s.id]?.partial = true }
                 }
                 continue
@@ -622,9 +642,10 @@ extension HistoryRecorder {
             let ended = known?.state.terminal == true
             let latest = max(known?.at ?? 0, s.requests.values.map(\.at).max() ?? 0,
                              s.tools.values.map { max($0.start ?? 0, $0.end ?? 0) }.max() ?? 0)
-            let covered = gaps.filter { ended || $0 < latest }
+            let covered = own ? gaps.filter { ended || $0 < latest } : []
             if !covered.isEmpty { fill(covered, of: s.id, session: s.session, owner: owner) }
-            if covered.count < gaps.count { owner.silent[s.id] = gaps.filter { !ended && $0 >= latest } }
+            let silent = gaps.filter { !ended && $0 >= latest }
+            if !silent.isEmpty { owner.silent[s.id] = silent }
         }
         if complete {
             remote.losses[slot] = nil

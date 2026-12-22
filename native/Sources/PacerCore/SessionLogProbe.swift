@@ -14,6 +14,43 @@ enum SessionLogProbe {
             except (ValueError,OSError,RuntimeError):pass
     def tool_name(raw):
         if isinstance(raw,str) and re.fullmatch(r'[A-Za-z0-9_.:\[\]-]{1,128}',raw):return raw
+    class SecondRead:
+        # Reads again what this host wrote since a moment: the time in which
+        # nobody listened. Only History takes it, in turns with the live reader.
+        BLOCK=512*1024;LINE=8*1024*1024;TOTAL=2*1024*1024*1024
+        def __init__(self,kind,request,since):
+            self.since=since;self.complete=True;self.begun=False
+            self.prefix='{"kind":"%s","id":%d,"final":'%(kind,request)
+            self.frames=self.read()
+        def step(self,until,send):
+            # Sends what is ready until then. False once the last frame is out.
+            self.begun=True
+            try:
+                for frame in self.frames:
+                    if frame:send(frame)
+                    if time.monotonic()>=until:return True
+            except Exception:self.complete=False
+            send(self.prefix+'true,"complete":%s,"records":[]}'%('true' if self.complete else 'false'))
+            return False
+        def window(self,handle,limit):
+            # Records are appended in time order. Starts a block before the last
+            # one that begins earlier, for the turn and the parents of its records.
+            low=0;high=limit//self.BLOCK
+            while low<high:
+                middle=(low+high+1)//2;at=self.time_after(handle,middle*self.BLOCK,limit)
+                if at is not None and at<self.since:low=middle
+                else:high=middle-1
+            start=max(0,low-1)*self.BLOCK;first=self.time_after(handle,start,limit)
+            return None if first is None else (start,limit,first)
+        def time_after(self,handle,offset,limit):
+            handle.seek(offset)
+            if offset:handle.readline(self.LINE)
+            while handle.tell()<limit:
+                try:value=json.loads(handle.readline(self.LINE))
+                except (ValueError,UnicodeError):continue
+                at=self.time(value.get('timestamp')) if isinstance(value,dict) else None
+                if at is not None:return at
+            return None
     """#
     static let projection = historyFields + "\n" + CodexSessionOrigin.python + "\n" + #"""
     import base64, datetime, hashlib, json, math, os, pathlib, re, stat, sys, time, unicodedata, uuid
@@ -430,6 +467,11 @@ enum SessionLogProbe {
         for p in list(headers):
             if p not in selected: del headers[p]
         return selected
+    def review_log(q):
+        source=q.get('source')
+        sub=source.get('subagent',source.get('subAgent')) if isinstance(source,dict) else None
+        role=sub.get('other') if isinstance(sub,dict) else None
+        return q.get('thread_source') in ('guardian_review','auto_review','autoreview') or sub=='review' or isinstance(sub,dict) and 'review' in sub or role in ('guardian','auto_review','autoreview')
     def snapshot(excluding=()):
         rows=[]; selected=[]
         paths=candidates();parents={}
@@ -469,7 +511,7 @@ enum SessionLogProbe {
                         actual=rollout_origin(p,file_thread)
                         if actual:meta={'type':'session_meta','timestamp':actual.pop('_originTimestamp'),'payload':actual}
                     if meta:
-                        q=meta['payload'];source=q.get('source')
+                        q=meta['payload']
                         latest=rollout_origin(p,q.get('id'))
                         if latest is not None:
                             q.update({k:latest[k] for k in ('embedded','ignoredSession','delegated')})
@@ -477,10 +519,7 @@ enum SessionLogProbe {
                         classification=origin_by_thread.get(q.get('id'))
                         if classification:q.update(classification)
                         if isinstance(q.get('id'),str) and isinstance(q.get('embedded'),bool):origin_by_thread[q['id']]={k:q[k] for k in ('embedded','ignoredSession','delegated')}
-                        if q.get('ignoredSession') is True:continue
-                        sub=source.get('subagent',source.get('subAgent')) if isinstance(source,dict) else None
-                        role=sub.get('other') if isinstance(sub,dict) else None
-                        if q.get('thread_source') in ('guardian_review','auto_review','autoreview') or sub=='review' or isinstance(sub,dict) and 'review' in sub or role in ('guardian','auto_review','autoreview'):continue
+                        if q.get('ignoredSession') is True or review_log(q):continue
                     selected.append(p); old=cursors.get(p); reset=old is None or old[0]!=stat.st_ino or old[1]>stat.st_size
                     offset=0 if reset else old[1]; fragment=b'' if reset else old[2]
                     budget=log_budget(reset); gap=stat.st_size-offset>budget
@@ -510,8 +549,8 @@ enum SessionLogProbe {
                     verified=meta and meta['type']=='session_meta' and delegation_uuid(thread)==file_thread
                     if history_enabled and cut and not verified and old[3] and delegation_uuid(old[3]['payload'].get('id'))==file_thread:
                         row['lostThread']=file_thread
-                    if history_enabled and verified:
-                        real=p.resolve();real.relative_to(home.resolve()/'sessions')
+                    # The folder itself may be a link to another disk.
+                    if history_enabled and verified and (home/'sessions').resolve() in p.resolve().parents:
                         attrs=os.fstat(f.fileno())
                         if (attrs.st_dev,attrs.st_ino)==(stat.st_dev,stat.st_ino):
                             log_range(row,file_thread,attrs,start,end,cut)

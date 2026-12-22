@@ -32,10 +32,15 @@ struct CodexHistoryCursor {
         }
     }
     var partial = false
+    /// Another read records what this one leaves out, so nothing of a turn is
+    /// missing before `since`.
+    var covered = false
     var pendingHooks: [CodexHookEvent] = []
     private var turn: String?
     private var previous: Int?
     private var firstOutput: Int?
+    /// The read holds the current turn from its start.
+    private var opened = false
     private var first: HistoryRequest?
     private var pending: (request: HistoryRequest, exact: Bool)?
     private var trigger: HistoryTrigger = .unknown
@@ -120,14 +125,23 @@ struct CodexHistoryCursor {
                           importKey: HistoryKey? = nil, parsedDate: Date? = nil) {
         guard a.ownsHistorySegment, let current = a.turnID, let p = value["payload"] as? [String: Any],
               let outer = value["type"] as? String, let stamp = value["timestamp"] as? String,
-              let date = parsedDate ?? SessionActivity.parseDate(stamp), date.historyMS >= since,
+              let date = parsedDate ?? SessionActivity.parseDate(stamp),
               (p["turn_id"] as? String).map({ $0 == current }) ?? true,
               (p["thread_id"] as? String).map({ $0.lowercased() == a.threadID }) ?? true else { return }
+        guard date.historyMS >= since else {
+            guard covered else { return }
+            // The record can begin between the two accounting records of one reply.
+            var earlier = HistoryBatch()
+            consume(value, activity: a, since: 0, into: &earlier, parsedDate: date)
+            // A seed stands apart from what follows it.
+            if since == .max { opened = false }
+            return
+        }
         let kind = p["type"] as? String, ms = date.historyMS
         if current != turn {
             turn = current; first = nil; pending = nil; firstOutput = nil; recent.removeAll()
             waiting = false; permissionAt = nil; background = false; seenOutput = false; called = false; trigger = .unknown; lastBoundary = nil
-            partial = true
+            partial = !covered; opened = false
         }
         if !pendingHooks.isEmpty { hooks(pendingHooks, activity: a, into: &batch); pendingHooks.removeAll() }
         if waiting && a.phase != .waitingForInput && outer != "token_usage_record" && ms > (permissionAt ?? 0) {
@@ -136,7 +150,7 @@ struct CodexHistoryCursor {
         if outer == "event_msg", kind == "task_started" {
             // The attach prelude can already have established this turn before
             // the cursor reaches its actual start in the contiguous tail.
-            partial = false
+            partial = false; opened = true
             batch.state(a, at: date, continuation: a.historyContinues)
         }
         if outer == "response_item" {
@@ -233,7 +247,7 @@ struct CodexHistoryCursor {
                 r.ttft = firstOutput - sample.startedAt.historyMS; r.firstOutput = .observed
             }
         }
-        if first == nil || first?.id == r.id { first = r }
+        if opened, first == nil || first?.id == r.id { first = r }
         pending = pair == nil ? (r, exact) : nil
         firstOutput = nil; seenOutput = false
         batch.add(a, at: date, .request(r))

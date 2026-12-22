@@ -198,9 +198,10 @@ extension SSHReconnectTests {
     private func capability(_ runner: Bool = false, root: String = root, version: Int = 1, skew: Int = 0) -> Frame {
         ["kind": runner ? "delegationHistory" : "history", "root": root, "version": version, "at": Self.baseline.historyMS + skew]
     }
-    private func entry(_ pos: Int, _ outer: String, _ payload: Frame, seconds: Int = 1) -> Frame {
-        ["pos": pos, "type": outer, "payload": payload,
-         "timestamp": ISO8601DateFormatter().string(from: Self.baseline.addingTimeInterval(Double(seconds)))]
+    private func entry(_ pos: Int, _ outer: String, _ payload: Frame, seconds: Double = 1) -> Frame {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return ["pos": pos, "type": outer, "payload": payload, "timestamp": format.string(from: Self.baseline.addingTimeInterval(seconds))]
     }
     private func log(_ from: Int, _ to: Int, _ records: [Frame], runner: Bool = false, prelude: Int = 0) -> Frame {
         var row: Frame = ["generation": String(repeating: "b", count: 32), "start": from, "end": to,
@@ -218,7 +219,7 @@ extension SSHReconnectTests {
          entry(30, "turn_context", ["turn_id": "turn", "model": "gpt-test"]),
          entry(40, "response_item", ["type": "message", "role": "assistant"])]
     }
-    private func exact(_ pos: Int, _ id: String, seconds: Int = 2) -> Frame {
+    private func exact(_ pos: Int, _ id: String, seconds: Double = 2) -> Frame {
         entry(pos, "token_usage_record", ["thread_id": Self.tid, "turn_id": "turn", "response_id": id,
                                           "usage": ["output_tokens": 50, "reasoning_output_tokens": 20]], seconds: seconds)
     }
@@ -320,7 +321,13 @@ extension SSHReconnectTests {
         XCTAssertEqual(rows.first?.transport, .wsl)
         XCTAssertEqual(rows.first?.requests.count, 1)
         XCTAssertEqual(rows.first?.requests.values.first?.tokens.total, 250)
-        XCTAssertEqual(rows.first?.requests.values.first?.partial, true)
+        XCTAssertEqual(rows.first?.requests.values.first?.partial, false)
+        XCTAssertEqual(rows.first?.incomplete, true, "Until the host has read again what the lost frame held")
+        let requests = child.requests("historyCatchUp")
+        XCTAssertEqual(requests.map { $0["id"] as? Int }, [1])
+        await child.output(try line(["kind": "historyCatchUp", "id": 1, "final": true, "complete": true]))
+        let filled = await segments(recorder)
+        XCTAssertEqual(filled.first?.incomplete, false)
         await monitor.shutdown()
     }
 
@@ -602,6 +609,144 @@ extension SSHReconnectTests {
         await monitor.shutdown()
     }
 
+    /// Two records account for a reply. Both the second read and the live one
+    /// can begin between them, and the host's clock is four seconds behind.
+    func testRepliesAtTheBordersCountOnceAndATurnBegunMeanwhileIsWholeOnlyAfterACompleteSecondRead() async throws {
+        for complete in [true, false] {
+            let clock = HookTestClock(), late = 4.0
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { Self.baseline.addingTimeInterval(clock.now) })
+            let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex])
+            var requests: [Frame] = []
+            let ask: (Data) throws -> Void = { requests.append(try XCTUnwrap(JSONSerialization.jsonObject(with: $0) as? Frame)) }
+            func head(_ turn: String, _ time: Double) -> [Frame] {
+                [entry(1, "session_meta", ["id": Self.tid, "project": "fixture"], seconds: 600), entry(2, "event_msg", ["type": "task_started", "turn_id": turn], seconds: time)]
+            }
+            func reply(_ pos: Int, _ id: String, _ turn: String, _ total: Int, _ time: Double, _ counted: Double) -> [Frame] {
+                [entry(pos, "token_usage_record", ["thread_id": Self.tid, "turn_id": turn, "response_id": id, "usage": ["output_tokens": 50]], seconds: time),
+                 entry(pos + 1, "event_msg", ["type": "token_count", "info": ["total_token_usage": ["output_tokens": total * 50], "last_token_usage":
+                    ["output_tokens": 50, "input_tokens": 200, "cached_input_tokens": 80, "total_tokens": 250]]], seconds: counted)]
+            }
+            let old = factory.connect(target("fixture"), id: UUID())
+            var feed = RemoteCodexFeed()
+            await feed.receive(capability(skew: -4000), bytes: 1024, from: old, reader: .codex, ask: ask)
+            clock.advance(1000)
+            // Five minutes before the loss lie between the records of "x".
+            let border = 700.0, first = reply(10, "x", "turn", 1, border - 0.002, border + 0.003) + reply(20, "a", "turn", 2, 990, 990.005)
+            await feed.receive(log(0, 30, head("turn", 600) + first), bytes: 1024, from: old, reader: .codex, ask: ask)
+            old.close(last: Self.baseline.addingTimeInterval(1000))
+            clock.advance(4000)
+            let pipe = factory.connect(target("fixture"), id: UUID()), hello = 5000 - late
+            feed = RemoteCodexFeed()
+            await feed.receive(capability(skew: Int(hello * 1000)), bytes: 1024, from: pipe, reader: .codex, ask: ask)
+            let ahead = reply(100, "p", "next", 5, hello - 0.002, hello + 0.003)
+            await feed.receive(log(90, 120, head("next", 4000) + ahead + reply(110, "q", "next", 6, hello + 1, hello + 1.005), prelude: 2),
+                               bytes: 1024, from: pipe, reader: .codex, ask: ask)
+            XCTAssertEqual(requests.compactMap { ($0["historyCatchUp"] as? Frame)?["since"] as? Double }, [Self.baseline.timeIntervalSince1970 + border])
+            func again(_ final: Bool, _ row: Frame? = nil) -> Frame {
+                ["kind": "historyCatchUp", "id": 1, "final": final, "complete": complete, "sessions": row?["sessions"] ?? [Frame]()]
+            }
+            if complete {
+                let night = reply(40, "b", "turn", 3, 2000, 2000.005) + [entry(50, "event_msg", ["type": "task_complete", "turn_id": "turn"], seconds: 2001),
+                    entry(60, "event_msg", ["type": "task_started", "turn_id": "next"], seconds: 4000)] + reply(70, "n", "next", 4, 4100, 4100.005)
+                await feed.receive(again(false, log(5, 105, head("turn", 600) + first + night + ahead, prelude: 2)), bytes: 1024, from: pipe, reader: .codex, ask: ask)
+            }
+            await feed.receive(again(true), bytes: 1024, from: pipe, reader: .codex, ask: ask)
+            let turns = HistoryDay.joinedSegments(await recorder.records(in: .init(start: Self.baseline, duration: 6000))).sorted { $0.start < $1.start }
+            XCTAssertEqual(turns.map { $0.requests.values.map(\.at).sorted().map { Double($0 - Self.baseline.historyMS) / 1000 } },
+                           complete ? [[border - 0.002, 990, 2000], [4100, hello - 0.002, hello + 1]] : [[border - 0.002, 990], [hello - 0.002, hello + 1]])
+            XCTAssertTrue(turns.allSatisfy { $0.requests.values.allSatisfy { $0.tokens == .init(input: 120, read: 80, write: 0, output: 50) } })
+            XCTAssertEqual(turns.map(\.incomplete), complete ? [false, false] : [true, true])
+            XCTAssertEqual(turns.last?.partial, !complete, "Nobody saw how the turn began")
+            pipe.close()
+        }
+    }
+
+    private final class Publications: @unchecked Sendable {
+        private let lock = NSLock()
+        private var total = 0
+        var count: Int { lock.withLock { total } }
+        func add() { lock.withLock { total += 1 } }
+    }
+
+    /// The same for Codex: its own tasks, and the runs that Claude started.
+    func testCodexAsksForWhatItMissedAndShowsNoneOfItOnTheIsland() async throws {
+        for runner in [false, true] {
+            // The Codex monitor takes the time of its last frame from the real clock.
+            let shift = Int(Date().timeIntervalSince(Self.baseline)), clock = HookTestClock(), shown = Publications()
+            let now: @Sendable () -> Date = { Self.baseline.addingTimeInterval(Double(shift) + clock.now) }
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: now)
+            let factory = RemoteHistoryFactory(recorder: recorder, providers: [.codex]), launcher = Launcher(), host = target("fixture")
+            let codex = RealtimeActivityMonitor(services: .init(processes: launcher, ssh: URL(fileURLWithPath: "/fixture/ssh"),
+                sshTargets: { _ in [host] }, sshArguments: { ["--", $0.alias] }))
+            let claude = ClaudeActivityMonitor(sshExecutable: URL(fileURLWithPath: "/fixture/ssh"), processes: launcher,
+                fileEvents: NoEvents(), telemetryTransport: NoTelemetry(), remoteMirrorSessionIDs: { _ in [] },
+                files: TestFileSystem(), clock: now, sshArguments: { ["--", $0.alias] })
+            if runner { await claude.start(home: home(), remoteHistory: factory, remoteTargets: [host]) { _, _, _, _ in shown.add() } }
+            else { await codex.startAsync(home: home(), remoteHistory: factory) { _ in shown.add() } }
+            let key = RemoteCodexFeed.catchUp(runner ? .delegation : .codex)
+            func row(_ pos: Int, _ type: String, _ time: Int, _ payload: Frame) -> Frame { entry(pos, type, payload, seconds: Double(shift + time)) }
+            func head(_ time: Int = 0) -> Frame { row(1, "session_meta", time, ["id": Self.tid, "project": "fixture"]) }
+            func begin(_ pos: Int, _ turn: String, _ time: Int) -> [Frame] {
+                [row(pos, "event_msg", time, ["type": "task_started", "turn_id": turn]), row(pos + 1, "response_item", time + 1, ["type": "message", "role": "assistant"])]
+            }
+            func reply(_ pos: Int, _ turn: String, _ time: Int) -> Frame {
+                row(pos, "token_usage_record", time, ["thread_id": Self.tid, "turn_id": turn, "response_id": "r\(time)", "usage": ["output_tokens": time]])
+            }
+            func end(_ pos: Int, _ turn: String, _ time: Int) -> Frame { row(pos, "event_msg", time, ["type": "task_complete", "turn_id": turn]) }
+            func hello() throws -> Data {
+                try line(capability(runner, skew: shift * 1000 + Int(clock.now * 1000)))
+                    + (runner ? line(["kind": "delegationThreads", "threads": [Self.tid]]) : Data())
+            }
+            func again(_ id: Int, _ from: Int, _ to: Int, _ records: [Frame], prelude: Int = 0) throws -> Data {
+                try line(["kind": key, "id": id, "final": false, "sessions": log(from, to, records, prelude: prelude)["sessions"]!])
+            }
+            func turns() async -> [HistorySegment] {
+                HistoryDay.joinedSegments(await recorder.records(in: DateInterval(start: now().addingTimeInterval(-10_000), duration: 20_000)))
+                    .sorted { $0.start < $1.start }
+            }
+            func outputs(_ turn: HistorySegment?) -> [Int] { turn?.requests.values.compactMap(\.tokens.output).sorted() ?? [] }
+
+            let first = try XCTUnwrap(launcher.children.first)
+            await first.output(try hello() + line(log(0, 20, [head()] + begin(10, "a", 1) + [reply(20, "a", 3)], runner: runner)))
+            XCTAssertTrue(first.requests(key).isEmpty, "Nothing came before the first connection")
+            // The lid closes. It is only noticed after it opens again.
+            clock.advance(5000)
+            await first.ended()
+            let lost = await turns()
+            XCTAssertEqual(lost.map { $0.marks.map(\.state) }, [[.running, .gap]])
+            XCTAssertLessThan(try XCTUnwrap(lost.first?.marks.last?.at), now().historyMS - 4_000_000, "It was lost when the last frame came")
+            if runner { await claude.refresh(remoteTargetID: host.id) } else { await codex.reconnectUnreachableSSH() }
+            XCTAssertEqual(launcher.children.count, 2)
+            let second = try XCTUnwrap(launcher.children.last)
+            let seeds = [head(), begin(302, "c", 4990)[0]]
+            await second.output(try hello() + line(log(300, 310, seeds + [begin(302, "c", 4990)[1]], runner: runner, prelude: 2)))
+            XCTAssertEqual(second.requests(key).map { $0["id"] as? Int }, [1])
+            XCTAssertEqual(try XCTUnwrap(second.requests(key).first?["since"] as? Double), Self.baseline.timeIntervalSince1970 + Double(shift), accuracy: 2)
+            // The live tail falls behind and skips a part, so what that hid has to be read too.
+            await second.output(try line(log(320, 330, seeds + [reply(330, "c", 4994)], runner: runner, prelude: 2)))
+            XCTAssertEqual(second.requests(key).map { $0["id"] as? Int }, [1, 2])
+            let count = shown.count, visible = await codex.activities()
+            let night = [head()] + begin(10, "a", 1) + [reply(20, "a", 3), reply(21, "a", 1500), end(22, "a", 1501)] + begin(30, "b", 2000)
+            await second.output(try again(1, 0, 40, [head(), reply(40, "a", 999)], prelude: 1))
+            await second.output(try again(2, 0, 40, night, prelude: 1) + again(2, 40, 330, [reply(50, "b", 3000), end(51, "b", 3001)] + begin(302, "c", 4990) + [reply(330, "c", 4994)]))
+            let pending = await turns()
+            XCTAssertTrue(pending.contains(where: \.incomplete))
+            await second.output(try line(["kind": key, "id": 2, "final": true, "complete": true, "records": [String]()]))
+            let whole = await turns(), after = await codex.activities()
+            XCTAssertEqual(whole.map { outputs($0) }, [[3, 1500], [3000], [4994]])
+            XCTAssertEqual(whole.first?.marks.map(\.state), [.running, .completed])
+            XCTAssertTrue(whole.allSatisfy { !$0.partial && $0.origin == (runner ? .delegated : .direct) })
+            XCTAssertEqual(whole.map(\.incomplete), [false, false, true], "Nothing was heard of the running turn since")
+            XCTAssertEqual(shown.count, count); XCTAssertEqual(after, visible)
+            clock.advance(10)
+            await second.output(try line(log(330, 340, [reply(340, "c", 5005)], runner: runner)))
+            let heard = await turns()
+            XCTAssertEqual(heard.last.map { outputs($0) }, [4994, 5005])
+            XCTAssertFalse(heard.contains(where: \.incomplete))
+            await codex.shutdown(); await claude.shutdown()
+        }
+    }
+
     func testBusyClaudeHostReplacesRootWithoutCopyingOpenTurnsOrRepeatedUsage() async throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000), files = HistoryMemoryFiles()
         let recorder = HistoryRecorder(storage: files, clock: { now })
@@ -648,5 +793,12 @@ extension SSHReconnectTests {
         XCTAssertEqual(fresh.flatMap { $0.requests.values }.count, 128)
         XCTAssertEqual(launcher.children.count, 1)
         await monitor.shutdown()
+    }
+}
+
+private extension RemoteCodexFeed {
+    /// A host that is never asked for a second read.
+    mutating func receive(_ frame: [String: Any], bytes: Int, from connection: RemoteHistoryConnection, reader: RemoteHistoryReader) async {
+        await receive(frame, bytes: bytes, from: connection, reader: reader) { _ in }
     }
 }

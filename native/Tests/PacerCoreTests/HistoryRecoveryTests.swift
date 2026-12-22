@@ -31,8 +31,10 @@ final class HistoryRecoveryTests: XCTestCase {
         .init(thread: thread, turn: turn, parent: nil, project: "sample", model: "claude-haiku-5-5", started: at(seconds),
               continuation: false, at: at(seconds), fact: fact)
     }
-    private func reply(_ seconds: Double, _ id: String, turn: String = "turn", thread: String = "session", output: Int = 5) -> HistoryObservation {
-        row(seconds, .request(.init(id: id, at: at(seconds), tokens: .init(input: 10, read: 0, write: 0, output: output))), turn: turn, thread: thread)
+    private func reply(_ seconds: Double, _ id: String, turn: String = "turn", thread: String = "session", imported: Bool = false) -> HistoryObservation {
+        var request = HistoryRequest(id: id, at: at(seconds), tokens: .init(input: 10, read: 0, write: 0, output: 5))
+        request.imported = imported
+        return row(seconds, .request(request), turn: turn, thread: thread)
     }
     private func state(_ seconds: Double, _ state: HistoryState, turn: String = "turn") -> HistoryObservation { row(seconds, .state(state), turn: turn) }
     private func segments(_ recorder: HistoryRecorder) async -> [HistorySegment] {
@@ -183,6 +185,28 @@ final class HistoryRecoveryTests: XCTestCase {
         XCTAssertEqual(ticket.resume, since, "The record goes on from the connection that could not reach back")
     }
 
+    func testASleepingMacThatWakesForMomentsGoesOnTrying() async throws {
+        let (recorder, factory) = open()
+        var connection = factory.connect(target(), id: UUID()), ticket = try await connection.ticket(.claude)
+        ticket.submit(.init(rows: [state(1, .running)]))
+        advance(1000)
+        connection.close()
+        for wake in 1...30 {
+            advance(900)
+            connection = factory.connect(target(), id: UUID()); ticket = try await connection.ticket(.claude)
+            XCTAssertEqual(ticket.resume, at(700), "Wake \(wake)")
+            let last = date(clock.now + 5)
+            advance(900)
+            connection.close(last: last)
+        }
+        ticket = try await factory.connect(target(), id: UUID()).ticket(.claude)
+        ticket.recover(.init(rows: [reply(20_000, "night"), state(20_001, .completed)]))
+        ticket.recovered(complete: true)
+        let rows = await segments(recorder)
+        XCTAssertEqual(times(rows.first), [20_000])
+        XCTAssertFalse(try XCTUnwrap(rows.first).incomplete)
+    }
+
     func testOnlyWhatTheSecondReadExplainsIsFilledAcrossDaysAndSealedParts() async throws {
         // 08:00 UTC, so that 16 hours later is midnight.
         let midnight = 16 * 3600.0
@@ -200,7 +224,7 @@ final class HistoryRecoveryTests: XCTestCase {
         (recorder, factory) = open()
         let after = try await factory.connect(target(), id: UUID()).ticket(.claude), attach = midnight - 50 + 8 * 3600
         after.submit(.init(rows: [state(attach, .running, turn: "long")]))
-        after.recover(.init(rows: [reply(midnight + 3600, "night", turn: "long"), state(midnight - 90, .running, turn: "quiet"),
+        after.recover(.init(rows: [reply(midnight + 3600, "night", turn: "long", imported: true), state(midnight - 90, .running, turn: "quiet"),
             state(midnight + 5, .gap, turn: "broken"), reply(midnight + 9, "end", turn: "broken"), state(midnight + 10, .completed, turn: "broken"),
             state(midnight - 60, .completed, turn: "over")]))
         after.recovered(complete: true)
@@ -219,8 +243,9 @@ final class HistoryRecoveryTests: XCTestCase {
         XCTAssertEqual(marks(found["broken"]), [.running, .gap, .completed], "Skipped bytes stay a gap")
         XCTAssertEqual(marks(found["quiet"]), [.running, .gap], "Nothing says how it went on")
         // Until the turn shows something again.
-        after.submit(.init(rows: [reply(attach + 5, "awake", turn: "quiet")]))
+        after.submit(.init(rows: [reply(attach + 5, "awake", turn: "quiet"), reply(attach + 6, "live", turn: "long")]))
         found = try await turns(recorder)
+        XCTAssertEqual(found["long"]?.requests.values.sorted { $0.at < $1.at }.map(\.imported), [true, false], "How a reply was timed goes with it")
         XCTAssertEqual(marks(found["quiet"]), [.running])
         XCTAssertFalse(try XCTUnwrap(found["quiet"]).incomplete)
         await recorder.flush()
