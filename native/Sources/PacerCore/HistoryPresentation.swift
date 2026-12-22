@@ -108,7 +108,6 @@ extension HistoryAnalytics {
         let prior = work.filter { $0.intersects(bounds.previous) }
         let previous = comparable && !prior.isEmpty ? usage(prior, in: bounds.previous) : nil
         let before = previous == nil ? [] : services(prior, in: bounds.previous)
-        let day = query.period == .day
         let bins = bounds.bins.map { range -> HistoryBucket in
             let clipped = range.clamped(to: current)
             let style: Date.FormatStyle

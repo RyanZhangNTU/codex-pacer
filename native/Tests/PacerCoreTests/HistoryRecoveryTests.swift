@@ -169,7 +169,7 @@ final class HistoryRecoveryTests: XCTestCase {
             var reading = quota(clock.now, used)
             reading = .init(buckets: reading.buckets, capturedAt: reading.capturedAt, accountScope: account, resetCredits: nil)
             mac.quota(reading)
-            return await recorder.queue.sync { recorder.store.snapshots(from: zero, until: at(clock.now) + 1) }
+            return recorder.queue.sync { recorder.store.snapshots(from: zero, until: at(clock.now) + 1) }
                 .flatMap(\.quota).last?.gap
         }
         var found: [Bool?] = []

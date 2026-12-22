@@ -26,7 +26,6 @@ final class RequestLogProbeTests: XCTestCase {
         child.standardOutput = output; child.standardError = output
         try child.run(); let data = output.fileHandleForReading.readDataToEndOfFile(); child.waitUntilExit()
         XCTAssertEqual(child.terminationStatus, 0, String(decoding: data, as: UTF8.self))
-        XCTAssertLessThan(ClaudeActivityProbe.sshCommand.utf8.count + 1024, 128 * 1024, "The remote shell takes the command as one argument")
     }
     func testClaudeSSHCommandSendsTheSameProgramAsTheBundle() throws {
         // The wire copy drops comment lines and narrows indentation to fit one

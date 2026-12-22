@@ -52,7 +52,7 @@ final class HistoryPricingFeedTests: XCTestCase {
         XCTAssertEqual(rejection(signed(newer, signature: Data(repeating: 7, count: 63))), .unsigned)
         XCTAssertEqual(rejection(signed(newer + Data(repeating: 0x20, count: HistoryPricingFeed.maximumBytes))), .unsigned)
         XCTAssertEqual(rejection(signed(newer, signature: Data(repeating: 8, count: 64))), .signature)
-        XCTAssertEqual(rejection(signed(newer.dropLast(2))), .invalid)
+        XCTAssertEqual(rejection(signed(newer.dropLast(3))), .invalid)
         XCTAssertEqual(rejection(signed(try table())), .stale)
         XCTAssertEqual(rejection(signed(try table([("2026-12-22", "2026-12-21")]))), .stale)
         let installed = try accept(signed(newer))

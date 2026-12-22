@@ -1,4 +1,3 @@
-#if !os(Windows)
 import XCTest
 @testable import PacerCore
 
@@ -20,12 +19,16 @@ final class CodexCatchUpTests: XCTestCase {
 
     /// The night is written while one recorder is connected and the other is not.
     func testANightOffTheConnectionIsRecordedAsIfItHadHeld() async throws {
+        #if !canImport(PacerMacSupport)
+        throw XCTSkip("The SSH programs run on Linux and macOS hosts.")
+        #else
         for runner in [false, true] {
             try? FileManager.default.removeItem(at: home.appendingPathComponent("sessions"))
             try await night(runner: runner)
             for helper in helpers { helper.stop() }
             helpers = []
         }
+        #endif
     }
 
     private func night(runner: Bool) async throws {
@@ -116,6 +119,9 @@ final class CodexCatchUpTests: XCTestCase {
 
     /// Without that log, what the drop hid of its turn stays unknown.
     func testALogThatCannotBeReadLeavesTheRestAndIsNotTakenForWhole() async throws {
+        #if !canImport(PacerMacSupport)
+        throw XCTSkip("The SSH programs run on Linux and macOS hosts.")
+        #else
         clock.frozen = at(Self.drop - 1000)
         let drop = Self.drop, logs = [try log(1, at: drop - 100), try log(2, at: drop - 100)]
         for log in logs { try log.begin(drop - 90, "turn"); try log.reply(drop - 80, 10) }
@@ -134,6 +140,7 @@ final class CodexCatchUpTests: XCTestCase {
         let turns = await turns(recorder)
         XCTAssertEqual(turns.map { $0.requests.count }.sorted(), [1, 2])
         XCTAssertTrue(turns.allSatisfy(\.incomplete))
+        #endif
     }
 
     // MARK: The recorder's side
@@ -371,4 +378,3 @@ final class CodexCatchUpTests: XCTestCase {
         }
     }
 }
-#endif

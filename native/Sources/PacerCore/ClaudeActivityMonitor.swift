@@ -632,11 +632,15 @@ enum ClaudeActivityProbe {
     // per-argument limit when /bin/sh opens the SSH command.
     // The bundled Python uses four spaces per indentation level. Keep
     // relative indentation with one space per level in the wire copy.
-    static let commandSource = sshScript.split(separator: "\n", omittingEmptySubsequences: false).compactMap { line -> String? in
-        let code = line.drop(while: { $0 == " " })
-        guard !code.hasPrefix("#") else { return nil }
-        return String(repeating: " ", count: (line.count - code.count) / 4) + code
-    }.joined(separator: "\n")
+    static let commandSource = compacted(sshScript)
+    static func compacted(_ script: String) -> String {
+        // A Windows checkout ends lines with CR LF, which is one Character.
+        script.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).compactMap { line -> String? in
+            let code = line.drop(while: { $0 == " " })
+            guard !code.hasPrefix("#") else { return nil }
+            return String(repeating: " ", count: (line.count - code.count) / 4) + code
+        }.joined(separator: "\n")
+    }
     static let sshCommand = "python3 -u -c '" + commandSource.replacingOccurrences(of: "'", with: "'\\''") + "'"
     static var script: String { SessionLogProbe.historyFields + "\n" + activity }
     private static var activity: String { (try? String(contentsOf: Bundle.module.url(forResource: "claude_activity", withExtension: "py")!, encoding: .utf8)) ?? "" }
