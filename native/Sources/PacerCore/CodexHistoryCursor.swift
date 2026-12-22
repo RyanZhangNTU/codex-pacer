@@ -53,12 +53,15 @@ struct CodexHistoryCursor {
     private var needsOwner = true
     private var ownedTurn: String?
     private var skippedAt: Int?
+    /// When the turn was followed again after a skip.
+    private var resumedAt: Int?
 
-    /// `at` is when the read skipped bytes; the turn is marked again once it
-    /// is followed after them.
+    /// `at` is when the read skipped bytes; `settle` marks the turn again once
+    /// it is followed after them.
     mutating func skip(at date: Date? = nil) {
         needsOwner = true
         ownedTurn = nil
+        resumedAt = nil
         partial = true
         if let date { skippedAt = max(skippedAt ?? 0, date.historyMS) }
     }
@@ -86,16 +89,22 @@ struct CodexHistoryCursor {
                 needsOwner = false
                 ownedTurn = current
                 skippedAt = nil
-                // Followed again after a skip: the turn's state holds from here.
-                if let resumed, owns(activity), [.running, .waitingForInput].contains(activity.phase),
-                   let stamp = value["timestamp"] as? String, let date = SessionActivity.parseDate(stamp) {
-                    let at = max(date.historyMS, resumed + 1)
-                    if at >= since { batch.state(activity, at: Date(timeIntervalSince1970: Double(at) / 1000)) }
+                if let resumed, let stamp = value["timestamp"] as? String, let date = SessionActivity.parseDate(stamp) {
+                    resumedAt = max(date.historyMS, resumed + 1)
                 }
             }
         }
         guard owns(activity) else { return }
         consume(value, activity: activity, since: since, into: &batch)
+    }
+
+    /// Marks the state of a turn followed again after a skip. Call it after each read: what was already
+    /// written can hold the turn's ending.
+    mutating func settle(_ activity: SessionActivity, since: Int, into batch: inout HistoryBatch) {
+        guard let at = resumedAt else { return }
+        resumedAt = nil
+        guard at >= since, owns(activity), [.running, .waitingForInput].contains(activity.phase) else { return }
+        batch.state(activity, at: Date(timeIntervalSince1970: Double(at) / 1000))
     }
 
     mutating func hooks(_ events: [CodexHookEvent], activity: SessionActivity, into batch: inout HistoryBatch) {

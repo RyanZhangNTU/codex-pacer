@@ -215,6 +215,44 @@ final class HistoryCaptureTests: XCTestCase {
         }
     }
 
+    func testCodexTurnThatEndedInTheUnreadTailIsNotMarkedRunningAgain() async throws {
+        // A read of a long rollout, at launch or after a large append, starts inside its last turn. Everything
+        // it finds there was already written, the turn's ending included.
+        for (followed, ends) in [(false, true), (false, false), (true, true), (true, false)] {
+            let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
+            let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+            let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+            func line(_ offset: Double, _ type: String, _ payload: [String: Any]) throws -> Data {
+                try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(offset)),
+                                                          "type": type, "payload": payload]) + Data([10])
+            }
+            // Followed: the turn starts after the source and ends in a later append. Otherwise it predates the source.
+            let began = followed ? 1.0 : -60, wrote = followed ? 3.0 : -20
+            let head = try line(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
+                line(began, "event_msg", ["type": "task_started", "turn_id": "t"])
+            var tail = try Data(repeating: 32, count: followed ? 150_000 : 600_000) + Data([10]) +
+                line(wrote, "event_msg", ["type": "item_completed", "thread_id": thread, "turn_id": "t"])
+            if ends { tail += try line(wrote + 1, "event_msg", ["type": "task_complete", "turn_id": "t"]) }
+            try CodexHookFixture.announce([file], home: root, turn: "t", at: start.addingTimeInterval(began))
+            try (followed ? head : head + tail).write(to: file)
+            _ = await reader.read(home: root, now: start.addingTimeInterval(2), history: source)
+            if followed {
+                try (head + tail).write(to: file)
+                _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
+            }
+            let marks = HistoryDay.joinedSegments(await recorder.records(in: interval)).flatMap(\.marks)
+            if ends {
+                XCTAssertEqual(marks.map(\.state), followed ? [.running, .completed] : [])
+                XCTAssertEqual(marks.last?.at, followed ? start.historyMS + 4000 : nil)
+            } else {
+                XCTAssertEqual(marks.first.map { $0.at }, start.historyMS + (followed ? 1000 : 0))
+                XCTAssertEqual(marks.last?.state, .running)
+            }
+        }
+    }
+
     func testClaudeDiscontinuityAfterTheTurnEndedKeepsItsEnding() async throws {
         let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
         let source = recorder.bind(.claude, home: home())
@@ -511,7 +549,9 @@ extension HistoryCaptureTests {
         read("event_msg", ["type": "task_started", "turn_id": "t"], 1)
         cursor.skip(at: start.addingTimeInterval(3))
         read("event_msg", ["type": "item_completed", "thread_id": thread, "turn_id": "t"], 2)
+        cursor.settle(a, since: start.historyMS, into: &batch)
         read("event_msg", ["type": "task_complete", "turn_id": "t"], 4)
+        cursor.settle(a, since: start.historyMS, into: &batch)
         let states = batch.rows.compactMap { row -> String? in
             guard case .state(let state) = row.fact else { return nil }
             return "\(state)@\(row.at - start.historyMS)"
@@ -521,6 +561,29 @@ extension HistoryCaptureTests {
 }
 
 extension HistoryCaptureTests {
+    func testClaudeTurnThatEndedBeforeTheBaselineIsNotMarkedRunningAgain() throws {
+        // A source start reads the hooks first, which only saw the stop attempt, then the registry's word that the
+        // conversation is open, stamped now. The transcript after them says whether the turn ended.
+        for (remote, ends) in [(true, true), (true, false), (false, true), (false, false)] {
+            var state = remote ? ClaudeActivityState(sourceID: "fixture", sourceName: "SENTINEL") : ClaudeActivityState()
+            state.beginRemoteHistory(since: start.historyMS)
+            func row(_ kind: String, _ origin: String, _ offset: Double, historical: Bool = true) -> [String: Any] {
+                ["kind": kind, "origin": origin, "sessionId": thread, "promptId": "turn", "itemId": "item",
+                 "at": start.timeIntervalSince1970 + offset, "historical": historical]
+            }
+            let rows = [row("prompt", "hook", -60), row("stopRequested", "hook", -30), row("registrationStarted", "reader", 1, historical: false),
+                        ends ? row("stopVerified", "transcript", -29) : row("thinking", "transcript", -20)]
+            state.consume(try JSONSerialization.data(withJSONObject: ["kind": "claudeBatch", "records": rows, "baselineFinal": true]),
+                          now: start.addingTimeInterval(2))
+            XCTAssertEqual(state.activities.map(\.phase), [ends ? .completed : .running])
+            let states = try XCTUnwrap(state.history).rows.compactMap { row -> String? in
+                guard case .state(let state) = row.fact else { return nil }
+                return "\(state)@\(row.at - start.historyMS)"
+            }
+            XCTAssertEqual(states, ends ? [] : ["running@0"])
+        }
+    }
+
     func testClaudeRemoteTicketMatchesLocalFactsAfterSplitReadAndLateTelemetry() async throws {
         let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
         let source = recorder.bind(.claude, home: home())

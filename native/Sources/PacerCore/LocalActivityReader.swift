@@ -297,6 +297,12 @@ public actor LocalActivityReader {
                     if !follows { current.historyCursor.skip(at: now) }
                 }
             }
+            func owned(_ activity: SessionActivity) -> SessionActivity {
+                guard activity.reviewSubthread, inheritedReviews.contains(activity.threadID ?? "") else { return activity }
+                var value = activity
+                value.inheritCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
+                return value
+            }
             do {
                 try handle.seek(toOffset: current.offset)
                 let data = try handle.read(upToCount: budget) ?? Data()
@@ -312,17 +318,14 @@ public actor LocalActivityReader {
                         if let history {
                             initialHistory?.consume(value)
                             if let turn = initialHistory?.turnID, turn == current.activity.turnID { initialHistory = nil }
-                            var owner = initialHistory ?? current.activity
-                            if owner.reviewSubthread, inheritedReviews.contains(owner.threadID ?? "") {
-                                owner.inheritCodexOrigin(.init(embedded: true, ignored: false, delegated: true))
-                            }
-                            current.historyCursor.live(value, activity: owner, since: history.since, into: &batch)
+                            current.historyCursor.live(value, activity: owned(initialHistory ?? current.activity), since: history.since, into: &batch)
                         }
                         if current.activity.turnID != nil { current.gap = nil }
                         current.attention.consume(value, activity: current.activity, now: now)
                     }
                     current.fragment.removeSubrange(...end)
                 }
+                if let history { current.historyCursor.settle(owned(current.activity), since: history.since, into: &batch) }
                 if current.fragment.count > maxBytes {
                     current.fragment.removeAll(); current.attention.reset()
                     if history != nil {

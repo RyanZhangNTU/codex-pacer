@@ -674,8 +674,9 @@ struct ClaudeActivityState: Sendable {
            sessions[key]?.turnID == nil, kind != "subagentStart" { return }
         var value = sessions[key] ?? SessionActivity(id: thread, project: sourceName ?? "Claude Code", sourceHost: sourceName,
             sourceHostID: sourceID, phaseAwareRate: true, provider: .claude, sessionID: thread)
-        // A live append can arrive before the baseline drains.
-        if !attaching, let historySince, date.historyMS >= historySince, historicalRunning.remove(key) != nil {
+        // A live append can arrive before the baseline drains. The reader's own rows (the registry, skipped bytes)
+        // say nothing about the turn, whose ending can still be in the transcript they come before.
+        if !attaching, origin != "reader", let historySince, date.historyMS >= historySince, historicalRunning.remove(key) != nil {
             history?.attach(value, since: historySince)
         }
         // A child's hooks, transcript and telemetry carry its parent's current
