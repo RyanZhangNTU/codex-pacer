@@ -40,7 +40,6 @@ package struct HistoryQuotaBar: Codable, Sendable {
     package let observed: Double?
     package let local: Double?
     package let other: Double?
-    package let rawLocal: Double?
     package let partial: Bool
 }
 /// One five-hour window: how much it used, when it ran out, and the
@@ -449,31 +448,69 @@ struct HistoryQuotaEstimator: Sendable {
                                                 tokens: dollars * newest[k].times * Double(mixTokens) / mixPrices[k]) : nil
         }
     }
-    func bar(_ range: Range<Int>) -> HistoryQuotaBar {
-        var observed = 0.0, local = 0.0, covered = 0, split = true, partial = false
+    /// One rise of the meter and this Mac's part of it, nil without a price
+    /// per point or enough priced usage. Partial when some usage is unpriced
+    /// or exceeds what the meter counted.
+    private struct Rise {
+        let at: Int
+        let points: Double
+        let local: Double?
+        let partial: Bool
+    }
+    /// The meter moves in whole points, so a rise reports all usage since the
+    /// last one, often an hour of it. What this Mac used beyond a rise waits
+    /// for the next one, up to a point.
+    private func rises(in range: Range<Int>) -> [Rise] {
+        var result: [Rise] = []
         for c in cycles where c.first.at < range.upperBound && c.last.at >= range.lowerBound {
-            var first: Int?, last: Int?, previous: Int?
-            func accumulate() {
-                guard let first, let last, first < last else { return }
-                let value = weights.between(first - 1, last - 1)
-                covered += last - first
+            var waiting = 0.0, since = HistoryWeight(), end = c.first.at
+            func add(_ from: Int, _ through: Int) {
+                let value = weights.between(from, through)
+                since = since + value
+                if let point = c.point { waiting += value.quota / point }
+            }
+            for s in c.steps where s.at < range.upperBound {
+                // The meter can have risen unseen while nobody read it.
+                if s.from > end { add(end, s.from); waiting = min(1, waiting) }
+                add(s.from, s.at)
+                end = s.at
+                guard s.rise > 0 else { continue }
                 // Unverified requests count like another device's usage.
-                guard let point = c.point, value.unknown <= value.raw / 50 else { split = false; return }
-                local += value.quota / point; partial = partial || value.partial
+                let local = c.point != nil && since.unknown <= since.raw / 50 ? min(s.rise, waiting) : nil
+                if range.contains(s.at) {
+                    result.append(Rise(at: s.at, points: s.rise, local: local, partial: since.partial || waiting > s.rise + 1))
+                }
+                waiting = local.map { min(1, waiting - $0) } ?? 0
+                since = HistoryWeight()
             }
-            for s in c.steps where s.at >= range.lowerBound && s.from < range.upperBound {
-                if let previous, previous != s.from { accumulate(); first = nil; partial = true }
-                if first == nil { first = max(range.lowerBound, s.from) }
-                last = min(s.at + 1, range.upperBound); previous = s.at
-                if range.contains(s.at) { observed += s.rise }
-            }
-            accumulate()
         }
-        let available = covered > 0
-        let shown = available && split ? min(observed, max(0, local)) : nil
-        return .init(start: range.lowerBound, observed: available ? observed : nil, local: shown,
-                     other: shown.map { observed - $0 }, rawLocal: shown == nil ? nil : local,
-                     partial: partial || covered < range.count || (shown != nil && local > observed + 0.0001))
+        return result
+    }
+    func bar(_ range: Range<Int>) -> HistoryQuotaBar { bars([range])[0] }
+    /// Consecutive ranges, each with the rises inside it.
+    func bars(_ ranges: [Range<Int>]) -> [HistoryQuotaBar] {
+        guard let first = ranges.first, let last = ranges.last else { return [] }
+        let rises = rises(in: first.lowerBound..<max(first.lowerBound, last.upperBound))
+        return ranges.map { range in
+            var covered = 0, split = true, partial = false
+            for c in cycles where c.first.at < range.upperBound && c.last.at >= range.lowerBound {
+                var end: Int?
+                for s in c.steps where s.at >= range.lowerBound && s.from < range.upperBound {
+                    if let end, end != s.from { partial = true }
+                    covered += min(s.at + 1, range.upperBound) - max(end == s.from ? s.from + 1 : s.from, range.lowerBound)
+                    end = s.at
+                    split = split && c.point != nil
+                }
+            }
+            guard covered > 0 else {
+                return .init(start: range.lowerBound, observed: nil, local: nil, other: nil, partial: covered < range.count)
+            }
+            let inside = rises.filter { range.contains($0.at) }, known = inside.compactMap(\.local)
+            let observed = inside.reduce(0) { $0 + $1.points }
+            let local = split && known.count == inside.count ? known.reduce(0, +) : nil
+            return .init(start: range.lowerBound, observed: observed, local: local, other: local.map { observed - $0 },
+                         partial: partial || covered < range.count || inside.contains(where: \.partial))
+        }
     }
 
     func windows(since: Int) -> [HistoryWindowUse] {
@@ -522,7 +559,7 @@ struct HistoryQuotaEstimator: Sendable {
         let measured = finished.filter { !$0.shiftedStart && !$0.coverageGap(at: now) }.suffix(7)
         let average = measured.isEmpty ? nil : measured.map(\.last.used).reduce(0, +) / Double(measured.count)
         let typical = finished.suffix(7).compactMap { $0.own.map { $0 * 100 } }
-        let total = bar(period), bars = bins.map(bar)
+        let total = bar(period), bars = bars(bins)
         let peakAt = bars.filter { ($0.observed ?? 0) > 0 }.max { ($0.observed ?? 0) < ($1.observed ?? 0) }?.start
         var weeklyAverage: Double?
         if let days = monthDays, days > 0, minutes == 10080, let observed = total.observed {

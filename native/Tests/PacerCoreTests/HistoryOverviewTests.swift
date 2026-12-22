@@ -277,6 +277,41 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(try overview { $0.provider = .claude }.insights.first?.kind, .exhausted)
     }
 
+    func testFirstQuotaRiseOfADayCountsTheEveningBefore() async throws {
+        // In UTC the evening before is another stored day. This Mac's last
+        // point is used at 23:50 and reported at 00:05; the next one, at
+        // 02:05, comes from another device.
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = HistoryStore.day(now.historyMS)
+        let uses = (1...4).map { midnight - $0 * hour + 50 * minute }.sorted()
+        var evening = segment("evening", uses[0] - minute, minutes: 200)
+        for at in uses {
+            evening.requests[String(at)] = .init(id: String(at), at: at, model: "claude-opus-5-5",
+                                                 tokens: .init(input: 0, read: 0, write: 0, output: 1000))
+        }
+        let recorder = try await recorder([evening])
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        recorder.queue.sync {
+            let scope = recorder.verifiedAccount(.claude)!.scope
+            for at in stride(from: midnight - 4 * hour, through: midnight + 3 * hour, by: 5 * minute) {
+                let used = uses.filter { $0 + 15 * minute <= at }.count + (at >= midnight + 125 * minute ? 1 : 0)
+                recorder.store.edit(HistoryStore.day(at)) {
+                    $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080,
+                                          reset: midnight + 3 * day, at: at, used: Double(used)))
+                }
+            }
+        }
+        let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: utc)
+        let series = try XCTUnwrap(week.quota.first)
+        let today = try XCTUnwrap(week.bins.firstIndex { $0.start == midnight })
+        XCTAssertEqual(series.values[today - 1], 3)
+        XCTAssertEqual(try XCTUnwrap(series.locals[today - 1]), 3, accuracy: 0.01)
+        XCTAssertEqual(series.values[today], 2)
+        XCTAssertEqual(try XCTUnwrap(series.locals[today]), 1, accuracy: 0.01)
+    }
+
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {
         var segments: [HistorySegment] = []
         for i in 0..<120 {

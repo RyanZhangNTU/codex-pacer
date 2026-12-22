@@ -766,6 +766,40 @@ extension HistoryEstimatorTests {
         for (row, expected) in zip(after.models, [25_000.0, 100_000, 200_000]) { XCTAssertEqual(row.tokens, expected, accuracy: 0.01) }
     }
 
+    func testEachRiseIsSplitByAllUsageSinceTheLastOne() throws {
+        // The meter moves once an hour, and this Mac's usage falls in the
+        // quarter hours between. In the fourth hour another device used half
+        // the point, in the sixth all of it. The seventh hour's extra usage
+        // is reported with the eighth's.
+        let shares = [1, 1, 1, 0.5, 1, 0, 1.3, 0.7, 1, 1], quarter = 900_000
+        let samples = (0...(4 * shares.count)).map { i in
+            HistoryQuota(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: base + week,
+                         at: base + i * quarter, used: Double(i / 4), rollout: true)
+        }
+        let requests = shares.indices.flatMap { hour in (0..<4).map { part -> HistoryRequest in
+            HistoryRequest(id: "\(hour)-\(part)", at: base + (4 * hour + part) * quarter + 60_000, model: "claude-opus-5-5",
+                           tokens: .init(input: 0, read: 0, write: 0, output: Int(shares[hour] * 250)), scope: "a")
+        } }
+        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+            pricing: .bundled(), calendar: calendar, now: base + (4 * shares.count + 1) * quarter))
+        let bins = (0...(4 * shares.count)).map { (base + $0 * quarter)..<(base + ($0 + 1) * quarter) }
+        let view = estimator.presentation(in: base..<bins.last!.upperBound, bins: bins)
+        let rises = view.bars.filter { ($0.observed ?? 0) > 0 }
+        XCTAssertEqual(rises.map(\.start), shares.indices.map { base + 4 * ($0 + 1) * quarter })
+        for (bar, local) in zip(rises, [1, 1, 1, 0.5, 1, 0, 1, 1, 1, 1]) {
+            XCTAssertEqual(try XCTUnwrap(bar.local), local, accuracy: 0.01)
+            XCTAssertEqual(try XCTUnwrap(bar.other), 1 - local, accuracy: 0.01)
+        }
+        // The legend's shares are those of the bars.
+        XCTAssertEqual(view.total.observed, 10)
+        XCTAssertEqual(try XCTUnwrap(view.total.local), rises.compactMap(\.local).reduce(0, +), accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(view.total.other), rises.compactMap(\.other).reduce(0, +), accuracy: 1e-9)
+        // A period that starts between two rises still counts what the first reports.
+        let late = estimator.bar((base + 7 * quarter)..<(base + 9 * quarter))
+        XCTAssertEqual(late.observed, 1)
+        XCTAssertEqual(try XCTUnwrap(late.local), 1, accuracy: 0.01)
+    }
+
     func testFableIsNotTakenForAnotherDevice() throws {
         // Ten points of Opus, then ten of Fable, which costs twice as much
         // per token and counts double again: a quarter of the tokens a point.

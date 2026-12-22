@@ -274,8 +274,9 @@ package struct HistoryAnalytics: Sendable {
         self.init(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: since, earlier: [:])
     }
 
-    fileprivate init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar,
-                     pricing: HistoryPricing, since: Int, earlier: [AgentProvider: [HistoryCharge]]) {
+    /// `earlier`: usage from days whose tasks are left out.
+    init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar,
+         pricing: HistoryPricing, since: Int, earlier: [AgentProvider: [HistoryCharge]]) {
         self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         self.bounds = bounds

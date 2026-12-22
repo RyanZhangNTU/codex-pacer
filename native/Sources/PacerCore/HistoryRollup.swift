@@ -174,7 +174,7 @@ extension HistoryAnalytics {
             from = to
         }
         for allowance in allowances {
-            if allowance.minutes == 10080 { result.quota[allowance.provider] = hours.map { allowance.bar($0.clamped(to: range)) } }
+            if allowance.minutes == 10080 { result.quota[allowance.provider] = allowance.bars(hours.map { $0.clamped(to: range) }) }
             // Only a rise to 100% counts, so a window that is still full from an earlier day is not counted again.
             let times = allowance.cycles.compactMap(\.exhausted).filter(range.contains)
             if !times.isEmpty { result.exhausted[allowance.provider, default: [:]][allowance.minutes] = times }
@@ -242,8 +242,8 @@ extension HistoryRecorder {
     }
 
     /// Rollups for whole local days overlapping the interval, oldest first.
-    /// A cold day reads its UTC shards, the previous day's quota readings for
-    /// the first rise, and adjacent shards for a turn across midnight.
+    /// A cold day reads its UTC shards, the previous day's quota readings and
+    /// usage for the first rise, and adjacent shards for a turn across midnight.
     func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
                  epoch expected: Epoch) async throws -> [HistoryDayRollup] {
         let pricing = try HistoryPricing.current()
@@ -264,9 +264,9 @@ extension HistoryRecorder {
                 result.append(cached)
                 continue
             }
-            let parts = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
-            let data = HistoryAnalytics(days: parts, query: HistoryQuery(.day, anchor: day.start), now: now,
-                                        calendar: calendar, pricing: pricing, since: expected.since)
+            let loaded = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
+            let data = HistoryAnalytics(days: loaded.days, query: HistoryQuery(.day, anchor: day.start), now: now,
+                                        calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier)
             let rollup = data.rollup()
             rollupCache.store(rollup, context: context, revisions: revisions)
             result.append(rollup)
@@ -283,23 +283,24 @@ extension HistoryRecorder {
         }
     }
 
-    // The task parts, plus the quota readings and gaps of the preceding UTC
-    // day: the first rise of a day starts from the previous reading.
-    private func rollupParts(_ day: DateInterval, calendar: Calendar, pricing: HistoryPricing,
-                             epoch: Epoch) async throws -> [HistoryDay] {
+    // The task parts, plus the quota readings, gaps and usage of the preceding
+    // UTC day: the first rise of a day reports everything since the last one.
+    private func rollupParts(_ day: DateInterval, calendar: Calendar, pricing: HistoryPricing, epoch: Epoch) async throws
+        -> (days: [HistoryDay], earlier: [AgentProvider: [HistoryCharge]]) {
         let loaded = try await loadTaskParts(in: day, calendar: calendar, revision: pricing.revision, epoch: epoch)
-        var days = loaded.days
         let earlier = DateInterval(start: day.start.addingTimeInterval(-86_400), end: day.start)
-        var context: [HistoryDay] = []
+        var context: [HistoryDay] = [], charges: [AgentProvider: [HistoryCharge]] = [:]
         let snapshot = try await visitDays(in: earlier, calendar: calendar, pricingRevision: pricing.revision) { key, parts, _ in
             guard !loaded.keys.contains(key) else { return }
-            for var part in parts {
-                part.segments.removeAll()
-                context.append(part)
+            var part = HistoryDay.joinedImports(parts)
+            let metered = Set(part.quota.filter(\.serviceWide).map(\.provider))
+            for s in part.segments.values where metered.contains(s.provider) {
+                charges[s.provider, default: []] += s.requests.values.map { HistoryCharge($0, provider: s.provider, pricing: pricing) }
             }
+            part.segments.removeAll()
+            context.append(part)
         }
         guard snapshot == epoch else { throw CancellationError() }
-        days.insert(contentsOf: context, at: 0)
-        return days
+        return (context + loaded.days, charges)
     }
 }
