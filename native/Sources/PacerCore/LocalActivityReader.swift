@@ -33,6 +33,9 @@ public actor LocalActivityReader {
     private let maxFiles = 16
     private let maxBytes = 128 * 1024
     private let startupBytes = 512 * 1024
+    /// The first read of a conversation that started while History follows its source: hooks
+    /// name an automation's conversation only when its turn ends, with the whole turn unread.
+    private let newConversationBytes = 8 * 1024 * 1024
 
     private let fileMetadata: (@Sendable (URL) -> PlatformFileMetadata?)?
     typealias IndexReader = @Sendable (_ home: URL, _ files: [URL]) -> [SessionIndex.Entry]
@@ -224,11 +227,13 @@ public actor LocalActivityReader {
             if attaching, let previous = cursor, history != nil, previous.historyCursor.owns(previous.activity) {
                 batch.add(previous.activity, at: now, .state(.gap))
             }
+            let launch = metadata[file]?.activity.hostLaunchAt?.historyMS
+            let startup = history.map { (launch ?? .min) >= $0.since } == true ? newConversationBytes : startupBytes
             var initialHistory: SessionActivity?
             if attaching {
                 var activity = metadata[file]?.activity ?? SessionActivity(id: file.lastPathComponent, phaseAwareRate: phaseAwareRate)
                 activity.setCodexRollout(file)
-                if history != nil, size <= UInt64(startupBytes) {
+                if history != nil, size <= UInt64(startup) {
                     // The display prelude jumps to the newest turn. Keep the
                     // contiguous read's earlier turns in History as well.
                     initialHistory = activity
@@ -243,7 +248,7 @@ public actor LocalActivityReader {
                 current.historyCursor.pendingHooks = hooks.historyEvents
             }
             var dropPartial = false
-            let budget = current.offset == 0 ? startupBytes : maxBytes
+            let budget = current.offset == 0 ? startup : maxBytes
             if size - current.offset > UInt64(budget) {
                 // Skipping a large append need not lose the turn. When nothing appended
                 // since the last read starts, ends or sets a turn, the known turn is
@@ -311,8 +316,9 @@ public actor LocalActivityReader {
                 if dropPartial, let end = current.fragment.firstIndex(of: 10) {
                     current.fragment.removeSubrange(...end)
                 }
-                while let end = current.fragment.firstIndex(of: 10) {
-                    if let value = try? JSONSerialization.jsonObject(with: current.fragment.prefix(upTo: end)) as? [String: Any] {
+                var rest = current.fragment[...]
+                while let end = rest.firstIndex(of: 10) {
+                    if let value = try? JSONSerialization.jsonObject(with: rest[..<end]) as? [String: Any] {
                         if let gap = current.gap { current.activity.recoverCodexEnding(value, after: gap, now: now) }
                         current.activity.consume(value)
                         if let history {
@@ -323,8 +329,9 @@ public actor LocalActivityReader {
                         if current.activity.turnID != nil { current.gap = nil }
                         current.attention.consume(value, activity: current.activity, now: now)
                     }
-                    current.fragment.removeSubrange(...end)
+                    rest = rest[(end + 1)...]
                 }
+                current.fragment = Data(rest)
                 if let history { current.historyCursor.settle(owned(current.activity), since: history.since, into: &batch) }
                 if current.fragment.count > maxBytes {
                     current.fragment.removeAll(); current.attention.reset()

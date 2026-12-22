@@ -253,6 +253,34 @@ final class HistoryCaptureTests: XCTestCase {
         }
     }
 
+    func testCodexConversationFirstNamedAtItsEndIsRecordedFromItsStart() async throws {
+        // An automation's hooks name its conversation only when the turn ends, with more log than a first read takes.
+        let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-01-\(thread).jsonl")
+        let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
+        let source = recorder.bind(.codex, home: root), reader = LocalActivityReader()
+        func line(_ offset: Double, _ type: String, _ payload: [String: Any]) throws -> Data {
+            try JSONSerialization.data(withJSONObject: ["timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(offset)),
+                                                      "type": type, "payload": payload]) + Data([10])
+        }
+        func call(_ offset: Double, _ name: String) throws -> Data {
+            try line(offset, "response_item", ["type": "function_call", "name": name, "call_id": name])
+        }
+        _ = await reader.read(home: root, now: start, history: source)
+        try (line(1, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
+             line(1, "event_msg", ["type": "task_started", "turn_id": "t"]) + call(2, "Bash") +
+             Data(repeating: 32, count: 600_000) + Data([10]) + call(3, "Read") +
+             line(4, "event_msg", ["type": "task_complete", "turn_id": "t"])).write(to: file)
+        try CodexHookFixture.announce([file], home: root, event: "Stop", turn: "t", at: start.addingTimeInterval(4))
+        _ = await reader.read(home: root, now: start.addingTimeInterval(5), history: source)
+        let days = await recorder.records(in: interval)
+        let segment = try XCTUnwrap(HistoryDay.joinedSegments(days).first)
+        XCTAssertEqual(segment.marks, [.init(at: start.historyMS + 1000, state: .running), .init(at: start.historyMS + 4000, state: .completed)])
+        XCTAssertEqual(segment.tools.values.compactMap(\.name).sorted(), ["Bash", "Read"])
+        XCTAssertFalse(segment.partial)
+    }
+
     func testClaudeDiscontinuityAfterTheTurnEndedKeepsItsEnding() async throws {
         let recorder = HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [start] in start })
         let source = recorder.bind(.claude, home: home())
