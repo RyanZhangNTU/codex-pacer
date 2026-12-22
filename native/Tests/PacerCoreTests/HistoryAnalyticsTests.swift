@@ -156,6 +156,35 @@ final class HistoryAnalyticsTests: XCTestCase {
         print("projection sample week ms=\(summary.runningMS) tasks=\(summary.tasks) tokens=\(summary.tokens.total) peak=\(summary.peak) day9ms=\(day.summary.buckets[9].usage!.runningMS) taskMs=\(task.split.total) requests=\(task.requests.count) tools=\(task.toolCount)")
     }
 
+    /// An imported or remote subagent may have no recorded ending. Giving its
+    /// result back, with no work after it, ends it.
+    func testASubagentThatHandedItsResultBackIsCompleted() throws {
+        func result(_ call: String, then state: HistoryState = .gap, resumed: Bool = false, live: Bool = false) throws -> HistoryResult? {
+            var main = segment("m", 9 * 60, 300), child = segment("c", 9 * 60 + 1, 8)
+            child.parent = "m"
+            child.requests["a"] = request("a", child.start + 60_000, output: 300)
+            let end = child.start + 240_000
+            child.tools["back"] = .init(id: "back", name: call, start: end - 2000, end: end, mode: .foreground)
+            if resumed { child.requests["b"] = request("b", end + 120_000, output: 300) }
+            child.last = child.start + 3_600_000
+            child.marks = [.init(at: child.start, state: .running), .init(at: child.last, state: state)]
+            if live { main.marks = [.init(at: main.start, state: .running)] }
+            let data = try HistoryAnalytics(days: [HistoryDay(segments: ["m": main, "c": child])], query: .init(.day, anchor: monday.historyDate),
+                                            now: live ? main.last.historyDate : now, calendar: calendar, pricing: .bundled())
+            let page = try XCTUnwrap(data.taskPage("m"))
+            XCTAssertEqual(page.live != nil, live)
+            return page.agents.last?.result
+        }
+        XCTAssertEqual(try result("SubagentHandback"), .completed)
+        XCTAssertEqual(try result("StructuredOutput"), .completed, "A Workflow's subagent")
+        XCTAssertEqual(try result("Read"), .unconfirmed)
+        XCTAssertEqual(try result("SubagentHandback", resumed: true), .unconfirmed, "It worked again later")
+        XCTAssertEqual(try result("SubagentHandback", then: .interrupted), .interrupted)
+        // A reconnect marks the finished subagent as running again.
+        XCTAssertEqual(try result("SubagentHandback", then: .running, live: true), .completed)
+        XCTAssertEqual(try result("Read", then: .running, live: true), .running)
+    }
+
     /// Over SSH a subagent's end may only show as a lost connection hours
     /// later. Its bar and times still end with its last work.
     func testALateGapDoesNotStretchASubagent() throws {

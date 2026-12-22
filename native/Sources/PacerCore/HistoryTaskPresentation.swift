@@ -275,6 +275,16 @@ extension HistoryAnalytics {
     /// Calls with which a main conversation waits for its subagents.
     static let agentCalls: Set<String> = ["Agent", "Task", "wait_agent"]
     private static let commandTools: Set<String> = ["bash", "exec_command", "shell_command"]
+    /// Calls that give a subagent's result back, the second in a Workflow.
+    private static let handbackCalls: Set<String> = ["SubagentHandback", "StructuredOutput"]
+    /// Whether giving its result back was a subagent's last work. An imported
+    /// transcript has no other ending, and over SSH the recorded one can be missed.
+    private static func handedBack(_ list: [HistoryWork]) -> Bool {
+        let tools = list.flatMap { $0.segment.tools.values }
+        guard let end = tools.compactMap({ handbackCalls.contains($0.name ?? "") ? $0.end : nil }).max() else { return false }
+        return !tools.contains { ($0.start ?? $0.end ?? 0) > end }
+            && !list.contains { $0.segment.requests.values.contains { ($0.start ?? $0.at) > end } }
+    }
 
     /// The lanes, requests and tools of one conversation.
     private struct Projection {
@@ -456,11 +466,13 @@ extension HistoryAnalytics {
                 if isMain { spans = HistoryRange.subtract(spans, waited) }
                 else if spans.isEmpty, last > start { spans = [start..<last] }
                 let latest = list.max { ($0.segment.last, $0.segment.id) < ($1.segment.last, $1.segment.id) }?.segment
+                var ending = isMain ? task.result : latest.map(result) ?? .unconfirmed
+                if !isMain, ending == .unconfirmed || ending == .running, Self.handedBack(list) { ending = .completed }
                 var agent = HistoryAgent(id: key, main: isMain, model: requests.max { $0.at < $1.at }?.model ?? latest?.model,
                                          start: start, last: last, spans: HistoryRange.capped(spans),
                                          runningMS: spans.reduce(0) { $0 + $1.count }, requests: requests.count,
                                          tools: p.total, tokens: tokens.total, rate: HistoryRate(requests: requests).median,
-                                         result: isMain ? task.result : latest.map(result) ?? .unconfirmed)
+                                         result: ending)
                 if live != nil, !isMain {
                     agent.latestRate = p.details.last { $0.rate != nil }?.rate
                     agent.running = openWork(list, since: start).last { !$0.background }?.tool
