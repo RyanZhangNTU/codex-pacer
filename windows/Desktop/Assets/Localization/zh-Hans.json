@@ -1102,7 +1102,7 @@
     "history.rewrites": "缓存过期后重新写入",
     "history.run": "运行",
     "history.runSpan": "运行时段",
-    "history.running": "运行",
+    "history.running": "运行中",
     "history.runningNow": "正在运行",
     "history.runsOut": "提前用完",
     "history.sameAs": "和%@差不多",

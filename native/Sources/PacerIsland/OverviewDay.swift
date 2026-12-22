@@ -94,7 +94,7 @@ private struct OverviewEndingRow: View {
         } time: {
             Text(item.runningMS.map(F.duration) ?? "—")
         } tokens: {
-            Text(item.tokens.map { F.tokens(Double($0)) } ?? "—")
+            Text(item.tokens.map { F.tokensCell(Double($0)) } ?? "—")
         } ended: {
             Text(ended).foregroundStyle(.secondary)
         } button: {

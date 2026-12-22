@@ -162,19 +162,26 @@ struct HistoryColumns: View {
         let index: Int
         let group: String
     }
-    private struct Segment {
+    struct Segment {
         let bar: HistoryBar
         let base: Double
         var end: Double { base + bar.value }
         var isTop = true
     }
-    private var segments: [Segment] {
-        var last: [Column: Int] = [:]
+    var segments: [Segment] {
+        // A part too thin to see leaves the column's round end to the one below.
+        let point = (ticks.last ?? 0) / Double(height)
+        var ends: [Column: Double] = [:], tops: [Column: Int] = [:]
         var result: [Segment] = []
         for bar in bars where bar.value > 0 {
-            let previous = last.updateValue(result.count, forKey: Column(index: bar.index, group: bar.group))
-            if let previous { result[previous].isTop = false }
-            result.append(Segment(bar: bar, base: previous.map { result[$0].end } ?? 0))
+            let column = Column(index: bar.index, group: bar.group), base = ends[column] ?? 0
+            let top = tops[column], isTop = top == nil || bar.value >= point
+            if isTop {
+                if let top { result[top].isTop = false }
+                tops[column] = result.count
+            }
+            result.append(Segment(bar: bar, base: base, isTop: isTop))
+            ends[column] = base + bar.value
         }
         return result
     }

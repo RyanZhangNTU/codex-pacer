@@ -2080,7 +2080,7 @@
 "history.completed" = "完成";
 "history.interrupted" = "中断";
 "history.failed" = "出错";
-"history.running" = "运行";
+"history.running" = "运行中";
 "history.waiting" = "等待中";
 "history.unconfirmed" = "未确认";
 "history.partial" = "数据不完整";

@@ -122,7 +122,9 @@ struct HistoryTaskView: View {
             HistoryHeading("summary", u.partial ? historyLabel("partial") : nil)
             Grid(alignment: .topLeading, horizontalSpacing: 6, verticalSpacing: 16) {
                 GridRow {
-                    stat("run", F.duration(u.runningMS), historyLabel(page.userMessages == 1 ? "messagesOne" : "messages", F.count(page.userMessages)))
+                    // Claude, not the user, writes to a run it gave to Codex.
+                    stat("run", F.duration(u.runningMS), page.userMessages == 0 ? nil
+                         : historyLabel(page.userMessages == 1 ? "messagesOne" : "messages", F.count(page.userMessages)))
                     stat("requests", F.count(requests),
                          many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.requests })) : nil)
                     stat("toolCount", F.count(page.toolCount),
@@ -229,9 +231,9 @@ struct HistoryTaskView: View {
                 .lineLimit(3).fixedSize(horizontal: false, vertical: true)
             Spacer()
             Text(historyLabel(tool?.mode.rawValue ?? "mode")).frame(width: 97, alignment: .leading)
-            Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 64, alignment: .leading)
-            Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .leading)
-            Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .leading)
+            Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 52, alignment: .trailing)
+            Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .trailing)
+            Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .trailing)
         }.historyTableRow().foregroundStyle(tool == nil ? Color.secondary : Color.primary)
     }
 }

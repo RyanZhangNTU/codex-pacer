@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "a2f8e61de2075b43762ee44aa23e758eb6e6dc9cbe607e00b8e7a8b6b7afae16",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "850a55dc411ec4c97a93d41eb19231d1307d81af31df8cfc2de736a464a446b4",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -1106,7 +1106,7 @@
     "history.rewrites": "\u7f13\u5b58\u8fc7\u671f\u540e\u91cd\u65b0\u5199\u5165",
     "history.run": "\u8fd0\u884c",
     "history.runSpan": "\u8fd0\u884c\u65f6\u6bb5",
-    "history.running": "\u8fd0\u884c",
+    "history.running": "\u8fd0\u884c\u4e2d",
     "history.runningNow": "\u6b63\u5728\u8fd0\u884c",
     "history.runsOut": "\u63d0\u524d\u7528\u5b8c",
     "history.sameAs": "\u548c%@\u5dee\u4e0d\u591a",

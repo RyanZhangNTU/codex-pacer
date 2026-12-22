@@ -16,7 +16,7 @@ struct HistoryScreen: View {
             records.sheet(isPresented: $state.confirmsClear) { HistoryClearConfirmation(state: state) }
         } else if state.pane == .tasks {
             // Keep the scroll view mounted underneath the detail so Back restores
-            // the exact viewport, including horizontally scrolled columns.
+            // the exact viewport.
             ZStack {
                 // Another page of the list opens at its top; Back keeps the place.
                 MainPage(maxWidth: 900, resetScroll: state.list?.offset) { tasks }
@@ -186,44 +186,11 @@ struct HistoryScreen: View {
         }
         failure
         if let list = state.list, !list.rows.isEmpty {
-            // One set of column widths keeps every card's columns aligned.
-            let flat = query.sort != .newest
-            let running = list.offset == 0 ? list.running : []
-            let widths = zip(HistoryTasks.widths(for: list.rows, flat: flat), HistoryTasks.widths(for: running)).map { max($0, $1) }
-            if !running.isEmpty {
-                // Running tasks stay on top whatever the sort, and refresh as they work.
-                HistoryTasks(state: state, title: historyLabel("runningNow"), tasks: running, widths: widths, sort: .newest)
-            }
-            LazyVStack(alignment: .leading, spacing: 18) {
-                if flat {
-                    HistoryTasks(state: state, title: historyLabel("sort." + query.sort.rawValue),
-                                 subtitle: historyLabel("rangeTotal", Self.label(query.range), HistoryFormat.count(list.count)),
-                                 tasks: list.rows, widths: widths, sort: query.sort)
-                } else {
-                    let groups = Dictionary(grouping: list.rows, by: \.day)
-                    ForEach(groups.keys.sorted(by: >), id: \.self) { day in
-                        HistoryTasks(state: state, title: HistoryTasks.heading(day, reference: state.referenceDate),
-                                     tasks: groups[day] ?? [], widths: widths, sort: query.sort)
-                    }
-                }
-                if list.pages > 1 { pager(list) }
-            }
-            .id(list.offset)
+            HistoryTaskTables(state: state, list: list)
         } else if state.list != nil {
             MainCard { CardRow(title: historyLabel("empty")) }
         } else if state.hasStore && state.failure == nil {
             ProgressView(historyLabel("load")).controlSize(.small).frame(maxWidth: .infinity)
-        }
-    }
-
-    private func pager(_ list: HistoryTaskIndex) -> some View {
-        let page = list.offset / HistoryTaskIndex.pageSize + 1
-        return HStack(spacing: 8) {
-            Spacer(minLength: 0)
-            HistoryArrow { state.page(list.offset - HistoryTaskIndex.pageSize) }.disabled(page == 1)
-            Text(historyLabel("page", HistoryFormat.count(page), HistoryFormat.count(list.pages)))
-                .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
-            HistoryArrow(next: true) { state.page(list.offset + HistoryTaskIndex.pageSize) }.disabled(page == list.pages)
         }
     }
 
@@ -321,6 +288,61 @@ struct HistoryClearConfirmation: View {
     }
 }
 
+/// The task list: the running tasks, then those of each day, or all of them
+/// in the chosen order.
+struct HistoryTaskTables: View {
+    @ObservedObject var state: HistoryPageState
+    let list: HistoryTaskIndex
+    /// At first that of a new window.
+    @State private var width: CGFloat = 695
+
+    var body: some View {
+        let query = state.taskQuery, flat = query.sort != .newest
+        let running = list.offset == 0 ? list.running : []
+        // One set of column widths keeps every card's columns aligned.
+        let widths = zip(HistoryTasks.widths(for: list.rows, flat: flat), HistoryTasks.widths(for: running)).map { max($0, $1) }
+        let showsModel = HistoryTasks.fitsModel(widths, in: width - 36)
+        LazyVStack(alignment: .leading, spacing: 18) {
+            if !running.isEmpty {
+                // Running tasks stay on top whatever the sort, and refresh as they work.
+                HistoryTasks(state: state, title: historyLabel("runningNow"), tasks: running, widths: widths, sort: .newest,
+                             running: true, showsModel: showsModel)
+            }
+            if flat {
+                HistoryTasks(state: state, title: historyLabel("sort." + query.sort.rawValue),
+                             subtitle: historyLabel("rangeTotal", HistoryScreen.label(query.range), HistoryFormat.count(list.count)),
+                             tasks: list.rows, widths: widths, sort: query.sort, showsModel: showsModel)
+            } else {
+                ForEach(Self.days(list.rows, above: running), id: \.day) { day, rows in
+                    HistoryTasks(state: state, title: HistoryTasks.heading(day, reference: state.referenceDate),
+                                 tasks: rows, widths: widths, sort: query.sort, showsModel: showsModel)
+                }
+            }
+            if list.pages > 1 { pager }
+        }
+        .id(list.offset)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width = $0 }
+    }
+
+    /// Each day's tasks, newest day first, without those in the card above.
+    static func days(_ rows: [HistoryTaskRow], above running: [HistoryTaskRow]) -> [(day: Int, rows: [HistoryTaskRow])] {
+        let rest = rows.filter { row in !running.contains { $0.id == row.id && $0.day == row.day } }
+        return Dictionary(grouping: rest, by: \.day).sorted { $0.key > $1.key }.map { ($0.key, $0.value) }
+    }
+
+    private var pager: some View {
+        let page = list.offset / HistoryTaskIndex.pageSize + 1
+        return HStack(spacing: 8) {
+            Spacer(minLength: 0)
+            HistoryArrow { state.page(list.offset - HistoryTaskIndex.pageSize) }.disabled(page == 1)
+            Text(historyLabel("page", HistoryFormat.count(page), HistoryFormat.count(list.pages)))
+                .font(.system(size: 12)).monospacedDigit().foregroundStyle(.secondary)
+            HistoryArrow(next: true) { state.page(list.offset + HistoryTaskIndex.pageSize) }.disabled(page == list.pages)
+        }
+    }
+}
+
+/// Tasks of a day, of the whole range or running now, as one table.
 struct HistoryTasks: View {
     @ObservedObject var state: HistoryPageState
     let title: String
@@ -328,6 +350,10 @@ struct HistoryTasks: View {
     let tasks: [HistoryTaskRow]
     let widths: [CGFloat]
     let sort: HistoryTaskSort
+    /// The card of the tasks running now, whose rows needn't say so.
+    var running = false
+    /// Without its own column the model follows the project.
+    var showsModel = true
     private var flat: Bool { sort != .newest }
     static func heading(_ day: Int, reference: Date?) -> String {
         let date = HistoryFormat.date(day)
@@ -340,7 +366,7 @@ struct HistoryTasks: View {
         return L10n.format(date, .dateTime.year().month().day().weekday())
     }
     private typealias F = HistoryFormat
-    private let spacing: CGFloat = 6
+    private static let spacing: CGFloat = 14, model = 1
     /// The column a sort orders by; its header reads in the primary color.
     private var sortedColumn: Int? {
         switch sort {
@@ -352,27 +378,30 @@ struct HistoryTasks: View {
         }
     }
 
-    // Size each column once from the localized values of every loaded row.
-    // Titles take one line, and the whole table can scroll in a narrow window.
+    /// Each column is sized once from the values of every loaded row. One that
+    /// nobody has a value for gets no width and is left out.
     static func widths(for rows: [HistoryTaskRow], flat: Bool = false) -> [CGFloat] {
-        widths([values(nil, flat: flat)] + rows.map { values($0, flat: flat) })
+        let header = values(nil, flat: flat), rows = rows.map { values($0, flat: flat) }
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        return header.indices.map { i in
+            if rows.allSatisfy({ $0[i] == "—" }) { return 0 }
+            return ceil(([header] + rows).map { ($0[i] as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 2
+        }
+    }
+    /// Whether titles keep enough room beside a column for the model.
+    static func fitsModel(_ widths: [CGFloat], in width: CGFloat) -> Bool {
+        let columns = widths.filter { $0 > 0 }
+        return width - columns.reduce(0, +) - CGFloat(columns.count) * spacing >= 170
     }
     private static func values(_ row: HistoryTaskRow?, flat: Bool) -> [String] {
         guard let row else {
-            return [flat ? "started" : "at", "model", "run", "speed", "tokens", "hitShort", "quota", "result"].map { historyLabel($0) }
+            return [flat ? "started" : "at", "model", "run", "speed", "tokens", "hitShort", "quota"].map { historyLabel($0) }
         }
         // A task listed once starts on its first day.
         let time = flat ? F.day(row.start) + " " + F.time(row.start) : F.time(row.start) + "–" + F.time(row.last)
-        return [time, ModelDisplay.name(row.model ?? "—", provider: row.provider),
-                F.duration(row.usage.runningMS), F.rate(row.rate.median), F.tokens(Double(row.usage.tokens.total)),
-                F.percent(row.usage.tokens.hitPercent), F.amount(row.usage), historyLabel(row.result.rawValue)]
-    }
-    private static func widths(_ rows: [[String]]) -> [CGFloat] {
-        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-        return rows[0].indices.map { i in
-            let maximum = rows.map { ($0[i] as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-            return ceil(maximum) + 2
-        }
+        return [time, row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? "—",
+                F.duration(row.usage.runningMS), F.rate(row.rate.median), F.tokensCell(Double(row.usage.tokens.total)),
+                F.percentCell(row.usage.tokens.hitPercent), F.amount(row.usage)]
     }
 
     var body: some View {
@@ -381,23 +410,22 @@ struct HistoryTasks: View {
                 Text(title).font(.system(size: 13.5, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 if let subtitle { Text(subtitle).font(.system(size: 11.5)).foregroundStyle(.secondary) }
             }
-            ScrollView(.horizontal) { table }
+            table
         }
     }
 
     var table: some View {
-        let rows = tasks.map { Self.values($0, flat: flat) }
-        return VStack(alignment: .leading, spacing: 0) {
-            cells(nil, Self.values(nil, flat: flat), widths).foregroundStyle(.secondary).padding(.bottom, 6)
+        VStack(alignment: .leading, spacing: 0) {
+            cells(nil, Self.values(nil, flat: flat)).foregroundStyle(.secondary).padding(.bottom, 6)
             ForEach(tasks.indices, id: \.self) { i in
-                let task = tasks[i]
+                let task = tasks[i], values = Self.values(task, flat: flat)
                 Divider()
                 Button { state.openTask(task) } label: {
-                    cells(task, rows[i], widths).padding(.vertical, 5).frame(minHeight: 46).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityLabel(accessibilityLabel(task, values: rows[i]))
+                    cells(task, values).padding(.vertical, 5).frame(minHeight: 46).contentShape(Rectangle())
+                }.buttonStyle(.plain).historyLink()
+                    .accessibilityLabel(accessibilityLabel(task, values: values))
             }
-        }
+        }.padding(.bottom, -6)
     }
 
     private func title(_ row: HistoryTaskRow) -> String {
@@ -417,47 +445,52 @@ struct HistoryTasks: View {
     private func accessibilityLabel(_ row: HistoryTaskRow, values: [String]) -> String {
         let agents = row.agents > 0 ? HistoryAgentCount.title(row.agents) : nil
         let details = [title(row), agents, F.source(row, names: state.choices.names), project(row), count(row)].compactMap { $0 }
-        return (values.prefix(1) + details + values.dropFirst()).joined(separator: ", ")
+        return (values.prefix(1) + details + values.dropFirst() + [historyLabel(row.result.rawValue)]).joined(separator: ", ")
     }
 
-    private func cells(_ row: HistoryTaskRow?, _ values: [String], _ widths: [CGFloat]) -> some View {
-        HStack(spacing: spacing) {
-            Text(values[0]).frame(width: widths[0], alignment: .leading)
-            HStack(spacing: 5) {
-                if let row {
-                    let color = HistoryPalette.service(row.provider)
-                    Circle().fill(color).frame(width: 7, height: 7)
-                        .overlay { if row.result == .running { HistoryLivePulse(color: color).frame(width: 15, height: 15) } }
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(title(row)).lineLimit(1)
-                            if row.agents > 0 { HistoryAgentCount(count: row.agents) }
-                        }
-                        HStack(spacing: 0) {
-                            let tag = F.source(row, names: state.choices.names)
-                            if let tag {
-                                Text(tag).layoutPriority(row.isLocal ? 1 : 0)
-                                Text(" · ")
-                            }
-                            if let name = project(row) { Text(name); Text(" · ") }
-                            Text(count(row)).fixedSize()
-                        }.lineLimit(1).font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
-                } else { Text(historyLabel("tasks")) }
+    private func cells(_ row: HistoryTaskRow?, _ values: [String]) -> some View {
+        HStack(spacing: Self.spacing) {
+            Text(values[0]).foregroundStyle(.secondary).frame(width: widths[0], alignment: .leading)
+            Group {
+                if let row { name(row, model: showsModel ? nil : values[Self.model]) } else { Text(historyLabel("tasks")) }
+            }.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            if showsModel, widths[Self.model] > 0 {
+                Text(values[Self.model]).foregroundStyle(.secondary).frame(width: widths[Self.model], alignment: .leading)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .containerRelativeFrame(.horizontal) { width, _ in
-                max(148, width - widths.reduce(0,+) - CGFloat(widths.count) * spacing)
+            // Numbers line up at the right, under their headers.
+            ForEach(Self.model + 1..<values.count, id: \.self) { i in
+                if widths[i] > 0 {
+                    let cell = Text(values[i]).frame(width: widths[i], alignment: .trailing)
+                    if row == nil, i == sortedColumn { cell.foregroundStyle(.primary) } else { cell }
+                }
             }
-            ForEach(1..<values.count, id: \.self) { i in
-                let cell = Text(values[i]).frame(width: widths[i], alignment: .leading)
-                if row == nil, i == sortedColumn {
-                    cell.foregroundStyle(.primary)
-                } else if i == values.count - 1 {
-                    cell.foregroundStyle(row?.result == .completed ? Color.green : Color.secondary)
-                } else { cell }
+        }.font(.system(size: 12)).monospacedDigit().lineLimit(1).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func name(_ row: HistoryTaskRow, model: String?) -> some View {
+        let color = HistoryPalette.service(row.provider)
+        let place = [F.source(row, names: state.choices.names), project(row), model].compactMap { $0 }
+        // A task that simply completed has nothing to say about it.
+        let result = row.result == .completed || running && row.result == .running ? nil : historyLabel(row.result.rawValue)
+        func line(_ parts: [String]) -> Text {
+            let rest = Text(([result == nil ? nil : ""] + parts).compactMap { $0 }.joined(separator: " · "))
+            return result.map { Text($0).foregroundStyle(row.result.color) + rest } ?? rest
+        }
+        return HStack(spacing: 8) {
+            Circle().fill(color).frame(width: 7, height: 7)
+                .overlay { if row.result == .running { HistoryLivePulse(color: color).frame(width: 15, height: 15) } }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(title(row))
+                    if row.agents > 0 { HistoryAgentCount(count: row.agents) }
+                }
+                // The number of requests goes first when the rest needs the room.
+                ViewThatFits(in: .horizontal) {
+                    line(place + [count(row)])
+                    if !place.isEmpty || result != nil { line(place) }
+                }.font(.system(size: 11)).foregroundStyle(.secondary)
             }
-        }.font(.system(size: 12)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

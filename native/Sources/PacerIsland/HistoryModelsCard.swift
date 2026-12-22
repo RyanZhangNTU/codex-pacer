@@ -27,10 +27,10 @@ struct HistoryModelsCard: View {
     private var model: HistoryModelStat? {
         models.first { $0.provider == chosen?.provider && $0.model == chosen?.model } ?? models.first { overall($0) != nil } ?? models.first
     }
-    private func format(_ value: Double) -> String { measure == .ttft ? F.seconds(value) : F.rate(value) }
-    private func number(_ value: Double) -> String { measure == .ttft ? F.number(value / 1000, 1) : F.number(value) }
+    private func format(_ value: Double) -> String { measure == .ttft ? F.secondsCell(value) : F.rate(value) }
+    private func tick(_ value: Double) -> String { value == 0 ? "0" : measure == .ttft ? F.seconds(value) : F.rate(value) }
     private func most(_ band: HistoryBand) -> String {
-        historyLabel("mostIn", historyLabel("range", number(band.low), format(band.high)))
+        historyLabel("mostIn", historyLabel("range", measure == .ttft ? F.number(band.low / 1000, 1) : F.number(band.low), format(band.high)))
     }
     private func count(_ band: HistoryBand) -> String {
         band.samples == 1 ? historyLabel("singleRequest") : historyLabel("requestCount", F.count(band.samples))
@@ -77,7 +77,7 @@ struct HistoryModelsCard: View {
         if bands.contains(where: { $0 != nil }) {
             let before = measure == .speed && !byHour ? m.previous?.median : nil
             HistoryRangeChart(labels: byHour ? (0..<24).map { String(format: "%02d", $0) } : axis.labels, bands: bands, color: color,
-                              reference: before, axis: { $0 == 0 ? "0" : format($0) }, reading: { format($0.median) + ", " + most($0) },
+                              reference: before, axis: tick, reading: { format($0.median) + ", " + most($0) },
                               focus: $focus, labeled: byHour ? Set(stride(from: 0, to: 24, by: 3)) : axis.labeled,
                               current: byHour ? nil : axis.current)
             HStack(spacing: 16) {
@@ -126,8 +126,8 @@ struct HistoryModelsCard: View {
                 if let m { Circle().fill(colors.color(m.provider, m.model)).frame(width: 8, height: 8) }
                 Text(m?.name ?? historyLabel("model"))
             }.frame(maxWidth: .infinity, alignment: .leading)
-            Text(m.map { F.tokens(Double($0.usage.tokens.total)) } ?? historyLabel("tokens")).frame(width: 62, alignment: .trailing)
-            Text(m.map { F.percent($0.share.map { $0 * 100 }) } ?? historyLabel("tokenShare")).frame(width: 50, alignment: .trailing)
+            Text(m.map { F.tokensCell(Double($0.usage.tokens.total)) } ?? historyLabel("tokens")).frame(width: 62, alignment: .trailing)
+            Text(m.map { F.percentCell($0.share.map { $0 * 100 }) } ?? historyLabel("tokenShare")).frame(width: 50, alignment: .trailing)
             Text(m.map { F.dollars($0.usage.apiDollars) } ?? historyLabel("column.value")).frame(width: 78, alignment: .trailing)
             HStack(spacing: 8) {
                 if let m {
@@ -137,7 +137,7 @@ struct HistoryModelsCard: View {
                     Text(historyLabel("speed")).frame(width: 166, alignment: .leading)
                 }
             }.padding(.leading, 10)
-            Text(m.map { F.seconds($0.ttft?.median) } ?? historyLabel("ttft")).frame(width: 60, alignment: .trailing)
+            Text(m.map { F.secondsCell($0.ttft?.median) } ?? historyLabel("ttft")).frame(width: 60, alignment: .trailing)
             if m == nil { Color.clear.frame(width: 6, height: 1) }
         }.historyTableRow()
     }

@@ -77,10 +77,25 @@ enum HistoryFormat {
         }
         return number(value)
     }
+    /// In a column every number keeps its decimals, so they line up.
+    static func tokensCell(_ value: Double?) -> String {
+        guard let value, let (scale, unit) = [(1e9, "B"), (1e6, "M"), (1e3, "K")].first(where: { value >= $0.0 }) else { return tokens(value) }
+        return fixed(value / scale, unit == "B" ? 2 : 1) + unit
+    }
+    private static func fixed(_ value: Double, _ precision: Int) -> String {
+        value.formatted(.number.locale(L10n.locale).precision(.fractionLength(precision)))
+    }
     static func percent(_ value: Double?) -> String {
         guard let value else { return "—" }
         if value > 0, value < 0.05 { return "<" + percent(0.1) }
         return (value / 100).formatted(.percent.locale(L10n.locale).precision(.fractionLength(0...1)))
+    }
+    static func percentCell(_ value: Double?) -> String {
+        guard let value, value == 0 || value >= 0.05 else { return percent(value) }
+        return (value / 100).formatted(.percent.locale(L10n.locale).precision(.fractionLength(1)))
+    }
+    static func secondsCell(_ value: Double?) -> String {
+        value.map { historyLabel("sec", fixed($0 / 1000, 1)) } ?? "—"
     }
     static func seconds(_ value: Double?) -> String {
         value.map { historyLabel("sec", number($0 / 1000, 2)) } ?? "—"

@@ -41,6 +41,40 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertTrue(HistoryScale.times(from: nine, to: nine, limit: 5).marks.isEmpty)
     }
 
+    /// A part too thin to see on top of a column would leave it a square end.
+    func testAColumnIsRoundedAtTheLastPartOneSees() {
+        func tops(_ values: [Double]) -> [Bool] {
+            let bars = values.enumerated().map { HistoryBar(index: 0, key: String($0.offset), color: .red, value: $0.element) }
+            return HistoryColumns(labels: ["1"], bars: bars, ticks: [0, 50, 100], axis: { String($0) }, focus: .constant(nil),
+                                  height: 100).segments.map(\.isTop)
+        }
+        XCTAssertEqual(tops([40, 30]), [false, true])
+        XCTAssertEqual(tops([40, 30, 0.2, 0.1]), [false, true, false, false])
+        XCTAssertEqual(tops([0.2, 40]), [false, true])
+        XCTAssertEqual(tops([0.2, 0.1]), [true, false])
+    }
+
+    /// Titles come first: a column without values is left out, and the model's
+    /// goes when the window is narrow.
+    func testTheTaskTableFitsItsWindow() {
+        func row(_ id: String, cny: Double? = nil) -> HistoryTaskRow {
+            var usage = HistoryUsage()
+            usage.tokens.output = 4_800_000; usage.runningMS = 45_540_000; usage.cny = cny
+            return .init(day: 0, id: id, provider: .claude, project: "sample-app", host: nil, model: "claude-opus-5-6", origin: .direct,
+                         transport: .local, start: 0, last: 1, result: .completed, usage: usage,
+                         rate: .init(median: 93, samples: 9, ttftMS: nil, ttftSamples: 0))
+        }
+        let free = HistoryTasks.widths(for: [row("a"), row("b")]), paid = HistoryTasks.widths(for: [row("a"), row("b", cny: 3.2)])
+        XCTAssertEqual(free.count, 7)
+        XCTAssertEqual(free[6], 0, "No task has an amount")
+        XCTAssertGreaterThan(paid[6], 0)
+        XCTAssertEqual(Array(free.prefix(5)), Array(paid.prefix(5)))
+        XCTAssertEqual(HistoryTasks.widths(for: []).max(), 0, "An empty card brings no column back")
+        // The page's narrowest and usual widths, without the card's margins.
+        XCTAssertTrue(HistoryTasks.fitsModel(free, in: 659))
+        XCTAssertFalse(HistoryTasks.fitsModel(free, in: 420))
+    }
+
     func testLiveChartWindowHoldsTheTurn() {
         let minute = 60_000
         func window(_ minutes: Double) -> Int { HistoryLiveChart.window(turn: 0, now: Int(minutes * Double(minute))) / minute }

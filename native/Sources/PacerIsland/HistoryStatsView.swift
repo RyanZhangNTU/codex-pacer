@@ -498,9 +498,9 @@ struct HistoryProjectsCard: View {
         if let p {
             switch column {
             case .time: Text(F.duration(p.usage.runningMS))
-            case .tokens: Text(F.tokens(Double(p.usage.tokens.total)))
+            case .tokens: Text(F.tokensCell(Double(p.usage.tokens.total)))
             case .value: Text(F.dollars(p.usage.apiDollars))
-            case .hit: Text(F.percent(p.usage.tokens.hitPercent))
+            case .hit: Text(F.percentCell(p.usage.tokens.hitPercent))
             case .quota:
                 let parts = p.services.filter { $0.usage.estimatedPoints != nil }
                 HStack(spacing: 6) {

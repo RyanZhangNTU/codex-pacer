@@ -232,6 +232,10 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertEqual(HistoryFormat.duration(0), historyLabel("sec", "0"))
         XCTAssertEqual(HistoryFormat.toolDuration(46950), historyLabel("sec", HistoryFormat.number(46.95, 2)))
         XCTAssertEqual(HistoryFormat.seconds(6720), historyLabel("sec", HistoryFormat.number(6.72, 2)))
+        // Numbers under each other keep their decimals.
+        XCTAssertEqual([640, 64_000, 3_000_000, 1_200_000_000].map { HistoryFormat.tokensCell($0) }, ["640", "64.0K", "3.0M", "1.20B"])
+        XCTAssertEqual([nil, 0, 0.01, 64, 99.34].map { HistoryFormat.percentCell($0) }, ["—", "0.0%", "<0.1%", "64.0%", "99.3%"])
+        XCTAssertEqual([900, 3990].map { HistoryFormat.secondsCell($0) }, ["0.9", "4.0"].map { historyLabel("sec", $0) })
     }
 
     private func labels(_ node: AnyObject) -> [String] {
@@ -1028,6 +1032,10 @@ extension HistoryPageTests {
         await state.work?.value
         let row = try XCTUnwrap(state.list?.running.first)
         XCTAssertEqual(state.list?.running.map(\.id), ["live"])
+        let list = try XCTUnwrap(state.list), days = HistoryTaskTables.days(list.rows, above: list.running)
+        XCTAssertTrue(list.rows.contains { $0.id == "live" })
+        XCTAssertEqual(days.flatMap(\.rows).count, list.rows.count - 1, "A running task is listed once")
+        XCTAssertEqual(days.map(\.day), days.map(\.day).sorted(by: >))
         XCTAssertTrue(state.rows.contains { $0.id == row.id }, "a running task also keeps its place in the list")
 
         // The list reads again only after a write, and keeps its rows while it does.

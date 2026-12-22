@@ -96,7 +96,8 @@ struct HistoryAgentsCard: View {
         HStack(spacing: 8) {
             Text(historyLabel("name")).frame(maxWidth: .infinity, alignment: .leading)
             ForEach(Array(["runSpan", "model", "run", "requests", "tokens", "speed", "result"].enumerated()), id: \.offset) { i, key in
-                Text(historyLabel(key)).frame(width: Self.widths[i], alignment: .leading)
+                Text(historyLabel(key)).frame(width: Self.widths[i], alignment: (2...5).contains(i) ? .trailing : .leading)
+                    .padding(.leading, i == 6 ? 8 : 0)
             }
         }.historyTableRow().foregroundStyle(.secondary)
     }
@@ -119,12 +120,12 @@ struct HistoryAgentsCard: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 spans(agent, on: on).frame(width: Self.widths[0], height: 6)
                 Text(agent.model.map { ModelDisplay.name($0, provider: page.task.provider) } ?? "—").frame(width: Self.widths[1], alignment: .leading)
-                Text(F.duration(agent.runningMS)).frame(width: Self.widths[2], alignment: .leading)
-                Text(F.count(agent.requests)).frame(width: Self.widths[3], alignment: .leading)
-                Text(F.tokens(Double(agent.tokens))).frame(width: Self.widths[4], alignment: .leading)
-                Text(F.rate(agent.rate)).frame(width: Self.widths[5], alignment: .leading)
-                Text(historyLabel(agent.result.rawValue)).foregroundStyle(Self.color(agent.result))
-                    .frame(width: Self.widths[6], alignment: .leading)
+                Text(F.duration(agent.runningMS)).frame(width: Self.widths[2], alignment: .trailing)
+                Text(F.count(agent.requests)).frame(width: Self.widths[3], alignment: .trailing)
+                Text(F.tokensCell(Double(agent.tokens))).frame(width: Self.widths[4], alignment: .trailing)
+                Text(F.rate(agent.rate)).frame(width: Self.widths[5], alignment: .trailing)
+                Text(historyLabel(agent.result.rawValue)).foregroundStyle(agent.result.color)
+                    .frame(width: Self.widths[6], alignment: .leading).padding(.leading, 8)
             }
             .historyTableRow().frame(minHeight: 31)
             .background(on ? Color.primary.opacity(0.06) : .clear)
@@ -150,12 +151,14 @@ struct HistoryAgentsCard: View {
             }
         }.accessibilityHidden(true)
     }
+}
 
-    static func color(_ result: HistoryResult) -> Color {
-        switch result {
-        case .completed: .green
+extension HistoryResult {
+    /// Most tasks simply complete, so only the other endings stand out.
+    var color: Color {
+        switch self {
         case .failed: .red
-        case .interrupted: .orange
+        case .interrupted: MainPalette.attention
         default: .secondary
         }
     }
