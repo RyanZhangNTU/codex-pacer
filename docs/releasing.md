@@ -135,7 +135,7 @@ Give a concise completion report with release/PR links, version/build/source, ch
 
 ## Price table updates
 
-Installed apps check a signed copy of the API price table once a day ([details](development.md#pricing-and-allowance-estimates)), so a reviewed price or model change reaches them without a release. Merge the change to `develop` with a newer `revision` (one per day), then run:
+Installed apps check a signed copy of the API price table once a day ([details](development.md#pricing-and-allowance-estimates)), so a reviewed price, model or usage promotion reaches them without a release. Merge the change to `develop` with a newer `revision` (one per day), then run:
 
 ```sh
 python3 scripts/release/publish-pricing.py --tools SPARKLE_TOOLS

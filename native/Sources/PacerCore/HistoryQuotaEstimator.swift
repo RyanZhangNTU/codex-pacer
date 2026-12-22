@@ -55,7 +55,7 @@ package struct HistoryWindowUse: Codable, Sendable {
 }
 /// What the latest limit holds in one of the service's newest models, at the
 /// recent mix of token types. `times` is the model's included plan usage
-/// relative to its API price, as the service announced it.
+/// relative to its API price at the latest reading, promotions included.
 package struct HistoryModelCap: Codable, Sendable, Equatable {
     package let model: String
     package let times: Double
@@ -95,8 +95,8 @@ struct HistoryCharge: Sendable {
     let at: Int
     let scope: String?
     let weight: HistoryWeight
-    /// The same tokens on the service's newest models, which converts a
-    /// limit into tokens. Zero for unscoped or unpriced requests.
+    /// The same tokens at the API prices of the service's newest models,
+    /// which converts a limit into tokens. Zero for unscoped or unpriced requests.
     let newest: SIMD3<Double>
 
     init(_ r: HistoryRequest, provider: AgentProvider, pricing: HistoryPricing) {
@@ -202,7 +202,7 @@ struct HistoryQuotaEstimator: Sendable {
     // historical period into a period with readings.
     let lastReadingAt: Int
     /// Tokens of the last 14 days' verified requests and what they cost on
-    /// each of the newest models, in API dollars as plan usage counts them.
+    /// each of the newest models in API dollars.
     private let mixTokens: Int
     private let mixPrices: SIMD3<Double>
     private let weights: HistoryWeights
@@ -214,7 +214,7 @@ struct HistoryQuotaEstimator: Sendable {
           calendar: Calendar, now: Int, through: Int? = nil) {
         guard let provider = samples.first?.provider else { return nil }
         let charges = requests.map { HistoryCharge($0, provider: provider, pricing: pricing) }.sorted { $0.at < $1.at }
-        self.init(samples: samples, sortedCharges: charges, gaps: gaps, newest: pricing.newest(provider),
+        self.init(samples: samples, sortedCharges: charges, gaps: gaps, newest: pricing.newest(provider, at: min(now, through ?? now)),
                   calendar: calendar, now: now, through: through)
     }
 
@@ -446,7 +446,7 @@ struct HistoryQuotaEstimator: Sendable {
         guard mixTokens > 0 else { return [] }
         return newest.indices.compactMap { k in
             mixPrices[k] > 0 ? HistoryModelCap(model: newest[k].id, times: newest[k].times,
-                                                tokens: dollars * Double(mixTokens) / mixPrices[k]) : nil
+                                                tokens: dollars * newest[k].times * Double(mixTokens) / mixPrices[k]) : nil
         }
     }
     func bar(_ range: Range<Int>) -> HistoryQuotaBar {

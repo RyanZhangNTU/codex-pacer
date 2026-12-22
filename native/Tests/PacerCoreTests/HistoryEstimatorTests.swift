@@ -25,7 +25,10 @@ final class HistoryEstimatorTests: XCTestCase {
                 let observed = time + random(115000)
                 if missing && (300...350).contains(tick) { continue }
                 if tick > 0 {
-                    let scale = 9 + random(3)
+                    // In Claude's 2026 holiday promotion usage counts half,
+                    // and this user does twice as much.
+                    let holiday = provider == .claude && (1_797_881_400_000..<1_799_020_800_000).contains(time - 1000)
+                    let scale = (9 + random(3)) * (holiday ? 2 : 1)
                     let hit = 40 + random(35)
                     func add(_ name: String, _ amount: Int, _ prices: (Double, Double, Double, Double)) {
                         let count = amount * scale
@@ -33,7 +36,8 @@ final class HistoryEstimatorTests: XCTestCase {
                         let write = provider == .claude ? count / 20 : 0
                         let fresh = count - read - write - output
                         let cost = Double(fresh) * prices.0 + Double(read) * prices.1 + Double(write) * prices.2 + Double(output) * prices.3
-                        spent += cost / 1e6
+                        // Fable counts double against a Claude plan.
+                        spent += cost / 1e6 * (name.contains("fable") ? 2 : 1) / (holiday ? 2 : 1)
                         requests.append(.init(id: String(requests.count), at: time - 1000, model: name,
                             tokens: .init(input: fresh, read: read, write: write, write5m: 0, write1h: write, output: output), scope: "a"))
                     }
@@ -95,7 +99,7 @@ final class HistoryEstimatorTests: XCTestCase {
 
     // Each cycle starts with a one-point rise, then one rise per request and
     // additional rises with no local requests. Output tokens have a flat rate.
-    private func allowance(_ cycles: [[Int]], minutes: Int = 10080, liveTicks: Int? = nil,
+    private func allowance(_ cycles: [[Int]], provider: AgentProvider = .codex, minutes: Int = 10080, liveTicks: Int? = nil,
                            model: (Int) -> String = { _ in "gpt-6.2-astra" }) throws -> HistoryAllowance {
         let duration = minutes * 60_000
         var samples = [HistoryQuota](), requests = [HistoryRequest]()
@@ -103,7 +107,7 @@ final class HistoryEstimatorTests: XCTestCase {
             let start = base + index * duration
             for i in 0...min(192, minutes / 15 - 1) {
                 let at = start + i * 900_000
-                samples.append(.init(provider: .codex, scope: "a", window: "w", minutes: minutes,
+                samples.append(.init(provider: provider, scope: "a", window: "w", minutes: minutes,
                                      reset: start + duration, at: at, used: Double(min(i, 20)), rollout: true))
                 if counts.indices.contains(i - 2) {
                     requests.append(.init(id: String(at), at: at, model: model(index),
@@ -459,10 +463,10 @@ final class HistoryEstimatorTests: XCTestCase {
         let view = series.presentation(in: range, bins: [range])
         let cap = try XCTUnwrap(view.cycles.first)
         XCTAssertEqual(try XCTUnwrap(cap.apiDollars), 4, accuracy: 1e-9)
-        // $4 holds a million Opus input tokens, half as many on Fable and
-        // twice as many on Sonnet.
+        // $4 holds a million Opus input tokens and twice as many on Sonnet.
+        // Fable costs twice as much and counts double, so a quarter as many.
         XCTAssertEqual(view.models.map(\.model), ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
-        for (row, expected) in zip(view.models, [500_000.0, 1_000_000, 2_000_000]) {
+        for (row, expected) in zip(view.models, [250_000.0, 1_000_000, 2_000_000]) {
             XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
         }
         let bar = series.bar((base + 4 * 900000 - 11000)..<(base + 4 * 900000 + 1))
@@ -736,5 +740,49 @@ extension HistoryEstimatorTests {
         for (row, expected) in zip(report.models, [300_000.0, 100_000, 400_000]) {
             XCTAssertEqual(row.tokens, expected, accuracy: 0.01)
         }
+    }
+
+    func testAPromotionThatHalvesUsageIsNotAChangedLimit() throws {
+        // The third week, December 28 to January 4, lies in Claude's holiday
+        // promotion: the same points hold twice the tokens.
+        let usual = Array(repeating: 1000, count: 8), holiday = Array(repeating: 2000, count: 8)
+        func weeks(_ cycles: [[Int]], liveTicks: Int? = nil) throws -> HistoryAllowance {
+            try allowance(cycles, provider: .claude, liveTicks: liveTicks) { _ in "claude-opus-5-6" }
+        }
+        let after = try weeks([usual, usual, holiday, usual])
+        for row in after.cycles {
+            XCTAssertEqual(try XCTUnwrap(row.apiDollars), 2, accuracy: 1e-9)
+            XCTAssertFalse(row.possibleReduction)
+        }
+        XCTAssertEqual(try XCTUnwrap(after.cycles.last?.changePercent), 0, accuracy: 1e-9)
+        // What the holiday week used is worth twice as much at API prices.
+        XCTAssertEqual(after.cycles.map { (($0.value ?? 0) * 100).rounded() / 100 }, [0.4, 0.4, 0.8, 0.4])
+        // The limit holds twice the tokens only while the promotion runs.
+        let during = try weeks([usual, usual, holiday], liveTicks: 192)
+        XCTAssertEqual(during.models.map(\.model), ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"])
+        XCTAssertEqual(during.models.map(\.times), [1, 2, 2])
+        XCTAssertEqual(after.models.map(\.times), [0.5, 1, 1])
+        for (row, expected) in zip(during.models, [50_000.0, 200_000, 400_000]) { XCTAssertEqual(row.tokens, expected, accuracy: 0.01) }
+        for (row, expected) in zip(after.models, [25_000.0, 100_000, 200_000]) { XCTAssertEqual(row.tokens, expected, accuracy: 0.01) }
+    }
+
+    func testFableIsNotTakenForAnotherDevice() throws {
+        // Ten points of Opus, then ten of Fable, which costs twice as much
+        // per token and counts double again: a quarter of the tokens a point.
+        var samples: [HistoryQuota] = [], requests: [HistoryRequest] = []
+        for i in 0...20 {
+            let at = base + i * 900_000
+            samples.append(.init(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: base + week,
+                                 at: at, used: Double(i), rollout: true))
+            guard i > 0 else { continue }
+            requests.append(.init(id: String(i), at: at, model: i <= 10 ? "claude-opus-5-5" : "claude-fable-5-2",
+                tokens: .init(input: 0, read: 0, write: 0, output: i <= 10 ? 1000 : 250), scope: "a"))
+        }
+        let estimator = try XCTUnwrap(HistoryQuotaEstimator(samples: samples, requests: requests, gaps: [],
+            pricing: .bundled(), calendar: calendar, now: base + 21 * 900_000))
+        let day = estimator.bar(base..<(base + HistoryShard.span))
+        XCTAssertEqual(try XCTUnwrap(day.observed), 20, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(day.local), 20, accuracy: 1e-9)
+        XCTAssertEqual(try XCTUnwrap(day.other), 0, accuracy: 1e-9)
     }
 }
