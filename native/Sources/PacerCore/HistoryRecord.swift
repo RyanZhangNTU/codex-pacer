@@ -13,7 +13,13 @@ package enum HistoryState: Int, Sendable {
 package enum HistoryQuality: Int, Sendable { case unavailable, observed, reported }
 package enum HistoryToolMode: Int, Sendable { case unknown, foreground, background }
 package enum HistorySpeed: Int, Codable, Sendable { case unspecified, standard, fast }
-package enum HistoryTrigger: Int, Sendable { case unknown, manual, automatic }
+package enum HistoryTrigger: Int, Sendable {
+    case unknown, manual, automatic
+    /// As Claude's transcripts and Codex's hooks name it.
+    init(_ name: String?) {
+        self = name == "auto" || name == "automatic" ? .automatic : name == "manual" ? .manual : .unknown
+    }
+}
 
 package struct HistoryTokens: Codable, Equatable, Sendable {
     package var input: Int?

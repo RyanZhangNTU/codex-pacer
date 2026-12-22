@@ -326,10 +326,10 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(root.requests.values.first?.tokens.write1h, 10)
         XCTAssertEqual(root.requests.values.compactMap(\.duration).sorted(), [10000, 880000])
         XCTAssertTrue(root.requests.values.allSatisfy { $0.timing == .reported && $0.firstOutput == .unavailable })
-        XCTAssertEqual(root.compactions.first?.trigger, .manual)
+        XCTAssertTrue(root.compactions.isEmpty, "/compact is a prompt of its own, typed after the turn")
         XCTAssertEqual(root.marks.last?.state, .completed); XCTAssertTrue(root.partial)
         let work = HistoryWork(root, root: root.session, project: nil, gaps: days.flatMap { $0.gaps[.claude] ?? [] })
-        XCTAssertEqual(work.running.reduce(0) { $0 + $1.count }, 45000)
+        XCTAssertEqual(work.running.reduce(0) { $0 + $1.count }, 35000)
         let reads = files.reads
         let rerun = try await reload.startImport(sources)
         XCTAssertEqual(rerun.requests, 0); XCTAssertEqual(files.reads, reads)
@@ -391,14 +391,14 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertEqual(delegated.tools.values.first?.start, now.historyMS - 980000)
         XCTAssertEqual(delegated.tools.values.first?.end, now.historyMS - 960000)
         XCTAssertEqual(delegated.project, "demo"); XCTAssertNil(delegated.requests.values.first?.scope)
-        XCTAssertEqual(delegated.compactions.count, 1)
+        XCTAssertEqual(delegated.compactions.map(\.trigger), [.automatic])
         XCTAssertEqual(delegated.requests.values.first?.tokens.total, 850)
         XCTAssertEqual(delegated.requests.values.first?.capacity, 400000)
         XCTAssertEqual(delegated.requests.values.first?.origin, .delegated)
         let task = try XCTUnwrap(rows.first { $0.origin == .direct })
         XCTAssertEqual(task.requests.count, 3)
         XCTAssertTrue(task.requests.values.allSatisfy { $0.scope != nil && $0.timing == .unavailable && $0.tokens.reasoning == 10 })
-        XCTAssertEqual(task.compactions.count, 1); XCTAssertEqual(task.marks.last?.state, .completed)
+        XCTAssertEqual(task.compactions.map(\.trigger), [.automatic]); XCTAssertEqual(task.marks.last?.state, .completed)
         XCTAssertEqual(task.tools.values.first?.end, now.historyMS - 190000)
         let work = HistoryWork(task, root: task.session, project: nil, gaps: [])
         XCTAssertEqual(work.running.reduce(0) { $0 + $1.count }, 840000)
@@ -639,7 +639,7 @@ final class HistoryImportTests: XCTestCase {
         let blocks = Array(repeating: reply(-85, id: "same"), count: 300)
         try write("projects/a/\(thread).jsonl", [prompt(-90)] + blocks + [
             claude(-70, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c"}]}"#),
-            claude(-60, "system", #""subtype":"compact_boundary","compactMetadata":{"trigger":"auto"}"#),
+            claude(-60, "system", #""subtype":"compact_boundary","compactMetadata":{"trigger":"auto","precomputed":true}"#),
             claude(-50, "result", #""subtype":"success""#)])
         storage.failRemovals = true
         do {
@@ -653,7 +653,7 @@ final class HistoryImportTests: XCTestCase {
         let expected = try HistoryShard.decode(try storage.read(replacement), base: day)
         XCTAssertEqual(expected.segments.count, 1)
         let task = try XCTUnwrap(expected.segments.values.first)
-        XCTAssertEqual(task.requests.count, 1); XCTAssertEqual(task.compactions.count, 1)
+        XCTAssertEqual(task.requests.count, 1); XCTAssertEqual(task.compactions.map(\.trigger), [.automatic])
         XCTAssertEqual(task.tools.count, 1); XCTAssertEqual(task.tools.values.first?.end, now.historyMS - 70000)
         XCTAssertEqual(task.marks.map(\.state), [.running, .completed])
         XCTAssertEqual(expected.gaps, extra.gaps); XCTAssertEqual(expected.quota, [quota])

@@ -15,16 +15,17 @@ struct CodexHistoryCursor {
         var exact = false
         var lastBoundary: Int?
         var recent: [String]?
+        var called: Bool?
     }
     var resume: Resume {
         .init(cumulative: previous, seen: seenOutput, partial: partial, id: pending?.request.id,
               at: pending?.request.at, output: pending?.request.tokens.output, exact: pending?.exact ?? false,
-              lastBoundary: lastBoundary, recent: recent)
+              lastBoundary: lastBoundary, recent: recent, called: called)
     }
     mutating func restore(_ state: Resume, turn: String?) {
         self.turn = turn
         previous = state.cumulative; seenOutput = state.seen; partial = state.partial
-        lastBoundary = state.lastBoundary
+        lastBoundary = state.lastBoundary; called = state.called ?? false
         recent = Array((state.recent ?? []).suffix(64))
         if let id = state.id, let at = state.at {
             pending = (HistoryRequest(id: id, at: at, tokens: .init(output: state.output)), state.exact)
@@ -43,6 +44,8 @@ struct CodexHistoryCursor {
     private var permissionAt: Int?
     private var background = false
     private var seenOutput = false
+    /// Whether the current turn has called a tool.
+    private var called = false
     private var recent = [String]()
 
     // The display can recover a turn from a prelude or a terminal duration.
@@ -114,7 +117,7 @@ struct CodexHistoryCursor {
         let kind = p["type"] as? String, ms = date.historyMS
         if current != turn {
             turn = current; first = nil; pending = nil; firstOutput = nil; recent.removeAll()
-            waiting = false; permissionAt = nil; background = false; seenOutput = false; trigger = .unknown; lastBoundary = nil
+            waiting = false; permissionAt = nil; background = false; seenOutput = false; called = false; trigger = .unknown; lastBoundary = nil
             partial = true
         }
         if !pendingHooks.isEmpty { hooks(pendingHooks, activity: a, into: &batch); pendingHooks.removeAll() }
@@ -133,7 +136,7 @@ struct CodexHistoryCursor {
             }
             if let call = CodexProgressEvidence.identifier(p["call_id"]) {
                 if kind == "function_call" || kind == "custom_tool_call" || kind == "pacer_progress_call" {
-                    seenOutput = true
+                    seenOutput = true; called = true
                     let name = HistoryMetadata.identifier(p["name"] as? String)
                     batch.add(a, at: date, .tool(.init(id: call, name: name, start: ms, mode: .foreground)))
                     if a.phase == .waitingForInput { batch.state(a, at: date); waiting = true }
@@ -148,7 +151,8 @@ struct CodexHistoryCursor {
         if outer == "compacted" || (outer == "event_msg" && kind == "item_completed" &&
             (p["item"] as? [String: Any])?["type"] as? String == "ContextCompaction") {
             if lastBoundary.map({ abs(ms - $0) > 10_000 }) ?? true {
-                batch.add(a, at: date, .compact(.init(at: ms, trigger: trigger)))
+                // Rollouts don't say what started a compaction. /compact runs as a turn of its own and calls no tool.
+                batch.add(a, at: date, .compact(.init(at: ms, trigger: trigger == .unknown && called ? .automatic : trigger)))
                 lastBoundary = ms; trigger = .unknown
             }
         }

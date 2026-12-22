@@ -151,6 +151,7 @@ enum ClaudeActivityRecord {
                 let counts = try? fields["compactMetadata"]?.fields(["postTokens", "preTokens", "trigger", "precomputed"])
                 if let used = counts?["postTokens"]?.integer(), used >= 0 { boundary["contextUsed"] = used }
                 if let used = counts?["preTokens"]?.integer(), used >= 0 { boundary["preTokens"] = used }
+                if history, let trigger = counts?["trigger"]?.string(limit: 16), HistoryTrigger(trigger) != .unknown { boundary["trigger"] = trigger }
                 // A precomputed summary is installed later, so only a live auto
                 // compaction's count shows where Claude compacts.
                 if counts?["trigger"]?.matchesStringLiteral("auto") == true, counts?["precomputed"]?.boolean() != true {
@@ -739,7 +740,7 @@ struct ClaudeActivityState: Sendable {
                 if !attaching, record["unownedTurn"] as? Bool != true, record["promptId"] as? String == value.turnID,
                    ownsHistoryFact(record, for: value) {
                     history?.add(value, at: date, .compact(.init(at: date.historyMS,
-                        trigger: record["autoCompact"] as? Bool == true ? .automatic : .unknown,
+                        trigger: HistoryTrigger(record["trigger"] as? String),
                         before: TaskContextLevel.count(record["preTokens"]), after: TaskContextLevel.count(record["contextUsed"]))))
                 }
                 value.context.boundary = max(date, value.context.boundary ?? .distantPast)

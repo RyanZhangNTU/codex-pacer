@@ -247,9 +247,11 @@ final class HistoryImportParser {
                     emit(.tool(.init(id: id, name: row["historyTool"] as? String, start: at, mode: mode)), at: at)
                 }
             case "compactBoundary":
+                let trigger = HistoryTrigger(row["trigger"] as? String)
+                // /compact is a prompt of its own, often typed long after the turn before it.
+                guard trigger != .manual else { continue }
                 evidence(at)
-                let trigger = try? fields.values["compactMetadata"]?.fields(["trigger"])["trigger"]?.string()
-                emit(.compact(.init(at: at, trigger: trigger == "manual" ? .manual : trigger == "auto" ? .automatic : .unknown,
+                emit(.compact(.init(at: at, trigger: trigger,
                     before: TaskContextLevel.count(row["preTokens"]), after: TaskContextLevel.count(row["contextUsed"]))), at: at)
             case "stopRequested": state.failed = row["apiError"] as? Bool == true
             case "stop", "stopVerified", "interrupt", "failure":

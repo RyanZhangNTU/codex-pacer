@@ -83,7 +83,7 @@ def agent_notification(text):
 
 # Keep the projected fields only on the deferred, owned copy. The live
 # unowned copy still carries display and observed-rate evidence as before.
-HISTORY_FIELDS = ('historyModel','input','read','write','write5m','write1h','speed','historyTool','isBackground','historyEnd','agentId')
+HISTORY_FIELDS = ('historyModel','input','read','write','write5m','write1h','speed','historyTool','isBackground','historyEnd','agentId','trigger')
 def strip_history(row):
     if row['kind'] in ('modelBlock','toolStart','toolEnd','compactBoundary'):
         for key in HISTORY_FIELDS:row.pop(key,None)
@@ -168,6 +168,7 @@ def transcript_record(value, owner, parent=None, prompt=None, failures_only=Fals
                 # A precomputed summary is installed later, so only a live auto
                 # compaction's count shows where Claude compacts.
                 if counts.get('trigger')=='auto' and counts.get('precomputed') is not True:boundary['autoCompact']=True
+                if history and counts.get('trigger') in ('auto','manual'):boundary['trigger']=counts['trigger']
             if history and agent:boundary['agentId']=owner
             rows.insert(0,boundary)
     origin=value.get('origin');origin=origin if isinstance(origin,dict) else {}
@@ -538,7 +539,7 @@ class Tailer:
     history = False
     @staticmethod
     def reset_transcript_context(cursor):
-        for key in ('context', 'contextOrder', 'deferred', 'awaiting', 'released', 'stopHookErrors', 'stopHookOrder', 'latestStamp'):
+        for key in ('context', 'contextOrder', 'latestPrompt', 'deferred', 'awaiting', 'released', 'stopHookErrors', 'stopHookOrder', 'latestStamp'):
             cursor.pop(key, None)
 
     def __init__(self, home):
@@ -843,6 +844,12 @@ class Tailer:
             if len(order)>512:context.pop(order.pop(0),None)
             self.settle_deferred(cursor,node,prompt,missing)
         if prompt is None:cursor['awaiting']=missing
+        else:cursor['latestPrompt']=prompt
+        # A compaction names no prompt and no parent. One that Claude starts by
+        # itself belongs to the turn it interrupts, written just before it.
+        # /compact is a prompt of its own, often typed long after that turn.
+        counts=value.get('compactMetadata')
+        if prompt is None and parent is None and value.get('subtype')=='compact_boundary' and isinstance(counts,dict) and counts.get('trigger')=='auto':return cursor.get('latestPrompt')
         return prompt
     def defer_record(self,cursor,values,historical):
         # Hold the owned form until the awaited parent arrives. Metadata

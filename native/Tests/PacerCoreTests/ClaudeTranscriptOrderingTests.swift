@@ -93,6 +93,89 @@ final class ClaudeTranscriptOrderingTests: XCTestCase {
         XCTAssertTrue(history.activities.first?.isHistoricalCompletion ?? false)
     }
 
+    /// Claude writes a compaction without a prompt or a parent, precomputed or not, in a subagent's file too. /compact
+    /// is a prompt of its own, typed after the turn.
+    func testAnAutomaticCompactionBelongsToTheTurnItInterruptsInNativeAndSsh() throws {
+        let next = "00000000-0000-4000-8000-000000000003", child = "one"
+        func compaction(_ id: String, second: Int, prompt: String, trigger: String = "auto", precomputed: Bool = false, extra: [String: Any] = [:]) -> [[String: Any]] {
+            var counts: [String: Any] = ["trigger": trigger, "preTokens": 900, "postTokens": 100]
+            if precomputed { counts["precomputed"] = true }
+            return [row("system", id: id, second: second, extra: ["subtype": "compact_boundary", "parentUuid": NSNull(),
+                        "logicalParentUuid": "never-read", "compactMetadata": counts].merging(extra) { $1 }),
+                    row("attachment", id: id + "-files", parent: id, second: second, extra: extra),
+                    row("user", id: id + "-summary", parent: id, prompt: prompt, second: second, extra: ["isCompactSummary": true,
+                        "isVisibleInTranscriptOnly": true, "message": ["role": "user", "content": "PRIVATE summary"]].merging(extra) { $1 })]
+        }
+        func answer(_ id: String, parent: String, second: Int, extra: [String: Any] = [:]) -> [String: Any] {
+            row("assistant", id: id, parent: parent, second: second,
+                extra: ["message": ["role": "assistant", "content": [["type": "text", "text": "PRIVATE answer"]]]].merging(extra) { $1 })
+        }
+        let stop: [String: Any] = ["subtype": "stop_hook_summary", "preventedContinuation": false, "hookErrors": [String](), "hookAdditionalContext": [String]()]
+        let main = [answer("one", parent: "start", second: 1)] + compaction("first", second: 2, prompt: prompt) + [answer("two", parent: "first-summary", second: 3)]
+            + compaction("second", second: 4, prompt: prompt, precomputed: true)
+            + [answer("three", parent: "second-summary", second: 5), row("system", id: "stop", parent: "three", second: 6, extra: stop)]
+            + compaction("typed", second: 20, prompt: "compact-prompt", trigger: "manual")
+        // A summary computed in the background is installed when the next request begins.
+        let later = [row("user", id: "next-start", prompt: next, second: 30, extra: ["origin": ["kind": "human"], "message": ["role": "user", "content": "PRIVATE next"]])]
+            + compaction("third", second: 31, prompt: next, precomputed: true)
+        let nextStart = ClaudeActivityRecord.encode(["kind": "prompt", "origin": "hook", "sessionId": session, "promptId": next, "at": 1_800_000_030.0])!
+        let own: [String: Any] = ["agentId": child, "isSidechain": true]
+        let task = row("user", id: "task", prompt: prompt, second: 1, extra: ["message": ["role": "user", "content": "PRIVATE task"]].merging(own) { $1 })
+        let nested = [answer("child-one", parent: "task", second: 2, extra: own)] + compaction("nested", second: 3, prompt: prompt, precomputed: true, extra: own)
+
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-claude-compaction-" + UUID().uuidString)
+        let project = home.appendingPathComponent("projects/synthetic"), agents = project.appendingPathComponent(session + "/subagents")
+        try FileManager.default.createDirectory(at: agents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = project.appendingPathComponent(session + ".jsonl"), agentFile = agents.appendingPathComponent("agent-one.jsonl")
+        // The child's turn was opened by its start under an earlier prompt than the one its file names.
+        func opened(remote: Bool) -> ClaudeActivityState {
+            var state = runningState(remote: remote)
+            state.consume(ClaudeActivityRecord.encode(["kind": "subagentStart", "origin": "hook", "sessionId": child, "parentId": session,
+                "promptId": "earlier-prompt", "at": 1_800_000_000.5])!, now: now)
+            if remote { state.beginRemoteHistory(since: 1_800_000_000_000) } else { state.history = HistoryBatch(); state.historySince = 1_800_000_000_000 }
+            return state
+        }
+        func compactions(_ state: ClaudeActivityState) -> [String] {
+            (state.history?.rows ?? []).compactMap { row in
+                guard case .compact(let c) = row.fact else { return nil }
+                return "\(row.thread) \(row.turn) \(c.trigger) \((c.at - 1_800_000_000_000) / 1000) \(c.before ?? 0)-\(c.after ?? 0)"
+            }.sorted()
+        }
+        let expected = [session + " " + prompt + " automatic 2 900-100", session + " " + prompt + " automatic 4 900-100",
+                        session + " " + next + " automatic 31 900-100", child + " earlier-prompt automatic 3 900-100"].sorted()
+
+        try bytes([ending[0]]).write(to: file); try bytes([task]).write(to: agentFile)
+        var reader = ClaudeActivityReader(), native = opened(remote: false)
+        reader.projectsHistory = true
+        for record in reader.read(home: home, discover: true, now: now).records { native.consume(record, now: now) }
+        for appends in [[(file, main), (agentFile, nested)], [(file, later)]] {
+            for (url, rows) in appends {
+                let handle = try FileHandle(forWritingTo: url)
+                try handle.seekToEnd(); try handle.write(contentsOf: bytes(rows)); try handle.close()
+            }
+            if appends.count == 1 { native.consume(nextStart, now: now) }
+            for record in reader.read(home: home, discover: false, now: now).records { native.consume(record, now: now) }
+        }
+        XCTAssertEqual(compactions(native), expected)
+
+        try bytes([ending[0]]).write(to: file); try bytes([task]).write(to: agentFile)
+        let fixture = home.appendingPathComponent("rows.json")
+        let appends = [[file.path: main, agentFile.path: nested], [file.path: later]].map { $0.mapValues { String(decoding: bytes($0), as: UTF8.self) } }
+        try JSONSerialization.data(withJSONObject: appends).write(to: fixture)
+        let output = try ssh("tailer=Tailer(pathlib.Path(sys.argv[1]));tailer.history=True;tailer.discover();chunks=[tailer.read()]\n"
+            + "for texts in json.loads(pathlib.Path(sys.argv[2]).read_text()):\n for path,text in texts.items():\n  with open(path,'a') as stream:stream.write(text)\n"
+            + " tailer.poll();chunks.append(tailer.read())\ntailer.close();print(json.dumps(chunks))\n", arguments: [home.path, fixture.path])
+        let chunks = try XCTUnwrap(JSONSerialization.jsonObject(with: output) as? [[[String: Any]]])
+        var remote = opened(remote: true)
+        for (index, chunk) in chunks.enumerated() {
+            if index == 2 { remote.consume(nextStart, now: now) }
+            remote.consume(ClaudeActivityRecord.encode(["kind": "claudeBatch", "records": chunk])!, now: now)
+        }
+        XCTAssertEqual(compactions(remote), expected)
+        XCTAssertFalse(String(decoding: output, as: UTF8.self).contains("PRIVATE"))
+    }
+
     func testParentWrittenAfterTheEndingReleasesTheDeferredEndingInNativeSshAndReplay() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("pacer-claude-late-parent-" + UUID().uuidString)
         let project = home.appendingPathComponent("projects/synthetic")

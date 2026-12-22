@@ -369,6 +369,36 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertEqual(triggers, [.automatic])
     }
 
+    /// Imports have no hooks. /compact runs as a turn of its own, so a turn that called a tool was compacted by Codex.
+    func testCodexCompactionWithoutAHookIsAutomaticOnceItsTurnCalledATool() {
+        var a = SessionActivity(id: thread, sessionID: thread), batch = HistoryBatch(), cursor = CodexHistoryCursor()
+        func emit(_ type: String, _ payload: [String: Any], _ seconds: Double) {
+            let row: [String: Any] = ["type": type, "payload": payload,
+                "timestamp": ISO8601DateFormatter().string(from: start.addingTimeInterval(seconds))]
+            a.consume(row); cursor.consume(row, activity: a, since: start.historyMS, into: &batch)
+        }
+        func call(_ id: String, _ seconds: Double) {
+            emit("response_item", ["type": "function_call", "name": "read", "call_id": id], seconds)
+        }
+        emit("event_msg", ["type": "task_started", "turn_id": "one"], 0)
+        emit("compacted", [:], 1)
+        call("a", 20)
+        emit("compacted", [:], 40)
+        // An import that stops within the turn goes on from its saved state.
+        let saved = cursor.resume
+        cursor = CodexHistoryCursor(); cursor.restore(saved, turn: "one")
+        emit("compacted", [:], 60)
+        emit("event_msg", ["type": "task_complete", "turn_id": "one"], 70)
+        emit("event_msg", ["type": "task_started", "turn_id": "two"], 80)
+        emit("response_item", ["type": "message", "role": "assistant"], 81)
+        emit("compacted", [:], 82)
+        let triggers = batch.rows.compactMap { row -> HistoryTrigger? in
+            if case let .compact(c) = row.fact { return c.trigger }
+            return nil
+        }
+        XCTAssertEqual(triggers, [.unknown, .automatic, .automatic, .unknown])
+    }
+
     func testDeepSeekStepCostBackgroundAndBaseline() async throws {
         let files = HistoryMemoryFiles(), recorder = HistoryRecorder(storage: files, clock: { [start] in start })
         var state = DeepSeekActivityState()
@@ -539,7 +569,7 @@ extension HistoryCaptureTests {
         XCTAssertEqual(settled.count, 2)
         XCTAssertTrue(settled.allSatisfy { $0.requests.values.first?.duration == 2000 })
         try batch([row("toolEnd", 4, ["itemId": "SENTINEL-tool", "historyEnd": true]),
-                   row("compactBoundary", 5, ["autoCompact": true, "preTokens": 90000, "contextUsed": 100]),
+                   row("compactBoundary", 5, ["trigger": "auto", "preTokens": 90000, "contextUsed": 100]),
                    block("SENTINEL-two", 6, tool: false), row("stopVerified", 7)])
         try batch([row("request", 2, ["origin": "telemetry", "requestId": "SENTINEL-one", "outputTokens": 81,
             "startedAt": start.timeIntervalSince1970 + 0.2, "durationMs": 1800, "ttftMs": 200])])

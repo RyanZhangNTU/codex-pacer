@@ -69,11 +69,7 @@ public struct CodexHookEvent: Equatable, Sendable {
         }
         var event = CodexHookEvent(hook: hook, at: Date(timeIntervalSince1970: at), kind: kind, thread: thread, turn: turn, agent: agent,
                               agentType: agentType, transcript: transcript, agentTranscript: agentTranscript, approval: approval, reason: reason)
-        switch row["trigger"] as? String {
-        case "auto", "automatic": event.compactTrigger = .automatic
-        case "manual": event.compactTrigger = .manual
-        default: break
-        }
+        event.compactTrigger = HistoryTrigger(row["trigger"] as? String)
         return event
     }
 
