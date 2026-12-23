@@ -92,7 +92,7 @@ extension HistoryAnalytics {
                 list.cap(window.provider, minutes: window.minutes, change: delta)
             }
         }
-        if let a = page.usage, let b = page.previous, !a.partial, !b.partial {
+        if let a = page.usage, let b = page.previous {
             list.compare(.tokens, a.tokens.total, b.tokens.total, minimum: 10000, service: query.provider)
             list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
             var compared = Set<String>()

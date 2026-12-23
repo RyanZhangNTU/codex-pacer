@@ -44,6 +44,19 @@ struct HistoryModelKey: Hashable, Sendable {
     let model: String
 }
 
+/// What the cache and compactions did in one folder for one service.
+struct HistoryCachePart: Sendable {
+    let provider: AgentProvider
+    let project, host: String?
+    /// Automatic compactions, cache rewrites and the requests that could be one.
+    var automatic = 0, rewrites = 0, eligible = 0
+    /// What the rewrites cost beyond reading the cache: points of the weekly
+    /// quota, or yuan for DeepSeek.
+    var extra: Double?
+    /// The cost of some rewrites is unknown.
+    var unpriced = false
+}
+
 /// Stats inputs for one local day. Every field adds across days, so a week, a
 /// month or a year never decodes more than the days it has not seen yet.
 struct HistoryDayRollup: Sendable {
@@ -63,9 +76,7 @@ struct HistoryDayRollup: Sendable {
     /// When each quota window first reached 100% this day, by service and
     /// window length in minutes.
     var exhausted: [AgentProvider: [Int: [Int]]] = [:]
-    var gaps: [AgentProvider: [Int]] = [:]
-    var cache: HistoryCache?
-    var compactions: [HistoryFolder: Int] = [:]
+    var cache: [HistoryCachePart] = []
     var providers = Set<AgentProvider>()
     var peak = 0
 
@@ -116,9 +127,10 @@ extension HistoryAnalytics {
                     cell.usage.partial = cell.usage.partial || item.partial || !r.tokens.valid
                     if let cost = r.costNanoCNY { cell.usage.cny = (cell.usage.cny ?? 0) + Double(cost) / 1e9 }
                     else if s.provider == .deepseek { cell.usage.partial = true }
+                    // A folder's work before the first reading, or on another
+                    // account, took nothing of this quota.
                     if let point = cycle?.point(at: r.at, scope: r.scope) {
-                        let dollars = pricing.weight(r, provider: s.provider).quota
-                        cell.usage.estimatedPoints = (cell.usage.estimatedPoints ?? 0) + dollars / point
+                        cell.usage.share.add(pricing.share(r, provider: s.provider, point: point))
                     }
                 }
                 if let model, let sample = HistorySpeedSample(r, hour: hour(r.start ?? r.at)) {
@@ -134,11 +146,6 @@ extension HistoryAnalytics {
             }
             guard !item.accounting else { continue }
             spans[item.root, default: []] += item.running.compactMap { $0.overlap(range) }
-            for c in s.compactions where range.contains(c.at) && c.trigger == .automatic {
-                if let name = row?.project ?? item.project {
-                    result.compactions[HistoryFolder(name: name, host: s.host), default: 0] += 1
-                }
-            }
         }
         // Task time is the union of each root's spans, split at local hours.
         var edges: [(Int, Int)] = []
@@ -193,11 +200,7 @@ extension HistoryAnalytics {
             let times = allowance.cycles.compactMap(\.exhausted).filter(range.contains)
             if !times.isEmpty { result.exhausted[allowance.provider, default: [:]][allowance.minutes] = times }
         }
-        for (provider, times) in gaps {
-            let inside = times.filter { range.contains($0) }
-            if !inside.isEmpty { result.gaps[provider] = inside }
-        }
-        result.cache = cache(in: range)
+        result.cache = cacheParts(in: range) { byRoot[$0.root]?.project ?? $0.project }
         return result
     }
 }

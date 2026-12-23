@@ -27,9 +27,10 @@ final class HistoryAnalyticsTests: XCTestCase {
               start: start, end: start + 3000, ttft: ttft, timing: .reported,
               firstOutput: ttft == nil ? .unavailable : .reported, context: read + write + output, capacity: 200000)
     }
-    private func source(_ segments: [HistorySegment], _ query: HistoryQuery, now clock: Date? = nil) throws -> HistoryAnalytics {
+    private func source(_ segments: [HistorySegment], _ query: HistoryQuery, now clock: Date? = nil,
+                        lost: [AgentProvider: [Range<Int>]] = [:]) throws -> HistoryAnalytics {
         let day = HistoryDay(segments: Dictionary(uniqueKeysWithValues: segments.map { ($0.id, $0) }))
-        return try .init(days: [day], query: query, now: clock ?? now, calendar: calendar, pricing: .bundled())
+        return try .init(days: [day], query: query, now: clock ?? now, calendar: calendar, pricing: .bundled(), lost: lost)
     }
 
     func testWholeTimelineIsIndependentOfRequestPagesAndBreaksTrendAcrossGaps() throws {
@@ -614,8 +615,13 @@ final class HistoryAnalyticsTests: XCTestCase {
         XCTAssertTrue(page.insights.allSatisfy { !$0.text.contains("history.") })
         a.requests["9"] = nil
         XCTAssertFalse(try source([a,b], q).periodPage().insights.contains { $0.kind == .slower })
+        // A detail missing somewhere, as after each restart, doesn't end the
+        // comparison. Four hours of the week that were not recorded do.
         a.partial = true
-        XCTAssertTrue(try source([a,b], q).periodPage().insights.isEmpty)
+        XCTAssertEqual(try source([a,b], q).periodPage().insights.map(\.kind), [.tokens, .time])
+        let hour = 3_600_000, off = [monday - 48 * hour..<monday - 44 * hour]
+        XCTAssertTrue(try source([a,b], q, lost: [.claude: off]).periodPage().insights.isEmpty)
+        XCTAssertEqual(try source([a,b], q, lost: [.codex: off]).periodPage().insights.count, 2)
         XCTAssertEqual(L10n.text("history.estimator.note", language: .simplifiedChinese), "额度每次上涨时比一次")
         XCTAssertEqual(L10n.text("history.estimator.note", language: .english), "Compared each time quota rises")
         XCTAssertTrue(L10n.text("history.insight.slower", "Opus", "15", "上周同期", language: .simplifiedChinese).contains("15%"))
@@ -693,20 +699,28 @@ extension HistoryAnalyticsTests {
         XCTAssertEqual(next.tasks.first { $0.host == b.host }?.usage.runningMS, 9000)
     }
 
-    func testRemoteProjectComparisonIgnoresLocalAndOtherHostGaps() throws {
+    func testOnlyUnrecordedTimeOfThisMacsServicesEndsAComparison() throws {
         var current = segment("current", 0, 2), prior = segment("prior", -7 * 1440, 2)
-        current.host = "a"; prior.host = "a"
-        var other = segment("other", 0, 2)
-        other.host = "b"; other.marks[1].state = .gap
-        var day = HistoryDay(segments: ["current": current, "prior": prior, "other": other], gaps: [.claude: [monday + 1000]])
-        var query = HistoryQuery(.day, anchor: monday.historyDate, project: "demo")
-        query.host = "a"
-        func page() throws -> HistoryDayPage {
-            try HistoryAnalytics(days: [day], query: query, now: now, calendar: calendar, pricing: .bundled()).dayPage()
+        // Sleep, a restart of Pacer or a lost connection leaves gaps behind.
+        current.marks[1].state = .gap
+        func previous(_ query: HistoryQuery, lost: [AgentProvider: [Range<Int>]] = [:]) throws -> Int? {
+            let day = HistoryDay(segments: ["current": current, "prior": prior], gaps: [.claude: [monday + 1000, monday - 1000]])
+            return try HistoryAnalytics(days: [day], query: query, now: now, calendar: calendar, pricing: .bundled(), lost: lost)
+                .dayPage().summary.previous?.runningMS
         }
-        XCTAssertEqual(try page().summary.previous?.runningMS, 120000)
-        day.segments["current"]?.marks[1].state = .gap
-        XCTAssertNil(try page().summary.previous)
+        let query = HistoryQuery(.day, anchor: monday.historyDate, project: "demo"), minute = 60_000
+        XCTAssertEqual(try previous(query), 120_000)
+        // Up to 2% of either day.
+        let week = monday - 7 * HistoryShard.span
+        XCTAssertEqual(try previous(query, lost: [.claude: [week..<week + 10 * minute, week + 60 * minute..<week + 70 * minute]]), 120_000)
+        XCTAssertNil(try previous(query, lost: [.claude: [week..<week + 20 * minute, week + 60 * minute..<week + 70 * minute]]))
+        XCTAssertNil(try previous(query, lost: [.claude: [monday..<monday + 30 * minute]]))
+        XCTAssertEqual(try previous(query, lost: [.codex: [monday..<monday + 30 * minute]]), 120_000)
+        // An SSH host's logs are read again after every loss.
+        current.host = "a"; prior.host = "a"
+        var there = query
+        there.host = "a"
+        XCTAssertEqual(try previous(there, lost: [.claude: [monday..<monday + 30 * minute]]), 120_000)
     }
 
     func testRemoteChargesPrecedeProjectFiltersAndScopedTasksReceivePoints() throws {

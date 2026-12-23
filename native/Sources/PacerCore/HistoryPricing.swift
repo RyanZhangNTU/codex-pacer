@@ -13,9 +13,6 @@ struct HistoryWeight: Sendable {
     var quota = 0.0
     var incomplete = 0
     var requests = 0
-    /// Priced well enough to show. A request that reported only its output
-    /// doesn't hide the rest; the amount is marked partial.
-    var eligible: Bool { raw > 0 && unknown <= raw / 50 && usd > 0 }
     var partial: Bool { unknown != 0 || incomplete != 0 }
     static func + (a: Self, b: Self) -> Self {
         .init(raw: a.raw + b.raw, scopedRaw: a.scopedRaw + b.scopedRaw, unknown: a.unknown + b.unknown,
@@ -260,6 +257,12 @@ package struct HistoryPricing: Sendable {
         }
         let counted = model.allowance?.longPrompt == false ? price(r, as: model, provider: provider, plan: true)?.usd ?? p.usd : p.usd
         return .init(raw: raw, usd: p.usd, quota: counted / times(model, provider: provider, at: r.at), incomplete: r.partial ? 1 : 0)
+    }
+    /// The request against a weekly quota whose point is worth this much.
+    func share(_ r: HistoryRequest, provider: AgentProvider, point: Double?) -> HistoryShare {
+        let w = weight(r, provider: provider)
+        guard let point else { return .init(tokens: w.raw, unpriced: w.raw) }
+        return .init(points: w.quota / point, tokens: w.raw, unpriced: w.unknown)
     }
     /// The request's tokens at each of the service's newest models' prices, as
     /// plan usage counts them. Nil when its own model has no price.

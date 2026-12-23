@@ -132,6 +132,40 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertTrue(revoked.flatMap { $0.segments.values }.isEmpty)
     }
 
+    func testTimeThatNoReaderFollowedIsKnownAsLostButSleepIsNot() async throws {
+        let files = HistoryMemoryFiles(), clock = HookTestClock(), zero = now
+        func open() -> HistoryRecorder { HistoryRecorder(storage: files, clock: { zero.addingTimeInterval(clock.now) }) }
+        func lost(_ recorder: HistoryRecorder, _ provider: AgentProvider = .claude) async -> [[Int]] {
+            await recorder.lostTimes(now: zero.addingTimeInterval(clock.now))[provider, default: []]
+                .map { [($0.lowerBound - zero.historyMS) / 1000, ($0.upperBound - zero.historyMS) / 1000] }
+        }
+        var recorder = open()
+        _ = await recorder.status()
+        clock.advance(100); _ = recorder.bind(.claude, home: home)
+        clock.advance(100); recorder.invalidate(.claude, .sleep)
+        clock.advance(30_000); _ = recorder.bind(.claude, home: home)
+        var found = await lost(recorder)
+        XCTAssertEqual(found, [[0, 100]], "The service was first followed after 100 seconds")
+        // The module is off for a while, also while Pacer starts again.
+        clock.advance(100); recorder.invalidate(.claude)
+        clock.advance(100); found = await lost(recorder)
+        XCTAssertEqual(found, [[0, 100], [30_300, 30_400]])
+        await recorder.flush()
+        clock.advance(100); recorder = open()
+        clock.advance(100); _ = recorder.bind(.claude, home: home)
+        // Another folder is followed from here on.
+        clock.advance(100); recorder.invalidate(.claude); _ = recorder.bind(.claude, home: home.appendingPathComponent("other"))
+        clock.advance(100); recorder.invalidate(.claude, .quit); await recorder.flush()
+        clock.advance(100); recorder = open(); _ = recorder.bind(.claude, home: home.appendingPathComponent("other"))
+        found = await lost(recorder)
+        XCTAssertEqual(found, [[0, 100], [30_300, 30_600], [30_800, 30_900]])
+        let other = await lost(recorder, .codex)
+        XCTAssertEqual(other, [])
+        try await recorder.clear()
+        clock.advance(100); found = await lost(recorder)
+        XCTAssertEqual(found, [])
+    }
+
     func testRecoveryRetentionAndNewerEnvelope() throws {
         let files = HistoryMemoryFiles()
         let store = HistoryStore(files), base = HistoryStore.day(now.historyMS)

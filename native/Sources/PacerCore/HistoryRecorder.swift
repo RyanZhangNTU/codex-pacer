@@ -14,6 +14,16 @@ public struct HistorySource: Sendable {
     package func quota(_ reading: QuotaSnapshot?) { recorder.quota(reading, from: self) }
 }
 
+/// Why a service's logs on this Mac are no longer followed.
+package enum HistoryPause: Sendable {
+    /// The Mac sleeps and uses nothing until the next `bind`.
+    case sleep
+    case quit
+    /// Its module is off or changes to another home. The service can still be
+    /// used, and what it does then is not recorded.
+    case off
+}
+
 /// A single FIFO orders publication, revocation, Clear and durable writes. A flush
 /// joins earlier batches without ever blocking the host's main actor.
 package final class HistoryRecorder: @unchecked Sendable {
@@ -45,7 +55,7 @@ package final class HistoryRecorder: @unchecked Sendable {
     package init(storage: any HistoryStorage, clock: @escaping @Sendable () -> Date = { Date() }) {
         store = HistoryStore(storage); self.clock = clock
         let now = clock().historyMS
-        store.positions = { [remote] in remote.positions(at: $0) }
+        store.positions = { [unowned self] in self.positions(at: $0) }
         queue.async {
             self.store.open(now: now)
             self.remote.resume = self.store.resume
@@ -62,19 +72,54 @@ package final class HistoryRecorder: @unchecked Sendable {
             // themselves. After sleep it has still seen what this Mac used.
             let resumes = self.homes.updateValue(home, forKey: provider) == home
             self.gap(provider, at: source.since, missed: !resumes)
+            self.follow(provider, home: home, resumes: resumes, at: source.since)
         }
         return source
     }
-    /// `asleep`: this Mac uses nothing until the next `bind`. While a module
-    /// is off, its service can still be used.
-    package func invalidate(_ provider: AgentProvider, asleep: Bool = false) {
+    package func invalidate(_ provider: AgentProvider, _ pause: HistoryPause = .off) {
         let now = clock().historyMS
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
             self.accounts[provider] = nil
-            if !asleep { self.homes[provider] = nil }
-            self.gap(provider, at: now, missed: !asleep)
+            if pause != .sleep { self.homes[provider] = nil }
+            self.gap(provider, at: now, missed: pause != .sleep)
+            self.remote.resume.local[provider.rawValue]?.through = now
+            if pause == .off { self.remote.resume.local[provider.rawValue]?.off = now }
         }
+    }
+
+    /// Goes on from where the last reader of this home stopped.
+    private func follow(_ provider: AgentProvider, home: URL, resumes: Bool, at now: Int) {
+        guard let key = store.key else { return }
+        let home = key.digest("history-home", provider.rawValue, home.standardizedFileURL.path)
+        var position = remote.resume.local[provider.rawValue] ?? .init(home: home, through: now)
+        if let off = position.off { position.lose(off..<max(off, now)) }
+        else if !resumes { position.lose(position.through..<max(position.through, now)) }
+        position.home = home; position.through = now; position.off = nil
+        remote.resume.local[provider.rawValue] = position
+    }
+    /// Every reader that has nothing left to read is complete up to now.
+    private func positions(at now: Int) -> HistoryResume {
+        for provider in bindings.keys { remote.resume.local[provider.rawValue]?.through = now }
+        return remote.positions(at: now)
+    }
+    /// When each service's tasks on this Mac were not recorded, apart from
+    /// sleep, in which there are none.
+    func lostTimes(now: Date) async -> [AgentProvider: [HistoryRange]] {
+        await withCheckedContinuation { next in
+            queue.async { next.resume(returning: self.lost(at: now.historyMS)) }
+        }
+    }
+    private func lost(at now: Int) -> [AgentProvider: [HistoryRange]] {
+        var result: [AgentProvider: [HistoryRange]] = [:]
+        for provider in AgentProvider.allCases {
+            let first = store.live[provider.rawValue] ?? 0, position = remote.resume.local[provider.rawValue]
+            var spans = position?.lost ?? []
+            if first > store.status.since { spans.append(store.status.since..<first) }
+            if let off = position?.off, off < now { spans.append(off..<now) }
+            if !spans.isEmpty { result[provider] = HistoryRange.union(spans) }
+        }
+        return result
     }
     package func maintenance() {
         let now = clock().historyMS
@@ -109,7 +154,10 @@ package final class HistoryRecorder: @unchecked Sendable {
                 next.resume(with: Result {
                     let now = self.clock().historyMS
                     try self.store.clear(now: now)
-                    for provider in self.bindings.keys { self.store.bind(provider, at: now) }
+                    for provider in self.bindings.keys {
+                        self.store.bind(provider, at: now)
+                        if let home = self.homes[provider] { self.follow(provider, home: home, resumes: true, at: now) }
+                    }
                 })
             }
         }

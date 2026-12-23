@@ -461,6 +461,75 @@ final class HistoryOverviewTests: XCTestCase {
         for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
     }
 
+    func testTheCacheCardFollowsItsFilters() async throws {
+        var a = segment("a", monday + 9 * hour, minutes: 30)
+        a.compactions = (1...4).map { .init(at: a.start + $0 * minute, trigger: .automatic, before: 150_000, after: 20_000) }
+        a.compactions.append(.init(at: a.start, trigger: .manual, before: 150_000, after: 20_000))
+        a.requests["a"] = request("a", a.start)
+        // The cache ran out twice in this folder.
+        var b = segment("b", monday + 12 * hour, minutes: 300, project: "beta")
+        for i in 0..<3 {
+            b.requests["b\(i)"] = .init(id: "b\(i)", at: b.start + i * 2 * hour, model: b.model,
+                                        tokens: .init(input: 100, read: i == 0 ? 0 : 500, write: 40_000, output: 100))
+        }
+        var c = segment("c", monday + 10 * hour, minutes: 30, project: "beta", provider: .codex, model: "gpt-6.3-astra")
+        c.requests["c"] = request("c", c.start, model: "gpt-6.3-astra")
+        let recorder = try await recorder([a, b, c])
+        func card(_ provider: AgentProvider? = nil, _ project: String? = nil) async throws -> [String] {
+            let query = HistoryQuery(.week, anchor: now, provider: provider, project: project)
+            guard let cache = try await recorder.overview(query, now: now, calendar: calendar).cache else { return [] }
+            return [cache.topProject ?? "", String(cache.topCount ?? 0), String(cache.automatic), String(cache.rewrites), String(cache.eligible)]
+        }
+        var found = try await card()
+        XCTAssertEqual(found, ["alpha", "4", "4", "2", "5"])
+        found = try await card(nil, "alpha"); XCTAssertEqual(found, ["alpha", "4", "4", "0", "1"])
+        found = try await card(nil, "beta"); XCTAssertEqual(found, ["", "0", "0", "2", "4"])
+        found = try await card(.codex); XCTAssertEqual(found, ["", "0", "0", "0", "1"])
+        found = try await card(.claude, "beta"); XCTAssertEqual(found, ["", "0", "0", "2", "3"])
+        found = try await card(.deepseek); XCTAssertEqual(found, [])
+    }
+
+    func testAFolderWithUnpricedUsageHasNoShareLikeItsTasks() async throws {
+        let recorder = try await recorder([]), start = monday + 9 * hour
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+        let opus = "claude-opus-5-5", other = "someone-elses-model"
+        // Each folder's requests as (quarter hour, model, input tokens). The
+        // first reading comes at the start, then a point each quarter hour.
+        let folders: [String: [(Int, String, Int)]] = [
+            "whole": (2...6).map { ($0, opus, 200_000) }, "unpriced": [(3, other, 9000)],
+            "mixed": [(3, opus, 9000), (4, other, 9000)], "almost": [(3, opus, 9000), (4, other, 90)],
+            "earlier": [(-1, opus, 90_000), (4, opus, 9000)]]
+        recorder.queue.sync {
+            recorder.store.edit(HistoryStore.day(start)) { day in
+                for (id, requests) in folders {
+                    var s = segment(id, start - 30 * minute, minutes: 120, project: id)
+                    for (i, model, input) in requests {
+                        let name = id + String(i)
+                        s.requests[name] = .init(id: name, at: start + 15 * i * minute - 1000, model: model,
+                                                 tokens: .init(input: input, read: 0, write: 0, output: 0), scope: i < 0 ? nil : scope)
+                    }
+                    day.segments[id] = s
+                }
+                day.quota = (0...6).map {
+                    .init(provider: .claude, scope: scope, window: "w", minutes: 10080, reset: monday + 7 * HistoryShard.span,
+                          at: start + 15 * $0 * minute, used: Double($0), rollout: true)
+                }
+            }
+        }
+        let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar).rows
+        let shown = try await recorder.overview(.init(.week, anchor: now, provider: .claude), now: now, calendar: calendar).projects
+        for id in folders.keys {
+            let task = try XCTUnwrap(list.first { $0.id == id }).usage.estimatedPoints
+            let folder = try XCTUnwrap(shown.first { $0.project == id }).usage.estimatedPoints
+            XCTAssertEqual(folder == nil, ["unpriced", "mixed"].contains(id), id)
+            // A folder can hold tasks from before the first reading, too.
+            if id == "earlier" { XCTAssertNil(task) }
+            else { XCTAssertEqual(task ?? -1, folder ?? -1, accuracy: 1e-6, id) }
+        }
+    }
+
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {
         var segments: [HistorySegment] = []
         for i in 0..<120 {

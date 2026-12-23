@@ -69,6 +69,30 @@ package struct HistoryCache: Codable, Sendable {
     package var eligible = 0
     package var extra: [HistoryCacheCost] = []
 }
+extension HistoryCache {
+    /// The sum of several days' parts. A day adds nothing to a service's extra
+    /// cost when that of some of its rewrites is unknown.
+    init?(_ days: [[HistoryCachePart]], hideProjectNames: Bool) {
+        guard days.contains(where: { !$0.isEmpty }) else { return nil }
+        var folders: [HistoryFolder: Int] = [:], cost: [AgentProvider: Double] = [:]
+        for day in days {
+            let unpriced = Set(day.filter(\.unpriced).map(\.provider))
+            for part in day {
+                automatic += part.automatic; rewrites += part.rewrites; eligible += part.eligible
+                if part.automatic > 0, let name = part.project { folders[.init(name: name, host: part.host), default: 0] += part.automatic }
+                if let value = part.extra, !unpriced.contains(part.provider) { cost[part.provider, default: 0] += value }
+            }
+        }
+        if !hideProjectNames, let top = folders.min(by: {
+            $0.value != $1.value ? $0.value > $1.value : ($0.key.name, $0.key.host ?? "") < ($1.key.name, $1.key.host ?? "")
+        }) {
+            topProject = top.key.name; topHost = top.key.host; topCount = top.value
+        }
+        extra = cost.keys.sorted(by: HarnessRegistry.orderedBefore).map {
+            .init(provider: $0, points: $0 == .deepseek ? nil : cost[$0], cny: $0 == .deepseek ? cost[$0] : nil)
+        }
+    }
+}
 package struct HistoryPeriodPage: Codable, Sendable {
     package let summary: HistorySummary
     package let insights: [HistoryInsight]
@@ -88,19 +112,7 @@ extension HistoryAnalytics {
         query.provider.map { HarnessRegistry.descriptor(for: $0)?.hasQuotaWindows == true } ?? !allowances.isEmpty
     }
     private var comparable: Bool {
-        guard bounds.previous.lowerBound >= since else { return false }
-        let from = bounds.previous, to = current
-        func breaksComparison(_ at: Int) -> Bool {
-            (from.contains(at) && at != from.lowerBound) || (to.contains(at) && at != to.lowerBound)
-        }
-        var relevant = Set<AgentProvider>()
-        for item in work {
-            if item.segment.host == nil { relevant.insert(item.provider) }
-            else if item.segment.marks.contains(where: { $0.state == .gap && breaksComparison($0.at) }) { return false }
-        }
-        return !gaps.contains { provider, times in
-            relevant.contains(provider) && times.contains(where: breaksComparison)
-        }
+        bounds.compares(Set(work.filter { $0.segment.host == nil }.map(\.provider)), since: since, lost: lost)
     }
     func summary() -> HistorySummary {
         let live = work.filter { $0.intersects(current) }
@@ -213,18 +225,21 @@ extension HistoryAnalytics {
     }
 
     func cache(in range: HistoryRange) -> HistoryCache? {
-        var result = HistoryCache(), projects: [HistoryFolder: Int] = [:]
-        var extra: [AgentProvider: Double] = [:], unavailable = Set<AgentProvider>()
-        var hasEvidence = false
+        HistoryCache([cacheParts(in: range, folder: \.project)], hideProjectNames: query.hideProjectNames)
+    }
+
+    func cacheParts(in range: HistoryRange, folder: (HistoryWork) -> String?) -> [HistoryCachePart] {
+        struct Place: Hashable { let provider: AgentProvider; let folder, host: String? }
+        var parts: [Place: HistoryCachePart] = [:]
+        func add(_ item: HistoryWork, _ change: (inout HistoryCachePart) -> Void) {
+            let place = Place(provider: item.provider, folder: folder(item), host: item.segment.host)
+            change(&parts[place, default: .init(provider: place.provider, project: place.folder, host: place.host)])
+        }
         for (_, items) in Dictionary(grouping: work.filter { !$0.accounting }, by: { $0.segment.session }) {
             let compactions = items.flatMap { $0.segment.compactions }.sorted { $0.at < $1.at }
             for item in items {
-                for c in item.segment.compactions where range.contains(c.at) && c.trigger == .automatic {
-                    hasEvidence = true; result.automatic += 1
-                    if let name = item.project, !query.hideProjectNames {
-                        projects[HistoryFolder(name: name, host: item.segment.host), default: 0] += 1
-                    }
-                }
+                let count = item.segment.compactions.filter { range.contains($0.at) && $0.trigger == .automatic }.count
+                if count > 0 { add(item) { $0.automatic += count } }
             }
             guard let provider = items.first?.provider else { continue }
             // A resumed session can contain thousands of requests. Sort
@@ -241,7 +256,7 @@ extension HistoryAnalytics {
                 guard let r = items[entry.item].segment.requests[entry.id] else { continue }
                 defer { prior = r }
                 guard range.contains(r.at), !r.partial, r.tokens.total != nil, let write = r.tokens.write else { continue }
-                hasEvidence = true; result.eligible += 1
+                add(items[entry.item]) { $0.eligible += 1 }
                 guard let previous = prior, !previous.partial, previous.scope == r.scope, previous.model == r.model,
                       let oldRead = previous.tokens.read, let oldWrite = previous.tokens.write, oldRead + oldWrite >= 10_000,
                       write >= 10_000, let input = r.tokens.input, let read = r.tokens.read,
@@ -249,28 +264,16 @@ extension HistoryAnalytics {
                       !compactions.contains(where: { $0.at >= previous.at && $0.at <= r.at }) else { continue }
                 let pause = (r.start ?? r.at) - (previous.end ?? previous.at)
                 if provider == .claude && pause <= 3_600_000 { continue }
-                result.rewrites += 1
-                guard let premium = pricing.rewritePremium(r, provider: provider, reused: min(write, oldRead + oldWrite)) else {
-                    unavailable.insert(provider); continue
+                let premium = pricing.rewritePremium(r, provider: provider, reused: min(write, oldRead + oldWrite))
+                let point = provider == .deepseek ? 1 : weekly(provider)?.point(at: r.at, scope: r.scope)
+                add(items[entry.item]) { part in
+                    part.rewrites += 1
+                    if let premium, let point { part.extra = (part.extra ?? 0) + premium / point }
+                    else { part.unpriced = true }
                 }
-                if provider == .deepseek { extra[provider, default: 0] += premium }
-                else if let point = weekly(provider)?.point(at: r.at, scope: r.scope) { extra[provider, default: 0] += premium / point }
-                else { unavailable.insert(provider) }
             }
         }
-        if let top = projects.min(by: {
-            if $0.value != $1.value { return $0.value > $1.value }
-            return ($0.key.name, $0.key.host ?? "") < ($1.key.name, $1.key.host ?? "")
-        }) {
-            result.topProject = top.key.name
-            result.topHost = top.key.host
-            result.topCount = top.value
-        }
-        result.extra = extra.keys.sorted(by: HarnessRegistry.orderedBefore).compactMap { p in
-            guard !unavailable.contains(p) else { return nil }
-            return .init(provider: p, points: p == .deepseek ? nil : extra[p], cny: p == .deepseek ? extra[p] : nil)
-        }
-        return hasEvidence ? result : nil
+        return Array(parts.values)
     }
 
     package func periodPage() -> HistoryPeriodPage {

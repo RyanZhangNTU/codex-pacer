@@ -76,7 +76,7 @@ final class HistoryChartTests: XCTestCase {
         var usage = HistoryUsage()
         XCTAssertEqual([TaskColumn.time, .value, .quota].map { $0.text(usage) }, ["—", "—", "—"])
         XCTAssertEqual([TaskColumn.time, .tokens, .value, .quota].map { $0.text(nil) }, ["", "", "", ""])
-        usage.runningMS = 60_000; usage.estimatedPoints = 0.4
+        usage.runningMS = 60_000; usage.share = .init(points: 0.4)
         XCTAssertEqual([TaskColumn.time, .quota].map { $0.text(usage) }, [HistoryFormat.duration(60_000), HistoryFormat.percentCell(0.4)])
         usage.cny = 3.2
         XCTAssertEqual(TaskColumn.quota.text(usage), HistoryFormat.money(3.2))

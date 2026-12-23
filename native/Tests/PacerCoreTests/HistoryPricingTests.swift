@@ -21,7 +21,7 @@ final class HistoryPricingTests: XCTestCase {
         r.speed = .standard
         check(.claude, 72008 + 18000 + 2000 + 12800 + 3960)
         r.tokens.write1h = nil
-        XCTAssertFalse(pricing.weight(r, provider: .claude).eligible)
+        XCTAssertNil(pricing.share(r, provider: .claude, point: 1).shown)
         r.tokens = .init(input: 50000, read: 220000, write: 2000, output: 1000)
         r.model = "gpt-6.3-astra"; r.speed = .unspecified
         check(.codex, 52000 * 8 + 220000 * 0.4 + 40000)
@@ -31,12 +31,19 @@ final class HistoryPricingTests: XCTestCase {
         check(.codex, 2 * (52000 * 16 + 220001 * 0.8 + 60000))
         r.model = "gpt-6.2-sol"
         check(.codex, 2 * (52000 * 4 + 220001 * 0.2 + 15000))
-        XCTAssertFalse(pricing.weight(r, provider: .claude).eligible)
+        XCTAssertNil(pricing.share(r, provider: .claude, point: 1).shown)
         r.model = "gpt-6.2-sol-unknown"
         XCTAssertEqual(pricing.weight(r, provider: .codex).unknown, 273001)
-        XCTAssertTrue(HistoryWeight(raw: 100, unknown: 2, usd: 1).eligible)
-        XCTAssertFalse(HistoryWeight(raw: 100, unknown: 3, usd: 1).eligible)
-        XCTAssertTrue(HistoryWeight(raw: 100, usd: 1, incomplete: 1).eligible)
+        // A request that reported only its output doesn't hide the rest.
+        r.model = "gpt-6.2-sol"; r.speed = .standard; r.tokens = .init(input: 98, read: 0, write: 0, output: 0)
+        var share = pricing.share(r, provider: .codex, point: 1e-6)
+        r.tokens = .init(output: 100)
+        share.add(pricing.share(r, provider: .codex, point: 1e-6))
+        XCTAssertNotNil(share.shown)
+        share.add(.init(tokens: 2, unpriced: 2))
+        XCTAssertNotNil(share.shown)
+        share.add(.init(tokens: 1, unpriced: 1))
+        XCTAssertNil(share.shown)
     }
     func testRejectMissingProvenanceDuplicatesAndMalformedTiers() throws {
         let path = try XCTUnwrap(L10n.sharedResourceBundle.url(forResource: "history-pricing-v1", withExtension: "json"))

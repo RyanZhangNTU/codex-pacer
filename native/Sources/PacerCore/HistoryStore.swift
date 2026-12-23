@@ -24,8 +24,25 @@ package struct HistoryStatus: Sendable {
     package var revision: UInt64 = 0
 }
 
-/// How far the logs of SSH and WSL hosts are recorded, so that a reader that
-/// connects again goes on where the last one stopped.
+/// How far one service's logs on this Mac are recorded.
+struct HistoryLocalPosition: Codable, Equatable, Sendable {
+    /// The digest of the home whose logs these are.
+    var home: String
+    /// Stored through here.
+    var through: Int
+    /// Nobody has followed them since: the module is off or reads another home.
+    var off: Int?
+    /// Neither recorded nor read later.
+    private(set) var lost: [Range<Int>] = []
+
+    init(home: String, through: Int) { self.home = home; self.through = through }
+    mutating func lose(_ span: Range<Int>) {
+        lost = Array(HistoryRange.union(lost + [span]).suffix(256))
+    }
+}
+
+/// How far each reader's logs are recorded, so that the next one goes on where
+/// the last one stopped.
 struct HistoryResume: Codable, Equatable, Sendable {
     /// Recorded without a break from `since`, and stored through `through`.
     struct Point: Codable, Equatable, Sendable {
@@ -36,10 +53,21 @@ struct HistoryResume: Codable, Equatable, Sendable {
     /// The identity a machine was first recorded under, by the digest of each
     /// name or route that has reached it.
     var hosts: [String: String] = [:]
+    /// This Mac's own logs, by service.
+    var local: [String: HistoryLocalPosition] = [:]
 
     mutating func bound() {
         while points.count > 64, let oldest = points.min(by: { $0.value.through < $1.value.through }) { points[oldest.key] = nil }
         while hosts.count > 256, let first = hosts.keys.min() { hosts[first] = nil }
+    }
+}
+
+extension HistoryResume {
+    init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        points = try values.decode([String: Point].self, forKey: .points)
+        hosts = try values.decode([String: String].self, forKey: .hosts)
+        local = try values.decodeIfPresent([String: HistoryLocalPosition].self, forKey: .local) ?? [:]
     }
 }
 

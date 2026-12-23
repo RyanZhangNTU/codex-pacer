@@ -162,19 +162,18 @@ struct HistoryOverviewBuilder {
     let calendar: Calendar
     let now: Int
     let since: Int
+    /// When each service's tasks on this Mac were not recorded.
+    let lost: [AgentProvider: [HistoryRange]]
     let rollups: [HistoryDayRollup]
 
     private var current: HistoryRange { bounds.current }
 
-    private func selected(_ key: HistoryGroupKey) -> Bool {
-        if let p = query.provider, key.provider != p { return false }
-        if let project = query.project { return key.project == project && key.host == query.host }
-        if let host = query.host { return key.host == host }
+    private func selected(_ key: HistoryGroupKey) -> Bool { selected(key.provider, key.project, key.host) }
+    private func selected(_ provider: AgentProvider, _ project: String?, _ host: String?) -> Bool {
+        if let p = query.provider, provider != p { return false }
+        if let name = query.project { return project == name && host == query.host }
+        if let machine = query.host { return host == machine }
         return true
-    }
-    private func selected(_ row: HistoryTaskRow) -> Bool {
-        selected(HistoryGroupKey(provider: row.provider, model: row.model, project: row.project, host: row.host,
-                                 delegated: row.origin == .delegated, transport: row.transport))
     }
     private func sum(_ days: [HistoryDayRollup], in range: HistoryRange) -> HistoryUsage? {
         var total = HistoryUsage(), any = false
@@ -204,20 +203,11 @@ struct HistoryOverviewBuilder {
         return copy
     }
     private var comparable: Bool {
-        guard bounds.previous.lowerBound >= since, !bounds.previous.isEmpty else { return false }
-        let from = bounds.previous, to = current
-        var relevant = Set<AgentProvider>()
-        for day in rollups where from.overlaps(day.day..<day.end) || to.overlaps(day.day..<day.end) {
-            for cell in day.cells where cell.key.host == nil && selected(cell.key) { relevant.insert(cell.key.provider) }
+        var services = Set<AgentProvider>()
+        for day in rollups where bounds.previous.overlaps(day.day..<day.end) || current.overlaps(day.day..<day.end) {
+            for cell in day.cells where cell.key.host == nil && selected(cell.key) { services.insert(cell.key.provider) }
         }
-        for day in rollups {
-            for (provider, times) in day.gaps where relevant.contains(provider) {
-                if times.contains(where: { (from.contains($0) && $0 != from.lowerBound) || (to.contains($0) && $0 != to.lowerBound) }) {
-                    return false
-                }
-            }
-        }
-        return true
+        return bounds.compares(services, since: since, lost: lost)
     }
 
     func build() -> HistoryOverview {
@@ -280,7 +270,7 @@ struct HistoryOverviewBuilder {
                 }
             }
         }
-        if let a = usage, let b = previous, !a.partial, !b.partial {
+        if let a = usage, let b = previous {
             list.compare(.tokens, a.tokens.total, b.tokens.total, minimum: 10000, service: query.provider)
             list.compare(.time, a.runningMS, b.runningMS, minimum: 300000, service: query.provider)
             for row in models {
@@ -649,30 +639,7 @@ struct HistoryOverviewBuilder {
     }
 
     private func cache(_ days: [HistoryDayRollup]) -> HistoryCache? {
-        var result = HistoryCache(), any = false
-        var extra: [AgentProvider: (points: Double?, cny: Double?)] = [:]
-        var folders: [HistoryFolder: Int] = [:]
-        for day in days {
-            for (folder, count) in day.compactions { folders[folder, default: 0] += count }
-            guard let cache = day.cache else { continue }
-            any = true
-            result.automatic += cache.automatic; result.rewrites += cache.rewrites; result.eligible += cache.eligible
-            for item in cache.extra {
-                let old = extra[item.provider]
-                extra[item.provider] = (item.points.map { $0 + (old?.points ?? 0) } ?? old?.points,
-                                        item.cny.map { $0 + (old?.cny ?? 0) } ?? old?.cny)
-            }
-        }
-        guard any else { return nil }
-        if !query.hideProjectNames, let top = folders.min(by: {
-            $0.value != $1.value ? $0.value > $1.value : ($0.key.name, $0.key.host ?? "") < ($1.key.name, $1.key.host ?? "")
-        }) {
-            result.topProject = top.key.name; result.topHost = top.key.host; result.topCount = top.value
-        }
-        result.extra = extra.keys.sorted(by: HarnessRegistry.orderedBefore).map {
-            HistoryCacheCost(provider: $0, points: extra[$0]?.points, cny: extra[$0]?.cny)
-        }
-        return result
+        HistoryCache(days.map { $0.cache.filter { selected($0.provider, $0.project, $0.host) } }, hideProjectNames: query.hideProjectNames)
     }
 }
 
@@ -690,9 +657,10 @@ extension HistoryRecorder {
         let from = min(first.historyMS, bounds.previous.lowerBound, bounds.current.lowerBound)
         let interval = DateInterval(start: from.historyDate, end: max(from.historyDate, now))
         let rollups = try await rollups(in: interval, now: now, calendar: calendar, epoch: expected)
+        let lost = await lostTimes(now: now)
         try Task.checkCancellation()
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
-                                      since: expected.since, rollups: rollups).build()
+                                      since: expected.since, lost: lost, rollups: rollups).build()
     }
 }
 
@@ -700,7 +668,7 @@ extension HistoryOverview {
     /// Stats straight from recorded days, for previews and tests: one rollup
     /// for each local day from the first record to now.
     package static func make(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current,
-                             pricing: HistoryPricing, since: Int = 0) -> HistoryOverview {
+                             pricing: HistoryPricing, since: Int = 0, lost: [AgentProvider: [Range<Int>]] = [:]) -> HistoryOverview {
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         let first = days.flatMap { day in day.segments.values.map(\.start) + day.quota.map(\.at) }.min() ?? now.historyMS
         let from = max(first, since).historyDate
@@ -710,6 +678,6 @@ extension HistoryOverview {
                              pricing: pricing, since: since).rollup()
         }
         return HistoryOverviewBuilder(query: query, bounds: bounds, calendar: calendar, now: now.historyMS,
-                                      since: since, rollups: rollups).build()
+                                      since: since, lost: lost, rollups: rollups).build()
     }
 }

@@ -141,7 +141,7 @@ final class HistoryRecoveryTests: XCTestCase {
             submit([reply(Double(n) * 600 - 30, "evening\(n)")]); mac.quota(quota(Double(n) * 600, 10 + Double(n)))
         }
         // The lid closes, as the app sees it.
-        factory.stop(); recorder.invalidate(.claude, asleep: true)
+        factory.stop(); recorder.invalidate(.claude, .sleep)
         advance(28_800)
         mac = recorder.bind(.claude, home: home)
         factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
@@ -176,7 +176,7 @@ final class HistoryRecoveryTests: XCTestCase {
         func note(_ values: Bool?...) { found += values }
         note(await read(), await read())
         // Asleep in between, or signed out for a while.
-        advance(1); recorder.invalidate(.claude, asleep: true); mac = recorder.bind(.claude, home: home)
+        advance(1); recorder.invalidate(.claude, .sleep); mac = recorder.bind(.claude, home: home)
         note(await read())
         mac.quota(nil)
         note(await read())

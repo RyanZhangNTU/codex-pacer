@@ -1940,8 +1940,8 @@ final class IslandModel: ObservableObject {
         historySources[provider] = (version, source)
         return source
     }
-    private func retireHistory(_ provider: AgentProvider, asleep: Bool = false) {
-        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider, asleep: asleep) }
+    private func retireHistory(_ provider: AgentProvider, _ pause: HistoryPause) {
+        if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider, pause) }
     }
     private let historyStore: QuotaHistoryStore
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
@@ -3825,7 +3825,8 @@ final class IslandModel: ObservableObject {
         if plan.actions.contains(.suspendSources) || plan.actions.contains(.stopSources) {
             remoteHistoryFactory?.stop()
             remoteHistoryFactory = nil
-            for provider in Array(historySources.keys) { retireHistory(provider, asleep: plan.actions.contains(.suspendSources)) }
+            let pause: HistoryPause = plan.actions.contains(.suspendSources) ? .sleep : .quit
+            for provider in Array(historySources.keys) { retireHistory(provider, pause) }
         } else if !plan.changedProviders.isEmpty {
             remoteHistoryFactory?.update(providers: Set(enabledProviders), resetting: plan.changedProviders)
             if !plan.changedProviders.isDisjoint(with: [.codex, .claude]), remoteHistoryFactory != nil {
@@ -3857,7 +3858,7 @@ final class IslandModel: ObservableObject {
                 pruneQuotaHistory(at: now)
                 historyRecorder?.maintenance()
             case .resetSource(let provider):
-                retireHistory(provider)
+                retireHistory(provider, .off)
                 activityAdapters[provider]?.reset()
             case .updateActivityPolicy: logWatcher.update(watchedLogURLs, interval: activityRefreshPolicy.interval)
             case .cloud: syncClaudeCloudMonitor()
