@@ -41,14 +41,11 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     /// What the task does now and since when.
     package struct Step: Equatable, Sendable {
         package let text: String
-        /// Said instead where the command follows on the same line.
-        package var verb: String?
         /// The command its call runs.
         package var command: String?
         /// More calls that run at the same time.
         package var others = 0
         package var since: Date?
-        package var beforeCommand: String { command == nil ? text : verb ?? text }
     }
     /// A subagent or a run given to Codex.
     package struct Line: Equatable, Identifiable, Sendable {
@@ -278,7 +275,7 @@ extension OverviewTask.Step {
     init(_ call: HistoryOpenWork, commands: [String: String], others: Int, unnamed: String) {
         let typed = commands[call.id].map(OverviewTask.command)
         self.init(text: typed != nil ? L10n.text("overview.runs_command") : call.tool.map(OverviewTask.runs) ?? unnamed,
-                  verb: typed != nil ? L10n.text("overview.runs") : nil, command: typed, others: others, since: call.start.historyDate)
+                  command: typed, others: others, since: call.start.historyDate)
     }
 
     /// What a task without a row on the island does, from its records alone.

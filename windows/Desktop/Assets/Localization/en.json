@@ -1640,7 +1640,6 @@
     "overview.more_running": "%ld more running",
     "overview.quota_used": "Quota used",
     "overview.quota_used.help": "Share of the weekly limit. Pay-as-you-go services show their cost.",
-    "overview.runs": "Running",
     "overview.runs_command": "Running a command",
     "overview.took": "Time",
     "overview.turn": "This turn",

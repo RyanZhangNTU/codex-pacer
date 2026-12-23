@@ -54,7 +54,7 @@ final class OverviewPresentationTests: XCTestCase {
         .init(id: id, name: name, start: at - ago, end: end.map { at - $0 }, mode: mode)
     }
     private func runs(_ command: String, others: Int = 0, ago: Double) -> OverviewTask.Step {
-        .init(text: L10n.text("overview.runs_command"), verb: L10n.text("overview.runs"), command: command, others: others, since: now.addingTimeInterval(-ago))
+        .init(text: L10n.text("overview.runs_command"), command: command, others: others, since: now.addingTimeInterval(-ago))
     }
 
     // MARK: What a task does now
@@ -80,7 +80,6 @@ final class OverviewPresentationTests: XCTestCase {
         let build = call("build", ago: 50_000), look = call("look", "mcp__browser__screenshot", ago: 4_000), server = call("server", ago: 300_000, .background)
         let named = try step([look, server, build], commands: ["build": "cd app && make test"])
         XCTAssertEqual(named, runs("make test", others: 1, ago: 50))
-        XCTAssertEqual(named.beforeCommand, L10n.text("overview.runs"))
         // Before its command is found, and on a host, the call is just a command.
         XCTAssertEqual(try step([build]), .init(text: L10n.text("overview.runs_command"), since: now.addingTimeInterval(-50)))
         XCTAssertEqual(try step([call("shell", "exec_command", ago: 50_000)]).text, L10n.text("overview.runs_command"))
@@ -91,7 +90,6 @@ final class OverviewPresentationTests: XCTestCase {
         // A request says which command it is about, unless several could be.
         let asks = try step([build], commands: ["build": "make test"], attention: .approval)
         XCTAssertEqual(asks.command, "make test")
-        XCTAssertEqual(asks.beforeCommand, asks.text)
         XCTAssertEqual(asks.since, now.addingTimeInterval(-9))
         XCTAssertNil(try step([build, look], commands: ["build": "make test"], attention: .approval).command)
     }

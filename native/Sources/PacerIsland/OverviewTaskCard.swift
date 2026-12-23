@@ -190,11 +190,7 @@ struct OverviewTaskRow: View, Equatable {
     /// What it does now and where, and its model under its speed.
     private var state: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(task.step.text).foregroundStyle(task.state == .waiting ? MainPalette.attention : .primary)
-                if task.step.command == nil { OverviewOthers(count: task.step.others) }
-                if let since = task.step.since, known { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
-            }.fixedSize()
+            OverviewStepState(step: task.step, color: task.state == .waiting ? MainPalette.attention : .primary, time: known ? time : nil)
             TaskPlaces(places: task.places).font(.system(size: 11.5))
             Spacer(minLength: 0).layoutPriority(-1)
             TaskModel(name: task.model, effort: task.effort, provider: task.provider)
@@ -208,18 +204,35 @@ struct OverviewOthers: View {
     var body: some View { if count > 0 { Text("+" + HistoryFormat.count(count)).foregroundStyle(.secondary).fixedSize() } }
 }
 
-/// On one gray line, what an agent does now or a job in the background, and for how long.
+/// What a task or an agent of it does now, and for how long. The command
+/// follows the time, which would read like a part of it at its end.
+struct OverviewStepState: View {
+    let step: OverviewTask.Step
+    let color: Color
+    let time: OverviewTime?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(step.text).foregroundStyle(color)
+            if step.command == nil { OverviewOthers(count: step.others) }
+            if let since = step.since, let time { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
+        }.fixedSize()
+    }
+}
+
+/// On one gray line, what an agent does now or a job in the background.
 struct OverviewStepText: View {
     let step: OverviewTask.Step
     var needsUser = false
     let time: OverviewTime
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(step.beforeCommand).foregroundStyle(needsUser ? AnyShapeStyle(MainPalette.attention) : AnyShapeStyle(.secondary)).fixedSize()
-            if let command = step.command { Text(command).font(.system(size: 11.5, design: .monospaced)) }
-            OverviewOthers(count: step.others)
-            if let since = step.since { OverviewClock(since: since, time: time) }
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            OverviewStepState(step: step, color: needsUser ? MainPalette.attention : .secondary, time: time)
+            if let command = step.command {
+                Text(command).font(.system(size: 11.5, design: .monospaced))
+                OverviewOthers(count: step.others)
+            }
         }
         .foregroundStyle(.secondary).accessibilityElement(children: .combine)
     }

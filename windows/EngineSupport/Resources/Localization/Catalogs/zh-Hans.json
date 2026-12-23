@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "8ece8f2e36c72be07cd4c11814cd3d6ad19541965601e1eaa77bceb9ffb73935",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "f0e975d6d8c4602da1c1affdc5cc414f4b810122d475ca792038457d1aade630",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -1644,7 +1644,6 @@
     "overview.more_running": "\u53e6\u6709 %ld \u4e2a\u8fd0\u884c\u4e2d",
     "overview.quota_used": "\u5360\u7528\u989d\u5ea6",
     "overview.quota_used.help": "\u5360\u6bcf\u5468\u989d\u5ea6\u7684\u6bd4\u4f8b\uff1b\u6309\u91cf\u4ed8\u8d39\u7684\u670d\u52a1\u663e\u793a\u82b1\u8d39",
-    "overview.runs": "\u8fd0\u884c",
     "overview.runs_command": "\u8fd0\u884c\u547d\u4ee4",
     "overview.took": "\u7528\u65f6",
     "overview.turn": "\u672c\u8f6e\u7528\u65f6",

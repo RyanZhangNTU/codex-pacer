@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "96a0754f05e9044fe53fa0cf403f807c5dad78c20f437eb6444d97a98df57441",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "d9e433778a4fc1a6061ca9c51b77e1047787c8eb52a7f7f6463c172e7f70df37",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -1644,7 +1644,6 @@
     "overview.more_running": "%ld more running",
     "overview.quota_used": "Quota used",
     "overview.quota_used.help": "Share of the weekly limit. Pay-as-you-go services show their cost.",
-    "overview.runs": "Running",
     "overview.runs_command": "Running a command",
     "overview.took": "Time",
     "overview.turn": "This turn",

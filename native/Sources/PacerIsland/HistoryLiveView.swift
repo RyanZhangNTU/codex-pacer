@@ -195,10 +195,13 @@ struct HistoryLiveCard: View {
         let quiet = at - max(live.lastEvent, presentation?.activity.lastObserved.map(Self.ms) ?? 0)
         return HStack(spacing: 8) {
             HistoryLivePulse(color: tint).frame(width: 15, height: 15).accessibilityHidden(true)
-            Text(step.beforeCommand).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(waiting ? MainPalette.attention : .primary).fixedSize()
-            if let command = step.command { Text(command).font(.system(size: 12, design: .monospaced)) }
-            if step.others > 0 { Text("+" + F.count(step.others)).foregroundStyle(.secondary).fixedSize() }
+            Text(step.text).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(waiting ? MainPalette.attention : .primary).fixedSize()
+            if step.command == nil { OverviewOthers(count: step.others) }
             if let since = step.since { Text(Self.clock(at - Self.ms(since))).foregroundStyle(.secondary).fixedSize() }
+            if let command = step.command {
+                Text(command).font(.system(size: 12, design: .monospaced))
+                OverviewOthers(count: step.others)
+            }
             Spacer(minLength: 8)
             // A long step is normal; only say so once nothing has arrived for a while.
             if quiet >= 15_000, step.since == nil { Text(historyLabel("liveQuiet", F.duration(quiet / 1000 * 1000))).historyNote().fixedSize() }

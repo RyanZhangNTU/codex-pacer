@@ -1135,7 +1135,6 @@
 "overview.ended_at" = "结束";
 "overview.all_tasks" = "全部任务";
 "overview.balance" = "余额";
-"overview.runs" = "运行";
 "overview.codex" = "Codex 协作";
 "overview.runs_command" = "运行命令";
 "overview.finished" = "%ld 个已完成";

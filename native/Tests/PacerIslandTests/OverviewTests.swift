@@ -289,7 +289,7 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(asks.state, .waiting)
         XCTAssertEqual(asks.step.command, "npm publish --access public --tag latest")
         let app = try card("app").task
-        XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs_command"), verb: L10n.text("overview.runs"), command: example.commands["test"],
+        XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs_command"), command: example.commands["test"],
                                        others: 1, since: example.now.addingTimeInterval(-47)))
         XCTAssertEqual(app.jobs, [.init(text: historyLabel("background"), command: example.commands["server"], since: example.now.addingTimeInterval(-720))])
         XCTAssertTrue(app.branches.isEmpty)

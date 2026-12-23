@@ -1135,7 +1135,6 @@
 "overview.ended_at" = "Ended";
 "overview.all_tasks" = "All Tasks";
 "overview.balance" = "Balance";
-"overview.runs" = "Running";
 "overview.codex" = "Codex";
 "overview.runs_command" = "Running a command";
 "overview.finished" = "%ld finished";

@@ -1640,7 +1640,6 @@
     "overview.more_running": "另有 %ld 个运行中",
     "overview.quota_used": "占用额度",
     "overview.quota_used.help": "占每周额度的比例；按量付费的服务显示花费",
-    "overview.runs": "运行",
     "overview.runs_command": "运行命令",
     "overview.took": "用时",
     "overview.turn": "本轮用时",
