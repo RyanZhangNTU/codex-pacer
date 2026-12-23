@@ -347,8 +347,11 @@ struct HistoryKey: Sendable {
         let bytes = DeepSeekHistoryCredential.authenticationCode(message: Data(input.utf8), key: secret)
         return String(Data(bytes.prefix(16)).base64EncodedString().prefix(22))
     }
-    func session(_ provider: AgentProvider, home: URL, thread: String) -> String {
-        digest("session", provider.rawValue, home.standardizedFileURL.path, thread)
+    func session(_ provider: AgentProvider, home: URL, thread: String) -> String { session(provider, home: home)(thread) }
+    /// For a look through many threads of one home.
+    func session(_ provider: AgentProvider, home: URL) -> (_ thread: String) -> String {
+        let path = home.standardizedFileURL.path
+        return { digest("session", provider.rawValue, path, $0) }
     }
 }
 

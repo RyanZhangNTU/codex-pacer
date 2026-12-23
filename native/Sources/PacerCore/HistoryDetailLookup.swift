@@ -178,22 +178,21 @@ package struct HistoryDetailLookup: Sendable {
         return live
     }
 
-    private func transcript(_ id: String, provider: AgentProvider, home: URL, key: HistoryKey) -> Candidate? {
+    private func transcript(_ id: String, provider: AgentProvider, home: URL, key: HistoryKey) -> Transcript? {
         let thread = transcripts.thread(id)
-        if let thread, let file = transcripts.file(id), files.metadata(file)?.isRegularFile == true { return Candidate(url: file, thread: thread) }
-        var found: [Candidate] = []
+        if let thread, let file = transcripts.file(id), files.metadata(file)?.isRegularFile == true { return .init(url: file, thread: thread) }
+        var found: Transcript?
         if provider == .claude, let thread, provider.validatedSessionID(thread) == thread {
             // Claude Code names the file after the thread, so only the folders are listed.
-            let root = home.appendingPathComponent("projects")
-            guard files.metadata(root)?.isDirectory == true, let folders = try? files.entries(in: root, maximum: 1024) else { return nil }
-            found = folders.map { Candidate(url: $0.appendingPathComponent(thread + ".jsonl"), thread: thread) }
-                .filter { files.metadata($0.url)?.isRegularFile == true }
-        } else {
-            found = candidates(provider, home: home).filter { key.session(provider, home: home, thread: $0.thread) == id }
+            guard let folders = try? files.entries(in: home.appendingPathComponent("projects")) else { return nil }
+            found = folders.map { $0.appendingPathComponent(thread + ".jsonl") }
+                .compactMap { url in files.metadata(url).flatMap { $0.isRegularFile ? (url, $0.modified) : nil } }
+                .max { $0.1 < $1.1 }.map { .init(url: $0.0, thread: thread) }
+        } else if let source = find([id], provider: provider, home: home, key: key)[id], let url = source.url {
+            found = .init(url: url, thread: source.thread)
         }
-        guard found.count == 1 else { return nil }
-        transcripts.remember(found[0].url, for: id)
-        return found[0]
+        if let found { transcripts.remember(found.url, for: id) }
+        return found
     }
 
     /// Titles show on one line. A first message that spans lines keeps its
@@ -205,31 +204,50 @@ package struct HistoryDetailLookup: Sendable {
         return line.map { String($0.prefix(240)) }
     }
 
-    private struct Candidate { var url: URL; var thread: String; var title: String? }
-    private func candidates(_ provider: AgentProvider, home: URL) -> [Candidate] {
-        if provider == .codex {
-            return SessionIndex.entries(home: home, limit: 256).compactMap { entry in
-                guard let thread = CodexRolloutName.threadID(of: entry.url) else { return nil }
-                return Candidate(url: entry.url, thread: thread, title: Self.titleLine(entry.title))
+    private struct Transcript { let url: URL, thread: String }
+    private struct Conversation { let thread: String, title: String?, url: URL? }
+
+    /// The conversations of these tasks, by History id.
+    private func find(_ wanted: Set<String>, provider: AgentProvider, home: URL, key: HistoryKey) -> [String: Conversation] {
+        let digest = key.session(provider, home: home)
+        guard provider != .codex else {
+            var ids: [String: String] = [:]
+            let known = SessionIndex.conversations(home: home, count: wanted.count) { thread in
+                let id = digest(thread)
+                guard wanted.contains(id) else { return false }
+                ids[thread] = id
+                return !Task.isCancelled
+            }
+            return Dictionary(known.compactMap { row in
+                ids[row.thread].map { ($0, Conversation(thread: row.thread, title: Self.titleLine(row.title), url: rollout(row.rollout, home: home))) }
+            }, uniquingKeysWith: { first, _ in first })
+        }
+        // Claude Code names a transcript after its conversation and DeepSeek a
+        // folder, so every name is checked and no file is opened for it. One
+        // that went on in another folder counts where it was written last.
+        guard provider == .claude || provider == .deepseek,
+              let folders = try? files.entries(in: home.appendingPathComponent(provider == .claude ? "projects" : "sessions")) else { return [:] }
+        var found: [String: (Conversation, Date)] = [:]
+        for folder in folders {
+            guard !Task.isCancelled else { return [:] }
+            guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder) else { continue }
+            for entry in entries {
+                let thread = provider == .deepseek ? DeepSeekSessionLog.sessionID(entry.lastPathComponent)
+                    : entry.pathExtension == "jsonl" ? provider.validatedSessionID(entry.deletingPathExtension().lastPathComponent) : nil
+                guard let thread, case let id = digest(thread), wanted.contains(id) else { continue }
+                let url = provider == .deepseek ? entry.appendingPathComponent(DeepSeekSessionReader.logName) : entry
+                guard let meta = files.metadata(url), meta.isRegularFile, found[id].map({ $0.1 < meta.modified }) ?? true else { continue }
+                found[id] = (Conversation(thread: thread, title: nil, url: url), meta.modified)
             }
         }
-        guard provider == .claude || provider == .deepseek else { return [] }
-        let root = home.appendingPathComponent(provider == .claude ? "projects" : "sessions")
-        guard files.metadata(root)?.isDirectory == true, let folders = try? files.entries(in: root, maximum: 1024) else { return [] }
-        var found: [Candidate] = []
-        for folder in folders.prefix(64) {
-            guard !Task.isCancelled else { return [] }
-            guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder, maximum: 2048) else { continue }
-            for entry in entries.prefix(256) {
-                if provider == .claude, entry.pathExtension == "jsonl",
-                   let id = provider.validatedSessionID(entry.deletingPathExtension().lastPathComponent) {
-                    found.append(.init(url: entry, thread: id))
-                } else if provider == .deepseek, let id = DeepSeekSessionLog.sessionID(entry.lastPathComponent) {
-                    found.append(.init(url: entry.appendingPathComponent(DeepSeekSessionReader.logName), thread: id))
-                }
-            }
-        }
-        return found
+        return found.mapValues(\.0)
+    }
+
+    /// Where a Codex rollout is now: archiving a conversation moves its file,
+    /// and Codex compresses one that has not been written to for some days.
+    private func rollout(_ file: URL, home: URL) -> URL? {
+        let archived = home.appendingPathComponent("archived_sessions").appendingPathComponent(file.lastPathComponent)
+        return [file, archived].flatMap { [$0, $0.appendingPathExtension("zst")] }.first { files.metadata($0)?.isRegularFile == true }
     }
 
     private func resolve(_ rows: [HistorySegment], commands: Bool, agents: [HistorySegment] = []) async -> [String: HistoryLiveDetail] {
@@ -239,40 +257,41 @@ package struct HistoryDetailLookup: Sendable {
         for (provider, selected) in Dictionary(grouping: rows, by: \.provider) {
             guard let home = homes[provider] else { continue }
             let grouped = Dictionary(grouping: selected, by: \.session)
-            var matches: [String: [Candidate]] = [:]
-            for candidate in candidates(provider, home: home) {
+            for (id, source) in find(Set(grouped.keys), provider: provider, home: home, key: key) {
                 guard !Task.isCancelled else { return [:] }
-                let id = key.session(provider, home: home, thread: candidate.thread)
-                if grouped[id] != nil { matches[id, default: []].append(candidate) }
-            }
-            for (id, choices) in matches where choices.count == 1 {
-                guard !Task.isCancelled else { return [:] }
-                let source = choices[0]
-                guard let task = grouped[id], let meta = files.metadata(source.url), meta.isRegularFile else { continue }
+                guard let task = grouped[id] else { continue }
                 var live = HistoryLiveDetail(title: source.title ?? task.first?.project)
-                if provider == .claude, !agents.isEmpty {
-                    live.agents = claudeAgents(of: source.url, home: home, key: key, wanted: Set(agents.map(\.session)))
-                }
-                if commands || provider != .codex {
+                if let url = source.url {
+                    if provider == .claude, !agents.isEmpty {
+                        live.agents = claudeAgents(of: url, home: home, key: key, wanted: Set(agents.map(\.session)))
+                    }
                     let limit = min(remaining, commands ? 8 << 20 : 128 << 10)
-                    guard limit > 0, let count = read(source, meta: meta, provider: provider, home: home, limit: limit, task: task,
-                                                      key: key, commands: commands, into: &live) else { continue }
-                    remaining -= count
-                    guard !Task.isCancelled else { return [:] }
+                    if commands || provider != .codex, limit > 0, let meta = files.metadata(url), meta.isRegularFile {
+                        remaining -= read(.init(url: url, thread: source.thread), meta: meta, provider: provider, home: home, limit: limit,
+                                          task: task, key: key, commands: commands, into: &live) ?? 0
+                    }
                 }
                 details[id] = live
             }
         }
-        return details
+        return Task.isCancelled ? [:] : details
     }
 
     /// Reads the last `limit` bytes of a transcript and returns how many there
     /// were; nil when it can't be read. DeepSeek's compressed logs only read
     /// from their start.
-    private func read(_ source: Candidate, meta: PlatformFileMetadata, provider: AgentProvider, home: URL, limit: Int,
+    private func read(_ source: Transcript, meta: PlatformFileMetadata, provider: AgentProvider, home: URL, limit: Int,
                       task: [HistorySegment], key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) -> Int? {
-        let offset = provider != .deepseek && meta.size > UInt64(limit) ? meta.size - UInt64(limit) : 0
-        guard let bytes = try? files.original(source.url, under: home, identity: meta.identity, offset: offset, limit: limit) else { return nil }
+        let bytes: Data, cut: Bool
+        if provider == .codex, source.url.pathExtension == "zst" {
+            guard let end = compressedEnd(of: source.url, meta: meta, home: home, limit: limit) else { return nil }
+            (bytes, cut) = end
+        } else {
+            cut = provider != .deepseek && meta.size > UInt64(limit)
+            guard let end = try? files.original(source.url, under: home, identity: meta.identity,
+                                                offset: cut ? meta.size - UInt64(limit) : 0, limit: limit) else { return nil }
+            bytes = end
+        }
         let lines: [Data]
         if provider == .deepseek {
             guard let decoded = try? ZstdFrameDecoder.decode(bytes, maxDecodedBytes: limit),
@@ -282,13 +301,28 @@ package struct HistoryDetailLookup: Sendable {
         } else {
             // Limit both byte volume and work for a file made of tiny lines.
             lines = bytes.split(separator: 10, maxSplits: 8192, omittingEmptySubsequences: false)
-                .dropFirst(offset > 0 ? 1 : 0).dropLast().filter { $0.count <= 1 << 20 }
+                .dropFirst(cut ? 1 : 0).dropLast().filter { $0.count <= 1 << 20 }
         }
         for line in lines {
             guard !Task.isCancelled else { break }
             project(Data(line), provider: provider, thread: source.thread, task: task, key: key, commands: commands, into: &live)
         }
         return bytes.count
+    }
+
+    /// The last `limit` bytes of a compressed rollout's text, and whether more came before them.
+    private func compressedEnd(of file: URL, meta: PlatformFileMetadata, home: URL, limit: Int) -> (Data, Bool)? {
+        guard let stream = try? ZstdStream() else { return nil }
+        var text = Data(), cut = false, offset: UInt64 = 0
+        func trim() { if text.count > limit { text = Data(text.suffix(limit)); cut = true } }
+        while offset < meta.size {
+            guard !Task.isCancelled,
+                  let bytes = try? files.original(file, under: home, identity: meta.identity, offset: offset, limit: 2 << 20), !bytes.isEmpty,
+                  (try? stream.decode(bytes) { text.append(contentsOf: $0); if text.count > 2 * limit { trim() } }) != nil else { return nil }
+            offset += UInt64(bytes.count)
+        }
+        trim()
+        return stream.ended ? (text, cut) : nil
     }
 
     /// Claude Code describes each subagent beside its transcript, under
@@ -321,10 +355,27 @@ package struct HistoryDetailLookup: Sendable {
         return names
     }
 
-    /// A Codex subagent is a rollout of its own; its first line says what
-    /// started it. Rollouts sit in folders by the day they began.
+    /// Codex's database says what started a subagent. Without an entry there,
+    /// the first line of its own rollout does; rollouts sit in folders by the
+    /// day they began.
     private func codexAgents(_ agents: [HistorySegment], home: URL, key: HistoryKey) -> [String: HistoryAgentName] {
-        let wanted = Set(agents.map(\.session))
+        let wanted = Set(agents.map(\.session)), digest = key.session(.codex, home: home)
+        var names: [String: HistoryAgentName] = [:], ids: [String: String] = [:]
+        func name(_ id: String, _ source: [String: Any]?, header: [String: Any] = [:]) {
+            let subagent = (source?["subagent"] ?? source?["subAgent"]) as? [String: Any]
+            guard let spawn = (subagent?["thread_spawn"] ?? subagent?["threadSpawn"]) as? [String: Any] else { return }
+            names[id] = HistoryAgentName(SubagentDisplay(spawn: spawn, header: header), provider: .codex)
+        }
+        for row in SessionIndex.conversations(home: home, count: wanted.count, wanted: { thread in
+            let id = digest(thread)
+            guard wanted.contains(id) else { return false }
+            ids[thread] = id
+            return true
+        }) {
+            guard let id = ids[row.thread], let source = row.source else { continue }
+            name(id, try? JSONSerialization.jsonObject(with: Data(source.utf8)) as? [String: Any])
+        }
+        guard names.count < wanted.count else { return names }
         var days: [String] = []
         let calendar = Calendar(identifier: .gregorian)
         for agent in agents {
@@ -335,24 +386,19 @@ package struct HistoryDetailLookup: Sendable {
                 if !days.contains(path) { days.append(path) }
             }
         }
-        var names: [String: HistoryAgentName] = [:]
         for path in days.prefix(12) {
             let folder = home.appendingPathComponent("sessions").appendingPathComponent(path)
             guard files.metadata(folder)?.isDirectory == true, let entries = try? files.entries(in: folder, maximum: 4096) else { continue }
             for entry in entries where entry.pathExtension == "jsonl" {
                 guard !Task.isCancelled, names.count < wanted.count else { return names }
                 guard let thread = CodexRolloutName.threadID(of: entry) else { continue }
-                let id = key.session(.codex, home: home, thread: thread)
-                guard wanted.contains(id), let meta = files.metadata(entry), meta.isRegularFile,
+                let id = digest(thread)
+                guard wanted.contains(id), names[id] == nil, let meta = files.metadata(entry), meta.isRegularFile,
                       let bytes = try? files.original(entry, under: home, identity: meta.identity, offset: 0, limit: 65_536),
                       let line = bytes.split(separator: 10, maxSplits: 1, omittingEmptySubsequences: false).first,
                       let row = try? JSONSerialization.jsonObject(with: Data(line)) as? [String: Any],
                       row["type"] as? String == "session_meta", let payload = row["payload"] as? [String: Any] else { continue }
-                let source = payload["source"] as? [String: Any]
-                let subagent = (source?["subagent"] ?? source?["subAgent"]) as? [String: Any]
-                guard let spawn = (subagent?["thread_spawn"] ?? subagent?["threadSpawn"]) as? [String: Any] else { continue }
-                let display = SubagentDisplay(spawn: spawn, header: payload)
-                names[id] = HistoryAgentName(display, provider: .codex)
+                name(id, payload["source"] as? [String: Any], header: payload)
             }
         }
         return names
@@ -362,12 +408,9 @@ package struct HistoryDetailLookup: Sendable {
                          key: HistoryKey, commands: Bool, into live: inout HistoryLiveDetail) {
         guard let doc = try? JSONFieldView.document(line, maximumBytes: 1 << 20),
               let row = try? doc.fields(["type", "sessionId", "customTitle", "sessionTitle", "message", "payload", "data", "isSidechain"]) else { return }
-        func display(_ value: JSONFieldView?, limit: Int) -> String? {
-            guard let text = value?.string(limit: limit), !text.isEmpty else { return nil }
-            return text.components(separatedBy: .controlCharacters).joined(separator: " ")
-        }
-        func add(_ call: String?, _ command: JSONFieldView?) {
-            guard let call, live.commands.count < 512, let text = display(command, limit: 512) else { return }
+        func add(_ call: String?, _ command: String?) {
+            guard let call, live.commands.count < 512, let command, !command.isEmpty else { return }
+            let text = command.components(separatedBy: .controlCharacters).joined(separator: " ")
             for segment in task {
                 let hash = key.digest("tool", segment.id, call)
                 if segment.tools[hash] != nil { live.commands[hash] = text; return }
@@ -381,24 +424,46 @@ package struct HistoryDetailLookup: Sendable {
             for item in items {
                 guard let fields = try? item.fields(["type", "id", "name", "input"]), fields["type"]?.string() == "tool_use",
                       fields["name"]?.string() == "Bash" else { continue }
-                add(fields["id"]?.string(), try? fields["input"]?.fields(["command"])["command"])
+                add(fields["id"]?.string(), (try? fields["input"]?.fields(["command"]))?["command"]?.string(limit: 512))
             }
         } else if provider == .codex {
-            guard let p = try? row["payload"]?.fields(["type", "name", "title", "arguments", "call_id", "id"]) else { return }
+            guard let p = try? row["payload"]?.fields(["type", "name", "title", "arguments", "input", "call_id", "id"]) else { return }
             if row["type"]?.string() == "session_meta", p["id"]?.string() == thread,
                let title = Self.titleLine(p["title"]?.string(limit: 240)) { live.title = title }
-            guard commands, row["type"]?.string() == "response_item", p["type"]?.string() == "function_call",
-                  ["exec_command", "shell_command"].contains(p["name"]?.string() ?? ""),
-                  let arguments = p["arguments"]?.string(limit: 16_384),
-                  let fields = try? JSONFieldView.document(Data(arguments.utf8)).fields(["cmd", "command"]) else { return }
-            add(p["call_id"]?.string(), fields["cmd"] ?? fields["command"])
+            guard commands, row["type"]?.string() == "response_item", let name = p["name"]?.string() else { return }
+            if p["type"]?.string() == "custom_tool_call", name == "exec" {
+                add(p["call_id"]?.string(), p["input"]?.string(limit: 16_384).flatMap(Self.scriptCommand).map { String($0.prefix(512)) })
+            } else if p["type"]?.string() == "function_call", ["exec_command", "shell_command"].contains(name),
+                      let arguments = p["arguments"]?.string(limit: 16_384),
+                      let fields = try? JSONFieldView.document(Data(arguments.utf8)).fields(["cmd", "command"]) {
+                add(p["call_id"]?.string(), (fields["cmd"] ?? fields["command"])?.string(limit: 512))
+            }
         } else if provider == .deepseek {
             guard let data = try? row["data"]?.fields(["title", "name", "callId", "arguments"]) else { return }
             if row["type"]?.string() == "session/title", let title = Self.titleLine(data["title"]?.string(limit: 240)) { live.title = title }
             if commands, row["type"]?.string() == "tool/call", data["name"]?.string() == "bash" {
-                add(data["callId"]?.string(), try? data["arguments"]?.fields(["command"])["command"])
+                add(data["callId"]?.string(), (try? data["arguments"]?.fields(["command"]))?["command"]?.string(limit: 512))
             }
         }
+    }
+
+    /// Codex calls its tools from a script. One that only runs a command goes
+    /// by that command; one that does more has no name of its own.
+    static func scriptCommand(_ script: String) -> String? {
+        let whole = NSRange(script.startIndex..., in: script)
+        guard let pattern = try? NSRegularExpression(pattern: #"\btools\.(\w+)\s*\("#) else { return nil }
+        let calls = pattern.matches(in: script, range: whole).compactMap { match in
+            Range(match.range(at: 1), in: script).map { ($0, String(script[$0])) }
+        }.filter { $0.1 != "mcp__pacer_progress__report_progress" }
+        guard calls.count == 1, let (name, tool) = calls.first, tool == "exec_command",
+              let key = script.range(of: #"\bcmd["']?\s*:\s*["'`]"#, options: .regularExpression, range: name.upperBound..<script.endIndex) else { return nil }
+        let quote = script[script.index(before: key.upperBound)]
+        var text = "", rest = script[key.upperBound...]
+        while let next = rest.popFirst(), next != quote {
+            if next == "\\", let escaped = rest.popFirst() { text.append(escaped == "n" || escaped == "t" ? " " : escaped) }
+            else { text.append(next) }
+        }
+        return text
     }
 }
 

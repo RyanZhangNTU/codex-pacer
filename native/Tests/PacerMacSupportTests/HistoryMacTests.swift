@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import PacerCore
 @testable import PacerMacSupport
@@ -119,6 +120,119 @@ final class HistoryMacTests: XCTestCase {
         let codexNames = await lookup.detail(for: [left, right], hideProjectNames: false)
         XCTAssertEqual(codexNames.agents[left.session], HistoryAgentName(title: "Fix login", type: "explorer"))
         XCTAssertEqual(codexNames.agents[right.session], HistoryAgentName(title: "Add tests", type: "explorer"))
+    }
+
+    /// Codex keeps naming a conversation it archived, and compresses rollouts
+    /// it has not written to for some days.
+    func testArchivedAndCompressedCodexConversationsKeepTitlesCommandsAndAgentNames() async throws {
+        let codex = try folder(), recorder = HistoryRecorder(storage: MacHistoryStorage(root: try folder()))
+        let keyValue = await recorder.lookupKey()
+        let key = try XCTUnwrap(keyValue)
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.codex: codex], files: MacFileSystem())
+        func thread(_ n: Int) -> String { String(format: "019b0000-0000-7000-8000-%012d", n) }
+        func name(_ n: Int) -> String { "rollout-2026-12-01T09-00-00-\(thread(n)).jsonl" }
+        func write(_ path: String, _ bytes: Data) throws {
+            let url = codex.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url)
+        }
+        func row(_ n: Int, parent: String? = nil) -> (HistorySegment, call: String, early: String) {
+            let session = key.session(.codex, home: codex, thread: thread(n)), segment = key.digest("segment", session, "turn")
+            let call = key.digest("tool", segment, "c"), early = key.digest("tool", segment, "old")
+            var row = HistorySegment(id: segment, session: session, provider: .codex, project: "project", start: 1, last: 2, partial: false)
+            row.parent = parent
+            for id in [call, early] { row.tools[id] = HistoryTool(id: id, name: "exec_command") }
+            return (row, call, early)
+        }
+        // What `zstd` makes of a rollout with one call, and of one with 8 MB between its two calls.
+        let short = try XCTUnwrap(Data(base64Encoded: """
+        KLUv/SDZrQQAggkeHXCn1QHmX/Wb7RtdezRJkhz//1ZHsGPWeUnVCecFQ4yPT6uxpCCgwQj6iUBPi/VpOXpDt5wMIHlzVTdfLpmfKt2CPfpyupu3lgrVJQYvZGrb\
+        vaMXGWJ8QU8AwOCccwoBwjn6Yl/QV76m5HHzhMvKPda9ffQ9FPglCgAGIyKg4ewIWkcWUCH/FHTh6kAwECJwFSg=
+        """))
+        let long = try XCTUnwrap(Data(base64Encoded: """
+        KLUv/YBoD2SHAFwEAHJHFhGgb+CRfTypQsh6UAGkUFSMK7bHvyujvhXqIOfOTeS7DDKt+k3CaILaaYJfOm9TRcMeWgU509o75bj1Zhxj5hT3ljxuptHIPHYNbNHN5Sr+7sH32KMdXtk4\
+        EQBK+zDkHJDH1QEEuABogRH0wgnzEakAt4bC1YQzM8A8YYAKQE5IOoMBgK9SqCdcAAAAAgDY/SAHERUAAlwAAAACADn8IIfgFQACXAAAAAIAx/4ghxkVAAFcAAAAAgAo/SAHaRUAAkwA\
+        AAh4AQD8/zkQAlwAAAACABf+IIdxFQABXAAAAAIAePwgB8EVAAJMAAAIeAEA/P85EAJcAAAAAgBn/SCHSRUAAlQAAAABAP3/df25BgJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA\
+        /f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJE\
+        AAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9\
+        /zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQA\
+        AAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/\
+        OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAA\
+        AAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACRAAAAAEA/f85AAJEAAAAAQD9/zkAAkQAAAABAP3/OQACDQMAQsUQEbA9M881kVlPmkhuByU+uuQloNatO85S0QSIlHw7gthxnHfQ\
+        B789Jlf4KHK+uDMm3NPLr1WYPFOQP6L1hor0e9ZeuwkAM4GLCVyeMEAFICf4NPI1AOCjIdPKOJYDIA==
+        """))
+        let plain = #"{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"c","input":"await tools.exec_command({cmd: 'make test'})"}}"#
+        try write("archived_sessions/" + name(1), Data((plain + "\n").utf8))
+        try write("sessions/2026/12/01/" + name(2) + ".zst", short)
+        try write("archived_sessions/" + name(3) + ".zst", long)
+        let agent = #"{"subagent":{"thread_spawn":{"parent_thread_id":"\#(thread(1))","depth":1,"agent_path":"root/fix_login","agent_role":"explorer"}}}"#
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(codex.appendingPathComponent("state_5.sqlite").path, &db), SQLITE_OK)
+        let sessions = codex.path + "/sessions/2026/12/01/", archived = codex.path + "/archived_sessions/"
+        // Hundreds of newer conversations come first.
+        let sql = """
+        CREATE TABLE threads (rollout_path TEXT, archived INTEGER, recency_at_ms INTEGER, thread_source TEXT, title TEXT, source TEXT);
+        WITH RECURSIVE seq(i) AS (VALUES(100) UNION ALL SELECT i+1 FROM seq WHERE i<699)
+        INSERT INTO threads SELECT '\(sessions)rollout-2026-12-01T09-00-00-019b0000-0000-7000-8000-000000000'||i||'.jsonl',0,1000+i,'user','Other',NULL FROM seq;
+        INSERT INTO threads VALUES
+          ('\(archived + name(1))',1,50,'user','Archived',NULL),
+          ('\(sessions + name(2))',0,40,'user','Compressed',NULL),
+          ('\(sessions + name(3))',1,30,'user','Moved',NULL),
+          ('\(sessions + name(4))',0,20,'user','Gone',NULL),
+          ('\(archived + name(5)).zst',1,10,'subagent','','\(agent)');
+        """
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+
+        let rows = (1...4).map { row($0) }
+        let titles = await lookup.titles(for: rows.map(\.0), hideProjectNames: false)
+        XCTAssertEqual(rows.map { titles[$0.0.session] }, ["Archived", "Compressed", "Moved", "Gone"])
+        for (n, command) in [(0, "make test"), (1, "swift build"), (2, "swift build")] {
+            let detail = await lookup.detail(for: [rows[n].0], hideProjectNames: false)
+            XCTAssertEqual(detail.commands, [rows[n].call: command], "Only the end of a long rollout is read")
+        }
+        let gone = await lookup.detail(for: [rows[3].0], hideProjectNames: false)
+        XCTAssertEqual(gone.title, "Gone"); XCTAssertTrue(gone.commands.isEmpty)
+        let helper = row(5, parent: rows[0].0.session).0
+        let named = await lookup.detail(for: [rows[0].0, helper], hideProjectNames: false)
+        XCTAssertEqual(named.agents, [helper.session: HistoryAgentName(title: "Fix login", type: "explorer")])
+    }
+
+    func testAScriptThatOnlyRunsACommandGoesByIt() {
+        func command(_ script: String) -> String? { HistoryDetailLookup.scriptCommand(script) }
+        XCTAssertEqual(command(#"const r = await tools.exec_command({"cmd": "echo \"a\" && python tools.py", workdir: dir}); text(r)"#), #"echo "a" && python tools.py"#)
+        XCTAssertEqual(command("await tools.mcp__pacer_progress__report_progress({percent: 5}); await tools.exec_command({ cmd: `make ${target}` })"), "make ${target}")
+        XCTAssertNil(command(#"await tools.exec_command({cmd: "ls"}); await tools.exec_command({cmd: "pwd"})"#), "It does more than one thing")
+        XCTAssertNil(command(#"await tools.exec_command({cmd: line})"#))
+        XCTAssertNil(command(#"await tools.web__run({cmd: "ls"})"#))
+    }
+
+    /// However many projects there are, every conversation is found; one that
+    /// went on in another folder counts where it was written last.
+    func testTitlesAreFoundAmongManyProjects() async throws {
+        let home = try folder(), recorder = HistoryRecorder(storage: MacHistoryStorage(root: try folder()))
+        let keyValue = await recorder.lookupKey()
+        let key = try XCTUnwrap(keyValue)
+        let lookup = HistoryDetailLookup(recorder: recorder, homes: [.claude: home], files: MacFileSystem())
+        func write(_ thread: String, _ title: String, project: String, modified: Date = Date()) throws {
+            let folder = home.appendingPathComponent("projects/" + project), file = folder.appendingPathComponent(thread + ".jsonl")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data((#"{"type":"custom-title","sessionId":"\#(thread)","customTitle":"\#(title)"}"# + "\n").utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        }
+        var rows: [HistorySegment] = []
+        for i in 0..<80 {
+            try write("task-\(i)", "Title \(i)", project: "project-\(i)")
+            let session = key.session(.claude, home: home, thread: "task-\(i)")
+            rows.append(HistorySegment(id: "s\(i)", session: session, provider: .claude, project: "project", start: 1, last: 2, partial: false))
+        }
+        let first = await lookup.titles(for: Array(rows.prefix(40)), hideProjectNames: false)
+        let rest = await lookup.titles(for: Array(rows.suffix(40)), hideProjectNames: false)
+        XCTAssertEqual(rows.compactMap { first[$0.session] ?? rest[$0.session] }, (0..<80).map { "Title \($0)" })
+        try write("task-0", "Newest", project: "moved")
+        try write("task-0", "Older", project: "another", modified: Date().addingTimeInterval(-600))
+        let moved = await lookup.titles(for: [rows[0]], hideProjectNames: false)
+        XCTAssertEqual(moved[rows[0].session], "Newest")
     }
 
     /// Overview asks again and again while a task runs: its transcript is found
