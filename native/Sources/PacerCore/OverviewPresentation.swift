@@ -80,6 +80,9 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let title: String
     package let state: State
     package let step: Step
+    /// The turn's last command, while the task goes on without one. It keeps
+    /// its line, so what is below stays in place.
+    package let lastCommand: String?
     package let turnStart: Date?
     package let model: String
     package let effort: String?
@@ -105,6 +108,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         id = activity.id; provider = activity.provider; title = row.title
         state = row.attention != nil || row.phase == .waitingForInput ? .waiting : row.phase == .running ? .running : .unconfirmed
         step = Self.step(row, status: row.status, live: live, commands: detail.commands, requestedAt: requestedAt)
+        lastCommand = state == .running && step.command == nil ? live?.lastCommand.flatMap { detail.commands[$0.id] }.map(Self.command) : nil
         turnStart = activity.turnStartedAt ?? live?.turnStart.historyDate
         model = Self.model(row, page) ?? row.model
         effort = row.effort

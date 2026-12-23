@@ -16,7 +16,7 @@ struct OverviewExample {
     private(set) var activities: [SessionActivity] = []
     /// History ids to the island's.
     private(set) var ids: [String: String] = [:]
-    private(set) var commands: [String: String] = [:]
+    var commands: [String: String] = [:]
     private(set) var agents: [String: HistoryAgentName] = [:]
     /// What History finds of the tasks that ended.
     let titles: [String: String]
@@ -413,6 +413,44 @@ final class OverviewTests: XCTestCase {
         state.follow(.init(example.activities, in: tasks))
         for wait in [0, 1, 11, 11, 11, 11] as [Double] { clock.now += wait; await state.read(actions) }
         await fulfillment(of: [asked], timeout: 1)
+    }
+
+    /// The last command stays known after it has ended, also one that was over before the next look.
+    func testTheLastCommandIsKnown() async throws {
+        let name = testDefaultsName("overview")
+        addTeardownBlock { removeTestDefaults(name) }
+        var example = OverviewExample()
+        example.commands.merge(["watch": "npm run watch", "quick": "git status"]) { $1 }
+        let recorder = example.recorder(in: URL(fileURLWithPath: name).deletingLastPathComponent()), actions = example.actions(recorder)
+        let tasks = ActivityTaskPresentation(activities: example.activities, requests: [], inbox: CompletionInbox(), options: .init(), at: example.now)
+        let state = OverviewState(), at = example.now.historyMS
+        state.setVisible(false)
+        state.connect(actions, hidden: false)
+        state.follow(.init(example.activities, in: tasks))
+        // Each read shows a command together with its text, so no row changes its height twice.
+        let published = state.$live.sink { live in
+            for work in live.tasks.pages["app"]?.live?.open ?? [] where example.commands[work.id] != nil {
+                XCTAssertNotNil(live.details["app"]?.commands[work.id])
+            }
+        }
+        defer { published.cancel() }
+        func app(_ tools: [HistoryTool] = []) async throws -> OverviewTask {
+            recorder.queue.sync {
+                recorder.store.edit(HistoryStore.day(at)) { day in for tool in tools { day.segments["app"]?.tools[tool.id] = tool } }
+            }
+            await state.read(actions)
+            return try XCTUnwrap(OverviewScreen.Listing(tasks, state, hidesProjects: false).cards.first { $0.task.id == example.ids["app"] }).task
+        }
+        let command = try XCTUnwrap(example.commands["test"]), running = try await app()
+        XCTAssertEqual(running.step.command, command)
+        XCTAssertNil(running.lastCommand)
+        let calls = example.day.segments["app"]?.tools.values.filter { $0.end == nil && $0.mode == .foreground } ?? []
+        let ended = try await app(calls.map { var call = $0; call.end = at - 4_000; return call } + [HistoryTool(id: "watch", name: "Bash", start: at - 3_000, end: nil, mode: .background)])
+        XCTAssertEqual(ended.jobs.last?.command, "npm run watch")
+        XCTAssertNil(ended.step.command)
+        XCTAssertEqual(ended.lastCommand, command)
+        let next = try await app([HistoryTool(id: "quick", name: "Bash", start: at - 2_000, end: at - 1_000, mode: .foreground)])
+        XCTAssertEqual(next.lastCommand, "git status")
     }
 
     /// A host can name a task after today was read.

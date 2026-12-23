@@ -129,11 +129,12 @@ struct OverviewTaskRow: View, Equatable {
                 headline
                 VStack(alignment: .leading, spacing: 5) {
                     state
-                    if let command = task.step.command {
+                    if let command = task.step.command ?? task.lastCommand {
+                        let ended = task.step.command == nil
                         HStack(spacing: 6) {
                             Text(command).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(task.state == .waiting ? .primary : .secondary)
-                            OverviewOthers(count: task.step.others)
-                        }
+                            if !ended { OverviewOthers(count: task.step.others).font(.system(size: 11.5)) }
+                        }.opacity(ended ? 0.75 : 1).accessibilityHidden(ended)
                     }
                     if known { ForEach(Array(task.jobs.enumerated()), id: \.offset) { OverviewStepText(step: $1, time: time) } }
                 }
@@ -190,7 +191,10 @@ struct OverviewTaskRow: View, Equatable {
     /// What it does now and where, and its model under its speed.
     private var state: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            OverviewStepState(step: task.step, color: task.state == .waiting ? MainPalette.attention : .primary, time: known ? time : nil)
+            ZStack(alignment: .leadingFirstTextBaseline) {
+                OverviewStepState.room
+                OverviewStepState(step: task.step, color: task.state == .waiting ? MainPalette.attention : .primary, time: known ? time : nil)
+            }
             TaskPlaces(places: task.places).font(.system(size: 11.5))
             Spacer(minLength: 0).layoutPriority(-1)
             TaskModel(name: task.model, effort: task.effort, provider: task.provider)
@@ -217,6 +221,15 @@ struct OverviewStepState: View {
             if step.command == nil { OverviewOthers(count: step.others) }
             if let since = step.since, let time { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
         }.fixedSize()
+    }
+
+    /// The room of a usual state, so that what stands after it stays in place
+    /// while the state changes.
+    static var room: some View {
+        HStack(spacing: 6) {
+            Text(["overview.runs_command", "activity.tool", "subagent.waiting_parent"].map { L10n.text($0) }.max { $0.count < $1.count } ?? "")
+            Text("0:00").monospacedDigit()
+        }.fixedSize().hidden().accessibilityHidden(true)
     }
 }
 

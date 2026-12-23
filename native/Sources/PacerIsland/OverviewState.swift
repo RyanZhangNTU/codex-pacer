@@ -153,30 +153,32 @@ final class OverviewState: ObservableObject {
         let wanted = Wanted(tasks: Set(live.ids.filter { following.active.contains($0.value) }.keys),
                             runs: live.ids.compactMapValues { following.runs[$0] })
         if revision != liveRevision || wanted != live.read || points != live.points {
-            await readTasks(actions, wanted, revision: revision)
-            guard !Task.isCancelled else { return }
+            await readTasks(actions, wanted, revision: revision, now: now)
+        } else if let next = await named(live, actions, now: now) {
+            live = next
         }
-        if !hidden { await name(actions, now: now) }
         guard !Task.isCancelled else { return }
         await readDay(actions, now: now, midnight: midnight, revision: revision)
         // The first look learns only now what a point of each quota is worth.
         guard !Task.isCancelled, points != live.points, wanted != .init() else { return }
-        await readTasks(actions, wanted, revision: revision)
+        await readTasks(actions, wanted, revision: revision, now: now)
     }
     private var points: [AgentProvider: HistoryQuotaPoint] { day.today?.points ?? [:] }
 
-    private func readTasks(_ actions: HistorySourceActions, _ wanted: Wanted, revision: UInt64) async {
+    private func readTasks(_ actions: HistorySourceActions, _ wanted: Wanted, revision: UInt64, now: Date) async {
         let points = points
         let tasks = try? await Self.detached { try await actions.liveTasks(wanted.tasks, wanted.runs, points) }
-        guard !Task.isCancelled else { return }
-        liveRevision = revision
         var next = live
         next.read = wanted
         next.points = points
         if let tasks {
             next.tasks = tasks
             next.details = next.details.filter { tasks.pages[$0.key] != nil }
+            // Shown with its commands at once, or a row would lose a line and get it back.
+            next = await named(next, actions, now: now) ?? next
         }
+        guard !Task.isCancelled else { return }
+        liveRevision = revision
         live = next
     }
 
@@ -203,9 +205,12 @@ final class OverviewState: ObservableObject {
         day.titles.merge(found.titles) { _, new in new }
     }
 
-    /// Commands of the calls that run now, and names of subagents the island
-    /// has none for. A question without an answer is asked three times.
-    private func name(_ actions: HistorySourceActions, now: Date) async {
+    /// `live` with the commands that run or ran last, and names of subagents the
+    /// island has none for; nil when nothing new is known. A question without an
+    /// answer is asked three times.
+    private func named(_ live: Live, _ actions: HistorySourceActions, now: Date) async -> Live? {
+        guard !hidden else { return nil }
+        var next = live, news = false
         func open(_ id: String) -> Bool {
             guard let last = asked[id] else { return true }
             return last.count < 3 && now.timeIntervalSince(last.at) >= 10
@@ -213,24 +218,26 @@ final class OverviewState: ObservableObject {
         if asked.count > 1024 { asked = asked.filter { now.timeIntervalSince($0.value.at) < 600 } }
         for (id, page) in live.tasks.pages {
             guard let records = live.tasks.originals[id], !records.isEmpty else { continue }
-            let known = live.details[id] ?? .init()
-            let calls = Set((page.live?.open ?? []).filter { $0.isCommand && known.commands[$0.id] == nil && open($0.id) }.map(\.id))
+            let known = live.details[id] ?? .init(), last = page.live?.lastCommand.map { [$0.id] } ?? []
+            let calls = Set((page.live?.open ?? []).filter(\.isCommand).map(\.id) + last).filter { known.commands[$0] == nil && open($0) }
             let agents = Set(page.agents.filter { agent in
                 !agent.main && agent.result == .running && known.agents[agent.id] == nil && open(agent.id)
                     && live.ids[agent.id].map(following.named.contains) != true
             }.map(\.id))
             guard !calls.isEmpty || !agents.isEmpty else { continue }
             let found = await actions.running(id, records, calls, agents)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else { return nil }
             for item in calls.union(agents) { asked[item] = ((asked[item]?.count ?? 0) + 1, now) }
             guard !found.commands.isEmpty || !found.agents.isEmpty else { continue }
-            // Keep only what still runs, so a long task doesn't collect every command.
-            let running = Set((page.live?.open ?? []).map(\.id))
+            // Keep what runs and what ran lately, so a long task doesn't collect every command.
+            let recent = Set((page.live?.open ?? []).map(\.id) + (page.live?.lanes ?? []).map(\.id))
             var detail = known
-            detail.commands = detail.commands.merging(found.commands) { _, new in new }.filter { running.contains($0.key) }
+            detail.commands = detail.commands.merging(found.commands) { _, new in new }.filter { recent.contains($0.key) }
             detail.agents.merge(found.agents) { _, new in new }
-            live.details[id] = detail
+            next.details[id] = detail
+            news = true
         }
+        return news ? next : nil
     }
 
     private static func detached<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) async throws -> T {

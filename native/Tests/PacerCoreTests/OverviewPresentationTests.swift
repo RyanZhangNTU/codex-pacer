@@ -124,6 +124,25 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertNil(plain.usage)
     }
 
+    /// Commands start and end every few seconds; the rows below stay in place.
+    func testTheLastCommandOfTheTurnKeepsItsLine() throws {
+        func task(_ tools: [HistoryTool], _ state: SessionActivity.ObservedTurnState = .working(.thinking), attention: PendingAttentionRequest.Kind? = nil) throws -> OverviewTask {
+            var s = segment("task", minutes: 10), detail = HistoryLiveDetail()
+            for tool in tools { s.tools[tool.id] = tool }
+            detail.commands = ["build": "cd app && make", "test": "make test", "server": "npm run dev"]
+            return OverviewTask(row(activity(1, .claude, state), attention: attention), page: try page([s]), detail: detail)
+        }
+        let build = call("build", ago: 90_000, end: 60_000), test = call("test", ago: 50_000, end: 20_000), read = call("read", "Read", ago: 9_000, end: 8_000)
+        let thinks = try task([test, build, read, call("server", ago: 70_000, end: 5_000, .background)])
+        XCTAssertNil(thinks.step.command)
+        XCTAssertEqual(thinks.lastCommand, "make test")
+        XCTAssertEqual(try task([build, call("test", ago: 50_000)]).lastCommand, "make test", "The island can be ahead of the records")
+        XCTAssertNil(try task([build, call("test", ago: 50_000)], .working(.tool)).lastCommand, "One that runs stands there itself")
+        XCTAssertNil(try task([build, call("new", ago: 1_000)], .working(.tool)).lastCommand, "An older one would read as the one that runs")
+        XCTAssertNil(try task([read]).lastCommand)
+        XCTAssertNil(try task([test], attention: .approval).lastCommand, "It would read as the one to approve")
+    }
+
     func testStatesAndPlaces() {
         XCTAssertEqual(OverviewTask(row(activity())).state, .running)
         XCTAssertEqual(OverviewTask(row(activity(), attention: .input)).state, .waiting)

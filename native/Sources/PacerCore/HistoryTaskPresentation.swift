@@ -188,6 +188,11 @@ package struct HistoryLiveTask: Codable, Sendable {
     /// The main conversation's recent work, whichever conversation the page shows.
     package let lanes: [HistoryLane]
     package let timeline: [HistoryTimelineSample]
+    /// The turn's newest command: one that runs, or else the one that ended last.
+    package var lastCommand: HistoryLane? {
+        lanes.filter { $0.kind == .tool && $0.start >= turnStart && HistoryAnalytics.commandTools.contains($0.tool?.lowercased() ?? "") }
+            .max { $0.end < $1.end }
+    }
 }
 
 package struct HistoryTaskPage: Codable, Sendable {
