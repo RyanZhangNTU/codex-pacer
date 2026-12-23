@@ -117,7 +117,7 @@ extension HistoryRecorder {
     package func startImport(_ sources: HistoryImportSources) async throws -> HistoryImportResult {
         guard imports.begin() else { throw HistoryShard.Failure.unavailable }
         return try await withCheckedThrowingContinuation { next in
-            DispatchQueue.global(qos: .utility).async {
+            importQueue.async {
                 do {
                     let result = try HistoryImportJob(self, sources: sources, starting: true).run()
                     self.imports.report(.finished(result))
@@ -141,6 +141,45 @@ struct HistoryImportFile {
     var remaining: Int64 { Int64(info.size - checkpoint.offset) }
     /// Codex compresses the rollouts of older conversations.
     var compressed: Bool { provider == .codex && url.pathExtension == "zst" }
+
+    /// Codex can compress a rollout after the scan has found it.
+    func current(_ files: any PlatformFileSystem, key: HistoryKey) -> Self {
+        guard provider == .codex, !compressed, files.metadata(url) == nil else { return self }
+        let url = url.appendingPathExtension("zst")
+        guard let info = files.metadata(url), info.isRegularFile, info.size > 0 else { return self }
+        return .init(provider: provider, home: home, url: url, info: info, id: id, thread: thread, parent: parent,
+                     checkpoint: checkpoint.moved(to: key.digest("import-inode", info.identity), info, compressed: true))
+    }
+
+    static func roots(_ provider: AgentProvider) -> [String] {
+        provider == .codex ? ["sessions", "archived_sessions"] : [provider == .claude ? "projects" : "sessions"]
+    }
+    /// Whose log this is, by its place and name. Nil for any other file.
+    static func conversation(_ url: URL, provider: AgentProvider) -> (thread: String, parent: String?)? {
+        let log = provider == .codex && url.pathExtension == "zst" ? url.deletingPathExtension() : url
+        let name = log.deletingPathExtension().lastPathComponent, folder = url.deletingLastPathComponent()
+        var thread: String?, parent: String?
+        if provider == .deepseek {
+            guard url.lastPathComponent == DeepSeekSessionReader.logName else { return nil }
+            thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
+        } else if log.pathExtension == "jsonl" {
+            if provider == .codex {
+                guard name.hasPrefix("rollout-") else { return nil }
+                thread = CodexRolloutName.threadID(in: name)
+            } else if let agents = ClaudeActivityRecord.subagentFolder(folder) {
+                parent = ClaudeActivityRecord.identifier(agents.deletingLastPathComponent().lastPathComponent)
+                guard parent != nil else { return nil }
+                thread = ClaudeActivityRecord.identifier(name.hasPrefix("agent-") ? String(name.dropFirst(6)) : name)
+            } else { thread = ClaudeActivityRecord.identifier(name) }
+        }
+        return thread.map { ($0, parent) }
+    }
+    /// Archiving moves a rollout without changing its file name, and
+    /// compressing it only adds to the name.
+    static func id(_ url: URL, home: URL, provider: AgentProvider, key: HistoryKey) -> String {
+        let log = provider == .codex && url.pathExtension == "zst" ? url.deletingPathExtension() : url
+        return key.digest("import-file", provider.rawValue, home.standardizedFileURL.path, provider == .codex ? log.lastPathComponent : url.path)
+    }
 }
 
 /// Keep exclusions and parent edges even for files that produced no requests
@@ -199,6 +238,10 @@ final class HistoryImportJob {
     private var seen = Set<String>()
     private var tasks = Set<String>(), requests = Set<String>()
     private var anchors = HistoryImportQuota()
+    private var reader: HistoryImportReader {
+        HistoryImportReader(files: sources.files, batch: recorder.store.files, stopping: { [recorder] in recorder.imports.stopping },
+                            report: { [unowned self] in report(bytes: $0) })
+    }
 
     init(_ recorder: HistoryRecorder, sources: HistoryImportSources, starting: Bool = false) throws {
         self.recorder = recorder; self.sources = sources
@@ -218,8 +261,7 @@ final class HistoryImportJob {
             let saved = journal.boundaries[provider.rawValue]
             journal.boundaries[provider.rawValue] = min(live[provider.rawValue] ?? now, saved ?? now)
             for home in homes where home.isFileURL {
-                let roots = provider == .codex ? ["sessions", "archived_sessions"] : [provider == .claude ? "projects" : "sessions"]
-                for root in roots {
+                for root in HistoryImportFile.roots(provider) {
                     recorder.store.files.withImportBatch {
                         discover(home.appendingPathComponent(root), home: home, provider: provider, depth: 0, starting: starting)
                     }
@@ -258,29 +300,9 @@ final class HistoryImportJob {
         }
         guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max),
               info.modified.historyMS >= floor else { return }
+        guard let (thread, parent) = HistoryImportFile.conversation(url, provider: provider) else { return }
         let compressed = provider == .codex && url.pathExtension == "zst"
-        let log = compressed ? url.deletingPathExtension() : url
-        let name = log.deletingPathExtension().lastPathComponent
-        let folder = url.deletingLastPathComponent()
-        var thread: String?, parent: String?
-        if provider == .deepseek {
-            guard url.lastPathComponent == DeepSeekSessionReader.logName else { return }
-            thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
-        } else if log.pathExtension == "jsonl" {
-            if provider == .codex {
-                guard name.hasPrefix("rollout-") else { return }
-                thread = CodexRolloutName.threadID(in: name)
-            } else if let agents = ClaudeActivityRecord.subagentFolder(folder) {
-                parent = ClaudeActivityRecord.identifier(agents.deletingLastPathComponent().lastPathComponent)
-                guard parent != nil else { return }
-                thread = ClaudeActivityRecord.identifier(name.hasPrefix("agent-") ? String(name.dropFirst(6)) : name)
-            } else { thread = ClaudeActivityRecord.identifier(name) }
-        }
-        guard let thread else { return }
-        // Archiving moves a rollout without changing its file name, and
-        // compressing it only adds to the name.
-        let nameKey = provider == .codex ? log.lastPathComponent : url.path
-        let id = key.digest("import-file", provider.rawValue, home.standardizedFileURL.path, nameKey)
+        let id = HistoryImportFile.id(url, home: home, provider: provider, key: key)
         guard seen.insert(id).inserted else { return }
         let identity = key.digest("import-inode", info.identity)
         var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified, text: compressed ? 0 : nil)
@@ -309,28 +331,17 @@ final class HistoryImportJob {
     /// time of its compression, but its name has the local day, which will do
     /// away from the boundary.
     private func began(_ file: HistoryImportFile, near boundary: Int) -> Date? {
-        guard file.compressed else { return file.info.created ?? firstTimestamp(in: file) }
+        guard file.compressed else { return file.info.created ?? reader.firstTimestamp(in: file) }
         let day = SessionActivity.parseDate(file.url.lastPathComponent.dropFirst(8).prefix(10) + "T00:00:00Z")
         if let day, abs(day.historyMS - boundary) > 2 * HistoryShard.span { return day }
-        return firstTimestamp(in: file)
+        return reader.firstTimestamp(in: file)
     }
 
-    /// Codex can compress a rollout after the scan has found it.
-    private func current(_ file: HistoryImportFile) -> HistoryImportFile {
-        guard file.provider == .codex, !file.compressed, sources.files.metadata(file.url) == nil else { return file }
-        let url = file.url.appendingPathExtension("zst")
-        guard let info = sources.files.metadata(url), info.isRegularFile, info.size > 0 else { return file }
-        return .init(provider: file.provider, home: file.home, url: url, info: info, id: file.id, thread: file.thread, parent: file.parent,
-                     checkpoint: file.checkpoint.moved(to: key.digest("import-inode", info.identity), info, compressed: true))
+    private var parts: HistoryImportParts {
+        HistoryImportParts(recorder: recorder, generation: generation, retention: retention, key: key,
+                           stopping: { [recorder] in recorder.imports.stopping }, report: { [unowned self] in report() })
     }
-
-    private func ordered<T>(_ body: (HistoryStore) throws -> T) throws -> T {
-        try recorder.queue.sync {
-            let store = recorder.store
-            guard store.generation == generation, store.status.retention == retention else { throw CancellationError() }
-            return try body(store)
-        }
-    }
+    private func ordered<T>(_ body: (HistoryStore) throws -> T) throws -> T { try parts.ordered(body) }
     private func save(force: Bool = false) throws {
         let tick = DispatchTime.now().uptimeNanoseconds
         guard force || tick - saved >= 1_000_000_000 else { return }
@@ -338,7 +349,7 @@ final class HistoryImportJob {
         try ordered { try $0.saveCheckpoint(bytes) }
         saved = tick
     }
-    func report(bytes: Int = 0) {
+    private func report(bytes: Int = 0) {
         progress.bytes += Int64(bytes)
         let tick = DispatchTime.now().uptimeNanoseconds
         guard tick - reported >= 250_000_000 else { return }
@@ -382,7 +393,7 @@ final class HistoryImportJob {
             try save(force: true)
             for found in candidates {
                 if recorder.imports.stopping { break }
-                let file = current(found)
+                let file = found.current(sources.files, key: key)
                 journal.files[file.id] = file.checkpoint
                 if file.provider == .claude {
                     if exclusions[file.home] == nil {
@@ -396,7 +407,9 @@ final class HistoryImportJob {
                 let parser = HistoryImportParser(file: file, key: key, floor: floor,
                     until: journal.boundaries[file.provider.rawValue] ?? now)
                 do {
-                    try recorder.store.files.withImportBatch { try read(file, parser: parser) }
+                    try recorder.store.files.withImportBatch {
+                        try reader.read(file, parser: parser) { try checkpoint(file, parser: parser, offset: $0) }
+                    }
                 } catch is HistoryImportReadError {
                     journal.result.skippedFiles["unreadable", default: 0] += 1
                 }
@@ -429,7 +442,7 @@ final class HistoryImportJob {
         progress.files += 1
     }
 
-    func checkpoint(_ file: HistoryImportFile, parser: HistoryImportParser, offset: UInt64) throws {
+    private func checkpoint(_ file: HistoryImportFile, parser: HistoryImportParser, offset: UInt64) throws {
         var cp = journal.files[file.id] ?? file.checkpoint
         var recent = cp.recentRequests ?? []
         cp.owner = parser.owner
@@ -467,26 +480,32 @@ final class HistoryImportJob {
     }
 }
 
-extension HistoryImportJob {
-    /// Publish before unlinking inputs. Until the last unlink, a cold read
-    /// folds the replacement and any surviving fragments by the same IDs.
-    private func consolidateImports() throws {
-        for day in try ordered({ $0.importDays }) {
-            if recorder.imports.stopping { return }
-            let names = try ordered { $0.importParts(day) }
-            if names.count > 1 {
-                try consolidate(day, names: names[...])
-            }
+/// Import parts as a worker beside the recorder's queue writes them.
+struct HistoryImportParts {
+    let recorder: HistoryRecorder
+    let generation: String
+    let retention: HistoryRetention
+    let key: HistoryKey
+    let stopping: () -> Bool
+    var report: () -> Void = {}
+
+    func ordered<T>(_ body: (HistoryStore) throws -> T) throws -> T {
+        try recorder.queue.sync {
+            let store = recorder.store
+            guard store.generation == generation, store.status.retention == retention else { throw CancellationError() }
+            return try body(store)
         }
     }
 
-    private func consolidate(_ day: Int, names: ArraySlice<String>) throws {
-        guard names.count > 1, !recorder.imports.stopping else { return }
+    /// Publish before unlinking inputs. Until the last unlink, a cold read
+    /// folds the replacement and any surviving fragments by the same IDs.
+    func consolidate(_ day: Int, names: ArraySlice<String>) throws {
+        guard names.count > 1, !stopping() else { return }
         do {
             try recorder.store.files.withImportBatch {
                 var parts = [HistoryDay](), size = 0
                 for name in names {
-                    if recorder.imports.stopping { return }
+                    if stopping() { return }
                     report()
                     let bytes = try ordered { try $0.files.read(name) }
                     size += bytes.count
@@ -495,12 +514,12 @@ extension HistoryImportJob {
                     parts.append(part)
                 }
                 let bytes = try HistoryShard.encode(.joinedImports(parts), base: day)
-                if recorder.imports.stopping { return }
+                if stopping() { return }
                 let token = key.digest("import-merge", names.joined(separator: "\n")).replacingOccurrences(of: "/", with: "_")
                 let replacement = "import.\(generation).\(day).merged-\(token)"
                 try ordered { try $0.publishImport(bytes, day: day, name: replacement) }
                 for name in names {
-                    if recorder.imports.stopping { return }
+                    if stopping() { return }
                     try ordered { try $0.retireImport(name, day: day, replacedBy: replacement) }
                 }
             }
@@ -509,6 +528,15 @@ extension HistoryImportJob {
             let mid = names.index(names.startIndex, offsetBy: names.count / 2)
             try consolidate(day, names: names[..<mid])
             try consolidate(day, names: names[mid...])
+        }
+    }
+}
+
+extension HistoryImportJob {
+    private func consolidateImports() throws {
+        for day in try ordered({ $0.importDays }) {
+            if recorder.imports.stopping { return }
+            try parts.consolidate(day, names: ordered { $0.importParts(day) }[...])
         }
     }
 
@@ -622,15 +650,9 @@ extension HistoryImportJob {
                 let scope = graph.linkedFiles.contains(file) ? account?.scope : nil
                 for id in Array(part.segments.keys) {
                     guard var s = part.segments.removeValue(forKey: id) else { continue }
-                    s.parent = s.parent ?? owners.parents[s.session]
-                    if owners.delegated.contains(s.session) { s.markDelegated() }
-                    if guardians.contains(s.session) {
-                        s.requests = s.requests.filter { $0.value.accountingOnly }
-                        guard !s.requests.isEmpty else { continue }
-                        s.project = nil; s.tools.removeAll(); s.marks.removeAll(); s.compactions.removeAll()
-                    } else {
-                        roots.insert(owners.root(of: s.session))
-                    }
+                    let guardian = guardians.contains(s.session)
+                    guard s.link(owners, guardian: guardian) else { continue }
+                    if !guardian { roots.insert(owners.root(of: s.session)) }
                     for request in s.requests.keys { s.requests[request]?.scope = scope }
                     part.segments[id] = s
                 }

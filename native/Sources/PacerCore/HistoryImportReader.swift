@@ -62,16 +62,22 @@ struct HistoryImportLine {
     }
 }
 
-extension HistoryImportJob {
-    private func readBytes(_ file: HistoryImportFile, offset: UInt64, count: Int) throws -> Data {
+/// Feeds one log to a parser in bounded blocks.
+struct HistoryImportReader {
+    let files: any PlatformFileSystem
+    let batch: any HistoryStorage
+    let stopping: () -> Bool
+    var report: (_ bytes: Int) -> Void = { _ in }
+
+    func readBytes(_ file: HistoryImportFile, offset: UInt64, count: Int) throws -> Data {
         let bytes: Data
         do {
-            if let safe = sources.files as? any HistoryOriginalFiles {
+            if let safe = files as? any HistoryOriginalFiles {
                 bytes = try safe.original(file.url, under: file.home, identity: file.info.identity, offset: offset, limit: count)
             } else {
-                guard let meta = sources.files.metadata(file.url), meta.identity == file.info.identity,
+                guard let meta = files.metadata(file.url), meta.identity == file.info.identity,
                       meta.isRegularFile else { throw HistoryImportReadError() }
-                bytes = try sources.files.read(file.url, offset: offset, maximumBytes: count)
+                bytes = try files.read(file.url, offset: offset, maximumBytes: count)
             }
         } catch { throw HistoryImportReadError() }
         guard !bytes.isEmpty else { throw HistoryImportReadError() }
@@ -91,12 +97,15 @@ extension HistoryImportJob {
             return nil
         }
         if file.compressed { bytes = ZstdStream.beginning(of: bytes, limit: limit) }
-        let whole = file.compressed ? bytes.count < limit : bytes.count == file.info.size
+        return Self.firstTimestamp(bytes, whole: file.compressed ? bytes.count < limit : bytes.count == file.info.size)
+    }
+    /// `whole`: the last line is complete even without a line break.
+    static func firstTimestamp(_ bytes: Data, whole: Bool) -> Date? {
         var start = bytes.startIndex
         while start < bytes.endIndex {
             let end = bytes[start...].firstIndex(of: 10) ?? bytes.endIndex
             if end == bytes.endIndex && !whole { break }
-            if let document = try? JSONFieldView.document(Data(bytes[start..<end]), maximumBytes: limit),
+            if let document = try? JSONFieldView.document(Data(bytes[start..<end]), maximumBytes: bytes.count),
                let fields = try? document.fields(["timestamp"]),
                let stamp = fields["timestamp"]?.string(limit: 80),
                let date = SessionActivity.parseDate(stamp) { return date }
@@ -105,7 +114,8 @@ extension HistoryImportJob {
         return nil
     }
 
-    func read(_ file: HistoryImportFile, parser: HistoryImportParser) throws {
+    /// `checkpoint` takes what the parser has gathered up to a position.
+    func read(_ file: HistoryImportFile, parser: HistoryImportParser, checkpoint: (UInt64) throws -> Void) throws {
         var offset = file.checkpoint.offset
         // Positions in the text, which are those in the file unless it is compressed.
         var boundary = file.checkpoint.text ?? offset, saved = boundary, position = offset
@@ -114,7 +124,7 @@ extension HistoryImportJob {
             defer { position += UInt64(raw.count) }
             // What an earlier run has read of a compressed file only passes by.
             var i = Int(min(UInt64(raw.count), boundary > position ? boundary - position : 0))
-            while i < raw.count && !recorder.imports.stopping {
+            while i < raw.count && !stopping() {
                 let end = HistoryImportLine.find(10, in: raw, from: i)
                 line.append(UnsafeRawBufferPointer(rebasing: raw[i..<end]), complete: end < raw.count)
                 if end == raw.count { break }
@@ -122,7 +132,7 @@ extension HistoryImportJob {
                 i = end + 1
                 boundary = position + UInt64(i)
                 if !last || i < raw.count, parser.count >= 512 || boundary - saved >= 32 << 20 {
-                    try checkpoint(file, parser: parser, offset: boundary)
+                    try checkpoint(boundary)
                     saved = boundary
                 }
             }
@@ -130,23 +140,23 @@ extension HistoryImportJob {
         /// Keep what came before the damage.
         func damaged() throws -> Never {
             parser.finish()
-            try checkpoint(file, parser: parser, offset: boundary)
+            try checkpoint(boundary)
             throw HistoryImportReadError()
         }
         let stream = file.compressed ? try? ZstdStream() : nil
-        while offset < file.info.size && !recorder.imports.stopping {
-            try recorder.store.files.withImportBatch {
+        while offset < file.info.size && !stopping() {
+            try batch.withImportBatch {
                 guard let bytes = try? readBytes(file, offset: offset, count: min(512 << 10, Int(file.info.size - offset))) else { try damaged() }
-                report(bytes: bytes.count)
+                report(bytes.count)
                 if file.compressed {
                     do {
                         try stream?.decode(bytes) { text in
-                            try recorder.store.files.withImportBatch { try lines(text, last: false) }
+                            try batch.withImportBatch { try lines(text, last: false) }
                         }
                     } catch is ZstdStream.Failure { try damaged() }
                 } else if file.provider == .deepseek {
                     compressed.append(bytes)
-                    while !compressed.isEmpty && !recorder.imports.stopping {
+                    while !compressed.isEmpty && !stopping() {
                         guard let output = try? ZstdFrameDecoder.decode(compressed, maxFrames: 32, maxDecodedBytes: 4 << 20,
                                                                        maxLineBytes: 256 << 10) else { throw HistoryImportReadError() }
                         guard output.consumed > 0 else {
@@ -158,7 +168,7 @@ extension HistoryImportJob {
                         boundary += UInt64(output.consumed)
                         compressed = Data(compressed.dropFirst(output.consumed))
                         if boundary < file.info.size, parser.count >= 512 {
-                            try checkpoint(file, parser: parser, offset: boundary)
+                            try checkpoint(boundary)
                             saved = boundary
                         }
                     }
@@ -171,7 +181,7 @@ extension HistoryImportJob {
         }
         // A stop on the final newline leaves no next read to close the
         // pending Claude response. Finish it before publishing an EOF offset.
-        if !recorder.imports.stopping || !file.compressed && boundary == file.info.size {
+        if !stopping() || !file.compressed && boundary == file.info.size {
             if file.compressed, stream?.ended != true { try damaged() }
             if file.provider == .deepseek {
                 if !compressed.isEmpty { parser.skipped["frame", default: 0] += 1 }
@@ -179,6 +189,6 @@ extension HistoryImportJob {
             parser.finish()
             boundary = file.compressed ? position : offset
         }
-        try checkpoint(file, parser: parser, offset: boundary)
+        try checkpoint(boundary)
     }
 }

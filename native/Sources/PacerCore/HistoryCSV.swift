@@ -86,6 +86,7 @@ package enum HistoryCSV {
             }
             try flush()
         }
+        let filled = HistoryDay.filled(days)
         for day in days {
             try Task.checkCancellation()
             if project == nil {
@@ -95,7 +96,7 @@ package enum HistoryCSV {
                 }
             }
             for (id, gaps) in day.gaps where project == nil && (provider == nil || provider == id) {
-                for at in gaps where range.contains(at) { row(.gaps, [id.rawValue, stamp(at)]) }
+                for at in gaps where range.contains(at) && filled[id]?.contains(at) != true { row(.gaps, [id.rawValue, stamp(at)]) }
             }
             try flush()
         }

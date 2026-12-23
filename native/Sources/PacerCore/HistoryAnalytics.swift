@@ -259,7 +259,8 @@ struct HistoryWork: Sendable {
     var provider: AgentProvider { segment.provider }
     var child: Bool { segment.parent != nil }
 
-    init(_ s: HistorySegment, root: String, project: String?, gaps: [Int]) {
+    /// `gaps`: when the record stopped. `read`: such times whose logs were read later.
+    init(_ s: HistorySegment, root: String, project: String?, gaps: [Int], read: [Int] = []) {
         segment = s; self.root = root; self.project = project
         accounting = s.accountingOnly
         var active: [HistoryRange] = [], waiting: [HistoryRange] = []
@@ -268,6 +269,9 @@ struct HistoryWork: Sendable {
         // task, and a persisted unfinished task cannot run forever on relaunch.
         for (i, mark) in s.marks.enumerated() where mark.state == .running || mark.state == .waitingForBackground {
             let next = i + 1 < s.marks.count ? s.marks[i + 1] : nil
+            // A reader that begins during a wait notes it again. Nothing in
+            // this turn came of it yet: a report opens a turn of its own.
+            if mark.state == .waitingForBackground, next != nil, s.marks[i...].allSatisfy({ $0.state == mark.state }) { continue }
             var stop = next?.at ?? s.last
             if next?.state == .gap && next?.evidenceEnd != true || gaps.contains(where: { $0 > mark.at && $0 < stop }) {
                 let cutoff = min(stop, gaps.first { $0 > mark.at } ?? stop)
@@ -276,10 +280,17 @@ struct HistoryWork: Sendable {
                 stop = evidence.filter { $0 >= mark.at && (s.host == nil ? $0 < cutoff : $0 <= cutoff) }.max() ?? mark.at
                 partial = true
             }
-            if stop > mark.at {
-                active.append(mark.at..<stop)
-                if mark.state == .waitingForBackground { waiting.append(mark.at..<stop) }
+            // The logs miss nothing, but a turn that was quiet for long after
+            // the last reader stopped may have stood still, as this Mac slept.
+            var spans: [HistoryRange] = [], from = mark.at
+            for at in read where at > from && at < stop {
+                let next = min(s.facts.lazy.filter { $0 >= at }.min() ?? stop, stop)
+                guard next - at > 600_000 else { continue }
+                spans.append(from..<at); from = next
             }
+            if stop > from { spans.append(from..<stop) }
+            active += spans
+            if mark.state == .waitingForBackground { waiting += spans }
         }
         if !accounting && s.marks.isEmpty { partial = true }
         self.partial = partial
@@ -317,8 +328,9 @@ package struct HistoryAnalytics: Sendable {
     let allowances: [HistoryQuotaEstimator]
     /// Known already, for data without quota readings.
     let points: [AgentProvider: HistoryQuotaPoint]
-    /// The gaps in which a service's whole record stopped; they end the
-    /// evidence of every task of that service.
+    /// The gaps in which a service's whole record stopped. They end the
+    /// evidence of its tasks, unless their time was read later. Even then a
+    /// task that was not seen again has ended unseen.
     let breaks: [AgentProvider: [Int]]
     let since: Int
     /// When each service's tasks on this Mac were not recorded.
@@ -343,6 +355,8 @@ package struct HistoryAnalytics: Sendable {
         for day in days { for (p, times) in day.breaks { stops[p, default: []] += times } }
         for p in stops.keys { stops[p]?.sort() }
         breaks = stops
+        let filled = HistoryDay.filled(days), read = filled.mapValues { $0.sorted() }
+        for (p, times) in filled { stops[p]?.removeAll(where: times.contains) }
         let segments = HistoryDay.joinedSegments(days)
         let roots = Dictionary(grouping: segments, by: \.session)
         let samples = days.flatMap(\.quota).filter { $0.serviceWide && (query.provider == nil || query.provider == $0.provider) }
@@ -370,7 +384,8 @@ package struct HistoryAnalytics: Sendable {
                 guard owner.provider == s.provider, owner.host == s.host else { break }
                 root = id; folder = owner.project ?? folder; parent = owner.parent
             }
-            let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? stops[s.provider] ?? [] : [])
+            let item = HistoryWork(s, root: root, project: folder, gaps: s.host == nil ? stops[s.provider] ?? [] : [],
+                                   read: s.host == nil ? read[s.provider] ?? [] : [])
             if item.intersects(bounds.current) {
                 services.insert(s.provider)
                 if !item.accounting, let host = s.host { machines[host] = s.transport }

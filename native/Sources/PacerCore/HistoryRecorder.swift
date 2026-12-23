@@ -31,6 +31,8 @@ package final class HistoryRecorder: @unchecked Sendable {
     let clock: @Sendable () -> Date
     let store: HistoryStore
     let imports = HistoryImportControl()
+    /// Imports and read-backs take turns.
+    let importQueue = DispatchQueue(label: "pacer.history.import", qos: .utility)
     let remote = RemoteHistoryState()
     let rollupCache = HistoryRollupCache()
 
@@ -52,25 +54,29 @@ package final class HistoryRecorder: @unchecked Sendable {
     private var metered: [AgentProvider: String] = [:]
     private var missed: [AgentProvider: Int] = [:]
     private var seen: [String: Int] = [:]
+    /// The services whose logs of the time between two readers are being read.
+    private var reading = Set<AgentProvider>()
+    let readers = HistoryReaders()
     package init(storage: any HistoryStorage, clock: @escaping @Sendable () -> Date = { Date() }) {
         store = HistoryStore(storage); self.clock = clock
         let now = clock().historyMS
         store.positions = { [unowned self] in self.positions(at: $0) }
         queue.async {
             self.store.open(now: now)
-            self.remote.resume = self.store.resume
+            self.remote.open(self.store.resume)
         }
     }
 
     package func bind(_ provider: AgentProvider, home: URL) -> HistorySource {
         let source = HistorySource(provider: provider, home: home, id: UUID(), since: clock().historyMS, recorder: self)
+        readers[provider] = source.id
         queue.async {
             self.store.bind(provider, at: source.since)
             self.bindings[provider] = source.id
             self.accounts[provider] = nil
             // A reader that starts afresh ends what its tasks tell of
             // themselves. After sleep it has still seen what this Mac used.
-            let resumes = self.homes.updateValue(home, forKey: provider) == home
+            let resumes = self.homes.updateValue(home, forKey: provider)?.standardizedFileURL.path == home.standardizedFileURL.path
             self.gap(provider, at: source.since, missed: !resumes)
             self.follow(provider, home: home, resumes: resumes, at: source.since)
         }
@@ -78,27 +84,41 @@ package final class HistoryRecorder: @unchecked Sendable {
     }
     package func invalidate(_ provider: AgentProvider, _ pause: HistoryPause = .off) {
         let now = clock().historyMS
+        readers[provider] = nil
         queue.async {
             guard self.bindings.removeValue(forKey: provider) != nil else { return }
             self.accounts[provider] = nil
             if pause != .sleep { self.homes[provider] = nil }
             self.gap(provider, at: now, missed: pause != .sleep)
             self.remote.resume.local[provider.rawValue]?.through = now
-            if pause == .off { self.remote.resume.local[provider.rawValue]?.off = now }
+            if pause == .off { self.remote.resume.local[provider.rawValue]?.off = true }
+            // An attempt that stops in good order can be made again.
+            if self.reading.remove(provider) != nil { self.remote.resume.local[provider.rawValue]?.tries = 0 }
         }
     }
 
-    /// Goes on from where the last reader of this home stopped.
+    /// Goes on from where the last reader of this home stopped. What the logs
+    /// say of the time since then is still to be read.
     private func follow(_ provider: AgentProvider, home: URL, resumes: Bool, at now: Int) {
         guard let key = store.key else { return }
         let home = key.digest("history-home", provider.rawValue, home.standardizedFileURL.path)
-        var position = remote.resume.local[provider.rawValue] ?? .init(home: home, through: now)
-        if let off = position.off { position.lose(off..<max(off, now)) }
-        else if !resumes { position.lose(position.through..<max(position.through, now)) }
-        position.home = home; position.through = now; position.off = nil
+        var position = remote.resume.local[provider.rawValue] ?? .init(home: home, at: now)
+        let stops = position.pauses.flatMap { [$0.stop, $0.start] }
+        position.resume(at: now, asleep: resumes)
+        if position.off || position.home != home || position.tries >= HistoryUnread.attempts {
+            // Turns that ran on through an earlier pause counted on its logs.
+            for at in stops { cut(provider, at: at) }
+            position.lose()
+        } else { position.lose(before: now - HistoryUnread.longest) }
+        position.home = home; position.off = false
         remote.resume.local[provider.rawValue] = position
     }
-    /// Every reader that has nothing left to read is complete up to now.
+    private func cut(_ provider: AgentProvider, at: Int) {
+        for s in HistoryDay.joinedSegments(store.snapshots(from: at, until: at + 1))
+        where s.provider == provider && s.host == nil && s.start < at && s.last >= at {
+            store.edit(HistoryStore.day(at)) { $0.segments[s.id]?.partial = true }
+        }
+    }
     private func positions(at now: Int) -> HistoryResume {
         for provider in bindings.keys { remote.resume.local[provider.rawValue]?.through = now }
         return remote.positions(at: now)
@@ -116,7 +136,8 @@ package final class HistoryRecorder: @unchecked Sendable {
             let first = store.live[provider.rawValue] ?? 0, position = remote.resume.local[provider.rawValue]
             var spans = position?.lost ?? []
             if first > store.status.since { spans.append(store.status.since..<first) }
-            if let off = position?.off, off < now { spans.append(off..<now) }
+            if let position, position.off, position.through < now { spans.append(position.through..<now) }
+            spans += (position?.pauses ?? []).filter { !$0.asleep }.map { $0.stop..<$0.start }
             if !spans.isEmpty { result[provider] = HistoryRange.union(spans) }
         }
         return result
@@ -149,7 +170,7 @@ package final class HistoryRecorder: @unchecked Sendable {
             queue.async {
                 self.stopImport()
                 self.remote.clear()
-                self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll()
+                self.lastSample.removeAll(); self.accounts.removeAll(); self.seen.removeAll(); self.reading.removeAll()
                 self.rollupCache.removeAll()
                 next.resume(with: Result {
                     let now = self.clock().historyMS
@@ -287,8 +308,10 @@ package final class HistoryRecorder: @unchecked Sendable {
         let session = key.session(provider, home: source.home, thread: row.thread)
         let id = key.digest("segment", session, row.turn)
         let parent = row.parent.map { key.session(provider, home: source.home, thread: $0) }
+        // A turn from before this reader is whole if nothing is missing since then, or is still read.
+        let coverage = remote.resume.local[provider.rawValue]?.since ?? floor
         append(row, provider: provider, session: session, id: id, parent: parent, host: nil,
-               transport: row.transport, key: key, floor: floor)
+               transport: row.transport, key: key, floor: min(floor, max(coverage, store.status.since)))
     }
 
     private func account(_ provider: AgentProvider, at: Int) -> Account? {
@@ -389,6 +412,67 @@ package final class HistoryRecorder: @unchecked Sendable {
             }
         }
         lastSample[id] = next
+    }
+
+    /// What is still to be read of a service's logs, for the reader that went on after it.
+    func unreadPart(_ provider: AgentProvider) -> HistoryReadBackScope? {
+        guard let position = remote.resume.local[provider.rawValue], let first = position.pauses.first, let last = position.pauses.last,
+              let home = homes[provider], let source = bindings[provider], let key = store.key,
+              let since = store.live[provider.rawValue] else { return nil }
+        return .init(part: .init(loss: first.stop, bind: last.start), home: home, source: source, key: key, generation: store.generation,
+                     retention: store.status.retention, since: max(since, store.status.since))
+    }
+    func reads(_ provider: AgentProvider, for source: UUID) -> Bool { bindings[provider] == source }
+    /// Stored before the attempt: one that ends Pacer must not do so on every start.
+    func attemptReadBack(_ provider: AgentProvider) {
+        reading.insert(provider)
+        remote.resume.local[provider.rawValue]?.tries += 1
+        store.flush(now: clock().historyMS)
+    }
+    func failReadBack(_ provider: AgentProvider) { reading.remove(provider) }
+    /// Everything the logs have of `part` is stored now. `whole`: the turns
+    /// that they show without a break, with their requests. A reader that
+    /// began within one of them knew less of it.
+    func finishReadBack(_ provider: AgentProvider, of part: HistoryUnread, whole: [String: Set<String>]) {
+        guard let position = remote.resume.local[provider.rawValue] else { return }
+        let now = clock().historyMS
+        reading.remove(provider)
+        remote.resume.local[provider.rawValue]?.read()
+        for (day, stops) in Dictionary(grouping: position.pauses.flatMap { [$0.stop, $0.start] }, by: HistoryStore.day) {
+            store.edit(day) { $0.filled[provider, default: []].formUnion(stops) }
+        }
+        for day in Set(store.liveParts.map(\.0)).sorted() where day >= HistoryStore.day(part.loss) && !whole.isEmpty {
+            store.edit(day) { day in
+                for (id, requests) in whole where day.segments[id]?.partial == true {
+                    guard var s = day.segments.removeValue(forKey: id) else { continue }
+                    for request in requests { s.requests[request]?.partial = false }
+                    s.partial = s.requests.values.contains(where: \.partial)
+                    day.segments[id] = s
+                }
+            }
+        }
+        if position.pauses.contains(where: { !$0.asleep }) { countReadings(provider, across: part, now: now) }
+        store.maintain(now: now)
+    }
+    /// The meter's rise from its last reading before a loss to the first one
+    /// after it counts once all usage in between is known.
+    private func countReadings(_ provider: AgentProvider, across part: HistoryUnread, now: Int) {
+        let days = store.liveDays(from: part.loss - HistoryShard.span, until: now + 1), filled = HistoryDay.filled(days)[provider] ?? []
+        let open = days.flatMap { $0.gaps[provider] ?? [] }.filter { !filled.contains($0) }
+        var last: [String: HistoryQuota] = [:], restored: [HistoryQuotaReading] = []
+        for q in days.flatMap(\.quota).filter({ $0.provider == provider }).sorted(by: { $0.at < $1.at }) {
+            let id = q.scope + q.window
+            if q.gap, q.at > part.loss, let prior = last[id], !open.contains(where: { prior.at < $0 && $0 <= q.at }) {
+                let reading = HistoryQuotaReading(provider: provider, id: id, prior: prior.at, at: q.at)
+                if remote.lost(provider, after: prior.at - 120_000, through: q.at) { remote.interrupt(reading) } else { restored.append(reading) }
+            }
+            last[id] = q
+        }
+        restoreQuota(restored)
+        // No reading yet: the next one goes on from the last one before the loss.
+        if let at = missed[provider], at >= part.loss, at <= part.bind { missed[provider] = nil }
+        for (id, q) in last where lastSample[id] == nil && !open.contains(where: { $0 > q.at }) { lastSample[id] = q }
+        if metered[provider] == nil { metered[provider] = last.values.max { $0.at < $1.at }?.scope }
     }
 
     /// What an SSH host did between these readings is recorded after all.

@@ -1214,6 +1214,11 @@ struct ClaudeActivityState: Sendable {
             requests = requests.filter { $0.value.threadID != thread }
         default: return
         }
+        // The prompt of a long turn can lie further back than a new reader
+        // reaches, or in a hook file that was replaced since.
+        if let running = value.turnID, observedMeters[key]?.turnID != running, kind == "toolEnd" || Self.subagentWork.contains(kind) {
+            observedMeters[key] = ClaudeObservedRequestMeter(turnID: running, observedStart: nil, recording: history != nil)
+        }
         if recordHistory, earlierTurn != value.turnID || earlierPhase != value.phase || background != (value.currentBackgroundWait != nil) {
             history?.state(value, at: date, continuation: record["wake"] as? Bool == true || background && earlierTurn != value.turnID)
         }

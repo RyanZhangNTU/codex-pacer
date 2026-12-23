@@ -169,6 +169,66 @@ extension HistoryWiringTests {
         XCTAssertEqual(readings.map(\.gap), [true, false, false, true])
     }
 
+    /// What this Mac's tasks did while Pacer was closed or asleep is read from
+    /// their logs once it follows them again.
+    func testTheAppReadsWhatItMissedOnceItRunsAgain() async throws {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var time = Date().addingTimeInterval(-7200)
+            var now: Date { lock.withLock { time } }
+            func advance(_ seconds: Double) { lock.withLock { time += seconds } }
+        }
+        let name = testDefaultsName("history-missed")
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = URL(fileURLWithPath: name).deletingLastPathComponent(), clock = Clock()
+        for key in ["codexHome", "claudeHome", "deepseekHome"] { defaults.set(root.appendingPathComponent(key).path, forKey: key) }
+        defaults.set(false, forKey: "monitorSSH")
+        defaults.set(false, forKey: IslandModel.monitorsDurableKey)
+        defaults.set("/nonexistent/codex", forKey: "codexExecutable")
+        ProviderModules(codexMode: .enabled, claudeMode: .disabled, deepseekMode: .disabled).save(to: defaults)
+        func work() throws {
+            let id = UUID().uuidString.lowercased(), stamp = ISO8601DateFormatter().string(from: clock.now)
+            let url = root.appendingPathComponent("codexHome/sessions/2026/12/23/rollout-2026-12-23T00-00-00-\(id).jsonl")
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("""
+            {"timestamp":"\(stamp)","type":"session_meta","payload":{"id":"\(id)","originator":"Codex Desktop"}}
+            {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}
+            {"timestamp":"\(stamp)","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn"}}
+
+            """.utf8).write(to: url)
+            try FileManager.default.setAttributes([.modificationDate: clock.now], ofItemAtPath: url.path)
+        }
+        let earlier = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { clock.now })
+        _ = earlier.bind(.codex, home: root.appendingPathComponent("codexHome"))
+        clock.advance(60); earlier.invalidate(.codex, .quit)
+        await earlier.flush()
+        clock.advance(600); try work()
+        clock.advance(600)
+
+        let model = IslandModel(defaults: defaults, installation: .init(installed: [.codex]),
+            historyDirectory: root.appendingPathComponent("cycles"),
+            completionDismissalStore: CompletionDismissalStore(fileURL: root.appendingPathComponent("dismissals.json")))
+        addTeardownBlock { await model.shutdown(); removeTestDefaults(name) }
+        model.historyReadBackDelay = .milliseconds(20)
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { clock.now })
+        model.historyRecorder = recorder
+        func tasks() async -> Int {
+            HistoryDay.joinedSegments(await recorder.records(in: .init(start: clock.now.addingTimeInterval(-7200), end: clock.now))).count
+        }
+        XCTAssertNotNil(model.historySource(.codex))
+        let started = try await TestWait.until { await tasks() == 1 }
+        XCTAssertTrue(started)
+        await model.prepareForSleep()
+        clock.advance(600); try work()
+        clock.advance(600)
+        await model.resumeAfterSleep()
+        XCTAssertNotNil(model.historySource(.codex))
+        let awake = try await TestWait.until { await tasks() == 2 }
+        XCTAssertTrue(awake)
+        let lost = await recorder.lostTimes(now: clock.now)
+        XCTAssertNil(lost[.codex])
+    }
+
     /// History reads later what a machine did while Pacer could not reach it,
     /// but not what it did while the user had it switched off.
     func testMachineSwitchedOnAgainStartsAFreshRecord() async throws {

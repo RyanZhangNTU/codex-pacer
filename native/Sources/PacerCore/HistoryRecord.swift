@@ -21,7 +21,7 @@ package enum HistoryTrigger: Int, Sendable {
     }
 }
 
-package struct HistoryTokens: Codable, Equatable, Sendable {
+package struct HistoryTokens: Codable, Hashable, Sendable {
     package var input: Int?
     package var read: Int?
     package var write: Int?
@@ -192,9 +192,25 @@ package struct HistorySegment: Equatable, Sendable {
 
     var isLocal: Bool { host == nil && transport == .local }
 
+    /// Every moment that a record of this turn's work names.
+    var facts: [Int] {
+        marks.lazy.filter { $0.state != .gap }.map(\.at) + requests.values.map(\.at) + compactions.map(\.at) +
+            tools.values.flatMap { [$0.start, $0.end].compactMap { $0 } }
+    }
+
     mutating func markDelegated() {
         origin = .delegated
         for id in requests.keys where requests[id]?.origin != .delegated { requests[id]?.origin = .delegated }
+    }
+    /// What a resolved graph says of an imported thread. Codex's own approval
+    /// reviews only count as usage: false if there is none.
+    mutating func link(_ owners: CodexHistoryGraph, guardian: Bool) -> Bool {
+        parent = parent ?? owners.parents[session]
+        if owners.delegated.contains(session) { markDelegated() }
+        guard guardian else { return true }
+        requests = requests.filter { $0.value.accountingOnly }
+        project = nil; tools.removeAll(); marks.removeAll(); compactions.removeAll()
+        return !requests.isEmpty
     }
 }
 package struct HistoryQuota: Hashable, Sendable {
@@ -249,6 +265,9 @@ package struct HistoryDay: Equatable, Sendable {
     /// one file, whose task marks its own gap, or an account change. Other
     /// tasks were still followed through them.
     package var skips: [AgentProvider: [Int]] = [:]
+    /// The breaks whose time was read later from the logs. A break can lie in
+    /// a sealed part, so any part of its day can name it.
+    var filled: [AgentProvider: Set<Int>] = [:]
 
     /// Gaps in which the service's whole record stopped.
     package var breaks: [AgentProvider: [Int]] {
@@ -257,6 +276,11 @@ package struct HistoryDay: Equatable, Sendable {
             let kept = entry.value.filter { !skipped.contains($0) }
             if !kept.isEmpty { result[entry.key] = kept }
         }
+    }
+
+    /// A break and the word that it was read later can lie in different parts.
+    static func filled(_ days: [Self]) -> [AgentProvider: Set<Int>] {
+        days.reduce(into: [:]) { $0.merge($1.filled) { $0.union($1) } }
     }
 
     /// Used by both consolidation and reads after an interrupted replacement.
@@ -272,6 +296,7 @@ package struct HistoryDay: Equatable, Sendable {
             for (provider, gaps) in part.gaps { day.gaps[provider, default: []] += gaps }
             for (provider, skips) in part.skips { day.skips[provider, default: []] += skips }
         }
+        day.filled = filled(parts)
         day.quota.sort { $0.at < $1.at }
         for (provider, gaps) in day.gaps { day.gaps[provider] = Set(gaps).sorted() }
         for (provider, skips) in day.skips { day.skips[provider] = Set(skips).sorted() }

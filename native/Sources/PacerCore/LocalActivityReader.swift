@@ -245,9 +245,11 @@ public actor LocalActivityReader {
                 cursor = Cursor(offset: 0, fragment: Data(), activity: activity, identity: identity)
             }
             guard var current = cursor else { continue }
-            if history != nil, attaching {
+            if let history, attaching {
                 attachingFiles.insert(file)
                 current.historyCursor.pendingHooks = hooks.historyEvents
+                // Its logs from before this source are read on their own.
+                current.historyCursor.covered = now.historyMS - history.since < 15_000
             }
             var dropPartial = false
             var skipped: (turn: SessionActivity, follows: Bool, rows: Int)?
@@ -275,7 +277,7 @@ public actor LocalActivityReader {
                 current.activity.markPartialRate()
                 if history != nil {
                     current.historyCursor.partial = true
-                    if !attaching { batch.gaps.append(now.historyMS) }
+                    if !attaching { batch.gaps.append(now.historyMS); current.historyCursor.covered = false }
                     // Only the skipped bytes are lost while the same turn is still followed.
                     let follows = !attaching && previous.turnID != nil && current.activity.turnID == previous.turnID
                         && current.activity.parentThreadID == nil && !current.activity.isCodexDelegation

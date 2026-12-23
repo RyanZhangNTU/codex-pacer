@@ -114,6 +114,7 @@ extension HistoryDay {
             result.gaps.merge(day.gaps) { $0 + $1 }
             result.skips.merge(day.skips) { $0 + $1 }
         }
+        result.filled = filled(days)
         return result
     }
 }

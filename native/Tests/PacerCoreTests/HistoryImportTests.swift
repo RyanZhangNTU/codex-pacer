@@ -216,6 +216,76 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertTrue(rows.allSatisfy { $0.imported && $0.ttft == nil })
     }
 
+    /// Whatever Claude goes to work on opens a turn: a typed prompt, a message
+    /// of another conversation or a background task's report. A local command
+    /// such as /model leaves the same record as a prompt, but nothing follows.
+    func testClaudesTurnsBeginWithWhatItAnswers() async throws {
+        var last = 0
+        func link(_ line: String) -> String {
+            last += 1
+            return line.replacingOccurrences(of: #","sessionId""#, with: #","uuid":"u\#(last)","parentUuid":"u\#(last - 1)","sessionId""#)
+        }
+        func sent(_ at: Int, _ id: String, by sender: String) -> String {
+            link(claude(at, "user", #""promptId":"\#(id)","origin":{"kind":"\#(sender)"},"message":{"role":"user","content":"SENTINEL"}"#))
+        }
+        func command(_ at: Int, _ id: String) -> [String] {
+            ["command-name", "local-command-stdout"].map { link(claude(at, "user", #""promptId":"\#(id)","message":{"role":"user","content":"<\#($0)>SENTINEL"}"#)) }
+        }
+        func answered(_ at: Int, _ id: String) -> [String] {
+            [link(reply(at, id: id)), link(claude(at + 1, "system", #""subtype":"stop_hook_summary","preventedContinuation":false,"hookErrors":[],"hookAdditionalContext":[]"#))]
+        }
+        let typed = [sent(-9000, "typed", by: "human")] + answered(-8990, "r1"), woken = [sent(-8000, "woken", by: "task-notification")] + answered(-7980, "r2")
+        // A typed prompt can have the ID of the command before it.
+        let later = command(-5000, "next") + [sent(-1000, "next", by: "human")] + answered(-960, "r4")
+        try write("projects/a/\(thread).jsonl", typed + woken + [sent(-7000, "peer", by: "peer")] + answered(-6970, "r3") + later + command(-700, "idle"))
+        // Of two that nobody answered yet, one can only be a prompt.
+        let other = "019a0000-0000-7000-8000-000000000098"
+        let waiting = (command(-300, "command") + [sent(-60, "asked", by: "human")]).map { $0.replacingOccurrences(of: thread, with: other) }
+        try write("projects/a/\(other).jsonl", waiting)
+        try write("projects/a/019a0000-0000-7000-8000-000000000097.jsonl", Array(waiting.prefix(2)).map { $0.replacingOccurrences(of: other, with: "019a0000-0000-7000-8000-000000000097") })
+        let reader = recorder()
+        _ = try await reader.startImport(sources)
+        let days = await reader.records(in: interval), rows = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+        XCTAssertEqual(rows.map { ($0.start - now.historyMS) / 1000 }, [-9000, -8000, -7000, -1000, -60])
+        XCTAssertEqual(rows.map(\.continuation), [false, true, false, false, false])
+        XCTAssertEqual(rows.map(\.requests.count), [1, 1, 1, 1, 0])
+        XCTAssertEqual(rows.map { $0.marks.last?.state }, [.completed, .completed, .completed, .completed, .running])
+        XCTAssertFalse(rows.contains(where: \.incomplete))
+        XCTAssertEqual(rows.flatMap(\.requests.values).sorted { $0.at < $1.at }.map(\.duration), [10_000, 20_000, 30_000, 40_000])
+        XCTAssertEqual(Set(rows.map(\.session)).count, 2)
+    }
+
+    /// Not every log says that a turn is over. Then its last words do, if they
+    /// end it: a reply, a request that failed for good, or the call with which
+    /// a subagent hands its work back.
+    func testAClaudeTurnWithoutAStopEndsWithItsLastWords() async throws {
+        func said(_ at: Int, _ stop: String, _ content: String, _ more: String = "", child: Bool = false) -> String {
+            claude(at, "assistant", #""requestId":"r\#(-at)","message":{"id":"m\#(-at)","model":"claude-opus-5-5","stop_reason":"\#(stop)","content":[\#(content)],"usage":{"input_tokens":10,"output_tokens":60}}\#(more)"#, child: child)
+        }
+        func tool(_ name: String, _ id: String) -> String { #"{"type":"tool_use","id":"\#(id)","name":"\#(name)","input":{}}"# }
+        func result(_ at: Int, _ id: String, _ more: String = "") -> String {
+            claude(at, "user", #""message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"\#(id)","content":"SENTINEL"\#(more)}]}"#, child: true)
+        }
+        let words = #"{"type":"text","text":"SENTINEL"}"#
+        try write("projects/a/\(thread).jsonl", [
+            prompt(-9000, id: "one"), said(-8990, "end_turn", words),
+            prompt(-8000, id: "two"), said(-7990, "stop_sequence", words, #","isApiErrorMessage":true"#),
+            // These words were not its last, and the call that followed never came to an end.
+            prompt(-7000, id: "three"), said(-6990, "end_turn", words), said(-6980, "tool_use", tool("Read", "c")),
+            prompt(-6000, id: "four"), said(-5990, "end_turn", words)
+        ])
+        try write("projects/a/\(thread)/subagents/agent-child.jsonl", [
+            prompt(-5000, id: "four", child: true), said(-4990, "tool_use", tool("SubagentHandback", "refused"), child: true),
+            result(-4980, "refused", #","is_error":true"#), said(-4970, "tool_use", tool("SubagentHandback", "back"), child: true), result(-4960, "back")
+        ])
+        let reader = recorder()
+        _ = try await reader.startImport(sources)
+        let days = await reader.records(in: interval), rows = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+        XCTAssertEqual(rows.map { $0.marks.map(\.state) }, [[.running, .completed], [.running, .failed], [.running], [.running, .completed], [.running, .completed]])
+        XCTAssertEqual(rows.map { ($0.marks.last!.at - now.historyMS) / 1000 }, [-8990, -7990, -7000, -5990, -4960])
+        XCTAssertEqual(rows.map { $0.parent != nil }, [false, false, false, false, true]); XCTAssertFalse(rows.contains(where: \.incomplete))
+    }
+
     func testCodexInjectedInputsAndCompactionRespectFirstOutputAndAccounting() async throws {
         func line(_ at: Int, _ type: String, _ fields: String) -> String {
             #"{"timestamp":"\#(stamp(at))","type":"\#(type)","payload":{\#(fields)}}"#

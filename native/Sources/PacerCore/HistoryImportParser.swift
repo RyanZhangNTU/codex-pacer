@@ -19,6 +19,21 @@ struct HistoryImportCursor: Codable {
     // during that response must still wait for the next one.
     struct RolloutWindow: Codable { let begin: Int? }
     var codexWindow: RolloutWindow?
+    // A prompt to Claude that has no answer yet.
+    struct Prompt: Codable {
+        let id: String
+        let at: Int
+        /// A background task's report, with which the turn before goes on.
+        let wakes: Bool
+        /// The record says who sent it. That of a local command doesn't.
+        let sent: Bool
+    }
+    var prompt: Prompt?
+    var continuation: Bool?
+    // When Claude's last words ended the turn, with nothing after them, and
+    // the call with which a subagent hands its work back.
+    var closing: Int?
+    var handback: String?
     var segment, parent, project, model: String?
     var start: Int?
     var last: Int?
@@ -33,11 +48,23 @@ struct HistoryImportCursor: Codable {
     var failed = false
 }
 
+/// What the live readers have of the turns in the logs of a read-back.
+struct HistoryFollowed {
+    /// They stopped here and went on there.
+    let loss, bind: Int
+    /// The turns that they had recorded whole until the loss, and those that
+    /// they have seen again since.
+    var known = Set<String>(), again = Set<String>()
+}
+
 final class HistoryImportParser {
     let file: HistoryImportFile
     private let key: HistoryKey
     private let session: String
     private let floor, until: Int
+    /// Facts count from here on. A read-back reads on from what came before.
+    private let since: Int
+    private let followed: HistoryFollowed?
     private var state: HistoryImportCursor
     private var activity: SessionActivity
     private var codex = CodexHistoryCursor()
@@ -50,8 +77,9 @@ final class HistoryImportParser {
         if file.provider == .codex { result.usage = codex.resume }
         return result
     }
-    init(file: HistoryImportFile, key: HistoryKey, floor: Int, until: Int) {
+    init(file: HistoryImportFile, key: HistoryKey, floor: Int, until: Int, since: Int? = nil, followed: HistoryFollowed? = nil) {
         self.file = file; self.key = key; self.floor = floor; self.until = until
+        self.since = since ?? floor; self.followed = followed
         session = key.session(file.provider, home: file.home, thread: file.thread)
         state = file.checkpoint.cursor ?? .init()
         if let parent = file.parent { state.parent = key.session(file.provider, home: file.home, thread: parent) }
@@ -102,14 +130,20 @@ final class HistoryImportParser {
         activity.markDiscontinuity()
     }
 
+    /// Whether the live readers have this turn from its start to the loss.
+    private func known(_ id: String) -> Bool { followed?.known.contains(id) == true }
+    /// From where on this log tells how a turn went.
+    private func first(_ id: String) -> Int { followed.flatMap { known(id) ? $0.loss : nil } ?? since }
+
     private func change(_ at: Int, _ body: (inout HistorySegment) -> Void) {
-        guard let id = state.segment, at >= floor, at < until else { return }
+        guard let id = state.segment, at >= since, at < until else { return }
         let day = HistoryStore.day(at)
         if days[day]?.segments[id] == nil {
             days[day, default: .init()].segments[id] = HistorySegment(id: id, session: session, provider: file.provider,
                 parent: state.parent, project: accounting ? nil : state.project, model: state.model,
-                start: max(day, floor, min(at, state.start ?? at)), last: at,
-                partial: (state.start ?? 0) < floor || state.partial == true, origin: origin)
+                start: max(day, since, min(at, state.start ?? at)), last: at,
+                partial: (state.start ?? 0) < since && !known(id) || state.partial == true,
+                continuation: state.continuation == true, origin: origin)
         }
         body(&days[day]!.segments[id]!)
         count += 1
@@ -124,27 +158,52 @@ final class HistoryImportParser {
             segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider != .deepseek)
         }
     }
-    private func begin(_ id: String, at: Int) {
+    private func begin(_ id: String, at: Int, continuation: Bool = false) {
         guard state.segment != id else { return }
         finishResponse()
-        state.boundary = nil; state.codexWindow = nil
-        state.partial = false
+        close()
+        state.boundary = nil; state.codexWindow = nil; state.prompt = nil; state.handback = nil
+        state.partial = false; state.continuation = continuation ? true : nil
         state.segment = id; state.start = at; state.last = nil; state.ended = false; state.failed = false
         evidence(at)
+    }
+    /// Not every turn's end is on record: no hook ran, or its last request failed for good.
+    private func close() {
+        guard !state.ended, let at = state.closing else { return }
+        emit(.state(state.failed ? .failed : .completed), at: at)
+        state.ended = true; state.closing = nil
+    }
+    /// Claude's turn begins at its prompt, but not before something came of
+    /// it: /model leaves the same record, and often nobody goes on from there.
+    private func ask(_ raw: String, at: Int, wakes: Bool, sent: Bool) {
+        let id = key.digest("segment", session, raw)
+        guard id != state.segment, state.prompt?.id != id || state.prompt?.sent != true else { return }
+        state.prompt = .init(id: id, at: at, wakes: wakes, sent: sent)
+    }
+    private func answer(_ owner: String?) {
+        guard let prompt = state.prompt, owner.map({ key.digest("segment", session, $0) == prompt.id }) ?? true else { return }
+        let boundary = state.boundary
+        begin(prompt.id, at: prompt.at, continuation: prompt.wakes)
+        state.boundary = boundary
     }
     private func stopEvidence(_ last: Int) {
         guard !accounting else { return }
         change(last) { segment in
-            segment.partial = true
+            if followed == nil { segment.partial = true }
             segment.marks.append(.init(at: last, state: .gap, evidenceEnd: true))
         }
     }
     private func evidence(_ at: Int, toolStart: Int? = nil) {
-        guard !state.ended, state.segment != nil, at >= floor, at < until, at >= (state.last ?? 0) else { return }
-        if let last = state.last, at - last > 600_000, (toolStart ?? at) > last {
-            stopEvidence(last)
-            emit(.state(.running), at: max(last, toolStart ?? at))
-        } else if state.last == nil {
+        guard !state.ended, let id = state.segment, at >= floor, at < until, at >= (state.last ?? 0) else { return }
+        state.closing = nil
+        let first = first(id), last = state.last.flatMap { $0 >= first ? $0 : nil }
+        if let last {
+            if at - last > 600_000, (toolStart ?? at) > last {
+                stopEvidence(last)
+                emit(.state(.running), at: max(last, toolStart ?? at))
+            }
+        } else if at >= first, followed.map({ at < $0.bind || (state.start ?? 0) >= $0.bind }) ?? true {
+            // What runs on after the readers are back is theirs to say.
             emit(.state(.running), at: at)
         }
         state.last = at
@@ -183,8 +242,15 @@ final class HistoryImportParser {
     }
 
     func finish() {
+        // The reader that has begun since records the reply that is being written.
+        if let response = state.response, let followed, response.end >= followed.bind { state.response = nil }
         finishResponse()
-        if !state.ended, let last = state.last, until - last > 600_000 { stopEvidence(last) }
+        // Claude can still be thinking about its first words.
+        if let prompt = state.prompt, prompt.sent, until - prompt.at <= 600_000 { answer(nil) }
+        if let at = state.closing, followed.map({ at < $0.bind }) ?? true { close() }
+        guard !state.ended, let id = state.segment, let last = state.last, last >= first(id), until - last > 600_000,
+              followed?.again.contains(id) != true else { return }
+        stopEvidence(last)
     }
 
     private func transcript(_ data: Data) {
@@ -204,6 +270,14 @@ final class HistoryImportParser {
         if let type, ["user", "attachment", "system"].contains(type), fields.values["serverClassifierRequest"]?.boolean() != true,
            !rows.isEmpty || ClaudeActivityRecord.matchesSession(fields, sessionID: file.thread, parentID: file.parent) {
             state.boundary = at >= floor ? at : nil
+            // Reports from the background and other conversations' messages
+            // open turns, too. They have no row of their own.
+            if type == "user", !rows.contains(where: { ["toolEnd", "interrupt"].contains($0["kind"] as? String) }),
+               let prompt = rows.first(where: { $0["kind"] as? String == "prompt" })?["promptId"] as? String ??
+                   ClaudeActivityRecord.identifier(fields.values["promptId"]?.string()) {
+                let sender = try? fields.values["origin"]?.fields(["kind"])["kind"]?.string(limit: 24)
+                ask(prompt, at: at, wakes: sender == "task-notification", sent: sender != nil || fields.values["promptSource"] != nil)
+            }
         }
         for row in rows {
             guard let kind = row["kind"] as? String else { continue }
@@ -211,6 +285,7 @@ final class HistoryImportParser {
                 if let project = HistoryMetadata.project(row["project"] as? String) { state.project = project }
                 if let model = HistoryMetadata.identifier(row["model"] as? String) { state.model = model }
                 if type == "assistant" {
+                    answer(owner)
                     if state.segment == nil, let prompt = row["promptId"] as? String {
                         state.segment = key.digest("segment", session, prompt)
                     }
@@ -218,11 +293,9 @@ final class HistoryImportParser {
                 }
                 continue
             }
-            if kind == "prompt", let prompt = row["promptId"] as? String {
-                begin(key.digest("segment", session, prompt), at: at)
-                state.boundary = at >= floor ? at : nil
-                continue
-            }
+            // Before its first words, Claude can compact its context or be stopped.
+            if let owner, ["interrupt", "failure", "stop", "stopVerified"].contains(kind) ||
+                kind == "compactBoundary" && row["trigger"] as? String != "manual" { answer(owner) }
             guard at >= floor, state.segment != nil else { continue }
             switch kind {
             case "modelBlock":
@@ -243,9 +316,11 @@ final class HistoryImportParser {
                 evidence(at)
                 if kind == "toolEnd" {
                     emit(.tool(.init(id: id, end: at)), at: at)
+                    if id == state.handback, row["failed"] as? Bool != true { state.closing = at; close() }
                 } else {
                     let mode: HistoryToolMode = row["isBackground"] as? Bool == true ? .background : .foreground
                     emit(.tool(.init(id: id, name: row["historyTool"] as? String, start: at, mode: mode)), at: at)
+                    if row["handback"] as? Bool == true { state.handback = id }
                 }
             case "compactBoundary":
                 let trigger = HistoryTrigger(row["trigger"] as? String)
@@ -254,7 +329,9 @@ final class HistoryImportParser {
                 evidence(at)
                 emit(.compact(.init(at: at, trigger: trigger,
                     before: TaskContextLevel.count(row["preTokens"]), after: TaskContextLevel.count(row["contextUsed"]))), at: at)
-            case "stopRequested": state.failed = row["apiError"] as? Bool == true
+            case "stopRequested":
+                state.failed = row["apiError"] as? Bool == true
+                if at >= state.last ?? 0 { state.closing = at }
             case "stop", "stopVerified", "interrupt", "failure":
                 evidence(at)
                 let result: HistoryState = kind == "interrupt" ? .interrupted : kind == "failure" || state.failed ? .failed : .completed
@@ -326,7 +403,7 @@ final class HistoryImportParser {
             begin(turn, at: at)
         }
         // A standalone quota update can precede the first visible turn.
-        if !accounting, at >= floor, outer == "event_msg", kind == "token_count" {
+        if !accounting, followed == nil, at >= floor, outer == "event_msg", kind == "token_count" {
             for case let .rollout(window, minutes, reset, used) in CodexHistoryCursor.quota(payload) {
                 guard [300, 10080].contains(minutes), reset > at, reset - at <= 31 * HistoryShard.span else { continue }
                 let limits = payload["rate_limits"] as? [String: Any]

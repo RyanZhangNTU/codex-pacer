@@ -252,6 +252,12 @@ final class HistoryStoreTests: XCTestCase {
         older.removeValue(forKey: "skips")
         let legacy = try HistoryShard.decode(JSONSerialization.data(withJSONObject: older), base: base)
         XCTAssertEqual(legacy.breaks, legacy.gaps)
+        // The word that a break was read later can lie in another part of its day.
+        var later = HistoryDay()
+        later.filled = [.codex: [base + 1000, base + 4000]]
+        XCTAssertEqual(try HistoryShard.decode(HistoryShard.encode(later, base: base), base: base), later)
+        XCTAssertEqual(HistoryDay.filled([decoded, later]), later.filled)
+        XCTAssertEqual(HistoryDay.joinedImports([decoded, later]).filled, later.filled)
     }
 
     func testAWindowOf31DaysReadAtTheEndOfADayReadsBack() throws {

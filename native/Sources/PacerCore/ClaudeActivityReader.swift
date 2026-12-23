@@ -284,7 +284,8 @@ struct ClaudeActivityReader {
             if gap {
                 cursor.offset = size - UInt64(budget); cursor.fragment.removeAll()
                 cursor.context = ClaudeTranscriptContext(); cursor.discardingOversize = false
-                if let row = discontinuity(cursor) { records.append(row) }
+                // The first read of an older log skips only what came before this reader.
+                if let row = discontinuity(cursor) { emit([row], historical: firstRead && cursor.liveAfter == nil) }
             }
             do {
                 var fragmentStart = cursor.offset - UInt64(cursor.fragment.count)

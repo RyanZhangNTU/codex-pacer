@@ -26,18 +26,43 @@ package struct HistoryStatus: Sendable {
 
 /// How far one service's logs on this Mac are recorded.
 struct HistoryLocalPosition: Codable, Equatable, Sendable {
+    /// The time between two readers.
+    struct Pause: Codable, Equatable, Sendable {
+        let stop, start: Int
+        /// This Mac slept and used nothing.
+        let asleep: Bool
+    }
     /// The digest of the home whose logs these are.
     var home: String
-    /// Stored through here.
+    /// Recorded from `since` through `through`, apart from the pauses.
+    private(set) var since: Int
     var through: Int
-    /// Nobody has followed them since: the module is off or reads another home.
-    var off: Int?
+    /// Nobody follows them after `through`: the module is off or reads another home.
+    var off = false
+    /// The pauses whose logs are still to be read, and how many attempts to do so never came to an end.
+    private(set) var pauses: [Pause] = []
+    var tries = 0
     /// Neither recorded nor read later.
     private(set) var lost: [Range<Int>] = []
 
-    init(home: String, through: Int) { self.home = home; self.through = through }
-    mutating func lose(_ span: Range<Int>) {
-        lost = Array(HistoryRange.union(lost + [span]).suffix(256))
+    init(home: String, at now: Int) { self.home = home; since = now; through = now }
+    mutating func resume(at now: Int, asleep: Bool) {
+        guard through < now else { return }
+        pauses.append(.init(stop: through, start: now, asleep: asleep))
+        through = now
+    }
+    mutating func read() { pauses.removeAll(); tries = 0 }
+    /// What the logs say of the pauses before `time` is not read any more.
+    mutating func lose(before time: Int = .max) {
+        var kept: [Pause] = []
+        for pause in pauses {
+            let end = min(pause.start, time)
+            if pause.stop < end, !pause.asleep { lost.append(pause.stop..<end); since = end }
+            if pause.start > time { kept.append(.init(stop: max(pause.stop, time), start: pause.start, asleep: pause.asleep)) }
+        }
+        lost = Array(HistoryRange.union(lost).suffix(256))
+        pauses = kept
+        if kept.isEmpty { tries = 0 }
     }
 }
 
@@ -63,11 +88,13 @@ struct HistoryResume: Codable, Equatable, Sendable {
 }
 
 extension HistoryResume {
+    /// A reader without a position starts afresh, so one that another version
+    /// wrote differently must not cost the manifest.
     init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        points = try values.decode([String: Point].self, forKey: .points)
-        hosts = try values.decode([String: String].self, forKey: .hosts)
-        local = try values.decodeIfPresent([String: HistoryLocalPosition].self, forKey: .local) ?? [:]
+        points = (try? values.decode([String: Point].self, forKey: .points)) ?? [:]
+        hosts = (try? values.decode([String: String].self, forKey: .hosts)) ?? [:]
+        local = (try? values.decode([String: HistoryLocalPosition].self, forKey: .local)) ?? [:]
     }
 }
 
@@ -123,6 +150,15 @@ final class HistoryStore {
     func livePart(_ day: Int, part: Int) -> (HistoryDay?, Data?) {
         if index[day]?.last == part, let value = active[day] { return (value, nil) }
         return (nil, try? files.read(path(day, part)))
+    }
+
+    /// One day as a reader beside the recorder's queue takes it: its parts,
+    /// or their bytes to be decoded there.
+    func parts(_ day: Int) -> [(live: Bool, value: HistoryDay?, data: Data?)] {
+        importParts(day).map { (false, nil, try? files.read($0)) } + (index[day] ?? []).map {
+            let (value, data) = livePart(day, part: $0)
+            return (true, value, data)
+        }
     }
 
     // Immutable import parts never compete with the live day's writable tail.
@@ -397,15 +433,17 @@ final class HistoryStore {
                 continue
             }
             var parts = snapshots(from: day, until: day + HistoryShard.span)
+            let recorded = live[AgentProvider.codex.rawValue] ?? .max
             for i in parts.indices {
                 parts[i].quota.removeAll { context.scopes[$0.provider] != $0.scope }
                 for (id, segment) in parts[i].segments {
                     let account = context.scopes[segment.provider]
                     for (request, row) in segment.requests where row.scope != account {
                         // Usage recorded while no account was verified counts
-                        // toward the current one. A Codex import is linked by
-                        // its rate limits instead, so without a link it stays out.
-                        let unlinked = row.imported && segment.provider == .codex
+                        // toward the current one, also if it was read later. A
+                        // Codex import from before the recording is linked by its
+                        // rate limits instead, so without a link it stays out.
+                        let unlinked = row.imported && segment.provider == .codex && row.at < recorded
                         parts[i].segments[id]?.requests[request]?.scope = row.scope == nil && !unlinked ? account : nil
                     }
                 }
@@ -430,11 +468,14 @@ final class HistoryStore {
             defer { day += HistoryShard.span }
             let parts = importParts(day).compactMap { read(day, name: $0) }
             if !parts.isEmpty { result.append(HistoryDay.joinedImports(parts)) }
-            for part in index[day] ?? [] {
-                let pending = part == index[day]?.last ? active[day] : nil
-                if let shard = pending ?? read(day, part: part) { result.append(shard) }
-            }
+            result += liveDays(from: day, until: day + 1)
         }
         return result
+    }
+    /// Without what was read from logs later, which has neither gaps nor readings of the meter.
+    func liveDays(from: Int, until: Int) -> [HistoryDay] {
+        stride(from: Self.day(from), to: until, by: HistoryShard.span).flatMap { day in
+            (index[day] ?? []).compactMap { part in (part == index[day]?.last ? active[day] : nil) ?? read(day, part: part) }
+        }
     }
 }

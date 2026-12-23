@@ -357,6 +357,14 @@ final class RemoteHistoryState {
     fileprivate var failures: [RemoteHistorySlot: Int] = [:]
     var revision: UInt64 = 0
 
+    /// What each host did since its last connection is unknown until it is back.
+    func open(_ saved: HistoryResume) {
+        resume = saved
+        for (position, point) in saved.points {
+            if let slot = RemoteHistorySlot(position: position) { losses[slot] = point.through }
+        }
+    }
+
     /// Every reader that has nothing left to recover is complete up to now.
     func positions(at now: Int) -> HistoryResume {
         for (slot, owner) in owners where owner.recovery == nil { resume.points[slot.position]?.through = now }

@@ -330,7 +330,7 @@ extension HistoryMacTests {
         let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60))
         let text = """
         {"type":"custom-title","sessionId":"fixture","customTitle":"SENTINEL"}
-        {"timestamp":"\(stamp)","type":"user","sessionId":"fixture","promptId":"turn","message":{"role":"user"}}
+        {"timestamp":"\(stamp)","type":"user","sessionId":"fixture","promptId":"turn","origin":{"kind":"human"},"message":{"role":"user"}}
         """ + "\n"
         try Data(text.utf8).write(to: projects.appendingPathComponent("fixture.jsonl"))
         let now = Date().addingTimeInterval(1)

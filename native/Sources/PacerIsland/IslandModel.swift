@@ -1938,10 +1938,22 @@ final class IslandModel: ObservableObject {
         let root = provider == .codex ? home : provider == .claude ? claudeHome : deepseekHome
         let source = historyRecorder.bind(provider, home: root)
         historySources[provider] = (version, source)
+        readBackHistory()
         return source
     }
     private func retireHistory(_ provider: AgentProvider, _ pause: HistoryPause) {
         if historySources.removeValue(forKey: provider) != nil { historyRecorder?.invalidate(provider, pause) }
+    }
+    /// How long new readers have to find what is running before the logs of the time without them are read.
+    var historyReadBackDelay = Duration.seconds(20)
+    private var historyReadBackTask: Task<Void, Never>?
+    private func readBackHistory() {
+        historyReadBackTask?.cancel()
+        historyReadBackTask = Task { [weak self, historyReadBackDelay] in
+            try? await Task.sleep(for: historyReadBackDelay)
+            guard !Task.isCancelled, let self, !self.sleeping, !self.stopped else { return }
+            self.historyRecorder?.readBack(self.historyImportSources)
+        }
     }
     private let historyStore: QuotaHistoryStore
     private let localHistoryStores: [AgentProvider: QuotaHistoryStore]
