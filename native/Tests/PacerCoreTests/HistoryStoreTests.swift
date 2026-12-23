@@ -254,6 +254,15 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(legacy.breaks, legacy.gaps)
     }
 
+    func testAWindowOf31DaysReadAtTheEndOfADayReadsBack() throws {
+        let base = 1_800_000_000_000 / HistoryShard.span * HistoryShard.span, key = HistoryKey(secret: Data(repeating: 7, count: 32))
+        var day = HistoryDay()
+        for (n, at) in [base, base + HistoryShard.span - 1].enumerated() {
+            day.quota.append(.init(provider: .codex, scope: key.digest("scope"), window: key.digest("window"), minutes: 44_640,
+                                   reset: at + 31 * HistoryShard.span, at: at, used: Double(n)))
+        }
+        XCTAssertEqual(try HistoryShard.decode(HistoryShard.encode(day, base: base), base: base), day)
+    }
     func testMissingInstallationKeyStartsFreshAndStillAllowsClear() throws {
         let files = HistoryMemoryFiles(), base = HistoryStore.day(now.historyMS)
         let a = HistoryStore(files)

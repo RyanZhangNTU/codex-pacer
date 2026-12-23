@@ -192,7 +192,7 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertEqual(requests.map { ($0.at - start.historyMS) / 1000 }.sorted(), [5, 10, 132])
         XCTAssertEqual(requests.compactMap(\.tokens.total), [110, 110, 110])
     }
-    func testCodexSkippedAppendMarksGapWithoutRepairingOrReplayingHistory() async throws {
+    func testCodexAppendOverEightMiBMarksAGapWithoutRepairingOrReplayingHistory() async throws {
         let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
@@ -211,7 +211,8 @@ final class HistoryCaptureTests: XCTestCase {
         let handle = try FileHandle(forWritingTo: file)
         try handle.seekToEnd()
         try handle.write(contentsOf: line(3, "response_item", ["type": "function_call", "name": "Bash", "call_id": "skipped"]))
-        try handle.write(contentsOf: Data(repeating: 32, count: 150000) + Data([10]))
+        try handle.write(contentsOf: Data(repeating: 32, count: 8 << 20) + Data([10]))
+        try handle.write(contentsOf: line(4, "turn_context", ["turn_id": "live"]))
         try handle.write(contentsOf: line(4, "response_item", ["type": "function_call", "name": "Read", "call_id": "kept"]))
         try handle.close()
         _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
@@ -228,10 +229,9 @@ final class HistoryCaptureTests: XCTestCase {
         XCTAssertEqual(page.tasks.first?.result, .running)
     }
 
-    func testCodexTurnEndingAmongSkippedBytesStaysInHistory() async throws {
-        // The next turn starts ahead of a long output the read skips; the
-        // followed turn's ending is among the skipped bytes, or unwritten.
-        for ends in [true, false] {
+    func testCodexReadsAnAppendWithALongOutputWhole() async throws {
+        // A screenshot or a long output in one append hides neither the turn's ending nor what follows it.
+        for (ends, size) in [(true, 150_000), (false, 150_000), (true, 7 << 20)] {
             let root = home(), folder = root.appendingPathComponent("sessions/2027/01/15")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let file = folder.appendingPathComponent("rollout-2027-01-15T08-00-00-\(thread).jsonl")
@@ -249,13 +249,18 @@ final class HistoryCaptureTests: XCTestCase {
             try handle.seekToEnd()
             if ends { try handle.write(contentsOf: line(3, "event_msg", ["type": "task_complete", "turn_id": "live"])) }
             try handle.write(contentsOf: line(4, "event_msg", ["type": "task_started", "turn_id": "next"]))
-            try handle.write(contentsOf: Data(repeating: 32, count: 150000) + Data([10]))
+            try handle.write(contentsOf: Data(repeating: 32, count: size) + Data([10]))
+            for n in 1...2 {
+                try handle.write(contentsOf: line(4 + Double(n), "response_item", ["type": "message", "role": "assistant"]))
+                try handle.write(contentsOf: line(4 + Double(n), "token_usage_record", ["thread_id": thread, "turn_id": "next",
+                    "response_id": "r\(n)", "usage": ["input_tokens": 100, "cached_input_tokens": 90, "output_tokens": 10]]))
+            }
             try handle.close()
-            _ = await reader.read(home: root, now: start.addingTimeInterval(5), metricsOnly: true, history: source)
-            let days = await recorder.records(in: interval)
-            let live = try XCTUnwrap(HistoryDay.joinedSegments(days).first { $0.marks.first?.at == start.historyMS + 1000 })
-            XCTAssertEqual(live.marks.map(\.state), ends ? [.running, .completed] : [.running, .gap])
-            XCTAssertEqual(live.marks.last?.at, start.historyMS + (ends ? 3000 : 5000))
+            _ = await reader.read(home: root, now: start.addingTimeInterval(7), metricsOnly: true, history: source)
+            let days = await recorder.records(in: interval), turns = HistoryDay.joinedSegments(days).sorted { $0.start < $1.start }
+            XCTAssertEqual(turns.map { $0.marks.map(\.state) }, [ends ? [.running, .completed] : [.running], [.running]])
+            XCTAssertEqual(turns.last?.requests.values.map(\.partial), [false, false])
+            XCTAssertEqual(days.first?.gaps[.codex], [start.historyMS])
         }
     }
 
@@ -276,7 +281,8 @@ final class HistoryCaptureTests: XCTestCase {
             let began = followed ? 1.0 : -60, wrote = followed ? 3.0 : -20
             let head = try line(-120, "session_meta", ["id": thread, "originator": "Codex Desktop"]) +
                 line(began, "event_msg", ["type": "task_started", "turn_id": "t"])
-            var tail = try Data(repeating: 32, count: followed ? 150_000 : 600_000) + Data([10]) +
+            var tail = try Data(repeating: 32, count: followed ? 8 << 20 : 600_000) + Data([10]) +
+                line(wrote, "turn_context", ["turn_id": "t"]) +
                 line(wrote, "event_msg", ["type": "item_completed", "thread_id": thread, "turn_id": "t"])
             if ends { tail += try line(wrote + 1, "event_msg", ["type": "task_complete", "turn_id": "t"]) }
             try CodexHookFixture.announce([file], home: root, turn: "t", at: start.addingTimeInterval(began))

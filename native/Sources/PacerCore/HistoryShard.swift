@@ -190,8 +190,9 @@ struct HistoryShard {
             guard (-1...1_000_000_000_000_000).contains(n) else { throw bad }
             return n == -1 ? nil : n
         }
+        // A window of 31 days read late in the day resets almost 32 days after the day began.
         func date(_ n: Int) throws -> Int {
-            guard (-31 * span...31 * span).contains(n), base + n >= 0 else { throw bad }
+            guard (-31 * span...32 * span).contains(n), base + n >= 0 else { throw bad }
             return base + n
         }
         func optional(_ n: Int) throws -> Int? { n == Int.min ? nil : try date(n) }

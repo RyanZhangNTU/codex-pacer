@@ -398,6 +398,8 @@ struct HistoryObservation: Sendable {
     let fact: Fact
     var origin: HistoryOrigin = .direct
     var transport: HistoryTransport = .local
+    /// Whether this row ends its turn.
+    var ends: Bool { if case .state(let state) = fact { state.terminal } else { false } }
 }
 
 struct HistoryBatch: Sendable {
