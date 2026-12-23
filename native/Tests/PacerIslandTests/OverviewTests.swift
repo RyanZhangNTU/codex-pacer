@@ -289,8 +289,8 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(asks.state, .waiting)
         XCTAssertEqual(asks.step.command, "npm publish --access public --tag latest")
         let app = try card("app").task
-        XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs"), command: example.commands["test"], others: 1,
-                                       since: example.now.addingTimeInterval(-47)))
+        XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs_command"), verb: L10n.text("overview.runs"), command: example.commands["test"],
+                                       others: 1, since: example.now.addingTimeInterval(-47)))
         XCTAssertEqual(app.jobs, [.init(text: historyLabel("background"), command: example.commands["server"], since: example.now.addingTimeInterval(-720))])
         XCTAssertTrue(app.branches.isEmpty)
         let page = try card("page").task
@@ -303,7 +303,7 @@ final class OverviewTests: XCTestCase {
         let remote = try card("remote").task
         XCTAssertEqual(remote.step.text, L10n.text("overview.runs_command"))
         XCTAssertNil(remote.step.command)
-        XCTAssertEqual(remote.source, "build-server")
+        XCTAssertEqual(remote.places, [.init(.server, "build-server"), .init(.project, "research-scripts")])
         XCTAssertNotNil(try card("data").task.usage?.cny)
         let plain = try XCTUnwrap(listing.cards.first { $0.task.id == sync.id })
         XCTAssertNil(plain.page)
@@ -323,7 +323,8 @@ final class OverviewTests: XCTestCase {
         let runs = try XCTUnwrap(remote.branches.first)
         func worth(_ usage: HistoryUsage?) throws -> Double { try XCTUnwrap(usage?.apiDollars) / XCTUnwrap(usage?.estimatedPoints) }
         XCTAssertEqual(runs.kind, .codex)
-        XCTAssertEqual(runs.model, "Astra 6.3 High")
+        XCTAssertEqual(runs.lines.map(\.model), ["Astra 6.3", "Astra 6.3"])
+        XCTAssertEqual(runs.lines.map(\.effort), Array(repeating: ModelDisplay.effortLabel("high"), count: 2))
         XCTAssertEqual(runs.lines.map(\.id), ["run-3", "run-4"].map { example.ids[$0] })
         for line in runs.lines {
             XCTAssertNotNil(line.rate)
@@ -343,6 +344,46 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(state.day.today?.quota[.claude], 8)
     }
 
+    /// Today stands on top and keeps its place while it is read.
+    func testThePartsOfThePageKeepTheirOrder() async throws {
+        let (example, state, actions, tasks) = try example()
+        let name = testDefaultsName("overview-order"), suite = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { removeTestDefaults(name) }
+        _ = NSApplication.shared
+        let model = IslandModel(demo: true, demoClock: { example.now }, demoArguments: [], defaults: suite,
+                                historyDirectory: URL(fileURLWithPath: name).deletingLastPathComponent().appendingPathComponent("cycles"))
+        model.now = example.now
+        model.activities = example.activities
+        let today = historyLabel("today"), rest = [L10n.text("main.overview.running"), SettingsPane.quota.title, L10n.text("overview.ended")]
+        func parts() -> [String] {
+            let screen = OverviewScreen(model: model, updater: AppUpdater(), state: state, tasks: tasks, attention: [],
+                                        openTask: { _ in }, open: { _ in }, openQuota: { _ in })
+            // Offscreen a scroll view has no children, so its contents stand alone.
+            let host = NSHostingView(rootView: VStack { screen.content }.frame(width: 700).environment(\.accessibilityEnabled, true))
+            host.frame.size = host.fittingSize
+            let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            host.layoutSubtreeIfNeeded()
+            var found: [String] = []
+            func visit(_ node: AnyObject) {
+                let label: String? = node.accessibilityLabel?(), value: String? = node.accessibilityValue?()
+                if let part = [label, value].compactMap({ $0 }).first(where: ([today] + rest).contains), found.last != part { found.append(part) }
+                (node.accessibilityChildren?() ?? []).forEach { visit($0 as AnyObject) }
+            }
+            visit(host)
+            return found
+        }
+        XCTAssertEqual(parts(), rest, "Without History there is no today")
+        state.connect(actions, hidden: false)
+        XCTAssertEqual(parts(), [today] + rest)
+        state.follow(.init(example.activities, in: tasks))
+        await state.read(actions)
+        XCTAssertEqual(parts(), [today] + rest)
+        await model.shutdown()
+    }
+
     /// Names stay out of the page, and nothing asks for them.
     func testHiddenProjectNames() async throws {
         let (example, state, source, tasks) = try example()
@@ -353,7 +394,8 @@ final class OverviewTests: XCTestCase {
         state.follow(.init(example.activities, in: tasks))
         await state.read(actions)
         let listing = OverviewScreen.Listing(tasks, state, hidesProjects: true)
-        XCTAssertTrue(listing.cards.allSatisfy { $0.task.project == nil && $0.task.step.command == nil })
+        XCTAssertTrue(listing.cards.allSatisfy { card in !card.task.places.contains { $0.kind == .project } && card.task.step.command == nil })
+        XCTAssertTrue(listing.endings.allSatisfy { ending in !ending.places.contains { $0.kind == .project } })
         XCTAssertEqual(Set(listing.endings.dropFirst().map(\.title)), [L10n.text("activity.hidden_name")])
     }
 

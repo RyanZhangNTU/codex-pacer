@@ -1,5 +1,36 @@
 import Foundation
 
+/// A part of where a task runs or ran. The windows draw it with the glyph the
+/// island gives that kind.
+package struct TaskPlace: Hashable, Sendable {
+    package enum Kind: Sendable { case server, cloud, application, collaboration, project }
+    package let kind: Kind
+    package let name: String
+
+    package init(_ kind: Kind, _ name: String) { self.kind = kind; self.name = name }
+
+    /// Leaves out what the title or an earlier part says already.
+    package static func list(_ places: [Self?], title: String) -> [Self] {
+        places.reduce(into: []) { result, place in
+            guard let place, !place.name.isEmpty, place.name != title, !result.contains(where: { $0.name == place.name }) else { return }
+            result.append(place)
+        }
+    }
+}
+
+extension ActivityTaskRowPresentation {
+    /// Its host or app, then its project.
+    package func places(hidesProject: Bool) -> [TaskPlace] {
+        let kind: TaskPlace.Kind = switch sourceKind {
+        case "cloud": .cloud
+        case "server": .server
+        default: .application
+        }
+        return TaskPlace.list([source.map { .init(kind, $0) }, hidesProject ? nil : activity.folderName.map { .init(.project, $0) }],
+                              title: title)
+    }
+}
+
 /// A running or waiting task on Overview, as values to draw. Its state and
 /// readings come from its row on the island, so both always agree; History
 /// adds the command that runs, the turn's usage and the work beside it.
@@ -10,19 +41,21 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     /// What the task does now and since when.
     package struct Step: Equatable, Sendable {
         package let text: String
+        /// Said instead where the command follows on the same line.
+        package var verb: String?
         /// The command its call runs.
         package var command: String?
         /// More calls that run at the same time.
         package var others = 0
         package var since: Date?
+        package var beforeCommand: String { command == nil ? text : verb ?? text }
     }
     /// A subagent or a run given to Codex.
     package struct Line: Equatable, Identifiable, Sendable {
         package let id: String
         package let title: String
         package var step: Step?
-        /// Its model, where not all of them run the same one.
-        package var model: String?
+        package var model, effort: String?
         package var rate: Double?
         package var usage: HistoryUsage?
         package var since: Date?
@@ -36,8 +69,6 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
             package var name: String { self == .codex ? L10n.text("overview.codex") : L10n.text("history.subagents") }
         }
         package let kind: Kind
-        /// The model all of them run, unless it is the task's own.
-        package var model: String?
         package var lines: [Line] = []
         package var rest: String?
         /// What the rest used, if the task's own numbers leave it out.
@@ -55,8 +86,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let turnStart: Date?
     package let model: String
     package let effort: String?
-    /// Left out where the title already says it.
-    package let project, source: String?
+    package let places: [TaskPlace]
     package let rate: Double?
     package let rateIsFresh: Bool
     /// What the turn has used so far, its subagents included.
@@ -79,17 +109,15 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         state = row.attention != nil || row.phase == .waitingForInput ? .waiting : row.phase == .running ? .running : .unconfirmed
         step = Self.step(row, status: row.status, live: live, commands: detail.commands, requestedAt: requestedAt)
         turnStart = activity.turnStartedAt ?? live?.turnStart.historyDate
-        let model = Self.model(row, page)
-        self.model = model ?? row.model
+        model = Self.model(row, page) ?? row.model
         effort = row.effort
-        project = hidesProject || activity.folderName == row.title ? nil : activity.folderName
-        source = row.source == project ? nil : row.source
+        places = row.places(hidesProject: hidesProject)
         rate = row.rate?.value ?? live?.rate
         rateIsFresh = row.rate?.isFresh == true
         usage = Self.some(live?.turn)
         cost = row.cost
         jobs = Self.jobs(live, commands: detail.commands)
-        branches = [Self.subagents(row, model: model, page: page, detail: detail, children: children),
+        branches = [Self.subagents(row, page: page, detail: detail, children: children),
                     Self.codex(row, pages: pages, runs: runs, commands: detail.commands, ended: ended)].compactMap { $0 }
     }
 
@@ -146,8 +174,10 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     }
 
     /// A call by what it does: a command, whose text isn't known, or a tool by its name.
+    /// Codex's `exec` is a script that calls any of its tools, so its name says nothing.
     package static func runs(_ name: String) -> String {
-        HistoryAnalytics.commandTools.contains(name.lowercased()) ? L10n.text("overview.runs_command") : L10n.text("history.liveTool", tool(name))
+        if HistoryAnalytics.commandTools.contains(name.lowercased()) { return L10n.text("overview.runs_command") }
+        return name == "exec" ? L10n.text("activity.tool") : L10n.text("history.liveTool", tool(name))
     }
 
     private static func jobs(_ live: HistoryLiveTask?, commands: [String: String]) -> [Step] {
@@ -161,18 +191,13 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
 
     // MARK: Beside the conversation
 
-    /// One model for all of them stands beside their kind's name, unless it is
-    /// the task's `own`.
-    private static func branch(_ kind: Branch.Kind, _ lines: [Line], own: String? = nil, rest: [String?], used: HistoryUsage? = nil) -> Branch? {
+    private static func branch(_ kind: Branch.Kind, _ lines: [Line], rest: [String?], used: HistoryUsage? = nil) -> Branch? {
         let rest = rest.compactMap { $0 }
         guard !lines.isEmpty || !rest.isEmpty else { return nil }
-        let one = Set(lines.map(\.model)).count == 1 ? lines[0].model : nil
-        var lines = lines
-        if one != nil { for i in lines.indices { lines[i].model = nil } }
-        return Branch(kind: kind, model: one == own ? nil : one, lines: lines, rest: rest.isEmpty ? nil : rest.joined(separator: " · "), restUsage: used)
+        return Branch(kind: kind, lines: lines, rest: rest.isEmpty ? nil : rest.joined(separator: " · "), restUsage: used)
     }
 
-    private static func subagents(_ row: ActivityTaskRowPresentation, model own: String?, page: HistoryTaskPage?, detail: HistoryLiveDetail,
+    private static func subagents(_ row: ActivityTaskRowPresentation, page: HistoryTaskPage?, detail: HistoryLiveDetail,
                                   children: [String: SessionActivity]) -> Branch? {
         let provider = row.activity.provider
         let agents = page?.agents.filter { !$0.main } ?? []
@@ -191,7 +216,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                     : agent.running.map(runs) ?? child?.stage.label
                 lines.append(Line(id: agent.id, title: name?.title ?? L10n.text("history.agentFallback", String((numbered.firstIndex(of: agent.id) ?? 0) + 1)),
                                   step: status.map { Step(text: $0) }, model: agent.model.map { ModelDisplay.name($0, provider: provider) },
-                                  rate: agent.latestRate, usage: some(agent.usage), since: agent.start.historyDate, needsUser: asks))
+                                  effort: child?.reasoningEffort.flatMap { ModelDisplay.effortLabel($0) }, rate: agent.latestRate, usage: some(agent.usage), since: agent.start.historyDate, needsUser: asks))
             }
             hidden = running.count - lines.count
             let turn = page?.live?.turnStart ?? 0
@@ -202,14 +227,14 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                 let activity = line.row.activity
                 lines.append(Line(id: activity.id, title: line.title.isEmpty ? line.nameTag ?? line.row.title : line.title,
                                   step: Step(text: line.statusText ?? line.row.status),
-                                  model: activity.modelName == nil ? nil : line.row.model, rate: line.row.rate?.value,
+                                  model: activity.modelName == nil ? nil : line.row.model, effort: line.row.effort, rate: line.row.rate?.value,
                                   since: activity.turnStartedAt, needsUser: line.dot == .attention))
             }
             hidden = row.foldedSubagents?.active ?? 0
             finished = lines.isEmpty ? 0 : row.subagentDotStates.filter { $0 == .completed || $0 == .failed }.count
         }
-        return branch(.subagents, lines, own: own, rest: [hidden > 0 ? L10n.text("overview.more_running", hidden) : nil,
-                                                          finished > 0 ? L10n.text("overview.finished", finished) : nil])
+        return branch(.subagents, lines, rest: [hidden > 0 ? L10n.text("overview.more_running", hidden) : nil,
+                                                finished > 0 ? L10n.text("overview.finished", finished) : nil])
     }
 
     /// The runs a Claude task gave to Codex. They count toward Codex's quota,
@@ -220,8 +245,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
             // A follow-up without a reply yet has nothing of its own to show.
             let page = pages[run.activity.id], usage = some(runs[run.activity.id]?.current), live = usage == nil ? nil : page?.live
             return Line(id: run.activity.id, title: run.title, step: step(run, status: run.detail, live: live, commands: commands),
-                        model: model(run, page).map { [$0, run.effort].compactMap { $0 }.joined(separator: " ") },
-                        rate: run.rate?.value ?? live?.rate, usage: usage, since: run.delegation?.started)
+                        model: model(run, page), effort: run.effort, rate: run.rate?.value ?? live?.rate, usage: usage, since: run.delegation?.started)
         }
         let states = ended.compactMap(\.codexDelegation?.status), failed = states.filter { $0 == .failed || $0 == .timedOut }.count
         let count = lines.reduce(0) { $0 + (runs[$1.id]?.finished ?? 0) } + ended.reduce(0) { $0 + max(1, runs[$1.id]?.finished ?? 0) }
@@ -252,9 +276,9 @@ extension ActivityTaskGroup {
 extension OverviewTask.Step {
     /// A call that runs now: its command, or the tool while that isn't known.
     init(_ call: HistoryOpenWork, commands: [String: String], others: Int, unnamed: String) {
-        let typed = commands[call.id]
-        self.init(text: typed != nil ? L10n.text("overview.runs") : call.tool.map(OverviewTask.runs) ?? unnamed,
-                  command: typed.map(OverviewTask.command), others: others, since: call.start.historyDate)
+        let typed = commands[call.id].map(OverviewTask.command)
+        self.init(text: typed != nil ? L10n.text("overview.runs_command") : call.tool.map(OverviewTask.runs) ?? unnamed,
+                  verb: typed != nil ? L10n.text("overview.runs") : nil, command: typed, others: others, since: call.start.historyDate)
     }
 
     /// What a task without a row on the island does, from its records alone.
@@ -287,8 +311,10 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
     package let page: Page?
     package let provider: AgentProvider
     package let title: String
-    /// Its project and where it ran, without what the title says.
-    package let place: String
+    package let places: [TaskPlace]
+    /// The service's name if no model is known, as on the island.
+    package let model: String
+    package let effort: String?
     package let symbol: TaskSymbol
     package let unread: Bool
     package let runningMS: Int?
@@ -309,13 +335,6 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
                              names: HistoryMachineNames = .init(), hidesProject: Bool = false) -> [Self] {
         let pages = Dictionary(ids.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         let records = Dictionary(history.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func place(_ project: String?, _ source: String?, title: String) -> String {
-            var parts: [String] = []
-            for part in [hidesProject ? nil : project, source] {
-                if let part, !part.isEmpty, part != title, !parts.contains(part) { parts.append(part) }
-            }
-            return parts.joined(separator: " · ")
-        }
         var items: [Self] = [], active: Set<String> = []
         for row in rows {
             let activity = row.activity, record = pages[activity.id].flatMap { records[$0] }
@@ -325,7 +344,8 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             }
             items.append(.init(id: pages[activity.id] ?? activity.id, activity: activity.id,
                 page: record.map { .init(id: $0.id, day: $0.day, last: $0.last) }, provider: activity.provider, title: row.title,
-                place: place(activity.folderName, row.source, title: row.title), symbol: row.symbol, unread: row.unread,
+                places: row.places(hidesProject: hidesProject), model: activity.modelName == nil ? record?.modelLabel ?? row.model : row.model,
+                effort: row.effort, symbol: row.symbol, unread: row.unread,
                 runningMS: record?.usage.runningMS ?? activity.turnStartedAt.map { max(0, Int(ended.timeIntervalSince($0) * 1000)) },
                 usage: record.flatMap { $0.usage.tokens.total > 0 ? $0.usage : nil }, ended: ended))
         }
@@ -339,7 +359,8 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             default: .unknown
             }
             items.append(.init(id: row.id, activity: nil, page: .init(id: row.id, day: row.day, last: row.last), provider: row.provider,
-                title: title, place: place(row.project, row.sourceTag(names), title: title), symbol: symbol, unread: false,
+                title: title, places: row.places(names, title: title, hidesProject: hidesProject), model: row.modelLabel ?? row.provider.displayName,
+                effort: nil, symbol: symbol, unread: false,
                 runningMS: row.usage.runningMS, usage: row.usage.tokens.total > 0 ? row.usage : nil, ended: row.last.historyDate))
         }
         items.sort { ($0.ended, $0.id) > ($1.ended, $1.id) }

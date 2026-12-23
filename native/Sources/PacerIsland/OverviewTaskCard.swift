@@ -102,9 +102,10 @@ struct OverviewTaskIcon: View {
 
 // MARK: Row
 
-/// A running task: its name and what the turn has used, what it does now, where
-/// it runs, and below, on a line from its icon, the agents that work for it. A
-/// click opens its page, or that of the Codex run under the pointer.
+/// A running task as the island shows it, with more numbers: its name and what
+/// the turn has used, then its state, where it runs and its model. Below stand
+/// the command it runs and, on a line from its icon, the agents that work for
+/// it. A click opens its page, or that of the Codex run under the pointer.
 struct OverviewTaskRow: View, Equatable {
     let task: OverviewTask
     let icon: OverviewTaskIcon.Value
@@ -127,11 +128,16 @@ struct OverviewTaskRow: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 headline
                 VStack(alignment: .leading, spacing: 5) {
-                    OverviewStepText(step: task.step, needsUser: task.state == .waiting, time: known ? time : nil)
-                    if known { ForEach(Array(task.jobs.enumerated()), id: \.offset) { OverviewStepText(step: $1, quiet: true, time: time) } }
-                    Text(place).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    state
+                    if let command = task.step.command {
+                        HStack(spacing: 6) {
+                            Text(command).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(task.state == .waiting ? .primary : .secondary)
+                            OverviewOthers(count: task.step.others)
+                        }
+                    }
+                    if known { ForEach(Array(task.jobs.enumerated()), id: \.offset) { OverviewStepText(step: $1, time: time) } }
                 }
-                .font(.system(size: 12.5)).padding(.top, 6).padding(.trailing, TaskTable.button)
+                .font(.system(size: 12.5)).padding(.top, 5).padding(.trailing, TaskTable.button)
                 if known {
                     ForEach(task.branches) { branch in
                         OverviewBranch(branch: branch, provider: task.provider, icons: icons, columns: columns, time: time, open: links.runs, hovered: $hoveredRun)
@@ -181,27 +187,41 @@ struct OverviewTaskRow: View, Equatable {
         }
     }
 
-    /// Its project, where it runs and its model.
-    private var place: String { [task.project, task.source, [task.model, task.effort].compactMap { $0 }.joined(separator: " ")].compactMap { $0 }.joined(separator: " · ") }
+    /// What it does now and where, and its model under its speed.
+    private var state: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(task.step.text).foregroundStyle(task.state == .waiting ? MainPalette.attention : .primary)
+                if task.step.command == nil { OverviewOthers(count: task.step.others) }
+                if let since = task.step.since, known { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
+            }.fixedSize()
+            TaskPlaces(places: task.places).font(.system(size: 11.5))
+            Spacer(minLength: 0).layoutPriority(-1)
+            TaskModel(name: task.model, effort: task.effort, provider: task.provider)
+        }
+    }
 }
 
-/// What a task or an agent of it does now, and for how long.
+/// How many more calls run at the same time.
+struct OverviewOthers: View {
+    let count: Int
+    var body: some View { if count > 0 { Text("+" + HistoryFormat.count(count)).foregroundStyle(.secondary).fixedSize() } }
+}
+
+/// On one gray line, what an agent does now or a job in the background, and for how long.
 struct OverviewStepText: View {
     let step: OverviewTask.Step
     var needsUser = false
-    /// Beside something that matters more.
-    var quiet = false
-    let time: OverviewTime?
+    let time: OverviewTime
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(step.text).foregroundStyle(needsUser ? AnyShapeStyle(MainPalette.attention) : quiet || step.command != nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
-                .fixedSize()
-            if let command = step.command { Text(command).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(quiet ? .secondary : .primary) }
-            if step.others > 0 { Text("+" + HistoryFormat.count(step.others)).foregroundStyle(.secondary).fixedSize() }
-            if let since = step.since, let time { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
+            Text(step.beforeCommand).foregroundStyle(needsUser ? AnyShapeStyle(MainPalette.attention) : AnyShapeStyle(.secondary)).fixedSize()
+            if let command = step.command { Text(command).font(.system(size: 11.5, design: .monospaced)) }
+            OverviewOthers(count: step.others)
+            if let since = step.since { OverviewClock(since: since, time: time) }
         }
-        .accessibilityElement(children: .combine)
+        .foregroundStyle(.secondary).accessibilityElement(children: .combine)
     }
 }
 
@@ -222,7 +242,6 @@ struct OverviewBranch: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(branch.kind.name).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
-                if let model = branch.model { Text(model) }
                 if branch.lines.isEmpty { rest }
             }
             .font(.system(size: 11.5))
@@ -235,11 +254,11 @@ struct OverviewBranch: View {
     }
 
     private func line(_ line: OverviewTask.Line) -> some View {
-        let open = open[line.id]
+        let open = open[line.id], provider = branch.kind == .codex ? .codex : provider
         return HStack(spacing: Self.gap) {
             Group {
                 if let icon = icons[line.id] { OverviewTaskIcon(value: icon, side: Self.icon) }
-                else { Circle().fill(HistoryPalette.service(branch.kind == .codex ? .codex : provider)).frame(width: 6, height: 6) }
+                else { Circle().fill(HistoryPalette.service(provider)).frame(width: 6, height: 6) }
             }.frame(width: Self.icon, height: Self.icon)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -254,9 +273,10 @@ struct OverviewBranch: View {
                     }.font(.system(size: 12)).layoutPriority(1)
                 }
                 if line.step != nil || line.model != nil {
-                    HStack(alignment: .firstTextBaseline, spacing: 0) {
-                        if let step = line.step { OverviewStepText(step: step, needsUser: line.needsUser, quiet: true, time: time) }
-                        if let model = line.model { Text((line.step == nil ? "" : " · ") + model).fixedSize() }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        if let step = line.step { OverviewStepText(step: step, needsUser: line.needsUser, time: time) }
+                        Spacer(minLength: 0).layoutPriority(-1)
+                        if let model = line.model { TaskModel(name: model, effort: line.effort, provider: provider) }
                     }.font(.system(size: 11.5))
                 }
             }

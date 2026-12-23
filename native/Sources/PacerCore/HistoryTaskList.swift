@@ -59,13 +59,24 @@ package struct HistoryMachineNames: Sendable {
 extension HistoryTaskRow {
     package var isLocal: Bool { host == nil && transport == .local }
 
-    package func sourceTag(_ names: HistoryMachineNames, language: AppLanguage = L10n.language) -> String? {
-        let via = origin == .delegated ? L10n.text("history.viaClaude", language: language) : nil
-        guard !isLocal else { return via }
-        let machine = host.map { names.name($0, transport: transport) } ?? transport.fallback
-        let wsl = transport == .wsl && machine != "WSL" ? "WSL" : nil
-        return [via, wsl, machine].compactMap { $0 }.joined(separator: " · ")
+    /// The machine it ran on, unless that is this one.
+    private func machine(_ names: HistoryMachineNames) -> String? {
+        guard !isLocal else { return nil }
+        let name = host.map { names.name($0, transport: transport) } ?? transport.fallback
+        return transport == .wsl && name != "WSL" ? "WSL · " + name : name
     }
+    package func sourceTag(_ names: HistoryMachineNames, language: AppLanguage = L10n.language) -> String? {
+        let parts = [origin == .delegated ? L10n.text("history.viaClaude", language: language) : nil, machine(names)].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Its machine, whether Claude gave it to Codex, and its project.
+    package func places(_ names: HistoryMachineNames, title: String, hidesProject: Bool = false) -> [TaskPlace] {
+        TaskPlace.list([machine(names).map { .init(.server, $0) },
+                        origin == .delegated ? .init(.collaboration, L10n.text("history.viaClaude")) : nil,
+                        hidesProject ? nil : project.map { .init(.project, $0) }], title: title)
+    }
+    package var modelLabel: String? { model.map { ModelDisplay.name($0, provider: provider) } }
 }
 
 package enum HistoryTaskSort: String, Codable, Sendable, CaseIterable {

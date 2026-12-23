@@ -91,7 +91,8 @@ struct HistoryTasks: View {
         VStack(spacing: 0) {
             ForEach(tasks.indices, id: \.self) { i in
                 if i > 0 { RowDivider(leading: TaskTable.inset + TaskTable.dot + TaskTable.dotGap) }
-                HistoryTaskLine(row: tasks[i], title: Self.title(tasks[i], state), when: when(tasks[i]), place: place(tasks[i]),
+                let title = Self.title(tasks[i], state)
+                HistoryTaskLine(row: tasks[i], title: title, when: when(tasks[i]), places: tasks[i].places(state.choices.names, title: title),
                                 columns: columns, sorted: sorted) { state.openTask(tasks[i]) }
             }
         }.mainCardSurface(radius: 14)
@@ -104,19 +105,14 @@ struct HistoryTasks: View {
     private func when(_ row: HistoryTaskRow) -> String {
         sorted == nil ? F.times(row) : F.day(row.start) + " " + F.time(row.start)
     }
-
-    /// Its project unless that is its title, where it ran and its model.
-    private func place(_ row: HistoryTaskRow) -> [String] {
-        [Self.title(row, state) == row.project ? nil : row.project, F.source(row, names: state.choices.names),
-         row.model.map { ModelDisplay.name($0, provider: row.provider) }].compactMap { $0 }
-    }
 }
 
-/// One task of the list: its title and numbers, then when and where it ran.
+/// One task of the list: its title and numbers, then when and where it ran and
+/// its model.
 private struct HistoryTaskLine: View {
     let row: HistoryTaskRow
     let title, when: String
-    let place: [String]
+    let places: [TaskPlace]
     let columns: [TaskColumn]
     let sorted: TaskColumn?
     let open: () -> Void
@@ -140,7 +136,12 @@ private struct HistoryTaskLine: View {
                             Text(number(column)).foregroundStyle(column == sorted ? .primary : .secondary)
                         }.layoutPriority(1)
                     }
-                    note.font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        note.fixedSize()
+                        TaskPlaces(places: places)
+                        Spacer(minLength: 0).layoutPriority(-1)
+                        if let model = row.modelLabel { TaskModel(name: model, provider: row.provider) }
+                    }.font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
             .font(.system(size: 12.5)).monospacedDigit().lineLimit(1)
@@ -157,13 +158,12 @@ private struct HistoryTaskLine: View {
     }
 
     private var note: Text {
-        let rest = Text(([""] + place).joined(separator: " · "))
-        guard let result else { return Text(when) + rest }
-        return Text(when + " · ") + Text(result).foregroundStyle(row.result.color) + rest
+        guard let result else { return Text(when) }
+        return Text(when + " · ") + Text(result).foregroundStyle(row.result.color)
     }
 
     private var spoken: String {
-        ([title, row.agents > 0 ? HistoryAgentCount.title(row.agents) : nil, when, result].compactMap { $0 } + place
-            + columns.map { $0.name + " " + number($0) }).joined(separator: ", ")
+        ([title, row.agents > 0 ? HistoryAgentCount.title(row.agents) : nil, when, result].compactMap { $0 } + places.map(\.name)
+            + [row.modelLabel].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", ")
     }
 }

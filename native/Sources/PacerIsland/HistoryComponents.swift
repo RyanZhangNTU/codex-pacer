@@ -53,17 +53,9 @@ struct HistoryChoices {
 }
 
 enum HistoryFormat {
-    static func source(_ row: HistoryTaskRow, names: HistoryMachineNames = .init()) -> String? {
-        row.sourceTag(names)
-    }
     /// When a task ran: "09:03–09:05", or "05:40–now" while it runs.
     static func times(_ row: HistoryTaskRow) -> String {
         time(row.start) + "–" + (row.result == .running ? historyLabel("liveNowMark").lowercased(with: L10n.locale) : time(row.last))
-    }
-    // In page subtitles the date and result follow the tag. Shorten only
-    // its trailing machine name, leaving the collaboration prefix intact.
-    static func compactTag(_ tag: String) -> String {
-        tag.count > 30 ? String(tag.prefix(29)) + "…" : tag
     }
     static func date(_ ms: Int) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
     static func time(_ ms: Int, seconds: Bool = false) -> String {

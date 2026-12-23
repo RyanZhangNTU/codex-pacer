@@ -1,8 +1,8 @@
 import PacerCore
 import SwiftUI
 
-/// The tasks that ended last, newest first, a line each. A row opens the
-/// task's page; its button opens the conversation.
+/// The tasks that ended last, newest first. A row opens the task's page; its
+/// button opens the conversation.
 struct OverviewEndingsCard: View {
     let items: [OverviewEnding]
     let columns: [TaskColumn]
@@ -40,35 +40,31 @@ private struct OverviewEndingRow: View {
         return yesterday ? historyLabel("yesterday") : F.day(HistoryLiveCard.ms(item.ended))
     }
 
-    /// The title and, where a few letters of it fit, the place.
-    private var name: some View {
-        let title = Text(item.title).font(.system(size: 13, weight: item.unread ? .semibold : .regular))
-        let place = Text(item.place).font(.system(size: 11.5)).foregroundStyle(.secondary)
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) { title; if !item.place.isEmpty { place } }.fixedSize()
-            HStack(alignment: .firstTextBaseline, spacing: 8) { title.fixedSize(); place.frame(minWidth: 56, idealWidth: 56, maxWidth: .infinity, alignment: .leading) }
-            title
-        }
-    }
-
     var body: some View {
         HStack(spacing: TaskTable.gap) {
             OverviewTaskIcon(value: .init(item), side: 20).frame(width: TaskTable.icon)
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                name
-                Spacer(minLength: 0).layoutPriority(-1)
-                TaskCells(columns: columns) { column in
-                    switch column {
-                    case .time: column.cell(item.runningMS.map(F.duration) ?? "")
-                    case .ended: column.cell(ended)
-                    default: column.cell(column.text(item.usage))
-                    }
-                }.foregroundStyle(.secondary).layoutPriority(1)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(item.title).font(.system(size: 13, weight: item.unread ? .semibold : .regular))
+                    Spacer(minLength: 0).layoutPriority(-1)
+                    TaskCells(columns: columns) { column in
+                        switch column {
+                        case .time: column.cell(item.runningMS.map(F.duration) ?? "")
+                        case .ended: column.cell(ended)
+                        default: column.cell(column.text(item.usage))
+                        }
+                    }.foregroundStyle(.secondary).layoutPriority(1)
+                }
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    TaskPlaces(places: item.places).font(.system(size: 11.5))
+                    Spacer(minLength: 0).layoutPriority(-1)
+                    TaskModel(name: item.model, effort: item.effort, provider: item.provider).opacity(item.unread ? 1 : 0.7)
+                }
             }
             OverviewChatButton(open: openChat).frame(width: 22, height: 22).padding(.leading, -2)
         }
         .font(.system(size: 12.5)).monospacedDigit().lineLimit(1)
-        .padding(.horizontal, TaskTable.inset).frame(height: 38)
+        .padding(.horizontal, TaskTable.inset).padding(.vertical, 9)
         .background(RowHighlight(hovered: hovered && (openTask ?? openChat) != nil))
         .contentShape(Rectangle())
         .onTapGesture { (openTask ?? openChat)?() }
@@ -80,17 +76,18 @@ private struct OverviewEndingRow: View {
 
 /// Today's numbers. Stats has the rest.
 struct OverviewTodayCard: View {
-    let usage: HistoryUsage
+    /// Nil until the first read. The card stands empty then, so the page keeps its place.
+    let usage: HistoryUsage?
     /// How much of each weekly quota today has used.
     let quotas: [AgentProvider: Double]
     let open: () -> Void
     @State private var hovered = false
     private typealias F = HistoryFormat
 
-    static func numbers(_ usage: HistoryUsage) -> [(HistoryMetric, String)] {
-        let some = usage.tokens.total > 0
-        return [(.tokens, some ? F.tokens(Double(usage.tokens.total)) : "—"), (.value, F.dollars(usage.apiDollars)),
-                (.time, usage.runningMS > 0 ? F.duration(usage.runningMS) : "—"), (.hit, some ? F.percent(usage.tokens.hitPercent) : "—")]
+    static func numbers(_ usage: HistoryUsage?) -> [(HistoryMetric, String)] {
+        let used = usage.flatMap { $0.tokens.total > 0 ? $0 : nil }, time = usage?.runningMS ?? 0
+        return [(.tokens, used.map { F.tokens(Double($0.tokens.total)) } ?? "—"), (.value, F.dollars(used?.apiDollars)),
+                (.time, time > 0 ? F.duration(time) : "—"), (.hit, used.map { F.percent($0.tokens.hitPercent) } ?? "—")]
     }
 
     var body: some View {
@@ -113,6 +110,7 @@ struct OverviewTodayCard: View {
                 }
             }
         }
+        .opacity(usage == nil ? 0 : 1).accessibilityHidden(usage == nil)
         .padding(.horizontal, 16).padding(.vertical, 14)
         .background(RowHighlight(hovered: hovered))
         .mainCardSurface(radius: 14)

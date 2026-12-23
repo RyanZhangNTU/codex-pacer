@@ -124,17 +124,22 @@ private struct HistoryAgentLine: View {
             HStack(spacing: TaskTable.dotGap) {
                 Circle().fill(color.opacity(agent.main || agent.result == .running ? 1 : 0.45)).frame(width: TaskTable.dot, height: TaskTable.dot)
                     .overlay { if agent.result == .running { HistoryLivePulse(color: color).frame(width: 16, height: 16) } }
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(title).font(.system(size: 12.5, weight: agent.main ? .semibold : .regular)).layoutPriority(0.5)
-                    if let status { Text(status.text).foregroundStyle(status.color).fixedSize() }
-                    // The model and type go first when the name needs the room.
-                    Text([tag, model].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    Spacer(minLength: 0).layoutPriority(-1)
-                    TaskCells(columns: columns) { Text(number($0)).foregroundStyle(.secondary) }.layoutPriority(1)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 7) {
+                        Text(title).font(.system(size: 12.5, weight: agent.main ? .semibold : .regular))
+                        Spacer(minLength: 0).layoutPriority(-1)
+                        TaskCells(columns: columns) { Text(number($0)).foregroundStyle(.secondary) }.layoutPriority(1)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        if let status { Text(status.text).foregroundStyle(status.color) }
+                        if let tag { Text(tag) }
+                        Spacer(minLength: 0).layoutPriority(-1)
+                        if let model { TaskModel(name: model, provider: provider) }
+                    }.font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
             }
             .font(.system(size: 12)).monospacedDigit().lineLimit(1)
-            .padding(.horizontal, TaskTable.inset).frame(height: 36)
+            .padding(.horizontal, TaskTable.inset).padding(.vertical, 8)
             .background(RowHighlight(hovered: hovered))
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(selected ? 0.07 : 0)).padding(5))
             .contentShape(Rectangle())

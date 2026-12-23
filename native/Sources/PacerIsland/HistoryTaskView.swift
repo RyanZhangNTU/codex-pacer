@@ -18,13 +18,18 @@ struct HistoryTaskView: View {
     private var subagents: [HistoryAgent] { page.agents.filter { !$0.main } }
     private var title: String { state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name") }
     private var subtitle: String {
-        let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? row.provider.displayName
-        return [row.project == title ? nil : row.project, F.source(row, names: state.choices.names).map(F.compactTag), name,
-                F.day(row.start) + " " + F.times(row), row.result == .running ? nil : historyLabel(row.result.rawValue)]
-            .compactMap { $0 }.joined(separator: " · ")
+        [F.day(row.start) + " " + F.times(row), row.result == .running ? nil : historyLabel(row.result.rawValue)].compactMap { $0 }.joined(separator: " · ")
+    }
+    /// Where it ran and its model, as in the tables that lead here.
+    private var place: some View {
+        let places = row.places(state.choices.names, title: title)
+        return HStack(alignment: .firstTextBaseline, spacing: 12) {
+            if !places.isEmpty { TaskPlaces(places: places) }
+            TaskModel(name: row.modelLabel ?? row.provider.displayName, provider: row.provider, size: 12.5)
+        }.lineLimit(1)
     }
     var body: some View {
-        PageHeader(title: title, subtitle: subtitle) {
+        PageHeader(title: title, subtitle: subtitle, note: AnyView(place)) {
             HistoryArrow { state.back() }.accessibilityLabel(historyLabel("back"))
         } trailing: { EmptyView() }
         .lineLimit(2)

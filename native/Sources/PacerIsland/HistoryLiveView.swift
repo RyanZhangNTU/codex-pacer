@@ -195,7 +195,7 @@ struct HistoryLiveCard: View {
         let quiet = at - max(live.lastEvent, presentation?.activity.lastObserved.map(Self.ms) ?? 0)
         return HStack(spacing: 8) {
             HistoryLivePulse(color: tint).frame(width: 15, height: 15).accessibilityHidden(true)
-            Text(step.text).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(waiting ? MainPalette.attention : .primary).fixedSize()
+            Text(step.beforeCommand).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(waiting ? MainPalette.attention : .primary).fixedSize()
             if let command = step.command { Text(command).font(.system(size: 12, design: .monospaced)) }
             if step.others > 0 { Text("+" + F.count(step.others)).foregroundStyle(.secondary).fixedSize() }
             if let since = step.since { Text(Self.clock(at - Self.ms(since))).foregroundStyle(.secondary).fixedSize() }

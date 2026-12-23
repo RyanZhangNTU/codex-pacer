@@ -53,6 +53,9 @@ final class OverviewPresentationTests: XCTestCase {
     private func call(_ id: String, _ name: String = "Bash", ago: Int, end: Int? = nil, _ mode: HistoryToolMode = .foreground) -> HistoryTool {
         .init(id: id, name: name, start: at - ago, end: end.map { at - $0 }, mode: mode)
     }
+    private func runs(_ command: String, others: Int = 0, ago: Double) -> OverviewTask.Step {
+        .init(text: L10n.text("overview.runs_command"), verb: L10n.text("overview.runs"), command: command, others: others, since: now.addingTimeInterval(-ago))
+    }
 
     // MARK: What a task does now
 
@@ -75,17 +78,20 @@ final class OverviewPresentationTests: XCTestCase {
             return OverviewTask(row(activity(), attention: attention), requestedAt: now.addingTimeInterval(-9), page: try page([s]), detail: detail).step
         }
         let build = call("build", ago: 50_000), look = call("look", "mcp__browser__screenshot", ago: 4_000), server = call("server", ago: 300_000, .background)
-        XCTAssertEqual(try step([look, server, build], commands: ["build": "cd app && make test"]),
-                       .init(text: L10n.text("overview.runs"), command: "make test", others: 1, since: now.addingTimeInterval(-50)))
+        let named = try step([look, server, build], commands: ["build": "cd app && make test"])
+        XCTAssertEqual(named, runs("make test", others: 1, ago: 50))
+        XCTAssertEqual(named.beforeCommand, L10n.text("overview.runs"))
         // Before its command is found, and on a host, the call is just a command.
         XCTAssertEqual(try step([build]), .init(text: L10n.text("overview.runs_command"), since: now.addingTimeInterval(-50)))
         XCTAssertEqual(try step([call("shell", "exec_command", ago: 50_000)]).text, L10n.text("overview.runs_command"))
         XCTAssertEqual(try step([look]).text, L10n.text("history.liveTool", "screenshot"))
+        XCTAssertEqual(try step([call("script", "exec", ago: 4_000)]).text, L10n.text("activity.tool"), "A script that calls other tools has no name of its own")
         XCTAssertEqual(try step([call("agents", "Agent", ago: 70_000)]),
                        .init(text: L10n.text("subagent.waiting_parent"), since: now.addingTimeInterval(-70)))
         // A request says which command it is about, unless several could be.
         let asks = try step([build], commands: ["build": "make test"], attention: .approval)
         XCTAssertEqual(asks.command, "make test")
+        XCTAssertEqual(asks.beforeCommand, asks.text)
         XCTAssertEqual(asks.since, now.addingTimeInterval(-9))
         XCTAssertNil(try step([build, look], commands: ["build": "make test"], attention: .approval).command)
     }
@@ -101,8 +107,7 @@ final class OverviewPresentationTests: XCTestCase {
         }
         let build = call("build", ago: 50_000), read = call("read", "Read", ago: 9_000)
         XCTAssertEqual(try step(), .init(text: L10n.text("history.liveWorking")))
-        XCTAssertEqual(try step([build, read]),
-                       .init(text: L10n.text("overview.runs"), command: "make test", others: 1, since: now.addingTimeInterval(-50)))
+        XCTAssertEqual(try step([build, read]), runs("make test", others: 1, ago: 50))
         XCTAssertEqual(try step([read]), .init(text: L10n.text("history.liveTool", "Read"), since: now.addingTimeInterval(-9)))
         XCTAssertEqual(try step([call("server", ago: 9_000, .background)], state: .waitingForBackground).text, L10n.text("activity.background_wait"))
         XCTAssertEqual(try step([build], agents: 1).text, L10n.text("activity.subagent_running", 1))
@@ -128,11 +133,25 @@ final class OverviewPresentationTests: XCTestCase {
         var lost = activity()
         lost.markUnconfirmed()
         XCTAssertEqual(OverviewTask(row(lost)).state, .unconfirmed)
-        XCTAssertEqual(OverviewTask(row(activity())).project, "notes-app")
-        XCTAssertNil(OverviewTask(row(activity()), hidesProject: true).project)
+        XCTAssertEqual(OverviewTask(row(activity())).places, [.init(.project, "notes-app")])
+        XCTAssertEqual(OverviewTask(row(activity()), hidesProject: true).places, [])
         // The title says it already, or nothing is known yet.
-        XCTAssertNil(OverviewTask(row(activity(title: nil))).project)
-        XCTAssertNil(OverviewTask(row(activity(project: L10n.text("activity.local_task")))).project)
+        XCTAssertEqual(OverviewTask(row(activity(title: nil))).places, [])
+        XCTAssertEqual(OverviewTask(row(activity(project: L10n.text("activity.local_task")))).places, [])
+
+        // A host stands before the project. An app is named as on the island.
+        let host = AgentProvider.claude.activityID(sessionID: "far", sourceHostID: "host")
+        var far = SessionActivity(id: host, sourceHost: "build-server", sourceHostID: "host", provider: .claude, sessionID: "far")
+        far.applyObservedTitle("Fix the parser", project: "notes-app")
+        far.applyObservedTurn(.working(.tool), id: "turn", started: now, at: now, live: true, model: "claude-opus-5-6", effort: "high")
+        let task = OverviewTask(row(far))
+        XCTAssertEqual(task.places, [.init(.server, "build-server"), .init(.project, "notes-app")])
+        XCTAssertEqual([task.model, task.effort], ["Opus 5.6", ModelDisplay.effortLabel("high")])
+        let local = activity()
+        let app = ActivityTaskRowPresentation(activity: local, unread: false,
+                                              options: .init(hostApplications: [local.id: .init(name: "Zed", isClaudeDesktop: false)]), at: now)
+        XCTAssertEqual(app.places(hidesProject: false), [.init(.application, "Zed"), .init(.project, "notes-app")])
+        XCTAssertEqual(TaskPlace.list([.init(.cloud, "notes-app"), nil, .init(.project, "notes-app"), .init(.server, "")], title: "x"), [.init(.cloud, "notes-app")])
     }
 
     // MARK: Beside the conversation
@@ -161,7 +180,7 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(agents[3].step?.text, L10n.text("history.liveTool", "screenshot"))
         XCTAssertEqual(task.branches[0].rest, L10n.text("overview.more_running", 2) + " · " + L10n.text("overview.finished", 1), "Only this turn's subagents count")
         XCTAssertNil(task.branches[0].restUsage, "The task's own numbers include them")
-        XCTAssertNil(task.branches[0].model, "They run the task's model")
+        XCTAssertEqual(agents.map(\.model), Array(repeating: "Opus 5.6", count: 4))
         // A job is its command, or just a command while that isn't known.
         let background = L10n.text("history.background"), unnamed = background + " · " + L10n.text("overview.runs_command")
         XCTAssertEqual(task.jobs, [.init(text: unnamed, since: now.addingTimeInterval(-180)), .init(text: unnamed, since: now.addingTimeInterval(-120)),
@@ -198,9 +217,8 @@ final class OverviewPresentationTests: XCTestCase {
         let claude = activity()
         let runs = OverviewTask(row(claude, members: [run(5, of: claude)])).branches
         XCTAssertEqual(runs.map(\.kind), [.codex])
-        XCTAssertEqual(runs.first?.model, "Astra 6.3")
         XCTAssertEqual(runs.first?.lines, [.init(id: AgentProvider.codex.activityID(sessionID: "00000000-0000-4000-8000-000000000005"), title: "Run 5",
-                                                 step: .init(text: ActivityStage.tool.label), since: now.addingTimeInterval(-90))])
+                                                 step: .init(text: ActivityStage.tool.label), model: "Astra 6.3", since: now.addingTimeInterval(-90))])
     }
 
     /// Runs given to Codex are tasks of their own, so their numbers come from
@@ -231,15 +249,12 @@ final class OverviewPresentationTests: XCTestCase {
         let branch = try XCTUnwrap(task([asks, other], ended: done))
         XCTAssertEqual(branch.lines.map(\.title), ["Run 5", "Run 6"])
         XCTAssertEqual(branch.lines[0].usage?.tokens.total, 1_500)
-        XCTAssertEqual(branch.lines[0].step, .init(text: L10n.text("overview.runs"), command: "make test", since: now.addingTimeInterval(-12)))
+        XCTAssertEqual(branch.lines[0].step, runs("make test", ago: 12))
         XCTAssertNil(branch.lines[1].usage, "Its thread has records, but none of this run yet")
         XCTAssertNil(branch.lines[1].step?.command)
         XCTAssertEqual(branch.lines[1].step?.text, ActivityStage.thinking.label, "Without the mode and access the island's text starts with")
-        // Each says its model where they differ.
-        XCTAssertNil(branch.model)
-        XCTAssertEqual(branch.lines.map(\.model), ["Astra 6.3 High", "Luna 6.3 High"])
-        XCTAssertEqual(try XCTUnwrap(task([asks])).model, "Astra 6.3 High")
-        XCTAssertNil(task([asks])?.lines.first?.model)
+        XCTAssertEqual(branch.lines.map(\.model), ["Astra 6.3", "Luna 6.3"])
+        XCTAssertEqual(branch.lines.map(\.effort), Array(repeating: ModelDisplay.effortLabel("high"), count: 2))
         var lost = other
         lost.markUnconfirmed()
         XCTAssertEqual(task([lost])?.lines.first?.step?.text, ActivityPhase.unknown.label)
@@ -281,7 +296,8 @@ final class OverviewPresentationTests: XCTestCase {
         let list = OverviewEnding.list([row(ended, unread: true), row(running)], history: history, ids: ids, titles: ["c": "Clean up"])
         XCTAssertEqual(list.map(\.id), ["a", "b", "c"], "A task that runs again has not ended")
         XCTAssertEqual(list.map(\.title), ["Fix the parser", L10n.text("activity.hidden_name"), "Clean up"])
-        XCTAssertEqual(list.map(\.place), ["notes-app", "", "notes-app"])
+        XCTAssertEqual(list.map(\.places), [[.init(.project, "notes-app")], [], [.init(.project, "notes-app")]])
+        XCTAssertEqual(list.map(\.model), Array(repeating: "Opus 5.6", count: 3))
         XCTAssertEqual(list.map(\.symbol), [.completed, .failed, .interrupted])
         XCTAssertEqual(list.map(\.activity), [ended.id, nil, nil])
         XCTAssertEqual(list.map(\.unread), [true, false, false])
@@ -295,7 +311,7 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertNil(alone.first?.page)
         XCTAssertEqual(alone.first?.runningMS, 480_000)
         XCTAssertNil(alone.first?.usage)
-        XCTAssertEqual(OverviewEnding.list([row(ended)], history: [], ids: [:], hidesProject: true).first?.place, "")
+        XCTAssertEqual(OverviewEnding.list([row(ended)], history: [], ids: [:], hidesProject: true).first?.places, [])
     }
 
     func testUnreadEndingsAlwaysShow() throws {

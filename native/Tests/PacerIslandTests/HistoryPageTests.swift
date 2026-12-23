@@ -884,12 +884,12 @@ extension HistoryPageTests {
         let row = try XCTUnwrap(a.dayPage().tasks.first { $0.id == "delegated" })
         let page = try XCTUnwrap(a.taskPage(row.id))
         XCTAssertNil(row.project)
-        XCTAssertEqual(HistoryFormat.source(row), historyLabel("viaClaude"))
-        XCTAssertEqual(HistoryFormat.source(page.task), HistoryFormat.source(row))
+        XCTAssertEqual(row.places(.init(), title: ""), [.init(.collaboration, historyLabel("viaClaude"))])
+        XCTAssertEqual(page.task.places(.init(), title: ""), row.places(.init(), title: ""))
         XCTAssertEqual(L10n.text("history.viaClaude", language: .english), "Via Claude")
         XCTAssertEqual(L10n.text("history.viaClaude", language: .simplifiedChinese), "协作")
         let direct = try XCTUnwrap(a.dayPage().tasks.first { $0.id == "direct" })
-        XCTAssertNil(HistoryFormat.source(direct))
+        XCTAssertFalse(direct.places(.init(), title: "").contains { $0.kind != .project })
     }
 }
 
@@ -1168,12 +1168,17 @@ extension HistoryPageTests {
         let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: base),
                                         now: base.addingTimeInterval(10), pricing: .bundled())
         let names = HistoryMachineNames(["one": "dev-box", "two": "Ubuntu"])
-        for (index, (_, _, _, en, zh)) in cases.enumerated() {
+        for (index, (transport, host, origin, en, zh)) in cases.enumerated() {
             let list = try XCTUnwrap(data.dayPage().tasks.first { $0.id == String(index) })
             let detail = try XCTUnwrap(data.taskPage(list.id))
             for row in [list, detail.task] {
                 XCTAssertEqual(row.sourceTag(names, language: .english), en)
                 XCTAssertEqual(row.sourceTag(names, language: .simplifiedChinese), zh)
+                // As parts: the machine, then the collaboration, then the project.
+                let machine = (transport == .local ? nil : names.name(host ?? "", transport: transport)).map { (transport == .wsl ? "WSL · " : "") + $0 }
+                XCTAssertEqual(row.places(names, title: "Fix the tests"), [machine.map { .init(.server, $0) },
+                    origin == .delegated ? .init(.collaboration, historyLabel("viaClaude")) : nil, .init(.project, "sample-app")].compactMap { $0 })
+                XCTAssertFalse(row.places(names, title: "sample-app").contains { $0.kind == .project })
             }
         }
         let combined = try XCTUnwrap(data.taskPage("4")?.task)
@@ -1290,7 +1295,6 @@ extension HistoryPageTests {
         await state.work?.value
         let row = try XCTUnwrap(state.rows.first)
         let list = HistoryTasks(state: state, title: "", tasks: [row], columns: TaskColumn.all(690))
-        let fullTag = historyLabel("viaClaude") + " · " + longName
         _ = NSApplication.shared
         // Offscreen AppKit scroll areas expose no children. Host the row buttons directly.
         let view = NSHostingView(rootView: list.table.frame(width: 690, height: 160).environment(\.accessibilityEnabled, true))
@@ -1300,13 +1304,12 @@ extension HistoryPageTests {
         window.contentView = view
         defer { window.close() }
         view.layoutSubtreeIfNeeded()
-        func hasTag(_ node: AnyObject) -> Bool {
+        func saysPlaces(_ node: AnyObject) -> Bool {
             if node.accessibilityRole?() == .button, let label: String = node.accessibilityLabel?(),
-               label.contains(fullTag) { return true }
-            return (node.accessibilityChildren?() ?? []).contains { hasTag($0 as AnyObject) }
+               label.contains(longName + ", " + historyLabel("viaClaude")) { return true }
+            return (node.accessibilityChildren?() ?? []).contains { saysPlaces($0 as AnyObject) }
         }
-        XCTAssertTrue(hasTag(view))
-        XCTAssertEqual(HistoryFormat.compactTag(fullTag), String(fullTag.prefix(29)) + "…")
+        XCTAssertTrue(saysPlaces(view), "The row draws a long name short and speaks all of it")
         state.connect(actions, hidden: true)
         await state.work?.value
         XCTAssertNil(state.taskQuery.project)

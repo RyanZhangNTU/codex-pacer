@@ -94,6 +94,52 @@ struct TaskColumnNames: View {
     }
 }
 
+/// Where a task runs or ran, with the glyphs of the island's rows. An app goes
+/// by its name alone.
+struct TaskPlaces: View {
+    let places: [TaskPlace]
+    private static let nameLimit = 32
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            ForEach(places, id: \.self) { place in
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    if let symbol = place.kind.symbol { Image(systemName: symbol).font(.system(size: 9.5, weight: .medium)).accessibilityHidden(true) }
+                    Text(ActivityTaskRowPresentation.middleTruncated(place.name, limit: Self.nameLimit)).truncationMode(.middle)
+                }
+                // In a narrow window the project's name is cut first.
+                .layoutPriority(place.kind == .project ? 0 : 1)
+            }
+        }.foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+extension TaskPlace.Kind {
+    var symbol: String? {
+        switch self {
+        case .server: "server.rack"
+        case .cloud: "cloud"
+        case .collaboration: SettingsPane.collaboration.symbol
+        case .project: "folder"
+        case .application: nil
+        }
+    }
+}
+
+/// A model and its effort as on the island: in the service's color, at the end
+/// of the line below a task's numbers.
+struct TaskModel: View {
+    let name: String
+    var effort: String?
+    let provider: AgentProvider
+    var size: CGFloat = 11.5
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            Text(name)
+            if let effort { Text(effort).opacity(0.62) }
+        }
+        .font(.system(size: size, weight: .medium)).foregroundStyle(HistoryPalette.service(provider)).lineLimit(1).fixedSize()
+    }
+}
+
 /// The part of a card under one row, colored while the row needs the user.
 struct RowHighlight: View {
     var tint: Color?

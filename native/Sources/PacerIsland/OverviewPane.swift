@@ -44,9 +44,9 @@ struct OverviewPane: View {
     private func connect() { state.connect(HistoryPane.Sources.actions(model), hidden: model.hideProjects) }
 }
 
-/// The page to keep open while agents work, short enough for one screen: what
-/// is left of each quota, a row per running task with what it does now, the
-/// tasks that ended last and today's numbers. Each row opens the page with more.
+/// The page to keep open while agents work: what today has used, a row per
+/// running task with what it does now, what is left of each quota and the tasks
+/// that ended last. Each part opens the page with more.
 struct OverviewScreen: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var updater: AppUpdater
@@ -70,26 +70,27 @@ struct OverviewScreen: View {
         UpdateBanner(updater: updater, showWays: { open(.about) })
         if !attention.isEmpty { attentionCard }
         if let hint = CodexCompactionHint(model: model, pane: .overview) { MainCard { hint } }
-        if model.enabledProviders.isEmpty {
-            MainCard { CardRow(title: L10n.text("provider.none_enabled")) }
-        } else {
-            OverviewQuotaCard(model: model) { provider in
-                if HistoryQuotaCard.covers(provider) { openQuota(provider) } else { open(SettingsPane(provider: provider)) }
-            }
-        }
+        if model.enabledProviders.isEmpty { MainCard { CardRow(title: L10n.text("provider.none_enabled")) } }
         WidthReader { width in
+            if state.connected {
+                MainSection(title: historyLabel("today"), open: { open(.stats) }, help: L10n.text("main.quota.trend")) {
+                    OverviewTodayCard(usage: state.day.today?.usage, quotas: state.day.today?.quota ?? [:]) { open(.stats) }
+                }
+            }
             running(listing, TaskColumn.running(width))
+            if !model.enabledProviders.isEmpty {
+                MainSection(title: SettingsPane.quota.title, open: { open(.quota) }) {
+                    OverviewQuotaCard(model: model) { provider in
+                        if HistoryQuotaCard.covers(provider) { openQuota(provider) } else { open(SettingsPane(provider: provider)) }
+                    }
+                }
+            }
             if !listing.endings.isEmpty {
                 MainSection(title: L10n.text("overview.ended"), open: state.connected ? { open(.tasks) } : nil, help: L10n.text("overview.all_tasks")) {
                     TaskColumnNames(columns: TaskColumn.endings(width))
                 } content: {
                     OverviewEndingsCard(items: listing.endings, columns: TaskColumn.endings(width), now: model.now,
                                         openTask: { openTask(HistoryTaskLink($0)) }, chat: chat)
-                }
-            }
-            if let today = state.day.today, today.usage.tasks > 0 || today.usage.tokens.total > 0 {
-                MainSection(title: historyLabel("today"), open: { open(.stats) }, help: L10n.text("main.quota.trend")) {
-                    OverviewTodayCard(usage: today.usage, quotas: today.quota) { open(.stats) }
                 }
             }
         }

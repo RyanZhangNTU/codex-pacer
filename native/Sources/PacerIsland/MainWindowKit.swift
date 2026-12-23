@@ -144,6 +144,8 @@ private struct ScrollerFlash: NSViewRepresentable {
 struct PageHeader<Leading: View, Trailing: View>: View {
     let title: String
     var subtitle: String? = nil
+    /// Follows the subtitle on its line.
+    var note: AnyView? = nil
     @ViewBuilder var leading: Leading
     @ViewBuilder var trailing: Trailing
 
@@ -153,7 +155,10 @@ struct PageHeader<Leading: View, Trailing: View>: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.system(size: 22, weight: .bold)).accessibilityAddTraits(.isHeader)
                 if let subtitle {
-                    Text(subtitle).font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Text(subtitle)
+                        if let note { note }
+                    }.font(.system(size: 12.5)).foregroundStyle(.secondary).monospacedDigit()
                 }
             }
             Spacer(minLength: 12)
@@ -193,7 +198,7 @@ struct MainSection<Trailing: View, Content: View>: View {
                     Button(action: open) {
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             label
-                            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+                            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold)).accessibilityHidden(true)
                         }.foregroundStyle(hovered ? .primary : .secondary).contentShape(Rectangle())
                     }.buttonStyle(.plain).onHover { hovered = $0 }.help(help).accessibilityHint(help)
                 } else { label.foregroundStyle(.secondary).help(help) }
