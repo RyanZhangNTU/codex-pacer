@@ -432,6 +432,97 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertNil(reopened.usage)
     }
 
+    func testActivatingTheWindowKeepsTheTaskListPage() async throws {
+        let (model, _, root) = try demo(at: Date())
+        let start = Date()
+        let recorder = HistoryRecorder(storage: MacHistoryStorage(root: root), clock: { start })
+        model.historyRecorder = recorder
+        let source = recorder.bind(.codex, home: root)
+        func add(_ tasks: Range<Int>) async {
+            let at = start.historyMS
+            source.submit(.init(rows: tasks.map { n in
+                .init(thread: "thread-\(n)", turn: "one", parent: nil, project: "notes-app", model: nil, started: at, continuation: false,
+                      at: at, fact: .request(HistoryRequest(id: "request-\(n)", at: at, tokens: .init(input: 20, read: 0, write: 0, output: 10))))
+            }))
+            await recorder.flush()
+        }
+        await add(0..<60)
+        let state = HistoryPageState(pane: .tasks)
+        func pane(active: Bool) -> some View {
+            HistoryPane(model: model, state: state).environment(\.appearsActive, active).frame(width: 759, height: 660)
+        }
+        let host = NSHostingView(rootView: pane(active: true))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 759, height: 660), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let opened = try await TestWait.until { state.list?.total == 60 }
+        XCTAssertTrue(opened)
+        state.page(HistoryTaskIndex.pageSize)
+        await state.work?.value
+        XCTAssertEqual(state.rows.count, 10)
+
+        host.rootView = pane(active: false)
+        host.layoutSubtreeIfNeeded()
+        await add(60..<62)
+        host.rootView = pane(active: true)
+        host.layoutSubtreeIfNeeded()
+        let refreshed = try await TestWait.until { state.list?.total == 62 }
+        XCTAssertTrue(refreshed)
+        XCTAssertEqual(state.list?.offset, HistoryTaskIndex.pageSize)
+        XCTAssertEqual(state.rows.count, 12)
+    }
+
+    func testAQuietReadKeepsATasksTextsAndTheNewestListPage() async throws {
+        actor Reads {
+            var loads = 0, held = false, lists: [Int] = []
+            func load() { loads += 1 }
+            func hold(_ value: Bool) { held = value }
+            func list(_ offset: Int) { lists.append(offset) }
+        }
+        let reads = Reads()
+        var actions = HistoryExample(full: true).actions()
+        let tasks = actions.tasks, load = actions.load
+        actions.load = { route in await reads.load(); return try await load(route) }
+        actions.tasks = { query, offset in
+            while offset == 0, await reads.held { try await Task.sleep(for: .milliseconds(5)) }
+            await reads.list(offset)
+            return try await tasks(query, offset)
+        }
+        var query = HistoryTaskQuery()
+        query.range = .thirtyDays
+        let state = HistoryPageState(pane: .tasks, tasks: query)
+        state.connect(actions, hidden: false)
+        defer { state.leave() }
+        await state.work?.value
+
+        // The next page opens while the first one is still being read again.
+        await reads.hold(true)
+        state.page(HistoryTaskIndex.pageSize)
+        state.refresh()
+        await state.work?.value
+        XCTAssertEqual(state.list?.offset, HistoryTaskIndex.pageSize)
+        let quiet = try XCTUnwrap(state.liveWork)
+        await reads.hold(false)
+        await quiet.value
+        let offsets = await reads.lists
+        XCTAssertEqual(offsets, [0, HistoryTaskIndex.pageSize, 0])
+        XCTAssertEqual(state.list?.offset, HistoryTaskIndex.pageSize)
+
+        state.openTask(try XCTUnwrap(state.rows.first))
+        await state.work?.value
+        let titles = state.live.titles, before = await reads.loads
+        XCTAssertFalse(titles.isEmpty)
+        state.refresh()
+        XCTAssertNotNil(state.page?.task)
+        XCTAssertEqual(state.live.titles, titles)
+        await state.liveWork?.value
+        let after = await reads.loads
+        XCTAssertEqual(after, before + 1)
+        XCTAssertEqual(state.live.titles, titles)
+    }
+
     func testPastStatsExcludesOutsideReadingsAndQuotaRemainsLiveWithoutStore() throws {
         let now = Date(), (model, _, _) = try demo(at: now)
         XCTAssertTrue(model.enabledProviders.contains(.codex))

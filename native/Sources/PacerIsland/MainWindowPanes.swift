@@ -62,7 +62,7 @@ struct HistoryPane: View {
             .onAppear { connect() }
             .onChange(of: Sources(model)) { connect() }
             .onChange(of: windowActive) { _, active in
-                if active { state.reload() }
+                if active { state.refresh() }
             }
             .onDisappear { state.leave() }
     }

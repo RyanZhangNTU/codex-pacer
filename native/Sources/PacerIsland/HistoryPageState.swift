@@ -306,9 +306,18 @@ final class HistoryPageState: ObservableObject {
 
     private func finishLive(_ ticket: Int) { if liveTicket == ticket { liveWork = nil } }
 
+    /// The window is in front again. The shown page of the list or task stays,
+    /// with its titles and commands, until the new reading replaces it.
+    func refresh() {
+        let shown = route.task != nil ? page?.task != nil : pane == .tasks && list != nil
+        guard shown, failure == nil else { reload(); return }
+        refreshLive(names: true)
+        watchLive()
+    }
+
     /// Reads the shown page again without clearing it or its titles, unless
-    /// a read is already under way.
-    @discardableResult private func refreshLive() -> Bool {
+    /// a read is already under way. `names`: look up a task's texts again too.
+    @discardableResult private func refreshLive(names: Bool = false) -> Bool {
         guard liveWork == nil, let actions else { return false }
         if route.task == nil {
             guard let list else { return false }
@@ -330,8 +339,8 @@ final class HistoryPageState: ObservableObject {
             // Read commands again for calls that started since, at most every 10 seconds.
             // Commands come from the main conversation's transcript only.
             let unnamed = result.task?.focus == nil && result.task?.lanes.contains { $0.open == true && self.live.commands[$0.id] == nil } == true
-            guard !route.query.hideProjectNames, !records.isEmpty, unnamed,
-                  Date().timeIntervalSince(self.liveLookupAt) >= 10 else { return }
+            guard !route.query.hideProjectNames, !records.isEmpty,
+                  names || unnamed && Date().timeIntervalSince(self.liveLookupAt) >= 10 else { return }
             self.liveLookupAt = Date()
             let text = await actions.lookup(records, route.task)
             guard !Task.isCancelled, self.generation == ticket else { return }
@@ -525,7 +534,8 @@ final class HistoryPageState: ObservableObject {
                 if !request.hideProjectNames { request.names = await actions.names() }
                 try Task.checkCancellation()
                 let page = try await actions.tasks(request, offset)
-                guard let self, !Task.isCancelled, generation == ticket else { return }
+                // Another page can have opened while a quiet read was under way.
+                guard let self, !Task.isCancelled, generation == ticket, !quietly || list?.offset == offset else { return }
                 if case .machine(let host) = request.source, page.machines[host] == nil {
                     filter { $0.source = nil }
                     return
