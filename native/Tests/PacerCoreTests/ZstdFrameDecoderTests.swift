@@ -85,6 +85,19 @@ final class ZstdFrameDecoderTests: XCTestCase {
     }
 }
 
+/// One Zstandard frame whose blocks hold their bytes as they are.
+func zstdFrame(_ data: Data) -> Data {
+    var frame = Data([0x28, 0xB5, 0x2F, 0xFD, 0, 11 << 3]), left = data[...] // a window of 2 MiB, no checksum
+    repeat {
+        let block = left.prefix(128 << 10)
+        left = left.dropFirst(block.count)
+        let header = block.count << 3 | (left.isEmpty ? 1 : 0)
+        frame.append(contentsOf: [UInt8(header & 255), UInt8(header >> 8 & 255), UInt8(header >> 16)])
+        frame.append(block)
+    } while !left.isEmpty
+    return frame
+}
+
 final class ZstdStreamTests: XCTestCase {
     private let frames = oversizedZstdFrames
     private func decode(_ data: Data, step: Int, _ stream: ZstdStream) throws -> Data {

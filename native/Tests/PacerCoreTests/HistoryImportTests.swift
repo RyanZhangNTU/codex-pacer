@@ -728,6 +728,126 @@ extension HistoryImportTests {
         #"{"timestamp":"\#(stamp(at))","type":"\#(type)","payload":{\#(fields)}}"#
     }
 
+    /// Two turns with long outputs, about a megabyte in more than one part.
+    private var conversation: [String] {
+        let output = String(repeating: "x", count: 60_000)
+        func turn(_ at: Int, _ id: String) -> [String] {
+            var lines = [rollout(at, "event_msg", #""type":"task_started","turn_id":"\#(id)""#),
+                         rollout(at + 1, "turn_context", #""turn_id":"\#(id)","model":"gpt-6.3-astra""#)]
+            for n in 1...9 {
+                let call = #""call_id":"\#(id)\#(n)""#, time = at + n * 10
+                lines.append(rollout(time, "response_item", #""type":"function_call","name":"Read",\#(call),"arguments":"SENTINEL""#))
+                lines.append(rollout(time + 1, "token_usage_record", #""thread_id":"\#(thread)","turn_id":"\#(id)","response_id":"\#(id)\#(n)","usage":{"input_tokens":90,"cached_input_tokens":10,"output_tokens":\#(n)}"#))
+                lines.append(rollout(time + 5, "response_item", #""type":"function_call_output",\#(call),"output":"\#(output)""#))
+            }
+            lines += Array(repeating: rollout(at + 97, "event_msg", #""type":"agent_message""#), count: 520)
+            lines.append(rollout(at + 98, "event_msg", #""type":"task_complete","turn_id":"\#(id)""#))
+            return lines
+        }
+        return [rollout(-90_000, "session_meta", #""id":"\#(thread)","cwd":"/SENTINEL/work""#)] + turn(-89_000, "a") + turn(-400, "b")
+    }
+    private func name(_ at: Int, _ id: String? = nil) -> String {
+        "sessions/rollout-" + stamp(at).dropLast().replacingOccurrences(of: ":", with: "-") + "-" + (id ?? thread) + ".jsonl"
+    }
+    /// What Codex does with a rollout it has not used for a while.
+    @discardableResult
+    private func compress(_ file: String, cut: Int = 0) throws -> Int {
+        let url = home.appendingPathComponent(file), data = zstdFrame(try Data(contentsOf: url)).dropLast(cut)
+        try FileManager.default.removeItem(at: url)
+        try data.write(to: url.appendingPathExtension("zst"))
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: url.path + ".zst")
+        return data.count
+    }
+
+    func testACompressedRolloutImportsLikeItsOriginal() async throws {
+        // It is created when Codex compresses it, which can be after the first start of Pacer.
+        files.created = { [now] url, _ in now.addingTimeInterval(url.pathExtension == "zst" ? 50 : -90_000) }
+        let recorder = recorder(), file = name(-90_000)
+        _ = recorder.bind(.codex, home: home)
+        try write(file, conversation)
+        let original = try await recorder.startImport(sources)
+        XCTAssertEqual([original.tasks, original.requests], [1, 18])
+        let plain = HistoryDay.joinedSegments(await recorder.records(in: interval))
+        XCTAssertEqual(plain.count, 2); XCTAssertTrue(plain.allSatisfy { $0.tools.count == 9 && $0.marks.last?.state == .completed })
+
+        try await recorder.clear()
+        let size = try compress(file)
+        for (at, id) in [(400_000, UUID()), (10, UUID())] { // both began later, one on another day
+            let late = name(at, id.uuidString.lowercased())
+            try write(late, [rollout(at, "session_meta", #""id":"\#(id.uuidString.lowercased())""#)]); try compress(late)
+        }
+        files.reads = []; files.limits = []
+        let estimate = try await recorder.estimateImport(sources)
+        XCTAssertEqual([estimate.files, Int(estimate.bytes)], [1, size])
+        XCTAssertEqual(files.reads, [0, 0], "Only names near the boundary need a look inside")
+        let result = try await recorder.startImport(sources)
+        XCTAssertEqual([result.tasks, result.requests, result.skippedFiles.count], [1, 18, 0])
+        let same = HistoryDay.joinedSegments(await recorder.records(in: interval))
+        XCTAssertTrue(same == plain)
+        let after = try await recorder.estimateImport(sources)
+        XCTAssertNotNil(after.completed)
+        // The conversation goes on: Codex writes its text out again.
+        try FileManager.default.removeItem(at: home.appendingPathComponent(file + ".zst"))
+        try write(file, conversation + [rollout(20, "event_msg", #""type":"task_started","turn_id":"c""#)])
+        let continued = try await recorder.estimateImport(sources)
+        XCTAssertFalse(continued.available, "The live reader has what follows")
+    }
+
+    func testAnImportGoesOnInAFileThatWasCompressedOrContinuedMeanwhile() async throws {
+        files.created = { [now] _, _ in now.addingTimeInterval(-90_000) }
+        let recorder = recorder(), file = name(-90_000), lines = conversation
+        _ = recorder.bind(.codex, home: home)
+        let size = try write(file, lines)
+        files.onRead = { if $0 > 0 { recorder.stopImport() } }
+        var part = try await recorder.startImport(sources)
+        XCTAssertTrue(part.stopped); XCTAssertEqual(part.requests, 9)
+        let compressed = try compress(file)
+        var left = try await recorder.estimateImport(sources)
+        XCTAssertTrue(left.stopped); XCTAssertEqual(Int(left.bytes), compressed, "It is decompressed from the start")
+        files.reads = []
+        files.onRead = { if $0 == 1 << 20 { recorder.stopImport() } }
+        part = try await recorder.startImport(sources)
+        XCTAssertTrue(part.stopped); XCTAssertEqual(files.reads, [0, 0, 1 << 19, 1 << 20], "One look inside, then all of it")
+        try FileManager.default.removeItem(at: home.appendingPathComponent(file + ".zst"))
+        try write(file, lines)
+        left = try await recorder.estimateImport(sources)
+        XCTAssertLessThan(Int(left.bytes), size - (900 << 10))
+        files.onRead = nil
+        let result = try await recorder.startImport(sources)
+        XCTAssertEqual([result.tasks, result.requests, result.skippedFiles.count], [1, 18, 0])
+        let rows = HistoryDay.joinedSegments(await recorder.records(in: interval))
+        XCTAssertEqual(rows.map { [$0.requests.count, $0.tools.count, $0.marks.count] }, [[9, 9, 2], [9, 9, 2]])
+    }
+
+    func testAFileCompressedAfterTheScanIsStillReadAndADamagedOneIsCounted() async throws {
+        files.created = { [now] _, _ in now.addingTimeInterval(-90_000) }
+        let recorder = recorder(), file = name(-90_000), first = name(-95_000, UUID().uuidString.lowercased())
+        _ = recorder.bind(.codex, home: home)
+        try write(first, ["{}"])
+        try write(file, conversation)
+        var failure: Error?
+        files.onRead = { [files] _ in
+            guard files.reads.count == 1 else { return }
+            do { try self.compress(file) } catch { failure = error }
+        }
+        let result = try await recorder.startImport(sources)
+        XCTAssertNil(failure)
+        XCTAssertEqual([result.requests, result.skippedFiles.count], [18, 0])
+        let done = try await recorder.estimateImport(sources)
+        XCTAssertNotNil(done.completed)
+
+        try await recorder.clear()
+        files.onRead = nil
+        try FileManager.default.removeItem(at: home.appendingPathComponent(file + ".zst"))
+        try write(file, conversation)
+        try compress(file, cut: 500_000)
+        let cut = try await recorder.startImport(sources)
+        XCTAssertTrue((9..<18).contains(cut.requests), "What came before the damage counts")
+        XCTAssertEqual(cut.skippedFiles, ["unreadable": 1])
+        let after = try await recorder.estimateImport(sources)
+        XCTAssertNotNil(after.completed, "Trying again would not help")
+    }
+
     func testChildFirstStagesInheritRunnerAcrossDaysAndRejectIgnoredAndInternalReviews() async throws {
         let ignored = UUID().uuidString.lowercased()
         let run = rollout(-100, "event_msg", #""type":"task_started","turn_id":"t""#)

@@ -139,6 +139,8 @@ struct HistoryImportFile {
     let parent: String?
     var checkpoint: HistoryImportCheckpoint
     var remaining: Int64 { Int64(info.size - checkpoint.offset) }
+    /// Codex compresses the rollouts of older conversations.
+    var compressed: Bool { provider == .codex && url.pathExtension == "zst" }
 }
 
 /// Keep exclusions and parent edges even for files that produced no requests
@@ -154,11 +156,22 @@ struct HistoryImportCheckpoint: Codable {
     let size: UInt64
     let modified: Date
     var offset: UInt64 = 0
+    /// Only for a compressed file: where in its text to go on. `offset` then
+    /// stays at the start until all of it was read.
+    var text: UInt64?
     var cursor: HistoryImportCursor?
     var countedSession: String?
     var recentRequests: [String]?
     var owner: HistoryImportOwner?
     var stagedRequests: Int?
+
+    /// Where to go on once the same text has grown or is in another file.
+    func moved(to identity: String, _ info: PlatformFileMetadata, compressed: Bool) -> Self {
+        let position = text ?? offset
+        return .init(identity: identity, size: info.size, modified: info.modified, offset: compressed ? 0 : position,
+                     text: compressed ? position : nil, cursor: cursor, countedSession: countedSession,
+                     recentRequests: recentRequests, owner: owner, stagedRequests: stagedRequests)
+    }
 }
 
 private struct HistoryImportJournal: Codable {
@@ -245,16 +258,18 @@ final class HistoryImportJob {
         }
         guard info.isRegularFile, info.size > 0, info.size <= UInt64(Int64.max),
               info.modified.historyMS >= floor else { return }
-        let name = url.deletingPathExtension().lastPathComponent
+        let compressed = provider == .codex && url.pathExtension == "zst"
+        let log = compressed ? url.deletingPathExtension() : url
+        let name = log.deletingPathExtension().lastPathComponent
         let folder = url.deletingLastPathComponent()
         var thread: String?, parent: String?
         if provider == .deepseek {
             guard url.lastPathComponent == DeepSeekSessionReader.logName else { return }
             thread = DeepSeekSessionLog.sessionID(folder.lastPathComponent)
-        } else if url.pathExtension == "jsonl" {
+        } else if log.pathExtension == "jsonl" {
             if provider == .codex {
                 guard name.hasPrefix("rollout-") else { return }
-                thread = CodexRolloutName.threadID(of: url)
+                thread = CodexRolloutName.threadID(in: name)
             } else if let agents = ClaudeActivityRecord.subagentFolder(folder) {
                 parent = ClaudeActivityRecord.identifier(agents.deletingLastPathComponent().lastPathComponent)
                 guard parent != nil else { return }
@@ -262,19 +277,22 @@ final class HistoryImportJob {
             } else { thread = ClaudeActivityRecord.identifier(name) }
         }
         guard let thread else { return }
-        // Archiving moves a rollout without changing its file name.
-        let nameKey = provider == .codex ? url.lastPathComponent : url.path
+        // Archiving moves a rollout without changing its file name, and
+        // compressing it only adds to the name.
+        let nameKey = provider == .codex ? log.lastPathComponent : url.path
         let id = key.digest("import-file", provider.rawValue, home.standardizedFileURL.path, nameKey)
         guard seen.insert(id).inserted else { return }
         let identity = key.digest("import-inode", info.identity)
-        var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified)
-        if let old = journal.files[id], old.identity == identity, old.size <= info.size {
-            // Appends after a completed scan are the live reader's responsibility.
-            if old.offset == old.size { return }
-            if old.size < info.size || old.modified == info.modified {
-                cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified,
-                    offset: old.offset, cursor: old.cursor, countedSession: old.countedSession, recentRequests: old.recentRequests,
-                    owner: old.owner, stagedRequests: old.stagedRequests)
+        var cp = HistoryImportCheckpoint(identity: identity, size: info.size, modified: info.modified, text: compressed ? 0 : nil)
+        if let old = journal.files[id] {
+            // The same text in another file: compressed since, or continued and no longer compressed.
+            let converted = compressed || old.text != nil
+            if old.identity == identity && old.size <= info.size || converted {
+                // Appends after a completed scan are the live reader's responsibility.
+                if old.offset == old.size { return }
+                if old.size < info.size || old.modified == info.modified || converted {
+                    cp = old.moved(to: identity, info, compressed: compressed)
+                }
             }
         }
         let file = HistoryImportFile(provider: provider, home: home, url: url, info: info, id: id,
@@ -282,9 +300,28 @@ final class HistoryImportJob {
         // A completed checkpoint wins even on hosts without birth times.
         // Keep an unreadable or undated prefix eligible for the normal reader.
         let boundary = journal.boundaries[provider.rawValue] ?? now
-        if let first = info.created ?? firstTimestamp(in: file), first.historyMS >= boundary { return }
+        if let first = began(file, near: boundary), first.historyMS >= boundary { return }
         candidates.append(file)
         estimate.bytes += file.remaining; estimate.files += 1; estimate.providers.insert(provider)
+    }
+
+    /// When a log was begun. The creation date of a compressed rollout is the
+    /// time of its compression, but its name has the local day, which will do
+    /// away from the boundary.
+    private func began(_ file: HistoryImportFile, near boundary: Int) -> Date? {
+        guard file.compressed else { return file.info.created ?? firstTimestamp(in: file) }
+        let day = SessionActivity.parseDate(file.url.lastPathComponent.dropFirst(8).prefix(10) + "T00:00:00Z")
+        if let day, abs(day.historyMS - boundary) > 2 * HistoryShard.span { return day }
+        return firstTimestamp(in: file)
+    }
+
+    /// Codex can compress a rollout after the scan has found it.
+    private func current(_ file: HistoryImportFile) -> HistoryImportFile {
+        guard file.provider == .codex, !file.compressed, sources.files.metadata(file.url) == nil else { return file }
+        let url = file.url.appendingPathExtension("zst")
+        guard let info = sources.files.metadata(url), info.isRegularFile, info.size > 0 else { return file }
+        return .init(provider: file.provider, home: file.home, url: url, info: info, id: file.id, thread: file.thread, parent: file.parent,
+                     checkpoint: file.checkpoint.moved(to: key.digest("import-inode", info.identity), info, compressed: true))
     }
 
     private func ordered<T>(_ body: (HistoryStore) throws -> T) throws -> T {
@@ -343,8 +380,10 @@ final class HistoryImportJob {
         do {
             try reconcileLiveParts()
             try save(force: true)
-            for file in candidates {
+            for found in candidates {
                 if recorder.imports.stopping { break }
+                let file = current(found)
+                journal.files[file.id] = file.checkpoint
                 if file.provider == .claude {
                     if exclusions[file.home] == nil {
                         recorder.store.files.withImportBatch { exclusions[file.home] = sources.excludedClaude(file.home) }
@@ -420,7 +459,8 @@ final class HistoryImportJob {
         }
         for (reason, n) in parser.skipped { journal.result.skippedLines[reason, default: 0] += n }
         cp.recentRequests = Array(recent.suffix(64))
-        cp.offset = offset; cp.cursor = parser.resume
+        if file.compressed { cp.text = offset } else { cp.offset = offset }
+        cp.cursor = parser.resume
         journal.files[file.id] = cp
         parser.drain()
         try save()
