@@ -31,7 +31,7 @@ struct RemoteCodexFeed {
                                  ask: (Data) throws -> Void) async {
         guard let hello else { return }
         replay = nil
-        ticket = await connection.attach(reader, root: hello.root, version: 1)
+        ticket = await connection.attach(reader, root: hello.root, version: 1, offset: hello.offset)
         guard let since = ticket?.resume else { return }
         replays += 1
         let request: [String: Any] = ["id": replays, "since": Double(since) / 1000]
@@ -41,7 +41,7 @@ struct RemoteCodexFeed {
     }
 
     /// Old rows for History alone. Each log starts with its header and stands on its own.
-    private mutating func receiveReplay(_ frame: [String: Any], bytes: Int, now: Int) {
+    private mutating func receiveReplay(_ frame: [String: Any], bytes: Int) {
         guard let id = replay?.id, TaskContextLevel.count(frame["id"]) == id,
               let ticket, ticket.isCurrent, let since = ticket.resume else { return }
         if frame["final"] as? Bool == true {
@@ -63,7 +63,7 @@ struct RemoteCodexFeed {
                 replay?.log?.generation = range.generation
             }
             guard replay?.log?.generation == range.generation else { continue }
-            replay?.log?.consume(range, first: range.prelude > 0, since: since, now: now, into: &batch)
+            replay?.log?.consume(range, first: range.prelude > 0, since: since, now: ticket.now, into: &batch)
         }
         ticket.recover(batch)
     }
@@ -74,12 +74,12 @@ struct RemoteCodexFeed {
         let delegation = reader == .delegation
         let kind = frame["kind"] as? String
         if kind == Self.catchUp(reader) {
-            receiveReplay(frame, bytes: bytes, now: connection.now)
+            receiveReplay(frame, bytes: bytes)
             return
         }
         if kind == (delegation ? "delegationHistory" : "history") {
             lost(); followed.removeAll(); anchors.removeAll()
-            hello = RemoteHistoryHandshake(frame, now: connection.now)
+            hello = RemoteHistoryHandshake(frame, opened: connection.opened, now: connection.now, known: hello?.offset ?? 0)
         }
         guard let hello else { return }
         if delegation && kind == "delegationThreads" {

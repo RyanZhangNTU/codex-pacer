@@ -392,10 +392,10 @@ struct HistoryObservation: Sendable {
     let parent: String?
     let project: String?
     let model: String?
-    let started: Int?
+    var started: Int?
     let continuation: Bool
-    let at: Int
-    let fact: Fact
+    var at: Int
+    var fact: Fact
     var origin: HistoryOrigin = .direct
     var transport: HistoryTransport = .local
     /// Whether this row ends its turn.
@@ -405,6 +405,30 @@ struct HistoryObservation: Sendable {
 struct HistoryBatch: Sendable {
     var rows: [HistoryObservation] = []
     var gaps: [Int] = []
+    /// From a host's clock to this Mac's.
+    mutating func shift(by offset: Int) {
+        guard offset != 0 else { return }
+        for n in gaps.indices { gaps[n] += offset }
+        for n in rows.indices {
+            rows[n].at += offset
+            rows[n].started = rows[n].started.map { $0 + offset }
+            switch rows[n].fact {
+            case .request(var request):
+                request.at += offset
+                request.start = request.start.map { $0 + offset }
+                request.end = request.end.map { $0 + offset }
+                rows[n].fact = .request(request)
+            case .tool(var tool):
+                tool.start = tool.start.map { $0 + offset }
+                tool.end = tool.end.map { $0 + offset }
+                rows[n].fact = .tool(tool)
+            case .compact(var compaction):
+                compaction.at += offset
+                rows[n].fact = .compact(compaction)
+            case .state, .context, .rollout: break
+            }
+        }
+    }
     mutating func add(_ activity: SessionActivity, at date: Date, _ fact: HistoryObservation.Fact, continuation: Bool = false, partial: Bool = false) {
         guard let thread = activity.threadID, let turn = activity.turnID, !turn.isEmpty, turn.utf8.count <= 256 else { return }
         let folder = activity.historyAccountingOnly ? nil : activity.folderName

@@ -24,6 +24,18 @@ enum ClaudeActivityRecord {
               value.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*\z"#, options: .regularExpression) != nil else { return nil }
         return UUID(uuidString: value)?.uuidString.lowercased() ?? value
     }
+    /// Moves a host's frame to this Mac's clock. Its times are `at` and every `…At`.
+    static func shift(_ frame: inout [String: Any], by seconds: TimeInterval) {
+        func move(_ row: inout [String: Any]) {
+            for (key, value) in row where key == "at" || key.hasSuffix("At") {
+                if let time = value as? Double { row[key] = time + seconds }
+            }
+        }
+        move(&frame)
+        guard var rows = frame["records"] as? [[String: Any]] else { return }
+        for n in rows.indices { move(&rows[n]) }
+        frame["records"] = rows
+    }
     /// `<session>/subagents` for its transcripts, also from a Workflow run's
     /// `<session>/subagents/workflows/<run>`.
     static func subagentFolder(_ folder: URL) -> URL? {

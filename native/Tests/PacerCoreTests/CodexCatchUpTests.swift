@@ -143,6 +143,60 @@ final class CodexCatchUpTests: XCTestCase {
         #endif
     }
 
+    /// Live, through the runner's ledger or not, and in what is read again after a drop.
+    func testAHostWithAWrongClockIsRecordedInThisMacsTime() async throws {
+        #if !canImport(PacerMacSupport)
+        throw XCTSkip("The SSH programs run on Linux and macOS hosts.")
+        #else
+        for (runner, skew) in [(false, 3600.0), (true, -3600)] {
+            try? FileManager.default.removeItem(at: home.appendingPathComponent("sessions"))
+            clock.frozen = at(-1000)
+            let log = try log(1, at: -1200, runner ? Self.run : [:]), recorders = [recorder(), recorder(skew: skew)]
+            try log.begin(-1100, "first"); try log.reply(-1090, 10)
+            if runner { try ledger(log) }
+            let first = try line(recorders, ledger: runner)
+            try await wait(for: "the handshake") { await first.greet() }
+            clock.frozen = at(-900)
+            try log.reply(-950, 20, tool: true)
+            func recorded(_ count: Int) async -> Bool {
+                let found = await (replies(recorders[0]), replies(recorders[1]))
+                return found == (count, count)
+            }
+            try await pump([first]) { await recorded(1) }
+            for (end, seconds) in zip(first.ends, [0, skew]) { end.connection.close(last: at(-900 + seconds)) }
+            try log.result(-800); try log.reply(-700, 30); try log.end(-699, latency: 4000)
+            try log.begin(-600, "second"); try log.reply(-500, 40, tool: true)
+            clock.frozen = at(-100)
+            let again = try recorders.map { try line([$0], ledger: runner) }
+            try await pump(again) { again.allSatisfy { !$0.finals.isEmpty } }
+            clock.frozen = at(0)
+            try log.result(-20); try log.reply(-10, 50); try log.end(-9)
+            try await pump(again) { await recorded(4) }
+            XCTAssertEqual(again.map(\.finals), [[true], [true]])
+            let right = await turns(recorders[0]), wrong = await turns(recorders[1])
+            XCTAssertEqual(right.map(\.states), [[.running, .completed], [.running, .completed]])
+            XCTAssertEqual(right.first?.requests.first?.at, at(-950).historyMS)
+            XCTAssertEqual(wrong, right.map { $0.shifted(by: Int(skew) * 1000) })
+            for helper in helpers { helper.stop() }
+            helpers = []; factories = [:]
+        }
+        #endif
+    }
+
+    /// The first frame can wait in the pipe, also through a sleep.
+    func testAHostsClockIsOnlyCorrectedWhenItMustBeWrong() throws {
+        func hello(_ at: Int, opened: Int = 100_000, now: Int = 101_000, known: Int = 0) throws -> RemoteHistoryHandshake {
+            try XCTUnwrap(RemoteHistoryHandshake(["version": 1, "root": String(repeating: "a", count: 64), "at": at], opened: opened, now: now, known: known))
+        }
+        let late = try hello(100_500, now: 9_000_000), close = try hello(96_100), slow = try hello(71_000), fast = try hello(161_000)
+        XCTAssertEqual([late, close, slow, fast].map(\.offset), [0, 0, 30_000, -60_000])
+        XCTAssertEqual([late, close, slow, fast].map(\.behind), [8_899_500, 4_900, 0, 0])
+        // Long after the pipe opened, a slow clock looks like a late frame. It keeps what it had.
+        XCTAssertEqual(try hello(4_971_000, now: 5_000_000, known: 30_000).offset, 30_000)
+        XCTAssertEqual(try hello(5_000_000, now: 5_000_000, known: 30_000).offset, 0)
+        XCTAssertEqual(try hello(100_000, opened: 200_000, now: 100_000).offset, 0, "This Mac's clock was set back")
+    }
+
     // MARK: The recorder's side
 
     private static let drop = -8 * 3600.0
@@ -155,7 +209,9 @@ final class CodexCatchUpTests: XCTestCase {
             set { lock.withLock { time = newValue } }
         }
     }
-    private func recorder() -> HistoryRecorder { HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [clock] in clock.frozen ?? Date() }) }
+    private func recorder(skew: TimeInterval = 0) -> HistoryRecorder {
+        HistoryRecorder(storage: HistoryMemoryFiles(), clock: { [clock] in (clock.frozen ?? Date()).addingTimeInterval(skew) })
+    }
     private var factories: [ObjectIdentifier: RemoteHistoryFactory] = [:]
 
     /// One helper process on the host, and the recorders that hear it.
@@ -226,6 +282,16 @@ final class CodexCatchUpTests: XCTestCase {
     private struct Turn: Equatable {
         var start: Int, partial, incomplete, continuation: Bool, project, model: String?, origin: HistoryOrigin
         var states: [HistoryState], requests: [HistoryRequest], tools: [HistoryTool], compactions: Int, context: Int?
+        func shifted(by offset: Int) -> Turn {
+            var turn = self
+            turn.start += offset
+            for n in requests.indices {
+                turn.requests[n].at += offset
+                turn.requests[n].start = requests[n].start.map { $0 + offset }; turn.requests[n].end = requests[n].end.map { $0 + offset }
+            }
+            for n in tools.indices { turn.tools[n].start = tools[n].start.map { $0 + offset }; turn.tools[n].end = tools[n].end.map { $0 + offset } }
+            return turn
+        }
     }
     private func segments(_ recorder: HistoryRecorder) async -> [HistorySegment] {
         HistoryDay.joinedSegments(await recorder.records(in: .init(start: at(-200_000), end: at(200_000))))

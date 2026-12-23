@@ -54,6 +54,8 @@ public actor ClaudeActivityMonitor {
         var recordsClaude: Bool
         var recordsRunner: Bool
         var handshake: RemoteHistoryHandshake?
+        /// From the host's clock to this Mac's, in milliseconds. Its records are moved on arrival.
+        var offset = 0
         var ticket: RemoteHistoryTicket?
         var lastRoot: String?
         /// What the host wrote while nobody listened, on its way to History.
@@ -89,7 +91,7 @@ public actor ClaudeActivityMonitor {
             replay = nil
             guard let since = ticket?.resume else { return }
             replays += 1
-            guard var data = ClaudeActivityRecord.encode(["claudeCatchUp": ["id": replays, "since": Double(since) / 1000]]) else { return }
+            guard var data = ClaudeActivityRecord.encode(["claudeCatchUp": ["id": replays, "since": Double(since - offset) / 1000]]) else { return }
             data.append(10)
             guard (try? process.write(data)) != nil else { return }
             var state = ClaudeActivityState(sourceID: target.id, sourceName: target.name)
@@ -431,7 +433,7 @@ public actor ClaudeActivityMonitor {
         while let end = connection.buffer.firstIndex(of: 10) {
             let frame = Data(connection.buffer.prefix(upTo: end)); connection.buffer.removeSubrange(...end)
             guard frame.count <= ClaudeActivityRecord.maximumBytes,
-                  let value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
+                  var value = try? JSONSerialization.jsonObject(with: frame) as? [String: Any] else {
                 connection.runnerFeed.lost()
                 connection.detachHistory()
                 continue
@@ -454,6 +456,7 @@ public actor ClaudeActivityMonitor {
                 }
             } else {
                 let hello = value["kind"] as? String == "claudeHistory"
+                if !hello, connection.offset != 0 { ClaudeActivityRecord.shift(&value, by: Double(connection.offset) / 1000) }
                 if value["kind"] as? String == "claudeCatchUp" {
                     connection.receiveReplay(value, now: clock())
                     connection.lastFrame = clock()
@@ -462,12 +465,13 @@ public actor ClaudeActivityMonitor {
                 if hello {
                     connection.detachHistory()
                     if connection.recordsClaude, let history = connection.history {
-                        connection.handshake = RemoteHistoryHandshake(value, now: history.now)
+                        connection.handshake = RemoteHistoryHandshake(value, opened: history.opened, now: history.now, known: connection.offset)
+                        connection.offset = connection.handshake?.offset ?? connection.offset
                     }
                 }
                 if let handshake = connection.handshake, let history = connection.history, connection.ticket?.isCurrent != true {
                     connections[id] = connection
-                    let ticket = await history.attach(.claude, root: handshake.root, version: 1, earliest: handshake.at)
+                    let ticket = await history.attach(.claude, root: handshake.root, version: 1, earliest: handshake.at + handshake.offset)
                     guard let current = connections[id], current.identity == identity else { ticket?.reset(); return }
                     connection = current
                     if connection.history?.id == history.id, connection.handshake != nil, let ticket {

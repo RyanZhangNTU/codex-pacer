@@ -53,7 +53,7 @@ public final class RemoteHistoryFactory: Sendable {
             guard recorder.remote.factory == id, let key = recorder.store.key else { return }
             recorder.remote.connections[connection] = RemoteHistoryHost(target, key: key, state: recorder.remote)
         }
-        return RemoteHistoryConnection(recorder: recorder, id: connection)
+        return RemoteHistoryConnection(recorder: recorder, id: connection, opened: recorder.clock().historyMS)
     }
 }
 
@@ -64,17 +64,23 @@ enum RemoteHistoryReader: String, Sendable {
 
 struct RemoteHistoryHandshake: Sendable {
     let root: String
+    /// The host's clock when it wrote this.
     let at: Int
-    /// How far the host's clock may be behind this Mac's.
+    /// From the host's clock to this Mac's. A few seconds count as none.
+    let offset: Int
+    /// How much more than `offset` the host's clock may be behind this Mac's.
     let behind: Int
 
-    init?(_ frame: [String: Any], now: Int) {
+    /// The host wrote the frame between `opened` and `now`, but it can arrive late. So its clock is
+    /// taken to be off by as much as `known`, unless that puts the frame outside this time.
+    init?(_ frame: [String: Any], opened: Int, now: Int, known: Int = 0) {
         guard TaskContextLevel.count(frame["version"]) == 1,
               let root = frame["root"] as? String, Self.hex(root, count: 64),
-              let at = TaskContextLevel.count(frame["at"]), abs(at - now) <= 5_000 else { return nil }
+              let at = TaskContextLevel.count(frame["at"]) else { return nil }
         self.root = root
         self.at = at
-        behind = max(0, now - at)
+        offset = (min(opened, now) - 5_000...now + 5_000).contains(at + known) ? known : now - at
+        behind = max(0, now - at - offset)
     }
 
     static func hex(_ value: String, count: Int) -> Bool {
@@ -85,6 +91,7 @@ struct RemoteHistoryHandshake: Sendable {
 struct RemoteHistoryConnection: Sendable {
     fileprivate let recorder: HistoryRecorder
     let id: UUID
+    let opened: Int
     var now: Int { recorder.clock().historyMS }
 
     /// Claude can launch on the initial configured alias before discovery
@@ -109,7 +116,8 @@ struct RemoteHistoryConnection: Sendable {
 
     /// Call at the capability/baseline boundary, including after a reset.
     /// A new root on this pipe supersedes the previous root for this reader.
-    func attach(_ reader: RemoteHistoryReader, root: String, version: Int, earliest: Int = 0) async -> RemoteHistoryTicket? {
+    /// `offset`: what the clock of the records it will submit lacks to this Mac's.
+    func attach(_ reader: RemoteHistoryReader, root: String, version: Int, earliest: Int = 0, offset: Int = 0) async -> RemoteHistoryTicket? {
         let since = max(earliest, now)
         return await withCheckedContinuation { next in
             recorder.queue.async {
@@ -124,7 +132,7 @@ struct RemoteHistoryConnection: Sendable {
                     state.connections[old.connection]?.retired.insert(reader)
                     recorder.retireRemote(at: since) { $0 === old }
                 }
-                let owner = RemoteHistoryOwner(connection: id, slot: slot, transport: host.transport,
+                let owner = RemoteHistoryOwner(connection: id, slot: slot, transport: host.transport, offset: offset,
                                                since: max(since, recorder.store.status.since),
                                                recovery: state.recovery(slot, since: since, floor: recorder.store.status.since))
                 if reader.provider == .codex {
@@ -153,11 +161,13 @@ struct RemoteHistoryConnection: Sendable {
 struct RemoteHistoryTicket: Sendable {
     fileprivate let recorder: HistoryRecorder
     fileprivate let owner: RemoteHistoryOwner
-    var since: Int { owner.since }
+    /// Times of a ticket and of what it takes are on the clock of its records.
+    var since: Int { owner.since - owner.offset }
     var host: String { owner.slot.host }
+    var now: Int { recorder.clock().historyMS - owner.offset }
     /// The host's logs from here to this connection were not all recorded.
     /// A second read of them goes through `recover`, never into the display.
-    var resume: Int? { owner.resume }
+    var resume: Int? { owner.resume.map { $0 - owner.offset } }
     /// A false value requires a fresh baseline. Publication checks ownership
     /// again on the recorder queue even if the reader already checked it.
     var isCurrent: Bool { owner.isCurrent }
@@ -186,7 +196,7 @@ struct RemoteHistoryTicket: Sendable {
             let attached = max(hello.at, since), covered = resume != nil
             let span = RemoteCodexCoordinator.Span(from: covered ? max(hello.at, since - hello.behind - 1_000) : attached,
                                                    attached: attached, covered: covered)
-            guard codex.accept(range, reader: owner.reader, span: span, now: recorder.clock().historyMS,
+            guard codex.accept(range, reader: owner.reader, span: span, now: now,
                                reseed: reseed, into: &batch) else { return false }
             submit(batch, from: codex)
             return true
@@ -203,7 +213,7 @@ struct RemoteHistoryTicket: Sendable {
     func socket(_ events: [[String: Any]], hello: RemoteHistoryHandshake) {
         recorder.queue.sync {
             guard isCurrent, let codex = owner.codex else { return }
-            submit(codex.socket(events, since: max(hello.at, since), now: recorder.clock().historyMS), from: codex)
+            submit(codex.socket(events, since: max(hello.at, since), now: now), from: codex)
         }
     }
 
@@ -287,6 +297,7 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     let connection: UUID
     let slot: RemoteHistorySlot
     let transport: HistoryTransport
+    let offset: Int
     let since: Int
     let resume: Int?
     /// Recording reaches back to here: through earlier connections when what
@@ -303,8 +314,8 @@ private final class RemoteHistoryOwner: @unchecked Sendable {
     var codex: RemoteCodexCoordinator?
     var open: [String: (session: String, at: Int, thread: String)] = [:]
 
-    init(connection: UUID, slot: RemoteHistorySlot, transport: HistoryTransport, since: Int, recovery: RemoteHistoryRecovery?) {
-        self.connection = connection; self.slot = slot; self.transport = transport; self.since = since
+    init(connection: UUID, slot: RemoteHistorySlot, transport: HistoryTransport, offset: Int, since: Int, recovery: RemoteHistoryRecovery?) {
+        self.connection = connection; self.slot = slot; self.transport = transport; self.offset = offset; self.since = since
         self.recovery = recovery
         resume = recovery?.since
         coverage = recovery?.coverage ?? since
@@ -450,8 +461,8 @@ extension HistoryRecorder {
 
     fileprivate func follow(_ threads: Set<String>, owner: RemoteHistoryOwner, loss: Int? = nil) {
         guard let codex = owner.codex, owner.reader == .delegation, threads != codex.followed else { return }
-        let batch = codex.follow(threads, now: clock().historyMS)
-        if let other = remote.counterpart(owner.slot), !batch.rows.isEmpty || !batch.gaps.isEmpty {
+        let other = remote.counterpart(owner.slot), batch = codex.follow(threads, now: clock().historyMS - (other ?? owner).offset)
+        if let other, !batch.rows.isEmpty || !batch.gaps.isEmpty {
             recordRemote(batch, owner: other, cursor: codex)
         }
         endRemoteTurns(owner, keeping: threads, loss: loss)
@@ -505,6 +516,8 @@ extension HistoryRecorder {
     fileprivate func recordRemote(_ batch: HistoryBatch, owner: RemoteHistoryOwner, cursor: RemoteCodexCoordinator? = nil,
                                   recovered: Bool = false) {
         guard let key = store.key else { return }
+        var batch = batch
+        batch.shift(by: owner.offset)
         let now = clock().historyMS, slot = owner.slot, provider = owner.reader.provider
         let retained = max(store.status.since, HistoryStore.day(now) - (store.status.retention.rawValue - 1) * HistoryShard.span)
         // What was going on while this connection opened is stamped before it
@@ -535,7 +548,7 @@ extension HistoryRecorder {
                 // observed before this ticket attached, by the previous reader
                 // or within what is covered. The new evidence itself still
                 // passed the ticket floor above.
-                if request.at < floor, let first = recovered ? owner.coverage : cursor?.floor(row.thread) {
+                if request.at < floor, let first = recovered ? owner.coverage : cursor?.floor(row.thread).map({ $0 + owner.offset }) {
                     observationFloor = max(min(first, owner.coverage), store.status.since, retained)
                 }
                 guard request.at >= observationFloor, request.at <= row.at, request.tokens.valid,

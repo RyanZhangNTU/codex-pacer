@@ -347,7 +347,7 @@ extension ClaudeActivityMonitorTests {
         def block(r):
             send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='modelBlock',
                 messageId='m'+r,requestId=r,at=1800000003,outputTokens=80,toolIds=[],historyModel='claude-haiku-5-5',input=10,read=1,write=0)])
-        # Legacy activity followed by incompatible, skewed and disabled handshakes.
+        # Legacy activity followed by incompatible and disabled handshakes.
         send('claudeBatch',baselineFinal=True,records=[dict(origin='transcript',sessionId='s',promptId='p',kind='metadata',
              title='Live title',project='demo',model='claude-haiku-5-5',at=1800000000),
              dict(origin='transcript',sessionId='s',promptId='p',kind='prompt',at=1800000000)])
@@ -366,8 +366,7 @@ extension ClaudeActivityMonitorTests {
         for line in sys.stdin:
             setting=json.loads(line)
             if setting.get('claudeHistory') is True and setting.get('runnerHistory') is False:
-                for version,at in [(0,1800000000000),(1,1800000005001)]:
-                    send('claudeHistory',version=version,root='c'*64,at=at);block('bad')
+                send('claudeHistory',version=0,root='c'*64,at=1800000000000);block('bad')
                 send('claudeHistory',version=1,root='c'*64,at=1800000000000)
                 block('accepted');status(2)
             elif setting.get('claudeHistory') is False and setting.get('runnerHistory') is True:
@@ -418,6 +417,14 @@ extension ClaudeActivityMonitorTests {
 
     /// The shipped helper on a machine that works on while Pacer is away.
     func testReconnectedHostSendsWhatItWroteMeanwhile() async throws {
+        try await reconnect(skew: 0)
+    }
+    func testAHostWithAWrongClockIsRecordedInThisMacsTime() async throws {
+        try await reconnect(skew: 3600)
+        try await reconnect(skew: -3600)
+    }
+    /// `skew`: what this Mac's clock shows more than the host's.
+    private func reconnect(skew: TimeInterval) async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let host = fixture.root.appendingPathComponent("host"), folder = host.appendingPathComponent(".claude/projects/-work-sample")
@@ -455,9 +462,10 @@ extension ClaudeActivityMonitorTests {
         os.environ['HOME']=\(String(reflecting: host.path))
         os.execv('/bin/sh',['/bin/sh','-c',sys.argv[-1]])
         """)
-        let recorder = HistoryRecorder(storage: RunnerStore()), start = Date()
+        let clock: @Sendable () -> Date = { Date().addingTimeInterval(skew) }
+        let recorder = HistoryRecorder(storage: RunnerStore(), clock: clock), start = clock()
         let factory = RemoteHistoryFactory(recorder: recorder, providers: [.claude])
-        let monitor = ClaudeActivityMonitor(sshExecutable: ssh), target = target("fixture")
+        let monitor = ClaudeActivityMonitor(sshExecutable: ssh, clock: clock), target = target("fixture")
         func turns() async -> [HistorySegment] {
             HistoryDay.joinedSegments(await recorder.records(in: .init(start: start.addingTimeInterval(-60), duration: 600))).sorted { $0.start < $1.start }
         }

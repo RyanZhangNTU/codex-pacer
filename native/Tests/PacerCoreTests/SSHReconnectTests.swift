@@ -296,7 +296,7 @@ extension SSHReconnectTests {
         await monitor.startAsync(home: home(), remoteHistory: factory) { _ in }
         let child = try XCTUnwrap(launcher.children.first)
         let base = log(0, 50, anchors + [exact(50, "old", seconds: -1)])
-        for frame in [base, capability(version: 9), base, capability(skew: 600_000), base] {
+        for frame in [base, capability(version: 9), base] {
             await child.output(try line(frame))
         }
         let empty = await segments(recorder)
