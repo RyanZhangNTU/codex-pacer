@@ -4,7 +4,7 @@ import XCTest
 final class HistoryPricingTests: XCTestCase {
     func testBoundariesWriteLifetimesSpeedAndAliases() throws {
         let pricing = try HistoryPricing.bundled()
-        XCTAssertEqual(pricing.revision, "2026-12-22")
+        XCTAssertEqual(pricing.revision, "2026-12-23")
         var r = HistoryRequest(id: "1", at: 0, model: "claude-haiku-5-5", tokens: .init(input: 9000, read: 90000,
             write: 1000, write5m: 200, write1h: 800, output: 99))
         func check(_ provider: AgentProvider, _ weight: Double, file: StaticString = #filePath, line: UInt = #line) {
@@ -43,7 +43,8 @@ final class HistoryPricingTests: XCTestCase {
         let table = try String(contentsOf: path, encoding: .utf8)
         for (key, replacement) in [
             (#""schema": 1"#, #""schema": 2"#), ("USD", "CNY"), ("perMillionTokens", "perToken"),
-            ("2026-12-17", "2026-02-31"), ("platform.claude.com", "example.test"),
+            ("2026-12-23", "2026-02-31"), ("platform.claude.com", "example.test"),
+            ("https://developers.openai.com/api/docs/models/", "https://example.test/"),
             (#""checked""#, #""unchecked""#), (#""fastMultiplier": 2"#, #""fastMultiplier": 0"#),
             ("claude-mythos-5-2", "claude-fable-5-2"), ("claude-mythos-5-2", "claude-fable-5-2-20260101"),
             (#""cacheRead": 0.2"#, #""cacheRead": -1"#), (#""cacheWrite1h""#, #""missing""#),
@@ -61,6 +62,42 @@ final class HistoryPricingTests: XCTestCase {
             XCTAssertNotEqual(table, invalid)
             XCTAssertThrowsError(try HistoryPricing(data: Data(invalid.utf8)), key)
         }
+    }
+
+    func testOlderCodexModelsKeepTheirPrices() throws {
+        let pricing = try HistoryPricing.bundled()
+        func dollars(_ model: String, input: Int = 0, read: Int = 0, output: Int = 0, speed: HistorySpeed = .unspecified) -> Double {
+            pricing.weight(HistoryRequest(id: "r", at: 0, model: model, tokens: .init(input: input, read: read, write: 0, output: output),
+                                          speed: speed, scope: "a"), provider: .codex).usd
+        }
+        // Dollars per 100,000 tokens of input, cached input and output.
+        for (model, input, read, output) in [
+            ("gpt-6.1-sol", 0.2, 0.01, 1.0), ("gpt-6.1-terra", 0.1, 0.005, 0.5), ("gpt-6-astra", 1, 0.1, 5), ("gpt-6-sol", 0.2, 0.02, 1),
+            ("gpt-6-luna", 0.01, 0.001, 0.05), ("gpt-5.6-sol", 0.5, 0.05, 3), ("gpt-5.6-terra", 0.2, 0.02, 1.2), ("gpt-5.6-luna", 0.02, 0.002, 0.12),
+            ("gpt-5.5", 0.5, 0.05, 3), ("gpt-5.4", 0.25, 0.025, 1.5), ("gpt-5.4-mini", 0.075, 0.0075, 0.45),
+            ("gpt-5.3-codex", 0.175, 0.0175, 1.4), ("gpt-5.2", 0.175, 0.0175, 1.4), ("gpt-5.2-codex", 0.175, 0.0175, 1.4),
+            ("gpt-5.1", 0.125, 0.0125, 1), ("gpt-5.1-codex-max", 0.125, 0.0125, 1), ("gpt-5.1-codex", 0.125, 0.0125, 1),
+            ("gpt-5.1-codex-mini", 0.025, 0.0025, 0.2), ("gpt-5-codex", 0.125, 0.0125, 1), ("gpt-5", 0.125, 0.0125, 1)
+        ] {
+            XCTAssertEqual(dollars(model, input: 100_000), input, accuracy: 1e-9, model)
+            XCTAssertEqual(dollars(model, read: 100_000), read, accuracy: 1e-9, model)
+            XCTAssertEqual(dollars(model, output: 100_000), output, accuracy: 1e-9, model)
+        }
+        XCTAssertEqual(dollars("gpt-6-astra", input: 300_000, output: 100_000), 6 + 7.5, accuracy: 1e-9)
+        XCTAssertEqual(dollars("gpt-5.5", output: 100_000, speed: .fast), 7.5, accuracy: 1e-9)
+    }
+
+    func testLongPromptsOnGPT61SolCostThePlanNothingExtra() throws {
+        let pricing = try HistoryPricing.bundled()
+        func weight(_ model: String, input: Int) -> HistoryWeight {
+            pricing.weight(HistoryRequest(id: "r", at: 0, model: model, tokens: .init(input: input, read: 0, write: 0, output: 100_000),
+                                          scope: "a"), provider: .codex)
+        }
+        XCTAssertEqual(weight("gpt-6.1-sol", input: 272_000).quota, 0.544 + 1, accuracy: 1e-9)
+        XCTAssertEqual(weight("gpt-6.1-sol", input: 300_000).usd, 1.2 + 1.5, accuracy: 1e-9)
+        XCTAssertEqual(weight("gpt-6.1-sol", input: 300_000).quota, 0.6 + 1, accuracy: 1e-9)
+        // The other models' long prompts count in full.
+        XCTAssertEqual(weight("gpt-6.2-sol", input: 300_000).quota, 1.2 + 1.5, accuracy: 1e-9)
     }
 
     func testNewestModelsAndAstraSixThreeAllowance() throws {

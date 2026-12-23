@@ -14,6 +14,11 @@ final class HistoryPricingFeedTests: XCTestCase {
         return Data(text.utf8)
     }
 
+    /// The bundled table's revision moved to another day.
+    private func revision(_ day: String) throws -> (String, String) {
+        (#""revision": "\#(try HistoryPricing.bundled().revision)""#, #""revision": "\#(day)""#)
+    }
+
     private func signed(_ body: Data, signature: Data? = nil) -> Data {
         Data((HistoryPricingFeed.marker + (signature ?? self.signature).base64EncodedString() + "\n").utf8) + body
     }
@@ -36,7 +41,7 @@ final class HistoryPricingFeedTests: XCTestCase {
 
     func testAcceptsANewerSignedTableThatAddsAModel() throws {
         let newer = try table([
-            (#""revision": "2026-12-22""#, #""revision": "2027-01-05""#),
+            revision("2027-01-05"),
             (#""ids": ["claude-haiku-4-5"]"#, #""ids": ["claude-haiku-4-5", "claude-haiku-4-6"]"#)
         ])
         let accepted = try accept(signed(newer))
@@ -46,7 +51,7 @@ final class HistoryPricingFeedTests: XCTestCase {
     }
 
     func testRejectsUnsignedForgedInvalidStaleAndShrunkTables() throws {
-        let newer = try table([(#""revision": "2026-12-22""#, #""revision": "2027-01-05""#)])
+        let newer = try table([revision("2027-01-05")])
         XCTAssertEqual(rejection(newer), .unsigned)
         XCTAssertEqual(rejection(Data("pacer-pricing-ed25519:AAAA\n".utf8) + newer), .unsigned)
         XCTAssertEqual(rejection(signed(newer, signature: Data(repeating: 7, count: 63))), .unsigned)
@@ -54,11 +59,12 @@ final class HistoryPricingFeedTests: XCTestCase {
         XCTAssertEqual(rejection(signed(newer, signature: Data(repeating: 8, count: 64))), .signature)
         XCTAssertEqual(rejection(signed(newer.dropLast(3))), .invalid)
         XCTAssertEqual(rejection(signed(try table())), .stale)
-        XCTAssertEqual(rejection(signed(try table([("2026-12-22", "2026-12-21")]))), .stale)
+        // The day before, with every price checked by then.
+        XCTAssertEqual(rejection(signed(try table([("2026-12-23", "2026-12-21"), ("2026-12-22", "2026-12-21")]))), .stale)
         let installed = try accept(signed(newer))
         XCTAssertEqual(rejection(signed(newer), current: installed), .stale)
         XCTAssertEqual(rejection(signed(try table([
-            (#""revision": "2026-12-22""#, #""revision": "2027-01-05""#),
+            revision("2027-01-05"),
             (#""ids": ["claude-sonnet-4-6", "claude-sonnet-4-5"]"#, #""ids": ["claude-sonnet-4-6"]"#)
         ]))), .dropsModels)
     }
@@ -67,7 +73,7 @@ final class HistoryPricingFeedTests: XCTestCase {
         defer { HistoryPricing.use(nil) }
         let bundled = try HistoryPricing.bundled()
         XCTAssertEqual(try HistoryPricing.current().revision, bundled.revision)
-        HistoryPricing.use(try accept(signed(try table([(#""revision": "2026-12-22""#, #""revision": "2027-01-05""#)]))))
+        HistoryPricing.use(try accept(signed(try table([revision("2027-01-05")]))))
         XCTAssertEqual(try HistoryPricing.current().revision, "2027-01-05")
         HistoryPricing.use(nil)
         XCTAssertEqual(try HistoryPricing.current().revision, bundled.revision)
