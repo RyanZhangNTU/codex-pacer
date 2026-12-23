@@ -68,12 +68,12 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let branches: [Branch]
 
     /// `children` are the task's subagents on the island by History id, which
-    /// know their names without reading a file. `runs` has the pages of its
-    /// Codex runs by their island id, and `ended` those that ended in the turn
-    /// with what each used.
+    /// know their names without reading a file. `pages` has those of its Codex
+    /// runs and `runs` what was done in their threads, both by island id;
+    /// `ended` are the ones that ended in the turn.
     package init(_ row: ActivityTaskRowPresentation, requestedAt: Date? = nil, hidesProject: Bool = false, page: HistoryTaskPage? = nil,
-                 detail: HistoryLiveDetail = .init(), children: [String: SessionActivity] = [:], runs: [String: HistoryTaskPage] = [:],
-                 ended: [(run: SessionActivity, usage: HistoryUsage?)] = []) {
+                 detail: HistoryLiveDetail = .init(), children: [String: SessionActivity] = [:], pages: [String: HistoryTaskPage] = [:],
+                 runs: [String: HistoryRuns] = [:], ended: [SessionActivity] = []) {
         let activity = row.activity, live = page?.live
         id = activity.id; provider = activity.provider; title = row.title
         state = row.attention != nil || row.phase == .waitingForInput ? .waiting : row.phase == .running ? .running : .unconfirmed
@@ -90,7 +90,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         cost = row.cost
         jobs = Self.jobs(live, commands: detail.commands)
         branches = [Self.subagents(row, model: model, page: page, detail: detail, children: children),
-                    Self.codex(row, pages: runs, commands: detail.commands, ended: ended)].compactMap { $0 }
+                    Self.codex(row, pages: pages, runs: runs, commands: detail.commands, ended: ended)].compactMap { $0 }
     }
 
     /// Without a model the island names the service, which the icon color shows already.
@@ -214,31 +214,38 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
 
     /// The runs a Claude task gave to Codex. They count toward Codex's quota,
     /// so what the ended ones used stands on its own.
-    private static func codex(_ row: ActivityTaskRowPresentation, pages: [String: HistoryTaskPage], commands: [String: String],
-                              ended: [(run: SessionActivity, usage: HistoryUsage?)]) -> Branch? {
+    private static func codex(_ row: ActivityTaskRowPresentation, pages: [String: HistoryTaskPage], runs: [String: HistoryRuns],
+                              commands: [String: String], ended: [SessionActivity]) -> Branch? {
         let lines = row.delegations.filter { ActivityTaskRowPresentation.isRunningDelegation($0.activity) }.map { run in
-            let page = pages[run.activity.id], live = page?.live
+            // A follow-up without a reply yet has nothing of its own to show.
+            let page = pages[run.activity.id], usage = some(runs[run.activity.id]?.current), live = usage == nil ? nil : page?.live
             return Line(id: run.activity.id, title: run.title, step: step(run, status: run.detail, live: live, commands: commands),
                         model: model(run, page).map { [$0, run.effort].compactMap { $0 }.joined(separator: " ") },
-                        rate: run.rate?.value ?? live?.rate, usage: some(live?.turn), since: run.delegation?.started)
+                        rate: run.rate?.value ?? live?.rate, usage: usage, since: run.delegation?.started)
         }
-        let states = ended.compactMap(\.run.codexDelegation?.status), failed = states.filter { $0 == .failed || $0 == .timedOut }.count
-        let used = ended.compactMap(\.usage).reduce(into: HistoryUsage()) { $0.add($1) }
+        let states = ended.compactMap(\.codexDelegation?.status), failed = states.filter { $0 == .failed || $0 == .timedOut }.count
+        let count = lines.reduce(0) { $0 + (runs[$1.id]?.finished ?? 0) } + ended.reduce(0) { $0 + max(1, runs[$1.id]?.finished ?? 0) }
+        let used = (lines.map(\.id) + ended.map(\.id)).compactMap { runs[$0]?.earlier }.reduce(into: HistoryUsage()) { $0.add($1) }
         return branch(.codex, lines, rest: [
-            ended.isEmpty ? nil : L10n.text(states.allSatisfy { $0 == .ok } ? "overview.finished" : "overview.ended_count", ended.count),
+            count == 0 ? nil : L10n.text(states.allSatisfy { $0 == .ok } ? "overview.finished" : "overview.ended_count", count),
             failed > 0 ? L10n.text("overview.failed_count", failed) : nil], used: some(used))
     }
 }
 
 extension ActivityTaskGroup {
-    /// Runs given to Codex that ended in the current turn. A run can outlive it
-    /// for a follow-up.
+    /// When the finished runs of a thread given to Codex count toward the
+    /// current turn: from its start until the run under way began, or without an
+    /// end if none is. Nil if the last one ended before the turn, as a thread
+    /// stays for a follow-up.
+    package func turnSpan(of run: SessionActivity) -> Range<Int>? {
+        guard let link = run.codexDelegation else { return nil }
+        let start = (primary.continuedRequestStart ?? primary.turnStartedAt ?? .distantPast).historyMS
+        if ActivityTaskRowPresentation.isRunningDelegation(run) { return start..<max(start, link.started.historyMS) }
+        return (link.ended ?? run.phaseChangedAt ?? link.started).historyMS >= start ? start..<Int.max : nil
+    }
+    /// Runs given to Codex that ended in the current turn, without a follow-up that runs.
     package var endedRuns: [SessionActivity] {
-        let start = primary.continuedRequestStart ?? primary.turnStartedAt ?? .distantPast
-        return delegations.filter { run in
-            guard let link = run.codexDelegation, !ActivityTaskRowPresentation.isRunningDelegation(run) else { return false }
-            return (link.ended ?? run.phaseChangedAt ?? link.started) >= start
-        }
+        delegations.filter { !ActivityTaskRowPresentation.isRunningDelegation($0) && turnSpan(of: $0) != nil }
     }
 }
 

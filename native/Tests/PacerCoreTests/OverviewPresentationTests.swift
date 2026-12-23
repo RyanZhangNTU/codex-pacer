@@ -220,16 +220,20 @@ final class OverviewPresentationTests: XCTestCase {
         records.tools["build"] = call("build", "exec_command", ago: 12_000)
         let page = try page([records], of: "run")
         let done = [run(7, of: claude, .ok), run(8, of: claude, .ok)], used = try XCTUnwrap(try self.page([record("done", minutes: 5, output: 4_000)], of: "done").live?.turn)
+        // One is a follow-up in a thread that has finished two runs before.
+        var threads = [asks.id: HistoryRuns(finished: 2, earlier: used, current: page.live?.turn), other.id: HistoryRuns(current: HistoryUsage())]
+        for run in done { threads[run.id] = HistoryRuns(finished: 1, earlier: used) }
         var detail = HistoryLiveDetail()
         detail.commands = ["build": "cd app && make test"]
-        func task(_ runs: [SessionActivity], ended: [SessionActivity] = []) -> OverviewTask.Branch? {
-            OverviewTask(row(claude, members: runs + ended), detail: detail, runs: [asks.id: page], ended: ended.map { ($0, used) }).branches.first
+        func task(_ running: [SessionActivity], ended: [SessionActivity] = []) -> OverviewTask.Branch? {
+            OverviewTask(row(claude, members: running + ended), detail: detail, pages: [asks.id: page, other.id: page], runs: threads, ended: ended).branches.first
         }
         let branch = try XCTUnwrap(task([asks, other], ended: done))
         XCTAssertEqual(branch.lines.map(\.title), ["Run 5", "Run 6"])
         XCTAssertEqual(branch.lines[0].usage?.tokens.total, 1_500)
         XCTAssertEqual(branch.lines[0].step, .init(text: L10n.text("overview.runs"), command: "make test", since: now.addingTimeInterval(-12)))
-        XCTAssertNil(branch.lines[1].usage, "Nothing is recorded of it yet")
+        XCTAssertNil(branch.lines[1].usage, "Its thread has records, but none of this run yet")
+        XCTAssertNil(branch.lines[1].step?.command)
         XCTAssertEqual(branch.lines[1].step?.text, ActivityStage.thinking.label, "Without the mode and access the island's text starts with")
         // Each says its model where they differ.
         XCTAssertNil(branch.model)
@@ -240,8 +244,8 @@ final class OverviewPresentationTests: XCTestCase {
         lost.markUnconfirmed()
         XCTAssertEqual(task([lost])?.lines.first?.step?.text, ActivityPhase.unknown.label)
         // The ended ones count together, and go on doing so when none runs.
-        XCTAssertEqual(branch.rest, L10n.text("overview.finished", 2))
-        XCTAssertEqual(branch.restUsage?.tokens.total, 10_000)
+        XCTAssertEqual(branch.rest, L10n.text("overview.finished", 4))
+        XCTAssertEqual(branch.restUsage?.tokens.total, 15_000)
         let quiet = try XCTUnwrap(task([], ended: done + [run(9, of: claude, .timedOut)]))
         XCTAssertTrue(quiet.lines.isEmpty)
         XCTAssertEqual(quiet.rest, L10n.text("overview.ended_count", 3) + " · " + L10n.text("overview.failed_count", 1))
@@ -253,6 +257,9 @@ final class OverviewPresentationTests: XCTestCase {
         let claude = activity()
         let group = try XCTUnwrap(ActivityTaskGroup.make([claude, run(5, of: claude), run(6, of: claude, .ok), run(7, of: claude, .stopped, ended: 700)]).first)
         XCTAssertEqual(group.endedRuns.map(\.codexDelegation?.label), ["Run 6"])
+        // The runs before a follow-up count until it began.
+        let turn = at - 600_000
+        XCTAssertEqual(group.delegations.map(group.turnSpan), [nil, turn..<(at - 90_000), turn..<Int.max])
     }
 
     // MARK: Endings

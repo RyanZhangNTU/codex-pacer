@@ -166,6 +166,33 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertTrue(none.pages.isEmpty)
     }
 
+    /// A follow-up goes on in the same Codex thread, so the runs before it
+    /// count beside the one under way.
+    func testRunsOfOneThreadCountInTheirTurn() throws {
+        var day = day()
+        // The connection came back while the second run was at work.
+        var more = try XCTUnwrap(day.segments["s2"])
+        more.id = "s3"; more.start = noon - 60_000; more.continuation = true; more.requests = [:]; more.tools = [:]
+        day.segments["s3"] = more
+        let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: noon.historyDate), now: noon.historyDate, calendar: calendar, pricing: .bundled())
+        let second = noon - 20 * minute
+        // The Claude task's turn began while the first run was at work.
+        let running = try XCTUnwrap(data.runs("task", in: noon - 55 * minute..<second))
+        XCTAssertEqual(running.finished, 1)
+        XCTAssertEqual(running.earlier.tokens.output, 1_000)
+        XCTAssertEqual(running.current?.tokens.output, 10_000)
+        let ended = try XCTUnwrap(data.runs("task", in: noon - 55 * minute..<Int.max))
+        XCTAssertEqual(ended.finished, 2)
+        XCTAssertEqual(ended.earlier.tokens.output, 11_000)
+        XCTAssertNil(ended.current)
+        // The first one ended before a turn that began later.
+        let later = try XCTUnwrap(data.runs("task", in: noon - 40 * minute..<second))
+        XCTAssertEqual(later.finished, 0)
+        XCTAssertEqual(later.earlier.tokens.total, 0)
+        XCTAssertEqual(later.current, running.current)
+        XCTAssertNil(data.runs("task-elsewhere", in: noon - 55 * minute..<second))
+    }
+
     func testTodayAddsUpAndListsWhatEnded() async throws {
         let hour = 60 * minute, midnight = noon - 12 * hour
         func task(_ id: String, _ provider: AgentProvider, from start: Int, minutes: Int, ends: HistoryState = .completed) -> HistorySegment {

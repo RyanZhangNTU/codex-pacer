@@ -119,6 +119,12 @@ struct OverviewExample {
             add(work(id, provider, model, project, from: at - from * minute, to: at - (from - length) * minute, context: 60_000, capacity: 272_000,
                      cost: provider == .deepseek ? 14_000_000 : nil, ends: ends))
         }
+        // The third run on the host is a follow-up in a thread that has finished one before.
+        var first = work("run-3-first", .codex, "gpt-6.3-astra", "research-scripts", from: at - 13 * minute, to: at - 10 * minute, context: 40_000, capacity: 272_000,
+                         host: "build", ends: .completed)
+        first.session = "run-3"
+        first.markDelegated()
+        add(first)
         // The weekly meters count what these tasks use, in whole points.
         let pricing = try! HistoryPricing.bundled(), midnight = Calendar.current.startOfDay(for: now).historyMS
         for (provider, before, point) in [(AgentProvider.codex, 52.0, Self.points.codex), (.claude, 24, Self.points.claude)] {
@@ -220,7 +226,13 @@ struct OverviewExample {
     func actions(_ recorder: HistoryRecorder) -> HistorySourceActions {
         let clock = now, ids = ids, commands = commands, agents = agents, titles = titles
         var actions = HistorySourceActions.local(recorder, lookup: nil, now: { clock })
-        actions.liveIDs = { candidates in ids.filter { id in candidates.contains { $0.id == id.value } } }
+        // A thread on a host has an id for each host it may be on; one of them has the records.
+        actions.liveIDs = { candidates in
+            candidates.reduce(into: [:]) { found, candidate in
+                guard let id = ids.first(where: { $0.value == candidate.id })?.key else { return }
+                for name in candidate.remote ? [id, id + "-elsewhere", id + "-nowhere"] : [id] { found[name] = candidate.id }
+            }
+        }
         actions.lookup = { records, _ in
             var detail = HistoryText()
             detail.titles = titles.filter { title in records.contains { $0.session == title.key } }
@@ -318,9 +330,13 @@ final class OverviewTests: XCTestCase {
             XCTAssertEqual(try worth(line.usage), try worth(app.usage), accuracy: 0.01)
         }
         XCTAssertEqual(runs.lines.map { $0.step?.text }, [L10n.text("overview.runs_command"), ActivityStage.thinking.label])
-        XCTAssertEqual(runs.rest, L10n.text("overview.finished", 2))
+        // The first run of the third one's thread counts with the finished ones.
+        XCTAssertEqual(runs.rest, L10n.text("overview.finished", 3))
         XCTAssertEqual(try worth(runs.restUsage), try worth(app.usage), accuracy: 0.01)
         let given = try card("remote")
+        let thread = try XCTUnwrap(given.runs[runs.lines[0].id])
+        XCTAssertEqual(runs.lines[0].usage?.tokens, thread.live?.turn.tokens)
+        XCTAssertGreaterThan(thread.task.usage.tokens.total, try XCTUnwrap(runs.lines[0].usage).tokens.total)
         XCTAssertTrue(runs.lines.allSatisfy { given.icons[$0.id] != nil })
         XCTAssertEqual(runs.lines.map { given.runs[$0.id]?.task.id }, ["run-3", "run-4"], "Each opens its own page")
         XCTAssertEqual(state.day.today?.quota[.codex], 3)
@@ -385,7 +401,7 @@ final class OverviewTests: XCTestCase {
     /// A task that Overview opened is found by its own days, and Back returns there.
     func testATaskPageLeadsBackToOverview() async throws {
         let (example, _, actions, _) = try example()
-        let live = try await actions.liveTasks(["app"], [], [:]), read = try await actions.today(false)
+        let live = try await actions.liveTasks(["app"], [:], [:]), read = try await actions.today(false)
         let running = try XCTUnwrap(live.pages["app"]?.task), night = try XCTUnwrap(read?.ended.first { $0.id == "night" })
         for link in [HistoryTaskLink(running, now: example.now), HistoryTaskLink(.init(id: night.id, day: night.day, last: night.last))] {
             let page = HistoryPageState(pane: .tasks, task: link)

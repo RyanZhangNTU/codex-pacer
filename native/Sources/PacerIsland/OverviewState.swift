@@ -8,20 +8,21 @@ import SwiftUI
 final class OverviewState: ObservableObject {
     /// The tasks on the island.
     struct Following: Equatable {
-        /// Every task, and the subagents of running ones.
+        /// Every task, and the subagents and Codex runs of running ones.
         var candidates: [HistoryLiveCandidate] = []
         /// The island's ids of the tasks and Codex runs shown with their readings.
         var active: Set<String> = []
-        /// The island's ids of Codex runs that ended, whose use still shows.
-        var ended: Set<String> = []
+        /// The Codex runs of the turn by the island's id, with the time in
+        /// which the finished runs of their threads count.
+        var runs: [String: Range<Int>] = [:]
         /// The island's ids of subagents it has a name for.
         var named: Set<String> = []
 
         init() {}
         init(_ activities: [SessionActivity], in tasks: ActivityTaskPresentation) {
-            candidates = activities.compactMap(HistoryLiveCandidate.init)
             for row in tasks.rows where row.attention != nil || [.running, .waitingForInput].contains(row.phase) {
                 active.insert(row.activity.id)
+                if let own = HistoryLiveCandidate(row.activity) { candidates.append(own) }
                 guard let group = tasks.groups.first(where: { $0.primary.id == row.activity.id }) else { continue }
                 func add(_ child: SessionActivity, _ thread: String?) -> Bool {
                     guard let thread else { return false }
@@ -32,11 +33,15 @@ final class OverviewState: ObservableObject {
                     if add(child, child.threadID), child.subagentDisplay?.title != nil { named.insert(child.id) }
                 }
                 // A review works in a thread below the run's own, which has the records of both.
-                for run in row.delegations.map(\.activity) where ActivityTaskRowPresentation.isRunningDelegation(run) {
-                    if add(run, run.codexDelegation?.rootThread ?? run.threadID) { active.insert(run.id) }
+                for run in group.delegations {
+                    guard let span = group.turnSpan(of: run), add(run, run.codexDelegation?.rootThread ?? run.threadID) else { continue }
+                    runs[run.id] = span
+                    if ActivityTaskRowPresentation.isRunningDelegation(run) { active.insert(run.id) }
                 }
-                for run in group.endedRuns where add(run, run.codexDelegation?.rootThread ?? run.threadID) { ended.insert(run.id) }
             }
+            // Only so many are looked up, so what runs goes first.
+            let first = Set(candidates.map(\.id))
+            candidates += activities.filter { !first.contains($0.id) }.compactMap(HistoryLiveCandidate.init)
         }
     }
     struct Live {
@@ -49,9 +54,9 @@ final class OverviewState: ObservableObject {
         /// What a point of each weekly quota was worth in this read.
         var points: [AgentProvider: HistoryQuotaPoint] = [:]
     }
-    /// The tasks to read, by History id: those with a page, and those that only count.
+    /// What to read, by History id: tasks with a page, and threads given to Codex.
     struct Wanted: Equatable {
-        var tasks: Set<String> = [], ended: Set<String> = []
+        var tasks: Set<String> = [], runs: [String: Range<Int>] = [:]
     }
     struct Day {
         var today: HistoryToday?
@@ -146,7 +151,7 @@ final class OverviewState: ObservableObject {
         let revision = await actions.revision(DateInterval(start: start, end: now.addingTimeInterval(1)))
         guard !Task.isCancelled else { return }
         let wanted = Wanted(tasks: Set(live.ids.filter { following.active.contains($0.value) }.keys),
-                            ended: Set(live.ids.filter { following.ended.contains($0.value) }.keys))
+                            runs: live.ids.compactMapValues { following.runs[$0] })
         if revision != liveRevision || wanted != live.read || points != live.points {
             await readTasks(actions, wanted, revision: revision)
             guard !Task.isCancelled else { return }
@@ -162,7 +167,7 @@ final class OverviewState: ObservableObject {
 
     private func readTasks(_ actions: HistorySourceActions, _ wanted: Wanted, revision: UInt64) async {
         let points = points
-        let tasks = try? await Self.detached { try await actions.liveTasks(wanted.tasks, wanted.ended, points) }
+        let tasks = try? await Self.detached { try await actions.liveTasks(wanted.tasks, wanted.runs, points) }
         guard !Task.isCancelled else { return }
         liveRevision = revision
         var next = live

@@ -277,7 +277,12 @@ final class CodexCatchUpTests: XCTestCase {
             guard !stopped else { return }
             stopped = true
             output.fileHandleForReading.readabilityHandler = nil
-            child.terminate(); child.waitUntilExit(); fixture.remove()
+            child.terminate()
+            // Not waitUntilExit: away from the thread that started the helper it can miss its exit and wait forever.
+            let deadline = Date().addingTimeInterval(TestWait.limit)
+            while child.isRunning, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+            XCTAssertFalse(child.isRunning, "The helper did not stop")
+            fixture.remove()
         }
     }
     /// A host without an app server looks at its logs once a minute.

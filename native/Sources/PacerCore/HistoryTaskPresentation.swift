@@ -221,11 +221,23 @@ extension HistoryAnalytics {
         guard !query.hideProjectNames else { return [] }
         return taskWork(id).map(\.segment).filter(\.isLocal)
     }
-    /// What a task used since its last message.
-    func lastTurn(_ root: String) -> HistoryUsage? {
-        let items = taskWork(root)
-        guard let start = items.filter({ !$0.child && !$0.segment.continuation }).map(\.segment.start).max() ?? items.map(\.segment.start).min() else { return nil }
-        return usage(items, in: start..<max(start, clock) + 1)
+    /// The runs of a thread given to Codex that reached into `span` and began
+    /// before its end, and what the one that began there has used. Nil without
+    /// a record of the thread.
+    func runs(_ root: String, in span: HistoryRange) -> HistoryRuns? {
+        let items = taskWork(root), main = items.filter { !$0.child }
+        guard !items.isEmpty else { return nil }
+        var turns: [HistoryRange] = []
+        for s in (main.isEmpty ? items : main).map(\.segment).sorted(by: { ($0.start, $0.id) < ($1.start, $1.id) }) where s.start < span.upperBound {
+            let end = max(s.start, s.last) + 1
+            if s.continuation || main.isEmpty, let last = turns.last { turns[turns.count - 1] = last.lowerBound..<max(last.upperBound, end) }
+            else { turns.append(s.start..<end) }
+        }
+        turns.removeAll { $0.upperBound <= span.lowerBound }
+        var runs = HistoryRuns(finished: turns.count)
+        if let start = turns.first?.lowerBound { runs.earlier = usage(items, in: start..<min(span.upperBound, max(start, clock) + 1)) }
+        if span.upperBound != .max { runs.current = usage(items, in: span.upperBound..<max(span.upperBound, clock) + 1) }
+        return runs
     }
     /// A conversation's latest known state, also for the part of a day it ran
     /// before midnight.

@@ -4,21 +4,33 @@ import Foundation
 package struct HistoryLiveTasks: Sendable {
     /// By the task's History id.
     package internal(set) var pages: [String: HistoryTaskPage] = [:]
-    /// What each task that has ended used in its last turn.
-    package internal(set) var ended: [String: HistoryUsage] = [:]
+    /// What was done in each thread given to Codex in the turn of its Claude task.
+    package internal(set) var runs: [String: HistoryRuns] = [:]
     /// Each task's own records, for the title and command lookup only.
     package internal(set) var originals: [String: [HistorySegment]] = [:]
     package init() {}
+}
+
+/// The runs of one thread given to Codex. A follow-up goes on in the same
+/// thread, so one that runs can have finished others before.
+package struct HistoryRuns: Equatable, Sendable {
+    package var finished = 0
+    /// What the finished ones used.
+    package var earlier = HistoryUsage()
+    /// What the one under way has used.
+    package var current: HistoryUsage?
 }
 
 extension HistoryRecorder {
     /// The pages of tasks that run now, read again after each of their replies.
     /// Only their own records since yesterday's midnight are read, so it takes
     /// a few milliseconds. What a point of the weekly quota is worth takes weeks
-    /// of readings, so `points` brings it from `today`. `ended` tasks need no page.
-    package func liveTasks(_ ids: Set<String>, ended: Set<String> = [], points: [AgentProvider: HistoryQuotaPoint] = [:], now: Date,
+    /// of readings, so `points` brings it from `today`. `runs` are the threads
+    /// given to Codex, each with the time its finished runs count in, which ends
+    /// where the one under way began.
+    package func liveTasks(_ ids: Set<String>, runs: [String: Range<Int>] = [:], points: [AgentProvider: HistoryQuotaPoint] = [:], now: Date,
                            calendar: Calendar = .current) async throws -> HistoryLiveTasks {
-        guard !ids.isEmpty || !ended.isEmpty else { return .init() }
+        guard !ids.isEmpty || !runs.isEmpty else { return .init() }
         let pricing = try HistoryPricing.current()
         let today = calendar.startOfDay(for: now)
         let start = calendar.date(byAdding: .day, value: -1, to: today) ?? today
@@ -27,7 +39,7 @@ extension HistoryRecorder {
         try Task.checkCancellation()
         var query = HistoryQuery(.day, anchor: start)
         query.days = 2
-        let data = HistoryAnalytics(days: [HistoryDay.only(ids.union(ended), of: days)], query: query, now: now, calendar: calendar,
+        let data = HistoryAnalytics(days: [HistoryDay.only(ids.union(runs.keys), of: days)], query: query, now: now, calendar: calendar,
                                     pricing: pricing, since: epoch.since, points: points)
         var result = HistoryLiveTasks()
         for id in ids {
@@ -35,7 +47,7 @@ extension HistoryRecorder {
             result.pages[id] = page
             result.originals[id] = data.taskSegments(id)
         }
-        for id in ended { result.ended[id] = data.lastTurn(id) }
+        for (id, span) in runs { result.runs[id] = data.runs(id, in: span) }
         return result
     }
 }
