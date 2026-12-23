@@ -16,17 +16,33 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         package var others = 0
         package var since: Date?
     }
-    /// Work beside the main conversation.
+    /// A subagent or a run given to Codex.
     package struct Line: Equatable, Identifiable, Sendable {
-        package enum Kind: Sendable { case subagent, codex, job }
         package let id: String
-        package let kind: Kind
         package let title: String
-        package var status: String?
+        package var step: Step?
+        /// Its model, where not all of them run the same one.
+        package var model: String?
         package var rate: Double?
         package var usage: HistoryUsage?
         package var since: Date?
         package var needsUser = false
+    }
+    /// The agents of one kind beside the main conversation: a line for each
+    /// that runs, and a count of the rest.
+    package struct Branch: Equatable, Identifiable, Sendable {
+        package enum Kind: Sendable {
+            case subagents, codex
+            package var name: String { self == .codex ? L10n.text("overview.codex") : L10n.text("history.subagents") }
+        }
+        package let kind: Kind
+        /// The model all of them run, unless it is the task's own.
+        package var model: String?
+        package var lines: [Line] = []
+        package var rest: String?
+        /// What the rest used, if the task's own numbers leave it out.
+        package var restUsage: HistoryUsage?
+        package var id: Kind { kind }
     }
     package static let agentLimit = 4, jobLimit = 3
 
@@ -47,63 +63,70 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let usage: HistoryUsage?
     /// The island's figure for the turn's cost, for a task without a turn here.
     package let cost: String?
-    package let lines: [Line]
-    /// Subagents of the turn without a line: still running, and finished.
-    package let hiddenRunning, finished: Int
+    /// What it keeps running in the background.
+    package let jobs: [Step]
+    package let branches: [Branch]
 
     /// `children` are the task's subagents on the island by History id, which
-    /// know their names without reading a file.
+    /// know their names without reading a file. `runs` has the pages of its
+    /// Codex runs by their island id, and `ended` those that ended in the turn
+    /// with what each used.
     package init(_ row: ActivityTaskRowPresentation, requestedAt: Date? = nil, hidesProject: Bool = false, page: HistoryTaskPage? = nil,
-                 detail: HistoryLiveDetail = .init(), children: [String: SessionActivity] = [:]) {
+                 detail: HistoryLiveDetail = .init(), children: [String: SessionActivity] = [:], runs: [String: HistoryTaskPage] = [:],
+                 ended: [(run: SessionActivity, usage: HistoryUsage?)] = []) {
         let activity = row.activity, live = page?.live
-        let named = row.model == activity.provider.displayName
         id = activity.id; provider = activity.provider; title = row.title
         state = row.attention != nil || row.phase == .waitingForInput ? .waiting : row.phase == .running ? .running : .unconfirmed
-        step = Self.step(row, live: live, commands: detail.commands, requestedAt: requestedAt)
+        step = Self.step(row, status: row.status, live: live, commands: detail.commands, requestedAt: requestedAt)
         turnStart = activity.turnStartedAt ?? live?.turnStart.historyDate
-        // Without a model the island names the service, which the icon color shows already.
-        model = named && activity.modelName == nil ? page?.task.model.map { ModelDisplay.name($0, provider: activity.provider) } ?? row.model : row.model
+        let model = Self.model(row, page)
+        self.model = model ?? row.model
         effort = row.effort
         project = hidesProject || activity.folderName == row.title ? nil : activity.folderName
         source = row.source == project ? nil : row.source
         rate = row.rate?.value ?? live?.rate
         rateIsFresh = row.rate?.isFresh == true
-        usage = live.flatMap { $0.turn.tokens.total > 0 ? $0.turn : nil }
+        usage = Self.some(live?.turn)
         cost = row.cost
-        (lines, hiddenRunning, finished) = Self.lines(row, page: page, detail: detail, children: children)
+        jobs = Self.jobs(live, commands: detail.commands)
+        branches = [Self.subagents(row, model: model, page: page, detail: detail, children: children),
+                    Self.codex(row, pages: runs, commands: detail.commands, ended: ended)].compactMap { $0 }
     }
+
+    /// Without a model the island names the service, which the icon color shows already.
+    private static func model(_ row: ActivityTaskRowPresentation, _ page: HistoryTaskPage?) -> String? {
+        row.activity.modelName != nil ? row.model : page?.task.model.map { ModelDisplay.name($0, provider: row.activity.provider) }
+    }
+    private static func some(_ usage: HistoryUsage?) -> HistoryUsage? { usage.flatMap { $0.tokens.total > 0 ? $0 : nil } }
 
     // MARK: What it does now
 
-    private static func step(_ row: ActivityTaskRowPresentation, live: HistoryLiveTask?, commands: [String: String], requestedAt: Date?) -> Step {
+    private static func step(_ row: ActivityTaskRowPresentation, status: String, live: HistoryLiveTask?, commands: [String: String],
+                             requestedAt: Date? = nil) -> Step {
         let activity = row.activity
         let open = (live?.open ?? []).filter { !$0.background }
         let calls = open.filter { !HistoryAnalytics.agentCalls.contains($0.tool ?? "") }
         if row.attention != nil || row.phase == .waitingForInput {
             // With several calls open it isn't known which one asks.
-            return Step(text: row.status, command: calls.count == 1 ? commands[calls[0].id].map(command) : nil,
+            return Step(text: status, command: calls.count == 1 ? commands[calls[0].id].map(command) : nil,
                         since: requestedAt ?? activity.phaseChangedAt)
         }
-        if let since = row.compactingSince { return Step(text: row.status, since: since) }
+        if let since = row.compactingSince { return Step(text: status, since: since) }
         switch row.symbol {
         case .background:
-            return Step(text: row.status, since: activity.currentBackgroundWait?.since)
+            return Step(text: status, since: activity.currentBackgroundWait?.since)
         case .tool:
             // The call that has run longest holds the task up.
-            if let call = calls.first {
-                let since = call.start.historyDate
-                if let typed = commands[call.id] { return Step(text: L10n.text("overview.runs"), command: command(typed), others: calls.count - 1, since: since) }
-                return Step(text: call.tool.map { L10n.text("history.liveTool", tool($0)) } ?? row.status, others: calls.count - 1, since: since)
-            }
+            if let call = calls.first { return Step(call, commands: commands, others: calls.count - 1, unnamed: status) }
             if let wait = open.first { return Step(text: L10n.text("subagent.waiting_parent"), since: wait.start.historyDate) }
-            return Step(text: row.status, since: activity.toolWaitStartedAt)
+            return Step(text: status, since: activity.toolWaitStartedAt)
         default:
-            guard activity.phase == .running else { return Step(text: row.status, since: activity.phaseChangedAt) }
+            guard activity.phase == .running else { return Step(text: status, since: activity.phaseChangedAt) }
             // A reply began when the last call or message of the conversation ended.
-            guard let live else { return Step(text: row.status) }
+            guard let live else { return Step(text: status) }
             let ended = live.lanes.filter { $0.open != true && $0.kind != .background }.map(\.end).max() ?? 0
             let since = max(live.turnStart, ended).historyDate
-            return Step(text: row.status, since: max(since, activity.turnStartedAt ?? since))
+            return Step(text: status, since: max(since, activity.turnStartedAt ?? since))
         }
     }
 
@@ -122,14 +145,39 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         return last
     }
 
+    /// A call by what it does: a command, whose text isn't known, or a tool by its name.
+    package static func runs(_ name: String) -> String {
+        HistoryAnalytics.commandTools.contains(name.lowercased()) ? L10n.text("overview.runs_command") : L10n.text("history.liveTool", tool(name))
+    }
+
+    private static func jobs(_ live: HistoryLiveTask?, commands: [String: String]) -> [Step] {
+        let open = (live?.open ?? []).filter(\.background), name = L10n.text("history.background")
+        return open.suffix(jobLimit).map { job in
+            let typed = commands[job.id].map(command)
+            return Step(text: typed != nil ? name : [name, job.tool.map(runs)].compactMap { $0 }.joined(separator: " · "), command: typed,
+                        others: job.id == open.last?.id ? max(0, open.count - jobLimit) : 0, since: job.start.historyDate)
+        }
+    }
+
     // MARK: Beside the conversation
 
-    private static func lines(_ row: ActivityTaskRowPresentation, page: HistoryTaskPage?, detail: HistoryLiveDetail,
-                              children: [String: SessionActivity]) -> ([Line], Int, Int) {
-        var lines: [Line] = [], hidden = 0, finished = 0
+    /// One model for all of them stands beside their kind's name, unless it is
+    /// the task's `own`.
+    private static func branch(_ kind: Branch.Kind, _ lines: [Line], own: String? = nil, rest: [String?], used: HistoryUsage? = nil) -> Branch? {
+        let rest = rest.compactMap { $0 }
+        guard !lines.isEmpty || !rest.isEmpty else { return nil }
+        let one = Set(lines.map(\.model)).count == 1 ? lines[0].model : nil
+        var lines = lines
+        if one != nil { for i in lines.indices { lines[i].model = nil } }
+        return Branch(kind: kind, model: one == own ? nil : one, lines: lines, rest: rest.isEmpty ? nil : rest.joined(separator: " · "), restUsage: used)
+    }
+
+    private static func subagents(_ row: ActivityTaskRowPresentation, model own: String?, page: HistoryTaskPage?, detail: HistoryLiveDetail,
+                                  children: [String: SessionActivity]) -> Branch? {
         let provider = row.activity.provider
         let agents = page?.agents.filter { !$0.main } ?? []
         let running = agents.filter { $0.result == .running }
+        var lines: [Line] = [], hidden = 0, finished = 0
         if !running.isEmpty {
             // Numbered as on the task's page, which leaves out yesterday's.
             let today = page?.live.map { Calendar.current.startOfDay(for: $0.at.historyDate).historyMS } ?? 0
@@ -140,38 +188,68 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                 let name = child?.subagentDisplay.map { HistoryAgentName($0, provider: provider) } ?? detail.agents[agent.id]
                 let asks = child?.phase == .waitingForInput
                 let status = asks ? (child?.waitingForApproval == true ? PendingAttentionRequest.Kind.approval : .input).label
-                    : agent.running.map { L10n.text("history.liveTool", tool($0)) }
-                lines.append(Line(id: agent.id, kind: .subagent, title: name?.title ?? L10n.text("history.agentFallback", String((numbered.firstIndex(of: agent.id) ?? 0) + 1)),
-                                  status: status, rate: agent.latestRate, usage: agent.usage.flatMap { $0.tokens.total > 0 ? $0 : nil },
-                                  since: agent.start.historyDate, needsUser: asks))
+                    : agent.running.map(runs) ?? child?.stage.label
+                lines.append(Line(id: agent.id, title: name?.title ?? L10n.text("history.agentFallback", String((numbered.firstIndex(of: agent.id) ?? 0) + 1)),
+                                  step: status.map { Step(text: $0) }, model: agent.model.map { ModelDisplay.name($0, provider: provider) },
+                                  rate: agent.latestRate, usage: some(agent.usage), since: agent.start.historyDate, needsUser: asks))
             }
-            hidden = running.count - min(running.count, agentLimit)
+            hidden = running.count - lines.count
             let turn = page?.live?.turnStart ?? 0
             finished = agents.filter { $0.result != .running && $0.last >= turn }.count
         } else {
             // A subagent History does not follow, or has not read yet.
             for line in row.subagentLines where line.isActive {
                 let activity = line.row.activity
-                lines.append(Line(id: activity.id, kind: .subagent, title: line.title.isEmpty ? line.nameTag ?? line.row.title : line.title,
-                                  status: line.statusText ?? (line.rateText == nil ? line.row.status : nil), rate: line.row.rate?.value,
+                lines.append(Line(id: activity.id, title: line.title.isEmpty ? line.nameTag ?? line.row.title : line.title,
+                                  step: Step(text: line.statusText ?? line.row.status),
+                                  model: activity.modelName == nil ? nil : line.row.model, rate: line.row.rate?.value,
                                   since: activity.turnStartedAt, needsUser: line.dot == .attention))
             }
             hidden = row.foldedSubagents?.active ?? 0
             finished = lines.isEmpty ? 0 : row.subagentDotStates.filter { $0 == .completed || $0 == .failed }.count
         }
-        for run in row.delegations where ActivityTaskRowPresentation.isRunningDelegation(run.activity) {
-            lines.append(Line(id: run.activity.id, kind: .codex, title: run.title, status: run.rate?.isFresh == true ? nil : run.activity.stage.label,
-                              rate: run.rate?.value, since: run.delegation?.started))
+        return branch(.subagents, lines, own: own, rest: [hidden > 0 ? L10n.text("overview.more_running", hidden) : nil,
+                                                          finished > 0 ? L10n.text("overview.finished", finished) : nil])
+    }
+
+    /// The runs a Claude task gave to Codex. They count toward Codex's quota,
+    /// so what the ended ones used stands on its own.
+    private static func codex(_ row: ActivityTaskRowPresentation, pages: [String: HistoryTaskPage], commands: [String: String],
+                              ended: [(run: SessionActivity, usage: HistoryUsage?)]) -> Branch? {
+        let lines = row.delegations.filter { ActivityTaskRowPresentation.isRunningDelegation($0.activity) }.map { run in
+            let page = pages[run.activity.id], live = page?.live
+            return Line(id: run.activity.id, title: run.title, step: step(run, status: run.detail, live: live, commands: commands),
+                        model: model(run, page).map { [$0, run.effort].compactMap { $0 }.joined(separator: " ") },
+                        rate: run.rate?.value ?? live?.rate, usage: some(live?.turn), since: run.delegation?.started)
         }
-        for job in (page?.live?.open ?? []).filter(\.background).suffix(jobLimit) {
-            lines.append(Line(id: job.id, kind: .job, title: detail.commands[job.id].map(command) ?? job.tool.map(tool) ?? L10n.text("history.background"),
-                              status: L10n.text("history.background"), since: job.start.historyDate))
+        let states = ended.compactMap(\.run.codexDelegation?.status), failed = states.filter { $0 == .failed || $0 == .timedOut }.count
+        let used = ended.compactMap(\.usage).reduce(into: HistoryUsage()) { $0.add($1) }
+        return branch(.codex, lines, rest: [
+            ended.isEmpty ? nil : L10n.text(states.allSatisfy { $0 == .ok } ? "overview.finished" : "overview.ended_count", ended.count),
+            failed > 0 ? L10n.text("overview.failed_count", failed) : nil], used: some(used))
+    }
+}
+
+extension ActivityTaskGroup {
+    /// Runs given to Codex that ended in the current turn. A run can outlive it
+    /// for a follow-up.
+    package var endedRuns: [SessionActivity] {
+        let start = primary.continuedRequestStart ?? primary.turnStartedAt ?? .distantPast
+        return delegations.filter { run in
+            guard let link = run.codexDelegation, !ActivityTaskRowPresentation.isRunningDelegation(run) else { return false }
+            return (link.ended ?? run.phaseChangedAt ?? link.started) >= start
         }
-        return (lines, hidden, finished)
     }
 }
 
 extension OverviewTask.Step {
+    /// A call that runs now: its command, or the tool while that isn't known.
+    init(_ call: HistoryOpenWork, commands: [String: String], others: Int, unnamed: String) {
+        let typed = commands[call.id]
+        self.init(text: typed != nil ? L10n.text("overview.runs") : call.tool.map(OverviewTask.runs) ?? unnamed,
+                  command: typed.map(OverviewTask.command), others: others, since: call.start.historyDate)
+    }
+
     /// What a task without a row on the island does, from its records alone.
     package init(_ page: HistoryTaskPage, live: HistoryLiveTask, commands: [String: String]) {
         let running = page.agents.filter { !$0.main && $0.result == .running }.count
@@ -181,10 +259,7 @@ extension OverviewTask.Step {
         } else if live.state == .background {
             self.init(text: L10n.text("activity.background_wait"))
         } else if let call = calls.first {
-            let typed = commands[call.id]
-            self.init(text: typed == nil ? call.tool.map { L10n.text("history.liveTool", OverviewTask.tool($0)) } ?? L10n.text("history.liveWorking")
-                          : L10n.text("overview.runs"),
-                      command: typed.map(OverviewTask.command), others: calls.count - 1, since: call.start.historyDate)
+            self.init(call, commands: commands, others: calls.count - 1, unnamed: L10n.text("history.liveWorking"))
         } else {
             self.init(text: L10n.text("history.liveWorking"))
         }

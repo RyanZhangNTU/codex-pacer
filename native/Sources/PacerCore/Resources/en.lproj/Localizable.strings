@@ -1136,6 +1136,12 @@
 "overview.all_tasks" = "All Tasks";
 "overview.balance" = "Balance";
 "overview.runs" = "Running";
+"overview.codex" = "Codex";
+"overview.runs_command" = "Running a command";
+"overview.finished" = "%ld finished";
+"overview.ended_count" = "%ld ended";
+"overview.failed_count" = "%ld failed";
+"overview.more_running" = "%ld more running";
 "overview.turn" = "This turn";
 "overview.turn.help" = "Since your last message";
 "overview.took" = "Time";
@@ -2205,8 +2211,6 @@
 "history.agentFallback" = "Subagent %@";
 "history.mainMedian" = "Main · median";
 "history.dispatchedAt" = "Started at %@";
-"history.agentsRunningMore" = "%@ more running";
-"history.agentsMore" = "%@ more finished";
 "history.quotaWeekly" = "Quota used per week";
 "history.bandNote" = "Most requests";
 "history.noSpeed" = "No speed readings in this period";

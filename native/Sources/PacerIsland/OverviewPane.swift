@@ -113,12 +113,13 @@ struct OverviewScreen: View {
     }
 
     private func row(_ item: Listing.Card, _ columns: [TaskColumn]) -> some View {
-        OverviewTaskRow(task: item.task, icon: item.icon, columns: columns,
+        OverviewTaskRow(task: item.task, icon: item.icon, icons: item.icons, columns: columns,
                         time: OverviewTime(runs: state.reads, now: { [state] in state.now() }),
-                        links: .init(task: item.page.map { page in { openTask(HistoryTaskLink(page.task, now: state.now())) } },
-                                     chat: chat(item.task.id)))
+                        links: .init(task: item.page.map(opens), chat: chat(item.task.id), runs: item.runs.mapValues(opens)))
             .equatable()
     }
+
+    private func opens(_ page: HistoryTaskPage) -> () -> Void { { openTask(HistoryTaskLink(page.task, now: state.now())) } }
 
     /// Opens the conversation; the task is looked up again, as it moves on.
     private func chat(_ id: String) -> (() -> Void)? {
@@ -157,6 +158,9 @@ struct OverviewScreen: View {
             let task: OverviewTask
             let icon: OverviewTaskIcon.Value
             let page: HistoryTaskPage?
+            /// Of its Codex runs, by the island's id.
+            let icons: [String: OverviewTaskIcon.Value]
+            let runs: [String: HistoryTaskPage]
         }
         private(set) var cards: [Card] = []
         let endings: [OverviewEnding]
@@ -167,14 +171,18 @@ struct OverviewScreen: View {
             let live = state.live
             let records = Dictionary(live.ids.map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             for row in presentation.rows where !OverviewEnding.covers(row) {
-                let activity = row.activity, id = records[activity.id]
-                let members = presentation.groups.first { $0.primary.id == activity.id }?.members ?? []
+                let activity = row.activity, id = records[activity.id], group = presentation.groups.first { $0.primary.id == activity.id }
+                let page = id.flatMap { live.tasks.pages[$0] }, members = group?.members ?? [], given = row.delegations.map(\.activity.id)
                 let children = Dictionary(members.compactMap { child in records[child.id].map { ($0, child) } }, uniquingKeysWith: { first, _ in first })
                 let ids = Set(members.map(\.id) + [activity.id])
+                var detail = id.flatMap { live.details[$0] } ?? .init()
+                for run in given { if let own = records[run].flatMap({ live.details[$0] }) { detail.commands.merge(own.commands) { first, _ in first } } }
+                let runs = Dictionary(given.compactMap { run in records[run].flatMap { live.tasks.pages[$0] }.map { (run, $0) } }, uniquingKeysWith: { first, _ in first })
                 let task = OverviewTask(row, requestedAt: presentation.requests.first { ids.contains($0.activity.id) }?.detectedAt,
-                                        hidesProject: hidesProjects, page: id.flatMap { live.tasks.pages[$0] },
-                                        detail: id.flatMap { live.details[$0] } ?? .init(), children: children)
-                cards.append(Card(task: task, icon: .init(row), page: id.flatMap { live.tasks.pages[$0] }))
+                                        hidesProject: hidesProjects, page: page, detail: detail, children: children, runs: runs,
+                                        ended: (group?.endedRuns ?? []).map { run in (run, records[run.id].flatMap { live.tasks.ended[$0] }) })
+                cards.append(Card(task: task, icon: .init(row), page: page,
+                                  icons: Dictionary(row.delegations.map { ($0.activity.id, .init($0)) }, uniquingKeysWith: { first, _ in first }), runs: runs))
             }
             // Tasks with nothing known about them go last.
             cards = cards.filter { $0.task.state != .unconfirmed } + cards.filter { $0.task.state == .unconfirmed }

@@ -46,7 +46,8 @@ enum TaskColumn: Hashable {
     }
     var width: CGFloat {
         switch self {
-        case .turn, .time: 74
+        case .turn: 60
+        case .time: 74
         case .tokens: 52
         case .value: 56
         case .quota: 62

@@ -8,8 +8,8 @@ import PacerTestSupport
 
 /// A Friday at 16:42:30 with a task in every state: one waits for approval, one
 /// runs a command beside another call and a background server, one waits for its
-/// subagents, one runs on a host, one thinks, one has no History, one is
-/// unconfirmed, and some have ended.
+/// subagents, one on a host has given four runs to Codex, one thinks, one has no
+/// History, one is unconfirmed, and some have ended.
 struct OverviewExample {
     let now: Date
     private(set) var day = HistoryDay()
@@ -55,6 +55,7 @@ struct OverviewExample {
         add(page)
         let helpers: [(String, String, Int, Int?)] = [("helper-1", zh ? "对照三种首屏排版" : "Compare three hero layouts", 8, 5), ("helper-2", zh ? "收集旧页面的截图" : "Collect screenshots of the old page", 7, 6),
             ("helper-3", zh ? "检查手机上的换行" : "Check line breaks on phones", 4, nil), ("helper-4", zh ? "核对颜色对比度" : "Measure color contrast", 4, nil), ("helper-5", zh ? "整理图片尺寸" : "List image sizes", 3, nil)]
+        island("page", page, title: zh ? "落地页首屏改版" : "Redesign the landing page", .working(.tool), started: at - 9 * minute, since: at - 4 * minute, percent: 45, effort: "high")
         for (id, name, from, until) in helpers {
             var helper = work(id, .claude, id == "helper-4" ? "claude-haiku-5-5" : "claude-sonnet-5-6", "landing-page", from: at - from * minute,
                               to: until.map { at - $0 * minute } ?? at - 9_000, context: 30_000, capacity: 200_000, ends: until == nil ? nil : .completed)
@@ -62,14 +63,30 @@ struct OverviewExample {
             if id == "helper-3" { helper.tools["look"] = .init(id: "look", name: "mcp__browser__screenshot", start: at - 6_000, mode: .foreground) }
             add(helper)
             agents[id] = .init(title: name, type: id == "helper-5" ? "Explore" : nil)
+            if until == nil {
+                island(id, helper, title: name, .working(id == "helper-3" ? .tool : id == "helper-4" ? .thinking : .responding), started: at - from * minute, since: at - 6_000,
+                       effort: "high", parent: ids["page"])
+            }
         }
-        island("page", page, title: zh ? "落地页首屏改版" : "Redesign the landing page", .working(.tool), started: at - 9 * minute, since: at - 4 * minute, percent: 45, effort: "high")
 
         // Runs a command on a host, whose text stays there.
         var remote = work("remote", .claude, "claude-sonnet-5-6", "research-scripts", from: at - 14 * minute, to: at - 80_000, context: 210_000, capacity: 1_000_000, host: "build")
         remote.tools["train"] = .init(id: "train", name: "Bash", start: at - 72_000, mode: .foreground)
         add(remote)
-        island("remote", remote, title: zh ? "跑通评测脚本" : "Get the evaluation script to run", .working(.tool), started: at - 14 * minute, since: at - 72_000, effort: "medium")
+        island("remote", remote, title: zh ? "跑通评测脚本，再对照两种打分方式的结果" : "Get the evaluation script to run and compare two ways to score",
+               .working(.tool), started: at - 14 * minute, since: at - 72_000, percent: 38, effort: "medium")
+        // It gave two of these to Codex a while ago, and two still run.
+        for (id, name, from, until) in [("run-1", zh ? "补齐参数检查" : "Check the arguments", 12, 9), ("run-2", zh ? "整理评测数据" : "Sort the evaluation data", 11, 7),
+            ("run-3", zh ? "核对打分公式与边界情况" : "Verify the scoring and its edge cases", 8, nil), ("run-4", zh ? "对照两种打分方式" : "Compare two ways to score", 5, nil)] as [(String, String, Int, Int?)] {
+            var run = work(id, .codex, "gpt-6.3-astra", "research-scripts", from: at - from * minute, to: until.map { at - $0 * minute } ?? at - 16_000,
+                           context: 58_000, capacity: 272_000, host: "build", ends: until == nil ? nil : .completed)
+            run.markDelegated()
+            if id == "run-3" { run.tools["score"] = .init(id: "score", name: "exec_command", start: at - 11_000, mode: .foreground) }
+            add(run)
+            island(id, run, title: "Brief", until == nil ? .working(id == "run-3" ? .tool : .thinking) : .finished, started: at - from * minute,
+                   since: at - (until.map { $0 * minute } ?? 11_000), percent: id == "run-3" ? 70 : id == "run-4" ? 25 : nil, effort: "high",
+                   delegation: (name, until == nil ? .running : .ok))
+        }
 
         // Thinks, and pays by the token.
         let data = work("data", .deepseek, "deepseek-v4-pro", "data-pipeline", from: at - 3 * minute, to: at - 21_000, context: 118_000, capacity: 1_048_576, cost: 45_000_000)
@@ -148,7 +165,7 @@ struct OverviewExample {
     }
 
     private mutating func island(_ id: String, _ segment: HistorySegment, title: String, _ state: SessionActivity.ObservedTurnState, started: Int, since: Int,
-                                 percent: Int? = nil, effort: String) {
+                                 percent: Int? = nil, effort: String, delegation: (label: String, status: ClaudeCodexDelegation.Status)? = nil, parent: String? = nil) {
         let host = segment.host == nil ? nil : "remote-ssh-discovered:build"
         let thread = String(format: "00000000-0000-4000-8000-%012d", 800 + activities.count)
         var value = SessionActivity(id: segment.provider.activityID(sessionID: thread, sourceHostID: host), sourceHost: host.map { _ in "build-server" },
@@ -160,6 +177,18 @@ struct OverviewExample {
         if let last = segment.requests.values.max(by: { $0.at < $1.at }), let from = last.start, let end = last.end {
             let response = ResponsePerformance(responseID: last.id, turnID: id, outputTokens: last.tokens.output ?? 0, startedAt: from.historyDate, completedAt: end.historyDate, source: .requestUsage)
             SessionPerformanceUpdate(id: value.id, turnID: id, response: response, firstTokenLatency: nil, firstTokenReportedAt: nil)?.apply(to: &value)
+        }
+        if let parent = activities.first(where: { $0.id == parent }) {
+            value.updateParent(parent.threadID)
+            value.subagentDisplay = SubagentDisplay(claudeType: nil, description: title)
+        }
+        if let delegation, let host {
+            // Its Claude task is the one on the same host.
+            var link = CodexDelegationLink(parentID: ids["remote"] ?? "", label: delegation.label, mode: .task, write: true, worktree: false,
+                                           status: delegation.status, started: started.historyDate, reference: .ssh(sourceID: host, session: "remote", run: id))
+            link.rootThread = thread
+            link.ended = delegation.status == .running ? nil : since.historyDate
+            value.codexDelegation = link
         }
         activities.append(value)
         ids[id] = value.id
@@ -250,14 +279,17 @@ final class OverviewTests: XCTestCase {
         let app = try card("app").task
         XCTAssertEqual(app.step, .init(text: L10n.text("overview.runs"), command: example.commands["test"], others: 1,
                                        since: example.now.addingTimeInterval(-47)))
-        XCTAssertEqual(app.lines.map(\.title), [example.commands["server"]])
+        XCTAssertEqual(app.jobs, [.init(text: historyLabel("background"), command: example.commands["server"], since: example.now.addingTimeInterval(-720))])
+        XCTAssertTrue(app.branches.isEmpty)
         let page = try card("page").task
         XCTAssertEqual(page.step.text, L10n.text("subagent.waiting_parent"))
-        XCTAssertEqual(page.lines.map(\.title), ["helper-3", "helper-4", "helper-5"].map { example.agents[$0]?.title })
-        XCTAssertEqual(page.lines.first?.status, historyLabel("liveTool", "screenshot"))
-        XCTAssertEqual(page.finished, 2)
+        let helpers = try XCTUnwrap(page.branches.first)
+        XCTAssertEqual(helpers.lines.map(\.title), ["helper-3", "helper-4", "helper-5"].map { example.agents[$0]?.title })
+        XCTAssertEqual(helpers.lines.map { $0.step?.text }, [historyLabel("liveTool", "screenshot"), ActivityStage.thinking.label, ActivityStage.responding.label])
+        XCTAssertEqual(helpers.lines.map(\.model), ["Sonnet 5.6", "Haiku 5.5", "Sonnet 5.6"])
+        XCTAssertEqual(helpers.rest, L10n.text("overview.finished", 2))
         let remote = try card("remote").task
-        XCTAssertEqual(remote.step.text, historyLabel("liveTool", "Bash"))
+        XCTAssertEqual(remote.step.text, L10n.text("overview.runs_command"))
         XCTAssertNil(remote.step.command)
         XCTAssertEqual(remote.source, "build-server")
         XCTAssertNotNil(try card("data").task.usage?.cny)
@@ -273,7 +305,24 @@ final class OverviewTests: XCTestCase {
         // What the turn and its subagents took of the week's quota.
         let share = try XCTUnwrap(try card("page").task.usage?.estimatedPoints)
         XCTAssertEqual(share, try XCTUnwrap(try card("page").task.usage?.apiDollars) / OverviewExample.points.claude, accuracy: share * 0.15)
-        XCTAssertGreaterThan(share, page.lines.compactMap(\.usage?.estimatedPoints).reduce(0, +))
+        XCTAssertGreaterThan(share, helpers.lines.compactMap(\.usage?.estimatedPoints).reduce(0, +))
+        // The runs it gave to Codex have all their numbers, as a share of Codex's
+        // quota: a point is worth what it is for a task of Codex's own.
+        let runs = try XCTUnwrap(remote.branches.first)
+        func worth(_ usage: HistoryUsage?) throws -> Double { try XCTUnwrap(usage?.apiDollars) / XCTUnwrap(usage?.estimatedPoints) }
+        XCTAssertEqual(runs.kind, .codex)
+        XCTAssertEqual(runs.model, "Astra 6.3 High")
+        XCTAssertEqual(runs.lines.map(\.id), ["run-3", "run-4"].map { example.ids[$0] })
+        for line in runs.lines {
+            XCTAssertNotNil(line.rate)
+            XCTAssertEqual(try worth(line.usage), try worth(app.usage), accuracy: 0.01)
+        }
+        XCTAssertEqual(runs.lines.map { $0.step?.text }, [L10n.text("overview.runs_command"), ActivityStage.thinking.label])
+        XCTAssertEqual(runs.rest, L10n.text("overview.finished", 2))
+        XCTAssertEqual(try worth(runs.restUsage), try worth(app.usage), accuracy: 0.01)
+        let given = try card("remote")
+        XCTAssertTrue(runs.lines.allSatisfy { given.icons[$0.id] != nil })
+        XCTAssertEqual(runs.lines.map { given.runs[$0.id]?.task.id }, ["run-3", "run-4"], "Each opens its own page")
         XCTAssertEqual(state.day.today?.quota[.codex], 3)
         XCTAssertEqual(state.day.today?.quota[.claude], 8)
     }
@@ -336,7 +385,7 @@ final class OverviewTests: XCTestCase {
     /// A task that Overview opened is found by its own days, and Back returns there.
     func testATaskPageLeadsBackToOverview() async throws {
         let (example, _, actions, _) = try example()
-        let live = try await actions.liveTasks(["app"], [:]), read = try await actions.today(false)
+        let live = try await actions.liveTasks(["app"], [], [:]), read = try await actions.today(false)
         let running = try XCTUnwrap(live.pages["app"]?.task), night = try XCTUnwrap(read?.ended.first { $0.id == "night" })
         for link in [HistoryTaskLink(running, now: example.now), HistoryTaskLink(.init(id: night.id, day: night.day, last: night.last))] {
             let page = HistoryPageState(pane: .tasks, task: link)

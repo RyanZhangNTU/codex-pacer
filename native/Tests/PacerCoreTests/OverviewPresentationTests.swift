@@ -23,6 +23,15 @@ final class OverviewPresentationTests: XCTestCase {
                                 live: true, model: provider == .codex ? "gpt-6.3-astra" : "claude-opus-5-6")
         return value
     }
+    /// A run that `claude` gave to Codex.
+    private func run(_ number: Int, of claude: SessionActivity, _ status: ClaudeCodexDelegation.Status = .running, ended: Double = 20) -> SessionActivity {
+        var value = activity(number, .codex, status == .running ? .working(.tool) : .finished, title: "Pacer brief")
+        var link = CodexDelegationLink(parentID: claude.id, label: "Run \(number)", mode: .task, write: false, worktree: false, status: status,
+                                       started: now.addingTimeInterval(status == .running ? -90 : -ended - 60), directory: URL(fileURLWithPath: "/tmp/run\(number)"))
+        if status != .running { link.ended = now.addingTimeInterval(-ended) }
+        value.codexDelegation = link
+        return value
+    }
     private func row(_ activity: SessionActivity, members: [SessionActivity] = [], attention: PendingAttentionRequest.Kind? = nil,
                      unread: Bool = false) -> ActivityTaskRowPresentation {
         let group = ActivityTaskGroup.make([activity] + members).first { $0.primary.id == activity.id }
@@ -35,11 +44,11 @@ final class OverviewPresentationTests: XCTestCase {
         if ends { s.marks.append(.init(at: at - last, state: .completed)) }
         return s
     }
-    private func page(_ segments: [HistorySegment]) throws -> HistoryTaskPage {
+    private func page(_ segments: [HistorySegment], of id: String = "task") throws -> HistoryTaskPage {
         var day = HistoryDay()
         for s in segments { day.segments[s.id] = s }
         let data = try HistoryAnalytics(days: [day], query: .init(.day, anchor: now), now: now, calendar: calendar, pricing: .bundled())
-        return try XCTUnwrap(data.taskPage("task", live: true))
+        return try XCTUnwrap(data.taskPage(id, live: true))
     }
     private func call(_ id: String, _ name: String = "Bash", ago: Int, end: Int? = nil, _ mode: HistoryToolMode = .foreground) -> HistoryTool {
         .init(id: id, name: name, start: at - ago, end: end.map { at - $0 }, mode: mode)
@@ -68,8 +77,9 @@ final class OverviewPresentationTests: XCTestCase {
         let build = call("build", ago: 50_000), look = call("look", "mcp__browser__screenshot", ago: 4_000), server = call("server", ago: 300_000, .background)
         XCTAssertEqual(try step([look, server, build], commands: ["build": "cd app && make test"]),
                        .init(text: L10n.text("overview.runs"), command: "make test", others: 1, since: now.addingTimeInterval(-50)))
-        // Before its command is found, and on a host, the call goes by its tool.
-        XCTAssertEqual(try step([build]), .init(text: L10n.text("history.liveTool", "Bash"), since: now.addingTimeInterval(-50)))
+        // Before its command is found, and on a host, the call is just a command.
+        XCTAssertEqual(try step([build]), .init(text: L10n.text("overview.runs_command"), since: now.addingTimeInterval(-50)))
+        XCTAssertEqual(try step([call("shell", "exec_command", ago: 50_000)]).text, L10n.text("overview.runs_command"))
         XCTAssertEqual(try step([look]).text, L10n.text("history.liveTool", "screenshot"))
         XCTAssertEqual(try step([call("agents", "Agent", ago: 70_000)]),
                        .init(text: L10n.text("subagent.waiting_parent"), since: now.addingTimeInterval(-70)))
@@ -142,16 +152,20 @@ final class OverviewPresentationTests: XCTestCase {
         detail.agents = ["child4": .init(title: "Check the docs", type: nil)]
         detail.commands = ["job4": "npm run dev"]
         let task = OverviewTask(row(activity()), page: try page(segments), detail: detail, children: ["child5": asks])
-        let agents = task.lines.filter { $0.kind == .subagent }, jobs = task.lines.filter { $0.kind == .job }
+        XCTAssertEqual(task.branches.map(\.kind), [.subagents])
+        let agents = task.branches[0].lines
         XCTAssertEqual(agents.map(\.id), ["child3", "child4", "child5", "child6"])
         XCTAssertEqual(agents.map(\.title), [L10n.text("history.agentFallback", "5"), "Check the docs", "List the call sites", L10n.text("history.agentFallback", "8")])
         XCTAssertEqual(agents.map(\.needsUser), [false, false, true, false])
-        XCTAssertEqual(agents[2].status, PendingAttentionRequest.Kind.approval.label)
-        XCTAssertEqual(agents[3].status, L10n.text("history.liveTool", "screenshot"))
-        XCTAssertEqual(task.hiddenRunning, 2)
-        XCTAssertEqual(task.finished, 1, "Only this turn's subagents count")
-        XCTAssertEqual(jobs.map(\.title), ["Bash", "Bash", "npm run dev"])
-        XCTAssertEqual(jobs.map(\.since), [3, 2, 1].map { now.addingTimeInterval(-Double($0) * 60) })
+        XCTAssertEqual(agents[2].step?.text, PendingAttentionRequest.Kind.approval.label)
+        XCTAssertEqual(agents[3].step?.text, L10n.text("history.liveTool", "screenshot"))
+        XCTAssertEqual(task.branches[0].rest, L10n.text("overview.more_running", 2) + " · " + L10n.text("overview.finished", 1), "Only this turn's subagents count")
+        XCTAssertNil(task.branches[0].restUsage, "The task's own numbers include them")
+        XCTAssertNil(task.branches[0].model, "They run the task's model")
+        // A job is its command, or just a command while that isn't known.
+        let background = L10n.text("history.background"), unnamed = background + " · " + L10n.text("overview.runs_command")
+        XCTAssertEqual(task.jobs, [.init(text: unnamed, since: now.addingTimeInterval(-180)), .init(text: unnamed, since: now.addingTimeInterval(-120)),
+                                   .init(text: background, command: "npm run dev", others: 1, since: now.addingTimeInterval(-60))])
     }
 
     /// The task's page shows today, so one that ended yesterday has no number.
@@ -168,25 +182,77 @@ final class OverviewPresentationTests: XCTestCase {
         query.days = 2
         let data = try HistoryAnalytics(days: [day], query: query, now: now, calendar: midnight, pricing: .bundled())
         let task = OverviewTask(row(activity()), page: data.taskPage("task", live: true))
-        XCTAssertEqual(task.lines.map(\.id), ["long", "new"])
-        XCTAssertEqual(task.lines.map(\.title), ["1", "2"].map { L10n.text("history.agentFallback", $0) })
-        XCTAssertEqual(task.finished, 1)
+        let agents = try XCTUnwrap(task.branches.first)
+        XCTAssertEqual(agents.lines.map(\.id), ["long", "new"])
+        XCTAssertEqual(agents.lines.map(\.title), ["1", "2"].map { L10n.text("history.agentFallback", $0) })
+        XCTAssertEqual(agents.rest, L10n.text("overview.finished", 1))
     }
 
     func testSubagentsAndCodexRunsOfTheIslandShowWithoutRecords() throws {
         let tasks = DemoScenario.subagentTasks(stage: .thinking, at: now)
         let task = OverviewTask(row(tasks[0], members: Array(tasks.dropFirst())))
-        XCTAssertEqual(task.lines.map(\.kind), [.subagent, .subagent, .subagent])
-        XCTAssertEqual(task.finished, 0)
+        XCTAssertEqual(task.branches.map(\.kind), [.subagents])
+        XCTAssertEqual(task.branches.first?.lines.count, 3)
+        XCTAssertNil(task.branches.first?.rest)
 
         let claude = activity()
-        var run = activity(5, .codex, title: "Pacer brief")
-        run.codexDelegation = .init(parentID: claude.id, label: "Review the parser", mode: .task, write: false, worktree: false, status: .running,
-                                    started: now.addingTimeInterval(-90), directory: URL(fileURLWithPath: "/tmp/run"))
-        let runs = OverviewTask(row(claude, members: [run])).lines
+        let runs = OverviewTask(row(claude, members: [run(5, of: claude)])).branches
         XCTAssertEqual(runs.map(\.kind), [.codex])
-        XCTAssertEqual(runs.first?.title, "Review the parser")
-        XCTAssertEqual(runs.first?.since, now.addingTimeInterval(-90))
+        XCTAssertEqual(runs.first?.model, "Astra 6.3")
+        XCTAssertEqual(runs.first?.lines, [.init(id: AgentProvider.codex.activityID(sessionID: "00000000-0000-4000-8000-000000000005"), title: "Run 5",
+                                                 step: .init(text: ActivityStage.tool.label), since: now.addingTimeInterval(-90))])
+    }
+
+    /// Runs given to Codex are tasks of their own, so their numbers come from
+    /// their own records.
+    func testCodexRunsHaveTheirOwnNumbers() throws {
+        func record(_ id: String, minutes: Int, output: Int) -> HistorySegment {
+            var s = segment(id, minutes: minutes)
+            s.provider = .codex; s.model = "gpt-6.3-astra"
+            s.requests = [id: .init(id: id, at: at - 30_000, model: s.model, tokens: .init(input: 100, read: 900, write: 0, output: output))]
+            return s
+        }
+        let claude = activity()
+        var asks = run(5, of: claude), other = run(6, of: claude)
+        asks.applyObservedTurn(.working(.tool), id: "turn-5", started: now.addingTimeInterval(-90), at: now, live: true, model: "gpt-6.3-astra", effort: "high")
+        other.applyObservedTurn(.working(.thinking), id: "turn-6", started: now.addingTimeInterval(-80), at: now, live: true, model: "gpt-6.3-luna", effort: "high")
+        var records = record("run", minutes: 2, output: 500)
+        records.tools["build"] = call("build", "exec_command", ago: 12_000)
+        let page = try page([records], of: "run")
+        let done = [run(7, of: claude, .ok), run(8, of: claude, .ok)], used = try XCTUnwrap(try self.page([record("done", minutes: 5, output: 4_000)], of: "done").live?.turn)
+        var detail = HistoryLiveDetail()
+        detail.commands = ["build": "cd app && make test"]
+        func task(_ runs: [SessionActivity], ended: [SessionActivity] = []) -> OverviewTask.Branch? {
+            OverviewTask(row(claude, members: runs + ended), detail: detail, runs: [asks.id: page], ended: ended.map { ($0, used) }).branches.first
+        }
+        let branch = try XCTUnwrap(task([asks, other], ended: done))
+        XCTAssertEqual(branch.lines.map(\.title), ["Run 5", "Run 6"])
+        XCTAssertEqual(branch.lines[0].usage?.tokens.total, 1_500)
+        XCTAssertEqual(branch.lines[0].step, .init(text: L10n.text("overview.runs"), command: "make test", since: now.addingTimeInterval(-12)))
+        XCTAssertNil(branch.lines[1].usage, "Nothing is recorded of it yet")
+        XCTAssertEqual(branch.lines[1].step?.text, ActivityStage.thinking.label, "Without the mode and access the island's text starts with")
+        // Each says its model where they differ.
+        XCTAssertNil(branch.model)
+        XCTAssertEqual(branch.lines.map(\.model), ["Astra 6.3 High", "Luna 6.3 High"])
+        XCTAssertEqual(try XCTUnwrap(task([asks])).model, "Astra 6.3 High")
+        XCTAssertNil(task([asks])?.lines.first?.model)
+        var lost = other
+        lost.markUnconfirmed()
+        XCTAssertEqual(task([lost])?.lines.first?.step?.text, ActivityPhase.unknown.label)
+        // The ended ones count together, and go on doing so when none runs.
+        XCTAssertEqual(branch.rest, L10n.text("overview.finished", 2))
+        XCTAssertEqual(branch.restUsage?.tokens.total, 10_000)
+        let quiet = try XCTUnwrap(task([], ended: done + [run(9, of: claude, .timedOut)]))
+        XCTAssertTrue(quiet.lines.isEmpty)
+        XCTAssertEqual(quiet.rest, L10n.text("overview.ended_count", 3) + " · " + L10n.text("overview.failed_count", 1))
+        XCTAssertNil(task([]))
+    }
+
+    /// The ledger keeps runs of earlier turns for a follow-up.
+    func testOnlyRunsThatEndedInTheTurnCount() throws {
+        let claude = activity()
+        let group = try XCTUnwrap(ActivityTaskGroup.make([claude, run(5, of: claude), run(6, of: claude, .ok), run(7, of: claude, .stopped, ended: 700)]).first)
+        XCTAssertEqual(group.endedRuns.map(\.codexDelegation?.label), ["Run 6"])
     }
 
     // MARK: Endings

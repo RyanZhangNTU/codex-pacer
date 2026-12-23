@@ -77,7 +77,7 @@ package struct HistoryTaskQuery: Sendable {
     package var sort: HistoryTaskSort = .newest
     package var provider: AgentProvider?
     package var project, host: String?
-    /// The latest model of the task, as stored.
+    /// The latest model of the task's main conversation, as stored.
     package var model: String?
     /// A Stats heat map cell: weekday from Monday times 24, plus the local hour.
     package var slot: Int?

@@ -221,6 +221,12 @@ extension HistoryAnalytics {
         guard !query.hideProjectNames else { return [] }
         return taskWork(id).map(\.segment).filter(\.isLocal)
     }
+    /// What a task used since its last message.
+    func lastTurn(_ root: String) -> HistoryUsage? {
+        let items = taskWork(root)
+        guard let start = items.filter({ !$0.child && !$0.segment.continuation }).map(\.segment.start).max() ?? items.map(\.segment.start).min() else { return nil }
+        return usage(items, in: start..<max(start, clock) + 1)
+    }
     /// A conversation's latest known state, also for the part of a day it ran
     /// before midnight.
     private func result(_ segment: HistorySegment) -> HistoryResult {
@@ -242,19 +248,20 @@ extension HistoryAnalytics {
         guard let first = items.first, let latest = items.last(where: { !$0.child }) ?? items.last else { return nil }
         let segment = latest.segment
         let requests = items.flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
-        // Subagents often run another model, so the task's speed is the main conversation's.
-        let own = requests.isEmpty ? [] : items.filter { $0.segment.session == first.root }
+        // Subagents often run another model, so the task's model and speed are the main conversation's.
+        let main = requests.isEmpty ? [] : items.filter { $0.segment.session == first.root }
             .flatMap { $0.segment.requests.values }.filter { current.contains($0.at) }
+        let own = main.isEmpty ? requests : main
         let last = items.map(\.segment.last).max() ?? segment.last
         let origin = items.last(where: { !$0.child })?.segment.origin ??
             (items.contains { $0.segment.origin == .delegated } ? .delegated : .direct)
         var row = HistoryTaskRow(day: calendar.startOfDay(for: max(current.lowerBound, first.segment.start).historyDate).historyMS,
                                  id: first.root, provider: segment.provider, project: query.hideProjectNames ? nil : first.project,
-                                 host: first.segment.host, model: requests.max(by: { $0.at < $1.at })?.model ?? segment.model,
+                                 host: first.segment.host, model: own.max(by: { $0.at < $1.at })?.model ?? segment.model,
                                  origin: origin, transport: segment.transport,
                                  start: max(current.lowerBound, first.segment.start), last: min(current.upperBound, last),
                                  result: result(segment), usage: usage(items, in: current),
-                                 rate: HistoryRate(requests: own.isEmpty ? requests : own))
+                                 rate: HistoryRate(requests: own))
         row.agents = Set(items.lazy.filter { $0.segment.session != first.root }.map(\.segment.session)).count
         return row
     }

@@ -111,7 +111,7 @@ private struct HistoryAgentLine: View {
 
     private var status: (text: String, color: Color)? {
         switch agent.result {
-        case .running: (agent.running.map { historyLabel("liveTool", OverviewTask.tool($0)) } ?? historyLabel("running"), .secondary)
+        case .running: (agent.running.map(OverviewTask.runs) ?? historyLabel("running"), .secondary)
         case .failed, .interrupted: (historyLabel(agent.result.rawValue), agent.result.color)
         default: nil
         }

@@ -14,7 +14,9 @@ struct OverviewTime {
 /// same ones are there.
 struct OverviewLinks: Equatable {
     var task, chat: (() -> Void)?
-    static func == (a: Self, b: Self) -> Bool { (a.task == nil) == (b.task == nil) && (a.chat == nil) == (b.chat == nil) }
+    /// The pages of its Codex runs, by their line.
+    var runs: [String: () -> Void] = [:]
+    static func == (a: Self, b: Self) -> Bool { (a.task == nil) == (b.task == nil) && (a.chat == nil) == (b.chat == nil) && a.runs.keys == b.runs.keys }
 }
 
 /// Whole steps of the clock, so everything that counts moves together.
@@ -100,19 +102,23 @@ struct OverviewTaskIcon: View {
 
 // MARK: Row
 
-/// A running task: what it does now, what the turn has used and the work
-/// beside it. A click opens its page.
+/// A running task: its name and what the turn has used, what it does now, where
+/// it runs, and below, on a line from its icon, the agents that work for it. A
+/// click opens its page, or that of the Codex run under the pointer.
 struct OverviewTaskRow: View, Equatable {
     let task: OverviewTask
     let icon: OverviewTaskIcon.Value
+    /// Of its Codex runs, by their line.
+    var icons: [String: OverviewTaskIcon.Value] = [:]
     let columns: [TaskColumn]
     let time: OverviewTime
     let links: OverviewLinks
     @State private var hovered = false
+    @State private var hoveredRun: String?
     private typealias F = HistoryFormat
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.task == b.task && a.icon == b.icon && a.columns == b.columns && a.time.runs == b.time.runs && a.links == b.links
+        a.task == b.task && a.icon == b.icon && a.icons == b.icons && a.columns == b.columns && a.time.runs == b.time.runs && a.links == b.links
     }
 
     var body: some View {
@@ -120,28 +126,47 @@ struct OverviewTaskRow: View, Equatable {
             OverviewTaskIcon(value: icon, side: TaskTable.icon).padding(.top, 2)
             VStack(alignment: .leading, spacing: 0) {
                 headline
-                step.padding(.top, 3)
-                if task.state != .unconfirmed, !task.lines.isEmpty { lines.padding(.top, 6) }
+                VStack(alignment: .leading, spacing: 5) {
+                    OverviewStepText(step: task.step, needsUser: task.state == .waiting, time: known ? time : nil)
+                    if known { ForEach(Array(task.jobs.enumerated()), id: \.offset) { OverviewStepText(step: $1, quiet: true, time: time) } }
+                    Text(place).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+                .font(.system(size: 12.5)).padding(.top, 6).padding(.trailing, TaskTable.button)
+                if known {
+                    ForEach(task.branches) { branch in
+                        OverviewBranch(branch: branch, provider: task.provider, icons: icons, columns: columns, time: time, open: links.runs, hovered: $hoveredRun)
+                            .padding(.top, 14)
+                    }
+                }
+            }
+            .background(alignment: .topLeading) {
+                if known, !task.branches.isEmpty {
+                    Capsule().fill(Color.primary.opacity(0.12)).frame(width: 1.5).padding(.top, TaskTable.icon + 10)
+                        .offset(x: -(TaskTable.gap + TaskTable.icon / 2) - 0.75)
+                }
             }
         }
-        .font(.system(size: 12.5)).lineLimit(1)
-        .padding(.horizontal, TaskTable.inset).padding(.vertical, 13)
+        .lineLimit(1)
+        .padding(.horizontal, TaskTable.inset).padding(.vertical, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RowHighlight(tint: task.state == .waiting ? MainPalette.attention : nil, hovered: hovered && links.task != nil))
+        .background(RowHighlight(tint: task.state == .waiting ? MainPalette.attention : nil, hovered: hovered && !overRun && links.task != nil))
         .contentShape(Rectangle())
         .onTapGesture { links.task?() }
-        .onHover { hovered = $0 }
+        .onHover { hovered = $0; if !$0 { hoveredRun = nil } }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(task.title)
     }
 
-    // MARK: First line
+    private var known: Bool { task.state != .unconfirmed }
+    /// A run that ends under the pointer takes its line along.
+    private var overRun: Bool { hoveredRun.map { links.runs[$0] != nil } ?? false }
 
+    /// The name has two lines, as the numbers leave it little room in a narrow window.
     private var headline: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(task.title).font(.system(size: 13.5, weight: .semibold))
+            Text(task.title).font(.system(size: 13.5, weight: .semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0).layoutPriority(-1)
-            if task.state != .unconfirmed {
+            if known {
                 TaskCells(columns: columns) { column in
                     switch column {
                     case .turn: if let start = task.turnStart { OverviewClock(since: start, time: time, name: column.name) }
@@ -150,7 +175,7 @@ struct OverviewTaskRow: View, Equatable {
                     case .speed: column.cell(task.rate.map { F.rate($0) } ?? "").foregroundStyle(task.rateIsFresh ? .primary : .secondary)
                     default: column.cell(column.text(task.usage))
                     }
-                }.layoutPriority(1)
+                }.font(.system(size: 12.5, weight: .medium)).layoutPriority(1)
                 OverviewChatButton(open: links.chat).frame(width: TaskTable.button - 10, height: 18)
             }
         }
@@ -158,32 +183,105 @@ struct OverviewTaskRow: View, Equatable {
 
     /// Its project, where it runs and its model.
     private var place: String { [task.project, task.source, [task.model, task.effort].compactMap { $0 }.joined(separator: " ")].compactMap { $0 }.joined(separator: " · ") }
+}
 
-    /// What it does now, the command in full as far as it fits.
-    private var step: some View {
+/// What a task or an agent of it does now, and for how long.
+struct OverviewStepText: View {
+    let step: OverviewTask.Step
+    var needsUser = false
+    /// Beside something that matters more.
+    var quiet = false
+    let time: OverviewTime?
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(task.step.text).foregroundStyle(task.state == .waiting ? MainPalette.attention : .secondary).fixedSize()
-            if let command = task.step.command { Text(command).font(.system(size: 11.5, design: .monospaced)) }
-            if task.step.others > 0 { Text("+" + F.count(task.step.others)).foregroundStyle(.secondary).fixedSize() }
-            if let since = task.step.since, task.state != .unconfirmed { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
-            Spacer(minLength: 16).layoutPriority(-1)
-            // The command goes first; the place keeps some room.
-            Text(place).font(.system(size: 11.5)).foregroundStyle(.secondary).frame(minWidth: 110, alignment: .trailing).layoutPriority(-0.5)
-                .padding(.trailing, TaskTable.button)
+            Text(step.text).foregroundStyle(needsUser ? AnyShapeStyle(MainPalette.attention) : quiet || step.command != nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                .fixedSize()
+            if let command = step.command { Text(command).font(.system(size: 11.5, design: .monospaced)).foregroundStyle(quiet ? .secondary : .primary) }
+            if step.others > 0 { Text("+" + HistoryFormat.count(step.others)).foregroundStyle(.secondary).fixedSize() }
+            if let since = step.since, let time { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
         }
         .accessibilityElement(children: .combine)
     }
+}
 
-    // MARK: Beside the conversation
+/// The agents of one kind that work for a task: each one that runs with its
+/// numbers in the task's columns, and what the others used.
+struct OverviewBranch: View {
+    let branch: OverviewTask.Branch
+    let provider: AgentProvider
+    let icons: [String: OverviewTaskIcon.Value]
+    let columns: [TaskColumn]
+    let time: OverviewTime
+    /// Opens the page of a run.
+    var open: [String: () -> Void] = [:]
+    @Binding var hovered: String?
+    static let icon: CGFloat = 20, gap: CGFloat = 8
 
-    private var lines: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ForEach(task.lines) { OverviewTaskLine(line: $0, provider: task.provider, columns: columns, time: time) }
-            if task.hiddenRunning > 0 || task.finished > 0 {
-                Text([task.hiddenRunning > 0 ? historyLabel("agentsRunningMore", F.count(task.hiddenRunning)) : nil,
-                      task.finished > 0 ? historyLabel("agentsMore", F.count(task.finished)) : nil].compactMap { $0 }.joined(separator: " · "))
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.leading, 13).frame(height: 22)
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(branch.kind.name).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                if let model = branch.model { Text(model) }
+                if branch.lines.isEmpty { rest }
             }
+            .font(.system(size: 11.5))
+            if !branch.lines.isEmpty {
+                VStack(alignment: .leading, spacing: 0) { ForEach(branch.lines, content: line) }.padding(.top, 5)
+                rest.font(.system(size: 11.5)).padding(.leading, Self.icon + Self.gap).padding(.top, 5)
+            }
+        }
+        .foregroundStyle(.secondary).padding(.trailing, TaskTable.button)
+    }
+
+    private func line(_ line: OverviewTask.Line) -> some View {
+        let open = open[line.id]
+        return HStack(spacing: Self.gap) {
+            Group {
+                if let icon = icons[line.id] { OverviewTaskIcon(value: icon, side: Self.icon) }
+                else { Circle().fill(HistoryPalette.service(branch.kind == .codex ? .codex : provider)).frame(width: 6, height: 6) }
+            }.frame(width: Self.icon, height: Self.icon)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text(line.title).font(.system(size: 12.5)).foregroundStyle(.primary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0).layoutPriority(-1)
+                    TaskCells(columns: columns) { column in
+                        switch column {
+                        case .turn: if let since = line.since { OverviewClock(since: since, time: time, name: column.name) }
+                        case .speed: column.cell(line.rate.map { HistoryFormat.rate($0) } ?? "")
+                        default: column.cell(column.text(line.usage))
+                        }
+                    }.font(.system(size: 12)).layoutPriority(1)
+                }
+                if line.step != nil || line.model != nil {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        if let step = line.step { OverviewStepText(step: step, needsUser: line.needsUser, quiet: true, time: time) }
+                        if let model = line.model { Text((line.step == nil ? "" : " · ") + model).fixedSize() }
+                    }.font(.system(size: 11.5))
+                }
+            }
+        }
+        .padding(.vertical, 5)
+        .background { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(open != nil && hovered == line.id ? 0.05 : 0)).padding(.horizontal, -6) }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            guard open != nil else { return }
+            if inside { hovered = line.id } else if hovered == line.id { hovered = nil }
+        }
+        .gesture(TapGesture().onEnded { open?() }, isEnabled: open != nil)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(open == nil ? [] : .isButton)
+        .accessibilityAction { open?() }
+    }
+
+    @ViewBuilder private var rest: some View {
+        if let text = branch.rest {
+            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                Text(text)
+                Spacer(minLength: 0).layoutPriority(-1)
+                if let usage = branch.restUsage { TaskCells(columns: columns) { column in column.cell(column.text(usage)) }.font(.system(size: 12)).layoutPriority(1) }
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 }
@@ -199,52 +297,5 @@ struct OverviewChatButton: View {
                     .frame(width: 22, height: 22).contentShape(Rectangle())
             }.buttonStyle(.plain).onHover { hovered = $0 }.help(L10n.text("common.open_chat")).accessibilityLabel(L10n.text("common.open_chat"))
         } else { Color.clear }
-    }
-}
-
-/// A subagent, a run given to Codex or a background job of a task, with its
-/// numbers in the task's columns.
-struct OverviewTaskLine: View {
-    let line: OverviewTask.Line
-    let provider: AgentProvider
-    let columns: [TaskColumn]
-    let time: OverviewTime
-
-    private var title: some View {
-        Text(line.title).font(.system(size: line.kind == .job ? 11.5 : 12, design: line.kind == .job ? .monospaced : .default))
-            .truncationMode(line.kind == .job ? .middle : .tail)
-    }
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Circle().fill(HistoryPalette.service(line.kind == .codex ? .codex : provider)).frame(width: 5, height: 5).opacity(line.kind == .job ? 0.45 : 1)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            if let status = line.status, line.needsUser {
-                title
-                Text(status).foregroundStyle(MainPalette.attention).fixedSize()
-            } else if let status = line.status {
-                // What it does goes first when its name needs the room.
-                ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) { title; Text(status).foregroundStyle(.secondary) }
-                    title
-                }
-            } else { title }
-            // A job has only its time, so its command takes the row.
-            if line.kind == .job, let since = line.since { OverviewClock(since: since, time: time).foregroundStyle(.secondary) }
-            Spacer(minLength: 0).layoutPriority(-1)
-            if line.kind != .job {
-                TaskCells(columns: columns) { column in
-                    switch column {
-                    case .turn: if let since = line.since { OverviewClock(since: since, time: time) }
-                    case .speed: column.cell(line.rate.map { HistoryFormat.rate($0) } ?? "")
-                    default: column.cell(column.text(line.usage))
-                    }
-                }.foregroundStyle(.secondary).layoutPriority(1)
-            }
-        }
-        .padding(.trailing, TaskTable.button)
-        .font(.system(size: 12))
-        .frame(height: 22)
-        .accessibilityElement(children: .combine)
     }
 }

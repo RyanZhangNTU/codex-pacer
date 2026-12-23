@@ -212,7 +212,7 @@ Click the gear in the expanded island to open the main window.
 | **General** | Open at Login, the Dock icon, language and **Hide Project Names** for screen sharing. |
 | **Help & Updates** | Updates, What's New and help. |
 
-On Mac, you can keep **Overview** open to follow your agents. The top shows what is left of each quota. Every running task has a row with what it's doing now, such as the command it runs or what it waits for, and for how long. Beside it are this turn's time, tokens, API value and share of your weekly quota, and its speed. Its subagents, Codex runs and background jobs are listed below, each with its own numbers. Tasks waiting for you come first. Click a row to see the whole task, or the button at its end to go to the conversation. Further down are the tasks that ended last and what you used today.
+On Mac, you can keep **Overview** open to follow your agents. The top shows what is left of each quota. Every running task shows this turn's time, tokens, API value and share of your weekly quota, its speed, and what it's doing now, such as the command it runs or what it waits for, and for how long. The subagents and Codex runs that work for it are listed below with the same numbers, and those that have finished share one line. What a Codex run uses counts toward your Codex quota. Tasks waiting for you come first. Click a task or one of its Codex runs to see all of it, or the button at the end of a task to go to the conversation. Further down are the tasks that ended last and what you used today.
 
 Changes apply right away. When an update is available, it shows in the sidebar and on Overview; **Update and Restart** installs it.
 

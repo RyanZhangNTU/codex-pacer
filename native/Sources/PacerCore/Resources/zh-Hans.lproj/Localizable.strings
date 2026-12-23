@@ -1136,6 +1136,12 @@
 "overview.all_tasks" = "全部任务";
 "overview.balance" = "余额";
 "overview.runs" = "运行";
+"overview.codex" = "Codex 协作";
+"overview.runs_command" = "运行命令";
+"overview.finished" = "%ld 个已完成";
+"overview.ended_count" = "%ld 个已结束";
+"overview.failed_count" = "%ld 个失败";
+"overview.more_running" = "另有 %ld 个运行中";
 "overview.turn" = "本轮用时";
 "overview.turn.help" = "从你最近一次发消息算起";
 "overview.took" = "用时";
@@ -2205,8 +2211,6 @@
 "history.agentFallback" = "子代理 %@";
 "history.mainMedian" = "主对话 · 中位数";
 "history.dispatchedAt" = "派出于 %@";
-"history.agentsRunningMore" = "另有 %@ 个运行中";
-"history.agentsMore" = "另有 %@ 个已完成";
 "history.quotaWeekly" = "占用额度（周均）";
 "history.bandNote" = "大多数请求";
 "history.noSpeed" = "这段时间没有速度读数";

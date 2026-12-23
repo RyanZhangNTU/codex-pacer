@@ -221,6 +221,10 @@ final class HistoryAnalyticsTests: XCTestCase {
         second.requests["c2a"] = haiku
         let data = try source([main, first, second], .init(.day, anchor: monday.historyDate))
         XCTAssertEqual(data.dayPage().tasks.map(\.agents), [2])
+        // The task's model stays its own while only a subagent of another model works.
+        var waits = main
+        waits.requests["m2"] = nil
+        XCTAssertEqual(try source([waits, first, second], .init(.day, anchor: monday.historyDate)).dayPage().tasks.map(\.model), [main.requests["m1"]?.model])
 
         let page = try XCTUnwrap(data.taskPage("m"))
         XCTAssertNil(page.focus)
