@@ -1,36 +1,39 @@
 import PacerCore
 import SwiftUI
 
-/// What is left of every service, a row each: its quota windows against an
-/// even pace, a wallet or the month's credits. A row opens the service's page.
+/// What is left of every service, side by side: a ring around the service's
+/// icon for each quota window, a wallet or the month's credits as an amount. A
+/// reading opens the service's page; what can't be read says so below.
 struct OverviewQuotaCard: View {
     @ObservedObject var model: IslandModel
-    /// How much of each weekly quota today has used.
-    var today: [AgentProvider: Double] = [:]
     let open: (AgentProvider) -> Void
+    private typealias Reading = OverviewQuotaReading.Value
 
     var body: some View {
         let providers = model.enabledProviders
-        // A service with only a weekly window keeps it below the others' weekly ones.
-        let short = providers.contains { model.dashboardQuota(provider: $0, period: .fiveHour).remainingPercent != nil }
         VStack(spacing: 0) {
+            OverviewEvenColumns {
+                ForEach(providers, id: \.self) { provider in
+                    if let account = account(provider) {
+                        OverviewCredits(connection: account, settings: model.creditSettings(provider), now: model.now) { open(provider) }
+                    } else {
+                        ForEach(provider == .deepseek ? wallet : windows(provider)) { value in OverviewQuotaReading(value: value) { open(provider) } }
+                    }
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 14)
             ForEach(providers, id: \.self) { provider in
-                if provider != providers.first { Rectangle().fill(MainPalette.separator).frame(height: 1).padding(.leading, 16) }
-                row(provider, short: short)
+                if let account = account(provider) { OverviewCreditsNote(connection: account) }
+                else if provider == .deepseek { walletNote }
+                else { windowsNote(provider) }
+                if let problem = problem(provider) { OverviewQuotaNote(provider: provider, message: problem, attention: true) {} }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .mainCardSurface(radius: 14)
     }
 
-    @ViewBuilder private func row(_ provider: AgentProvider, short: Bool) -> some View {
-        if provider == .deepseek {
-            OverviewWalletRow(model: model) { open(provider) }
-        } else if HarnessRegistry.descriptor(for: provider)?.reportsAccountCredits == true, let account = model.harnessAccount(provider) {
-            OverviewCreditsRow(connection: account, settings: model.creditSettings(provider), now: model.now, problem: problem(provider)) { open(provider) }
-        } else {
-            OverviewWindowsRow(model: model, provider: provider, short: short, today: today[provider], problem: problem(provider)) { open(provider) }
-        }
+    private func account(_ provider: AgentProvider) -> HarnessAccountConnection? {
+        HarnessRegistry.descriptor(for: provider)?.reportsAccountCredits == true ? model.harnessAccount(provider) : nil
     }
 
     private func problem(_ provider: AgentProvider) -> String? {
@@ -42,258 +45,235 @@ struct OverviewQuotaCard: View {
         default: nil
         }
     }
+
+    // MARK: Quota windows
+
+    private func windows(_ provider: AgentProvider) -> [Reading] {
+        let group = provider.quotaGroups.flatMap { groups in model.fullQuota(provider) == nil ? nil : groups.name(model.selectedGroup(provider, groups)) }
+        return [QuotaDashboardPresentation.Period.fiveHour, .weekly].compactMap { period in
+            let reading = model.dashboardQuota(provider: provider, period: period)
+            guard let window = reading.window, reading.remainingPercent != nil else { return nil }
+            let stale = reading.availability == .stale
+            let left = QuotaDashboardPresentation.LegacyWindow(window: window, allowPace: true, now: model.now).countdown
+            return Reading(id: provider.rawValue + period.rawValue, provider: provider, value: reading.valueText + "%",
+                           label: [L10n.text(period == .fiveHour ? "settings.window_five_hour" : "settings.window_weekly"), group].compactMap { $0 }.joined(separator: " · "),
+                           caption: stale ? L10n.text("common.not_updated") : reading.projectionWarns ? reading.projectionInline ?? left : left,
+                           warns: !stale && reading.projectionWarns, dimmed: stale,
+                           fraction: reading.remainingPercent.map { $0 / 100 }, even: stale ? nil : reading.remainingTimePercent.map { $0 / 100 })
+        }
+    }
+
+    @ViewBuilder private func windowsNote(_ provider: AgentProvider) -> some View {
+        let status = QuotaConnectionPresentation(provider: provider, snapshot: model.providerQuota(provider),
+                                                 error: model.providerQuotaError(provider), refreshing: model.providerRefreshing(provider))
+        if status.state != .hidden {
+            OverviewQuotaNote(provider: provider, message: status.message, attention: status.state == .error) {
+                if status.state == .error, provider == .claude, model.claudeConnectionNeeded {
+                    Button(L10n.text(model.claudeConnectionActionTitleKey)) { model.connectClaudeQuota() }
+                        .buttonStyle(.mainProminent).disabled(model.providerRefreshing(provider)).fixedSize()
+                }
+                ForEach(status.state == .loading ? [] : status.actions, id: \.kind) { action in
+                    Button(action.title) {
+                        if action.kind == .retry { model.retryQuotaConnection(for: provider) } else { model.openSettings(for: provider) }
+                    }.buttonStyle(.main).disabled(!action.enabled).fixedSize()
+                }
+            }
+        }
+    }
+
+    // MARK: DeepSeek
+
+    private var wallet: [Reading] {
+        let wallet = model.deepseekWallet, dial = DeepSeekDialPresentation(wallet: wallet, at: model.now)
+        var values: [Reading] = []
+        if let balance = wallet.balance {
+            let old = wallet.state == .stale, short = wallet.state == .low || wallet.state == .exhausted
+            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(balance.total),
+                                  label: L10n.text("overview.balance"), caption: old ? L10n.text("common.not_updated") : short ? dial.subtitle : dial.todayText,
+                                  warns: short && !old, dimmed: old))
+        } else if model.deepseekBalanceError == nil {
+            values.append(Reading(id: "deepseek.balance", provider: .deepseek, value: DeepSeekDialPresentation.amount(wallet.todayTotal), label: L10n.text("deepseek.group.today")))
+        }
+        for budget in [wallet.daily, wallet.weekly].compactMap({ $0 }).map({ DeepSeekSoloPresentation.budget($0, at: model.now) }) {
+            values.append(Reading(id: "deepseek." + budget.kind, provider: .deepseek, value: budget.whole + budget.cents,
+                                  label: budget.kind == "week" ? L10n.text("overview.week") : budget.label,
+                                  caption: budget.exceeded ? L10n.text("deepseek.over") : budget.projectionWarns ? budget.projectionText
+                                      : L10n.text("deepseek.resets_in", budget.countdown),
+                                  warns: budget.projectionWarns || budget.exceeded, fraction: budget.fraction, even: budget.timeFraction))
+        }
+        return values
+    }
+
+    @ViewBuilder private var walletNote: some View {
+        if let status = DeepSeekBalanceStatusPresentation(error: model.deepseekBalanceError, refreshing: model.deepseekRefreshing) {
+            OverviewQuotaNote(provider: .deepseek, message: status.message, attention: status.tone == .attention) {
+                if status.actions.isEmpty {
+                    Button(L10n.text("common.open_settings")) { model.openSettings(for: .deepseek) }.buttonStyle(.main).fixedSize()
+                }
+                ForEach(status.actions, id: \.kind) { action in
+                    Button(action.title) {
+                        if action.kind == .retry { model.refreshDeepSeekBalance(force: true) } else { model.openSettings(for: .deepseek) }
+                    }.buttonStyle(.main).disabled(!action.enabled).fixedSize()
+                }
+            }
+        }
+    }
 }
 
-/// One service: its name, then its readings in equal columns.
-struct OverviewQuotaRow<Content: View>: View {
-    let provider: AgentProvider
-    var note: String?
-    var noteWarns = false
-    var stale = false
-    var problem: String?
+/// One number of a service: what is left, of what, and until when.
+struct OverviewQuotaReading: View {
+    struct Value: Identifiable {
+        let id: String
+        let provider: AgentProvider
+        let value, label: String
+        var caption: String?
+        /// The caption needs the user's eye.
+        var warns = false
+        /// The number is an old one.
+        var dimmed = false
+        /// The part that is left, and where an even pace would be.
+        var fraction, even: Double?
+    }
+    let value: Value
     let open: () -> Void
-    @ViewBuilder var content: Content
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 20) {
-            HStack(spacing: 9) {
-                ProviderAppIcon(provider: provider, size: 20)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(provider.displayName).font(.system(size: 13, weight: .semibold))
-                    if let note { Text(note).foregroundStyle(noteWarns ? MainPalette.attention : .secondary) }
-                    if stale { Text(L10n.text("common.not_updated")).foregroundStyle(MainPalette.attention) }
+        HStack(spacing: 10) {
+            OverviewQuotaRing(provider: value.provider, fraction: value.fraction, even: value.even).opacity(value.dimmed ? 0.55 : 1)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(value.value).font(.system(size: 16, weight: .semibold, design: .rounded)).foregroundStyle(value.dimmed ? .secondary : .primary).layoutPriority(1)
+                    Text(value.label).font(.system(size: 11.5)).foregroundStyle(.secondary)
                 }
-            }.frame(width: 112, alignment: .leading)
-            VStack(alignment: .leading, spacing: 8) {
-                content
-                if let problem {
-                    Text(problem).foregroundStyle(MainPalette.attention).lineLimit(nil).fixedSize(horizontal: false, vertical: true)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary).padding(.leading, -8)
+                if let caption = value.caption { Text(caption).font(.system(size: 11)).foregroundStyle(value.warns ? MainPalette.attention : .secondary) }
+            }
+            Spacer(minLength: 0)
         }
-        .font(.system(size: 11)).monospacedDigit().lineLimit(1)
-        .padding(.horizontal, 16).padding(.vertical, 12)
-        .background(Color.primary.opacity(hovered ? 0.03 : 0))
+        .monospacedDigit().lineLimit(1)
+        .padding(6).background(Color.primary.opacity(hovered ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 10, style: .continuous)).padding(-6)
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
         .onHover { hovered = $0 }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(provider.displayName)
-        .accessibilityAction(named: L10n.text("main.overview.details"), open)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel([value.provider.displayName, value.label, value.value, value.caption].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default, open)
     }
 }
 
-/// A name, a number and how much of it is left, with a tick where an even
-/// pace would be.
-struct OverviewMeter: View {
-    let label, value: String
-    var fraction: Double?
-    var even: Double?
-    var tint: Color = .secondary
-    var caption: String?
-    var trailing: String?
-    /// Takes the trailing text's place.
-    var warning: String?
-    var tone: Color = .primary
+/// The service's icon inside the part that is left; the tick is where an even
+/// pace would be, as on the island. Without a limit there is only the icon.
+struct OverviewQuotaRing: View {
+    let provider: AgentProvider
+    var fraction, even: Double?
+    private static let side: CGFloat = 38, line: CGFloat = 3.5
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(label).font(.system(size: 12)).foregroundStyle(.secondary)
-                Spacer(minLength: 4)
-                Text(value).font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(tone)
-            }
+        ZStack {
             if let fraction {
-                GeometryReader { geo in
-                    Capsule().fill(Color.primary.opacity(0.08)).overlay(alignment: .leading) {
-                        Capsule().fill(tint).frame(width: geo.size.width * min(1, max(0, fraction)))
-                    }.overlay(alignment: .leading) {
-                        if let even {
-                            Capsule().fill(Color.primary.opacity(0.65)).frame(width: 2, height: 11)
-                                .offset(x: max(0, min(geo.size.width - 2, geo.size.width * even - 1)))
-                        }
-                    }
-                }.frame(height: 6).padding(.vertical, 1).accessibilityHidden(true)
+                Circle().inset(by: Self.line / 2).stroke(Color.primary.opacity(0.1), lineWidth: Self.line)
+                Circle().inset(by: Self.line / 2).trim(from: 0, to: min(1, max(0, fraction)))
+                    .stroke(HistoryPalette.service(provider), style: StrokeStyle(lineWidth: Self.line, lineCap: .round)).rotationEffect(.degrees(-90))
+                if let even {
+                    Capsule().fill(Color.primary.opacity(0.75)).frame(width: 2, height: 7).offset(y: -(Self.side - Self.line) / 2)
+                        .rotationEffect(.degrees(360 * min(1, max(0, even))))
+                }
             }
-            if caption != nil || trailing != nil || warning != nil {
-                HStack(spacing: 8) {
-                    if let caption { Text(caption) }
-                    Spacer(minLength: 0)
-                    if let warning { Text(warning).foregroundStyle(MainPalette.attention) } else if let trailing { Text(trailing) }
-                }.foregroundStyle(.secondary)
-            }
+            ProviderAppIcon(provider: provider, size: fraction == nil ? 26 : 18)
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .accessibilityElement(children: .combine)
+        .frame(width: Self.side, height: Self.side).accessibilityHidden(true)
     }
 }
 
-/// What is wrong with a reading, and the buttons that help.
-struct OverviewQuotaProblem<Buttons: View>: View {
+/// What is wrong with a service's reading, and the buttons that help.
+struct OverviewQuotaNote<Buttons: View>: View {
+    let provider: AgentProvider
     let message: String?
     let attention: Bool
     @ViewBuilder var buttons: Buttons
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                if let message { text(message).fixedSize(); Spacer(minLength: 8) }
+        VStack(spacing: 0) {
+            Rectangle().fill(MainPalette.separator).frame(height: 1)
+            HStack(spacing: 10) {
+                ProviderAppIcon(provider: provider, size: 18).frame(width: 38)
+                Text(message ?? provider.displayName).font(.system(size: 12)).foregroundStyle(attention ? MainPalette.attention : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
                 buttons
             }
-            VStack(alignment: .leading, spacing: 8) {
-                if let message { text(message).lineLimit(nil).fixedSize(horizontal: false, vertical: true) }
-                HStack(spacing: 6) { buttons }
-            }
+            .padding(.horizontal, 16).padding(.vertical, 9)
         }
-    }
-    private func text(_ message: String) -> some View {
-        Text(message).font(.system(size: 12)).foregroundStyle(attention ? MainPalette.attention : .secondary)
+        .accessibilityElement(children: .contain)
     }
 }
 
-private struct OverviewWindowsRow: View {
-    @ObservedObject var model: IslandModel
-    let provider: AgentProvider
-    let short: Bool
-    let today: Double?
-    let problem: String?
-    let open: () -> Void
-
-    var body: some View {
-        let readings = [QuotaDashboardPresentation.Period.fiveHour, .weekly].map { model.dashboardQuota(provider: provider, period: $0) }
-            .filter { $0.window != nil && $0.remainingPercent != nil }
-        let status = QuotaConnectionPresentation(provider: provider, snapshot: model.providerQuota(provider),
-                                                 error: model.providerQuotaError(provider), refreshing: model.providerRefreshing(provider))
-        let group = provider.quotaGroups.flatMap { groups in model.fullQuota(provider) == nil ? nil : groups.name(model.selectedGroup(provider, groups)) }
-        OverviewQuotaRow(provider: provider, note: group, stale: status.state == .hidden && readings.contains { $0.availability == .stale },
-                         problem: problem, open: open) {
-            if !readings.isEmpty {
-                HStack(alignment: .top, spacing: 20) {
-                    if short, readings.first?.period == .weekly { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
-                    ForEach(readings, id: \.period) { reading($0) }
-                    if short, readings.last?.period == .fiveHour { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
-                }
-            }
-            if status.state != .hidden {
-                OverviewQuotaProblem(message: status.message, attention: status.state == .error) {
-                    if status.state != .loading { buttons(status) }
-                }
-            }
-        }
-    }
-
-    private func reading(_ reading: QuotaDashboardPresentation.Reading) -> some View {
-        let plain = reading.window.map { QuotaDashboardPresentation.LegacyWindow(window: $0, allowPace: true, now: model.now) }
-        let used = reading.period == .weekly ? today.flatMap { $0 >= 0.5 ? L10n.text("overview.used_today", HistoryFormat.percent($0.rounded())) : nil } : nil
-        return OverviewMeter(label: reading.period.accessibilityLabel, value: reading.valueText + "%",
-                             fraction: reading.remainingPercent.map { $0 / 100 }, even: reading.remainingTimePercent.map { $0 / 100 },
-                             tint: HistoryPalette.service(provider), caption: plain?.countdown, trailing: used,
-                             warning: reading.projectionWarns ? reading.projectionInline : nil,
-                             tone: reading.availability == .stale ? .secondary : .primary)
-    }
-
-    @ViewBuilder private func buttons(_ status: QuotaConnectionPresentation) -> some View {
-        if status.state == .error, provider == .claude, model.claudeConnectionNeeded {
-            Button(L10n.text(model.claudeConnectionActionTitleKey)) { model.connectClaudeQuota() }
-                .buttonStyle(.mainProminent).disabled(model.providerRefreshing(provider)).fixedSize()
-        }
-        ForEach(status.actions, id: \.kind) { action in
-            Button(action.title) {
-                if action.kind == .retry { model.retryQuotaConnection(for: provider) } else { model.openSettings(for: provider) }
-            }.buttonStyle(.main).disabled(!action.enabled).fixedSize()
-        }
-    }
-}
-
-private struct OverviewWalletRow: View {
-    @ObservedObject var model: IslandModel
-    let open: () -> Void
-
-    var body: some View {
-        let wallet = model.deepseekWallet, dial = DeepSeekDialPresentation(wallet: wallet, at: model.now)
-        let status = DeepSeekBalanceStatusPresentation(error: model.deepseekBalanceError, refreshing: model.deepseekRefreshing)
-        let budgets = [wallet.daily, wallet.weekly].compactMap { $0 }.map { DeepSeekSoloPresentation.budget($0, at: model.now) }
-        let balance = wallet.balance.map { DeepSeekDialPresentation.amount($0.total) }
-        // Two budgets take both columns, below the other services' windows.
-        let full = budgets.count > 1
-        OverviewQuotaRow(provider: .deepseek, note: full ? balance.map { L10n.text("overview.balance_note", $0) } : nil,
-                         noteWarns: wallet.state == .low || wallet.state == .exhausted, stale: status == nil && dial.staleCaption, open: open) {
-            HStack(alignment: .top, spacing: 20) {
-                if let balance, !full {
-                    OverviewMeter(label: L10n.text("overview.balance"), value: balance, caption: caption(wallet, dial), tone: tone(wallet.state))
-                }
-                if budgets.isEmpty {
-                    OverviewMeter(label: L10n.text("deepseek.group.today"), value: DeepSeekDialPresentation.amount(wallet.todayTotal))
-                }
-                ForEach(budgets, id: \.kind) { budget in
-                    OverviewMeter(label: L10n.text(budget.kind == DeepSeekBudgetPeriod.Kind.day.rawValue ? "deepseek.budget.daily" : "deepseek.budget.weekly"),
-                                  value: budget.whole + budget.cents, fraction: budget.fraction, even: budget.timeFraction,
-                                  tint: HistoryPalette.service(.deepseek), caption: budget.spentText,
-                                  trailing: L10n.text("deepseek.resets_in", budget.countdown),
-                                  warning: budget.projectionWarns ? budget.projectionText : nil,
-                                  tone: budget.exceeded ? MainPalette.attention : .primary)
-                }
-            }
-            if let status {
-                OverviewQuotaProblem(message: status.message, attention: status.tone == .attention) {
-                    if status.actions.isEmpty {
-                        Button(L10n.text("common.open_settings")) { model.openSettings(for: .deepseek) }.buttonStyle(.main).fixedSize()
-                    }
-                    ForEach(status.actions, id: \.kind) { action in
-                        Button(action.title) {
-                            if action.kind == .retry { model.refreshDeepSeekBalance(force: true) } else { model.openSettings(for: .deepseek) }
-                        }.buttonStyle(.main).disabled(!action.enabled).fixedSize()
-                    }
-                }
-            }
-        }
-    }
-    /// How long it lasts, unless the balance is used up or old.
-    private func caption(_ wallet: DeepSeekWallet, _ dial: DeepSeekDialPresentation) -> String? {
-        switch wallet.state {
-        case .exhausted, .stale: dial.subtitle
-        default: wallet.runwayDays == nil ? nil : L10n.text("overview.runway", dial.subtitle)
-        }
-    }
-    private func tone(_ state: DeepSeekWallet.State) -> Color {
-        switch state {
-        case .low, .exhausted: MainPalette.attention
-        case .stale, .disconnected: .secondary
-        case .normal: .primary
-        }
-    }
-}
-
-private struct OverviewCreditsRow: View {
+private struct OverviewCredits: View {
     @ObservedObject var connection: HarnessAccountConnection
     let settings: HarnessCreditsSettings
     let now: Date
-    let problem: String?
     let open: () -> Void
 
     var body: some View {
-        let credits = HarnessCreditsPresentation(credits: connection.credits, settings: settings, now: now)
-        OverviewQuotaRow(provider: connection.provider, stale: credits != nil && connection.state == .unavailable, problem: problem, open: open) {
-            if let credits {
-                // The month's and the extra ones; the total that follows has its place on the quota page.
-                let lines = credits.lines.count > 1 ? Array(credits.lines.dropLast()) : credits.lines
-                HStack(alignment: .top, spacing: 20) {
-                    ForEach(lines.indices, id: \.self) { i in
-                        OverviewMeter(label: lines[i].label, value: lines[i].value, fraction: i == 0 ? credits.dial.fraction : nil,
-                                      tint: HistoryPalette.service(connection.provider), caption: lines[i].warns ? nil : lines[i].detail,
-                                      warning: lines[i].warns ? lines[i].detail : nil)
-                    }
-                }
-            } else {
-                OverviewQuotaProblem(message: L10n.text("harness.account." + (connection.busy ? "reading" : connection.state == .unavailable ? "unavailable" : "sign_in")),
-                                     attention: false) {
-                    if !connection.signedIn {
-                        Button(L10n.text("welcome.module.sign_in")) { connection.connect() }.buttonStyle(.main).disabled(connection.busy).fixedSize()
-                    }
+        // The month's credits; the extra ones have their place on the quota page.
+        if let credits = HarnessCreditsPresentation(credits: connection.credits, settings: settings, now: now), let line = credits.lines.first {
+            let old = connection.state == .unavailable
+            OverviewQuotaReading(value: .init(id: connection.provider.rawValue, provider: connection.provider, value: credits.dial.center, label: line.label,
+                                              caption: old ? L10n.text("common.not_updated") : credits.dial.top, warns: !old && credits.dial.topWarns, dimmed: old,
+                                              fraction: credits.dial.fraction), open: open)
+        }
+    }
+}
+
+private struct OverviewCreditsNote: View {
+    @ObservedObject var connection: HarnessAccountConnection
+    var body: some View {
+        if connection.credits == nil {
+            OverviewQuotaNote(provider: connection.provider,
+                              message: L10n.text("harness.account." + (connection.busy ? "reading" : connection.state == .unavailable ? "unavailable" : "sign_in")),
+                              attention: false) {
+                if !connection.signedIn {
+                    Button(L10n.text("welcome.module.sign_in")) { connection.connect() }.buttonStyle(.main).disabled(connection.busy).fixedSize()
                 }
             }
+        }
+    }
+}
+
+/// Columns of one width, as many as fit; a second line is as full as the first
+/// where that is possible.
+struct OverviewEvenColumns: Layout {
+    var minimum: CGFloat = 148
+    var spacing: CGFloat = 14
+    var lineSpacing: CGFloat = 16
+
+    static func columns(_ count: Int, width: CGFloat, minimum: CGFloat, spacing: CGFloat) -> Int {
+        guard count > 0 else { return 1 }
+        let fit = max(1, Int((width + spacing) / (minimum + spacing))), lines = (count + fit - 1) / fit
+        return (count + lines - 1) / lines
+    }
+    private func grid(_ subviews: Subviews, _ width: CGFloat) -> (columns: Int, cell: CGFloat, heights: [CGFloat]) {
+        let columns = Self.columns(subviews.count, width: width, minimum: minimum, spacing: spacing)
+        let cell = max(0, (width - spacing * CGFloat(columns - 1)) / CGFloat(columns))
+        let heights = stride(from: 0, to: subviews.count, by: columns).map { start in
+            subviews[start..<min(start + columns, subviews.count)].map { $0.sizeThatFits(.init(width: cell, height: nil)).height }.max() ?? 0
+        }
+        return (columns, cell, heights)
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 600, heights = grid(subviews, width).heights
+        return CGSize(width: width, height: heights.reduce(0, +) + lineSpacing * CGFloat(max(0, heights.count - 1)))
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let grid = grid(subviews, bounds.width)
+        var y = bounds.minY
+        for (line, height) in grid.heights.enumerated() {
+            for (column, i) in (line * grid.columns..<min((line + 1) * grid.columns, subviews.count)).enumerated() {
+                subviews[i].place(at: CGPoint(x: bounds.minX + CGFloat(column) * (grid.cell + spacing), y: y + height / 2), anchor: .leading,
+                                  proposal: .init(width: grid.cell, height: height))
+            }
+            y += height + lineSpacing
         }
     }
 }

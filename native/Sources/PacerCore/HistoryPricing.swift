@@ -29,6 +29,13 @@ struct HistoryWeight: Sendable {
     }
 }
 
+/// What one point of an account's weekly quota is worth, in API dollars as
+/// plan usage counts them.
+package struct HistoryQuotaPoint: Sendable, Equatable {
+    let scope: String?
+    let dollars: Double
+}
+
 /// A price at official API rates in US dollars, split by token type.
 /// Input includes cache writes. Saved is the extra cost of the cache reads
 /// at the uncached input price. Unpriced tokens have no known rate.

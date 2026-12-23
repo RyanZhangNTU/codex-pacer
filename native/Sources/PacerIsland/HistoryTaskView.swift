@@ -5,6 +5,7 @@ struct HistoryTaskView: View {
     @ObservedObject var state: HistoryPageState
     let page: HistoryTaskPage
     var model: IslandModel? = nil
+    @State private var allTools = false
     @State private var message: String?
     @State private var index = 0
     private typealias F = HistoryFormat
@@ -17,11 +18,9 @@ struct HistoryTaskView: View {
     private var subagents: [HistoryAgent] { page.agents.filter { !$0.main } }
     private var title: String { state.live.titles[row.id] ?? row.project ?? L10n.text("activity.hidden_name") }
     private var subtitle: String {
-        let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? ""
-        let tag = F.source(row, names: state.choices.names).map(F.compactTag)
-        let agents = subagents.isEmpty ? nil : HistoryAgentCount.title(subagents.count)
-        return [row.project == title ? nil : row.project, row.provider.displayName + " " + name, tag,
-                F.day(row.start) + " " + F.time(row.start) + " – " + F.time(row.last), agents, historyLabel(row.result.rawValue)]
+        let name = row.model.map { ModelDisplay.name($0, provider: row.provider) } ?? row.provider.displayName
+        return [row.project == title ? nil : row.project, F.source(row, names: state.choices.names).map(F.compactTag), name,
+                F.day(row.start) + " " + F.times(row), row.result == .running ? nil : historyLabel(row.result.rawValue)]
             .compactMap { $0 }.joined(separator: " · ")
     }
     var body: some View {
@@ -29,38 +28,45 @@ struct HistoryTaskView: View {
             HistoryArrow { state.back() }.accessibilityLabel(historyLabel("back"))
         } trailing: { EmptyView() }
         .lineLimit(2)
-        if let live = page.live { HistoryLiveSection(state: state, page: page, live: live, model: model) }
-        overview
-        timeSplit
-        if !subagents.isEmpty { HistoryAgentsCard(page: page, names: names, pick: focus) }
-        HistoryCard {
-            HStack {
-                HistoryHeading("timeline", page.truncated ? historyLabel("partial") : nil)
+        if let live = page.live {
+            HistoryLiveSection(state: state, page: page, live: live, model: model)
+            agents
+            MainSection(title: historyLabel("wholeTask")) { summary }
+        } else {
+            summary
+            agents
+        }
+        MainSection(title: historyLabel("timeline"), note: page.truncated ? historyLabel("partial") : focused.map { names.note($0, provider: row.provider) }) {
+            HStack(spacing: 8) {
                 if !subagents.isEmpty { agentMenu }
-                Spacer()
-                if page.messages.count > 1 {
-                    let options = [(String?.none, historyLabel("all"))] + page.messages.map { (Optional($0.id), F.time($0.at)) }
-                    let choice = Binding<String?>(get: { message }, set: { id in
-                        message = id
-                        if let id, let sample = page.timeline.first(where: { $0.segment == id }) {
-                            selectRequest(sample.number - 1)
-                        } else if let msg = page.messages.first(where: { $0.id == id }),
-                                  let sample = page.timeline.first(where: { $0.start >= msg.at && $0.start < msg.end }) {
-                            selectRequest(sample.number - 1)
-                        }
-                    })
-                    if options.count <= 6 {
-                        MainSegmented(options: options, selection: choice, label: historyLabel("timeline"))
-                    } else {
-                        OutlineMenu(title: historyLabel("timeline"), selection: choice, options: options)
-                    }
-                }
+                if page.messages.count > 1 { messageMenu }
+            }.padding(.trailing, -4)
+        } content: {
+            HistoryCard {
+                HistoryTimeline(page: page, zoom: zoom, selection: selected?.number, commands: state.live.commands,
+                                pick: selectRequest, focus: focus)
+                if let request = selected { detail(request) }
             }
-            HistoryTimeline(page: page, zoom: zoom, selection: selected?.number, commands: state.live.commands,
-                            pick: selectRequest, focus: focus)
-            if let request = selected { detail(request) }
         }
         if !page.tools.isEmpty { tools }
+    }
+    @ViewBuilder private var agents: some View {
+        if !subagents.isEmpty { HistoryAgentsCard(page: page, names: names, pick: focus) }
+    }
+    /// The whole task or one message of it.
+    @ViewBuilder private var messageMenu: some View {
+        let options = [(String?.none, historyLabel("all"))] + page.messages.map { (Optional($0.id), F.time($0.at)) }
+        let choice = Binding<String?>(get: { message }, set: { id in
+            message = id
+            if let id, let sample = page.timeline.first(where: { $0.segment == id }) {
+                selectRequest(sample.number - 1)
+            } else if let msg = page.messages.first(where: { $0.id == id }),
+                      let sample = page.timeline.first(where: { $0.start >= msg.at && $0.start < msg.end }) {
+                selectRequest(sample.number - 1)
+            }
+        })
+        OutlineMenu(title: historyLabel("timeline"), selection: choice, options: options,
+                    selectionLabel: message == nil ? historyLabel("allMessages") : nil)
     }
     /// The main conversation and each subagent, with when it ran.
     private var agentMenu: some View {
@@ -69,11 +75,9 @@ struct HistoryTaskView: View {
             (agent.main ? String?.none : agent.id,
              ([names.title(agent), names.tag(agent), names.when(agent)].compactMap { $0 }).joined(separator: " · "))
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 8) {
-            OutlineMenu(title: historyLabel("subagents"), selection: choice, options: options,
-                        selectionLabel: focused.map(names.title) ?? historyLabel("mainAgent"))
-            if let focused { Text(names.note(focused, provider: row.provider)).historyNote().lineLimit(1) }
-        }
+        return OutlineMenu(title: historyLabel("subagents"), selection: choice, options: options,
+                           selectionLabel: focused.map(names.title) ?? historyLabel("mainAgent"), flexible: true)
+            .truncationMode(.middle).frame(maxWidth: 190, alignment: .trailing).fixedSize(horizontal: true, vertical: false)
     }
     private func focus(_ agent: String?) {
         guard agent != page.focus else { return }
@@ -106,48 +110,39 @@ struct HistoryTaskView: View {
             state.offset(page.offset + (delta > 0 ? 256 : -256))
         }
     }
-    private func stat(_ label: String, _ value: String, _ note: String? = nil) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HistoryFact(label, value)
-            if let note { Text(note).historyNote().lineLimit(1).minimumScaleFactor(0.8).truncationMode(.tail) }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-    /// The whole task's totals; speed and context are the main conversation's.
-    private var overview: some View {
+    /// What the whole task used, where its time went and, in one quiet line, the
+    /// rest. Speed and context are the main conversation's.
+    private var summary: some View {
         let u = row.usage, many = !subagents.isEmpty
         let requests = many ? page.agents.reduce(0) { $0 + $1.requests } : page.count
-        let share = u.tokens.total > 0 ? min(100, Double(subagents.reduce(0) { $0 + $1.tokens }) * 100 / Double(u.tokens.total)) : nil
-        let median = historyLabel(many ? "mainMedian" : "rateMedian")
+        let details: [(String, String)?] = [
+            ("requests", F.count(requests)), ("toolCount", F.count(page.toolCount)), row.rate.ttftMS.map { ("ttft", F.seconds($0)) },
+            ("output", F.tokens(Double(u.tokens.output))), u.tokens.write > 0 ? ("write", F.tokens(Double(u.tokens.write))) : nil,
+            page.peakContextPercent.map { ("peakContext", F.percent($0)) }, page.automatic > 0 ? ("compaction", F.count(page.automatic)) : nil
+        ]
         return HistoryCard {
-            HistoryHeading("summary", u.partial ? historyLabel("partial") : nil)
-            Grid(alignment: .topLeading, horizontalSpacing: 6, verticalSpacing: 16) {
-                GridRow {
-                    // Claude, not the user, writes to a run it gave to Codex.
-                    stat("run", F.duration(u.runningMS), page.userMessages == 0 ? nil
-                         : historyLabel(page.userMessages == 1 ? "messagesOne" : "messages", F.count(page.userMessages)))
-                    stat("requests", F.count(requests),
-                         many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.requests })) : nil)
-                    stat("toolCount", F.count(page.toolCount),
-                         many ? historyLabel("subagentTimes", F.count(subagents.reduce(0) { $0 + $1.tools }))
-                              : page.commandCount > 0 ? historyLabel("commands", F.count(page.commandCount)) : nil)
-                    stat("speed", F.rate(row.rate.median), median)
-                        .frame(width: 146, alignment: .leading)
-                    stat("ttft", F.seconds(row.rate.ttftMS), median)
-                }
-                GridRow {
-                    stat("tokens", F.tokens(Double(u.tokens.total)), many ? historyLabel("subagentShare", F.percent(share)) : nil)
-                    stat("hit", F.percent(u.tokens.hitPercent), historyLabel("write") + " " + F.tokens(Double(u.tokens.write)))
-                    stat("output", F.tokens(Double(u.tokens.output)))
-                    stat("context", F.percent(page.peakContextPercent),
-                         many ? historyLabel("mainCompactions", F.count(page.automatic))
-                              : historyLabel("compaction") + " " + F.count(page.automatic))
-                        .frame(width: 146, alignment: .leading)
-                    stat(u.cny != nil ? "cost" : u.credits != nil ? "credits" : "quota", F.amount(u),
-                         u.apiDollars.map { historyLabel("value") + " " + F.dollars($0) })
+            HistoryNumbers(items: [
+                .init(name: TaskColumn.time.name, value: u.runningMS > 0 ? F.duration(u.runningMS) : "—"),
+                .init(name: historyLabel("tokens"), value: F.tokens(Double(u.tokens.total))),
+                .init(name: historyLabel("value"), value: F.dollars(u.apiDollars), help: TaskColumn.value.help),
+                Self.quota(u),
+                .init(name: historyLabel("speed"), value: F.rate(row.rate.median), help: historyLabel(many ? "mainMedian" : "rateMedian")),
+                .init(name: historyLabel("hit"), value: F.percent(u.tokens.hitPercent))
+            ])
+            if page.split.total > 0 { timeSplit.padding(.top, 4) }
+            FlowRow(spacing: 14, lineSpacing: 5) {
+                ForEach(details.indices, id: \.self) { i in
+                    if let (key, value) = details[i] { (Text(historyLabel(key) + " ").foregroundStyle(.secondary) + Text(value)).font(.system(size: 11.5)) }
                 }
             }
         }
     }
+    /// The part of the week's quota a task used, or what a paid service charged.
+    static func quota(_ u: HistoryUsage) -> HistoryNumbers.Item {
+        let paid = u.cny != nil ? "cost" : u.credits != nil ? "credits" : nil
+        return .init(name: paid.map { historyLabel($0) } ?? TaskColumn.quota.name, value: F.amount(u), help: paid == nil ? TaskColumn.quota.help : "")
+    }
+    /// Where the time went, as one bar.
     private var timeSplit: some View {
         let s = page.split, tint = HistoryPalette.service(row.provider), reply = s.reply
         let parts: [(String, Int, Color)] = [
@@ -156,31 +151,40 @@ struct HistoryTaskView: View {
             ("subagents", s.subagents, tint),
             ("waitShort", s.backgroundWait, HistoryPalette.background), ("uncategorized", s.other, .primary.opacity(0.14))
         ].filter { $0.1 > 0 && $0.1 * 200 >= s.total }
-        return HistoryCard {
-            HistoryHeading("split", F.duration(s.total))
+        return VStack(alignment: .leading, spacing: 8) {
             GeometryReader { geo in
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
                     ForEach(parts.indices, id: \.self) { i in
-                        let width = geo.size.width * CGFloat(parts[i].1) / CGFloat(max(1, s.total))
+                        let width = max(1, (geo.size.width - CGFloat(parts.count - 1) * 2) * CGFloat(parts[i].1) / CGFloat(max(1, parts.reduce(0) { $0 + $1.1 })))
                         if parts[i].0 == "subagents" { HistoryHatch(color: parts[i].2).frame(width: width) }
                         else { parts[i].2.frame(width: width) }
                     }
-                }.clipShape(RoundedRectangle(cornerRadius: 5))
-            }.frame(height: 18)
+                }.clipShape(RoundedRectangle(cornerRadius: 4))
+            }.frame(height: 10)
             FlowRow(spacing: 14) {
                 ForEach(parts.indices, id: \.self) { i in
                     HistoryLegendItem(color: parts[i].2, title: historyLabel(parts[i].0) + " " + F.duration(parts[i].1),
                                       hatched: parts[i].0 == "subagents")
                 }
             }
-        }
+        }.accessibilityElement(children: .contain).accessibilityLabel(historyLabel("split"))
+    }
+    private func stat(_ label: String, _ value: String, _ note: String? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(historyLabel(label)).historyNote()
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(value).font(.system(size: 13))
+                if let note { Text(note).historyNote() }
+            }
+        }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
     }
     private func detail(_ r: HistoryRequestDetail) -> some View {
         let next = page.lanes.first { $0.id == r.nextTool }
         let tag = r.compaction ? historyLabel("compaction") : r.afterCompaction ? historyLabel("afterCompact") : nil
         return VStack(alignment: .leading, spacing: 11) {
             HStack {
-                HistoryHeading("requests", F.count(r.number) + " / " + F.count(page.count))
+                Text(historyLabel("request")).font(.system(size: 12.5, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text(F.count(r.number) + " / " + F.count(page.count)).historyNote()
                 if !subagents.isEmpty { Text(who).historyNote().lineLimit(1) }
                 if let tag { Text(tag).foregroundStyle(.secondary) }
                 if r.partial { Text(historyLabel("partial")).historyNote() }
@@ -212,28 +216,46 @@ struct HistoryTaskView: View {
         guard let focused else { return historyLabel("mainAgent") }
         return [names.title(focused), names.tag(focused)].compactMap { $0 }.joined(separator: " · ")
     }
+    /// The tools that took the most time first.
     private var tools: some View {
-        let rows = page.liveTools(commands: state.live.commands)
-        let note = subagents.isEmpty ? historyLabel("sorted") : (focused.map(names.title) ?? historyLabel("mainAgent")) + " · " + historyLabel("sorted")
-        return HistoryCard {
-            HistoryHeading(row.isLocal ? "tools" : "toolCount", note)
-            toolRow(nil)
-            ForEach(rows.indices, id: \.self) { i in
-                Divider()
-                toolRow(rows[i])
-            }
-            if row.isLocal && !state.query.hideProjectNames { Text(historyLabel("commandHint")).historyNote() }
+        let rows = page.liveTools(commands: state.live.commands), limit = 8
+        let shown = allTools || rows.count <= limit + 1 ? rows : Array(rows.prefix(limit))
+        let commands = row.isLocal && !state.query.hideProjectNames
+        return MainSection(title: historyLabel(row.isLocal ? "tools" : "toolCount"), note: subagents.isEmpty ? nil : focused.map(names.title) ?? historyLabel("mainAgent"),
+                           help: commands ? historyLabel("commandHint") : "") {
+            toolRow(nil).font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.trailing, TaskTable.inset - 4)
+        } content: {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(shown.indices, id: \.self) { i in
+                    if i > 0 { RowDivider(leading: TaskTable.inset) }
+                    HStack(spacing: 10) {
+                        toolName(shown[i].name).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        toolRow(shown[i]).foregroundStyle(.secondary)
+                    }.padding(.horizontal, TaskTable.inset).padding(.vertical, 6).frame(minHeight: 36)
+                }
+                if shown.count < rows.count {
+                    RowDivider(leading: TaskTable.inset)
+                    Button(historyLabel("showAll", F.count(rows.count))) { allTools = true }.buttonStyle(.link).font(.system(size: 12))
+                        .padding(.leading, TaskTable.inset).frame(height: 36)
+                }
+            }.font(.system(size: 12.5)).mainCardSurface(radius: 14)
         }
     }
+    /// An MCP tool by its own name, with its server after it.
+    private func toolName(_ name: String?) -> Text {
+        guard let name else { return Text("—") }
+        let short = OverviewTask.tool(name)
+        guard short != name, let server = name.components(separatedBy: "__").dropFirst().first else { return Text(name) }
+        return Text(short) + Text("  " + server).font(.system(size: 11.5)).foregroundStyle(.secondary)
+    }
+    /// A tool's numbers, or their names.
     private func toolRow(_ tool: HistoryLiveTool?) -> some View {
-        HStack(alignment: .top) {
-            Text(tool == nil ? historyLabel("name") : tool?.name ?? "—")
-                .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Text(historyLabel(tool?.mode.rawValue ?? "mode")).frame(width: 97, alignment: .leading)
+        HStack(spacing: 10) {
+            Text(historyLabel(tool?.mode.rawValue ?? "mode")).frame(width: 74, alignment: .leading)
             Text(tool.map { F.count($0.count) } ?? historyLabel("count")).frame(width: 52, alignment: .trailing)
-            Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 100, alignment: .trailing)
-            Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 100, alignment: .trailing)
-        }.historyTableRow().foregroundStyle(tool == nil ? Color.secondary : Color.primary)
+            Text(tool.map { $0.totalMS.map(F.toolDuration) ?? "—" } ?? historyLabel("total")).frame(width: 86, alignment: .trailing)
+            Text(tool.map { $0.longestMS.map(F.toolDuration) ?? "—" } ?? historyLabel("longest")).frame(width: 86, alignment: .trailing)
+        }.lineLimit(1).monospacedDigit()
     }
 }

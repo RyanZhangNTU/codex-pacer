@@ -631,6 +631,47 @@ extension HistoryEstimatorTests {
                                             calendar: calendar, now: now ?? (samples.map(\.at).max() ?? base) + 1))
     }
 
+    /// Pages that read a few days take each window's price from the estimate
+    /// that read them all.
+    func testSharedPricesFindTheirWindowAndStaySteady() throws {
+        let day = HistoryShard.span, hour = 3_600_000
+        func window(_ start: Int, reset: Int, dollars: Double) -> (samples: [HistoryQuota], requests: [HistoryRequest]) {
+            let times = (0...20).map { start + $0 * 900_000 }
+            return (times.enumerated().map { .init(provider: .claude, scope: "a", window: "w", minutes: 10080, reset: reset,
+                                                   at: $1, used: Double($0), rollout: true) },
+                    times.dropFirst(2).map { .init(id: String($0), at: $0, model: "claude-opus-5-5",
+                                                   tokens: .init(input: Int(dollars * 250_000), read: 0, write: 0, output: 0), scope: "a") })
+        }
+        func estimate(_ last: Double) throws -> HistoryQuotaEstimator {
+            // The first window ends early and leaves its deadline to the second.
+            let all = [window(base, reset: base + week, dollars: 1), window(base + 2 * day, reset: base + week, dollars: 1.5),
+                       window(base + week, reset: base + 2 * week, dollars: last)]
+            return try series(all.flatMap(\.samples), all.flatMap(\.requests))
+        }
+        func points(_ prices: HistoryPrices) -> [Double] { prices.windows.map { ($0.dollars * 1_000).rounded() / 1_000 } }
+        let prices = HistoryPrices([try estimate(2)])
+        XCTAssertEqual(points(prices), [1, 1.5, 2])
+
+        for (start, dollars) in [(base, 1), (base + 2 * day, 1.5)] {
+            let few = Array(window(start, reset: base + week, dollars: 1).samples.prefix(6))
+            var part = try series(few)
+            XCTAssertNil(part.cycles.first?.point)
+            part.adopt(prices)
+            XCTAssertEqual(try XCTUnwrap(part.cycles.first?.point), dollars, accuracy: 0.001)
+            XCTAssertEqual(part.latest?.scope, "a")
+            var other = try series(few.map { .init(provider: .claude, scope: "b", window: "w", minutes: 10080, reset: base + week, at: $0.at, used: $0.used) })
+            other.adopt(prices)
+            XCTAssertNil(other.cycles.first?.point)
+        }
+        // A small move leaves every share as it was.
+        XCTAssertEqual(HistoryPrices([try estimate(2.008)], keeping: prices), prices)
+        XCTAssertEqual(points(HistoryPrices([try estimate(2.02)], keeping: prices)), [1, 1.5, 2.02])
+        // A day depends only on the windows it touches.
+        XCTAssertEqual(points(prices.during(base + 2 * day + hour..<base + 3 * day)), [1.5])
+        XCTAssertEqual(points(prices.during(base + week - hour..<base + week + hour)), [1.5, 2])
+        XCTAssertEqual(points(prices.during(base + week + day..<base + week + 2 * day)), [2])
+    }
+
     func testCrossingsChainAcrossReadingGaps() throws {
         // Readings stop while the Mac sleeps, but the meter keeps counting, so
         // the next clear crossing pairs with the last one before the night.

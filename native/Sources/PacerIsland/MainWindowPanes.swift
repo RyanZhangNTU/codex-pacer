@@ -76,51 +76,52 @@ struct HistoryAccount: View {
 
     var body: some View {
         let presentation = model.quotaHistoryPresentation(provider)
-        return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                HistoryHeading("remaining", presentation.sourceText)
-                Spacer(minLength: 8)
+        MainSection(title: historyLabel("remaining"), note: presentation.sourceText) {
+            HStack(spacing: 10) {
                 if presentation.notUpdated {
                     Label(L10n.text("common.not_updated"), systemImage: StatusSymbols.freshness).foregroundStyle(MainPalette.attention)
                 }
                 Text(presentation.freshnessText)
                 Button(presentation.refreshTitle) { model.retryQuotaConnection(for: provider) }
                     .buttonStyle(.main).disabled(presentation.refreshing)
-            }
-            .font(.system(size: 11.5)).foregroundStyle(.secondary)
-            if let error = presentation.errorText {
-                Text(error).font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
-            }
-            if let snapshot = model.fullQuota(provider) {
-                let cycles = provider.quotaGroups != nil ? snapshot.windows.compactMap {
-                    model.providerHistory(provider).currentCycle(for: $0, at: model.now)
-                } : [model.providerCurrentCycle(provider)].compactMap { $0 }
-                ForEach(cycles) { cycle in
-                    if provider.quotaGroups != nil,
-                       let group = presentation.buckets.first(where: { $0.windows.contains { $0.id == cycle.id } })?.title {
-                        Text(group).font(.system(size: 12, weight: .medium))
+            }.font(.system(size: 11.5)).foregroundStyle(.secondary).padding(.trailing, -4)
+        } content: {
+            HistoryCard {
+                if let error = presentation.errorText {
+                    Text(error).font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
+                }
+                if let snapshot = model.fullQuota(provider) {
+                    let cycles = provider.quotaGroups != nil ? snapshot.windows.compactMap {
+                        model.providerHistory(provider).currentCycle(for: $0, at: model.now)
+                    } : [model.providerCurrentCycle(provider)].compactMap { $0 }
+                    ForEach(cycles) { cycle in
+                        if provider.quotaGroups != nil,
+                           let group = presentation.buckets.first(where: { $0.windows.contains { $0.id == cycle.id } })?.title {
+                            Text(group).font(.system(size: 12, weight: .medium))
+                        }
+                        QuotaCycleChart(data: QuotaChartData(cycle: cycle, resetCredits: snapshot.resetCredits, now: model.now),
+                            accent: provider.tint, referenceColor: .primary).equatable().padding(.vertical, 4)
                     }
-                    QuotaCycleChart(data: QuotaChartData(cycle: cycle, resetCredits: snapshot.resetCredits, now: model.now),
-                        accent: provider.tint, referenceColor: .primary).equatable().padding(.vertical, 4)
+                    if cycles.isEmpty, let placeholder = presentation.placeholder {
+                        Text(placeholder).font(.system(size: 12)).foregroundStyle(.secondary)
+                    }
+                    let weekly = model.dashboardQuota(provider: provider, period: .weekly)
+                    if provider.quotaGroups == nil, let projection = weekly.projectionText {
+                        Text(projection).font(.system(size: 12))
+                            .foregroundStyle(weekly.projectionWarns ? MainPalette.attention : .secondary)
+                    }
+                    if presentation.account != nil {
+                        Rectangle().fill(MainPalette.separator).frame(height: 1)
+                        AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
+                    }
+                } else {
+                    Text(presentation.placeholder ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
                 }
-                if cycles.isEmpty, let placeholder = presentation.placeholder {
-                    Text(placeholder).font(.system(size: 12)).foregroundStyle(.secondary)
+                if let warning = presentation.warning {
+                    Label(L10n.text("quota.chart_warning"), systemImage: "exclamationmark.circle")
+                        .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
                 }
-                let weekly = model.dashboardQuota(provider: provider, period: .weekly)
-                if provider.quotaGroups == nil, let projection = weekly.projectionText {
-                    Text(projection).font(.system(size: 12))
-                        .foregroundStyle(weekly.projectionWarns ? MainPalette.attention : .secondary)
-                }
-                if presentation.account != nil {
-                    Rectangle().fill(MainPalette.separator).frame(height: 1)
-                    AccountUsageView(snapshot: snapshot, now: model.now, showsExpiryDetails: $showsResetExpiryDetails)
-                }
-            } else {
-                Text(presentation.placeholder ?? "").font(.system(size: 12)).foregroundStyle(.secondary)
-            }
-            if let warning = presentation.warning {
-                Label(L10n.text("quota.chart_warning"), systemImage: "exclamationmark.circle")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
+                HistoryQuotaDetails(model: model, provider: provider)
             }
         }
     }

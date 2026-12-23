@@ -105,7 +105,7 @@ struct HistoryBounds {
     }
 }
 
-package struct HistoryTokenBreakdown: Codable, Sendable {
+package struct HistoryTokenBreakdown: Codable, Sendable, Equatable {
     package var read = 0, write = 0, input = 0, output = 0
     package var write5m = 0, write1h = 0
     package var incomplete = false
@@ -136,7 +136,7 @@ package struct HistoryTokenBreakdown: Codable, Sendable {
         }
     }
 }
-package struct HistoryUsage: Codable, Sendable {
+package struct HistoryUsage: Codable, Sendable, Equatable {
     package var runningMS = 0, tasks = 0, requests = 0, peak = 0
     package var tokens = HistoryTokenBreakdown()
     package var partial = false
@@ -146,7 +146,6 @@ package struct HistoryUsage: Codable, Sendable {
     package var estimatedPoints: Double?
     /// The same tokens at official API prices.
     package var api = HistoryValue()
-    package var tokensPerTask: Double? { tasks > 0 ? Double(tokens.total) / Double(tasks) : nil }
     /// The API value, unless too many tokens lack a price.
     package var apiDollars: Double? { api.shown(tokens: tokens.total) }
 
@@ -289,6 +288,8 @@ package struct HistoryAnalytics: Sendable {
     let pricing: HistoryPricing
     let work: [HistoryWork]
     let allowances: [HistoryQuotaEstimator]
+    /// Known already, for data without quota readings.
+    let points: [AgentProvider: HistoryQuotaPoint]
     let gaps: [AgentProvider: [Int]]
     /// The gaps in which a service's whole record stopped; they end the
     /// evidence of every task of that service.
@@ -297,14 +298,14 @@ package struct HistoryAnalytics: Sendable {
     let clock: Int
 
     package init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar = .current,
-                 pricing: HistoryPricing, since: Int = 0) {
-        self.init(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: since, earlier: [:])
+                 pricing: HistoryPricing, since: Int = 0, points: [AgentProvider: HistoryQuotaPoint] = [:]) {
+        self.init(days: days, query: query, now: now, calendar: calendar, pricing: pricing, since: since, earlier: [:], points: points)
     }
 
     /// `earlier`: usage from days whose tasks are left out.
-    init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar,
-         pricing: HistoryPricing, since: Int, earlier: [AgentProvider: [HistoryCharge]]) {
-        self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since
+    init(days: [HistoryDay], query: HistoryQuery, now: Date, calendar: Calendar, pricing: HistoryPricing, since: Int,
+         earlier: [AgentProvider: [HistoryCharge]], points: [AgentProvider: HistoryQuotaPoint] = [:], prices: HistoryPrices = .init()) {
+        self.query = query; self.calendar = calendar; self.pricing = pricing; self.since = since; self.points = points
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         self.bounds = bounds
         let asOf = min(bounds.end - 1, now.historyMS)
@@ -366,8 +367,10 @@ package struct HistoryAnalytics: Sendable {
         let grouped = Dictionary(grouping: samples, by: { $0.provider.rawValue + "/" + String($0.minutes) })
         allowances = grouped.keys.sorted().compactMap { key in
             guard let values = grouped[key], let p = values.first?.provider else { return nil }
-            return HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], newest: pricing.newest(p, at: asOf),
-                                         calendar: calendar, now: now.historyMS, through: asOf)
+            var estimate = HistoryQuotaEstimator(samples: values, sortedCharges: charges[p] ?? [], newest: pricing.newest(p, at: asOf),
+                                                 calendar: calendar, now: now.historyMS, through: asOf)
+            estimate?.adopt(prices)
+            return estimate
         }
     }
 
@@ -378,7 +381,7 @@ package struct HistoryAnalytics: Sendable {
         var value = HistoryUsage()
         var intervals: [String: [HistoryRange]] = [:]
         var tasks = Set<String>(), providers = Set<AgentProvider>()
-        var points = 0.0, weight = HistoryWeight()
+        var used = 0.0, weight = HistoryWeight()
         for item in items where item.intersects(range) {
             let s = item.segment
             providers.insert(s.provider)
@@ -398,15 +401,15 @@ package struct HistoryAnalytics: Sendable {
                     start = end
                 }
             }
-            let cycle = weekly(item.provider)
+            let cycle = weekly(item.provider), known = points[item.provider]
             for r in s.requests.values where range.contains(r.at) {
                 value.requests += 1; value.tokens.add(r.tokens)
                 value.api.add(pricing.value(r, provider: s.provider))
                 if let cost = r.costNanoCNY { value.cny = (value.cny ?? 0) + Double(cost) / 1e9 }
                 else if s.provider == .deepseek { value.partial = true }
-                if let cycle {
+                if cycle != nil || known != nil {
                     var w = pricing.weight(r, provider: s.provider)
-                    if let point = cycle.point(at: r.at, scope: r.scope) { points += w.quota / point }
+                    if let point = cycle?.point(at: r.at, scope: r.scope) ?? known.flatMap({ $0.scope == r.scope ? $0.dollars : nil }) { used += w.quota / point }
                     else { w.unknown = w.raw }
                     weight = weight + w
                 }
@@ -428,7 +431,7 @@ package struct HistoryAnalytics: Sendable {
         }
         var active = 0
         for (_, delta) in edges.sorted(by: <) { active += delta; value.peak = max(active, value.peak) }
-        if providers.count == 1 && points > 0 && weight.eligible { value.estimatedPoints = points }
+        if providers.count == 1 && used > 0 && weight.eligible { value.estimatedPoints = used }
         value.partial = value.partial || value.tokens.incomplete
         return value
     }
@@ -443,8 +446,10 @@ package struct HistoryAnalytics: Sendable {
 extension HistoryRecorder {
     /// Call only on demand. The returned snapshot is immutable and safe to project
     /// off the main actor. The lookback covers seven preceding cycles and comparisons.
-    package func analytics(_ query: HistoryQuery, now: Date, calendar: Calendar = .current) async throws -> HistoryAnalytics {
+    /// `shared`: quota shares as the lists show them, for a task's page.
+    package func analytics(_ query: HistoryQuery, now: Date, calendar: Calendar = .current, shared: Bool = false) async throws -> HistoryAnalytics {
         let pricing = try HistoryPricing.current()
+        let prices = shared ? try await prices(now: now, calendar: calendar, context: .init(await currentEpoch(), calendar: calendar, pricing: pricing)) : .init()
         let bounds = HistoryBounds(query, calendar: calendar, now: now)
         let from = min(bounds.previous.lowerBound, bounds.current.lowerBound - 56 * HistoryShard.span) - HistoryShard.span
         // A historical day can precede its cycle's first reliable estimate.
@@ -485,7 +490,7 @@ extension HistoryRecorder {
         }
         try Task.checkCancellation()
         let result = HistoryAnalytics(days: days, query: query, now: now, calendar: calendar, pricing: pricing,
-                                      since: epoch.since, earlier: earlier)
+                                      since: epoch.since, earlier: earlier, prices: prices)
         try await checkEpoch(epoch)
         return result
     }

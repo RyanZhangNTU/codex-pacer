@@ -18,16 +18,6 @@ struct HistoryAgentCount: View {
     }
 }
 
-/// A subagent's type, in a thin outline after its name.
-struct HistoryAgentTag: View {
-    let text: String
-    var body: some View {
-        Text(text).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1).fixedSize()
-            .padding(.horizontal, 4).padding(.vertical, 0.5)
-            .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Color.primary.opacity(0.18), lineWidth: 1))
-    }
-}
-
 /// What to call a task's conversations: the name Claude Code or Codex gave a
 /// subagent, else its place in the order the subagents started.
 struct HistoryAgentNames {
@@ -65,91 +55,101 @@ struct HistoryAgentNames {
     }
 }
 
-/// Each conversation of the task with its own numbers. A click shows that
-/// conversation's work in the timeline, request card and tool table.
+/// Each conversation of the task with its own numbers: the main one, those at
+/// work, then the ones that used the most. A click shows that conversation's
+/// work in the timeline, request card and tool table.
 struct HistoryAgentsCard: View {
     let page: HistoryTaskPage
     let names: HistoryAgentNames
     let pick: (String?) -> Void
-    private typealias F = HistoryFormat
-    /// Chinese headers and results are short, so the names get that room.
-    private static let widths: [CGFloat] = L10n.language == .simplifiedChinese ? [70, 72, 80, 44, 52, 56, 40] : [70, 72, 80, 54, 52, 56, 74]
-    private var tint: Color { HistoryPalette.service(page.task.provider) }
+    @State private var expanded = false
+    private static let limit = 9
+
+    static func order(_ agents: [HistoryAgent]) -> [HistoryAgent] {
+        func rank(_ a: HistoryAgent) -> Int { a.main ? 0 : a.result == .running ? 1 : 2 }
+        return agents.enumerated().sorted { x, y in
+            let a = x.element, b = y.element
+            if rank(a) != rank(b) { return rank(a) < rank(b) }
+            if rank(a) == 2, a.usage?.apiDollars != b.usage?.apiDollars { return (a.usage?.apiDollars ?? -1) > (b.usage?.apiDollars ?? -1) }
+            return x.offset < y.offset
+        }.map(\.element)
+    }
 
     var body: some View {
-        let subagents = page.agents.filter { !$0.main }
-        let total = page.task.usage.tokens.total
-        let share = total > 0 ? Double(subagents.reduce(0) { $0 + $1.tokens }) * 100 / Double(total) : nil
-        HistoryCard {
-            HistoryHeading("subagents", historyLabel("agentsNote", F.count(subagents.count), F.percent(share)))
-            VStack(spacing: 0) {
-                header.padding(.bottom, 6)
-                ForEach(page.agents, id: \.id) { agent in
-                    Divider()
-                    row(agent)
+        let all = Self.order(page.agents), count = page.agents.filter { !$0.main }.count
+        // The one shown below stays in the list.
+        let shown = expanded || all.count <= Self.limit + 1 ? all : all.enumerated().filter { $0.offset < Self.limit || $0.element.id == page.focus }.map(\.element)
+        WidthReader { width in
+            let columns = TaskColumn.all(width)
+            MainSection(title: historyLabel("subagents"), note: HistoryFormat.count(count)) { TaskColumnNames(columns: columns, end: 0) } content: {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown, id: \.id) { agent in
+                        if agent.id != shown.first?.id { RowDivider(leading: TaskTable.inset + TaskTable.dot + TaskTable.dotGap) }
+                        HistoryAgentLine(agent: agent, title: names.title(agent), tag: names.tag(agent), provider: page.task.provider, columns: columns,
+                                         selected: agent.main ? page.focus == nil : page.focus == agent.id) { pick(agent.main ? nil : agent.id) }
+                    }
+                    if shown.count < all.count {
+                        RowDivider(leading: TaskTable.inset + TaskTable.dot + TaskTable.dotGap)
+                        Button(historyLabel("showAll", HistoryFormat.count(count))) { expanded = true }.buttonStyle(.link).font(.system(size: 12))
+                            .padding(.leading, TaskTable.inset + TaskTable.dot + TaskTable.dotGap).frame(height: 36)
+                    }
+                }.mainCardSurface(radius: 14)
+            }
+        }
+    }
+}
+
+private struct HistoryAgentLine: View {
+    let agent: HistoryAgent
+    let title: String
+    let tag: String?
+    let provider: AgentProvider
+    let columns: [TaskColumn]
+    let selected: Bool
+    let open: () -> Void
+    @State private var hovered = false
+
+    private var status: (text: String, color: Color)? {
+        switch agent.result {
+        case .running: (agent.running.map { historyLabel("liveTool", OverviewTask.tool($0)) } ?? historyLabel("running"), .secondary)
+        case .failed, .interrupted: (historyLabel(agent.result.rawValue), agent.result.color)
+        default: nil
+        }
+    }
+
+    var body: some View {
+        let color = HistoryPalette.service(provider)
+        let model = agent.model.map { ModelDisplay.name($0, provider: provider) }
+        Button(action: open) {
+            HStack(spacing: TaskTable.dotGap) {
+                Circle().fill(color.opacity(agent.main || agent.result == .running ? 1 : 0.45)).frame(width: TaskTable.dot, height: TaskTable.dot)
+                    .overlay { if agent.result == .running { HistoryLivePulse(color: color).frame(width: 16, height: 16) } }
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(title).font(.system(size: 12.5, weight: agent.main ? .semibold : .regular)).layoutPriority(0.5)
+                    if let status { Text(status.text).foregroundStyle(status.color).fixedSize() }
+                    // The model and type go first when the name needs the room.
+                    Text([tag, model].compactMap { $0 }.joined(separator: " · ")).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Spacer(minLength: 0).layoutPriority(-1)
+                    TaskCells(columns: columns) { Text(number($0)).foregroundStyle(.secondary) }.layoutPriority(1)
                 }
             }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            Text(historyLabel("name")).frame(maxWidth: .infinity, alignment: .leading)
-            ForEach(Array(["runSpan", "model", "run", "requests", "tokens", "speed", "result"].enumerated()), id: \.offset) { i, key in
-                Text(historyLabel(key)).frame(width: Self.widths[i], alignment: (2...5).contains(i) ? .trailing : .leading)
-                    .padding(.leading, i == 6 ? 8 : 0)
-            }
-        }.historyTableRow().foregroundStyle(.secondary)
-    }
-
-    private func row(_ agent: HistoryAgent) -> some View {
-        let on = agent.main ? page.focus == nil : page.focus == agent.id
-        return Button { pick(agent.main ? nil : agent.id) } label: {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(on ? tint : .clear).frame(width: 3, height: 14)
-                    let title = Text(names.title(agent)).fontWeight(agent.main ? .semibold : .regular).lineLimit(1).truncationMode(.tail)
-                    // The type tag goes first when the name needs the room.
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            title
-                            if let tag = names.tag(agent) { HistoryAgentTag(text: tag) }
-                        }
-                        title
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                spans(agent, on: on).frame(width: Self.widths[0], height: 6)
-                Text(agent.model.map { ModelDisplay.name($0, provider: page.task.provider) } ?? "—").frame(width: Self.widths[1], alignment: .leading)
-                Text(F.duration(agent.runningMS)).frame(width: Self.widths[2], alignment: .trailing)
-                Text(F.count(agent.requests)).frame(width: Self.widths[3], alignment: .trailing)
-                Text(F.tokensCell(Double(agent.tokens))).frame(width: Self.widths[4], alignment: .trailing)
-                Text(F.rate(agent.rate)).frame(width: Self.widths[5], alignment: .trailing)
-                Text(historyLabel(agent.result.rawValue)).foregroundStyle(agent.result.color)
-                    .frame(width: Self.widths[6], alignment: .leading).padding(.leading, 8)
-            }
-            .historyTableRow().frame(minHeight: 31)
-            .background(on ? Color.primary.opacity(0.06) : .clear)
+            .font(.system(size: 12)).monospacedDigit().lineLimit(1)
+            .padding(.horizontal, TaskTable.inset).frame(height: 36)
+            .background(RowHighlight(hovered: hovered))
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(selected ? 0.07 : 0)).padding(5))
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? .isSelected : [])
-        .accessibilityLabel([names.title(agent), names.tag(agent), names.when(agent), F.duration(agent.runningMS),
-                             historyLabel(agent.result.rawValue)].compactMap { $0 }.joined(separator: ", "))
+        .buttonStyle(.plain).onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(([title, tag, model, status?.text].compactMap { $0 } + columns.map { $0.name + " " + number($0) }).joined(separator: ", "))
     }
 
-    /// When the conversation worked, on the task's own time scale.
-    private func spans(_ agent: HistoryAgent, on: Bool) -> some View {
-        let start = page.task.start, length = max(1, page.task.last - start)
-        return Canvas { ctx, size in
-            ctx.fill(Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3), with: .color(Color.primary.opacity(0.06)))
-            let color = on ? tint : agent.main ? Color.primary.opacity(0.4) : tint.opacity(0.4)
-            for span in agent.spans {
-                let a = size.width * CGFloat(max(0, span.start - start)) / CGFloat(length)
-                let b = size.width * CGFloat(min(length, span.end - start)) / CGFloat(length)
-                let rect = CGRect(x: a, y: 0, width: max(2, b - a), height: size.height)
-                ctx.fill(Path(roundedRect: rect, cornerRadius: 3), with: .color(color))
-            }
-        }.accessibilityHidden(true)
+    private func number(_ column: TaskColumn) -> String {
+        switch column {
+        case .time: agent.runningMS > 0 ? HistoryFormat.duration(agent.runningMS) : "—"
+        case .speed: HistoryFormat.rate(agent.result == .running ? agent.latestRate ?? agent.rate : agent.rate)
+        default: column.text(agent.usage)
+        }
     }
 }
 
@@ -160,50 +160,6 @@ extension HistoryResult {
         case .failed: .red
         case .interrupted: MainPalette.attention
         default: .secondary
-        }
-    }
-}
-
-/// The subagents of a running task: those at work, then how many finished.
-struct HistoryLiveAgents: View {
-    let page: HistoryTaskPage
-    let names: HistoryAgentNames
-    let now: Int
-    private typealias F = HistoryFormat
-
-    var body: some View {
-        let running = page.agents.filter { !$0.main && $0.result == .running }
-        let finished = page.agents.filter { !$0.main && $0.result != .running }.count
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                HistoryHeading("subagents")
-                Spacer()
-                Text([running.isEmpty ? nil : historyLabel("agentsRunning", F.count(running.count)),
-                      finished > 0 ? historyLabel("agentsMore", F.count(finished)) : nil].compactMap { $0 }.joined(separator: " · "))
-                    .historyNote()
-            }.padding(.bottom, 6)
-            ForEach(running.suffix(8), id: \.id) { agent in
-                Divider()
-                HStack(spacing: 8) {
-                    Circle().fill(HistoryPalette.service(page.task.provider)).frame(width: 6, height: 6).frame(width: 16)
-                    let title = Text(names.title(agent)).lineLimit(1).truncationMode(.tail)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            title
-                            if let tag = names.tag(agent) { HistoryAgentTag(text: tag) }
-                        }
-                        title
-                    }
-                    Spacer(minLength: 12)
-                    Text(agent.model.map { ModelDisplay.name($0, provider: page.task.provider) } ?? "—")
-                        .foregroundStyle(.secondary).frame(width: 92, alignment: .leading)
-                    Group {
-                        if let tool = agent.running { Text(historyLabel("liveTool", tool)).foregroundStyle(.secondary) }
-                        else { Text(F.rate(agent.latestRate)) }
-                    }.frame(width: 92, alignment: .leading)
-                    Text(HistoryLiveCard.clock(now - agent.start)).frame(width: 64, alignment: .trailing)
-                }.historyTableRow().padding(.vertical, 7)
-            }
         }
     }
 }

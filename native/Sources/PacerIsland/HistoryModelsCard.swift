@@ -8,13 +8,13 @@ struct HistoryModelsCard: View {
     let overview: HistoryOverview
     @State private var chosen: HistoryModelChoice?
     @State private var measure = Measure.speed
-    @State private var byHour = false
     @State private var focus: Int?
     private typealias F = HistoryFormat
 
     /// Only live measurements carry a time to first token.
     enum Measure: String, CaseIterable { case speed, ttft }
 
+    private var byHour: Bool { state.query.axis == .hour }
     private var models: [HistoryModelStat] { Array(overview.models.prefix(8)) }
     private func bands(_ m: HistoryModelStat) -> [HistoryBand?] {
         switch measure {
@@ -45,16 +45,14 @@ struct HistoryModelsCard: View {
 
     var body: some View {
         let colors = HistoryModelColors(overview.modelOrder)
-        HistoryCard {
-            HStack(spacing: 8) {
-                HistoryHeading("models")
-                Spacer()
-                MainSegmented(options: Measure.allCases.map { ($0, historyLabel($0.rawValue)) }, selection: $measure, label: historyLabel("models"))
-                MainSegmented(options: [(false, historyLabel("date")), (true, historyLabel("hour"))], selection: $byHour,
-                              label: historyLabel("speed"))
+        MainSection(title: historyLabel("models")) {
+            MainSegmented(options: Measure.allCases.map { ($0, historyLabel($0.rawValue)) }, selection: $measure, label: historyLabel("models"))
+                .padding(.trailing, -4)
+        } content: {
+            HistoryCard {
+                if let model { chart(model, colors.color(model.provider, model.model)) }
+                table(colors)
             }
-            if let model { chart(model, colors.color(model.provider, model.model)) }
-            table(colors)
         }
     }
 
@@ -127,8 +125,7 @@ struct HistoryModelsCard: View {
                 Text(m?.name ?? historyLabel("model"))
             }.frame(maxWidth: .infinity, alignment: .leading)
             Text(m.map { F.tokensCell(Double($0.usage.tokens.total)) } ?? historyLabel("tokens")).frame(width: 62, alignment: .trailing)
-            Text(m.map { F.percentCell($0.share.map { $0 * 100 }) } ?? historyLabel("tokenShare")).frame(width: 50, alignment: .trailing)
-            Text(m.map { F.dollars($0.usage.apiDollars) } ?? historyLabel("column.value")).frame(width: 78, alignment: .trailing)
+            Text(m.map { F.dollars($0.usage.apiDollars) } ?? historyLabel("value")).frame(width: 78, alignment: .trailing)
             HStack(spacing: 8) {
                 if let m {
                     HistoryRangeBar(band: m.speed, top: top, color: colors.color(m.provider, m.model)).frame(width: 96)

@@ -419,9 +419,13 @@ struct HistoryShadeScale: View {
 struct HistoryActivityCard: View {
     @ObservedObject var state: HistoryPageState
     let activity: HistoryActivity
+    /// As tall as the card beside it.
+    var fills = false
     @State private var focus: Int?
     private typealias F = HistoryFormat
-    private let labelWidth: CGFloat = 34, top: CGFloat = 16, pitch: CGFloat = 14
+    private let labelWidth: CGFloat = 34, top: CGFloat = 16
+    /// A few weeks fill half the page's width.
+    private var pitch: CGFloat { fills && Self.weeks(activity) <= 15 ? 17 : 14 }
     private static let shades: [Double] = [0, 0.28, 0.5, 0.74, 1]
 
     private var calendar: Calendar {
@@ -444,44 +448,21 @@ struct HistoryActivityCard: View {
     }
     private static func ms(_ date: Date) -> Int { Int((date.timeIntervalSince1970 * 1000).rounded()) }
     /// The first week drawn: where the records start, and at least twelve weeks.
-    private var firstWeek: Int { min(41, (activity.days.firstIndex { ($0 ?? 0) > 0 } ?? 0) / 7) }
+    private var firstWeek: Int { 53 - Self.weeks(activity) }
+    static func weeks(_ activity: HistoryActivity) -> Int { 53 - min(41, (activity.days.firstIndex { ($0 ?? 0) > 0 } ?? 0) / 7) }
 
     var body: some View {
-        let weeks = 53 - firstWeek
-        HistoryCard {
-            HStack(alignment: .firstTextBaseline) {
-                HistoryHeading("activity", note)
-                Spacer()
+        MainSection(title: historyLabel("activity"), help: historyLabel("activityNote")) {
+            // The day under the pointer, else what the shades mean.
+            if let i = focus, let value = activity.days[i] {
+                Text(L10n.format(date(i), .dateTime.month().day().weekday()) + "  " + (value > 0 ? F.duration(value) : historyLabel("noTasks")))
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+            } else {
                 HistoryShadeScale(shades: [MainPalette.fill] + Self.shades.dropFirst().map { HistoryPalette.amount.opacity($0) })
             }
-            // Beside the days while they are few, above them once they fill the card.
-            if weeks <= 28 {
-                HStack(alignment: .center, spacing: 24) {
-                    Grid(alignment: .leading, horizontalSpacing: 26, verticalSpacing: 16) {
-                        GridRow { facts[0]; facts[1] }
-                        GridRow { facts[2]; facts[3] }
-                    }
-                    Spacer(minLength: 0)
-                    grid.frame(width: labelWidth + CGFloat(weeks) * pitch, height: top + 7 * pitch)
-                }
-            } else {
-                HStack(alignment: .top, spacing: 28) { ForEach(0..<4, id: \.self) { facts[$0] }; Spacer(minLength: 0) }
-                grid.frame(height: top + 7 * pitch)
-            }
+        } content: {
+            HistoryCard(fills: fills) { grid.frame(height: top + 7 * pitch).frame(maxHeight: fills ? .infinity : nil) }
         }
-    }
-
-    private var note: String {
-        guard let i = focus, let value = activity.days[i] else { return historyLabel("activityNote") }
-        return L10n.format(date(i), .dateTime.month().day().weekday()) + "  " + (value > 0 ? F.duration(value) : historyLabel("noTasks"))
-    }
-    private var facts: [HistoryFact] {
-        [HistoryFact("activeDays", historyLabel("days", F.count(activity.activeDays))),
-         HistoryFact("longestStreak", historyLabel("days", F.count(activity.longestStreak))),
-         HistoryFact("currentStreak", historyLabel("days", F.count(activity.currentStreak))),
-         HistoryFact("busiestDay", activity.busiestDay.map {
-             L10n.format(F.date($0), .dateTime.month().day()) + " · " + F.duration(activity.busiestMS)
-         } ?? "—")]
     }
 
     private var grid: some View {
@@ -579,12 +560,7 @@ struct HistorySpendCard: View {
         let bars: [HistoryBar] = spend.values.indices.compactMap { i in
             spend.values[i].map { HistoryBar(index: i, key: spend.provider.displayName, color: color, value: $0) }
         }
-        HistoryCard {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                HistoryHeading("cost", spend.provider.displayName)
-                Spacer()
-                if spend.partial { Text(historyLabel("partial")).historyNote() }
-            }
+        MainSection(title: historyLabel("cost"), note: spend.provider.displayName + (spend.partial ? " · " + historyLabel("partial") : "")) { HistoryCard {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(amount(spend.total)).historyValue(20)
                 if let delta = F.delta(spend.total, spend.previous) {
@@ -606,7 +582,7 @@ struct HistorySpendCard: View {
                             L10n.format(F.date(day), period == .year ? .dateTime.month(.wide) : .dateTime.month().day())
                                 + " · " + amount(highest))
             }
-        }
+        } }
     }
 
     private func amount(_ value: Double) -> String {

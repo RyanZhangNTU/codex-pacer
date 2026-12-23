@@ -45,32 +45,25 @@ struct HistoryQuotaCard: View {
         let weekly = readings.first { $0.provider == provider && $0.minutes == 10080 }
         let short = readings.first { $0.provider == provider && $0.minutes == 300 }
         if let model, model.enabledProviders.contains(provider) {
-            HistoryCard {
-                HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails)
-                HistoryQuotaDetails(model: model, provider: provider)
-            }.id(provider)
+            HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails).id(provider)
         } else if model != nil {
             MainCard { CardRow(title: historyLabel("quotaOff")) }
         }
         if let series = weekly ?? short, series.total.observed != nil {
-            HistoryCard {
-                HistoryHeading("recentHours")
-                HistoryQuotaStrip(allowance: series)
-            }
+            MainSection(title: historyLabel("recentHours")) { HistoryCard { HistoryQuotaStrip(allowance: series) } }
         }
         if let short, !short.windows.isEmpty {
-            HistoryCard {
-                HistoryHeading("windows", historyLabel("windowsNote"))
-                HistoryWindows(state: state, allowance: short)
+            MainSection(title: historyLabel("windows"), note: historyLabel("recentDays", "7")) {
+                HistoryCard { HistoryWindows(state: state, allowance: short) }
             }
         }
         if let weekly, !weekly.cycles.isEmpty {
-            HistoryCard {
-                HistoryHeading("pastCycles", weekly.cycles.contains { $0.value != nil } ? historyLabel("cycleValueNote") : nil)
-                HistoryCycles(allowance: weekly, short: short)
-            }
-            HistoryCard {
-                HistoryHeading("weekly", historyLabel("estimator.note"))
+            MainSection(title: historyLabel("pastCycles")) {
+                if weekly.cycles.contains(where: { $0.value != nil }) {
+                    Text(historyLabel("cycleValueNote")).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                }
+            } content: { HistoryCard { HistoryCycles(allowance: weekly) } }
+            MainSection(title: historyLabel("weekly"), help: historyLabel("estimator.note")) { HistoryCard {
                 if weekly.cycles.contains(where: { !$0.observations.isEmpty }) {
                     HStack(alignment: .top, spacing: 22) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -81,7 +74,7 @@ struct HistoryQuotaCard: View {
                 } else {
                     Text(historyLabel("warmup")).historyNote()
                 }
-            }
+            } }
         }
     }
 
@@ -147,7 +140,6 @@ private func historyBegin(_ rows: [HistoryCycle], _ i: Int) -> Int {
 
 private struct HistoryCycles: View {
     let allowance: HistoryAllowance
-    let short: HistoryAllowance?
     private typealias F = HistoryFormat
     var body: some View {
         let rows = allowance.cycles
@@ -166,7 +158,6 @@ private struct HistoryCycles: View {
                     let parts = [historyLabel("quotaUsed", F.percent(current.used)), current.projected.map { historyLabel("projected", F.percent($0)) }]
                     HistoryLine("cycle", parts.compactMap { $0 }.joined(separator: " · "), divided: average != nil || ran != nil)
                 }
-                if let short { HistoryLine("shortUsed", F.count(short.exhaustedCount)) }
             }.font(.system(size: 12)).frame(width: 242)
         }
     }
@@ -242,6 +233,7 @@ private struct HistoryDots: View {
             max((row.apiDollars ?? 0) / 100, row.observations.map(\.dollarsPerPoint).max() ?? 0)
         }.max() ?? 0
         let ticks = HistoryScale.ticks(to: maximum), top = ticks.last ?? 1
+        Text(historyLabel("point")).historyNote()
         Chart {
             ForEach(Array(rows.indices), id: \.self) { i in
                 let row = rows[i]
@@ -285,10 +277,9 @@ private struct HistoryDots: View {
         }
         .historyYAxis(ticks: ticks, padding: 4) { top >= 10 ? F.wholeDollars($0) : "$" + F.number($0, 2) }
         .frame(height: 154)
-        VStack(alignment: .leading, spacing: 4) {
+        FlowRow(spacing: 14, lineSpacing: 4) {
             HistoryLegendItem(color: color, title: historyLabel("onlyLocal"))
             HistoryLegendItem(color: .gray.opacity(0.5), title: historyLabel("alsoOther"))
-            Text(historyLabel("point")).historyNote()
         }
     }
 }
@@ -426,20 +417,15 @@ struct HistoryBalance: View {
     @State private var showsWallet = false
     var body: some View {
         if provider == .deepseek {
-            HistoryCard {
-                HStack {
-                    Text(L10n.text("deepseek.section.balance")).font(.headline)
-                    Spacer()
-                    if let balance = model.deepseekWallet.balance {
-                        Text(DeepSeekDayDial.amount(balance.total)).historyValue(20)
-                    }
-                    Text(model.deepseekBalanceFreshness).historyNote()
-                }
+            MainSection(title: L10n.text("deepseek.section.balance")) {
+                Text(model.deepseekBalanceFreshness).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            } content: { HistoryCard {
+                Text(model.deepseekWallet.balance.map { DeepSeekDayDial.amount($0.total) } ?? "—").historyValue(20)
                 if let week = DeepSeekSoloPresentation.week(model.deepseekWallet) {
                     CardDisclosure(title: historyLabel("wallet"), summary: showsWallet ? nil : week.title, isExpanded: $showsWallet)
                     if showsWallet { WeekBarsChart(value: week, tint: provider.tint, onMainPage: true) }
                 }
-            }
+            } }
         } else {
             if let connection = model.harnessAccount(provider) {
                 HistoryCard {

@@ -12,9 +12,10 @@ package struct HistoryLiveTasks: Sendable {
 extension HistoryRecorder {
     /// The pages of tasks that run now, read again after each of their replies.
     /// Only their own records since yesterday's midnight are read, so it takes
-    /// a few milliseconds. Shares of the weekly quota need weeks of readings;
-    /// they are on the task's own page.
-    package func liveTasks(_ ids: Set<String>, now: Date, calendar: Calendar = .current) async throws -> HistoryLiveTasks {
+    /// a few milliseconds. What a point of the weekly quota is worth takes weeks
+    /// of readings, so `points` brings it from `today`.
+    package func liveTasks(_ ids: Set<String>, points: [AgentProvider: HistoryQuotaPoint] = [:], now: Date,
+                           calendar: Calendar = .current) async throws -> HistoryLiveTasks {
         guard !ids.isEmpty else { return .init() }
         let pricing = try HistoryPricing.current()
         let today = calendar.startOfDay(for: now)
@@ -25,7 +26,7 @@ extension HistoryRecorder {
         var query = HistoryQuery(.day, anchor: start)
         query.days = 2
         let data = HistoryAnalytics(days: [HistoryDay.only(ids, of: days)], query: query, now: now, calendar: calendar,
-                                    pricing: pricing, since: epoch.since)
+                                    pricing: pricing, since: epoch.since, points: points)
         var result = HistoryLiveTasks()
         for id in ids {
             guard let page = data.taskPage(id, live: true) else { continue }
@@ -36,54 +37,32 @@ extension HistoryRecorder {
     }
 }
 
-/// Today so far, yesterday to compare with, and the tasks that ended last.
+/// Today so far and the tasks that ended last.
 package struct HistoryToday: Sendable {
-    package struct Service: Sendable {
-        package let provider: AgentProvider
-        package let usage: HistoryUsage
-        /// By the clock hour, 0 to 23.
-        package let hours: [HistoryUsage]
-        /// How far its weekly quota meter rose today.
-        package let quota: Double?
-    }
-    /// The clock hour the numbers end in.
-    package let hour: Int
     package let usage: HistoryUsage
-    /// Every service together, by the clock hour.
-    package let hours: [HistoryUsage]
-    package let services: [Service]
-    /// The whole day before, if it has records.
-    package let yesterday: HistoryUsage?
+    /// How far each weekly quota's meter rose today.
+    package let quota: [AgentProvider: Double]
     /// Newest first; a task that ran past midnight counts once. Runs that
     /// Claude gave to Codex are part of their Claude tasks.
     package let ended: [HistoryTaskRow]
     /// For the cancellable title lookup only.
     package let originals: [HistorySegment]
+    /// What a point of each weekly quota is worth.
+    package let points: [AgentProvider: HistoryQuotaPoint]
 
     init(_ rollups: [HistoryDayRollup], now: Date, calendar: Calendar, hideProjectNames: Bool, limit: Int) {
         let start = calendar.startOfDay(for: now).historyMS
-        hour = calendar.component(.hour, from: now)
-        func total(_ cells: [HistoryRollupCell]) -> HistoryUsage {
-            cells.reduce(into: HistoryUsage()) { $0.add($1.usage) }
-        }
-        func hourly(_ cells: [HistoryRollupCell]) -> [HistoryUsage] {
-            (0..<24).map { hour in total(cells.filter { $0.hour == hour }) }
-        }
         let today = rollups.first { $0.day == start }
-        let cells = today?.cells ?? []
-        usage = total(cells)
-        hours = hourly(cells)
-        services = Set(cells.map(\.key.provider)).union(today?.quota.keys.map { $0 } ?? []).sorted(by: HarnessRegistry.orderedBefore).map { provider in
-            let own = cells.filter { $0.key.provider == provider }
-            let rises = today?.quota[provider]?.compactMap(\.observed)
-            return Service(provider: provider, usage: total(own), hours: hourly(own),
-                           quota: rises.flatMap { $0.isEmpty ? nil : $0.reduce(0, +) })
+        usage = (today?.cells ?? []).reduce(into: HistoryUsage()) { $0.add($1.usage) }
+        quota = (today?.quota ?? [:]).compactMapValues { hours in
+            let rises = hours.compactMap(\.observed)
+            return rises.isEmpty ? nil : rises.reduce(0, +)
         }
-        yesterday = rollups.first { $0.day < start && !$0.cells.isEmpty }.map { total($0.cells) }
         let rows = HistoryTaskIndex.merged(rollups.flatMap(\.tasks)).filter { ![.running, .waiting].contains($0.result) && $0.origin == .direct }
             .sorted { ($0.last, $0.id) > ($1.last, $1.id) }.prefix(limit)
         ended = rows.map { hideProjectNames ? $0.hidingProject : $0 }
         originals = hideProjectNames ? [] : rows.compactMap(\.original)
+        points = rollups.reduce(into: [:]) { $0.merge($1.points) { _, newer in newer } }
     }
 }
 

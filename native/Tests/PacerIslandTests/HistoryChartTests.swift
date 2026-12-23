@@ -54,25 +54,53 @@ final class HistoryChartTests: XCTestCase {
         XCTAssertEqual(tops([0.2, 0.1]), [true, false])
     }
 
-    /// Titles come first: a column without values is left out, and the model's
-    /// goes when the window is narrow.
-    func testTheTaskTableFitsItsWindow() {
-        func row(_ id: String, cny: Double? = nil) -> HistoryTaskRow {
-            var usage = HistoryUsage()
-            usage.tokens.output = 4_800_000; usage.runningMS = 45_540_000; usage.cny = cny
-            return .init(day: 0, id: id, provider: .claude, project: "sample-app", host: nil, model: "claude-opus-5-6", origin: .direct,
-                         transport: .local, start: 0, last: 1, result: .completed, usage: usage,
-                         rate: .init(median: 93, samples: 9, ttftMS: nil, ttftSamples: 0))
+    /// Every table of tasks has the same numbers in the same order. A narrow
+    /// window leaves one out, but never the one the rows are sorted by.
+    func testTaskTablesFitTheirWindow() {
+        XCTAssertEqual(TaskColumn.running(695), [.turn, .tokens, .value, .quota, .speed])
+        XCTAssertEqual(TaskColumn.endings(695), [.time, .tokens, .value, .quota, .ended])
+        XCTAssertEqual(TaskColumn.all(695), [.time, .tokens, .value, .quota, .speed])
+        XCTAssertEqual(TaskColumn.running(575), [.turn, .value, .quota, .speed])
+        XCTAssertEqual(TaskColumn.endings(575), [.time, .value, .quota, .ended])
+        for sort in HistoryTaskSort.allCases {
+            for width in [575.0, 695] {
+                let columns = TaskColumn.all(width, sorted: sort.column)
+                XCTAssertEqual(columns.count, width == 575 ? 4 : 5)
+                if let column = sort.column { XCTAssertTrue(columns.contains(column), sort.rawValue) }
+            }
         }
-        let free = HistoryTasks.widths(for: [row("a"), row("b")]), paid = HistoryTasks.widths(for: [row("a"), row("b", cny: 3.2)])
-        XCTAssertEqual(free.count, 7)
-        XCTAssertEqual(free[6], 0, "No task has an amount")
-        XCTAssertGreaterThan(paid[6], 0)
-        XCTAssertEqual(Array(free.prefix(5)), Array(paid.prefix(5)))
-        XCTAssertEqual(HistoryTasks.widths(for: []).max(), 0, "An empty card brings no column back")
-        // The page's narrowest and usual widths, without the card's margins.
-        XCTAssertTrue(HistoryTasks.fitsModel(free, in: 659))
-        XCTAssertFalse(HistoryTasks.fitsModel(free, in: 420))
+    }
+
+    /// A quota is a share of the week's; a paid service shows what it charged.
+    func testTaskNumbersWithoutAReading() {
+        var usage = HistoryUsage()
+        XCTAssertEqual([TaskColumn.time, .value, .quota].map { $0.text(usage) }, ["—", "—", "—"])
+        XCTAssertEqual([TaskColumn.time, .tokens, .value, .quota].map { $0.text(nil) }, ["", "", "", ""])
+        usage.runningMS = 60_000; usage.estimatedPoints = 0.4
+        XCTAssertEqual([TaskColumn.time, .quota].map { $0.text(usage) }, [HistoryFormat.duration(60_000), HistoryFormat.percentCell(0.4)])
+        usage.cny = 3.2
+        XCTAssertEqual(TaskColumn.quota.text(usage), HistoryFormat.money(3.2))
+    }
+
+    func testSubagentsAtWorkComeFirstThenTheCostliest() {
+        func conversation(_ id: String, main: Bool = false, _ result: HistoryResult = .completed, dollars: Double? = nil) -> HistoryAgent {
+            HistoryAgent(id: id, main: main, model: nil, start: 0, last: 1, spans: [], runningMS: 1, requests: 1, tools: 0, tokens: 1,
+                         rate: nil, result: result, usage: dollars.map { var usage = HistoryUsage(); usage.api.output = $0; return usage })
+        }
+        let agents = [conversation("cheap", dollars: 1), conversation("new", .running), conversation("unknown"),
+                      conversation("main", main: true, dollars: 2), conversation("costly", dollars: 9), conversation("newer", .running, dollars: 5)]
+        XCTAssertEqual(HistoryAgentsCard.order(agents).map(\.id), ["main", "new", "newer", "costly", "cheap", "unknown"])
+    }
+
+    /// New records fill twelve weeks; a longer history grows to a year.
+    func testActivityStartsWithTheRecords() {
+        func weeks(_ first: Int?) -> Int {
+            var days = [Int?](repeating: 0, count: 53 * 7)
+            if let first { days[first * 7 + 3] = 60_000 }
+            return HistoryActivityCard.weeks(.init(start: 0, days: days, activeDays: 1, highlight: nil))
+        }
+        XCTAssertEqual([52, 41, 40, 10, 0].map(weeks), [12, 12, 13, 43, 53])
+        XCTAssertEqual(weeks(nil), 53)
     }
 
     func testLiveChartWindowHoldsTheTurn() {

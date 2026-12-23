@@ -53,9 +53,7 @@ package struct HistoryActivity: Codable, Sendable {
     package let start: Int
     /// Running milliseconds for each day; nil after today or before recording.
     package let days: [Int?]
-    package let activeDays, longestStreak, currentStreak: Int
-    package let busiestDay: Int?
-    package let busiestMS: Int
+    package let activeDays: Int
     /// The displayed week or month. A year has none.
     package let highlight: [Int]?
 }
@@ -513,21 +511,9 @@ struct HistoryOverviewBuilder {
             guard let next = cal.date(byAdding: .day, value: 1, to: date) else { break }
             date = next
         }
-        var active = 0, longest = 0, run = 0, busiest: Int?, busiestMS = 0
-        for (i, value) in values.enumerated() {
-            guard let value, value > 0 else { run = 0; continue }
-            active += 1; run += 1; longest = max(longest, run)
-            if value > busiestMS { busiestMS = value; busiest = cal.date(byAdding: .day, value: i, to: first)?.historyMS }
-        }
-        // A streak that reaches yesterday continues until today ends.
-        var currentRun = 0
-        var i = values.lastIndex { $0 != nil } ?? -1
-        if i >= 0, (values[i] ?? 0) == 0 { i -= 1 }
-        while i >= 0, let value = values[i], value > 0 { currentRun += 1; i -= 1 }
         var highlight: [Int]?
         if query.period == .week || query.period == .month { highlight = [current.lowerBound, bounds.end] }
-        return HistoryActivity(start: first.historyMS, days: values, activeDays: active, longestStreak: longest,
-                               currentStreak: currentRun, busiestDay: busiest, busiestMS: busiestMS, highlight: highlight)
+        return HistoryActivity(start: first.historyMS, days: values, activeDays: values.filter { ($0 ?? 0) > 0 }.count, highlight: highlight)
     }
 
     // MARK: Models

@@ -34,8 +34,8 @@ final class OverviewState: ObservableObject {
         var details: [String: HistoryLiveDetail] = [:]
         /// The tasks read, by History id.
         var read: Set<String> = []
-        /// The tasks asked about, by the island's id; until then a card keeps their chart's place.
-        var answered: Set<String> = []
+        /// What a point of each weekly quota was worth in this read.
+        var points: [AgentProvider: HistoryQuotaPoint] = [:]
     }
     struct Day {
         var today: HistoryToday?
@@ -94,15 +94,6 @@ final class OverviewState: ObservableObject {
         reads = value
         if value { watch() } else { stop() }
     }
-    /// History has not said yet what it has of a running task.
-    func pending(_ activity: SessionActivity) -> Bool {
-        connected && Self.recorded.contains(activity.provider) && !live.answered.contains(activity.id)
-    }
-    private static let recorded: Set<AgentProvider> = [.codex, .claude, .deepseek]
-    /// How much of each weekly quota today has used.
-    var quotaToday: [AgentProvider: Double] {
-        Dictionary((day.today?.services ?? []).compactMap { service in service.quota.map { (service.provider, $0) } }, uniquingKeysWith: { first, _ in first })
-    }
     func follow(_ value: Following) {
         guard value != following else { return }
         // The task that ended is written a moment later.
@@ -139,22 +130,32 @@ final class OverviewState: ObservableObject {
         let revision = await actions.revision(DateInterval(start: start, end: now.addingTimeInterval(1)))
         guard !Task.isCancelled else { return }
         let wanted = Set(live.ids.filter { following.active.contains($0.value) }.keys)
-        if revision != liveRevision || wanted != live.read || following.active != live.answered {
-            let tasks = try? await Self.detached { try await actions.liveTasks(wanted) }
+        if revision != liveRevision || wanted != live.read || points != live.points {
+            await readTasks(actions, wanted, revision: revision)
             guard !Task.isCancelled else { return }
-            liveRevision = revision
-            var next = live
-            next.read = wanted
-            next.answered = following.active
-            if let tasks {
-                next.tasks = tasks
-                next.details = next.details.filter { tasks.pages[$0.key] != nil }
-            }
-            live = next
         }
         if !hidden { await name(actions, now: now) }
         guard !Task.isCancelled else { return }
         await readDay(actions, now: now, midnight: midnight, revision: revision)
+        // The first look learns only now what a point of each quota is worth.
+        guard !Task.isCancelled, points != live.points, !wanted.isEmpty else { return }
+        await readTasks(actions, wanted, revision: revision)
+    }
+    private var points: [AgentProvider: HistoryQuotaPoint] { day.today?.points ?? [:] }
+
+    private func readTasks(_ actions: HistorySourceActions, _ wanted: Set<String>, revision: UInt64) async {
+        let points = points
+        let tasks = try? await Self.detached { try await actions.liveTasks(wanted, points) }
+        guard !Task.isCancelled else { return }
+        liveRevision = revision
+        var next = live
+        next.read = wanted
+        next.points = points
+        if let tasks {
+            next.tasks = tasks
+            next.details = next.details.filter { tasks.pages[$0.key] != nil }
+        }
+        live = next
     }
 
     private func readDay(_ actions: HistorySourceActions, now: Date, midnight: Date, revision: UInt64) async {

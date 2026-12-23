@@ -149,6 +149,9 @@ package struct HistoryAgent: Codable, Sendable, Equatable {
     /// Only on a live page: the newest request's speed and the call that runs now.
     package var latestRate: Double?
     package var running: String?
+    /// What it used. A quick look at a running task has it only for the
+    /// subagents still at work.
+    package var usage: HistoryUsage?
 }
 /// A tool call or background job that has started and not ended.
 package struct HistoryOpenWork: Codable, Sendable, Equatable {
@@ -491,6 +494,7 @@ extension HistoryAnalytics {
                     agent.latestRate = p.details.last { $0.rate != nil }?.rate
                     agent.running = openWork(list, since: start).last { !$0.background }?.tool
                 }
+                if !wanted || !isMain && ending == .running { agent.usage = usage(list, in: current) }
                 return agent
             }
             agents = ([id] + children).prefix(256).compactMap(conversation)

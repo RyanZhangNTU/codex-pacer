@@ -89,9 +89,9 @@ struct HistorySourceActions: Sendable {
     var liveIDs: @Sendable ([HistoryLiveCandidate]) async -> [String: String] = { _ in [:] }
     /// The clock live readings count from.
     var now: @Sendable () -> Date = { Date() }
-    /// Overview's reads: the tasks that run now, and today without project
-    /// names if they are hidden.
-    var liveTasks: @Sendable (Set<String>) async throws -> HistoryLiveTasks = { _ in .init() }
+    /// Overview's reads: the tasks that run now, with what a point of each
+    /// weekly quota is worth, and today without project names if they are hidden.
+    var liveTasks: @Sendable (Set<String>, [AgentProvider: HistoryQuotaPoint]) async throws -> HistoryLiveTasks = { _, _ in .init() }
     var today: @Sendable (Bool) async throws -> HistoryToday? = { _ in nil }
     /// What these open calls of a running task run, and these subagents' names.
     var running: @Sendable (String, [HistorySegment], Set<String>, Set<String>) async -> HistoryLiveDetail = { _, _, _, _ in .init() }
@@ -106,7 +106,7 @@ struct HistorySourceActions: Sendable {
                 return HistoryDisplay(overview: overview)
             }
             let query = route.isQuota ? HistoryQuery(.day, anchor: clock) : route.query
-            let data = try await recorder.analytics(query, now: clock)
+            let data = try await recorder.analytics(query, now: clock, shared: !route.isQuota)
             try Task.checkCancellation()
             return HistoryDisplay(data, route: route)
         }, lookup: { records, id in
@@ -131,7 +131,7 @@ struct HistorySourceActions: Sendable {
         actions.revision = { await recorder.revision(in: $0) }
         actions.now = now
         actions.liveIDs = { await lookup?.liveTaskIDs($0) ?? [:] }
-        actions.liveTasks = { try await recorder.liveTasks($0, now: now()) }
+        actions.liveTasks = { try await recorder.liveTasks($0, points: $1, now: now()) }
         actions.today = { try await recorder.today(now: now(), hideProjectNames: $0) }
         actions.running = { id, segments, calls, agents in
             await lookup?.running(id, segments: segments, calls: calls, agents: agents, hideProjectNames: false) ?? .init()
@@ -454,9 +454,6 @@ final class HistoryPageState: ObservableObject {
         route = HistoryRoute(query: q)
         page = nil
         reload()
-    }
-    func openDay(_ ms: Int) {
-        openTasks { $0.range = .day(ms) }
     }
     /// Opens Tasks with the Stats filters plus the picked range, model or
     /// hour of the week. Each can be changed there.

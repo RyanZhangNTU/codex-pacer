@@ -56,6 +56,10 @@ enum HistoryFormat {
     static func source(_ row: HistoryTaskRow, names: HistoryMachineNames = .init()) -> String? {
         row.sourceTag(names)
     }
+    /// When a task ran: "09:03–09:05", or "05:40–now" while it runs.
+    static func times(_ row: HistoryTaskRow) -> String {
+        time(row.start) + "–" + (row.result == .running ? historyLabel("liveNowMark").lowercased(with: L10n.locale) : time(row.last))
+    }
     // In page subtitles the date and result follow the tag. Shorten only
     // its trailing machine name, leaving the collaboration prefix intact.
     static func compactTag(_ tag: String) -> String {
@@ -180,7 +184,6 @@ enum HistoryChart {
     static let labelFont = Font.system(size: 10).monospacedDigit()
     static let grid = MainPalette.separator.opacity(0.8)
     static let hairline: CGFloat = 0.5
-    static let weekWidth = MarkDimension.ratio(0.44)
     static let secondaryOpacity = 0.32
     static let reference = Color.secondary.opacity(0.55)
     static let dashed = StrokeStyle(lineWidth: 1, dash: [4, 4])
@@ -246,25 +249,15 @@ struct HistoryBarShape: Shape {
 }
 
 struct HistoryCard<Content: View>: View {
+    /// As tall as the card beside it.
+    var fills = false
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 12) { content }
             .font(.system(size: 12.5)).monospacedDigit()
             .padding(.horizontal, 18).padding(.vertical, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: fills ? .infinity : nil, alignment: .topLeading)
             .mainCardSurface(radius: 14)
-    }
-}
-
-struct HistoryHeading: View {
-    let key: String
-    var note: String? = nil
-    init(_ key: String, _ note: String? = nil) { self.key = key; self.note = note }
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(historyLabel(key)).font(.system(size: 13.5, weight: .semibold)).accessibilityAddTraits(.isHeader)
-            if let note { Text(note).historyNote() }
-        }
     }
 }
 
@@ -291,6 +284,47 @@ struct HistoryFact: View {
     }
 }
 
+/// A number under its name, side by side with others at the top of a card.
+struct HistoryNumber<Value: View>: View {
+    let name: String
+    @ViewBuilder let value: Value
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name).font(.system(size: 12)).foregroundStyle(.secondary)
+            value
+        }
+        .lineLimit(1).fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Numbers spread over the width of a card.
+struct HistoryNumbers: View {
+    struct Item {
+        let name, value: String
+        /// Beside the value, smaller.
+        var note: String?
+        /// A reading that is no longer live.
+        var faint = false
+        var help = ""
+    }
+    let items: [Item]
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            ForEach(items.indices, id: \.self) { i in
+                let item = items[i]
+                if i > 0 { Spacer(minLength: 10) }
+                HistoryNumber(name: item.name) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(item.value).historyValue().foregroundStyle(item.faint ? .secondary : .primary)
+                        if let note = item.note { Text(note).historyNote() }
+                    }
+                }.help(item.help)
+            }
+        }
+    }
+}
+
 struct HistoryLine: View {
     let key, value: String
     /// Off for a line with nothing above it.
@@ -301,6 +335,18 @@ struct HistoryLine: View {
             if divided { Rectangle().fill(MainPalette.separator).frame(height: 1) }
             HStack { Text(historyLabel(key)); Spacer(); Text(value).multilineTextAlignment(.trailing) }
         }
+    }
+}
+
+/// A page or list with nothing to show.
+struct HistoryNothing: View {
+    var filtered = false
+    var clear: () -> Void = {}
+    var body: some View {
+        VStack(spacing: 12) {
+            Text(historyLabel(filtered ? "noMatch" : "empty")).font(.system(size: 13)).foregroundStyle(.secondary)
+            if filtered { Button(historyLabel("clearFilters"), action: clear).buttonStyle(.main) }
+        }.frame(maxWidth: .infinity).padding(.vertical, 56)
     }
 }
 

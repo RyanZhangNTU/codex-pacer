@@ -192,7 +192,7 @@ struct HistoryQuotaEstimator: Sendable {
     let provider: AgentProvider
     let minutes: Int
     let scope: String
-    let cycles: [Cycle]
+    private(set) var cycles: [Cycle]
     /// Windows before the latest plan change: shown and used for attribution,
     /// never for averages, the typical cap, comparisons or the token mix.
     private let archivedCount: Int
@@ -435,6 +435,17 @@ struct HistoryQuotaEstimator: Sendable {
         let quarter = (sorted.count - (sorted.count + 3) / 4)..<sorted.count
         return (median(quarter), quarter.map { order[$0] }, false)
     }
+
+    /// Takes the shared estimate for the windows it knows.
+    mutating func adopt(_ prices: HistoryPrices) {
+        guard minutes == 10080 else { return }
+        for i in cycles.indices {
+            if let dollars = prices.dollars(cycles[i], provider: provider, scope: scope) { cycles[i].point = dollars }
+        }
+    }
+
+    /// What a point costs now, for usage read without the meter's history.
+    var latest: HistoryQuotaPoint? { cycles.last.flatMap { cycle in cycle.point.map { HistoryQuotaPoint(scope: scope, dollars: $0) } } }
 
     func point(at: Int, scope: String?) -> Double? {
         guard self.scope == scope, let first = cycles.first, at >= first.first.at else { return nil }

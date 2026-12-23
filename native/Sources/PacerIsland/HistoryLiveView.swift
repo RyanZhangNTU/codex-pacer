@@ -104,9 +104,9 @@ struct HistoryLivePulse: NSViewRepresentable {
     }
 }
 
-/// The running task's own readings at the top of its page. The stage, live
-/// speed, turn time and estimate come from the task's row in the island when
-/// it runs on this Mac; History supplies the rest.
+/// What a running task does now and its turn so far, at the top of its page.
+/// The step, live speed, turn time and estimate come from the task's row on
+/// the island while it has one; History supplies the rest.
 struct HistoryLiveSection: View {
     @ObservedObject var state: HistoryPageState
     let page: HistoryTaskPage
@@ -166,130 +166,79 @@ struct HistoryLiveCard: View {
     }
 
     private func name(_ work: HistoryOpenWork) -> String {
-        state.live.commands[work.id] ?? work.tool ?? "—"
+        state.live.commands[work.id].map(OverviewTask.command) ?? work.tool.map(OverviewTask.tool) ?? "—"
     }
 
-    private var subagents: [HistoryAgent] { page.agents.filter { !$0.main } }
-
-    private func stage(_ presentation: ActivityTaskRowPresentation?) -> String {
-        if let status = presentation?.status, !status.isEmpty { return status }
-        let running = subagents.filter { $0.result == .running }.count
-        if running > 0 { return L10n.text(running == 1 ? "activity.subagent_running" : "activity.subagents_running", running) }
-        if live.state == .background { return L10n.text("activity.background_wait") }
-        if let call = live.open.last(where: { !$0.background }) { return historyLabel("liveTool", name(call)) }
-        return historyLabel("liveWorking")
+    /// What it does now, as Overview says it.
+    private func step(_ presentation: ActivityTaskRowPresentation?) -> OverviewTask.Step {
+        guard let presentation else { return .init(page, live: live, commands: state.live.commands) }
+        var detail = HistoryLiveDetail()
+        detail.commands = state.live.commands
+        return OverviewTask(presentation, page: page, detail: detail).step
     }
 
     @ViewBuilder private func content(_ now: Date, _ presentation: ActivityTaskRowPresentation?) -> some View {
         let at = Self.ms(now)
-        let turnStart = presentation?.activity.turnStartedAt.map(Self.ms) ?? live.turnStart
-        let quiet = at - max(live.lastEvent, presentation?.activity.lastObserved.map(Self.ms) ?? 0)
         HistoryCard {
-            HStack(alignment: .center, spacing: 8) {
-                HistoryLivePulse(color: tint).frame(width: 15, height: 15).accessibilityHidden(true)
-                Text(stage(presentation)).font(.system(size: 13.5, weight: .semibold)).lineLimit(1)
-                Text(historyLabel("liveTurn", Self.clock(at - turnStart))).historyNote().monospacedDigit()
-                Spacer(minLength: 8)
-                // A long step is normal; only say so once nothing has arrived for a while.
-                if quiet >= 15_000 {
-                    Text(historyLabel("liveQuiet", F.duration(quiet / 1000 * 1000))).historyNote().monospacedDigit()
-                }
-                if let ring = presentation?.progressRing, let percent = ring.percent {
-                    HistoryLiveRing(fraction: ring.fraction, tint: tint)
-                    Text(F.percent(Double(percent))).font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
-                }
-            }
-            .accessibilityElement(children: .combine)
-            HStack(alignment: .top, spacing: 10) {
-                speedTile(presentation, at: at)
-                contextTile(presentation)
-                tokenTile
-                amountTile
-            }
-            HistoryLiveChart(page: page, live: live, now: at, commands: state.live.commands)
-            if !subagents.isEmpty {
-                HistoryLiveAgents(page: page, names: HistoryAgentNames(agents: page.agents, names: state.live.agents), now: at)
-            }
-            if !live.open.isEmpty { openWork(at) }
+            header(presentation, at: at).accessibilityElement(children: .combine)
+            HistoryNumbers(items: numbers(presentation, at: at)).padding(.top, 2)
+            HistoryLiveChart(page: page, live: live, now: at, commands: state.live.commands).padding(.top, 6)
+            // The line at the top names a call that runs alone.
+            if live.open.count > 1 || live.open.contains(where: \.background) { openWork(at) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(historyLabel("live"))
     }
 
-    private func tile<Chart: View>(_ title: String, _ value: String, _ note: String?, @ViewBuilder chart: () -> Chart) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).historyNote().lineLimit(1)
-            Text(value).historyValue(18)
-            chart().frame(height: 22, alignment: .bottom)
-            Text(note ?? " ").historyNote().lineLimit(1).truncationMode(.tail)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(MainPalette.fill, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .accessibilityElement(children: .combine)
+    private func header(_ presentation: ActivityTaskRowPresentation?, at: Int) -> some View {
+        let step = step(presentation), waiting = presentation?.attention != nil || presentation?.phase == .waitingForInput
+        let quiet = at - max(live.lastEvent, presentation?.activity.lastObserved.map(Self.ms) ?? 0)
+        return HStack(spacing: 8) {
+            HistoryLivePulse(color: tint).frame(width: 15, height: 15).accessibilityHidden(true)
+            Text(step.text).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(waiting ? MainPalette.attention : .primary).fixedSize()
+            if let command = step.command { Text(command).font(.system(size: 12, design: .monospaced)) }
+            if step.others > 0 { Text("+" + F.count(step.others)).foregroundStyle(.secondary).fixedSize() }
+            if let since = step.since { Text(Self.clock(at - Self.ms(since))).foregroundStyle(.secondary).fixedSize() }
+            Spacer(minLength: 8)
+            // A long step is normal; only say so once nothing has arrived for a while.
+            if quiet >= 15_000, step.since == nil { Text(historyLabel("liveQuiet", F.duration(quiet / 1000 * 1000))).historyNote().fixedSize() }
+            if let ring = presentation?.progressRing, let percent = ring.percent {
+                HistoryLiveRing(fraction: ring.fraction, tint: tint)
+                Text(F.percent(Double(percent))).font(.system(size: 12.5, weight: .semibold)).fixedSize()
+            }
+        }.lineLimit(1)
     }
 
-    private func speedTile(_ presentation: ActivityTaskRowPresentation?, at: Int) -> some View {
+    /// The turn so far, in the order of the task tables, and the context.
+    private func numbers(_ presentation: ActivityTaskRowPresentation?, at: Int) -> [HistoryNumbers.Item] {
+        let turn = live.turn, start = presentation?.activity.turnStartedAt.map(Self.ms) ?? live.turnStart
         let fresh = presentation?.rate.flatMap { $0.isFresh ? $0.value : nil }
-        let when = historyLabel(fresh != nil ? "liveNow" : "liveLastRequest")
-        return tile(historyLabel("speed"), F.rate(fresh ?? live.rate),
-                    subagents.isEmpty ? when : historyLabel("mainNote", when)) {
-            HistoryRateBars(samples: live.timeline, color: tint)
-        }
-    }
-
-    private func contextTile(_ presentation: ActivityTaskRowPresentation?) -> some View {
-        let level = presentation?.contextLevel
-        let percent = level.map { $0.fraction * 100 } ?? live.contextPercent
-        let compacting = presentation?.isCompacting == true
+        let level = presentation?.contextLevel, compacting = presentation?.isCompacting == true
         let used = level?.usedTokens ?? live.context, capacity = level?.capacityTokens ?? live.capacity
-        var note: String?
-        if live.compactions > 0 { note = historyLabel("liveCompactions", F.count(live.compactions)) }
-        else if let used, let capacity, capacity > 0 { note = F.tokens(Double(used)) + " / " + F.tokens(Double(capacity)) }
-        return tile(historyLabel("context"), compacting ? L10n.text("activity.compacting_context") : F.percent(percent), note) {
-            HistoryGauge(fraction: (percent ?? 0) / 100, tint: (percent ?? 0) >= 85 ? MainPalette.attention : tint)
-        }
-    }
-
-    private var tokenTile: some View {
-        let t = live.turn.tokens
-        let share = t.total > 0 ? min(100, Double(live.agentTokens) * 100 / Double(t.total)) : nil
-        let note = !subagents.isEmpty ? historyLabel("subagentShare", F.percent(share))
-            : t.total > 0 ? historyLabel("hitShort") + " " + F.percent(t.hitPercent) : nil
-        return tile(historyLabel("liveTurnTokens"), F.tokens(Double(t.total)), note) {
-            HistoryStackBar(parts: [(t.read, HistoryPalette.read), (t.write, HistoryPalette.write), (t.input, HistoryPalette.input), (t.output, HistoryPalette.output)])
-        }
-    }
-
-    private var amountTile: some View {
-        let turn = live.turn, recent = live.recent
-        let key = turn.cny != nil ? "liveTurnCost" : turn.credits != nil ? "liveTurnCredits"
-            : turn.estimatedPoints != nil ? "liveTurnQuota" : "value"
-        let value = key == "value" ? F.dollars(turn.apiDollars) : F.amount(turn)
-        let pace = key == "value" ? F.dollars(recent.apiDollars) : F.amount(recent)
-        return tile(historyLabel(key), value, historyLabel("liveRecent", pace)) {
-            if key != "value", let dollars = turn.apiDollars {
-                Text(historyLabel("value") + " " + F.dollars(dollars)).historyNote().lineLimit(1)
-            } else { Color.clear }
-        }
+        let room = used.flatMap { used in capacity.map { F.tokens(Double(used)) + " / " + F.tokens(Double($0)) } }
+        return [
+            .init(name: TaskColumn.turn.name, value: Self.clock(at - start), help: TaskColumn.turn.help),
+            .init(name: historyLabel("tokens"), value: F.tokens(Double(turn.tokens.total))),
+            .init(name: historyLabel("value"), value: F.dollars(turn.apiDollars), help: TaskColumn.value.help),
+            HistoryTaskView.quota(turn),
+            .init(name: historyLabel("speed"), value: F.rate(fresh ?? live.rate), faint: fresh == nil),
+            .init(name: historyLabel("context"), value: compacting ? L10n.text("activity.compacting_context") : F.percent(level.map { $0.fraction * 100 } ?? live.contextPercent),
+                  note: compacting ? nil : room)
+        ]
     }
 
     private func openWork(_ at: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HistoryHeading("liveOpen").padding(.bottom, 6)
             ForEach(live.open.suffix(5), id: \.id) { work in
-                Divider()
+                RowDivider(leading: 0)
                 HStack(spacing: 8) {
-                    Image(systemName: work.background ? "clock.arrow.circlepath" : "terminal")
-                        .font(.system(size: 11)).foregroundStyle(.secondary).frame(width: 16)
-                    Text(name(work)).lineLimit(1).truncationMode(.middle)
+                    Text(name(work)).font(.system(size: 11.5, design: .monospaced)).truncationMode(.middle)
+                    if work.background { Text(historyLabel("background")).foregroundStyle(.secondary).fixedSize() }
                     Spacer(minLength: 12)
-                    Text(historyLabel(work.background ? "background" : "foreground")).foregroundStyle(.secondary)
-                        .frame(width: 92, alignment: .leading)
-                    Text(Self.clock(at - work.start)).frame(width: 64, alignment: .trailing)
-                }.historyTableRow().padding(.vertical, 7)
+                    Text(Self.clock(at - work.start)).foregroundStyle(.secondary).fixedSize()
+                }.historyTableRow().frame(height: 32)
             }
-        }
+        }.padding(.bottom, -8)
     }
 }
 
@@ -303,39 +252,6 @@ struct HistoryLiveRing: View {
             Circle().trim(from: 0, to: max(0, min(1, fraction))).stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }.frame(width: 16, height: 16).accessibilityHidden(true)
-    }
-}
-
-/// How full the context is, toward the point where it compacts.
-struct HistoryGauge: View {
-    let fraction: Double
-    let tint: Color
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.08))
-                Capsule().fill(tint).frame(width: geo.size.width * max(0, min(1, fraction)))
-            }
-        }.frame(height: 6).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 4).accessibilityHidden(true)
-    }
-}
-
-/// A turn's tokens by kind, in the timeline's colors.
-struct HistoryStackBar: View {
-    let parts: [(Int, Color)]
-    var body: some View {
-        let shown = parts.filter { $0.0 > 0 }
-        let total = max(1, shown.reduce(0) { $0 + $1.0 })
-        GeometryReader { geo in
-            HStack(spacing: 1) {
-                ForEach(shown.indices, id: \.self) { i in
-                    shown[i].1.frame(width: max(1, (geo.size.width - CGFloat(max(0, shown.count - 1))) * CGFloat(shown[i].0) / CGFloat(total)))
-                }
-            }
-            .frame(width: geo.size.width, alignment: .leading)
-            .background(Color.primary.opacity(0.08))
-            .clipShape(Capsule())
-        }.frame(height: 6).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, 4).accessibilityHidden(true)
     }
 }
 
@@ -365,8 +281,12 @@ struct HistoryLiveChart: View {
             + (page.agents.isEmpty ? [] : [.agents]) + (samples.isEmpty ? [] : [.speed, .context])
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(historyLabel("liveWindow", HistoryFormat.count(window / 60_000))).font(.system(size: 13.5, weight: .semibold))
+                Text(historyLabel("liveWindow", HistoryFormat.count(window / 60_000))).font(.system(size: 12)).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.isHeader)
+                // How fast it spends, once the turn is longer than the window.
+                if now - live.turnStart > window, let spent = live.recent.apiDollars, spent > 0 {
+                    Text(HistoryFormat.dollars(spent)).font(.system(size: 12, weight: .semibold)).help(historyLabel("value"))
+                }
                 Spacer()
                 // The request under the pointer, else the newest one.
                 Text((samples.first { $0.number == hover } ?? samples.last).map { HistoryTracks.readout($0) } ?? historyLabel("liveEmpty"))
@@ -376,10 +296,9 @@ struct HistoryLiveChart: View {
                           commands: commands, live: true, heights: (60, 48, 0), hover: $hover)
             FlowRow(spacing: 12) {
                 if lanes.contains(where: { $0.kind == .model && $0.firstOutput != nil }) {
-                    HistoryLegendItem(color: color, title: historyLabel("waitLegend"))
+                    HistoryLegendItem(color: color.opacity(0.45), title: historyLabel("firstShort"))
                 }
-                if !samples.isEmpty { HistoryLegendItem(color: color, title: historyLabel("speedLegend"), bar: true) }
-                if !page.agents.isEmpty { HistoryLegendItem(color: color, title: historyLabel("agentsLiveLegend"), bar: true) }
+                if samples.contains(where: { $0.trend != nil }) { HistoryLegendItem(color: color, title: historyLabel("median"), bar: true) }
                 HistoryTokenLegend(samples: samples)
             }
         }.accessibilityElement(children: .ignore).accessibilityLabel(historyLabel("live"))

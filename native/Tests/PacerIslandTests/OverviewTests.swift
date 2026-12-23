@@ -99,15 +99,23 @@ struct OverviewExample {
             ("morning", AgentProvider.codex, "gpt-6.3-astra", "research-scripts", 7 * 60 + 20, 55, HistoryState.completed), ("fix", .claude, "claude-opus-5-6", "notes-app", 6 * 60, 38, .interrupted),
             ("noon", .deepseek, "deepseek-v4-pro", "data-pipeline", 4 * 60 + 10, 26, .completed), ("tests", .codex, "gpt-6.3-astra", "codex-pacer", 2 * 60 + 30, 71, .failed),
             ("night", .claude, "claude-opus-5-6", "landing-page", 19 * 60, 64, .completed)] as [(String, AgentProvider, String, String, Int, Int, HistoryState)] {
-            add(work(id, provider, model, project, from: at - from * minute, to: at - (from - length) * minute, context: 60_000, capacity: 272_000, ends: ends))
+            add(work(id, provider, model, project, from: at - from * minute, to: at - (from - length) * minute, context: 60_000, capacity: 272_000,
+                     cost: provider == .deepseek ? 14_000_000 : nil, ends: ends))
         }
-        for q in 0..<67 {
-            let when = Calendar.current.startOfDay(for: now).historyMS + q * 15 * minute
-            for (provider, used) in [(AgentProvider.codex, 52.0 + Double(q) / 14), (.claude, 24.0 + Double(q) / 7)] {
-                day.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10_080, reset: at + 2 * 86_400_000, at: when, used: used.rounded()))
+        // The weekly meters count what these tasks use, in whole points.
+        let pricing = try! HistoryPricing.bundled(), midnight = Calendar.current.startOfDay(for: now).historyMS
+        for (provider, before, point) in [(AgentProvider.codex, 52.0, Self.points.codex), (.claude, 24, Self.points.claude)] {
+            let charges = day.segments.values.filter { $0.provider == provider }.flatMap(\.requests.values).filter { $0.at >= midnight }
+                .map { ($0.at, pricing.weight($0, provider: provider).quota) }.sorted { $0.0 < $1.0 }
+            var used = before, next = 0
+            for when in stride(from: midnight, through: at, by: 2 * minute) {
+                while next < charges.count, charges[next].0 <= when { used += charges[next].1 / point; next += 1 }
+                day.quota.append(.init(provider: provider, scope: "demo", window: "w", minutes: 10_080, reset: at + 2 * 86_400_000, at: when, used: used.rounded(.down)))
             }
         }
     }
+    /// What a point of each weekly quota is worth here, in API dollars.
+    static let points = (codex: 7.0, claude: 1.8)
 
     private mutating func add(_ segment: HistorySegment) { day.segments[segment.id] = segment }
 
@@ -166,7 +174,10 @@ struct OverviewExample {
                 .quota(.init(buckets: [], capturedAt: clock.now, accountScope: "demo", resetCredits: nil))
         }
         recorder.queue.sync {
-            for s in day.segments.values { recorder.store.edit(HistoryStore.day(s.start)) { $0.segments[s.id] = s } }
+            for var s in day.segments.values {
+                for id in s.requests.keys { s.requests[id]?.scope = recorder.verifiedAccount(s.provider)?.scope }
+                recorder.store.edit(HistoryStore.day(s.start)) { $0.segments[s.id] = s }
+            }
             for var q in day.quota {
                 q.scope = recorder.verifiedAccount(q.provider)?.scope ?? q.scope
                 recorder.store.edit(HistoryStore.day(q.at)) { $0.quota.append(q) }
@@ -225,11 +236,8 @@ final class OverviewTests: XCTestCase {
         let (example, state, actions, tasks) = try example()
         state.connect(actions, hidden: false)
         let release = try XCTUnwrap(example.activities.first), sync = try XCTUnwrap(example.activities.first { $0.provider == .antigravity })
-        XCTAssertTrue(state.pending(release))
-        XCTAssertFalse(state.pending(sync), "History records nothing of this service")
         state.follow(.init(example.activities, in: tasks))
         await state.read(actions)
-        XCTAssertFalse(state.pending(release))
 
         let listing = OverviewScreen.Listing(tasks, state, hidesProjects: false)
         XCTAssertEqual(listing.active, 6)
@@ -252,18 +260,22 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(remote.step.text, historyLabel("liveTool", "Bash"))
         XCTAssertNil(remote.step.command)
         XCTAssertEqual(remote.source, "build-server")
-        XCTAssertNotNil(try card("data").task.turn?.cny)
+        XCTAssertNotNil(try card("data").task.usage?.cny)
         let plain = try XCTUnwrap(listing.cards.first { $0.task.id == sync.id })
         XCTAssertNil(plain.page)
-        XCTAssertFalse(plain.pending)
+        XCTAssertNil(plain.task.usage, "History records nothing of this service")
         XCTAssertEqual(listing.cards.last?.task.state, .unconfirmed)
 
         // Each ending shows once, with its numbers; the running tasks are not among them.
-        XCTAssertEqual(listing.endings.map(\.id), ["ended", "tests", "noon", "fix", "morning", "night"])
+        XCTAssertEqual(listing.endings.map(\.id), ["ended", "tests", "noon", "fix", "morning"])
         XCTAssertEqual(listing.endings.first?.activity, example.ids["ended"])
-        XCTAssertNotNil(listing.endings.first?.tokens)
-        XCTAssertEqual(state.quotaToday[.codex], 5)
-        XCTAssertEqual(state.quotaToday[.claude], 9)
+        XCTAssertNotNil(listing.endings.first?.usage)
+        // What the turn and its subagents took of the week's quota.
+        let share = try XCTUnwrap(try card("page").task.usage?.estimatedPoints)
+        XCTAssertEqual(share, try XCTUnwrap(try card("page").task.usage?.apiDollars) / OverviewExample.points.claude, accuracy: share * 0.15)
+        XCTAssertGreaterThan(share, page.lines.compactMap(\.usage?.estimatedPoints).reduce(0, +))
+        XCTAssertEqual(state.day.today?.quota[.codex], 3)
+        XCTAssertEqual(state.day.today?.quota[.claude], 8)
     }
 
     /// Names stay out of the page, and nothing asks for them.
@@ -324,7 +336,7 @@ final class OverviewTests: XCTestCase {
     /// A task that Overview opened is found by its own days, and Back returns there.
     func testATaskPageLeadsBackToOverview() async throws {
         let (example, _, actions, _) = try example()
-        let live = try await actions.liveTasks(["app"]), read = try await actions.today(false)
+        let live = try await actions.liveTasks(["app"], [:]), read = try await actions.today(false)
         let running = try XCTUnwrap(live.pages["app"]?.task), night = try XCTUnwrap(read?.ended.first { $0.id == "night" })
         for link in [HistoryTaskLink(running, now: example.now), HistoryTaskLink(.init(id: night.id, day: night.day, last: night.last))] {
             let page = HistoryPageState(pane: .tasks, task: link)
@@ -394,8 +406,5 @@ final class OverviewTests: XCTestCase {
         XCTAssertEqual(ticks, [100, 101, 102])
         XCTAssertEqual(Array(OverviewTicks(step: 4, runs: true).entries(from: start, mode: .normal).prefix(2)).map(\.timeIntervalSinceReferenceDate), [100, 104])
         XCTAssertEqual(Array(OverviewTicks(runs: false).entries(from: start, mode: .normal)), [start])
-        // About two points a step, and never faster than the clock.
-        XCTAssertEqual(OverviewStrip.step(window: 180_000, width: 400), 1)
-        XCTAssertEqual(OverviewStrip.step(window: 900_000, width: 400), 5)
     }
 }

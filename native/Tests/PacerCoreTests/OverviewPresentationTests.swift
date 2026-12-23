@@ -80,6 +80,25 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertNil(try step([build, look], commands: ["build": "make test"], attention: .approval).command)
     }
 
+    /// A running task without a row on the island goes by its records.
+    func testRecordsAloneSayWhatATaskDoes() throws {
+        func step(_ tools: [HistoryTool] = [], state: HistoryState = .running, agents: Int = 0) throws -> OverviewTask.Step {
+            var s = segment("task", minutes: 10)
+            s.marks.append(.init(at: at - 6_000, state: state))
+            for tool in tools { s.tools[tool.id] = tool }
+            let page = try page([s] + (0..<agents).map { segment("child\($0)", parent: "task", minutes: 5) })
+            return .init(page, live: try XCTUnwrap(page.live), commands: ["build": "cd app && make test"])
+        }
+        let build = call("build", ago: 50_000), read = call("read", "Read", ago: 9_000)
+        XCTAssertEqual(try step(), .init(text: L10n.text("history.liveWorking")))
+        XCTAssertEqual(try step([build, read]),
+                       .init(text: L10n.text("overview.runs"), command: "make test", others: 1, since: now.addingTimeInterval(-50)))
+        XCTAssertEqual(try step([read]), .init(text: L10n.text("history.liveTool", "Read"), since: now.addingTimeInterval(-9)))
+        XCTAssertEqual(try step([call("server", ago: 9_000, .background)], state: .waitingForBackground).text, L10n.text("activity.background_wait"))
+        XCTAssertEqual(try step([build], agents: 1).text, L10n.text("activity.subagent_running", 1))
+        XCTAssertEqual(try step(agents: 2).text, L10n.text("activity.subagents_running", 2))
+    }
+
     func testThinkingCountsFromTheLastCall() throws {
         var s = segment("task", minutes: 10)
         s.tools["read"] = call("read", "Read", ago: 40_000, end: 31_000)
@@ -89,7 +108,7 @@ final class OverviewPresentationTests: XCTestCase {
         let plain = OverviewTask(row(thinking))
         XCTAssertNil(plain.step.since)
         XCTAssertEqual(plain.turnStart, now.addingTimeInterval(-600))
-        XCTAssertNil(plain.turn)
+        XCTAssertNil(plain.usage)
     }
 
     func testStatesAndPlaces() {
@@ -127,13 +146,31 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(agents.map(\.id), ["child3", "child4", "child5", "child6"])
         XCTAssertEqual(agents.map(\.title), [L10n.text("history.agentFallback", "5"), "Check the docs", "List the call sites", L10n.text("history.agentFallback", "8")])
         XCTAssertEqual(agents.map(\.needsUser), [false, false, true, false])
-        XCTAssertEqual(agents[2].tag, "Explore")
         XCTAssertEqual(agents[2].status, PendingAttentionRequest.Kind.approval.label)
         XCTAssertEqual(agents[3].status, L10n.text("history.liveTool", "screenshot"))
         XCTAssertEqual(task.hiddenRunning, 2)
         XCTAssertEqual(task.finished, 1, "Only this turn's subagents count")
         XCTAssertEqual(jobs.map(\.title), ["Bash", "Bash", "npm run dev"])
         XCTAssertEqual(jobs.map(\.since), [3, 2, 1].map { now.addingTimeInterval(-Double($0) * 60) })
+    }
+
+    /// The task's page shows today, so one that ended yesterday has no number.
+    func testSubagentsKeepTheNumberTheyHaveOnTheirTasksPage() throws {
+        var midnight = Calendar.current
+        midnight.timeZone = .current
+        let today = (at - midnight.startOfDay(for: now).historyMS) / minute
+        let segments = [segment("task", minutes: today + 60), segment("long", parent: "task", minutes: today + 50),
+                        segment("yesterday", parent: "task", minutes: today + 40, last: (today + 20) * minute, ends: true),
+                        segment("new", parent: "task", minutes: 5)]
+        var day = HistoryDay()
+        for s in segments { day.segments[s.id] = s }
+        var query = HistoryQuery(.day, anchor: now.addingTimeInterval(-86_400))
+        query.days = 2
+        let data = try HistoryAnalytics(days: [day], query: query, now: now, calendar: midnight, pricing: .bundled())
+        let task = OverviewTask(row(activity()), page: data.taskPage("task", live: true))
+        XCTAssertEqual(task.lines.map(\.id), ["long", "new"])
+        XCTAssertEqual(task.lines.map(\.title), ["1", "2"].map { L10n.text("history.agentFallback", $0) })
+        XCTAssertEqual(task.finished, 1)
     }
 
     func testSubagentsAndCodexRunsOfTheIslandShowWithoutRecords() throws {
@@ -175,7 +212,7 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(list.map(\.symbol), [.completed, .failed, .interrupted])
         XCTAssertEqual(list.map(\.activity), [ended.id, nil, nil])
         XCTAssertEqual(list.map(\.unread), [true, false, false])
-        XCTAssertEqual(list.map(\.tokens), [100, 100, 100])
+        XCTAssertEqual(list.map { $0.usage?.tokens.total }, [100, 100, 100])
         XCTAssertEqual(list.map(\.runningMS), [10, 10, 10].map { $0 * minute })
         XCTAssertEqual(list.first?.page, .init(id: "a", day: history[0].day, last: history[0].last))
 
@@ -184,7 +221,7 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(alone.map(\.id), [ended.id])
         XCTAssertNil(alone.first?.page)
         XCTAssertEqual(alone.first?.runningMS, 480_000)
-        XCTAssertNil(alone.first?.tokens)
+        XCTAssertNil(alone.first?.usage)
         XCTAssertEqual(OverviewEnding.list([row(ended)], history: [], ids: [:], hidesProject: true).first?.place, "")
     }
 
@@ -196,6 +233,6 @@ final class OverviewPresentationTests: XCTestCase {
         XCTAssertEqual(list.count, 7, "Nothing else fits beside them")
         let calm = OverviewEnding.list(Array(rows.prefix(3)), history: history, ids: [:])
         XCTAssertEqual(calm.count, OverviewEnding.limit)
-        XCTAssertEqual(calm.filter { $0.activity == nil }.count, 4)
+        XCTAssertEqual(calm.filter { $0.activity == nil }.count, 3)
     }
 }

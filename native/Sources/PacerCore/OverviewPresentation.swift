@@ -16,27 +16,15 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         package var others = 0
         package var since: Date?
     }
-    package struct Context: Equatable, Sendable {
-        package let fraction: Double
-        package let used, capacity: Int?
-    }
-    /// The turn's own usage.
-    package struct Turn: Equatable, Sendable {
-        package let tokens: Int
-        package let hit, dollars, cny, credits: Double?
-    }
     /// Work beside the main conversation.
     package struct Line: Equatable, Identifiable, Sendable {
         package enum Kind: Sendable { case subagent, codex, job }
         package let id: String
         package let kind: Kind
         package let title: String
-        package var tag: String?
-        package var model: String?
-        /// What it does; without it the line shows its speed.
         package var status: String?
         package var rate: Double?
-        package var tokens: Int?
+        package var usage: HistoryUsage?
         package var since: Date?
         package var needsUser = false
     }
@@ -49,16 +37,14 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
     package let state: State
     package let step: Step
     package let turnStart: Date?
-    /// The estimate the task reported.
-    package let percent: Int?
     package let model: String
     package let effort: String?
     /// Left out where the title already says it.
     package let project, source: String?
     package let rate: Double?
     package let rateIsFresh: Bool
-    package let context: Context?
-    package let turn: Turn?
+    /// What the turn has used so far, its subagents included.
+    package let usage: HistoryUsage?
     /// The island's figure for the turn's cost, for a task without a turn here.
     package let cost: String?
     package let lines: [Line]
@@ -75,7 +61,6 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         state = row.attention != nil || row.phase == .waitingForInput ? .waiting : row.phase == .running ? .running : .unconfirmed
         step = Self.step(row, live: live, commands: detail.commands, requestedAt: requestedAt)
         turnStart = activity.turnStartedAt ?? live?.turnStart.historyDate
-        percent = row.progressRing.flatMap { $0.state == .reported ? $0.percent : nil }
         // Without a model the island names the service, which the icon color shows already.
         model = named && activity.modelName == nil ? page?.task.model.map { ModelDisplay.name($0, provider: activity.provider) } ?? row.model : row.model
         effort = row.effort
@@ -83,13 +68,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         source = row.source == project ? nil : row.source
         rate = row.rate?.value ?? live?.rate
         rateIsFresh = row.rate?.isFresh == true
-        context = row.contextLevel.map { Context(fraction: $0.fraction, used: $0.usedTokens, capacity: $0.capacityTokens) }
-            ?? live.flatMap { live in live.contextPercent.map { Context(fraction: $0 / 100, used: live.context, capacity: live.capacity) } }
-        turn = live.flatMap { live in
-            let u = live.turn
-            guard u.tokens.total > 0 else { return nil }
-            return Turn(tokens: u.tokens.total, hit: u.tokens.hitPercent, dollars: u.apiDollars, cny: u.cny, credits: u.credits)
-        }
+        usage = live.flatMap { $0.turn.tokens.total > 0 ? $0.turn : nil }
         cost = row.cost
         (lines, hiddenRunning, finished) = Self.lines(row, page: page, detail: detail, children: children)
     }
@@ -150,18 +129,21 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
         var lines: [Line] = [], hidden = 0, finished = 0
         let provider = row.activity.provider
         let agents = page?.agents.filter { !$0.main } ?? []
-        let running = agents.enumerated().filter { $0.element.result == .running }
+        let running = agents.filter { $0.result == .running }
         if !running.isEmpty {
+            // Numbered as on the task's page, which leaves out yesterday's.
+            let today = page?.live.map { Calendar.current.startOfDay(for: $0.at.historyDate).historyMS } ?? 0
+            let numbered = agents.filter { $0.result == .running || $0.last >= today }.map(\.id)
             // The newest ones, in the order they started.
-            for (index, agent) in running.suffix(agentLimit) {
+            for agent in running.suffix(agentLimit) {
                 let child = children[agent.id]
                 let name = child?.subagentDisplay.map { HistoryAgentName($0, provider: provider) } ?? detail.agents[agent.id]
                 let asks = child?.phase == .waitingForInput
                 let status = asks ? (child?.waitingForApproval == true ? PendingAttentionRequest.Kind.approval : .input).label
                     : agent.running.map { L10n.text("history.liveTool", tool($0)) }
-                lines.append(Line(id: agent.id, kind: .subagent, title: name?.title ?? L10n.text("history.agentFallback", String(index + 1)),
-                                  tag: name?.type, model: agent.model.map { ModelDisplay.name($0, provider: provider) }, status: status,
-                                  rate: agent.latestRate, tokens: agent.tokens, since: agent.start.historyDate, needsUser: asks))
+                lines.append(Line(id: agent.id, kind: .subagent, title: name?.title ?? L10n.text("history.agentFallback", String((numbered.firstIndex(of: agent.id) ?? 0) + 1)),
+                                  status: status, rate: agent.latestRate, usage: agent.usage.flatMap { $0.tokens.total > 0 ? $0 : nil },
+                                  since: agent.start.historyDate, needsUser: asks))
             }
             hidden = running.count - min(running.count, agentLimit)
             let turn = page?.live?.turnStart ?? 0
@@ -171,7 +153,6 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
             for line in row.subagentLines where line.isActive {
                 let activity = line.row.activity
                 lines.append(Line(id: activity.id, kind: .subagent, title: line.title.isEmpty ? line.nameTag ?? line.row.title : line.title,
-                                  tag: line.title.isEmpty ? line.typeTag : line.typeTag ?? line.nameTag, model: line.model,
                                   status: line.statusText ?? (line.rateText == nil ? line.row.status : nil), rate: line.row.rate?.value,
                                   since: activity.turnStartedAt, needsUser: line.dot == .attention))
             }
@@ -179,8 +160,7 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
             finished = lines.isEmpty ? 0 : row.subagentDotStates.filter { $0 == .completed || $0 == .failed }.count
         }
         for run in row.delegations where ActivityTaskRowPresentation.isRunningDelegation(run.activity) {
-            lines.append(Line(id: run.activity.id, kind: .codex, title: run.title, model: [run.model, run.effort].compactMap { $0 }.joined(separator: " "),
-                              status: run.rate?.isFresh == true ? nil : run.activity.stage.label,
+            lines.append(Line(id: run.activity.id, kind: .codex, title: run.title, status: run.rate?.isFresh == true ? nil : run.activity.stage.label,
                               rate: run.rate?.value, since: run.delegation?.started))
         }
         for job in (page?.live?.open ?? []).filter(\.background).suffix(jobLimit) {
@@ -188,6 +168,26 @@ package struct OverviewTask: Equatable, Identifiable, Sendable {
                               status: L10n.text("history.background"), since: job.start.historyDate))
         }
         return (lines, hidden, finished)
+    }
+}
+
+extension OverviewTask.Step {
+    /// What a task without a row on the island does, from its records alone.
+    package init(_ page: HistoryTaskPage, live: HistoryLiveTask, commands: [String: String]) {
+        let running = page.agents.filter { !$0.main && $0.result == .running }.count
+        let calls = live.open.filter { !$0.background && !HistoryAnalytics.agentCalls.contains($0.tool ?? "") }
+        if running > 0 {
+            self.init(text: L10n.text(running == 1 ? "activity.subagent_running" : "activity.subagents_running", running))
+        } else if live.state == .background {
+            self.init(text: L10n.text("activity.background_wait"))
+        } else if let call = calls.first {
+            let typed = commands[call.id]
+            self.init(text: typed == nil ? call.tool.map { L10n.text("history.liveTool", OverviewTask.tool($0)) } ?? L10n.text("history.liveWorking")
+                          : L10n.text("overview.runs"),
+                      command: typed.map(OverviewTask.command), others: calls.count - 1, since: call.start.historyDate)
+        } else {
+            self.init(text: L10n.text("history.liveWorking"))
+        }
     }
 }
 
@@ -207,14 +207,14 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
     package let title: String
     /// Its project and where it ran, without what the title says.
     package let place: String
-    package let model: String?
     package let symbol: TaskSymbol
     package let unread: Bool
     package let runningMS: Int?
-    package let tokens: Int?
+    /// What it used, if History has it.
+    package let usage: HistoryUsage?
     package let ended: Date
 
-    package static let limit = 6
+    package static let limit = 5
 
     /// Rows the island shows for a task that ended. A paused goal goes on later.
     package static func covers(_ row: ActivityTaskRowPresentation) -> Bool {
@@ -243,10 +243,9 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             }
             items.append(.init(id: pages[activity.id] ?? activity.id, activity: activity.id,
                 page: record.map { .init(id: $0.id, day: $0.day, last: $0.last) }, provider: activity.provider, title: row.title,
-                place: place(activity.folderName, row.source, title: row.title), model: activity.modelName == nil ? nil : row.model,
-                symbol: row.symbol, unread: row.unread,
+                place: place(activity.folderName, row.source, title: row.title), symbol: row.symbol, unread: row.unread,
                 runningMS: record?.usage.runningMS ?? activity.turnStartedAt.map { max(0, Int(ended.timeIntervalSince($0) * 1000)) },
-                tokens: record.flatMap { $0.usage.tokens.total > 0 ? $0.usage.tokens.total : nil }, ended: ended))
+                usage: record.flatMap { $0.usage.tokens.total > 0 ? $0.usage : nil }, ended: ended))
         }
         let listed = active.union(items.map(\.id))
         for row in history where !listed.contains(row.id) {
@@ -258,9 +257,8 @@ package struct OverviewEnding: Equatable, Identifiable, Sendable {
             default: .unknown
             }
             items.append(.init(id: row.id, activity: nil, page: .init(id: row.id, day: row.day, last: row.last), provider: row.provider,
-                title: title, place: place(row.project, row.sourceTag(names), title: title),
-                model: row.model.map { ModelDisplay.name($0, provider: row.provider) }, symbol: symbol, unread: false,
-                runningMS: row.usage.runningMS, tokens: row.usage.tokens.total > 0 ? row.usage.tokens.total : nil, ended: row.last.historyDate))
+                title: title, place: place(row.project, row.sourceTag(names), title: title), symbol: symbol, unread: false,
+                runningMS: row.usage.runningMS, usage: row.usage.tokens.total > 0 ? row.usage : nil, ended: row.last.historyDate))
         }
         items.sort { ($0.ended, $0.id) > ($1.ended, $1.id) }
         let unread = items.filter(\.unread).count

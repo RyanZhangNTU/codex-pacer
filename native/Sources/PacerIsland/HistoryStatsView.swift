@@ -2,9 +2,10 @@ import PacerCore
 import SwiftUI
 
 /// Stats for the last seven days, a month or a year, built from each day's
-/// rollup: usage, models and their speed, projects, active days, context and
-/// spending, in that order. Hovering a chart writes its numbers above and
-/// below it; a click opens the matching tasks.
+/// rollup: usage, models and their speed, projects, active days with context
+/// and cache, and spending, in that order. The control above switches the
+/// first two between days and hours. Hovering a chart writes its numbers above
+/// and below it; a click opens the matching tasks.
 struct HistoryStatsView: View {
     @ObservedObject var state: HistoryPageState
     let overview: HistoryOverview
@@ -20,7 +21,7 @@ struct HistoryStatsView: View {
         let axis = HistoryStatsAxis(overview)
         if !overview.insights.isEmpty { highlights }
         if overview.usage == nil && overview.quota.isEmpty {
-            MainCard { CardRow(title: historyLabel("empty")) }
+            HistoryNothing()
         } else {
             HistoryStatsUsage(state: state, overview: overview, metric: metric)
         }
@@ -28,8 +29,7 @@ struct HistoryStatsView: View {
             HistoryModelsCard(state: state, overview: overview)
         }
         if !overview.projects.isEmpty { HistoryProjectsCard(state: state, overview: overview, metric: metric) }
-        HistoryActivityCard(state: state, activity: overview.activity)
-        context
+        habits
         ForEach(overview.spending, id: \.provider) { spend in
             HistorySpendCard(spend: spend, labels: axis.labels, titles: axis.titles, period: overview.period,
                              labeled: axis.labeled, current: axis.current) { i in
@@ -39,9 +39,8 @@ struct HistoryStatsView: View {
     }
 
     private var highlights: some View {
-        HistoryCard {
-            HistoryHeading("insights")
-            VStack(alignment: .leading, spacing: 10) {
+        MainSection(title: historyLabel("insights")) {
+            HistoryCard {
                 ForEach(overview.insights.indices, id: \.self) { index in
                     let item = overview.insights[index]
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -63,24 +62,47 @@ struct HistoryStatsView: View {
         }
     }
 
-    @ViewBuilder private var context: some View {
+    /// Active days beside what the cache and compactions did, while both fit.
+    @ViewBuilder private var habits: some View {
+        let facts = facts
+        if facts.isEmpty || HistoryActivityCard.weeks(overview.activity) > 20 {
+            HistoryActivityCard(state: state, activity: overview.activity)
+            if !facts.isEmpty { context(facts) }
+        } else {
+            HStack(alignment: .top, spacing: 16) {
+                HistoryActivityCard(state: state, activity: overview.activity, fills: true)
+                context(facts, fills: true)
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var facts: [(name: String, value: String)] {
         let saved = overview.savings.reduce(0) { $0 + $1.saved }
-        if overview.cache != nil || saved > 0 {
-            HistoryCard {
-                HistoryHeading("cache")
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 18, alignment: .topLeading)], alignment: .leading, spacing: 14) {
-                    if saved > 0 { HistoryFact("saved", historyLabel("estimate", F.dollars(saved))) }
-                    if let cache = overview.cache {
-                        HistoryFact("compaction", F.count(cache.automatic))
-                        if let name = cache.topProject, let count = cache.topCount {
-                            HistoryFact("most", state.choices.project(name, host: cache.topHost) + " · " + F.count(count))
-                        }
-                        HistoryFact("rewrites", F.count(cache.rewrites))
-                        ForEach(cache.extra, id: \.provider) { row in
-                            HistoryFact(title: row.provider.displayName + " · " + historyLabel(row.cny == nil ? "extra" : "extraCost"),
-                                        value: historyLabel("estimate", row.cny.map(F.money) ?? F.percent(row.points)))
-                        }
-                    }
+        var rows: [(name: String, value: String)] = []
+        if saved > 0 { rows.append((historyLabel("saved"), historyLabel("estimate", F.dollars(saved)))) }
+        if let cache = overview.cache {
+            rows.append((historyLabel("compaction"), F.count(cache.automatic)))
+            if let name = cache.topProject, let count = cache.topCount {
+                rows.append((historyLabel("most"), state.choices.project(name, host: cache.topHost) + " · " + F.count(count)))
+            }
+            rows.append((historyLabel("rewrites"), F.count(cache.rewrites)))
+            for row in cache.extra {
+                rows.append((row.provider.displayName + " · " + historyLabel(row.cny == nil ? "extra" : "extraCost"),
+                             historyLabel("estimate", row.cny.map(F.money) ?? F.percent(row.points))))
+            }
+        }
+        return rows
+    }
+    private func context(_ facts: [(name: String, value: String)], fills: Bool = false) -> some View {
+        MainSection(title: historyLabel("cache")) {
+            HistoryCard(fills: fills) {
+                ForEach(facts.indices, id: \.self) { i in
+                    HStack(spacing: 12) {
+                        Text(facts[i].name).foregroundStyle(.secondary).layoutPriority(1)
+                        Spacer(minLength: 0)
+                        // A long project name gives way, a number doesn't.
+                        Text(facts[i].value).truncationMode(.middle).frame(minWidth: 76, alignment: .trailing)
+                    }.lineLimit(1)
                 }
             }
         }
@@ -122,6 +144,8 @@ struct HistoryStatsUsage: View {
     @State private var slot: Int?
     private typealias F = HistoryFormat
     private var period: HistoryPeriod { overview.period }
+    /// In the order of the task tables.
+    private static let metrics: [HistoryMetric] = [.tokens, .value, .quota, .time, .hit]
 
     /// A bar's tasks: its day, or its month in a year.
     static func range(_ overview: HistoryOverview, bin: Int) -> HistoryTaskRange {
@@ -142,24 +166,16 @@ struct HistoryStatsUsage: View {
     }
 
     var body: some View {
-        HistoryCard {
-            HStack(alignment: .firstTextBaseline) {
-                HistoryHeading("usage", facts)
-                Spacer()
-                if overview.usage?.partial == true { Text(historyLabel("partial")).historyNote() }
-                else if compares { Text(historyLabel("versus." + period.rawValue)).historyNote() }
+        MainSection(title: historyLabel("usage"), note: overview.usage?.partial == true ? historyLabel("partial") : nil) {
+            if compares { Text(historyLabel("versus." + period.rawValue)).font(.system(size: 11.5)).foregroundStyle(.secondary) }
+        } content: {
+            HistoryCard {
+                HStack(alignment: .top, spacing: 4) {
+                    ForEach(Self.metrics, id: \.self) { number($0) }
+                }.padding(.horizontal, -10)
+                if state.query.axis == .hour { hours } else { days }
             }
-            HStack(alignment: .top, spacing: 4) {
-                ForEach([HistoryMetric.tokens, .value, .time, .hit, .quota], id: \.self) { number($0) }
-            }.padding(.horizontal, -10)
-            if state.query.axis == .hour { hours } else { days }
         }
-    }
-
-    private var facts: String? {
-        guard let u = overview.usage else { return nil }
-        return [historyLabel("tasks") + " " + F.count(u.tasks), historyLabel("requests") + " " + F.count(u.requests),
-                historyLabel("peak") + " " + F.count(u.peak)].joined(separator: " · ")
     }
 
     // MARK: Numbers
@@ -174,11 +190,11 @@ struct HistoryStatsUsage: View {
     }
     private func title(_ m: HistoryMetric) -> String {
         // A month or year shows quota per week.
-        m == .quota && period != .week ? historyLabel("quotaWeekly") : historyLabel(m.rawValue)
+        m != .quota ? historyLabel(m.rawValue) : period == .week ? L10n.text("overview.quota_used") : historyLabel("quotaWeekly")
     }
     /// Whether any number has a period before it to compare with.
     private var compares: Bool {
-        [HistoryMetric.tokens, .value, .time, .hit, .quota].contains { change($0) != nil }
+        Self.metrics.contains { change($0) != nil }
     }
     private func change(_ m: HistoryMetric) -> String? {
         if m == .quota {
@@ -311,9 +327,7 @@ struct HistoryStatsUsage: View {
                 OutlineMenu(title: historyLabel("groupBy"), selection: Binding(get: { grouping }, set: { g in state.update { $0.grouping = g } }),
                             options: groupings.map { ($0, historyLabel("by." + $0.rawValue)) })
             }
-            MainSegmented(options: [(.date, historyLabel("date")), (.hour, historyLabel("hour"))],
-                          selection: state.binding(\.axis), label: historyLabel("usage"))
-        }.padding(.top, 2)
+        }.frame(minHeight: 26).padding(.top, 2)
     }
 
     @ViewBuilder private var days: some View {
@@ -332,7 +346,7 @@ struct HistoryStatsUsage: View {
             if let mean {
                 return .init(title: historyLabel(period == .year ? "monthlyAverage" : "avg"), value: reading(mean), dashed: true)
             }
-            return .init(title: overview.title)
+            return .init(title: " ")
         }())
         if data.contains(where: { $0.value > 0 }) {
             HistoryColumns(labels: axis.labels, bars: data,
@@ -375,7 +389,12 @@ struct HistoryStatsUsage: View {
             ? overview.quota.map { ($0.provider.rawValue, overview.quota.count > 1 ? $0.provider.displayName : nil, $0.heat, HistoryPalette.service($0.provider)) }
             : [("all", nil, overview.metric(metric)?.heat ?? [], HistoryPalette.amount)]
         controls({
-            guard let slot else { return .init(title: overview.title) }
+            guard let slot else {
+                guard additive || metric == .quota, maps.count == 1,
+                      let top = maps[0].values.indices.max(by: { (maps[0].values[$0] ?? 0) < (maps[0].values[$1] ?? 0) }),
+                      let most = maps[0].values[top], most > 0 else { return .init(title: " ") }
+                return .init(title: historyLabel("busiestHour"), value: HistoryScreen.slotLabel(top), note: amount(metric, most))
+            }
             let values = maps.compactMap { map in map.values.indices.contains(slot) ? map.values[slot] : nil }
             return .init(title: HistoryScreen.slotLabel(slot), value: values.isEmpty ? "—" : values.map { amount(metric, $0) }.joined(separator: " · "))
         }())
@@ -403,24 +422,24 @@ struct HistoryProjectsCard: View {
     @State private var expanded = false
     private typealias F = HistoryFormat
 
-    private enum Column: CaseIterable {
-        case time, tokens, value, hit, quota
+    enum Column: Hashable {
+        case tokens, value, quota, time, hit
         var width: CGFloat {
             switch self {
-            case .time: 84
             case .tokens: 58
-            case .value: 74
-            case .hit: 66
+            case .value: 62
             case .quota: 92
+            case .time: 84
+            case .hit: 62
             }
         }
-        var key: String {
+        var name: String {
             switch self {
-            case .time: "time"
-            case .tokens: "tokens"
-            case .value: "column.value"
-            case .hit: "column.hit"
-            case .quota: "share"
+            case .tokens: historyLabel("tokens")
+            case .value: historyLabel("value")
+            case .quota: L10n.text("overview.quota_used")
+            case .time: historyLabel("time")
+            case .hit: historyLabel("column.hit")
             }
         }
     }
@@ -449,71 +468,101 @@ struct HistoryProjectsCard: View {
             return x != y ? x > y : (a.project, a.host ?? "") < (b.project, b.host ?? "")
         }
         let shown = expanded ? all : Array(all.prefix(8))
-        // A column nobody has a number for is left out.
-        let columns = Column.allCases.filter { $0 != .quota || all.contains { p in p.services.contains { $0.usage.estimatedPoints != nil } } }
+        // A column nobody has a number for is left out; cache hits show when they are charted.
+        let shares = all.contains { p in p.services.contains { $0.usage.estimatedPoints != nil } }
+        let columns: [Column] = [.tokens, .value] + (shares ? [.quota] : []) + [.time] + (metric == .hit ? [.hit] : [])
         let peak = metric == .hit ? 100 : all.map(score).max() ?? 0
-        HistoryCard {
-            HistoryHeading("projects", historyLabel("sortedBy", historyLabel(sorted.key)))
-            VStack(spacing: 0) {
-                row(nil, columns, peak: peak).foregroundStyle(.secondary).padding(.bottom, 5)
-                ForEach(shown.indices, id: \.self) { i in
-                    let p = shown[i]
-                    Button {
-                        state.openTasks { $0.range = .span(overview.start, overview.end); $0.project = p.project; $0.host = p.host }
-                    } label: { row(p, columns, peak: peak).frame(height: 32).contentShape(Rectangle()) }.buttonStyle(.plain).historyLink()
-                }
-            }
-            if all.count > shown.count || overview.projectCount > all.count {
-                Button(historyLabel("showAll", F.count(overview.projectCount))) { expanded = true }
-                    .buttonStyle(.link).font(.system(size: 12)).disabled(expanded)
+        WidthReader { width in
+            MainSection(title: historyLabel("projects")) {
+                HStack(spacing: 10) {
+                    ForEach(columns, id: \.self) { column in
+                        Text(column.name).foregroundStyle(column == sorted ? .primary : .secondary).fixedSize()
+                            .frame(width: column.width, alignment: .trailing)
+                    }
+                }.font(.system(size: 11.5)).padding(.trailing, TaskTable.inset - 4).accessibilityHidden(true)
+            } content: {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(shown.indices, id: \.self) { i in
+                        let p = shown[i]
+                        if i > 0 { RowDivider(leading: TaskTable.inset) }
+                        HistoryProjectLine(stat: p, name: state.choices.project(p.project, host: p.host), columns: columns, sorted: sorted,
+                                           share: width < 640 || columns.contains(.hit) ? nil : peak > 0 ? max(0, score(p)) / peak : 0) {
+                            state.openTasks { $0.range = .span(overview.start, overview.end); $0.project = p.project; $0.host = p.host }
+                        }
+                    }
+                    if !expanded, all.count > shown.count {
+                        RowDivider(leading: TaskTable.inset)
+                        Button(historyLabel("showAll", F.count(overview.projectCount))) { expanded = true }.buttonStyle(.link).font(.system(size: 12))
+                            .padding(.leading, TaskTable.inset).frame(height: 36)
+                    }
+                }.mainCardSurface(radius: 14)
             }
         }
     }
+}
 
-    private func row(_ p: HistoryProjectStat?, _ columns: [Column], peak: Double) -> some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Text(p.map { state.choices.project($0.project, host: $0.host) } ?? historyLabel("project")).truncationMode(.middle)
-                if let p {
+/// A click opens the project's tasks.
+private struct HistoryProjectLine: View {
+    let stat: HistoryProjectStat
+    let name: String
+    let columns: [HistoryProjectsCard.Column]
+    let sorted: HistoryProjectsCard.Column
+    /// Of the first project's, where there is room for the bar.
+    let share: Double?
+    let open: () -> Void
+    @State private var hovered = false
+    private typealias F = HistoryFormat
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                HStack(spacing: 7) {
+                    Text(name).font(.system(size: 12.5)).truncationMode(.middle)
                     HStack(spacing: 3) {
-                        ForEach(p.services, id: \.provider) { s in
-                            Circle().fill(HistoryPalette.service(s.provider)).frame(width: 6, height: 6)
-                                .accessibilityLabel(s.provider.displayName)
+                        ForEach(stat.services, id: \.provider) { s in
+                            Circle().fill(HistoryPalette.service(s.provider)).frame(width: 6, height: 6).accessibilityLabel(s.provider.displayName)
                         }
                     }
                 }
-            }.frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
-            HistoryMeter(fraction: p.map { peak > 0 ? max(0, score($0)) / peak : 0 }, color: HistoryPalette.amount).frame(width: 72)
-            ForEach(columns, id: \.self) { column in
-                cell(p, column).frame(width: column.width, alignment: .trailing)
-                    .foregroundStyle(column == sorted ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-                    .fontWeight(column == sorted ? .semibold : .regular)
+                Spacer(minLength: 0)
+                if let share { HistoryMeter(fraction: share, color: HistoryPalette.amount).frame(width: 72) }
+                ForEach(columns, id: \.self) { column in
+                    cell(column).foregroundStyle(column == sorted ? .primary : .secondary).fixedSize().frame(width: column.width, alignment: .trailing)
+                        .accessibilityElement(children: .combine).accessibilityLabel(column.name + " " + spoken(column))
+                }
             }
-            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                .opacity(p == nil ? 0 : 1).accessibilityHidden(true)
-        }.historyTableRow()
+            .historyTableRow().padding(.horizontal, TaskTable.inset).frame(height: 36)
+            .background(RowHighlight(hovered: hovered))
+            .contentShape(Rectangle())
+        }.buttonStyle(.plain).onHover { hovered = $0 }
     }
 
-    @ViewBuilder private func cell(_ p: HistoryProjectStat?, _ column: Column) -> some View {
-        if let p {
-            switch column {
-            case .time: Text(F.duration(p.usage.runningMS))
-            case .tokens: Text(F.tokensCell(Double(p.usage.tokens.total)))
-            case .value: Text(F.dollars(p.usage.apiDollars))
-            case .hit: Text(F.percentCell(p.usage.tokens.hitPercent))
-            case .quota:
-                let parts = p.services.filter { $0.usage.estimatedPoints != nil }
-                HStack(spacing: 6) {
-                    if parts.isEmpty { Text("—") }
-                    ForEach(parts, id: \.provider) { s in
-                        HStack(spacing: 3) {
-                            Circle().fill(HistoryPalette.service(s.provider)).frame(width: 5, height: 5)
-                            Text(F.percent(s.usage.estimatedPoints))
-                        }
+    private var parts: [HistoryServiceUsage] { stat.services.filter { $0.usage.estimatedPoints != nil } }
+    private func spoken(_ column: HistoryProjectsCard.Column) -> String {
+        column == .quota ? parts.map { $0.provider.displayName + " " + F.percent($0.usage.estimatedPoints) }.joined(separator: ", ") : text(column)
+    }
+    private func text(_ column: HistoryProjectsCard.Column) -> String {
+        switch column {
+        case .tokens: F.tokensCell(Double(stat.usage.tokens.total))
+        case .value: F.dollars(stat.usage.apiDollars)
+        case .time: F.duration(stat.usage.runningMS)
+        case .hit: F.percentCell(stat.usage.tokens.hitPercent)
+        case .quota: "—"
+        }
+    }
+    @ViewBuilder private func cell(_ column: HistoryProjectsCard.Column) -> some View {
+        let parts = parts
+        if column == .quota, !parts.isEmpty {
+            HStack(spacing: 6) {
+                ForEach(parts, id: \.provider) { s in
+                    HStack(spacing: 3) {
+                        // One service's share needs no dot; the row shows whose it is.
+                        if stat.services.count > 1 { Circle().fill(HistoryPalette.service(s.provider)).frame(width: 5, height: 5) }
+                        Text(F.percent(s.usage.estimatedPoints))
                     }
                 }
             }
-        } else { Text(historyLabel(column.key)) }
+        } else { Text(text(column)) }
     }
 }
 

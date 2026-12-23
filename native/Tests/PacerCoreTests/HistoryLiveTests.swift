@@ -132,6 +132,7 @@ final class HistoryLiveTests: XCTestCase {
         }
         day.segments["helper"] = child("helper", of: "task")
         day.segments["nested"] = child("nested", of: "helper")
+        day.segments["done"] = child("done", of: "task", state: .completed)
         var other = child("other", of: "task", state: .waitingForUser)
         other.parent = nil
         day.segments["other"] = other
@@ -144,12 +145,17 @@ final class HistoryLiveTests: XCTestCase {
 
         let read = try await recorder.liveTasks(["task", "long", "missing"], now: noon.historyDate, calendar: calendar)
         XCTAssertEqual(Set(read.pages.keys), ["task", "long"])
-        XCTAssertEqual(read.originals.mapValues { Set($0.map(\.session)) }, ["task": ["task", "helper", "nested"], "long": ["long"]])
+        XCTAssertEqual(read.originals.mapValues { Set($0.map(\.session)) }, ["task": ["task", "helper", "nested", "done"], "long": ["long"]])
         let page = try XCTUnwrap(read.pages["task"]), live = try XCTUnwrap(page.live)
-        XCTAssertEqual(page.agents.map(\.id), ["task", "helper", "nested"])
+        XCTAssertEqual(page.agents.map(\.id), ["task", "done", "helper", "nested"])
+        // Only those at work have their usage; the task's own page has it all.
+        XCTAssertEqual(page.agents.map { $0.usage?.tokens.output }, [nil, nil, 200, 200])
+        let whole = try await recorder.analytics(.init(.day, anchor: noon.historyDate), now: noon.historyDate, calendar: calendar).taskPage("task")
+        XCTAssertEqual(whole?.agents.dropFirst().map { $0.usage?.tokens.output }, [200, 200, 200])
+        XCTAssertEqual(try XCTUnwrap(whole?.agents.first?.usage).tokens.output, (0..<5).reduce(1_000) { $0 + 1_000 + $1 * 500 })
         XCTAssertEqual(live.open.map(\.id), ["server", "test"])
-        XCTAssertEqual(live.turn.tokens.output, (0..<5).reduce(400) { $0 + 1_000 + $1 * 500 })
-        XCTAssertEqual(live.agentTokens, 400)
+        XCTAssertEqual(live.turn.tokens.output, (0..<5).reduce(600) { $0 + 1_000 + $1 * 500 })
+        XCTAssertEqual(live.agentTokens, 600)
         XCTAssertEqual(read.pages["long"]?.live?.turnStart, noon - 30 * 60 * minute)
 
         // The island knows that a task waits for the user; its page still reads.
@@ -160,7 +166,7 @@ final class HistoryLiveTests: XCTestCase {
         XCTAssertTrue(none.pages.isEmpty)
     }
 
-    func testTodayAddsUpByServiceAndHourAndListsWhatEnded() async throws {
+    func testTodayAddsUpAndListsWhatEnded() async throws {
         let hour = 60 * minute, midnight = noon - 12 * hour
         func task(_ id: String, _ provider: AgentProvider, from start: Int, minutes: Int, ends: HistoryState = .completed) -> HistorySegment {
             var s = HistorySegment(id: id, session: id, provider: provider, project: "app-" + id,
@@ -186,21 +192,11 @@ final class HistoryLiveTests: XCTestCase {
         let recorder = recorder([records], now: noon)
 
         let today = try await recorder.today(now: noon.historyDate, calendar: calendar)
-        XCTAssertEqual(today.hour, 12)
-        XCTAssertEqual(today.services.map(\.provider), [.codex, .claude])
         // The reply of the task that ran past midnight came yesterday.
         XCTAssertEqual(today.usage.tokens.total, 4_000)
         XCTAssertEqual(today.usage.runningMS, (20 + 30 + 20 + 5 + 5) * minute)
-        XCTAssertEqual(today.hours.map(\.tokens.total).reduce(0, +), today.usage.tokens.total)
-        XCTAssertEqual(today.hours[11].tokens.total, 3_000)
-        XCTAssertEqual(today.yesterday?.tokens.total, 2_000)
-        XCTAssertEqual(today.yesterday?.runningMS, 20 * minute)
-        let claude = try XCTUnwrap(today.services.last)
-        XCTAssertEqual(claude.hours.count, 24)
-        XCTAssertEqual(claude.hours.indices.filter { claude.hours[$0].runningMS > 0 }, [0, 9, 10, 11])
-        XCTAssertEqual(claude.hours[9].runningMS, 10 * minute)
-        XCTAssertEqual(claude.hours[9].tokens.total, 1_000)
-        XCTAssertNil(claude.quota, "There are no readings")
+        XCTAssertTrue(today.quota.isEmpty, "There are no readings")
+        XCTAssertTrue(today.points.isEmpty)
         // The running task isn't one that ended, and each task shows once.
         XCTAssertEqual(today.ended.map(\.id), ["late", "early", "across", "before"])
         XCTAssertEqual(today.ended.map(\.result), [.interrupted, .completed, .completed, .completed])

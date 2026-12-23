@@ -174,6 +174,45 @@ extension PageHeader where Leading == EmptyView {
     }
 }
 
+/// A part of a page: its gray name above its cards, with column names or
+/// controls at the end of that line. With `open` the name leads to the page
+/// that has more.
+struct MainSection<Trailing: View, Content: View>: View {
+    let title: String
+    var note: String?
+    var open: (() -> Void)?
+    var help = ""
+    @ViewBuilder var trailing: Trailing
+    @ViewBuilder var content: Content
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                if let open {
+                    Button(action: open) {
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            label
+                            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+                        }.foregroundStyle(hovered ? .primary : .secondary).contentShape(Rectangle())
+                    }.buttonStyle(.plain).onHover { hovered = $0 }.help(help).accessibilityHint(help)
+                } else { label.foregroundStyle(.secondary).help(help) }
+                if let note { Text(note).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1) }
+                Spacer(minLength: 8)
+                trailing
+            }
+            .frame(minHeight: 18).padding(.horizontal, 4)
+            content
+        }
+    }
+    private var label: some View { Text(title).font(.system(size: 12, weight: .semibold)).fixedSize().accessibilityAddTraits(.isHeader) }
+}
+extension MainSection where Trailing == EmptyView {
+    init(title: String, note: String? = nil, open: (() -> Void)? = nil, help: String = "", @ViewBuilder content: () -> Content) {
+        self.init(title: title, note: note, open: open, help: help, trailing: { EmptyView() }, content: content)
+    }
+}
+
 /// A gray label, a card of rows divided by hairlines, and an optional note.
 /// Each child of `content` is one row of at least 44 points.
 struct MainCard<Content: View>: View {
@@ -368,7 +407,6 @@ struct OutlineMenu<Value: Hashable>: View {
     var icon: String? = nil
     /// A sound menu lets the user hear the current choice again.
     var reselectsCurrent = false
-    @State private var hovering = false
 
     private var current: String { selectionLabel ?? options.first { $0.0 == selection }?.1 ?? "—" }
 
@@ -381,13 +419,27 @@ struct OutlineMenu<Value: Hashable>: View {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-        Menu {
+        OutlineMenuButton(title: title, current: current, icon: icon, fixed: sections.isEmpty && !flexible) {
             items(options)
             ForEach(sections.indices, id: \.self) { index in
                 Section(sections[index].0) { items(sections[index].1) }
             }
-        } label: {
+        }
+    }
+}
+
+/// A menu drawn as an outlined control.
+struct OutlineMenuButton<Items: View>: View {
+    /// Spoken as its name; `current` is what it shows.
+    let title, current: String
+    var icon: String? = nil
+    var fixed = true
+    @ViewBuilder let items: Items
+    @State private var hovering = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
+        Menu { items } label: {
             HStack(spacing: 6) {
                 if let icon { Image(systemName: icon).font(.system(size: 10.5, weight: .medium)).foregroundStyle(.secondary) }
                 Text(current).font(.system(size: 12.5)).lineLimit(1)
@@ -398,10 +450,10 @@ struct OutlineMenu<Value: Hashable>: View {
             .overlay(shape.strokeBorder(Color.primary.opacity(hovering ? 0.28 : 0.16)))
             .contentShape(shape)
         }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: sections.isEmpty && !flexible, vertical: true)
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: fixed, vertical: true)
         .onHover { hovering = $0 }
         .accessibilityLabel(title)
-        .accessibilityValue(current)
+        .accessibilityValue(current == title ? "" : current)
     }
 }
 

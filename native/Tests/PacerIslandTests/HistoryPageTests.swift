@@ -349,7 +349,7 @@ final class HistoryPageTests: XCTestCase {
         XCTAssertTrue(texts.contains(historyLabel("model") + " " + HistoryFormat.duration(12000)))
         XCTAssertFalse(texts.contains(historyLabel("generating") + " " + HistoryFormat.duration(0)))
         XCTAssertFalse(texts.contains(historyLabel("firstShort") + " " + HistoryFormat.duration(0)))
-        XCTAssertFalse(texts.contains(historyLabel("waitLegend")))
+        XCTAssertFalse(texts.contains(historyLabel("waitShort")))
         XCTAssertTrue(texts.contains(historyLabel("onlyLocal")))
         XCTAssertTrue(texts.contains(historyLabel("warmup")))
         XCTAssertEqual(L10n.text("history.warmup", language: .simplifiedChinese),
@@ -521,7 +521,7 @@ final class HistoryPageTests: XCTestCase {
         stats.openTasks = { selected = $0 }
         stats.update { $0.provider = .claude }
         stats.update { $0.project = "landing-page" }
-        stats.openDay(sample.anchor.historyMS)
+        stats.openTasks { $0.range = .day(sample.anchor.historyMS) }
         XCTAssertEqual(stats.query.period, .week)
         var filter = try XCTUnwrap(selected)
         XCTAssertEqual(filter.range, .day(sample.anchor.historyMS))
@@ -1241,7 +1241,7 @@ extension HistoryPageTests {
         XCTAssertEqual(stats.page?.overview?.projects.map(\.host), ["second"])
         var selection: HistoryTaskQuery?
         stats.openTasks = { selection = $0 }
-        stats.openDay(base)
+        stats.openTasks { $0.range = .day(base) }
         stats.leave()
         let state = HistoryPageState(pane: .tasks, tasks: try XCTUnwrap(selection))
         defer { state.leave() }
@@ -1289,7 +1289,7 @@ extension HistoryPageTests {
         state.filter { $0.source = .machine("first"); $0.project = "sample-app"; $0.host = "first" }
         await state.work?.value
         let row = try XCTUnwrap(state.rows.first)
-        let list = HistoryTasks(state: state, title: "", tasks: [row], widths: HistoryTasks.widths(for: [row]), sort: .newest)
+        let list = HistoryTasks(state: state, title: "", tasks: [row], columns: TaskColumn.all(690))
         let fullTag = historyLabel("viaClaude") + " · " + longName
         _ = NSApplication.shared
         // Offscreen AppKit scroll areas expose no children. Host the row buttons directly.

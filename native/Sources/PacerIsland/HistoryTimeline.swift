@@ -39,7 +39,7 @@ struct HistoryTimeline: View {
         let rows = Self.rows(lanes: lanes, samples: samples, agents: !page.agents.isEmpty, focused: focused != nil)
         VStack(alignment: .leading, spacing: 10) {
             if let shown = samples.first(where: { $0.number == hover }) ?? samples.first(where: { $0.number == selection }) ?? samples.first {
-                HistoryReadout(title: historyLabel("requests") + " " + F.count(shown.number), value: shown.rate.map { F.rate($0) },
+                HistoryReadout(title: historyLabel("request") + " " + F.count(shown.number), value: shown.rate.map { F.rate($0) },
                                note: HistoryTracks.readout(shown, rate: false))
             }
             HistoryTracks(rows: rows, start: start, end: end, color: color, lanes: lanes, samples: samples, agents: page.agents,
@@ -47,13 +47,12 @@ struct HistoryTimeline: View {
                           pick: { pick($0 - 1) }, focusAgent: { focus($0) })
             FlowRow(spacing: 12) {
                 if lanes.contains(where: { $0.kind == .model && $0.firstOutput != nil }) {
-                    HistoryLegendItem(color: color, title: historyLabel("waitLegend"))
+                    HistoryLegendItem(color: color.opacity(0.45), title: historyLabel("firstShort"))
                 }
                 if lanes.contains(where: { $0.kind == .backgroundWait }) {
                     HistoryLegendItem(color: .secondary, title: historyLabel("waitShort"), outline: HistoryTracks.waitStroke)
                 }
-                if rows.contains(.agents) { HistoryLegendItem(color: color.opacity(0.65), title: historyLabel("agentsLegend"), bar: true) }
-                if rows.contains(.speed) { HistoryLegendItem(color: color, title: historyLabel("speedLegend"), bar: true) }
+                if samples.contains(where: { $0.trend != nil }) { HistoryLegendItem(color: color, title: historyLabel("median"), bar: true) }
                 HistoryTokenLegend(samples: samples, output: rows.contains(.output))
             }
         }.accessibilityElement(children: .contain).accessibilityLabel(historyLabel("timeline"))

@@ -188,10 +188,6 @@ final class HistoryOverviewTests: XCTestCase {
         let activity = week.activity
         XCTAssertEqual(activity.days.count, 371)
         XCTAssertEqual(activity.activeDays, 6)
-        XCTAssertEqual(activity.currentStreak, 4)
-        XCTAssertEqual(activity.longestStreak, 4)
-        XCTAssertEqual(activity.busiestMS, 90 * minute)
-        XCTAssertEqual(activity.busiestDay, monday)
         XCTAssertEqual(activity.highlight, [monday - 3 * day, monday + 4 * day])
 
         let year = try await recorder.overview(.init(.year, anchor: now), now: now, calendar: calendar)
@@ -392,6 +388,77 @@ final class HistoryOverviewTests: XCTestCase {
                 XCTAssertEqual(try XCTUnwrap(after.all[i]), mine[i] + others[i], accuracy: 0.01)
             }
         }
+    }
+
+    /// It takes weeks of readings to tell what a point is worth. Every page
+    /// uses the same estimate, so a task has one share wherever it is shown.
+    func testATaskHasOneShareOnEveryPage() async throws {
+        let recorder = try await recorder([]), today = monday + 3 * day
+        func points(_ now: Date) async throws -> [AgentProvider: HistoryQuotaPoint] {
+            try await recorder.today(now: now, calendar: calendar).points
+        }
+        let unknown = try await points(now)
+        XCTAssertTrue(unknown.isEmpty, "There is no account yet")
+        recorder.bind(.claude, home: URL(fileURLWithPath: "/sample")).quota(
+            .init(buckets: [], capturedAt: now, accountScope: "demo", resetCredits: nil))
+        let scope = recorder.queue.sync { recorder.verifiedAccount(.claude)!.scope }
+        // A point every quarter hour. Opus input costs $4 per million tokens.
+        func use(_ id: String, _ start: Int, points: Int, dollars: Double, reset: Int) {
+            var s = segment(id, start, minutes: 15 * points)
+            for i in 0...points {
+                let at = start + 15 * i * minute
+                recorder.queue.sync {
+                    recorder.store.edit(HistoryStore.day(at)) {
+                        $0.quota.append(.init(provider: .claude, scope: scope, window: "w", minutes: 10080, reset: reset,
+                                              at: at, used: Double(i), rollout: true))
+                    }
+                }
+                guard i > 1 else { continue }
+                s.requests[id + String(i)] = .init(id: id + String(i), at: at, model: s.model,
+                                                   tokens: .init(input: Int(dollars * 250_000), read: 0, write: 0, output: 0), scope: scope)
+            }
+            recorder.queue.sync { recorder.store.edit(HistoryStore.day(start)) { $0.segments[id] = s } }
+        }
+        use("then", monday - 14 * day, points: 20, dollars: 1, reset: monday - 7 * day)
+        // Another device uses more than half of each of today's points, so
+        // today alone would make a point worth $0.4 and the share 2 %.
+        use("task", today + 9 * hour, points: 3, dollars: 0.4, reset: monday + 7 * day)
+        var open = segment("open", now.historyMS - 20 * minute, minutes: 20)
+        open.marks.removeLast()
+        open.requests["open"] = .init(id: "open", at: now.historyMS - 10 * minute, model: open.model,
+                                      tokens: .init(input: 50_000, read: 0, write: 0, output: 0), scope: scope)
+        recorder.queue.sync { recorder.store.edit(HistoryStore.day(open.start)) { $0.segments["open"] = open } }
+
+        func shares(_ now: Date) async throws -> [Double] {
+            let list = try await recorder.taskIndex(.init(), now: now, calendar: calendar)
+            let page = try await recorder.analytics(.init(.day, anchor: now), now: now, calendar: calendar, shared: true).taskPage("task")
+            let overview = try await recorder.today(now: now, calendar: calendar)
+            let week = try await recorder.overview(.init(.week, anchor: now), now: now, calendar: calendar)
+            return [try XCTUnwrap(list.rows.first { $0.id == "task" }?.usage.estimatedPoints), try XCTUnwrap(page?.task.usage.estimatedPoints),
+                    try XCTUnwrap(overview.ended.first { $0.id == "task" }?.usage.estimatedPoints),
+                    try XCTUnwrap(week.quota.first?.locals.compactMap { $0 }.last)]
+        }
+        for share in try await shares(now) { XCTAssertEqual(share, 0.8, accuracy: 0.001) }
+        // A running task's page is read without the meter's weeks.
+        let known = try await points(now)
+        XCTAssertEqual(known, [.claude: .init(scope: scope, dollars: 1)])
+        let meter = try await recorder.today(now: now, calendar: calendar).quota
+        XCTAssertEqual(meter, [.claude: 3])
+        func running(_ points: [AgentProvider: HistoryQuotaPoint]) async throws -> Double? {
+            try await recorder.liveTasks(["open"], points: points, now: now, calendar: calendar).pages["open"]?.live?.turn.estimatedPoints
+        }
+        let share = try await running(known), without = try await running([:])
+        XCTAssertEqual(try XCTUnwrap(share), 0.2, accuracy: 0.001)
+        XCTAssertNil(without)
+        let other = try await running([.claude: .init(scope: "other", dollars: 1)])
+        XCTAssertNil(other, "The point belongs to another account")
+
+        // A limit that proves higher counts within the hour, on days already read too.
+        use("since", monday - 7 * day, points: 20, dollars: 1.6, reset: monday)
+        let soon = try await points(now + 3_000), later = try await points(now + 3_700)
+        XCTAssertEqual(soon, known)
+        XCTAssertEqual(try XCTUnwrap(later[.claude]?.dollars), 1.6, accuracy: 0.001)
+        for share in try await shares(now + 3_700) { XCTAssertEqual(share, 0.5, accuracy: 0.001) }
     }
 
     func testTaskIndexSortsFiltersAndPagesEveryTask() async throws {

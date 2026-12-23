@@ -24,11 +24,10 @@ struct HistorySpeedScale {
 }
 
 /// Rows on one time scale: what ran, how fast the model wrote, how full its
-/// context was. The task timeline, the live chart and Overview's running tasks
-/// draw the rows they need.
+/// context was. The task timeline and the live chart draw the rows they need.
 struct HistoryTracks: View {
     enum Row {
-        case user, model, tools, activity, background, agents, speed, context, output
+        case user, model, tools, background, agents, speed, context, output
         var isLane: Bool {
             switch self {
             case .speed, .context, .output: false
@@ -72,12 +71,6 @@ struct HistoryTracks: View {
         var times: CGFloat = 22
         /// Room for a tick's label.
         var tick: CGFloat = 14
-        /// Commands are written inside their bars.
-        var names = true
-        /// The request under the pointer is described in place of the times.
-        var readout = false
-        /// One task among several on Overview.
-        static let card = Metrics(left: 34, axis: 44, lane: 10, background: 8, gap: 4, group: 10, times: 18, tick: 22, names: false, readout: true)
     }
     static let agentRows = 8
     private typealias F = HistoryFormat
@@ -105,7 +98,7 @@ struct HistoryTracks: View {
             switch row {
             case .agents: height = agents
             case .background: height = metrics.background
-            case .user, .model, .tools, .activity: height = metrics.lane
+            case .user, .model, .tools: height = metrics.lane
             case .speed: height = heights.speed
             case .context: height = heights.context
             case .output: height = heights.output
@@ -174,7 +167,6 @@ struct HistoryTracks: View {
         case .user: historyLabel(focus == nil ? "user" : "mainLane")
         case .model: historyLabel("model")
         case .tools: historyLabel("toolCount")
-        case .activity: historyLabel("liveActivity")
         case .background: historyLabel("background")
         case .agents: historyLabel("subagents")
         case .speed: historyLabel("speed")
@@ -193,24 +185,21 @@ struct HistoryTracks: View {
             }
         }
         let marked = samples.first { $0.number == hover } ?? samples.first { $0.number == selection }
-        let told = metrics.readout ? marked : nil
         // One set of round times under all the rows, with a faint line through them.
         let times = HistoryScale.times(from: start, to: end, limit: max(2, Int(width / 74)))
         for time in times.marks {
             let at = x(time, width)
             Self.fill(ctx, CGRect(x: at, y: 0, width: HistoryChart.hairline, height: last.bottom), HistoryChart.grid)
-            guard told == nil, !live || at < right - 44 else { continue }
+            guard !live || at < right - 44 else { continue }
             let anchor: UnitPoint = at < left + 16 ? .leading : at > right - 16 ? .trailing : .center
             Self.label(ctx, times.label(time), at, under, anchor)
         }
-        if let told { Self.label(ctx, Self.readout(told), left, under, .leading, .primary) }
-        else if live { Self.label(ctx, historyLabel("liveNowMark"), right, under, .trailing, .primary) }
+        if live { Self.label(ctx, historyLabel("liveNowMark"), right, under, .trailing, .primary) }
         for band in bands {
             switch band.row {
             case .user: drawMessages(ctx, band, width)
             case .model: drawWork(ctx, band, width, [.model, .backgroundWait])
             case .tools: drawWork(ctx, band, width, [.tool])
-            case .activity: drawWork(ctx, band, width, [.model, .tool, .backgroundWait])
             case .background: drawWork(ctx, band, width, [.background])
             case .agents: drawAgents(ctx, band, width, stack)
             case .speed: drawSpeed(ctx, band, width)
@@ -253,12 +242,11 @@ struct HistoryTracks: View {
             }
             if lane.kind == .tool { calls.addPath(bar) } else { jobs.addPath(bar) }
             if open { edges.addRect(CGRect(x: b - 2, y: band.top + 1, width: 2, height: band.height - 2)) }
-            if metrics.names, b - a > 44, let name = commands[lane.id] ?? lane.tool { names.append((String(name.prefix(Int((b - a - 8) / 7))), a + 4)) }
+            if b - a > 44, let name = commands[lane.id] ?? lane.tool { names.append((String(name.prefix(Int((b - a - 8) / 7))), a + 4)) }
         }
         ctx.fill(jobs, with: .color(HistoryPalette.background))
         ctx.fill(calls, with: .color(HistoryPalette.tool))
         ctx.fill(edges, with: .color(color))
-        // Where one row holds both, a reply hides the calls it ran meanwhile.
         ctx.fill(replies, with: .color(color))
         // Waiting for the first token is the same request, held back.
         ctx.fill(waits, with: .color(MainPalette.card.opacity(0.55)))
@@ -326,7 +314,7 @@ struct HistoryTracks: View {
             }
             previous = r
         }
-        ctx.fill(bars, with: .color(color.opacity(0.38)))
+        ctx.fill(bars, with: .color(Color.primary.opacity(0.16)))
         ctx.fill(marked, with: .color(color.opacity(0.85)))
         ctx.fill(breaks, with: .color(MainPalette.card))
         ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
@@ -356,7 +344,7 @@ struct HistoryTracks: View {
         ctx.fill(reads, with: .color(HistoryPalette.read))
         ctx.fill(writes, with: .color(HistoryPalette.write))
         ctx.fill(inputs, with: .color(HistoryPalette.input))
-        let text = historyLabel("compaction")
+        let text = historyLabel("compactMark")
         let size = ctx.resolve(Text(text).font(HistoryChart.labelFont)).measure(in: .init(width: width, height: 20)).width
         var free = -CGFloat.infinity
         for at in samples.compactMap(\.compactionAt) where at >= start && at <= end {
@@ -389,28 +377,5 @@ struct HistoryTracks: View {
     static func readout(_ r: HistoryTimelineSample, rate: Bool = true) -> String {
         [F.time(r.start, seconds: true), rate ? r.rate.map { F.rate($0) } : nil, historyLabel("output") + " " + F.tokens(Double(r.output)),
          r.contextPercent.map { historyLabel("context") + " " + F.percent($0) }].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-/// The last requests' speeds as bars of one width, the newest in full color.
-struct HistoryRateBars: View {
-    let samples: [HistoryTimelineSample]
-    let color: Color
-    var slots = 24
-    var body: some View {
-        Canvas { ctx, size in
-            let shown = Array(samples.filter { $0.rate != nil }.suffix(slots)), scale = HistorySpeedScale(shown)
-            guard scale.top > 0 else { return }
-            let step = size.width / CGFloat(slots), first = slots - shown.count
-            var older = Path(), newest = Path()
-            for (i, r) in shown.enumerated() {
-                let h = max(1.5, size.height * CGFloat(scale.share(r.rate ?? 0)))
-                let bar = CGRect(x: step * CGFloat(first + i) + 0.75, y: size.height - h, width: max(1, step - 1.5), height: h)
-                let path = Path(roundedRect: bar, cornerRadius: min(1.5, bar.width / 2))
-                if i == shown.count - 1 { newest.addPath(path) } else { older.addPath(path) }
-            }
-            ctx.fill(older, with: .color(color.opacity(0.42)))
-            ctx.fill(newest, with: .color(color))
-        }.accessibilityHidden(true)
     }
 }

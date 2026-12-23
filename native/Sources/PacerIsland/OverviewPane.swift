@@ -44,9 +44,9 @@ struct OverviewPane: View {
     private func connect() { state.connect(HistoryPane.Sources.actions(model), hidden: model.hideProjects) }
 }
 
-/// The page to keep open while agents work. From the top: anything that needs
-/// the user, what is left of each quota, the running tasks with what they do
-/// now, the ones that ended last and today's numbers.
+/// The page to keep open while agents work, short enough for one screen: what
+/// is left of each quota, a row per running task with what it does now, the
+/// tasks that ended last and today's numbers. Each row opens the page with more.
 struct OverviewScreen: View {
     @ObservedObject var model: IslandModel
     @ObservedObject var updater: AppUpdater
@@ -61,7 +61,7 @@ struct OverviewScreen: View {
 
     @ViewBuilder var content: some View {
         let listing = Listing(tasks, state, hidesProjects: model.hideProjects)
-        PageHeader(title: SettingsPane.overview.title, subtitle: model.now.formatted(.dateTime.month().day().weekday(.wide).locale(L10n.locale))) {
+        PageHeader(title: SettingsPane.overview.title) {
             Button { model.refreshQuota(); model.refreshTaskSources() } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .medium))
             }
@@ -73,35 +73,50 @@ struct OverviewScreen: View {
         if model.enabledProviders.isEmpty {
             MainCard { CardRow(title: L10n.text("provider.none_enabled")) }
         } else {
-            OverviewQuotaCard(model: model, today: state.quotaToday) { provider in
+            OverviewQuotaCard(model: model) { provider in
                 if HistoryQuotaCard.covers(provider) { openQuota(provider) } else { open(SettingsPane(provider: provider)) }
             }
         }
-        OverviewSection(title: L10n.text("main.overview.running"), count: listing.active) {
-            if listing.cards.isEmpty {
-                Text(L10n.text("activity.no_tasks")).font(.system(size: 12.5)).foregroundStyle(.secondary).padding(.horizontal, 4)
-            } else {
-                VStack(spacing: 12) { ForEach(listing.cards, id: \.task.id) { card($0) } }
+        WidthReader { width in
+            running(listing, TaskColumn.running(width))
+            if !listing.endings.isEmpty {
+                MainSection(title: L10n.text("overview.ended"), open: state.connected ? { open(.tasks) } : nil, help: L10n.text("overview.all_tasks")) {
+                    TaskColumnNames(columns: TaskColumn.endings(width))
+                } content: {
+                    OverviewEndingsCard(items: listing.endings, columns: TaskColumn.endings(width), now: model.now,
+                                        openTask: { openTask(HistoryTaskLink($0)) }, chat: chat)
+                }
             }
-        }
-        if !listing.endings.isEmpty {
-            OverviewSection(title: L10n.text("overview.ended"), link: state.connected ? L10n.text("overview.all_tasks") : nil,
-                            open: { open(.tasks) }) {
-                OverviewEndingsCard(items: listing.endings, now: model.now, openTask: { openTask(HistoryTaskLink($0)) }, chat: chat)
-            }
-        }
-        if let today = state.day.today, today.usage.tasks > 0 || today.usage.tokens.total > 0 {
-            OverviewSection(title: historyLabel("today"), link: L10n.text("main.quota.trend"), open: { open(.stats) }) {
-                OverviewTodayCard(today: today)
+            if let today = state.day.today, today.usage.tasks > 0 || today.usage.tokens.total > 0 {
+                MainSection(title: historyLabel("today"), open: { open(.stats) }, help: L10n.text("main.quota.trend")) {
+                    OverviewTodayCard(usage: today.usage, quotas: today.quota) { open(.stats) }
+                }
             }
         }
     }
 
-    private func card(_ item: Listing.Card) -> some View {
-        OverviewTaskCard(task: item.task, icon: item.icon, page: item.page, pending: item.pending,
-                         time: OverviewTime(runs: state.reads, now: { [state] in state.now() }),
-                         links: .init(task: item.page.map { page in { openTask(HistoryTaskLink(page.task, now: state.now())) } },
-                                      chat: chat(item.task.id)))
+    private func running(_ listing: Listing, _ columns: [TaskColumn]) -> some View {
+        MainSection(title: L10n.text("main.overview.running"), note: listing.active > 0 ? HistoryFormat.count(listing.active) : nil) {
+            if listing.active > 0 { TaskColumnNames(columns: columns) }
+        } content: {
+            if listing.cards.isEmpty {
+                Text(L10n.text("activity.no_tasks")).font(.system(size: 12.5)).foregroundStyle(.secondary).padding(.horizontal, 4)
+            } else {
+                VStack(spacing: 0) {
+                    ForEach(listing.cards, id: \.task.id) { item in
+                        if item.task.id != listing.cards.first?.task.id { RowDivider() }
+                        row(item, columns)
+                    }
+                }.mainCardSurface(radius: 14)
+            }
+        }
+    }
+
+    private func row(_ item: Listing.Card, _ columns: [TaskColumn]) -> some View {
+        OverviewTaskRow(task: item.task, icon: item.icon, columns: columns,
+                        time: OverviewTime(runs: state.reads, now: { [state] in state.now() }),
+                        links: .init(task: item.page.map { page in { openTask(HistoryTaskLink(page.task, now: state.now())) } },
+                                     chat: chat(item.task.id)))
             .equatable()
     }
 
@@ -142,7 +157,6 @@ struct OverviewScreen: View {
             let task: OverviewTask
             let icon: OverviewTaskIcon.Value
             let page: HistoryTaskPage?
-            let pending: Bool
         }
         private(set) var cards: [Card] = []
         let endings: [OverviewEnding]
@@ -160,35 +174,12 @@ struct OverviewScreen: View {
                 let task = OverviewTask(row, requestedAt: presentation.requests.first { ids.contains($0.activity.id) }?.detectedAt,
                                         hidesProject: hidesProjects, page: id.flatMap { live.tasks.pages[$0] },
                                         detail: id.flatMap { live.details[$0] } ?? .init(), children: children)
-                cards.append(Card(task: task, icon: .init(row), page: id.flatMap { live.tasks.pages[$0] }, pending: state.pending(activity)))
+                cards.append(Card(task: task, icon: .init(row), page: id.flatMap { live.tasks.pages[$0] }))
             }
             // Tasks with nothing known about them go last.
             cards = cards.filter { $0.task.state != .unconfirmed } + cards.filter { $0.task.state == .unconfirmed }
             endings = OverviewEnding.list(presentation.rows, history: state.day.today?.ended ?? [], ids: live.ids, titles: state.day.titles,
                                           names: state.day.names, hidesProject: hidesProjects)
-        }
-    }
-}
-
-/// A part of the page: a gray label above its cards, as on the other pages,
-/// and a link to the page with more of it.
-struct OverviewSection<Content: View>: View {
-    let title: String
-    var count: Int?
-    var link: String?
-    var open: () -> Void = {}
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
-                if let count, count > 0 { Text(String(count)).font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit() }
-                Spacer(minLength: 8)
-                if let link { Button(link, action: open).buttonStyle(.link).font(.system(size: 12)) }
-            }
-            .frame(minHeight: 20).padding(.horizontal, 4)
-            content
         }
     }
 }

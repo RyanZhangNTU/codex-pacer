@@ -58,6 +58,8 @@ struct HistoryDayRollup: Sendable {
     var speeds: [HistoryModelKey: [HistorySpeedSample]] = [:]
     /// Observed weekly quota rise per local hour, for each service with readings.
     var quota: [AgentProvider: [HistoryQuotaBar]] = [:]
+    /// What a point of each weekly quota was worth at the end of the day.
+    var points: [AgentProvider: HistoryQuotaPoint] = [:]
     /// When each quota window first reached 100% this day, by service and
     /// window length in minutes.
     var exhausted: [AgentProvider: [Int: [Int]]] = [:]
@@ -183,7 +185,10 @@ extension HistoryAnalytics {
             from = to
         }
         for allowance in allowances {
-            if allowance.minutes == 10080 { result.quota[allowance.provider] = allowance.bars(hours.map { $0.clamped(to: range) }) }
+            if allowance.minutes == 10080 {
+                result.quota[allowance.provider] = allowance.bars(hours.map { $0.clamped(to: range) })
+                result.points[allowance.provider] = allowance.latest
+            }
             // Only a rise to 100% counts, so a window that is still full from an earlier day is not counted again.
             let times = allowance.cycles.compactMap(\.exhausted).filter(range.contains)
             if !times.isEmpty { result.exhausted[allowance.provider, default: [:]][allowance.minutes] = times }
@@ -206,25 +211,38 @@ final class HistoryRollupCache: @unchecked Sendable {
         let pricing: String
         let scopes: [AgentProvider: String]
         let generation: String
+
+        init(_ epoch: HistoryRecorder.Epoch, calendar: Calendar, pricing: HistoryPricing) {
+            self.calendar = calendar; self.pricing = pricing.revision; scopes = epoch.scopes; generation = epoch.generation
+        }
     }
     private struct Entry {
         let context: Context
         let revisions: [Int: UInt64]
+        let prices: HistoryPrices
         let rollup: HistoryDayRollup
     }
     private let lock = NSLock()
     private var entries: [Int: Entry] = [:]
+    private var shared: (context: Context, at: Int, prices: HistoryPrices)?
 
-    func lookup(_ day: Int, context: Context, now: Int, revision: (Int) -> UInt64) -> HistoryDayRollup? {
+    func prices(_ context: Context) -> (at: Int, prices: HistoryPrices)? {
+        lock.withLock { shared.flatMap { $0.context == context ? ($0.at, $0.prices) : nil } }
+    }
+    func store(_ prices: HistoryPrices, at: Int, context: Context) {
+        lock.withLock { shared = (context, at, prices) }
+    }
+
+    func lookup(_ day: Int, context: Context, now: Int, prices: HistoryPrices, revision: (Int) -> UInt64) -> HistoryDayRollup? {
         lock.lock(); defer { lock.unlock() }
-        guard let entry = entries[day], entry.context == context,
+        guard let entry = entries[day], entry.context == context, entry.prices == prices,
               entry.rollup.complete || now < entry.rollup.end,
               entry.revisions.allSatisfy({ revision($0.key) == $0.value }) else { return nil }
         return entry.rollup
     }
-    func store(_ rollup: HistoryDayRollup, context: Context, revisions: [Int: UInt64]) {
+    func store(_ rollup: HistoryDayRollup, context: Context, prices: HistoryPrices, revisions: [Int: UInt64]) {
         lock.lock(); defer { lock.unlock() }
-        entries[rollup.day] = Entry(context: context, revisions: revisions, rollup: rollup)
+        entries[rollup.day] = Entry(context: context, revisions: revisions, prices: prices, rollup: rollup)
         // Retention bounds the days, but a time zone change leaves stale keys.
         if entries.count > 800 {
             let stale = entries.filter { $0.value.context != context }.keys
@@ -234,6 +252,7 @@ final class HistoryRollupCache: @unchecked Sendable {
     func removeAll() {
         lock.lock(); defer { lock.unlock() }
         entries.removeAll()
+        shared = nil
     }
 }
 
@@ -256,8 +275,8 @@ extension HistoryRecorder {
     func rollups(in interval: DateInterval, now: Date, calendar: Calendar,
                  epoch expected: Epoch) async throws -> [HistoryDayRollup] {
         let pricing = try HistoryPricing.current()
-        let context = HistoryRollupCache.Context(calendar: calendar, pricing: pricing.revision,
-                                                 scopes: expected.scopes, generation: expected.generation)
+        let context = HistoryRollupCache.Context(expected, calendar: calendar, pricing: pricing)
+        let shared = try await prices(now: now, calendar: calendar, context: context)
         let floor = HistoryStore.day(now.historyMS) - (expected.retention.rawValue - 1) * HistoryShard.span
         var result: [HistoryDayRollup] = []
         for day in Self.localDays(interval, calendar: calendar) {
@@ -266,18 +285,19 @@ extension HistoryRecorder {
             // Imported days can precede the recording boundary; retention cannot.
             guard end > floor, start <= now.historyMS else { continue }
             let first = HistoryStore.day(start), last = HistoryStore.day(end - 1), span = HistoryShard.span
+            let prices = shared.during(start..<end)
             let revisions = await dayRevisions(Array(stride(from: first - Self.quotaReach * span, through: last + Self.quotaReach * span, by: span)))
-            if let cached = rollupCache.lookup(start, context: context, now: now.historyMS,
+            if let cached = rollupCache.lookup(start, context: context, now: now.historyMS, prices: prices,
                                                revision: { revisions[$0] ?? self.unknownRevision }) {
                 result.append(cached)
                 continue
             }
             let loaded = try await rollupParts(day, calendar: calendar, pricing: pricing, epoch: expected)
             let data = HistoryAnalytics(days: loaded.days, query: HistoryQuery(.day, anchor: day.start), now: now,
-                                        calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier)
+                                        calendar: calendar, pricing: pricing, since: expected.since, earlier: loaded.earlier, prices: prices)
             let rollup = data.rollup()
             let beside = first - span...last + span
-            rollupCache.store(rollup, context: context, revisions: revisions.filter { beside.contains($0.key) || loaded.keys.contains($0.key) })
+            rollupCache.store(rollup, context: context, prices: prices, revisions: revisions.filter { beside.contains($0.key) || loaded.keys.contains($0.key) })
             result.append(rollup)
         }
         try await checkEpoch(expected)
