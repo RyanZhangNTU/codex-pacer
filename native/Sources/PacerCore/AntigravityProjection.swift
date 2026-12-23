@@ -381,9 +381,29 @@ struct AntigravityProjection {
         }
         let matchingCall = settled?.index == plannerIndex ? live.call : nil
         func resolve(_ id: String?, display: String? = nil) -> AntigravityModel? {
-            id.flatMap(live.catalog.resolve) ?? AntigravityModel(id: id, displayName: display)
+            if let id, let catalogModel = live.catalog.resolve(id) {
+                if catalogModel.effort == nil, let displayEffort = AntigravityModel.splitDisplayEffort(display).effort,
+                   let withEffort = live.catalog.resolve("\(id)-\(displayEffort)") {
+                    return withEffort
+                }
+                return catalogModel
+            }
+            return AntigravityModel(id: id, displayName: display)
         }
-        let model = resolve(plannerRecord?.model) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
+        let exactModel = resolve(plannerRecord?.model) ?? resolve(matchingCall?.modelID, display: matchingCall?.displayName)
+        let model: AntigravityModel?
+        if let exactModel {
+            model = exactModel
+        } else {
+            let fallbackTranscript = transcript.records.values
+                .filter { $0.type == "PLANNER_RESPONSE" && $0.index >= anchor.index && $0.created >= started.addingTimeInterval(-1) && $0.model != nil }
+                .max { $0.index < $1.index }
+            let fallbackCall = live.responses.reversed().lazy
+                .filter { $0.step.index >= anchor.index }
+                .compactMap { resolve($0.call.modelID, display: $0.call.displayName) }
+                .first
+            model = resolve(fallbackTranscript?.model) ?? fallbackCall
+        }
         let state: SessionActivity.ObservedTurnState
         var pending: PendingAttentionRequest?, background: String?, toolSince: Date?
         var at = updated

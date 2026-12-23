@@ -14,6 +14,10 @@ struct AntigravityTranscript {
     private(set) var stamp: PlatformFileMetadata?
     static let maximumBytes = 512 * 1024
 
+    init(records: [Record] = []) {
+        for record in records { self.records[record.index] = record }
+    }
+
     mutating func read(_ url: URL, files: any PlatformFileSystem) {
         guard let metadata = files.metadata(url), metadata.isRegularFile else { self = Self(); return }
         guard stamp != metadata else { return }
@@ -55,22 +59,40 @@ struct AntigravityModel: Equatable {
 
     init(name: String, effort: String?) { self.name = name; self.effort = effort }
 
+    static func splitDisplayEffort(_ displayName: String?) -> (name: String?, effort: String?) {
+        guard let trimmed = displayName?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return (nil, nil)
+        }
+        if trimmed.hasSuffix(")"), let open = trimmed.range(of: " (", options: .backwards) {
+            let prefix = trimmed[..<open.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+            let token = trimmed[open.upperBound..<trimmed.index(before: trimmed.endIndex)].lowercased()
+            if !prefix.isEmpty, AntigravityModelCatalog.efforts.contains(token) {
+                return (String(prefix.prefix(120)), token)
+            }
+        }
+        return (String(trimmed.prefix(120)), nil)
+    }
+
     init?(id: String?, displayName: String? = nil) {
+        let split = Self.splitDisplayEffort(displayName)
         guard let id, !id.isEmpty, id.count <= 128, !id.hasPrefix("MODEL_PLACEHOLDER_") else {
-            guard let displayName, !displayName.isEmpty else { return nil }
-            name = String(displayName.prefix(120)); effort = nil; return
+            guard let display = split.name, !display.isEmpty else { return nil }
+            name = display; effort = split.effort; return
         }
         var parts = id.split(separator: "-").map(String.init)
         guard let family = parts.first, ["gemini", "claude", "gpt"].contains(family) else {
-            name = displayName ?? id; effort = nil; return
+            name = split.name ?? id; effort = split.effort; return
         }
-        if let last = parts.last, ["low", "medium", "high", "xhigh"].contains(last) {
-            effort = parts.removeLast()
+        let idEffort: String?
+        if let last = parts.last, AntigravityModelCatalog.efforts.contains(last) {
+            idEffort = parts.removeLast()
             if parts.last == "tiered" { parts.removeLast() }
-        } else { effort = nil }
+        } else { idEffort = nil }
+        effort = idEffort ?? split.effort
         let base = parts.joined(separator: "-")
         let shortened = ModelDisplay.name(base, provider: .antigravity)
         if shortened != base { name = shortened; return }
+        if let display = split.name, !display.isEmpty { name = display; return }
         name = parts.map { $0 == "gpt" ? "GPT" : $0.capitalized }.joined(separator: " ")
     }
 }

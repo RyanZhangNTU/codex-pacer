@@ -493,6 +493,8 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(task.sourceHostID, gpu.id); XCTAssertEqual(task.sourceHost, "GPU box")
         XCTAssertEqual(task.id, AgentProvider.antigravity.activityID(sessionID: "cli-" + cliRoot, sourceHostID: gpu.id))
         XCTAssertEqual(task.phase, .running)
+        XCTAssertEqual(task.modelName, "Gemini Test")
+        XCTAssertEqual(task.reasoningEffort, "high")
         XCTAssertEqual(task.currentProgress?.percent, 40)
         var status = try XCTUnwrap(snapshot.remoteStatuses[gpu.id])
         XCTAssertTrue(status.connected); XCTAssertEqual(status.sourceAvailable, true); XCTAssertEqual(status.sourceName, "GPU box")
@@ -690,5 +692,84 @@ final class AntigravityRemoteTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertEqual(try JSONDecoder().decode([Bool?].self, from: data), [true, true, false])
         #endif
+    }
+
+    func testHostModelsFromTranscriptDisplayEffortAndLocalCatalog() async throws {
+        final class CatalogHost: AntigravityLocalHost, @unchecked Sendable {
+            func hubChangeTime(_ hub: URL) -> UInt64? { 1 }
+            func processIdentity(pid: Int32) -> String? { pid == 42 ? "42:1" : nil }
+            func serverIdentity(hub: URL, pid: Int32, httpPort: UInt16) -> String? { processIdentity(pid: pid) }
+            func post(_ request: AntigravityLocalRequest) async throws -> (Int, Data) {
+                guard request.path.hasSuffix("/GetUserStatus") else { return (404, Data()) }
+                let payload: [String: Any] = ["userStatus": ["cascadeModelConfigData": ["groupedModels": [
+                    "MODEL_PLACEHOLDER_99": ["displayName": "Catalog Placeholder", "supportedThinkingLevels": [["thinkingSuffix": "high"]]]
+                ]]]]
+                return (200, try JSONSerialization.data(withJSONObject: payload))
+            }
+        }
+        let f = try CLIFixture(), launcher = ScriptedLauncher(), updates = CLIUpdates()
+        let localHome = try local()
+        let daemon = localHome.appendingPathComponent("daemon", isDirectory: true)
+        try FileManager.default.createDirectory(at: daemon, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["httpPort": 34001, "pid": 42, "csrfToken": "synthetic-token"])
+            .write(to: daemon.appendingPathComponent("hub_34001.json"), options: .atomic)
+        let io = LocalHarnessIO(files: f.files, events: CLIFixture.NoEvents(), antigravity: CatalogHost(),
+                                antigravityCLIHome: nil, antigravityRemote: remote(launcher), now: { cliEpoch })
+        var modules = LocalHarnessMonitors(platform: .macOS, io: io)
+        let m = modules.monitor(for: try XCTUnwrap(modules.definition(for: .antigravity)))
+        await m.start(home: localHome, policy: .collapsed) { await updates.receive($0) }
+        await m.updateRemoteTargets([gpu])
+        let host = try XCTUnwrap(launcher.children.first)
+        await host.send(#"{"kind":"status","roots":{"app":true,"cli":false},"now":1800000000}"#)
+
+        // 1. Completed App task with no evidence: model and effort come from transcript.
+        let transcriptOnly = #"""
+        {"kind":"root","owner":"app","status":"ready","now":1800000000,"rows":[{"id":"66666666-6666-4666-8666-666666666666","title":"Transcript task",
+        "count":2,"updated":1800000005,"status":"CASCADE_RUN_STATUS_IDLE","parent":null,"depth":0,"background":false,"inputTime":1800000001,"inputIndex":0,
+        "record":{"identity":"1:1","trajectory":{"id":"77777776-6666-4666-8666-666666666666","anchor":[0,14,3],"first":1,
+        "tail":[[0,14,3],[1,15,3]],"open":[]},"error":null,"evidence":null,"evidenceError":null,"live":null,
+        "transcript":[[0,"USER_INPUT",1800000001,null],[1,"PLANNER_RESPONSE",1800000002,"gemini-4-neon-high"]]}}]}
+        """#.replacingOccurrences(of: "\n", with: "")
+        await host.send(transcriptOnly)
+        var snapshot = await updates.last
+        var task = try XCTUnwrap(snapshot.activities.first { $0.threadID == appTask })
+        XCTAssertEqual(task.phase, .completed)
+        XCTAssertEqual(task.modelName, "Gemini 4 Neon")
+        XCTAssertEqual(task.reasoningEffort, "high")
+
+        // 2. Call record with no effort suffix in model ID: effort comes from display name.
+        let callDisplayEffort = #"""
+        {"kind":"root","owner":"app","status":"ready","now":1800000000,"rows":[{"id":"66666666-6666-4666-8666-666666666666","title":"Display task",
+        "count":2,"updated":1800000006,"status":"CASCADE_RUN_STATUS_IDLE","parent":null,"depth":0,"background":false,"inputTime":1800000001,"inputIndex":0,
+        "record":{"identity":"1:2","trajectory":{"id":"77777776-6666-4666-8666-666666666666","anchor":[0,14,3],"first":1,
+        "tail":[[0,14,3],[1,15,3]],"open":[]},"error":null,"evidenceError":null,"live":null,"transcript":null,
+        "evidence":{"steps":[{"i":0,"t":14,"s":3,"m":{"created":1800000001,"execution":"execution-1","generator":0},"p":null},
+        {"i":1,"t":15,"s":3,"m":{"created":1800000002,"viewable":1800000003,"finished":1800000005,"execution":"execution-1","generator":0},"p":null}],
+        "calls":[{"indices":[1],"execution":"execution-1","model":"gemini-4-carbon","display":"Gemini 4 Carbon (Medium)","tokens":80,"duration":3.0,"used":1000,"capacity":512000}],
+        "child":null,"conflictingFamily":false}}}]}
+        """#.replacingOccurrences(of: "\n", with: "")
+        await host.send(callDisplayEffort)
+        snapshot = await updates.last
+        task = try XCTUnwrap(snapshot.activities.first { $0.threadID == appTask })
+        XCTAssertEqual(task.modelName, "Gemini 4 Carbon")
+        XCTAssertEqual(task.reasoningEffort, "medium")
+
+        // 3. Placeholder ID resolved through the local Antigravity server's model catalog.
+        let placeholderTask = #"""
+        {"kind":"root","owner":"app","status":"ready","now":1800000000,"rows":[{"id":"66666666-6666-4666-8666-666666666666","title":"Placeholder task",
+        "count":2,"updated":1800000007,"status":"CASCADE_RUN_STATUS_IDLE","parent":null,"depth":0,"background":false,"inputTime":1800000001,"inputIndex":0,
+        "record":{"identity":"1:3","trajectory":{"id":"77777776-6666-4666-8666-666666666666","anchor":[0,14,3],"first":1,
+        "tail":[[0,14,3],[1,15,3]],"open":[]},"error":null,"evidenceError":null,"live":null,"transcript":null,
+        "evidence":{"steps":[{"i":0,"t":14,"s":3,"m":{"created":1800000001,"execution":"execution-1","generator":0},"p":null},
+        {"i":1,"t":15,"s":3,"m":{"created":1800000002,"viewable":1800000003,"finished":1800000005,"execution":"execution-1","generator":0},"p":null}],
+        "calls":[{"indices":[1],"execution":"execution-1","model":"MODEL_PLACEHOLDER_99","display":null,"tokens":80,"duration":3.0,"used":1000,"capacity":512000}],
+        "child":null,"conflictingFamily":false}}}]}
+        """#.replacingOccurrences(of: "\n", with: "")
+        await host.send(placeholderTask)
+        snapshot = await updates.last
+        task = try XCTUnwrap(snapshot.activities.first { $0.threadID == appTask })
+        XCTAssertEqual(task.modelName, "Catalog Placeholder")
+        XCTAssertNil(task.reasoningEffort)
+        await m.stop()
     }
 }
