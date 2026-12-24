@@ -230,7 +230,11 @@ struct TaskContextState: Equatable, Sendable {
     }
 
     mutating func merge(_ other: Self) {
-        if let sample = other.sample, sample.measuredAt > (self.sample?.measuredAt ?? .distantPast) {
+        let hadClaudeReading = claudeReading
+        let selfSampleAt = sample?.measuredAt ?? .distantPast
+        let otherSampleAt = other.sample?.measuredAt ?? .distantPast
+        let tookOtherSample = otherSampleAt > selfSampleAt
+        if let sample = other.sample, tookOtherSample {
             measure(sample)
             claudeReading = claudeReading || other.claudeReading
             claudeModel = other.claudeModel ?? claudeModel
@@ -239,13 +243,34 @@ struct TaskContextState: Equatable, Sendable {
         if let next = other.postHook, next.at > (postHook?.at ?? .distantPast) { postHook = next }
         if let next = other.boundary, next > (boundary ?? .distantPast) { boundary = next }
         claudeExceededDefault = claudeExceededDefault || other.claudeExceededDefault
-        pastWindow = pastWindow || other.pastWindow
         if let at = other.settingAt, at > (settingAt ?? .distantPast) {
             extendedSetting = other.extendedSetting; settingAt = at
         }
-        if let at = other.windowAt, at > (windowAt ?? .distantPast) { compactWindow = other.compactWindow; windowAt = at }
+        let selfWindowAt = windowAt ?? .distantPast
+        let otherWindowAt = other.windowAt ?? .distantPast
+        if otherWindowAt > selfWindowAt {
+            let changed = other.compactWindow != compactWindow
+            compactWindow = other.compactWindow; windowAt = other.windowAt
+            if changed {
+                learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = other.learnedAt
+                pastWindow = other.pastWindow
+            } else {
+                mergeWindowObservations(from: other, tookOtherSample: tookOtherSample,
+                                        hadClaudeReading: hadClaudeReading, sameSampleTime: otherSampleAt == selfSampleAt)
+            }
+        } else if other.compactWindow == compactWindow {
+            mergeWindowObservations(from: other, tookOtherSample: tookOtherSample,
+                                    hadClaudeReading: hadClaudeReading, sameSampleTime: otherSampleAt == selfSampleAt)
+        }
+    }
+
+    private mutating func mergeWindowObservations(from other: Self, tookOtherSample: Bool,
+                                                  hadClaudeReading: Bool, sameSampleTime: Bool) {
         if let at = other.learnedAt, at > (learnedAt ?? .distantPast) {
             learnedWindow = other.learnedWindow; learnedModel = other.learnedModel; learnedAt = at
+        }
+        if other.claudeReading, tookOtherSample || (sameSampleTime && !hadClaudeReading) {
+            pastWindow = other.pastWindow
         }
     }
 }

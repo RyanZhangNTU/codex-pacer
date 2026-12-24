@@ -143,6 +143,140 @@ final class TaskContextLevelTests: XCTestCase {
         XCTAssertEqual(capacity(), 300_000)
     }
 
+    func testClaudeCompactWindowUpdatesSurviveReconcileMerges() throws {
+        var claude = ClaudeActivityState(), app = ActivityApplicationState()
+        let opus = "claude-opus-5-5"
+        func hook(_ kind: String, _ seconds: Int, extra: [String: Any] = [:]) {
+            var row: [String: Any] = ["kind": kind, "origin": "hook", "sessionId": session, "promptId": "turn",
+                "at": epoch.addingTimeInterval(Double(seconds)).timeIntervalSince1970]
+            row.merge(extra) { _, value in value }
+            claude.consume(ClaudeActivityRecord.encode(row)!, now: epoch.addingTimeInterval(Double(seconds)))
+        }
+        func transcript(_ raw: [String: Any], _ seconds: Int) {
+            var row = raw
+            row["timestamp"] = ISO8601DateFormatter().string(from: epoch.addingTimeInterval(Double(seconds)))
+            row["sessionId"] = session
+            for data in ClaudeActivityRecord.transcript(ClaudeActivityRecord.encode(row)!, sessionID: session) {
+                claude.consume(data, now: epoch.addingTimeInterval(Double(seconds)))
+            }
+        }
+        func reconcile(_ seconds: Int) -> Int? {
+            let now = epoch.addingTimeInterval(Double(seconds))
+            app.replaceHarness(.claude, with: .init(activities: claude.activities, requests: claude.attention))
+            app.reconcile(at: now, retention: 300, visibility: ActivityVisibilityOptions())
+            return app.presentation(at: now).rows.first?.contextLevel?.capacityTokens
+        }
+
+        hook("prompt", 1)
+        transcript(["type": "assistant", "message": ["role": "assistant", "model": opus,
+            "usage": ["input_tokens": 450_000, "output_tokens": 0]]], 2)
+        XCTAssertEqual(reconcile(2), 1_000_000, "Usage past 400K expands the ring to the model window")
+
+        transcript(["type": "system", "subtype": "compact_boundary",
+            "compactMetadata": ["trigger": "auto", "preTokens": 480_000, "postTokens": 20_000]], 3)
+        XCTAssertEqual(reconcile(3), 500_000, "Live auto-compaction clears pastWindow across reconcile merges")
+
+        hook("metadata", 4, extra: ["compactWindow": ["env": 300_000]])
+        XCTAssertEqual(reconcile(4), 300_000, "A changed compactWindow clears stale learnedWindow across reconcile merges")
+
+        hook("metadata", 5, extra: ["compactWindow": [:]])
+        XCTAssertEqual(reconcile(5), 400_000, "Returning to the default compactWindow must not revive pre-change learnedWindow")
+    }
+
+    func testTaskContextStateMergePreservesWindowInvariantsInBothDirections() throws {
+        let opus = "claude-opus-5-5"
+        let env300k = try XCTUnwrap(ClaudeCompactWindow(["env": 300_000]))
+        let models300k = try XCTUnwrap(ClaudeCompactWindow(["models": [opus: 300_000]]))
+        func at(_ seconds: Int) -> Date { epoch.addingTimeInterval(Double(seconds)) }
+
+        // 1. Live auto-compaction clears pastWindow in both merge orders.
+        var past = TaskContextState()
+        past.measureClaude(used: 450_000, model: opus, at: at(7))
+        XCTAssertEqual(past.claudeCapacity(model: opus), 1_000_000)
+
+        var learned = past
+        learned.measureClaude(used: 20_000, model: opus, afterCompaction: true, preTokens: 480_000, autoCompact: true, at: at(8))
+        XCTAssertEqual(learned.claudeCapacity(model: opus), 500_000)
+
+        var newerIntoOlder = past
+        newerIntoOlder.merge(learned)
+        var olderIntoNewer = learned
+        olderIntoNewer.merge(past)
+        XCTAssertEqual(newerIntoOlder.claudeCapacity(model: opus), 500_000)
+        XCTAssertEqual(olderIntoNewer.claudeCapacity(model: opus), 500_000)
+        XCTAssertEqual(newerIntoOlder, olderIntoNewer)
+
+        // 2. A newer compactWindow change clears prior learnedWindow and pastWindow in both merge orders.
+        var beforeChange = past
+        beforeChange.setCompactWindow(ClaudeCompactWindow(), at: at(5))
+        beforeChange.measureClaude(used: 20_000, model: opus, afterCompaction: true, preTokens: 480_000, autoCompact: true, at: at(8))
+        beforeChange.measureClaude(used: 550_000, model: opus, at: at(9))
+        XCTAssertEqual(beforeChange.claudeCapacity(model: opus), 1_000_000)
+
+        var afterChange = beforeChange
+        afterChange.setCompactWindow(env300k, at: at(14))
+        XCTAssertEqual(afterChange.claudeCapacity(model: opus), 300_000)
+
+        var changeForward = afterChange
+        changeForward.merge(beforeChange)
+        var changeBackward = beforeChange
+        changeBackward.merge(afterChange)
+        XCTAssertEqual(changeForward.claudeCapacity(model: opus), 300_000)
+        XCTAssertEqual(changeBackward.claudeCapacity(model: opus), 300_000)
+        XCTAssertEqual(changeForward, changeBackward)
+
+        // 2b. Even when pastWindow was never set, changing compactWindow must not revive a stale learnedWindow.
+        var learnedOnly = TaskContextState()
+        learnedOnly.setCompactWindow(ClaudeCompactWindow(), at: at(5))
+        learnedOnly.measureClaude(used: 20_000, model: opus, afterCompaction: true, preTokens: 267_000, autoCompact: true, at: at(8))
+        XCTAssertEqual(learnedOnly.claudeCapacity(model: opus), 300_000)
+
+        var env350k = learnedOnly
+        env350k.setCompactWindow(try XCTUnwrap(ClaudeCompactWindow(["env": 350_000])), at: at(14))
+        var learnedForward = env350k
+        learnedForward.merge(learnedOnly)
+        var learnedBackward = learnedOnly
+        learnedBackward.merge(env350k)
+        XCTAssertEqual(learnedForward.claudeCapacity(model: opus), 350_000)
+        XCTAssertEqual(learnedBackward.claudeCapacity(model: opus), 350_000)
+        XCTAssertEqual(learnedForward, learnedBackward)
+
+        // 3. A hook-only compactWindow change merged with a transcript-only state clears stale learned/past state in both orders.
+        var hookOnly = TaskContextState()
+        hookOnly.setCompactWindow(try XCTUnwrap(ClaudeCompactWindow(["env": 250_000])), at: at(15))
+        var crossForward = hookOnly
+        crossForward.merge(beforeChange)
+        var crossBackward = beforeChange
+        crossBackward.merge(hookOnly)
+        XCTAssertEqual(crossForward.level?.capacityTokens, 250_000)
+        XCTAssertEqual(crossBackward.level?.capacityTokens, 250_000)
+        XCTAssertEqual(crossForward, crossBackward)
+
+        // 4. Refreshing the same compactWindow preserves an existing learnedWindow in both orders.
+        var refreshedHook = TaskContextState()
+        refreshedHook.setCompactWindow(ClaudeCompactWindow(), at: at(12))
+        var refreshForward = learned
+        refreshForward.merge(refreshedHook)
+        var refreshBackward = refreshedHook
+        refreshBackward.merge(learned)
+        XCTAssertEqual(refreshForward.claudeCapacity(model: opus), 500_000)
+        XCTAssertEqual(refreshBackward.claudeCapacity(model: opus), 500_000)
+        XCTAssertEqual(refreshForward, refreshBackward)
+
+        // 5. Initial hook metadata replayed before earlier transcript lines still allows transcript measurements.
+        var replay = TaskContextState()
+        replay.setCompactWindow(models300k, at: at(20))
+        replay.measureClaude(used: 350_000, model: opus, at: at(10))
+        XCTAssertEqual(replay.claudeCapacity(model: opus), 1_000_000)
+        replay.measureClaude(used: 20_000, model: opus, afterCompaction: true, preTokens: 380_000, autoCompact: true, at: at(11))
+        XCTAssertEqual(replay.claudeCapacity(model: opus), 400_000)
+
+        // 6. Merging a state with itself is idempotent.
+        var idempotent = changeForward
+        idempotent.merge(changeForward)
+        XCTAssertEqual(idempotent, changeForward)
+    }
+
     func testClaudeMergesTranscriptAndHooksWithoutChangingLifecycle() throws {
         var state = ClaudeActivityState()
         func hook(_ kind: String, _ seconds: Int, turn: String = "turn", model: String? = nil) {
