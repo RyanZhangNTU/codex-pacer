@@ -172,11 +172,13 @@ internal sealed class HistoryActivityGrid : HistoryChart
 internal sealed record HistorySplitPart(string Key, long Duration, HistoryInk Color);
 internal sealed class HistorySplitBar : HistoryChart
 {
-    internal HistorySplitPart[] Parts { get; }
+    internal HistorySplitPart[] Parts { get; private set; }
     private Rect[] boxes = [];
     protected override int Count => Parts.Length;
     internal HistorySplitBar(HistoryFormat format, HistoryTimeSplit split, string provider)
         : base(format, format.Labels.Text("split"), 10)
+        => Parts = PartsFor(split, provider);
+    private static HistorySplitPart[] PartsFor(HistoryTimeSplit split, string provider)
     {
         var reply = split.Reply;
         HistoryInk tint = p => p.Service(provider);
@@ -187,9 +189,18 @@ internal sealed class HistorySplitBar : HistoryChart
             new("subagents", split.Subagents, tint), new("waitShort", split.BackgroundWait, p => p.Background),
             new("uncategorized", split.Other, p => Fade(p.Primary, .14))
         ];
-        Parts = parts.Where(part => part.Duration > 0 && part.Duration * 200 >= split.Total).ToArray();
+        return parts.Where(part => part.Duration > 0 && part.Duration * 200 >= split.Total).ToArray();
     }
     protected override string Reading(int index) => Labels.Text(Parts[index].Key) + " " + Format.Duration(Parts[index].Duration);
+    internal void UpdateSplit(HistoryTimeSplit split, string provider)
+    {
+        string? selected = FocusedIndex is int i ? Parts[i].Key : null;
+        SetFocus(null);
+        Parts = PartsFor(split, provider);
+        boxes = [];
+        if (selected != null) SetFocus(Array.FindIndex(Parts, p => p.Key == selected));
+        InvalidateVisual();
+    }
     protected override string Summary => string.Join(", ", Enumerable.Range(0, Count).Select(Reading));
     internal override int? Hit(Point point)
     {
