@@ -2100,6 +2100,7 @@
 "history.importResume" = "Continue";
 "history.importTwo" = "%@ and %@";
 "history.importThree" = "%@, %@ and %@";
+"history.importMore" = "%@, %@";
 "history.importIdle" = "Earlier records from %@ on this Mac, about %@";
 "history.importReading" = "Read %@ of %@";
 "history.importStopped" = "Partly imported, about %@ left";

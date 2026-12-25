@@ -87,7 +87,7 @@ struct HistoryStatsView: View {
             }
             rows.append((historyLabel("rewrites"), F.count(cache.rewrites)))
             for row in cache.extra {
-                rows.append((row.provider.displayName + " · " + historyLabel(row.cny == nil ? "extra" : "extraCost"),
+                rows.append((HistoryQuotaMeter(row.provider, group: row.group).name + " · " + historyLabel(row.cny == nil ? "extra" : "extraCost"),
                              historyLabel("estimate", row.cny.map(F.money) ?? F.percent(row.points))))
             }
         }
@@ -198,7 +198,7 @@ struct HistoryStatsUsage: View {
     }
     private func change(_ m: HistoryMetric) -> String? {
         if m == .quota {
-            let prior = overview.quota.compactMap { $0.previous.map(F.percent) }
+            let prior = HistoryQuotaSeries.summary(overview.quota).compactMap { $0.previous.map(F.percent) }
             return prior.isEmpty ? nil : historyLabel("was", prior.joined(separator: " · "))
         }
         guard let series = overview.metric(m), let previous = series.previous else { return nil }
@@ -215,11 +215,12 @@ struct HistoryStatsUsage: View {
                     .foregroundStyle(selected ? Color.primary : .secondary).lineLimit(1).minimumScaleFactor(0.85)
                 Group {
                     if m == .quota, !overview.quota.isEmpty {
+                        let quotas = HistoryQuotaSeries.summary(overview.quota)
                         HStack(spacing: 9) {
-                            ForEach(overview.quota, id: \.provider) { q in
+                            ForEach(quotas, id: \.meter) { q in
                                 HStack(spacing: 4) {
-                                    Circle().fill(HistoryPalette.service(q.provider)).frame(width: 7, height: 7)
-                                    Text(F.percent(q.total)).historyValue(overview.quota.count > 1 ? 16 : 20)
+                                    Circle().fill(HistoryPalette.quota(q.meter)).frame(width: 7, height: 7)
+                                    Text(F.percent(q.total)).historyValue(quotas.count > 1 ? 16 : 20)
                                 }
                             }
                         }
@@ -270,14 +271,14 @@ struct HistoryStatsUsage: View {
     var groups: [Part] {
         if metric == .quota {
             return overview.quota.flatMap { q -> [Part] in
-                let color = HistoryPalette.service(q.provider), key = q.provider.rawValue
+                let color = HistoryPalette.quota(q.meter), name = q.meter.name, key = q.provider.rawValue + (q.group.map { "/" + $0 } ?? "")
                 guard q.locals.contains(where: { $0 != nil }) else {
-                    return [Part(id: key, name: q.provider.displayName, color: color, values: q.values, total: q.total ?? 0, column: key)]
+                    return [Part(id: key, name: name, color: color, values: q.values, total: q.total ?? 0, column: key)]
                 }
                 let rest = q.values.indices.map { i in q.values[i].map { max(0, $0 - (q.locals[i] ?? 0)) } }
-                return [Part(id: key + "/local", name: q.provider.displayName + " · " + historyLabel("local"), color: color,
+                return [Part(id: key + "/local", name: name + " · " + historyLabel("local"), color: color,
                               values: q.locals, total: q.local ?? 0, column: key),
-                        Part(id: key + "/other", name: q.provider.displayName + " · " + historyLabel("other"), color: color.opacity(0.42),
+                        Part(id: key + "/other", name: name + " · " + historyLabel("other"), color: color.opacity(0.42),
                               values: rest, total: max(0, (q.total ?? 0) - (q.local ?? 0)), column: key)]
             }
         }
@@ -386,7 +387,7 @@ struct HistoryStatsUsage: View {
         let span = HistoryTaskRange.span(overview.start, overview.end)
         let open = { (slot: Int) in state.openTasks { $0.range = span; $0.slot = slot } }
         let maps: [(id: String, name: String?, values: [Double?], tint: Color)] = metric == .quota
-            ? overview.quota.map { ($0.provider.rawValue, overview.quota.count > 1 ? $0.provider.displayName : nil, $0.heat, HistoryPalette.service($0.provider)) }
+            ? overview.quota.map { ($0.meter.name, overview.quota.count > 1 ? $0.meter.name : nil, $0.heat, HistoryPalette.quota($0.meter)) }
             : [("all", nil, overview.metric(metric)?.heat ?? [], HistoryPalette.amount)]
         controls({
             guard let slot else {

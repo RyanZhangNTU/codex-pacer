@@ -34,18 +34,30 @@ struct HistoryQuotaCard: View {
         }
         if let provider = selected {
             if HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true {
-                cycles(provider)
+                if let groups = provider.quotaGroups, let group = group(provider) {
+                    MainSegmented(options: groups.ids.map { ($0, groups.name($0)) },
+                                  selection: Binding(get: { group }, set: { state.quotaGroup = $0 }), label: provider.displayName)
+                }
+                cycles(.init(provider, group: group(provider)))
             } else if let model {
                 HistoryBalance(model: model, provider: provider).id(provider)
             }
         }
     }
 
-    @ViewBuilder private func cycles(_ provider: AgentProvider) -> some View {
-        let weekly = readings.first { $0.provider == provider && $0.minutes == 10080 }
-        let short = readings.first { $0.provider == provider && $0.minutes == 300 }
+    /// The quota that the page is about. It starts with the one on the island.
+    private func group(_ provider: AgentProvider) -> String? {
+        guard let groups = provider.quotaGroups else { return nil }
+        if let chosen = state.quotaGroup, groups.ids.contains(chosen) { return chosen }
+        return model?.selectedGroup(provider, groups) ?? readings.first { $0.provider == provider }?.group ?? groups.ids.first
+    }
+
+    @ViewBuilder private func cycles(_ meter: HistoryQuotaMeter) -> some View {
+        let provider = meter.provider
+        let weekly = readings.first { $0.meter == meter && $0.minutes == 10080 }
+        let short = readings.first { $0.meter == meter && $0.minutes == 300 }
         if let model, model.enabledProviders.contains(provider) {
-            HistoryAccount(model: model, provider: provider, showsResetExpiryDetails: $state.resetDetails).id(provider)
+            HistoryAccount(model: model, meter: meter, showsResetExpiryDetails: $state.resetDetails).id(meter)
         } else if model != nil {
             MainCard { CardRow(title: historyLabel("quotaOff")) }
         }

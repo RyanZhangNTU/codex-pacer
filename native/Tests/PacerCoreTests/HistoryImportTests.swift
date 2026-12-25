@@ -609,6 +609,33 @@ final class HistoryImportTests: XCTestCase {
         XCTAssertFalse(storage.files.values.contains { $0.range(of: Data("SENTINEL".utf8)) != nil })
     }
 
+    /// The week that Pacer already drew for Antigravity counts for both of its quotas.
+    func testAntigravityWeeksJoinTheImportEachInItsQuota() async throws {
+        let recorder = recorder(), source = recorder.bind(.antigravity, home: home), reset = now.addingTimeInterval(86400 * 3)
+        func quota(_ offset: Double, _ gemini: Double, _ other: Double, account: String = "fixture") -> QuotaSnapshot {
+            func bucket(_ id: String, _ used: Double) -> QuotaBucket {
+                .init(id: id, name: id, plan: nil, windows: [
+                    .init(id: "antigravity:\(id)-5h", usedPercent: used, durationMinutes: 300, resetsAt: now.addingTimeInterval(3600)),
+                    .init(id: "antigravity:\(id)-weekly", usedPercent: used, durationMinutes: 10080, resetsAt: reset)], credits: nil)
+            }
+            return .init(buckets: [bucket("gemini", gemini), bucket("3p", other)], capturedAt: now.addingTimeInterval(offset),
+                         accountScope: account, resetCredits: nil)
+        }
+        var history = QuotaCycleHistory()
+        for i in 0..<4 { history.record(quota(Double(i * 3600 - 14400), Double(i), Double(10 + 2 * i))) }
+        source.quota(quota(0, 4, 18))
+        try write("projects/private/\(thread).jsonl", [prompt(-1000), reply(-995, id: "r")])
+        _ = try await recorder.startImport(.init(homes: [.claude: [home], .antigravity: [home]], files: files, currentCycles: [.antigravity: history]))
+        let days = await recorder.records(in: interval)
+        let weekly = days.flatMap(\.quota).filter { $0.minutes == 10080 }.sorted { $0.at < $1.at }
+        XCTAssertEqual(weekly.filter { $0.group == "gemini" }.map(\.used), [0, 1, 2, 3, 4])
+        XCTAssertEqual(weekly.filter { $0.group == "3p" }.map(\.used), [10, 12, 14, 16, 18])
+        XCTAssertTrue(weekly.allSatisfy(\.serviceWide))
+        XCTAssertEqual(Set(weekly.map(\.scope)).count, 1)
+        // One series per quota, live and drawn before.
+        XCTAssertEqual(Set(weekly.map { [$0.group, $0.window] }).count, 2)
+    }
+
     func testRolloutScopeAndCrossingsSurviveCheckpointsAndMidnight() async throws {
         let recorder = recorder(), source = recorder.bind(.codex, home: home)
         let reset = Int(now.timeIntervalSince1970) + 86_400

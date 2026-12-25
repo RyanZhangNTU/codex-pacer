@@ -49,6 +49,14 @@ package struct HistoryQuotaSeries: Codable, Sendable {
     package let heat: [Double?]
     package let partial: Bool
     package var meter: HistoryQuotaMeter { .init(provider, group: group) }
+
+    /// What fits beside other numbers: one per service, the quota used most.
+    /// A single service shows all of its quotas.
+    package static func summary(_ all: [Self]) -> [Self] {
+        guard Set(all.map(\.provider)).count > 1 else { return all }
+        return Dictionary(grouping: all, by: \.provider).compactMap { _, own in own.max { ($0.total ?? -1) < ($1.total ?? -1) } }
+            .sorted { HistoryQuotaMeter.orderedBefore($0.meter, $1.meter) }
+    }
 }
 
 package struct HistoryActivity: Codable, Sendable {

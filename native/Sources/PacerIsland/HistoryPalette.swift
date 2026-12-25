@@ -19,6 +19,12 @@ enum HistoryPalette {
         MainPalette.dynamic(dark: NSColor(provider.shade(light: false)), light: NSColor(provider.shade(light: true)))
     }
 
+    /// A service's quota: its own color, and a deeper shade for its second one.
+    static func quota(_ meter: HistoryQuotaMeter) -> Color {
+        let place = meter.group.flatMap { meter.provider.quotaGroups?.ids.firstIndex(of: $0) } ?? 0
+        return deeper(service(meter.provider), by: place)
+    }
+
     /// Token kinds, the same on every page.
     static let read = pair(0x37A3D0, 0x1F8DB8)
     static let write = pair(0xD58820, 0xCC7A0A)

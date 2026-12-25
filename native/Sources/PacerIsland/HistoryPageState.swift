@@ -181,6 +181,8 @@ final class HistoryPageState: ObservableObject {
     @Published private(set) var failure: String?
     @Published var confirmsClear = false
     @Published var quotaProvider: AgentProvider?
+    /// Which of the service's quotas the page shows, for one with several.
+    @Published var quotaGroup: String?
     @Published var resetDetails = false
     let importStatus = HistoryImportStatus()
     var importRow: HistoryImportRow? {

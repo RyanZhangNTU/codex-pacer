@@ -2100,6 +2100,7 @@
 "history.importResume" = "继续";
 "history.importTwo" = "%@ 和 %@";
 "history.importThree" = "%@、%@ 和 %@";
+"history.importMore" = "%@、%@";
 "history.importIdle" = "%@ 在这台 Mac 上的旧记录，约 %@";
 "history.importReading" = "已读 %@，共 %@";
 "history.importStopped" = "已导入一部分，还剩约 %@";

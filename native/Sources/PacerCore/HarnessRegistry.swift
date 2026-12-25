@@ -44,7 +44,7 @@ package struct HarnessQuotaGroups: Sendable {
     }
 
     /// Whose window it is, by an ID like "antigravity:gemini-weekly".
-    func group(ofWindow id: String) -> String? {
+    package func group(ofWindow id: String) -> String? {
         let name = id.split(separator: ":").last ?? ""
         return ids.first { name.hasPrefix($0 + "-") }
     }

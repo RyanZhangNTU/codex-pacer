@@ -2,7 +2,7 @@
   "language": "en",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "d9e433778a4fc1a6061ca9c51b77e1047787c8eb52a7f7f6463c172e7f70df37",
+    "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "e9194662ef208f707920e35618986260896efa72a79476fdcc03f6a8395349e4",
     "windows/EngineSupport/Resources/Localization/en.json": "51299887e44e97a259df0ce37e917eddd42ceea3877ff052247d2a84f14e5f32"
   },
   "strings": {
@@ -983,6 +983,7 @@
     "history.importIdle": "Earlier records from %@ on this Mac, about %@",
     "history.importMiss": ", %@ files couldn\u2019t be read",
     "history.importMissOne": ", %@ file couldn\u2019t be read",
+    "history.importMore": "%@, %@",
     "history.importReading": "Read %@ of %@",
     "history.importResume": "Continue",
     "history.importStart": "Import",

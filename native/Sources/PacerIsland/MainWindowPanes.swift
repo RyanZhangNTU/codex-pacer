@@ -39,7 +39,7 @@ struct HistoryPane: View {
         let accounts: [String?]
         let enabled: [AgentProvider]
         @MainActor init(_ model: IslandModel) {
-            let providers: [AgentProvider] = [.codex, .claude, .deepseek]
+            let providers = HarnessRegistry.ids
             hidden = model.hideProjects
             generations = providers.map { model.sourceGeneration(for: $0) }
             accounts = providers.map { model.fullQuota($0)?.accountScope }
@@ -71,10 +71,11 @@ struct HistoryPane: View {
 /// The current cycle keeps its independent refresh and expiry state.
 struct HistoryAccount: View {
     @ObservedObject var model: IslandModel
-    let provider: AgentProvider
+    let meter: HistoryQuotaMeter
     @Binding var showsResetExpiryDetails: Bool
 
     var body: some View {
+        let provider = meter.provider
         let presentation = model.quotaHistoryPresentation(provider)
         MainSection(title: historyLabel("remaining"), note: presentation.sourceText) {
             HStack(spacing: 10) {
@@ -91,14 +92,11 @@ struct HistoryAccount: View {
                     Text(error).font(.system(size: 12)).foregroundStyle(MainPalette.attention).fixedSize(horizontal: false, vertical: true)
                 }
                 if let snapshot = model.fullQuota(provider) {
-                    let cycles = provider.quotaGroups != nil ? snapshot.windows.compactMap {
-                        model.providerHistory(provider).currentCycle(for: $0, at: model.now)
-                    } : [model.providerCurrentCycle(provider)].compactMap { $0 }
+                    let cycles = provider.quotaGroups.map { groups in
+                        snapshot.windows.filter { groups.group(ofWindow: $0.id) == meter.group }
+                            .compactMap { model.providerHistory(provider).currentCycle(for: $0, at: model.now) }
+                    } ?? [model.providerCurrentCycle(provider)].compactMap { $0 }
                     ForEach(cycles) { cycle in
-                        if provider.quotaGroups != nil,
-                           let group = presentation.buckets.first(where: { $0.windows.contains { $0.id == cycle.id } })?.title {
-                            Text(group).font(.system(size: 12, weight: .medium))
-                        }
                         QuotaCycleChart(data: QuotaChartData(cycle: cycle, resetCredits: snapshot.resetCredits, now: model.now),
                             accent: provider.tint, referenceColor: .primary).equatable().padding(.vertical, 4)
                     }
@@ -121,7 +119,7 @@ struct HistoryAccount: View {
                     Label(L10n.text("quota.chart_warning"), systemImage: "exclamationmark.circle")
                         .font(.system(size: 11.5)).foregroundStyle(.secondary).help(warning)
                 }
-                HistoryQuotaDetails(model: model, provider: provider)
+                HistoryQuotaDetails(model: model, meter: meter)
             }
         }
     }
@@ -129,17 +127,19 @@ struct HistoryAccount: View {
 
 struct HistoryQuotaDetails: View {
     @ObservedObject var model: IslandModel
-    let provider: AgentProvider
+    let meter: HistoryQuotaMeter
     @State private var showsDetails = false
     var body: some View {
-        let presentation = model.quotaHistoryPresentation(provider)
-        if let snapshot = model.fullQuota(provider), !presentation.buckets.isEmpty {
+        let provider = meter.provider
+        let buckets = model.quotaHistoryPresentation(provider).buckets.filter { meter.group == nil || $0.id == meter.group }
+        if let snapshot = model.fullQuota(provider), !buckets.isEmpty {
             Rectangle().fill(MainPalette.separator).frame(height: 1)
             CardDisclosure(title: L10n.text("settings.quota_details"), isExpanded: $showsDetails)
             if showsDetails {
-                ForEach(presentation.buckets, id: \.id) { bucket in
+                ForEach(buckets, id: \.id) { bucket in
                     VStack(alignment: .leading, spacing: 12) {
-                        if let title = bucket.title {
+                        // The page already says which quota it shows.
+                        if meter.group == nil, let title = bucket.title {
                             Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                         }
                         ForEach(bucket.windows, id: \.id) { window in

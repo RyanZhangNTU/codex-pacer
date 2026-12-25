@@ -349,8 +349,10 @@ enum HistoryImportRow {
         return nil
     }
     static func providerNames(_ providers: Set<AgentProvider>, language: AppLanguage = L10n.language) -> String {
-        let names = [AgentProvider.codex, .claude, .deepseek].filter(providers.contains)
-            .map { $0 == .claude ? "Claude Code" : $0.displayName }
+        var names = providers.sorted(by: HarnessRegistry.orderedBefore).map { $0 == .claude ? "Claude Code" : $0.displayName }
+        while names.count > 3 {
+            names.replaceSubrange(0..<2, with: [L10n.text("history.importMore", names[0], names[1], language: language)])
+        }
         switch names.count {
         case 3: return L10n.text("history.importThree", names[0], names[1], names[2], language: language)
         case 2: return L10n.text("history.importTwo", names[0], names[1], language: language)

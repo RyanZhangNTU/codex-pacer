@@ -310,8 +310,12 @@ struct HistoryQuotaEstimator: Sendable {
             // A long interval only blurs this crossing: the next one still
             // counts every point since the last clear crossing.
             guard !step.long else { list[i].hasGap = true; continue }
+            // Antigravity's meter can move by fractions of a point, too little
+            // against how late it reports. Whole points count for every service.
+            let level = q.used.rounded(.down)
+            guard level > prior.used.rounded(.down) else { continue }
             // A reporting request belongs to the rise it reports.
-            let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: q.used)
+            let next = (lower: q.rollout ? q.at : prior.at, upper: q.at, level: level)
             // Each crossing happened at some moment between two readings. Take
             // the shortest stretch whose usage that leaves within 15%.
             for start in open.reversed() {

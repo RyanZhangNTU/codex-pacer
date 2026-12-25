@@ -2,7 +2,7 @@
   "language": "zh-Hans",
   "schemaVersion": 1,
   "sources": {
-    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "f0e975d6d8c4602da1c1affdc5cc414f4b810122d475ca792038457d1aade630",
+    "native/Sources/PacerCore/Resources/zh-Hans.lproj/Localizable.strings": "3c75d4bee3b2d906210e10d13b6ad75a77984e2346dc07d2d5c6b09acf60f525",
     "windows/EngineSupport/Resources/Localization/zh-Hans.json": "e4db6f214345bbf6512ce5ee663c63dd7e59c6e92d9ebac110ae132096d21da8"
   },
   "strings": {
@@ -983,6 +983,7 @@
     "history.importIdle": "%@ \u5728\u8fd9\u53f0 Mac \u4e0a\u7684\u65e7\u8bb0\u5f55\uff0c\u7ea6 %@",
     "history.importMiss": "\uff0c\u6709 %@ \u4e2a\u6587\u4ef6\u6ca1\u80fd\u8bfb\u53d6",
     "history.importMissOne": "\uff0c\u6709 %@ \u4e2a\u6587\u4ef6\u6ca1\u80fd\u8bfb\u53d6",
+    "history.importMore": "%@\u3001%@",
     "history.importReading": "\u5df2\u8bfb %@\uff0c\u5171 %@",
     "history.importResume": "\u7ee7\u7eed",
     "history.importStart": "\u5bfc\u5165",

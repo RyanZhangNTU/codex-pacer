@@ -979,6 +979,7 @@
     "history.importIdle": "%@ 在这台 Mac 上的旧记录，约 %@",
     "history.importMiss": "，有 %@ 个文件没能读取",
     "history.importMissOne": "，有 %@ 个文件没能读取",
+    "history.importMore": "%@、%@",
     "history.importReading": "已读 %@，共 %@",
     "history.importResume": "继续",
     "history.importStart": "导入",

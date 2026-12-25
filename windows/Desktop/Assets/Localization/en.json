@@ -979,6 +979,7 @@
     "history.importIdle": "Earlier records from %@ on this Mac, about %@",
     "history.importMiss": ", %@ files couldn’t be read",
     "history.importMissOne": ", %@ file couldn’t be read",
+    "history.importMore": "%@, %@",
     "history.importReading": "Read %@ of %@",
     "history.importResume": "Continue",
     "history.importStart": "Import",
