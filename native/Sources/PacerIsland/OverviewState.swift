@@ -52,7 +52,7 @@ final class OverviewState: ObservableObject {
         /// The tasks read, by History id.
         var read = Wanted()
         /// What a point of each weekly quota was worth in this read.
-        var points: [AgentProvider: HistoryQuotaPoint] = [:]
+        var points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:]
     }
     /// What to read, by History id: tasks with a page, and threads given to Codex.
     struct Wanted: Equatable {
@@ -163,7 +163,7 @@ final class OverviewState: ObservableObject {
         guard !Task.isCancelled, points != live.points, wanted != .init() else { return }
         await readTasks(actions, wanted, revision: revision, now: now)
     }
-    private var points: [AgentProvider: HistoryQuotaPoint] { day.today?.points ?? [:] }
+    private var points: [HistoryQuotaMeter: HistoryQuotaPoint] { day.today?.points ?? [:] }
 
     private func readTasks(_ actions: HistorySourceActions, _ wanted: Wanted, revision: UInt64, now: Date) async {
         let points = points

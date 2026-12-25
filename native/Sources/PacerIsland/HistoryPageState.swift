@@ -92,7 +92,7 @@ struct HistorySourceActions: Sendable {
     /// Overview's reads: the tasks that run now and the threads they gave to
     /// Codex, with what a point of each weekly quota is worth, and today without
     /// project names if they are hidden.
-    var liveTasks: @Sendable (Set<String>, [String: Range<Int>], [AgentProvider: HistoryQuotaPoint]) async throws -> HistoryLiveTasks = { _, _, _ in .init() }
+    var liveTasks: @Sendable (Set<String>, [String: Range<Int>], [HistoryQuotaMeter: HistoryQuotaPoint]) async throws -> HistoryLiveTasks = { _, _, _ in .init() }
     var today: @Sendable (Bool) async throws -> HistoryToday? = { _ in nil }
     /// What these open calls of a running task run, and these subagents' names.
     var running: @Sendable (String, [HistorySegment], Set<String>, Set<String>) async -> HistoryLiveDetail = { _, _, _, _ in .init() }

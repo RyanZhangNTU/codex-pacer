@@ -394,7 +394,7 @@ final class HistoryOverviewTests: XCTestCase {
     /// uses the same estimate, so a task has one share wherever it is shown.
     func testATaskHasOneShareOnEveryPage() async throws {
         let recorder = try await recorder([]), today = monday + 3 * day
-        func points(_ now: Date) async throws -> [AgentProvider: HistoryQuotaPoint] {
+        func points(_ now: Date) async throws -> [HistoryQuotaMeter: HistoryQuotaPoint] {
             try await recorder.today(now: now, calendar: calendar).points
         }
         let unknown = try await points(now)
@@ -444,7 +444,7 @@ final class HistoryOverviewTests: XCTestCase {
         XCTAssertEqual(known, [.claude: .init(scope: scope, dollars: 1)])
         let meter = try await recorder.today(now: now, calendar: calendar).quota
         XCTAssertEqual(meter, [.claude: 3])
-        func running(_ points: [AgentProvider: HistoryQuotaPoint]) async throws -> Double? {
+        func running(_ points: [HistoryQuotaMeter: HistoryQuotaPoint]) async throws -> Double? {
             try await recorder.liveTasks(["open"], points: points, now: now, calendar: calendar).pages["open"]?.live?.turn.estimatedPoints
         }
         let share = try await running(known), without = try await running([:])

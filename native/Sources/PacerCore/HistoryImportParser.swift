@@ -43,6 +43,9 @@ struct HistoryImportCursor: Codable {
     var owned, partial, review, guardian: Bool?
     var usage: CodexHistoryCursor.Resume?
     var deepTurn: Int?
+    var workBuddy: WorkBuddyHistory?
+    /// The turn waits for the user, so nothing is missing from a long silence.
+    var waiting: Bool?
     var official = true
     var harnessHeader = false
     var failed = false
@@ -63,7 +66,7 @@ final class HistoryImportParser {
     private let session: String
     private let floor, until: Int
     /// Facts count from here on. A read-back reads on from what came before.
-    private let since: Int
+    let since: Int
     private let followed: HistoryFollowed?
     private var state: HistoryImportCursor
     private var activity: SessionActivity
@@ -111,7 +114,28 @@ final class HistoryImportParser {
         case .claude: transcript(data)
         case .codex: rollout(data)
         case .deepseek: harness(data)
+        case .workbuddy, .workbuddyAI: workBuddy(data)
         default: break
+        }
+    }
+    /// Rows that a service's own translator made, as the live reader gets them.
+    func consume(_ rows: [HistoryObservation]) {
+        for row in rows where row.at < until {
+            if let parent = row.parent { state.parent = key.session(file.provider, home: file.home, thread: parent) }
+            state.project = row.project ?? state.project; state.model = row.model ?? state.model
+            let id = key.digest("segment", session, row.turn)
+            begin(id, at: row.started ?? row.at, continuation: row.continuation)
+            if case .state(.running) = row.fact, state.ended { state.ended = false }
+            let began: Int? = switch row.fact {
+            case _ where state.waiting == true: state.last
+            case .tool(let tool): tool.start
+            case .request(let request): request.start
+            default: nil
+            }
+            evidence(row.at, toolStart: began)
+            emit(row.fact, at: row.at)
+            if case .state(let mark) = row.fact { state.waiting = mark == .waitingForUser ? true : nil }
+            if row.ends { state.ended = true }
         }
     }
 
@@ -155,7 +179,7 @@ final class HistoryImportParser {
         let observation = HistoryObservation(thread: file.thread, turn: "", parent: nil, project: accounting ? nil : state.project,
             model: state.model, started: state.start, continuation: false, at: at, fact: fact, origin: origin)
         change(at) { segment in
-            segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider != .deepseek)
+            segment.apply(observation, key: key, floor: floor, scope: nil, requestKeyed: file.provider == .codex || file.provider == .claude)
         }
     }
     private func begin(_ id: String, at: Int, continuation: Bool = false) {
@@ -198,7 +222,7 @@ final class HistoryImportParser {
         state.closing = nil
         let first = first(id), last = state.last.flatMap { $0 >= first ? $0 : nil }
         if let last {
-            if at - last > 600_000, (toolStart ?? at) > last {
+            if (toolStart ?? at) - last > 600_000 {
                 stopEvidence(last)
                 emit(.state(.running), at: max(last, toolStart ?? at))
             }
@@ -481,6 +505,14 @@ final class HistoryImportParser {
             default: emit(row.fact, at: at)
             }
         }
+    }
+
+    private func workBuddy(_ data: Data) {
+        guard let record = try? WorkBuddyRecord(data, session: file.thread, maximumBytes: 256 << 10) else { return }
+        var history = state.workBuddy ?? .init()
+        // The journal keeps no raw IDs.
+        consume(history.consume(record, thread: file.thread) { key.digest("import-item", session, $0) })
+        state.workBuddy = history
     }
 
     private func harness(_ data: Data) {

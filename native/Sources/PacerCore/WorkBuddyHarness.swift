@@ -506,6 +506,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
     private var lastObservation: HarnessActivity?
     private var owner: String?
     private var transcripts: [String: WorkBuddyTranscript] = [:]
+    private var history: HistorySource?
     private var witnessed: [String: String] = [:]
     private var openSessions: Set<String> = []
     private var witnessedRuns: Set<String> = []
@@ -523,6 +524,8 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
     private nonisolated var definition: LocalHarnessDefinition { WorkBuddyHarness.definition(for: edition) }
 
     init(io: LocalHarnessIO, edition: WorkBuddyHarness.Edition) { self.io = io; self.edition = edition }
+
+    func record(in history: HistorySource?) { self.history = history }
 
     func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) async {
         _ = reset()
@@ -542,6 +545,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
 
     func stop() async {
         let oldWatcher = reset()
+        history = nil
         _ = await oldWatcher?.activeWatchCount()
     }
 
@@ -682,6 +686,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
         let latest = allRows.max { $0.updated < $1.updated }?.id
         let usage = store.usage(owner: owner, now: now, latest: latest, sessions: currentIDs, requests: turns.mapValues(\.id))
         observation.usage = usage.latest
+        record(allRows, turns: turns, levels: usage.levels, now: now)
         // The week's credits change only when a charge lands; read them at most every five minutes otherwise.
         let charged = usage.latest?.measuredAt
         if dailyCredits == nil || charged != dailyCharged || now.timeIntervalSince(dailyReadAt ?? .distantPast) >= 300 {
@@ -703,6 +708,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             var task = SessionActivity.observedSession(provider: id, session: session, stage: stage, at: row.updated)
             // A task from WorkBuddy's home screen sits in a folder named by date and
             // time; its notices name the module, not "2026-11-15-22-05-19".
+            task.historyThread = row.id
             task.applyObservedTitle(row.title, project: row.playground ? nil : row.directory.map { URL(fileURLWithPath: $0).lastPathComponent })
             if let turn = current {
                 let turnID = CompletionDismissalStore.digest(["workbuddy-turn", session, turn.id])
@@ -773,6 +779,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
                 state = .interrupted(failed: run.state == .failed); changedAt = run.updated
             }
             var task = SessionActivity.observedSession(provider: id, session: session, stage: .starting, at: changedAt)
+            task.historyThread = linked?.id
             task.applyObservedTurn(state, id: turnID, started: run.started, at: min(now, changedAt), live: live,
                                    model: turn?.model?.displayName, effort: turn?.effort)
             if let linked, let level = usage.levels[linked.id], level.measuredAt >= run.started { task.context.measure(level) }
@@ -780,6 +787,26 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             observation.activities.append(task)
             if canNavigate, let url = linked.flatMap({ conversationURL($0.id) }) { observation.conversationURLs[task.id] = url }
         }
+    }
+
+    /// What the transcripts have since the last read, with what only the database says.
+    private func record(_ rows: [WorkBuddySessionStore.Row], turns: [String: WorkBuddyTranscript.Turn],
+                        levels: [String: TaskContextLevel], now: Date) {
+        guard let history else { return }
+        var batch = HistoryBatch()
+        for row in rows {
+            guard var transcript = transcripts[row.id] else { continue }
+            if row.status == "pending", let awaiting = turns[row.id]?.awaiting, awaiting.kind == .approval,
+               awaiting.call.time <= row.updated.addingTimeInterval(1) {
+                transcript.recordWait(session: row.id, at: awaiting.call.time)
+            } else if now.timeIntervalSince(row.updated) >= 5,
+                      let state = ["completed": HistoryState.completed, "terminated": .interrupted, "failed": .failed][row.status] {
+                transcript.recordEnd(state, session: row.id, at: row.updated)
+            }
+            batch.rows += transcript.drain(capacity: levels[row.id]?.capacityTokens)
+            transcripts[row.id] = transcript
+        }
+        history.submit(batch)
     }
 
     private func readTurns(_ rows: [WorkBuddySessionStore.Row], home: URL, now: Date, retaining tracked: Set<String>) -> [String: WorkBuddyTranscript.Turn] {
@@ -799,7 +826,7 @@ actor WorkBuddyMonitor: LocalHarnessMonitor {
             watched.insert(row.id)
             watchURLs.append(transcript)
             do {
-                try transcripts[row.id, default: WorkBuddyTranscript()].read(transcript, session: row.id, files: io.files, now: now, metadata: stamp)
+                try transcripts[row.id, default: WorkBuddyTranscript(recording: history != nil)].read(transcript, session: row.id, files: io.files, now: now, metadata: stamp)
                 transcripts[row.id]?.observeThoughtLevel(row.thoughtLevel, selectedModel: row.selectedModel, updated: row.updated)
                 turns[row.id] = transcripts[row.id]?.turn
             } catch {

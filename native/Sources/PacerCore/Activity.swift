@@ -96,6 +96,8 @@ public struct SessionActivity: Equatable, Sendable, Identifiable {
     /// A public provider label for collectors that do not read task titles.
     public private(set) var observedSessionLabel: String?
     public private(set) var threadID: String?
+    /// The name History knows the task by, where `threadID` is not the service's own.
+    package var historyThread: String?
     public private(set) var navigationDirectory: URL?
     public private(set) var desktopSessionID: String?
     /// Another app launched this session through a provider SDK/ACP adapter.

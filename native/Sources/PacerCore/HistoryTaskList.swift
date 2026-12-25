@@ -97,6 +97,8 @@ package struct HistoryTaskQuery: Sendable {
     package var text = ""
     package var names = HistoryMachineNames()
     package var hideProjectNames = false
+    /// What the task list calls this computer, which a search also finds.
+    package var localName: String?
     // The host matches already displayed titles. Only keyed session IDs cross this boundary.
     package var titleMatches = Set<String>()
 
@@ -118,7 +120,7 @@ package struct HistoryTaskQuery: Sendable {
         if let result, row.result != result { return false }
         let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if term.isEmpty || (!hideProjectNames && titleMatches.contains(row.id)) { return true }
-        let tag = row.sourceTag(hideProjectNames ? .init() : names) ?? L10n.text("history.onDevice")
+        let tag = row.sourceTag(hideProjectNames ? .init() : names) ?? localName ?? L10n.text("history.onDevice")
         let labels = [hideProjectNames ? nil : row.project, row.model, row.model.map { ModelDisplay.name($0, provider: row.provider) }, tag]
         return labels.compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(term) }
     }

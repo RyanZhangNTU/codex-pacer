@@ -101,6 +101,10 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         var witnessed: String?
         var lastInspection: UInt64 = 0
         var gap: Date?
+        /// What History has of it so far.
+        var history: AntigravityHistory?
+        var cursor: AntigravityHistoryCursor?
+        var historyStamps: [PlatformFileMetadata?]?
     }
 
     /// One data folder: the App's, which has a local service to ask, or the agy CLI's.
@@ -174,6 +178,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     }
 
     private let io: LocalHarnessIO
+    private var history: HistorySource?
     private var app: Root?
     private var cli: Root?
     /// The App folder's scope stays the feed's, whichever folders hold tasks.
@@ -213,6 +218,8 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
     init(io: LocalHarnessIO, schedule: @escaping ActivityLogWatcher.Schedule = ActivityLogWatcher.dispatchAfter) {
         self.io = io; self.schedule = schedule
     }
+
+    func record(in history: HistorySource?) { self.history = history }
 
     func start(home: URL, policy: ActivityRefreshPolicy, publish: @escaping @Sendable (HarnessActivity) async -> Void) async {
         let old = reset()
@@ -283,7 +290,11 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         defer { client = nil }
         return client
     }
-    func stop() async { await reset()?.revoke() }
+    func stop() async {
+        let old = reset()
+        history = nil
+        await old?.revoke()
+    }
     func updatePolicy(_ policy: ActivityRefreshPolicy) async {
         guard policy != self.policy else { return }
         self.policy = policy
@@ -576,6 +587,7 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         if summaryFiles.map({ io.files.metadata($0) }) != summaryStamps, (try? store.summaries(includeDatabaseDates: false)) != rows {
             dirty = true; return nil
         }
+        record(family.map(\.0), store: store, activities: projected.activities, cache: &next)
         var part = Part(status: .ready)
         part.activities = projected.activities; part.requests = projected.requests
         // Only the App's history can show a missed report: the CLI often omits its model's tool list.
@@ -586,6 +598,46 @@ actor AntigravityMonitor: LocalHarnessMonitor, LocalHarnessQuotaSource {
         part.root = root
         part.watched = watched
         return part
+    }
+
+    /// What the conversations' databases have since the last pass. One that nobody
+    /// has worked in since the reader began is left alone.
+    private func record(_ rows: [AntigravityStore.Summary], store: AntigravityStore, activities: [SessionActivity], cache: inout [String: Cached]) {
+        guard let history else { return }
+        let shown = Dictionary(activities.compactMap { row in row.threadID.map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
+        var batch = HistoryBatch()
+        func thread(_ id: String) -> String { store.owner == .cli ? AntigravitySession.cli(id) : id }
+        for row in rows {
+            guard var item = cache[row.id], item.history != nil || row.updated.historyMS >= history.since else { continue }
+            let changed = item.historyStamps != item.stamps
+            guard changed || item.history?.isOpen == true else { continue }
+            do {
+                if item.history == nil {
+                    let origin = try store.historyOrigin(row.id)
+                    item.history = .init(thread: thread(row.id), parent: (origin.parent ?? row.parent).map(thread), project: origin.project, owner: store.owner)
+                }
+                let records = changed ? try store.history(row.id, from: &item.cursor, since: history.since) : .init()
+                let now = io.now()
+                batch.rows += item.history?.consume(records, background: row.background, now: now.historyMS) ?? []
+                item.historyStamps = item.stamps
+                // The program that ran it is gone, or its end is only in the steps.
+                if records.isEmpty, item.history?.isOpen == true, let task = shown[thread(row.id)],
+                   let at = task.phaseChangedAt ?? task.lastObserved, now.timeIntervalSince(at) > 5 {
+                    let state: HistoryState? = switch task.phase {
+                    case .completed: .completed
+                    case .interrupted: task.turnFailed ? .failed : .interrupted
+                    case .unknown: .gap
+                    default: nil
+                    }
+                    if let state, let end = item.history?.settle(state, at: at.historyMS) { batch.rows.append(end) }
+                }
+            } catch {
+                // The next pass reads on from the same place.
+                if error as? AntigravityStore.Failure == .retrySoon { retryFiles = true }
+            }
+            cache[row.id] = item
+        }
+        history.submit(batch)
     }
 
     private struct Projected {

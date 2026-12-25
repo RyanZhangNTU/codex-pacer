@@ -235,7 +235,7 @@ final class HistoryStoreTests: XCTestCase {
         legacy["segments"] = row.base64EncodedString()
         data = try JSONSerialization.data(withJSONObject: legacy)
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
-        segment.creditMicros = 1_250_000
+        segment.requests[request]?.creditMicros = 1_250_000
         data = try HistoryShard.encode(.init(segments: [id: segment]), base: base)
         XCTAssertEqual(try HistoryShard.decode(data, base: base).segments[id], segment)
     }

@@ -9,10 +9,10 @@ package enum HistoryCSV {
             switch self {
             case .tasks: return "segment,session,parent,service,project,model,host,start,last_evidence,partial,continuation,context,capacity,credit_micros"
             case .states: return "segment,time,state"
-            case .requests: return "segment,request,time,model,input,read,write,write_5m,write_1h,output,speed,start,end,ttft_ms,generation_ms,timing,first_output,context,capacity,cost_nano_cny,partial,accounting_only,origin,service"
+            case .requests: return "segment,request,time,model,input,read,write,write_5m,write_1h,output,speed,start,end,ttft_ms,generation_ms,timing,first_output,context,capacity,cost_nano_cny,partial,accounting_only,origin,service,credit_micros"
             case .tools: return "segment,tool,name,start,end,mode,parent,cost_nano_cny"
             case .compactions: return "segment,time,trigger,before,after"
-            case .quota: return "service,window,minutes,reset,time,used_percent,rollout,gap,redeemed"
+            case .quota: return "service,window,minutes,reset,time,used_percent,rollout,gap,redeemed,group"
             case .gaps: return "service,time"
             }
         }
@@ -67,7 +67,8 @@ package enum HistoryCSV {
             if !s.accountingOnly {
                 row(.tasks, [s.id, s.session, s.parent ?? "", s.provider.rawValue, hideProjectNames ? "" : s.project ?? "",
                              s.model ?? "", s.host ?? "local", stamp(max(range.lowerBound, s.start)), stamp(min(range.upperBound, s.last)),
-                             String(s.incomplete), String(s.continuation), n(s.context), n(s.capacity), n(s.creditMicros)])
+                             String(s.incomplete), String(s.continuation), n(s.context), n(s.capacity),
+                             n(s.requests.values.reduce(into: Int?.none) { sum, r in if let v = r.creditMicros { sum = (sum ?? 0) + v } })])
             }
             for m in s.marks where range.contains(m.at) { row(.states, [s.id, stamp(m.at), String(describing: m.state)]) }
             for r in s.requests.values where range.contains(r.at) {
@@ -75,7 +76,7 @@ package enum HistoryCSV {
                 var fields = [s.id, r.id, stamp(r.at), r.model ?? "", n(t.input), n(t.read), n(t.write), n(t.write5m), n(t.write1h), n(t.output)]
                 fields += [String(describing: r.speed), stamp(r.start), stamp(r.end), n(r.ttft), n(r.generation),
                            String(describing: r.timing), String(describing: r.firstOutput)]
-                fields += [n(r.context), n(r.capacity), n(r.costNanoCNY), String(r.partial), String(r.accountingOnly), r.origin.rawValue, s.provider.rawValue]
+                fields += [n(r.context), n(r.capacity), n(r.costNanoCNY), String(r.partial), String(r.accountingOnly), r.origin.rawValue, s.provider.rawValue, n(r.creditMicros)]
                 row(.requests, fields)
             }
             for t in s.tools.values where range.contains(t.start ?? t.end ?? 0) {
@@ -92,7 +93,7 @@ package enum HistoryCSV {
             if project == nil {
                 for q in day.quota where (provider == nil || provider == q.provider) && range.contains(q.at) {
                     row(.quota, [q.provider.rawValue, q.window, String(q.minutes), stamp(q.reset), stamp(q.at), String(q.used),
-                                 String(q.rollout), String(q.gap), String(q.redeemed)])
+                                 String(q.rollout), String(q.gap), String(q.redeemed), q.group ?? ""])
                 }
             }
             for (id, gaps) in day.gaps where project == nil && (provider == nil || provider == id) {

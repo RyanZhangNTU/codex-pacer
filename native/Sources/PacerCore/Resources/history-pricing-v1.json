@@ -1,15 +1,19 @@
 {
   "schema": 1,
-  "revision": "2026-12-23",
+  "revision": "2026-12-25",
   "currency": "USD",
   "unit": "perMillionTokens",
   "sources": [
     { "provider": "claude", "url": "https://platform.claude.com/docs/en/about-claude/pricing", "checked": "2026-12-22" },
-    { "provider": "codex", "url": "https://developers.openai.com/api/docs/pricing", "checked": "2026-12-23" }
+    { "provider": "codex", "url": "https://developers.openai.com/api/docs/pricing", "checked": "2026-12-23" },
+    { "provider": "antigravity", "url": "https://aistudio.google.com/docs/pricing", "checked": "2026-12-25" },
+    { "provider": "workbuddy", "url": "https://cloud.tencent.com/document/product/1823/130055", "checked": "2026-12-25" }
   ],
   "latest": {
     "claude": ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6"],
-    "codex": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"]
+    "codex": ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"],
+    "antigravity/gemini": ["gemini-helium", "gemini-4-neon", "gemini-4-hydrogen"],
+    "antigravity/3p": ["claude-opus-5-5", "claude-sonnet-5-5"]
   },
   "promotions": [
     { "provider": "claude", "from": "2026-12-21T19:30:00Z", "until": "2027-01-04T00:00:00Z",
@@ -96,6 +100,31 @@
       "source": { "url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-max", "checked": "2026-12-23" } },
     { "provider": "codex", "ids": ["gpt-5.1-codex-mini"],
       "input": 0.25, "cacheRead": 0.025, "output": 2,
-      "source": { "url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini", "checked": "2026-12-23" } }
+      "source": { "url": "https://developers.openai.com/api/docs/models/gpt-5.1-codex-mini", "checked": "2026-12-23" } },
+    { "provider": "antigravity", "ids": ["gemini-4-neon"],
+      "input": 3, "cacheRead": 0.15, "output": 15 },
+    { "provider": "antigravity", "ids": ["gemini-4-carbon"],
+      "input": 4, "cacheRead": 0.2, "output": 20 },
+    { "provider": "antigravity", "ids": ["gemini-4-argon"],
+      "input": 4, "cacheRead": 0.2, "output": 20,
+      "source": { "url": "https://cloud.google.com/vertex-ai/generative-ai/pricing", "checked": "2026-12-25" } },
+    { "provider": "antigravity", "ids": ["gemini-helium", "gemini-4-helium", "gemini-4-hydrogen"],
+      "input": 1.5, "cacheRead": 0.075, "output": 7.5 },
+    { "provider": "antigravity", "ids": ["gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash"],
+      "input": 0.75, "cacheRead": 0.075, "output": 3.75,
+      "changes": [{ "from": "2027-01-01T08:00:00Z", "input": 1.5, "cacheRead": 0.15, "output": 7.5 }] },
+    { "provider": "workbuddy", "ids": ["hy4"], "currency": "CNY",
+      "input": 3, "cacheRead": 0.15, "output": 9,
+      "changes": [{ "from": "2026-12-31T16:00:00Z", "input": 6, "cacheRead": 0.3, "output": 18 }] },
+    { "provider": "workbuddy", "ids": ["hy4-flash", "hy4-flash-free"], "currency": "CNY",
+      "input": 0.5, "cacheRead": 0.02, "output": 2 },
+    { "provider": "workbuddy", "ids": ["hy3"], "currency": "CNY",
+      "input": 1, "cacheRead": 0.25, "output": 4 },
+    { "provider": "workbuddy", "ids": ["glm-5.3"],
+      "input": 1.4, "cacheRead": 0.26, "output": 4.4,
+      "source": { "url": "https://docs.z.ai/guides/overview/pricing", "checked": "2026-12-25" } },
+    { "provider": "workbuddy", "ids": ["glm-5.3-flash"],
+      "input": 0.15, "cacheRead": 0.03, "output": 0.5,
+      "source": { "url": "https://docs.z.ai/guides/overview/pricing", "checked": "2026-12-25" } }
   ]
 }

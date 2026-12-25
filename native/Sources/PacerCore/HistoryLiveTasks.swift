@@ -28,7 +28,7 @@ extension HistoryRecorder {
     /// of readings, so `points` brings it from `today`. `runs` are the threads
     /// given to Codex, each with the time its finished runs count in, which ends
     /// where the one under way began.
-    package func liveTasks(_ ids: Set<String>, runs: [String: Range<Int>] = [:], points: [AgentProvider: HistoryQuotaPoint] = [:], now: Date,
+    package func liveTasks(_ ids: Set<String>, runs: [String: Range<Int>] = [:], points: [HistoryQuotaMeter: HistoryQuotaPoint] = [:], now: Date,
                            calendar: Calendar = .current) async throws -> HistoryLiveTasks {
         guard !ids.isEmpty || !runs.isEmpty else { return .init() }
         let pricing = try HistoryPricing.current()
@@ -56,14 +56,14 @@ extension HistoryRecorder {
 package struct HistoryToday: Sendable {
     package let usage: HistoryUsage
     /// How far each weekly quota's meter rose today.
-    package let quota: [AgentProvider: Double]
+    package let quota: [HistoryQuotaMeter: Double]
     /// Newest first; a task that ran past midnight counts once. Runs that
     /// Claude gave to Codex are part of their Claude tasks.
     package let ended: [HistoryTaskRow]
     /// For the cancellable title lookup only.
     package let originals: [HistorySegment]
     /// What a point of each weekly quota is worth.
-    package let points: [AgentProvider: HistoryQuotaPoint]
+    package let points: [HistoryQuotaMeter: HistoryQuotaPoint]
 
     init(_ rollups: [HistoryDayRollup], now: Date, calendar: Calendar, hideProjectNames: Bool, limit: Int) {
         let start = calendar.startOfDay(for: now).historyMS
