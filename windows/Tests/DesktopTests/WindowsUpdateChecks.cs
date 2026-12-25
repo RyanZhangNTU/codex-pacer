@@ -9,7 +9,7 @@ using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
 using Org.BouncyCastle.Security;
 
-internal static class WindowsUpdateChecks
+internal static partial class WindowsUpdateChecks
 {
     private static void Check(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
     private sealed class SigningFixture
@@ -55,6 +55,7 @@ internal static class WindowsUpdateChecks
     private sealed class Paced(byte[] bytes, TimeSpan pause) : Stream
     {
         private int position;
+        internal int Received => position;
         public override bool CanRead => true; public override bool CanSeek => false; public override bool CanWrite => false;
         public override long Length => throw new NotSupportedException(); public override long Position { get => position; set => throw new NotSupportedException(); }
         public override void Flush() { }
@@ -173,6 +174,7 @@ internal static class WindowsUpdateChecks
             await ClientChecks(key, channel, feed, root);
             await DeltaChecks(key, channel, root);
             await ServiceChecks(key, channel, feed, root);
+            await PricingChecks(key, root);
             await HttpsChecks(key, channel, root);
             await ProductionChecks(key, root);
             await HandoffChecks();

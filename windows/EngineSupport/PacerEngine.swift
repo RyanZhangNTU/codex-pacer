@@ -757,6 +757,14 @@ actor EngineRuntime {
             return true
         }
         switch command.method {
+        case "installHistoryPricing":
+            guard !demo else { failure(id: command.id, code: "unavailable"); return true }
+            guard allowsStorageRecovery else { failure(id: command.id, code: "readOnly"); return true }
+            switch await installHistoryPricing(command.params) {
+            case .success(let value): send(["protocolVersion": EngineProtocol.version, "type": "result", "id": command.id, "ok": true, "value": value])
+            case .failure(let error): failure(id: command.id, code: error.rawValue)
+            }
+            return true
         case "storageRecoveryStatus", "recoverFutureStorage":
             // Demo and read-only diagnostics never mutate real application stores.
             let recovery = WindowsStorageRecovery.shared

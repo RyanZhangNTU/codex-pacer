@@ -16,6 +16,8 @@ struct EngineCommand: Decodable {
 
     struct Parameters: Decodable {
         var id: String?
+        var path: String?
+        var sha256: String?
         var shell: EngineShellProjection.Request?
         var expanded: Bool?
         var networkChanged: Bool?

@@ -10,6 +10,7 @@
     <PackageReference Include="BouncyCastle.Cryptography" Version="[2.7.0]"/>
     <Compile Include="../../UpdateSupport/*.cs" Link="UpdateSupport/%(Filename)%(Extension)"/>
     <Compile Include="../../Desktop/WindowsUpdateService.cs" Link="WindowsUpdateService.cs"/>
+    <Compile Include="../../Desktop/PricingUpdates.cs" Link="PricingUpdates.cs"/>
     <Compile Include="../../Desktop/ReleaseNotesMarkdown.cs" Link="ReleaseNotesMarkdown.cs"/>
     <Compile Include="../../Desktop/EngineClient.cs" Link="EngineClient.cs"/>
     <Compile Include="../../Desktop/EngineCommandWriter.cs" Link="EngineCommandWriter.cs"/>
