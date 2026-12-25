@@ -9,7 +9,7 @@ using System.Windows.Media;
 
 namespace CodexPacer.Windows;
 
-internal sealed class QuotaHistoryView : StackPanel
+internal sealed partial class QuotaHistoryView : StackPanel
 {
     private readonly UiText ui;
     private readonly Brush accent;
