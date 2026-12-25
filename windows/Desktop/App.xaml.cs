@@ -424,6 +424,7 @@ public partial class App : Application
             await engine.StartAsync(executable, demo, language, configuration: preferences.EngineConfiguration(), referenceFixture: referenceFixture,
                 claudeRuntimeRoot: runtimeRoot, codexProgressRuntimeRoot: codexProgressRuntimeRoot, crashLog: crashLog, demoSubagents: demoSubagents, demoAlert: demoAlert, demoAlertSound: demoAlertSound,
                 demoAntigravity: demoAntigravity, demoAntigravityGuide: demoAntigravityGuide, kernelTimeFixture: kernelTimeFixture, demoCodexWindows: demoCodexWindows);
+            if (updates != null) await updates.LoadSavedPricingAsync();
             ShellProjection.Ready();
             engineReady.TrySetResult();
             engineReadyTicks = Environment.TickCount64;

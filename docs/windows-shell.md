@@ -64,6 +64,8 @@ The Composition bridge (`windows/Native/CompositionBackdrop`) builds with the Vi
 - The expanded panel's layout and choices reach the engine in `configure` (`expandedPanel`: layout, options and whether DeepSeek's former content was Detailed). Each snapshot carries `expandedPanel`: the resolved sections with each quota section's drawing in both styles, every ring's window and the choices after fallback, so a style change needs no new snapshot. The Expanded Panel tab in Layout edits blocks through `projectExpandedPanel` (Core's `ExpandedPanelPresentation`) and saves the layout it returns.
 - `SlowEngineChecks` covers silent, slow and exiting engines.
 
+After each engine start, the production host verifies the saved API price table at `%LOCALAPPDATA%\CodexPacer\Pricing\history-pricing-v1.signed` with the app update key and sends its path and SHA-256 to the engine. With automatic checks on, the updater also checks GitHub for prices one minute after launch and daily thereafter, tries jsDelivr on failure and retries in an hour if both fail. A verified download replaces the file atomically. If the engine rejects it or already has current prices, the host restores the previous copy. Demo, reference fixtures, read-only diagnostics and test channels skip both steps.
+
 ## Main window
 
 Settings is the main window, as on the Mac. Windows-specific points:

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -83,7 +84,11 @@ public partial class App
             var build = channel.TestCurrentBuild ?? WindowsUpdateVersion.Read(typeof(App).Assembly);
             updateVersion = WindowsUpdateVersion.Read(typeof(App).Assembly).ToString(3);
             var client = new UpdateFeedClient(channel, arch, build, Environment.OSVersion.Version, ui!.Language);
-            updates = new WindowsUpdateService(action => Dispatcher.BeginInvoke(action), client, updateState) { Presenter = new UpdatePresenter(this) };
+            var pricing = !demo && !reference && qa == null && identity.QaScope == null &&
+                channel == WindowsUpdateChannel.Production && !arguments.Contains("--read-only-diagnostics")
+                ? new PricingUpdates(identity.DataRoot, SendPricingAsync) : null;
+            updates = new WindowsUpdateService(action => Dispatcher.BeginInvoke(action), client, updateState, pricing: pricing)
+                { Presenter = new UpdatePresenter(this) };
             updates.Changed += value =>
             {
                 if (value.Busy) kernelWatchdog?.Reset();
@@ -92,6 +97,12 @@ public partial class App
             updateChannel = channel;
         }
         catch (Exception error) when (WindowsUpdateService.Recoverable(error)) { /* Fixed placeholder; never expose a feed path or key. */ }
+    }
+    private async Task<PricingUpdates.Reply?> SendPricingAsync(string path, string sha256, CancellationToken cancellation)
+    {
+        if (engine is not { IsInitialized: true, IsConnectionClosed: false } client) return null;
+        try { return await client.QueryAsync<PricingUpdates.Reply>("installHistoryPricing", new { path, sha256 }, cancellation: cancellation); }
+        catch (IOException error) when (error is not EngineCommandException && client.IsConnectionClosed) { return null; }
     }
     private async Task StartWindowsUpdaterAsync(string[] arguments)
     {
