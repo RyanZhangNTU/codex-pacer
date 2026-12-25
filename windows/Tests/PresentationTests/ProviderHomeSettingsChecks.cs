@@ -79,11 +79,13 @@ internal static class ProviderHomeSettingsChecks
             await PresentationWait.UntilAsync(() => progress.IsEnabled && progress.IsChecked == false
                 && session.Current.DisabledHarnessProgress.SequenceEqual(["workbuddy"]), "The progress switch saves independently of the module mode");
             await window.NavigateAsync("overview");
+            await window.HistoryOpening;
+            await Pump();
             Check(engine.LatestSnapshot?.QuotaDashboard?.Providers.Count == 0
-                && !Descendants(window).OfType<TextBlock>().Any(value => value.Text == ui.Text("provider.none_enabled")),
-                "An enabled task module appears in Overview without a quota card");
-            Invoke(Find<Button>(window, "settings.overview.details.workbuddy"));
-            await PresentationWait.UntilAsync(() => ModuleSwitch() is { IsEnabled: true, IsChecked: true }, "The Overview detail link opens WorkBuddy settings");
+                && !Descendants(window).OfType<TextBlock>().Any(value => value.IsVisible && value.Text == ui.Text("provider.none_enabled")),
+                "An enabled task module appears in Overview without quota windows");
+            Invoke(Find<Button>(window, "settings.history.overview.quota.workbuddy.signIn"));
+            await PresentationWait.UntilAsync(() => ModuleSwitch() is { IsEnabled: true, IsChecked: true }, "The Overview sign-in link opens WorkBuddy settings without a browser connection");
             progress = Find<CheckBox>(window, id + ".progress");
             Check(progress.IsChecked == false, "The progress choice survives navigation");
             Toggle(progress);
