@@ -58,6 +58,14 @@ The wallet context's `budgetWindow` carries the budget chosen by `deepseekRingPe
 
 The platform contract (`windows/platform-contract.json`, checked by `check-contract.py` in CI) scans every Core source and rejects host imports and platform or business conditionals. Only `FoundationNetworking` and `CoreGraphics` may appear in a conditional import, and only as the import. It also checks package identity, dependency pins, native resources and target wiring, and pins the digests of the Mac shipping files and release scripts (`protectedFiles`), so changing one of those needs a contract update in the same change. Windows CI also compiles a forbidden Windows-type reference with the real Core compiler command and expects it to fail.
 
+## Task history
+
+The engine stores the installation key, manifest and UTC day shards in `%LOCALAPPDATA%\CodexPacerIsland\History`. The directory inherits access from Local AppData. Windows checks ownership and rejects reparse points and hard links. When reading an original log, Windows permits a junction at the selected home and verifies the open file's identity and final path.
+
+`EngineRuntime` owns `EngineHistory`, which binds Core's recorder to enabled Codex, Claude Code and DeepSeek readers at startup, on source changes and on wake. Disabling a module or changing its source retires its ticket and flushes the store. SSH and WSL readers attach through the shared remote factory. Only local Codex and Claude quota readings enter task history.
+
+Sleep and quit cancel the delayed read, drain readers, retire tickets and flush within the cleanup deadline. Twenty seconds after the last bind, Core reads local logs for gaps between readers. Reconnecting helpers read missed remote activity. Demo and read-only diagnostics have no recorder. Windows has no task history pages or pipe queries.
+
 ## Time zone
 
 Foundation on Windows reports GMT as the current zone. The host passes the user's zone at launch: its IANA name (`--time-zone`), chosen for the Windows "Country or region" where one Windows zone covers several (Hong Kong within China Standard Time), and always its current UTC offset (`--time-zone-offset`). The engine sets the name as `NSTimeZone.default`, or the offset when Foundation can't load the name. With "Adjust for daylight saving time automatically" off, the host passes only the offset, since Windows then keeps standard time all year. The zone is read once per engine launch.

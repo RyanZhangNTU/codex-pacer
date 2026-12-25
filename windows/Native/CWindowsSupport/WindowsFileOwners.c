@@ -112,9 +112,7 @@ done:
     if (marker != NULL) PssWalkMarkerFree(marker);
     PssFreeSnapshot(GetCurrentProcess(), snapshot); return matched;
 }
-static int pacer_file_under(HANDLE file, LPCWSTR home, FILE_ID_INFO *root_id) {
-    HANDLE root = CreateFileW(home, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-    if (root == INVALID_HANDLE_VALUE) return 0;
+static int pacer_file_under_root(HANDLE file, HANDLE root, FILE_ID_INFO *root_id) {
     FILE_STANDARD_INFO standard; int valid = 0;
     WCHAR *paths = HeapAlloc(GetProcessHeap(), 0, 2 * 32768 * sizeof(WCHAR));
     if (paths != NULL && GetFileInformationByHandleEx(root, FileStandardInfo, &standard, sizeof(standard)) && standard.Directory &&
@@ -139,6 +137,16 @@ static int pacer_file_under(HANDLE file, LPCWSTR home, FILE_ID_INFO *root_id) {
         }
     }
     if (paths != NULL) HeapFree(GetProcessHeap(), 0, paths);
+    return valid;
+}
+int pacer_handle_under(void *file, void *root) {
+    FILE_ID_INFO root_id;
+    return pacer_file_under_root(file, root, &root_id);
+}
+static int pacer_file_under(HANDLE file, LPCWSTR home, FILE_ID_INFO *root_id) {
+    HANDLE root = CreateFileW(home, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (root == INVALID_HANDLE_VALUE) return 0;
+    int valid = pacer_file_under_root(file, root, root_id);
     CloseHandle(root); return valid;
 }
 static int pacer_writers_within(const uint16_t *home, const uint16_t *path, pacer_process_identity *writers, size_t capacity, int presence_only) {

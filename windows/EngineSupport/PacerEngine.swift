@@ -93,6 +93,7 @@ public enum PacerEngine {
         if !demo { antigravitySettings = { WindowsAntigravityAppSettings.url() } }
         let runtime = EngineRuntime(demo: demo, now: clock,
             dismissalStore: readOnly ? nil : .applicationDefault,
+            historyStorage: demo || readOnly ? nil : WindowsHistoryStorage(),
             notificationStore: notificationStore,
             antigravityHost: demo || readOnly ? nil : WindowsAntigravityLocalHost(),
             antigravityCLIHome: demo || readOnly ? nil : HarnessRegistry.localHarnesses.first { $0.descriptor.id == .antigravity }?.defaultCLIHome(),
@@ -204,6 +205,7 @@ actor EngineRuntime {
     #endif
     private let demo: Bool
     private let now: @Sendable () -> Date
+    private(set) var history: EngineHistory?
     private var stage = DemoTaskStage.thinking
     private var demoMissedProgressTool = false
     private var initialized = false
@@ -510,7 +512,9 @@ actor EngineRuntime {
     private var codexQuotaState: CodexQuotaState?
     private var codexQuotaFailed = false
     private var codexQuotaRefreshing = false
-    private var codexHistory = EngineQuotaHistory()
+    private var codexHistory = EngineQuotaHistory() {
+        didSet { history?.cycles[.codex] = codexHistory.history }
+    }
     private var quotaSource: EngineSource?
     private let quotaServices: CodexQuotaServices?
     private lazy var quotaMonitor: CodexQuotaMonitor? = quotaServices.map { services in
@@ -534,7 +538,9 @@ actor EngineRuntime {
     private var claudeVerification = ClaudeVerificationAfterSignIn()
     /// The host reads claude.ai in its own browser profile, as `ClaudeWebBridge.fetchesInBrowser`.
     private var claudeWebFetches = false
-    private var claudeHistory = EngineQuotaHistory()
+    private var claudeHistory = EngineQuotaHistory() {
+        didSet { history?.cycles[.claude] = claudeHistory.history }
+    }
     private var claudeQuotaAttention = AttentionPolicy()
     private let cloudServices: ClaudeCloudServices?
     private let cloudLocalSessions = ClaudeCloudLocalSessions()
@@ -605,6 +611,8 @@ actor EngineRuntime {
 
     init(demo: Bool, now: @escaping @Sendable () -> Date = { Date() },
          dismissalStore: CompletionDismissalStore? = .applicationDefault,
+         historyStorage: (any HistoryStorage)? = nil,
+         historyReadBackDelay: Duration = .seconds(20),
          notificationStore: EngineNotificationRegistry.Store? = nil,
          antigravityHost: (any AntigravityLocalHost)? = nil,
          antigravityCLIHome: URL? = nil,
@@ -644,6 +652,9 @@ actor EngineRuntime {
          demoAntigravity: Bool = false, demoAntigravityGuide: Bool = false) {
         self.antigravityHost = antigravityHost; self.antigravityCLIHome = antigravityCLIHome
         self.localQuotaDirectory = localQuotaDirectory
+        if !demo, let historyStorage {
+            history = EngineHistory(storage: historyStorage, now: now, delay: historyReadBackDelay)
+        }
         self.demo = demo; self.now = now; self.output = output; self.quotaServices = quotaServices; self.desktopServices = desktopServices
         self.allowsStorageRecovery = allowsStorageRecovery; self.demoSubagents = demo && demoSubagents
         self.demoCodexWindows = demo && demoCodexWindows
@@ -1117,7 +1128,10 @@ actor EngineRuntime {
             do { plan = try await configure(command.params) }
             catch { clientSupportsHarnessModules = previous; failure(id: command.id, code: "invalidConfiguration"); return true }
             if command.method == "initialize" { snapshotEmission = .init() }
-            initialized = true
+            if !initialized {
+                initialized = true
+                bindHistory(resetting: plan.changedProviders)
+            }
             if codexHookTarget == nil { scheduleCodexHooks(.startup) }
             await bindQuotaMonitor()
             if lifecycle.phase == .cold {
@@ -1444,6 +1458,7 @@ actor EngineRuntime {
         if parameters.providerModes != nil { moduleConfigurationActive = true }
         else if explicitProviders != nil { moduleConfigurationActive = false }
         if let selectedProviders {
+            if !enabled.isSubset(of: selectedProviders) { history?.recorder.stopImport() }
             if enabled.contains(.deepseek), !selectedProviders.contains(.deepseek) { deepseekNoticePolicy = .init() }
             if enabled.contains(.claude), !selectedProviders.contains(.claude) { resetClaudeLocalSource() }
             for provider in enabled.subtracting(selectedProviders) { inbox.remove(provider: provider) }
@@ -1460,6 +1475,8 @@ actor EngineRuntime {
             monitorDurable = value; durableChanged = true
             if !value { pendingDesktopEndings = pendingDesktopEndings.filter { $0.value.sourceHostID != DurableActivityCatalog.hostID } }
         }
+        if let value = parameters.monitorWSL { history?.setWSL(value) }
+        else if !initialized { history?.setWSL(monitorWSL) }
         if let value = requestedWSL, value != monitorWSL {
             monitorWSL = value; wslNeedsReconcile = true
             stopWSLMonitoring()
@@ -1468,6 +1485,7 @@ actor EngineRuntime {
         if let shown = parameters.showEmbeddedClaudeSessions { showEmbeddedClaudeSessions = shown }
         if let shown = parameters.showClaudeCloudProjects { showClaudeCloudProjects = shown }
         if let value = parameters.monitorSSH, value != monitorSSH {
+            if value { history?.forget(nil) }
             monitorSSH = value; ownedWork.cancel(.init(.discovery, identifier: "ssh"))
             replaceSSHTargets([], claude: []); claudeRemoteStatuses = [:]
         }
@@ -1510,13 +1528,17 @@ actor EngineRuntime {
         bindWSLCompletionSources(.claude)
         inbox.bindSourceHomes(provider: .deepseek, localHome: deepseekHome)
         let plan = lifecycle.settings(lifecycleConfiguration)
+        if initialized { bindHistory(resetting: plan.changedProviders) }
         syncAntigravityRemoteHosts()
         if initialized { scheduleCodexHooks(.targetChanged) }
-        if sshMonitoring != previousMonitoring, active, !demo {
+        if sshMonitoring != previousMonitoring {
             let retrying = Set(previousMonitoring.offIDs).subtracting(sshMonitoring.offIDs)
-            await desktopMonitor?.retryInactiveHelpers(sources: retrying)
-            if enabled.contains(.claude) {
-                await claudeActivityMonitor.updateRemoteTargets(monitoredRemoteTargets(.claude), retrying: retrying)
+            for id in retrying { history?.forget(id) }
+            if active, !demo {
+                await desktopMonitor?.retryInactiveHelpers(sources: retrying)
+                if enabled.contains(.claude) {
+                    await claudeActivityMonitor.updateRemoteTargets(monitoredRemoteTargets(.claude), retrying: retrying)
+                }
             }
         }
         await bindClaudeRemoteSetup()
@@ -1548,6 +1570,20 @@ actor EngineRuntime {
                 isAbsolute: WindowsCodexExecutableDiscovery.absolute)
     }
 
+    private func bindHistory(resetting changed: Set<AgentProvider> = []) {
+        let updated = history?.bind(lifecycle, resetting: changed, home: navigationHome(for:)) { [weak self] in
+            await self?.readBackHistory()
+        }
+        if updated == true {
+            Task { [claudeActivityMonitor] in await claudeActivityMonitor.updateRemoteHistory() }
+        }
+    }
+
+    private func readBackHistory() {
+        guard active, !Task.isCancelled, let history else { return }
+        history.recorder.readBack(history.importSources())
+    }
+
     private func bindQuotaMonitor() async {
         guard active else { return }
         codexHistory.bind(home: codexHome, customPath: codexExecutable)
@@ -1562,7 +1598,7 @@ actor EngineRuntime {
             .cloud: { [weak self] in await self?.bindClaudeCloudMonitor() },
             .realtime: { [weak self] in await self?.bindDesktopMonitor() },
             .balance: { [weak self] in await self?.bindBalanceMonitor() }
-        ])
+        ], activity: history?.resetCleanup() ?? [])
         if wslNeedsReconcile {
             wslNeedsReconcile = false
             await bindActivityMonitor(.claude)
@@ -1623,7 +1659,12 @@ actor EngineRuntime {
         scheduleClaudeHooks()
         lastClaudeDiscovery = now()
         if enabled.contains(.claude) {
-            await claudeActivityMonitor.start(home: claudeHome, remoteTargets: monitoredRemoteTargets(.claude),
+            if history?.needsRestart(.claude) == true {
+                await activityAdapters[.claude]?.stop(ShutdownDeadline(), .reset, nil)
+                guard active, lifecycle.version(.claude) == context else { return }
+            }
+            await claudeActivityMonitor.start(home: claudeHome, history: history?.source(.claude),
+                remoteHistory: history?.remoteHistory(), remoteTargets: monitoredRemoteTargets(.claude),
                 refreshPolicy: expanded ? .expanded : .collapsed, retryingRemoteSources: retryingWSL) { [weak self] rows, statuses, attention, performance, delegation, revision in
                 await self?.receiveClaudeLocal(rows, statuses: statuses, attention: attention, performance: performance, delegation: delegation, revision: revision, context: context)
             }
@@ -1635,7 +1676,12 @@ actor EngineRuntime {
         guard !demo, active else { return }
         let context = lifecycle.version(.deepseek)
         if enabled.contains(.deepseek) {
-            await deepseekActivityMonitor.start(home: deepseekHome, refreshPolicy: expanded ? .expanded : .collapsed) { [weak self] rows, statuses, attention, performance, usage in
+            if history?.needsRestart(.deepseek) == true {
+                await activityAdapters[.deepseek]?.stop(ShutdownDeadline(), .reset, nil)
+                guard active, lifecycle.version(.deepseek) == context else { return }
+            }
+            await deepseekActivityMonitor.start(home: deepseekHome, history: history?.source(.deepseek),
+                refreshPolicy: expanded ? .expanded : .collapsed) { [weak self] rows, statuses, attention, performance, usage in
                 await self?.receiveDeepSeekLocal(rows, statuses: statuses, attention: attention, performance: performance, usage: usage, context: context)
             }
         } else {
@@ -2521,6 +2567,7 @@ actor EngineRuntime {
             installation = detected; detectedAntigravityApp = foundApp
             let next = moduleSettings.enabledProviders(detection: detected, supported: supportedProviders)
             if next != enabled {
+                if !enabled.isSubset(of: next) { history?.recorder.stopImport() }
                 for provider in enabled.subtracting(next) { inbox.remove(provider: provider) }
                 if next.intersection(WindowsWSLProfile.providers) != enabled.intersection(WindowsWSLProfile.providers) {
                     stopWSLMonitoring()
@@ -2530,6 +2577,7 @@ actor EngineRuntime {
                 applyCodexDelegationSwitch()
                 for definition in localHarnesses.definitions { scheduleLocalHarnessProgress(definition) }
                 let plan = lifecycle.settings(lifecycleConfiguration)
+                bindHistory(resetting: plan.changedProviders)
                 scheduleCodexHooks(.targetChanged)
                 for provider in plan.changedProviders { resetSourceState(provider) }
                 await bindQuotaMonitor()
@@ -2575,7 +2623,9 @@ actor EngineRuntime {
             case .clock: if !demo { restartPresentationClock() }
             case .displayExpiry: scheduleActivityDisplay(at: now())
             case .pruneActivities: activityState.prune(at: now(), retention: retention)
-            case .pruneHistory: codexHistory.prune(at: now()); claudeHistory.prune(at: now())
+            case .pruneHistory:
+                codexHistory.prune(at: now()); claudeHistory.prune(at: now())
+                history?.recorder.maintenance()
             case .resetSource(let provider):
                 await resetSource(provider)
             case .updateActivityPolicy: await updateCodexLogWatches()
@@ -2731,6 +2781,9 @@ actor EngineRuntime {
 
     private func receiveQuota(_ state: CodexQuotaState) {
         guard active, state.context == lifecycle.version(.codex) else { return }
+        if state.successCount > (codexQuotaState?.successCount ?? 0) || state.snapshot == nil {
+            history?.source(.codex)?.quota(state.snapshot)
+        }
         codexQuotaState = state
         let previous = codexQuota?.capturedAt
         codexQuota = state.snapshot
@@ -2745,6 +2798,9 @@ actor EngineRuntime {
 
     private func receiveClaudeQuota(_ state: ClaudeQuotaState) {
         guard active, state.context == lifecycle.version(.claude), usesClaudeWeb else { return }
+        if state.successCount > (claudeQuotaState?.successCount ?? 0) || state.snapshot == nil {
+            history?.source(.claude)?.quota(state.snapshot)
+        }
         let previous = claudeQuotaState?.snapshot?.capturedAt
         if claudeQuotaState?.connectionContext != state.connectionContext { claudeQuotaAttention = .init() }
         claudeQuotaState = state; claudeVerification.receive(state)
@@ -2801,6 +2857,7 @@ actor EngineRuntime {
     private func monitoredRemoteTargets(_ provider: AgentProvider) -> [RemoteActivityTarget] {
         let ssh = monitorSSH ? (provider == .codex ? codexRemoteTargets : claudeRemoteTargets) : []
         let wsl = monitorWSL ? wslServices?.registry.targets(provider) ?? [] : []
+        history?.bindWSL(wsl)
         return ssh + Array(wsl.prefix(8))
     }
     private var monitorsWSLTasks: Bool {
@@ -2984,10 +3041,12 @@ actor EngineRuntime {
         let binding = replace ? UUID() : desktopBinding
         desktopBinding = binding
         let monitor = desktopMonitor, home = codexHome
+        let remoteHistory = history?.remoteHistory()
         let includeWSL = (monitorWSL && wslServices != nil) || (monitorSSH && sshServices != nil)
         let policy: ActivityRefreshPolicy = expanded ? .expanded : .collapsed
         let start: @Sendable () async -> Void = { [weak self] in
-            await monitor?.startAsync(home: home, includeSSH: includeWSL, useSSHFallback: true, refreshPolicy: policy) { [weak self] value in
+            await monitor?.startAsync(home: home, remoteHistory: remoteHistory, includeSSH: includeWSL,
+                useSSHFallback: true, refreshPolicy: policy) { [weak self] value in
                 await self?.receiveDesktop(CodexDesktopState(context: context, activities: value.activities, names: value.names,
                     performance: value.performance, statuses: value.statuses, unavailable: value.unavailableSources), binding: binding)
             }
@@ -3438,9 +3497,10 @@ actor EngineRuntime {
     }
 
     private func collectCodexLogs(_ context: ActivityAdapters.Adapter.SnapshotContext) async {
-        let revision = generation, home = codexHome
-        let result = await codexReader.read(home: home, now: context.observedAt, phaseAwareRate: true, metricsOnly: !context.discover)
-        let expiry = await codexReader.nextRunningExpiry
+        let revision = generation, home = codexHome, reader = codexReader
+        let result = await reader.read(home: home, now: context.observedAt, phaseAwareRate: true,
+            metricsOnly: !context.discover, history: history?.source(.codex))
+        let expiry = await reader.nextRunningExpiry
         guard active, generation == revision, !Task.isCancelled else { return }
         #if os(Windows)
         codexRunningExpiry = expiry
@@ -3621,6 +3681,7 @@ actor EngineRuntime {
         } else {
             activityState.codexDelegations = codexDelegationLinks(at: date)
             update = activityState.reconcile(at: date, retention: retention, visibility: activityVisibility)
+            history?.hostTitles.note(activities)
         }
         notificationActivities = current
         projectionReady = true
@@ -3915,20 +3976,23 @@ actor EngineRuntime {
     }
 
     func prepareForSleep() async {
+        let reading = refreshTask
         let plan = lifecycle.prepareForSleep()
         guard plan.actions.contains(.suspendSources) else { return }
+        history?.suspend()
         releaseHostWork()
         let quota = quotaMonitor, claude = claudeQuotaMonitor, balance = balanceMonitor
         quota?.invalidateSource(); claude?.invalidateSource(); balance?.invalidateSource()
         // Stop owns the old clients. Waking creates replacements seeded with
         // the last accepted readings; late callbacks cannot reach the new epoch.
         quotaMonitor = nil; claudeQuotaMonitor = nil; balanceMonitor = nil
-        await cleanupSources(quota: quota, claude: claude, balance: balance, sleeping: true)
+        await cleanupSources(quota: quota, claude: claude, balance: balance, reading: reading, sleeping: true)
     }
 
     func resumeAfterSleep() async {
         guard lifecycle.isSleeping else { return }
         let plan = lifecycle.resume()
+        bindHistory()
         await sshServices?.discovery.invalidateRoutes()
         guard lifecycle.acceptsObservedWork else { return }
         // A reattached source may report the same rows as before sleep.
@@ -3958,15 +4022,18 @@ actor EngineRuntime {
     }
 
     func stop() async {
+        let reading = refreshTask
         let plan = lifecycle.shutdown()
         guard plan.actions.contains(.stopSources) else { return }
+        history?.suspend()
+        history?.recorder.stopImport()
         // A switch turned off just before quitting still removes Pacer's
         // Harness entry, so Harness stops loading the reporter.
         let progressTasks = Array(localProgressTasks.values) + [deepseekProgressTask].compactMap { $0 }
         await ShutdownDeadline().perform(progressTasks.map { task in { await task.value } })
         initialized = false; projectionReady = false
         releaseHostWork()
-        await cleanupSources(quota: quotaMonitor, claude: claudeQuotaMonitor, balance: balanceMonitor, sleeping: false)
+        await cleanupSources(quota: quotaMonitor, claude: claudeQuotaMonitor, balance: balanceMonitor, reading: reading, sleeping: false)
     }
     private func releaseHostWork() {
         alertLeads.removeAll(); activeAlert = nil
@@ -3987,7 +4054,8 @@ actor EngineRuntime {
         antigravitySettingsWatch?.stop(); antigravitySettingsWatch = nil
         #endif
     }
-    private func cleanupSources(quota: CodexQuotaMonitor?, claude: ClaudeQuotaMonitor?, balance: DeepSeekBalanceMonitor?, sleeping: Bool) async {
+    private func cleanupSources(quota: CodexQuotaMonitor?, claude: ClaudeQuotaMonitor?, balance: DeepSeekBalanceMonitor?,
+                                reading: Task<Void, Never>?, sleeping: Bool) async {
         let hooks = codexHookCoordinator
         let cloud = claudeCloudMonitor, web = webBridge, claudeWeb = claudeWebBridge, remoteSetup = claudeRemoteSetup
         let codexRemote = codexRemoteProgress
@@ -4007,15 +4075,28 @@ actor EngineRuntime {
         if !sleeping {
             operations[.web] = { await web.setAvailable(false) }
             operations[.claudeWeb] = { await claudeWeb.setAvailable(false) }
+            if let recorder = history?.recorder { operations[.reader] = { await recorder.finishImportOnQuit() } }
         }
         #if os(Windows)
         let watcher = logWatcher, stopWatching = !demo
         operations[.watches] = { if stopWatching { watcher.stop(); _ = await watcher.activeWatchCount() } }
         #endif
-        let completed = await ApplicationLifecycleCoordinator.cleanup(operations,
-            activity: activityAdapters.cleanup(sleeping ? .sleep : .shutdown, deadline: deadline, detached: harnesses) + [{
-                if sleeping { await hooks?.cancelPending() } else { await hooks?.shutdown() }
-            }], deadline: deadline)
+        let readers = activityAdapters.cleanup(sleeping ? .sleep : .shutdown, deadline: deadline, detached: harnesses)
+        let stopHooks: ApplicationLifecycleCoordinator.Cleanup = {
+            if sleeping { await hooks?.cancelPending() } else { await hooks?.shutdown() }
+        }
+        let completed: Bool
+        if let recorder = history?.recorder {
+            // Keep tickets valid through the last batch, within the same cleanup budget.
+            let cleanup = operations
+            async let other = ApplicationLifecycleCoordinator.cleanup(cleanup, activity: [stopHooks], deadline: deadline)
+            let drained = await deadline.perform(readers + [{ await reading?.value }])
+            history?.retireReaders(sleeping ? .sleep : .quit)
+            let flushed = await deadline.perform([{ await recorder.flush() }])
+            completed = await other && drained && flushed
+        } else {
+            completed = await ApplicationLifecycleCoordinator.cleanup(operations, activity: readers + [stopHooks], deadline: deadline)
+        }
         if !completed { OwnedProcessTermination.terminateAll() }
     }
     private func invalidateNavigation() {
