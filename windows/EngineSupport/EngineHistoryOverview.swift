@@ -7,6 +7,25 @@ struct EngineHistoryIsland: Sendable {
     let links: [ActivityNavigationLink]
 }
 
+/// The id the desktop knows a task by. While names are hidden, one on another machine goes by its link.
+struct EngineHistoryIdentifier {
+    /// The tasks that have something to open.
+    let links: [String: String]
+    private var remote = Set<String>()
+
+    init(_ island: EngineHistoryIsland?, hidden: Bool) {
+        links = Dictionary((island?.links ?? []).map { ($0.activityID, $0.context) }, uniquingKeysWith: { first, _ in first })
+        guard hidden, let island else { return }
+        let presented = island.presentation.rows.map(\.activity) + island.presentation.groups.flatMap(\.members)
+        for activity in island.activities + presented where activity.sourceHostID != nil { remote.insert(activity.id) }
+    }
+
+    func callAsFunction(_ id: String) -> String {
+        guard remote.contains(id) else { return id }
+        return links[id] ?? EngineHistoryListing.digest(Data(id.utf8))
+    }
+}
+
 struct EngineHistoryOverview: Sendable {
     private struct Following {
         var candidates: [HistoryLiveCandidate] = []

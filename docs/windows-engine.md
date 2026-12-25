@@ -79,7 +79,7 @@ Protocol 1 takes one object under `params.history`, even for an empty request. C
 | `historyQuota` | quota | Returns `allowances` from today’s independent analysis, `now` and display names. |
 | `historyTasks` | tasks | Send range, sort, offset and filters. Returns the interval, page, totals, running rows, choices and names. A missing machine clears that source filter and sets `sourceDropped`. |
 | `historyTitles` | tasks | Resolve omitted titles of the last list page. Search and export match titles already resolved for this list. |
-| `historyTask` | task | Send id, day, optional last, provider/project/host filters, optional agent, offset and reuse. Returns a page when present, places, running state and names. Reuse keeps the same analysis across agents and request pages. |
+| `historyTask` | task | Send id, day, optional last, provider/project/host filters, optional agent, offset and reuse. Returns a page when present, places, running state and names, and for a running task `activity`, its row's ID in the snapshot. Reuse keeps the same analysis across agents and request pages. |
 | `historyTaskText` | task | Resolve the last task’s title, commands and agent names. Set `refreshNames` to force another lookup. |
 | `historyOverview` | overview | Send the previous tag if available. Returns island cards, endings and today’s totals. Without a recorder it still returns island rows with `connected` false. |
 | `historyRecords`, `historyRetention` | records | Read retention and choices in days. Setting `days` stops import before changing retention. |

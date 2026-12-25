@@ -173,7 +173,7 @@ internal sealed class HistorySamples
         var page = new HistoryTaskPage(row, [new("ask", start, end, Title)], 1, lanes,
             new(250_000, 65_000, 152_000, 33_000, 10_000, 90_000), samples, requests, 0, 24,
             [new("Read", "foreground", 24, 24, 216_000, 9000)], 26, 1, 1, 88, false, live, agents, null);
-        return new("24") { Page = page, Running = running, Title = Title, Providers = providers, Models = models, Machines = machines,
+        return new("24") { Page = page, Running = running, Activity = running ? "claude:sample" : null, Title = Title, Providers = providers, Models = models, Machines = machines,
             Places = [new("server", "workbench"), new("project", "sample-app")] };
     }
 

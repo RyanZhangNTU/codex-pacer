@@ -343,6 +343,15 @@ final class EngineHistoryQueryTests: XCTestCase {
         let parent = try XCTUnwrap(cards.first { ($0["page"] as? Object)?["id"] as? String == ids[thread] })
         XCTAssertTrue(parent["canOpen"] as? Bool == true)
         XCTAssertTrue((parent["step"] as? Object)?["command"] as? String == "echo PrivateCommand")
+        for (session, card) in [(thread, parent["id"] as? String), (runThread, AgentProvider.codex.activityID(sessionID: runThread))] {
+            let task = try await ask(runtime, "historyTask", ["id": try XCTUnwrap(ids[session]), "day": now.historyMS - 60_000, "offset": 0, "reuse": false])
+            XCTAssertEqual(task["activity"] as? String, card)
+        }
+        let masked = EngineHistoryIdentifier(island(hidden: true), hidden: true), plain = EngineHistoryIdentifier(shown, hidden: false)
+        for activity in shown.activities {
+            XCTAssertEqual(plain(activity.id), activity.id)
+            XCTAssertEqual(masked(activity.id), activity.sourceHostID == nil ? activity.id : "remote")
+        }
         let branches = try XCTUnwrap(parent["branches"] as? [Object])
         let runs = branches.first { $0["kind"] as? String == "codex" }
         let line = try XCTUnwrap((runs?["lines"] as? [Object])?.first)

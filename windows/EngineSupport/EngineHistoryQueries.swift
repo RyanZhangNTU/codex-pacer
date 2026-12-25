@@ -86,7 +86,7 @@ final class EngineHistoryQueries {
             }
             guard let history else { throw EngineHistoryFailure.historyUnavailable }
             let recorder = history.recorder
-            let projection = EngineHistoryProjection(history: history, request: request, now: now, hidden: hidden)
+            let projection = EngineHistoryProjection(history: history, island: island, request: request, now: now, hidden: hidden)
             switch method {
             case .historyStats: return try await projection.stats()
             case .historyQuota: return try await projection.quota()
@@ -201,7 +201,7 @@ extension EngineRuntime {
         let barrier = queries.write.flatMap { queries.work[$0]?.task }
         let version = slot.flatMap { queries.generation[$0] } ?? 0
         let owner = ownedWork.begin(.init(.navigation, identifier: "history-" + UUID().uuidString), version: version)
-        let input = EngineHistoryQueries.Input(history: history, island: method == .historyOverview ? queries.island : nil,
+        let input = EngineHistoryQueries.Input(history: history, island: [.historyOverview, .historyTask].contains(method) ? queries.island : nil,
                                               request: request, method: method, hidden: hidden, now: now)
         let task = Task.detached(priority: .userInitiated) { [weak self, id = command.id] in
             await previous?.value

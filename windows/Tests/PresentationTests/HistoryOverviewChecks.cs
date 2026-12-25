@@ -126,7 +126,8 @@ internal static class HistoryOverviewChecks
             State = "unconfirmed", Icon = new("moon", "secondary", null, "codex"), Step = new(data.Format.Labels.Text("unconfirmed")) };
         var end = reply.Endings[0];
         return reply with { Active = 6, Cards = [waiting, app, page, remote, cost, plain, lost],
-            Today = new(reply.Today!.Usage, [new("claude", 8), new("codex", 3)]),
+            Today = new(reply.Today!.Usage, [new("claude", 8), new("codex", 3), new("antigravity", 2, "gemini", "Antigravity · Gemini"),
+                new("antigravity", 5, "3p", "Antigravity · Claude + GPT")]),
             Endings = new[] { "ended", "tests", "noon", "fix", "morning" }.Select((id, i) =>
                 end with { Id = id, Title = (zh ? "审阅发布说明 " : "Review the release notes ") + (i + 1),
                     Activity = i == 0 ? "ended-chat" : null, Unread = i == 0, CanOpen = i == 0,
@@ -212,6 +213,8 @@ internal static class HistoryOverviewChecks
             && Find<TextBlock>(page, "overview.today.time").Text == data.Format.Duration(today.RunningMS)
             && Find<TextBlock>(page, "overview.today.hit").Text == data.Format.Percent(today.Tokens.HitPercent)
             && Array.IndexOf(texts, "3%") < Array.IndexOf(texts, "8%"), "Today metrics and registry order");
+        Check(!texts.Contains("2%") && Tree(page).Any(c => AutomationProperties.GetName(c) == "Antigravity · Claude + GPT 5%"),
+            "Today shows a service's most used quota");
         var parts = new[] { "today", "running", "quota", "ended" }.Select(s => "settings.history.overview." + s).ToArray();
         Check(Tree(page).Select(AutomationProperties.GetAutomationId).Where(parts.Contains).SequenceEqual(parts), "overview order");
         Check(Enumerable.Range(0, 7).Select(i => AutomationProperties.GetName(Button("running." + i + ".open")))

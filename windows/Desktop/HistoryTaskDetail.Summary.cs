@@ -83,7 +83,8 @@ internal sealed partial class HistoryTaskDetail
         strip.Set(1, Labels.Text("tokens"), Format.Tokens(usage.Tokens.Total));
         strip.Set(2, Labels.Text("value"), Format.Dollars(usage.ApiDollars), Host.Ui.Text("overview.value.help"));
         string? paid = usage.Cny != null ? "cost" : usage.Credits != null ? "credits" : null;
-        strip.Set(3, paid == null ? table.Name(HistoryColumn.Quota) : Labels.Text(paid), Format.Amount(usage),
+        strip.Set(3, paid == null ? table.Name(HistoryColumn.Quota) : Labels.Text(paid),
+            paid == "credits" ? Format.Number(usage.Credits!.Value, 2) : Format.Amount(usage),
             paid == null ? Host.Ui.Text("overview.quota_used.help") : null);
     }
 

@@ -170,16 +170,7 @@ struct EngineHistoryListing: Encodable {
         self.connected = connected
         today = overview.today.map(Today.init)
         let rows = island?.presentation.rows ?? []
-        let links = Dictionary((island?.links ?? []).map { ($0.activityID, $0.context) }, uniquingKeysWith: { first, _ in first })
-        var remote = Set((island?.activities ?? []).filter { $0.sourceHostID != nil }.map(\.id))
-        for row in rows where row.activity.sourceHostID != nil { remote.insert(row.activity.id) }
-        for group in island?.presentation.groups ?? [] {
-            for member in group.members where member.sourceHostID != nil { remote.insert(member.id) }
-        }
-        func identifier(_ id: String) -> String {
-            guard hidden, remote.contains(id) else { return id }
-            return links[id] ?? Self.digest(Data(id.utf8))
-        }
+        let identifier = EngineHistoryIdentifier(island, hidden: hidden)
         func shown<T>(_ values: [String: T]) -> [String: T] {
             var result: [String: T] = [:]
             for id in values.keys.sorted() {
@@ -222,7 +213,7 @@ struct EngineHistoryListing: Encodable {
                 state: state, step: Step(task.step), lastCommand: task.lastCommand, turnStart: task.turnStart.map(historyMilliseconds),
                 model: task.model, effort: task.effort, places: hidden ? [] : task.places.map(EngineHistoryPlace.init),
                 rate: task.rate, rateIsFresh: task.rateIsFresh, usage: task.usage, cost: task.cost, jobs: task.jobs.map(Step.init),
-                branches: branches, page: page.map { Page($0, now: now) }, icon: Icon(row), canOpen: links[id] != nil))
+                branches: branches, page: page.map { Page($0, now: now) }, icon: Icon(row), canOpen: identifier.links[id] != nil))
         }
         let running = items.filter { $0.state != "unconfirmed" }
         active = running.count
@@ -238,15 +229,15 @@ struct EngineHistoryListing: Encodable {
         let endingIDs = overview.ids.filter { preferred[$0.value] == $0.key }
         endings = OverviewEnding.list(rows, history: records, ids: endingIDs, titles: overview.titles,
                                       names: overview.names, hidesProject: hidden).map { item in
-            Ending(id: identifier(item.id), activity: item.activity.map(identifier), page: item.page.map(Page.init),
+            Ending(id: identifier(item.id), activity: item.activity.map { identifier($0) }, page: item.page.map(Page.init),
                    provider: item.provider.rawValue, title: hidden ? placeholder : item.title,
                    places: hidden ? [] : item.places.map(EngineHistoryPlace.init), model: item.model, effort: item.effort,
                    icon: Icon(item), unread: item.unread, runningMS: item.runningMS, usage: item.usage,
-                   ended: historyMilliseconds(item.ended), canOpen: item.activity.flatMap { links[$0] } != nil)
+                   ended: historyMilliseconds(item.ended), canOpen: item.activity.flatMap { identifier.links[$0] } != nil)
         }
     }
 
-    private static func digest(_ data: Data) -> String {
+    static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 

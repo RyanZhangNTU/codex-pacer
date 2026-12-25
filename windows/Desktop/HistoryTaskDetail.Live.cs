@@ -244,7 +244,8 @@ internal sealed partial class HistoryTaskDetail
     {
         var task = page!.Task;
         var snapshot = Host.Snapshot;
-        var island = snapshot?.Presentation?.Rows.FirstOrDefault(r => r.Id == task.Id && r.Provider == task.Provider);
+        var island = reply?.Activity is string id ? snapshot?.Presentation?.Rows
+            .SelectMany(r => (r.Delegations ?? []).Prepend(r)).FirstOrDefault(r => r.Id == id) : null;
         var activity = island == null ? null : snapshot?.Tasks.FirstOrDefault(t => t.Id == island.Id);
         bool waiting = island?.Attention != null || island?.Phase == "waitingForInput";
         var step = Step(live, Host.HideProjects ? null : island, waiting);

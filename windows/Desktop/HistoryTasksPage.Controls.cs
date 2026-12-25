@@ -217,7 +217,8 @@ internal sealed class TaskTableLine
     internal Button Button { get; }
     internal StackPanel View { get; }
     private readonly TaskServiceDot dot;
-    private readonly Border divider, badge = new(), values = new(), places = new(), model = new(), selection;
+    private readonly Border divider, badge = new(), values = new(), places = new(), model = new();
+    private readonly HistoryDecoration selection;
     private readonly TextBlock title, note, result;
     private readonly HistoryTaskTable table;
     private readonly string provider;
@@ -255,12 +256,8 @@ internal sealed class TaskTableLine
         Button = new TaskNavigationButton { Content = content };
         Button.SetResourceReference(FrameworkElement.StyleProperty, "SettingsRowButton");
         Button.Click += (_, _) => click();
-        selection = new Border { CornerRadius = new(10), Margin = new(4), IsHitTestVisible = false };
-        selection.SetResourceReference(Border.BackgroundProperty, "SettingsSelectedFill");
-        if (agent) selection.Child = new HistoryDecoration((dc, p, box) =>
-        {
-            if (p.HighContrast) dc.DrawRoundedRectangle(null, HistoryDrawing.Stroke(p.Highlight, 2), box, 10, 10);
-        });
+        selection = new HistoryDecoration((dc, p, box) => dc.DrawRoundedRectangle(HistoryPalette.Fade(p.Primary, .07),
+            p.HighContrast ? HistoryDrawing.Stroke(p.Highlight, 2) : null, box, 10, 10)) { Margin = new(5), IsHitTestVisible = false };
         divider = RowDivider(34);
         View = Stack(0, divider, new Grid { Children = { selection, Button } });
     }

@@ -288,7 +288,7 @@ internal static class HistoryTaskDetailChecks
     {
         var task = data.Running.Page!.Task;
         var row = HistoryTaskTable.GlyphRow(new HistoryIcon("terminal", "provider", null, task.Provider,
-            "reported", "working", .64), task.Id) with { Phase = "running", Status = data.Format.Labels.Text("liveWorking"),
+            "reported", "working", .64), data.Running.Activity!) with { Phase = "running", Status = data.Format.Labels.Text("liveWorking"),
                 TokensPerSecond = 85, RateIsFresh = true, ContextLevel = new(24_000, 48_000, .5, data.Now / 1000d) };
         return new(1, "snapshot", 1, true, data.Now / 1000d, [], [], [], [], [], 1, 0, 85, true,
             new([row], 1, 1, 1, new(1, null, new Dictionary<string, int>(), null, null, null, false)));
@@ -321,6 +321,9 @@ internal static class HistoryTaskDetailChecks
         Check(chart.End == data.Now && chart.Start == data.Now - 600_000 && Words(root).Contains("npm run dev"), "live window and jobs");
         detail.SetLive(true);
         host.Snapshot = Island(data);
+        var working = host.Snapshot.Presentation!;
+        // A Codex for Claude run has its row under the task that started it.
+        host.Snapshot = host.Snapshot with { Presentation = working with { Rows = [working.Rows[0] with { Id = "parent", ProgressState = null, Delegations = working.Rows }] } };
         detail.SnapshotChanged(host.Snapshot);
         Check(Find<TextBlock>(root, "task.live.progress").Text == "64%" &&
             Find<TextBlock>(root, "task.live.command").Text == "npm test" && Words(root).Contains("85 t/s"),

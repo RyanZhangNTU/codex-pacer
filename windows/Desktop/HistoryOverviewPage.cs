@@ -407,12 +407,13 @@ internal sealed partial class HistoryOverviewPage : HistoryPage
                     int index = order.IndexOf(item.Provider);
                     return index < 0 ? int.MaxValue : index;
                 }
-                foreach (var share in next.Quota.OrderBy(Rank))
+                // Of a service's quotas, the one used most.
+                foreach (var share in next.Quota.GroupBy(q => q.Provider).Select(own => own.MaxBy(q => q.Percent)!).OrderBy(Rank))
                 {
                     string percent = Format.Percent(share.Percent);
                     var pair = Row(4, 1, ProviderIcon.Create(share.Provider, 14), Value(percent));
                     if (shares.Children.Count != 0) pair.Margin = new(10, 0, 0, 0);
-                    Identify(pair, "today.quota." + share.Provider, Host.ProviderName(share.Provider) + " " + percent);
+                    Identify(pair, "today.quota." + share.Provider, (share.Name ?? Host.ProviderName(share.Provider)) + " " + percent);
                     shares.Children.Add(pair);
                 }
             }

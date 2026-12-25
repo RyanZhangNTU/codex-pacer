@@ -247,6 +247,8 @@ internal sealed record HistoryTaskReply(string Revision) : HistoryNames
     public HistoryPlace[] Places { get; init; } = [];
     public string? Title { get; init; }
     public bool Running { get; init; }
+    /// The running task's id on the island.
+    public string? Activity { get; init; }
 }
 internal sealed record HistoryAgentName(string? Title, string? Type = null);
 internal sealed record HistoryTaskTextReply(string? Title, IReadOnlyDictionary<string, string> Commands,

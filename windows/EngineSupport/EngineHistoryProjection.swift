@@ -128,10 +128,14 @@ struct EngineHistoryDetail: Sendable {
     var text = HistoryLiveDetail()
     var lookedUp: Date?
     var needsCommands = false
+    /// The running tasks it was looked for among, and the one it is.
+    var candidates: [HistoryLiveCandidate] = []
+    var activity: String?
 }
 
 struct EngineHistoryProjection: Sendable {
     let history: EngineHistory
+    let island: EngineHistoryIsland?
     let request: EngineHistoryRequest
     let now: Date
     let hidden: Bool
@@ -265,6 +269,7 @@ struct EngineHistoryProjection: Sendable {
             let places: [EngineHistoryPlace]
             let title: String?
             let running: Bool
+            let activity: String?
         }
         guard let id = request.id, let day = request.day else { throw EngineHistoryFailure.invalidCommand }
         let filter = request.filter(hidden: hidden, names: .init(), titles: [:])
@@ -303,6 +308,12 @@ struct EngineHistoryProjection: Sendable {
             next.lookedUp = prior?.lookedUp
             next.needsCommands = page?.focus == nil && page?.lanes.contains { $0.open == true && next.text.commands[$0.id] == nil } == true
         }
+        if page?.live != nil, let island {
+            next.candidates = island.activities.compactMap(HistoryLiveCandidate.init)
+            if let prior, prior.activity != nil, prior.candidates == next.candidates { next.activity = prior.activity }
+            else { next.activity = await history.lookup().liveTaskIDs(next.candidates)[id] }
+            try Task.checkCancellation()
+        }
         cached = next
         var names = Names(data.providers, hidden ? [:] : data.machines, machines)
         if let page {
@@ -311,7 +322,8 @@ struct EngineHistoryProjection: Sendable {
             for item in page.requests { names.add(page.task.provider, item.model) }
         }
         let places = row.map { EngineHistoryPlace.list($0, machines, hidden: hidden) } ?? []
-        return try names.encoding(Detail(revision: current, page: page, places: places, title: next.text.title, running: page?.live != nil))
+        return try names.encoding(Detail(revision: current, page: page, places: places, title: next.text.title, running: page?.live != nil,
+                                         activity: next.activity.map { EngineHistoryIdentifier(island, hidden: hidden)($0) }))
     }
 
     func taskText(_ cached: inout EngineHistoryDetail?) async throws -> Data {
