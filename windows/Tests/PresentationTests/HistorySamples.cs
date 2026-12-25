@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
 using CodexPacer.Windows;
 
 internal sealed class HistorySamples
@@ -59,6 +61,23 @@ internal sealed class HistorySamples
               Icon = icon with { Symbol = "hand.raised", Attention = "approval", Tone = "attention" }, Rate = null, RateIsFresh = false }, card],
             Endings = [ending], Today = new(Usage(5), [new("codex", 14), new("claude", 8)]) };
     }
+
+    internal HistoryClient Client(Action<string, JsonElement>? observe = null) => new((method, body, _) =>
+    {
+        observe?.Invoke(method, body);
+        return Task.FromResult<object>(method switch
+        {
+            "historyFormats" => HistoryFormats.Default(Format.Labels.Catalog.Language),
+            "historyOverview" => Overview,
+            "historyTasks" => List,
+            "historyTask" => body.GetProperty("id").GetString() == "running" ? Running : Finished,
+            "historyStats" => body.GetProperty("period").GetString() switch { "year" => Year, "month" => Month, _ => Week },
+            "historyQuota" => Quota,
+            "historyRecords" => new HistoryRecordsReply(90, [30, 90]),
+            "historyLeave" => new HistoryEmpty(),
+            _ => throw new HistoryException("historyUnavailable")
+        });
+    });
 
     private static HistoryUsage Usage(int n) => new()
     {

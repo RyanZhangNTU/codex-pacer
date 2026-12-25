@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Threading;
@@ -41,8 +42,16 @@ internal sealed class HistoryException(string code) : IOException("The engine re
     };
 }
 
-internal sealed class HistoryClient(EngineClient engine)
+internal sealed class HistoryClient
 {
+    private static readonly ConditionalWeakTable<EngineClient, HistoryClient> Clients = new();
+    internal static HistoryClient For(EngineClient engine) => Clients.GetValue(engine, static e => new HistoryClient(e));
+
+    private readonly EngineClient? engine;
+    private readonly Func<string, JsonElement, CancellationToken, Task<object>>? query;
+    internal HistoryClient(EngineClient engine) => this.engine = engine;
+    internal HistoryClient(Func<string, JsonElement, CancellationToken, Task<object>> query) => this.query = query;
+
     private static readonly JsonSerializerOptions Wire = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -53,9 +62,12 @@ internal sealed class HistoryClient(EngineClient engine)
 
     internal event Action<HistoryImport> ImportChanged
     {
-        add => engine.HistoryImport += value;
-        remove => engine.HistoryImport -= value;
+        add { if (engine != null) engine.HistoryImport += value; else simulatedImport += value; }
+        remove { if (engine != null) engine.HistoryImport -= value; else simulatedImport -= value; }
     }
+
+    private event Action<HistoryImport>? simulatedImport;
+    internal void PublishImport(HistoryImport update) => simulatedImport?.Invoke(update);
 
     // Cancelling one page's wait must leave the shared format request usable by the others.
     internal Task<HistoryFormats> FormatsAsync(CancellationToken cancellation = default)
@@ -63,7 +75,7 @@ internal sealed class HistoryClient(EngineClient engine)
         cancellation.ThrowIfCancellationRequested();
         lock (gate)
         {
-            if (formats == null || formats.IsCanceled || formats.IsFaulted)
+            if (formats == null)
                 formats = Query<HistoryFormats>("historyFormats", new { }, default);
             return formats.WaitAsync(cancellation);
         }
@@ -111,7 +123,13 @@ internal sealed class HistoryClient(EngineClient engine)
     {
         cancellation.ThrowIfCancellationRequested();
         var timeout = TimeSpan.FromMinutes(method is "historyEstimate" or "historyExport" ? 5 : 1);
-        try { return await engine.QueryAsync<T>(method, Parameters(body), timeout, cancellation).ConfigureAwait(false); }
+        try
+        {
+            var parameters = Parameters(body);
+            return query == null
+                ? await engine!.QueryAsync<T>(method, parameters, timeout, cancellation).ConfigureAwait(false)
+                : (T)await query(method, parameters.GetProperty("history"), cancellation).ConfigureAwait(false);
+        }
         catch (EngineCommandException error) { throw new HistoryException(error.Code); }
     }
 }

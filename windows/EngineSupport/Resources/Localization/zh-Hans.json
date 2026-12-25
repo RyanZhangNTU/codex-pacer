@@ -1,4 +1,7 @@
 {
+  "windows.history.unavailable": "本次会话无法使用任务历史记录。",
+  "windows.history.spendEmpty": "有两天以上的花费后显示。",
+  "windows.history.creditsEmpty": "有两天以上的积分消耗后显示。",
   "windows.history.onDevice": "本机",
   "windows.history.local": "这台电脑",
   "windows.history.importTitle": "导入本机以前的记录",

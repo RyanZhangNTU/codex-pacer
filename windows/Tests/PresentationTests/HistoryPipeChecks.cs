@@ -18,7 +18,7 @@ internal static class HistoryPipeChecks
             import = new { state = "running", bytes = 1200, bytesText = "1 KB", providers = new[] { new { id = "codex", name = "Codex" } }, started = true } };
         if (mode == "historyFixtureEarly") { Send(progress); return 0; }
         Send(new { protocolVersion = 1, type = "hello", engine = "PacerEngine" });
-        int formats = 0;
+        int formats = 0, sequence = 0;
         while (Console.ReadLine() is { } line)
         {
             using var command = JsonDocument.Parse(line);
@@ -27,6 +27,23 @@ internal static class HistoryPipeChecks
             string method = root.GetProperty("method").GetString()!;
             void Reply(object value) => Send(new { protocolVersion = 1, type = "result", id, ok = true, value });
             void Reject(string code) => Send(new { protocolVersion = 1, type = "error", id, code });
+            if (mode == "historyFixtureShell" && method is not "shutdown")
+            {
+                switch (method)
+                {
+                    case "initialize":
+                    case "sampleScope":
+                        Send(HistoryShellChecks.Snapshot(++sequence, method == "initialize" ? "one" : "two"));
+                        Reply(new { });
+                        break;
+                    case "historyFormats": Reply(HistoryFormats.Default("en")); break;
+                    case "historyLeave": Reply(new { }); break;
+                    case "inspectCodexSource": Reply(new CodexSourceReport("", null, null, [], "", "", null, "")); break;
+                    case "inspectProviderHome": Reply(new ProviderHomeReport("deepseek", "", "", null, true)); break;
+                    default: Reject(method.StartsWith("history", StringComparison.Ordinal) ? "historyUnavailable" : "invalidCommand"); break;
+                }
+                continue;
+            }
             if (method is "initialize" or "shutdown")
             {
                 Reply(new { });

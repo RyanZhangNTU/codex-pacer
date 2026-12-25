@@ -242,6 +242,7 @@ internal sealed record DesktopPreferences
 
     internal static string SettingsPage(string destination) => destination switch
     {
+        "history" => "tasks",
         "collapsed" or "collapsedBar" or "expandedPanel" => "layout",
         "appearance.position" or "showExpand" or "collapseExpand" => "position",
         _ => destination

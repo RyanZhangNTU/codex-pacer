@@ -3,7 +3,7 @@
   "schemaVersion": 1,
   "sources": {
     "native/Sources/PacerCore/Resources/en.lproj/Localizable.strings": "d9e433778a4fc1a6061ca9c51b77e1047787c8eb52a7f7f6463c172e7f70df37",
-    "windows/EngineSupport/Resources/Localization/en.json": "a7e30691368d184948e26bce6d40013b323a19c6e3829665fba4e7d20b3568f8"
+    "windows/EngineSupport/Resources/Localization/en.json": "93ed15a018cac9e282b596f8f3bddd2bc6eaeaff9e3eb3bacf168d76e9b39ac9"
   },
   "strings": {
     "account.credit_balance": "Credits left: %@",
@@ -2283,6 +2283,7 @@
     "windows.help.use.taskbar": "Open the panel",
     "windows.help.use.taskbar_detail": "Click a Pacer icon in the taskbar. Click again to close it.",
     "windows.history.confirm": "Clear all History records on this PC?",
+    "windows.history.creditsEmpty": "Shows after two days with credits used.",
     "windows.history.importIdle": "Earlier records from %@ on this PC, about %@",
     "windows.history.importTitle": "Import earlier records from this PC",
     "windows.history.local": "This PC",
@@ -2290,6 +2291,8 @@
     "windows.history.onlyLocal": "Likely just this PC",
     "windows.history.privacy": "Pacer records times, services, projects, models, speed, usage and tool names. Conversations and command text stay out of History. Records stay on this PC.",
     "windows.history.shortLocal": "This PC (estimated)",
+    "windows.history.spendEmpty": "Shows after two days with spend.",
+    "windows.history.unavailable": "Task history is unavailable in this session.",
     "windows.history.warmup": "There isn't enough usage on this PC yet to estimate your weekly limit.",
     "windows.instance.already_running": "Codex Pacer is already running. Open it from the tray, or quit it before starting this copy.",
     "windows.language.system": "Follow Windows",

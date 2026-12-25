@@ -159,7 +159,7 @@ public partial class App : Application
         int paneIndex = Array.IndexOf(e.Args, "--settings-pane");
         if (paneIndex >= 0)
         {
-            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "general" or "appearance" or "appearance.position" or "position" or "showExpand" or "collapseExpand" or "layout" or "collapsed" or "collapsedBar" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
+            if (!demo || !captureSettings || paneIndex + 1 >= e.Args.Length || e.Args[paneIndex + 1] is not ("overview" or "history" or "tasks" or "stats" or "quota" or "general" or "appearance" or "appearance.position" or "position" or "showExpand" or "collapseExpand" or "layout" or "collapsed" or "collapsedBar" or "expandedPanel" or "codex" or "claude" or "deepseek" or "modules" or "harness.workbuddy" or "harness.workbuddy-ai" or "harness.antigravity" or "notifications" or "reminders" or "remote" or "about" or "support"))
                 throw new ArgumentException("Settings pane fixtures require a supported demo preview.");
         }
         if (capture >= 0 && (!demo || capture + 1 >= e.Args.Length || !Path.IsPathFullyQualified(e.Args[capture + 1])))
@@ -449,6 +449,8 @@ public partial class App : Application
                 {
                     OpenSettings(); await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle);
                     await settings!.WaitForSourceInspectionAsync();
+                    await settings!.HistoryOpening;
+                    if (settings!.CurrentHistoryPage is { } page) await page.Work;
                     settings!.CapturePreview(e.Args[capture + 1]);
                 }
                 else
