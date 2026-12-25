@@ -238,15 +238,10 @@ struct HistoryScreen: View {
         let active = selection.wrappedValue
         let providers = values + (active.map { values.contains($0) ? [] : [$0] } ?? [])
         if providers.count > 1 || active != nil {
-            let row = HStack(spacing: 6) {
-                HistoryChip(provider: nil, selected: active == nil) { selection.wrappedValue = nil }
-                ForEach(providers, id: \.self) { p in HistoryChip(provider: p, selected: p == active) { selection.wrappedValue = p } }
-            }
             ViewThatFits(in: .horizontal) {
-                row
-                OutlineMenu(title: L10n.text("layout.quota_component.service"), selection: selection,
-                            options: [(nil, historyLabel("allServices"))] + providers.map { ($0, $0.displayName) })
-            }.frame(height: 26)
+                HistoryServiceChoice(providers: providers, selection: selection)
+                HistoryServiceChoice(providers: providers, selection: selection, menu: true)
+            }
         }
     }
 

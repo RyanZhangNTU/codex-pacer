@@ -20,17 +20,11 @@ struct HistoryQuotaCard: View {
     var body: some View {
         let choices = providers
         let selected = state.quotaProvider.flatMap { choices.contains($0) ? $0 : nil } ?? choices.first
-        PageHeader(title: SettingsPane.quota.title) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(choices, id: \.self) { p in
-                        HistoryChip(provider: p, selected: selected == p) {
-                            state.quotaProvider = p
-                            state.resetDetails = false
-                        }
-                    }
-                }
-            }.fixedSize(horizontal: choices.count < 4, vertical: true)
+        let selection = Binding(get: { selected }, set: { state.quotaProvider = $0; state.resetDetails = false })
+        // The whole line has to fit, so the title is never cut.
+        ViewThatFits(in: .horizontal) {
+            PageHeader(title: SettingsPane.quota.title) { HistoryServiceChoice(providers: choices, selection: selection, all: false) }
+            PageHeader(title: SettingsPane.quota.title) { HistoryServiceChoice(providers: choices, selection: selection, all: false, menu: true) }
         }
         if let provider = selected {
             if HarnessRegistry.descriptor(for: provider)?.hasQuotaWindows == true {
